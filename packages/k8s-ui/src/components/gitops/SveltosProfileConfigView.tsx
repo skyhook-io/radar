@@ -60,26 +60,28 @@ export function SveltosProfileConfigView({
   const { specSummary, syncMode, modeNote, pauseState, reconciliationLabel, maxUpdate, tier, dependsOn, envelopeTruncated } = profile
   const cut = new Set(envelopeTruncated ?? [])
   const selector = specSummary.clusterSelector
-  const matchLabelsCount = Object.keys(selector?.matchLabels ?? {}).length
-  const matchExpressionsCount = selector?.matchExpressions?.length ?? 0
+  const matchLabels = selector?.matchLabels?.items ?? []
+  const matchExpressions = selector?.matchExpressions?.items ?? []
+  const matchLabelsCount = matchLabels.length
+  const matchExpressionsCount = matchExpressions.length
   const hasSelector = matchLabelsCount > 0 || matchExpressionsCount > 0
   const selectorShortened =
     cut.has('specSummary.clusterSelector.matchLabels') ||
     cut.has('specSummary.clusterSelector.matchExpressions') ||
-    (selector?.matchLabelsTotal ?? 0) > matchLabelsCount ||
-    (selector?.matchExpressionsTotal ?? 0) > matchExpressionsCount
+    (selector?.matchLabels?.total ?? 0) > matchLabelsCount ||
+    (selector?.matchExpressions?.total ?? 0) > matchExpressionsCount
 
-  const clusterRefs = specSummary.clusterRefs ?? []
-  const refsShortened = cut.has('specSummary.clusterRefs') || (specSummary.clusterRefsTotal ?? 0) > clusterRefs.length
-  const setRefs = specSummary.setRefs ?? []
-  const setsShortened = cut.has('specSummary.setRefs') || (specSummary.setRefsTotal ?? 0) > setRefs.length
+  const clusterRefs = specSummary.clusterRefs?.items ?? []
+  const refsShortened = cut.has('specSummary.clusterRefs?.items') || (specSummary.clusterRefs?.total ?? 0) > clusterRefs.length
+  const setRefs = specSummary.setRefs?.items ?? []
+  const setsShortened = cut.has('specSummary.setRefs?.items') || (specSummary.setRefs?.total ?? 0) > setRefs.length
 
-  const helmCharts = specSummary.helmCharts ?? []
-  const helmShortened = cut.has('specSummary.helmCharts') || (specSummary.helmChartsTotal ?? 0) > helmCharts.length
-  const policyRefs = specSummary.policyRefs ?? []
-  const policyShortened = cut.has('specSummary.policyRefs') || (specSummary.policyRefsTotal ?? 0) > policyRefs.length
-  const kustomizeRefs = specSummary.kustomizationRefs ?? []
-  const kustomizeShortened = cut.has('specSummary.kustomizationRefs') || (specSummary.kustomizationRefsTotal ?? 0) > kustomizeRefs.length
+  const helmCharts = specSummary.helmCharts?.items ?? []
+  const helmShortened = cut.has('specSummary.helmCharts?.items') || (specSummary.helmCharts?.total ?? 0) > helmCharts.length
+  const policyRefs = specSummary.policyRefs?.items ?? []
+  const policyShortened = cut.has('specSummary.policyRefs?.items') || (specSummary.policyRefs?.total ?? 0) > policyRefs.length
+  const kustomizeRefs = specSummary.kustomizationRefs?.items ?? []
+  const kustomizeShortened = cut.has('specSummary.kustomizationRefs?.items') || (specSummary.kustomizationRefs?.total ?? 0) > kustomizeRefs.length
   const hasPayload = helmCharts.length > 0 || policyRefs.length > 0 || kustomizeRefs.length > 0 || helmShortened || policyShortened || kustomizeShortened
 
   const deps = dependsOn ?? []
@@ -109,7 +111,10 @@ export function SveltosProfileConfigView({
                 value={
                   <div className="space-y-1">
                     {hasSelector || !selectorShortened ? (
-                      <LabelSelectorDisplay selector={hasSelector ? selector : undefined} emptyText="No label selector specified" />
+                      <LabelSelectorDisplay selector={hasSelector ? {
+                        matchLabels: Object.fromEntries(matchLabels.map(({ key, value }) => [key, value])),
+                        matchExpressions: matchExpressions.map(({ key, operator, values }) => ({ key, operator, values: values?.items })),
+                      } : undefined} emptyText="No label selector specified" />
                     ) : null}
                     {selectorShortened && <p className="text-xs text-theme-text-tertiary">List shortened</p>}
                   </div>
@@ -128,7 +133,7 @@ export function SveltosProfileConfigView({
                         </div>
                       )}
                       {refsShortened && (
-                        <p className="text-xs text-theme-text-tertiary">{shortenedNote(clusterRefs.length, specSummary.clusterRefsTotal)}</p>
+                        <p className="text-xs text-theme-text-tertiary">{shortenedNote(clusterRefs.length, specSummary.clusterRefs?.total)}</p>
                       )}
                     </div>
                   ) : undefined
@@ -159,7 +164,7 @@ export function SveltosProfileConfigView({
                         </div>
                       )}
                       {setsShortened && (
-                        <p className="text-xs text-theme-text-tertiary">{shortenedNote(setRefs.length, specSummary.setRefsTotal)}</p>
+                        <p className="text-xs text-theme-text-tertiary">{shortenedNote(setRefs.length, specSummary.setRefs?.total)}</p>
                       )}
                     </div>
                   ) : undefined
@@ -248,7 +253,7 @@ export function SveltosProfileConfigView({
           {(helmCharts.length > 0 || helmShortened) && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
-                Helm charts{specSummary.helmChartsTotal ? ` (${specSummary.helmChartsTotal})` : ''}
+                Helm charts{specSummary.helmCharts?.total ? ` (${specSummary.helmCharts?.total})` : ''}
               </h3>
               {helmCharts.length > 0 && (
                 <div className="overflow-x-auto rounded-lg border border-theme-border">
@@ -288,7 +293,7 @@ export function SveltosProfileConfigView({
               )}
               {helmShortened && (
                 <p className="text-xs text-theme-text-tertiary">
-                  {shortenedNote(helmCharts.length, specSummary.helmChartsTotal)}
+                  {shortenedNote(helmCharts.length, specSummary.helmCharts?.total)}
                 </p>
               )}
             </div>
@@ -297,7 +302,7 @@ export function SveltosProfileConfigView({
           {(policyRefs.length > 0 || policyShortened) && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
-                Policy references{specSummary.policyRefsTotal ? ` (${specSummary.policyRefsTotal})` : ''}
+                Policy references{specSummary.policyRefs?.total ? ` (${specSummary.policyRefs?.total})` : ''}
               </h3>
               {policyRefs.length > 0 && (
                 <ul className="divide-y divide-theme-border-subtle rounded-lg border border-theme-border bg-theme-base px-3">
@@ -330,7 +335,7 @@ export function SveltosProfileConfigView({
               )}
               {policyShortened && (
                 <p className="text-xs text-theme-text-tertiary">
-                  {shortenedNote(policyRefs.length, specSummary.policyRefsTotal)}
+                  {shortenedNote(policyRefs.length, specSummary.policyRefs?.total)}
                 </p>
               )}
             </div>
@@ -339,7 +344,7 @@ export function SveltosProfileConfigView({
           {(kustomizeRefs.length > 0 || kustomizeShortened) && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary">
-                Kustomize sources{specSummary.kustomizationRefsTotal ? ` (${specSummary.kustomizationRefsTotal})` : ''}
+                Kustomize sources{specSummary.kustomizationRefs?.total ? ` (${specSummary.kustomizationRefs?.total})` : ''}
               </h3>
               {kustomizeRefs.length > 0 && (
                 <ul className="divide-y divide-theme-border-subtle rounded-lg border border-theme-border bg-theme-base px-3">
@@ -361,7 +366,7 @@ export function SveltosProfileConfigView({
               )}
               {kustomizeShortened && (
                 <p className="text-xs text-theme-text-tertiary">
-                  {shortenedNote(kustomizeRefs.length, specSummary.kustomizationRefsTotal)}
+                  {shortenedNote(kustomizeRefs.length, specSummary.kustomizationRefs?.total)}
                 </p>
               )}
             </div>

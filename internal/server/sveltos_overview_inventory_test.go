@@ -154,13 +154,13 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wGet1.Body.Bytes(), &getPage1); err != nil {
 		t.Fatal(err)
 	}
-	if len(getPage1.Profiles) != 1 || getPage1.ProfilesPage == nil || !getPage1.ProfilesPage.HasMore || getPage1.ProfilesPage.NextCursor == "" {
-		t.Fatalf("GET overview profiles page1 = len=%d page=%+v", len(getPage1.Profiles), getPage1.ProfilesPage)
+	if len(getPage1.Profiles.Items) != 1 || getPage1.Profiles.Items == nil || (getPage1.Profiles.NextCursor == "") {
+		t.Fatalf("GET overview profiles page1 = len=%d page=%+v", len(getPage1.Profiles.Items), getPage1.Profiles.Items)
 	}
-	if len(getPage1.Registrations) != 2 || getPage1.RegistrationsPage == nil || getPage1.RegistrationsPage.Total != 3 || !getPage1.RegistrationsPage.HasMore || getPage1.RegistrationsPage.NextCursor == "" {
-		t.Fatalf("GET overview registrations page1 = len=%d page=%+v", len(getPage1.Registrations), getPage1.RegistrationsPage)
+	if len(getPage1.Registrations.Items) != 2 || getPage1.Registrations.Items == nil || getPage1.Registrations.Total != 3 || (getPage1.Registrations.NextCursor == "") {
+		t.Fatalf("GET overview registrations page1 = len=%d page=%+v", len(getPage1.Registrations.Items), getPage1.Registrations.Items)
 	}
-	wGet2 := serveSveltosGet(handler, "/api/sveltos/overview?include=registrations&registrationsLimit=2&registrationsCursor="+getPage1.RegistrationsPage.NextCursor, "", "", "same-origin")
+	wGet2 := serveSveltosGet(handler, "/api/sveltos/overview?include=registrations&registrationsLimit=2&registrationsCursor="+getPage1.Registrations.NextCursor, "", "", "same-origin")
 	if wGet2.Code != http.StatusOK {
 		t.Fatalf("GET paged registrations page2 = %d %s", wGet2.Code, wGet2.Body.String())
 	}
@@ -168,8 +168,8 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wGet2.Body.Bytes(), &getPage2); err != nil {
 		t.Fatal(err)
 	}
-	if len(getPage2.Registrations) != 1 || getPage2.RegistrationsPage == nil || getPage2.RegistrationsPage.HasMore {
-		t.Fatalf("GET overview registrations page2 = len=%d page=%+v", len(getPage2.Registrations), getPage2.RegistrationsPage)
+	if len(getPage2.Registrations.Items) != 1 || getPage2.Registrations.Items == nil || (getPage2.Registrations.NextCursor != "") {
+		t.Fatalf("GET overview registrations page2 = len=%d page=%+v", len(getPage2.Registrations.Items), getPage2.Registrations.Items)
 	}
 
 	// POST rejects empty targets[], unknown JSON fields, and trailing JSON documents.
@@ -194,14 +194,14 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wScoped.Body.Bytes(), &page1); err != nil {
 		t.Fatal(err)
 	}
-	if len(page1.Profiles) != 1 || page1.ProfilesPage == nil || page1.ProfilesPage.Total != 2 || !page1.ProfilesPage.HasMore || page1.ProfilesPage.NextCursor == "" {
-		t.Fatalf("POST scoped page1 = len=%d page=%+v", len(page1.Profiles), page1.ProfilesPage)
+	if len(page1.Profiles.Items) != 1 || page1.Profiles.Items == nil || page1.Profiles.Total != 2 || (page1.Profiles.NextCursor == "") {
+		t.Fatalf("POST scoped page1 = len=%d page=%+v", len(page1.Profiles.Items), page1.Profiles.Items)
 	}
 
 	body2, _ := json.Marshal(map[string]any{
 		"include":      []string{"profiles"},
 		"targets":      []string{"sveltos/fleet/prod-eks"},
-		"profilesPage": map[string]any{"limit": 1, "cursor": page1.ProfilesPage.NextCursor},
+		"profilesPage": map[string]any{"limit": 1, "cursor": page1.Profiles.NextCursor},
 	})
 	wPage2 := serveSveltosPost(handler, "/api/sveltos/overview", string(body2), "", "", "same-origin")
 	if wPage2.Code != http.StatusOK {
@@ -211,12 +211,12 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 	if err := json.Unmarshal(wPage2.Body.Bytes(), &page2); err != nil {
 		t.Fatal(err)
 	}
-	if len(page2.Profiles) != 1 || page2.ProfilesPage == nil || page2.ProfilesPage.HasMore {
-		t.Fatalf("POST scoped page2 = len=%d page=%+v", len(page2.Profiles), page2.ProfilesPage)
+	if len(page2.Profiles.Items) != 1 || page2.Profiles.Items == nil || (page2.Profiles.NextCursor != "") {
+		t.Fatalf("POST scoped page2 = len=%d page=%+v", len(page2.Profiles.Items), page2.Profiles.Items)
 	}
 
 	var foundPodinfo bool
-	for _, p := range append(page1.Profiles, page2.Profiles...) {
+	for _, p := range append(page1.Profiles.Items, page2.Profiles.Items...) {
 		if p.Delivery.Scope != sveltos.DeliveryScopeSelectedTargets {
 			t.Fatalf("profile %s delivery.scope = %q, want selectedTargets", p.Name, p.Delivery.Scope)
 		}
@@ -225,8 +225,8 @@ func TestSveltosOverviewPostGetPagingAndBounds(t *testing.T) {
 			if p.Delivery.Bucket != sveltos.DeliveryBucketDelivered || p.Delivery.Counts.HealthEligible != 1 {
 				t.Fatalf("podinfo scoped delivery = %+v", p.Delivery)
 			}
-			if p.ProfileContext == nil || !p.ProfileContext.RolloutHalted || len(p.ProfileContext.RolloutHaltedBy) != 1 || p.ProfileContext.RolloutHaltedBy[0].Name != "staging-onprem" {
-				t.Fatalf("podinfo profileContext = %+v", p.ProfileContext)
+			if len(p.ProfileRolloutHaltedBy) != 1 || p.ProfileRolloutHaltedBy[0].Name != "staging-onprem" {
+				t.Fatalf("podinfo profileContext = %+v", p.ProfileRolloutHaltedBy)
 			}
 		}
 	}
@@ -311,17 +311,17 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	if err := json.Unmarshal(w1.Body.Bytes(), &j1); err != nil {
 		t.Fatal(err)
 	}
-	if len(j1.Relations) != 2 || !j1.HasMore || j1.NextCursor == "" {
+	if len(j1.Relations.Items) != 2 || j1.Relations.NextCursor == "" {
 		t.Fatalf("join-inventory page1 = %+v", j1)
 	}
-	for _, r := range j1.Relations {
+	for _, r := range j1.Relations.Items {
 		if r.Verification.Status != sveltos.JoinVerificationVerified {
 			t.Fatalf("relation must be verified without clusterconfigurations/clusterreports grants: %+v", r)
 		}
 	}
 
 	// Page 2 with same caller continues cleanly.
-	b2, _ := json.Marshal(map[string]any{"limit": 2, "membershipKinds": []string{"active"}, "cursor": j1.NextCursor})
+	b2, _ := json.Marshal(map[string]any{"limit": 2, "membershipKinds": []string{"active"}, "cursor": j1.Relations.NextCursor})
 	w2 := serveSveltosPost(handler, "/api/sveltos/join-inventory", string(b2), "join-alice", "devs", "same-origin")
 	if w2.Code != http.StatusOK {
 		t.Fatalf("join-inventory page2 = %d %s", w2.Code, w2.Body.String())
@@ -330,8 +330,8 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	if err := json.Unmarshal(w2.Body.Bytes(), &j2); err != nil {
 		t.Fatal(err)
 	}
-	if len(j2.Relations) != 2 {
-		t.Fatalf("join-inventory page2 = len=%d", len(j2.Relations))
+	if len(j2.Relations.Items) != 2 {
+		t.Fatalf("join-inventory page2 = len=%d", len(j2.Relations.Items))
 	}
 
 	// Fresh authorization runs on every page: revoking profiles grant omits profiles on the continuation page.
@@ -341,7 +341,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	if wRevoked.Code != http.StatusOK || json.Unmarshal(wRevoked.Body.Bytes(), &jRevoked) != nil {
 		t.Fatalf("join-inventory same-caller revoke = %d %s", wRevoked.Code, wRevoked.Body.String())
 	}
-	for _, r := range jRevoked.Relations {
+	for _, r := range jRevoked.Relations.Items {
 		if r.ProfileRef.Kind == "Profile" {
 			t.Fatalf("revoked caller received namespaced Profile relation on continuation page: %+v", r)
 		}
@@ -377,14 +377,14 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	if err := json.Unmarshal(wDet1.Body.Bytes(), &det1); err != nil {
 		t.Fatal(err)
 	}
-	if len(det1.Targets.Items) != 1 || !det1.Targets.HasMore || det1.Targets.NextCursor == "" || det1.Targets.PageReset {
+	if len(det1.Targets.Items) != 1 || (det1.Targets.NextCursor == "") || det1.Targets.Reset {
 		t.Fatalf("detail targets page1 = %+v", det1.Targets)
 	}
 	if det1.SelectedTarget == nil || det1.SelectedTarget.Membership != sveltos.MembershipActive || det1.SelectedTarget.Target == nil {
 		t.Fatalf("detail selectedTarget = %+v", det1.SelectedTarget)
 	}
-	if len(det1.Cleanup) != 2 || det1.CleanupTotal != 2 || det1.CleanupTruncated {
-		t.Fatalf("detail cleanup page1 = len=%d total=%d trunc=%v", len(det1.Cleanup), det1.CleanupTotal, det1.CleanupTruncated)
+	if len(det1.Cleanup.Items) != 2 || det1.Cleanup.Total != 2 || det1.Cleanup.Truncated() {
+		t.Fatalf("detail cleanup page1 = len=%d total=%d trunc=%v", len(det1.Cleanup.Items), det1.Cleanup.Total, det1.Cleanup.Truncated())
 	}
 
 	wDet2 := serveSveltosGet(handler, "/api/sveltos/profiles/clusterprofiles/_/podinfo?limit=1&cursor="+det1.Targets.NextCursor, "", "", "same-origin")
@@ -395,11 +395,11 @@ func TestSveltosProfileDetailCursorsAndContinuation(t *testing.T) {
 	if err := json.Unmarshal(wDet2.Body.Bytes(), &det2); err != nil {
 		t.Fatal(err)
 	}
-	if len(det2.Targets.Items) != 1 || det2.Targets.PageReset {
+	if len(det2.Targets.Items) != 1 || det2.Targets.Reset {
 		t.Fatalf("detail targets page2 = %+v", det2.Targets)
 	}
-	if len(det2.Cleanup) != 2 || det2.CleanupTruncated {
-		t.Fatalf("detail cleanup page2 = %+v", det2.Cleanup)
+	if len(det2.Cleanup.Items) != 2 || det2.Cleanup.Truncated() {
+		t.Fatalf("detail cleanup page2 = %+v", det2.Cleanup.Items)
 	}
 }
 
@@ -535,14 +535,14 @@ func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if ovGet.Counts.ClusterProfiles != 1 || ovGet.Counts.Profiles != 0 || ovGet.Counts.Registrations != 1 || len(ovGet.Profiles) != 1 || ovGet.Profiles[0].Delivery.Counts.Total != 1 {
-		t.Fatalf("GET overview counts leaked hidden namespaces: counts=%+v profiles=%+v", ovGet.Counts, ovGet.Profiles)
+	if ovGet.Counts.ClusterProfiles != 1 || ovGet.Counts.Profiles != 0 || ovGet.Counts.Registrations != 1 || len(ovGet.Profiles.Items) != 1 || ovGet.Profiles.Items[0].Delivery.Counts.Total != 1 {
+		t.Fatalf("GET overview counts leaked hidden namespaces: counts=%+v profiles=%+v", ovGet.Counts, ovGet.Profiles.Items)
 	}
-	if len(ovPost.Profiles) != 1 || len(ovPost.Registrations) != 1 || ovPost.Registrations[0].Ref.Name != "spoke-a" {
-		t.Fatalf("POST overview leaked hidden namespaces: profiles=%+v regs=%+v", ovPost.Profiles, ovPost.Registrations)
+	if len(ovPost.Profiles.Items) != 1 || len(ovPost.Registrations.Items) != 1 || ovPost.Registrations.Items[0].Ref.Name != "spoke-a" {
+		t.Fatalf("POST overview leaked hidden namespaces: profiles=%+v regs=%+v", ovPost.Profiles.Items, ovPost.Registrations.Items)
 	}
-	if len(join.Relations) != 1 || join.Relations[0].TargetKey != "sveltos/fleet/spoke-a" {
-		t.Fatalf("join-inventory leaked hidden relations: %+v", join.Relations)
+	if len(join.Relations.Items) != 1 || join.Relations.Items[0].TargetKey != "sveltos/fleet/spoke-a" {
+		t.Fatalf("join-inventory leaked hidden relations: %+v", join.Relations.Items)
 	}
 	if det.Targets.Total != 1 || len(det.Targets.Items) != 1 || det.Targets.Items[0].Ref.Name != "spoke-a" {
 		t.Fatalf("profile detail leaked hidden targets: %+v", det.Targets)
@@ -811,13 +811,13 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wPage0.Body.Bytes(), &page0); err != nil {
 		t.Fatal(err)
 	}
-	if page0.ProfilesPage == nil || !page0.ProfilesPage.HasMore || page0.ProfilesPage.NextCursor == "" {
-		t.Fatalf("page0 ProfilesPage = %+v, want cursor", page0.ProfilesPage)
+	if page0.Profiles.Items == nil || (page0.Profiles.NextCursor == "") {
+		t.Fatalf("page0 ProfilesPage = %+v, want cursor", page0.Profiles.Items)
 	}
 
 	// Following profilesPage.nextCursor with include=profiles (omitting destinations)
 	// continues cleanly because destinations only bind the registrations filter hash.
-	wPage1 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&profilesLimit=1&profilesCursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
+	wPage1 := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&profilesLimit=1&profilesCursor="+page0.Profiles.NextCursor, "", "", "same-origin")
 	if wPage1.Code != http.StatusOK {
 		t.Fatalf("page1 = %d %s", wPage1.Code, wPage1.Body.String())
 	}
@@ -825,15 +825,15 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wPage1.Body.Bytes(), &page1); err != nil {
 		t.Fatal(err)
 	}
-	if page1.ProfilesPage == nil || page1.ProfilesPage.HasMore || page1.ProfilesPage.Partial {
-		t.Fatalf("page1 ProfilesPage = %+v, want hasMore=false partial=false", page1.ProfilesPage)
+	if page1.Profiles.Items == nil || (page1.Profiles.NextCursor != "") || page1.ProfilesPartial {
+		t.Fatalf("page1 ProfilesPage = %+v, want hasMore=false partial=false", page1.Profiles.Items)
 	}
-	if len(page1.Profiles) != 1 || page1.Profiles[0].Name != "podinfo" {
-		t.Fatalf("page1 profiles = %+v, want [podinfo]", page1.Profiles)
+	if len(page1.Profiles.Items) != 1 || page1.Profiles.Items[0].Name != "podinfo" {
+		t.Fatalf("page1 profiles = %+v, want [podinfo]", page1.Profiles.Items)
 	}
 
 	// A cursor from a different filter hash restarts from page 0.
-	wReset := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&namespaces=fleet&profilesLimit=1&profilesCursor="+page0.ProfilesPage.NextCursor, "", "", "same-origin")
+	wReset := serveSveltosGet(h, "/api/sveltos/overview?include=profiles&namespaces=fleet&profilesLimit=1&profilesCursor="+page0.Profiles.NextCursor, "", "", "same-origin")
 	if wReset.Code != http.StatusOK {
 		t.Fatalf("reset = %d %s", wReset.Code, wReset.Body.String())
 	}
@@ -841,8 +841,8 @@ func TestSveltosOverviewDestinationsProfilesContinuationAndResetMetadata(t *test
 	if err := json.Unmarshal(wReset.Body.Bytes(), &resetOv); err != nil {
 		t.Fatal(err)
 	}
-	if resetOv.ProfilesPage == nil || resetOv.ProfilesPage.Partial || resetOv.ProfilesPage.Total != 2 || len(resetOv.Profiles) != 1 || resetOv.Profiles[0].Name != "alpha" {
-		t.Fatalf("reset ProfilesPage = %+v profiles=%+v, want restart from alpha", resetOv.ProfilesPage, resetOv.Profiles)
+	if resetOv.Profiles.Items == nil || resetOv.ProfilesPartial || resetOv.Profiles.Total != 2 || len(resetOv.Profiles.Items) != 1 || resetOv.Profiles.Items[0].Name != "alpha" {
+		t.Fatalf("reset ProfilesPage = %+v profiles=%+v, want restart from alpha", resetOv.Profiles.Items, resetOv.Profiles.Items)
 	}
 }
 

@@ -104,7 +104,7 @@ func PlanDeliveryEvidenceForScope(
 
 // PlanDeliveryEvidenceForCluster computes the secondary evidence namespaces
 // required to evaluate delivery on target across profiles.
-func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
+func PlanDeliveryEvidenceForCluster(target Ref, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
 	return PlanDeliveryEvidenceForClusterScope(target, profiles, nil)
 }
 
@@ -113,7 +113,7 @@ func PlanDeliveryEvidenceForCluster(target ClusterRef, profiles []*unstructured.
 // visible active rollout wave-holder namespaces so the cluster page agrees with
 // the unscoped profile page without probing hidden namespaces.
 func PlanDeliveryEvidenceForClusterScope(
-	target ClusterRef,
+	target Ref,
 	profiles []*unstructured.Unstructured,
 	targetAllowed func(ns string) bool,
 ) DeliveryEvidencePlan {

@@ -10,7 +10,7 @@ import {
   normalizeFluxKustomization,
   summarizeGitOpsRows,
 } from './GitOpsTableView'
-import { SVELTOS_CLUSTER_GROUP, sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
+import { SVELTOS_CLUSTER_GROUP, sveltosOverviewToGitOpsRow, type SveltosProfileSummary } from './sveltos-display'
 
 describe('GitOps board rows for Argo CD and Flux', () => {
   it('resolves Flux Kustomization and HelmRelease source URLs using sourceRef.namespace', () => {
@@ -237,7 +237,7 @@ describe('Flux sources from the Hub and mode counts', () => {
 })
 
 describe('sveltosOverviewToGitOpsRow', () => {
-  const canaryConfig: SveltosProfileOverview = {
+  const canaryConfig: SveltosProfileSummary = {
     kind: 'ClusterProfile',
     namespace: '',
     name: 'canary-config',
@@ -248,7 +248,7 @@ describe('sveltosOverviewToGitOpsRow', () => {
     pauseAnnotationPresent: false,
     pauseState: 'active',
     maxUpdate: '1',
-    source: { referencedCount: 1, label: '1 ConfigMap/Secret' },
+    source: { label: '1 ConfigMap/Secret' },
     delivery: {
       scope: 'all',
       bucket: 'failed',

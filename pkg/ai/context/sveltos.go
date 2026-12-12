@@ -11,32 +11,9 @@ import (
 
 // SveltosProfileSummary holds compact Sveltos profile delivery fields attached
 // to ClusterProfile and Profile rows by MCP list_resources.
-type SveltosProfileSummary struct {
-	SyncMode   string                 `json:"syncMode"`
-	Paused     bool                   `json:"paused"`
-	PauseState sveltos.PauseState     `json:"pauseState"`
-	Delivery   sveltos.DeliveryRollup `json:"delivery"`
-	Partial    bool                   `json:"partial,omitempty"`
-}
 
 // SveltosClusterSummary holds compact Sveltos cluster connection and delivery
 // rollup fields attached to SveltosCluster rows by MCP list_resources.
-type SveltosClusterSummary struct {
-	Ready                  *bool                   `json:"ready,omitempty"`
-	Disconnected           bool                    `json:"disconnected,omitempty"`
-	ConnectionStatus       string                  `json:"connectionStatus,omitempty"`
-	Reason                 string                  `json:"reason,omitempty"`
-	KubernetesVersion      string                  `json:"kubernetesVersion,omitempty"`
-	Paused                 bool                    `json:"paused,omitempty"`
-	PullMode               bool                    `json:"pullMode,omitempty"`
-	AgentLastReportTime    string                  `json:"agentLastReportTime,omitempty"`
-	ProfileCount           int                     `json:"profileCount"`
-	HealthEligibleProfiles int                     `json:"healthEligibleProfiles,omitempty"`
-	ProfilesPartial        bool                    `json:"profilesPartial,omitempty"`
-	UnevaluatedProfiles    int                     `json:"unevaluatedProfiles,omitempty"`
-	Delivery               *sveltos.DeliveryRollup `json:"delivery,omitempty"`
-	Partial                bool                    `json:"partial,omitempty"`
-}
 
 func stripSveltosInlineConfig(obj map[string]any) {
 	sveltos.StripInlineConfig(&unstructured.Unstructured{Object: obj})

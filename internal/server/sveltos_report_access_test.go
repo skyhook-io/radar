@@ -228,11 +228,11 @@ func TestProxyAuth_SveltosClusterReportAccessTiersInVisibleNamespace(t *testing.
 						}
 					}
 					if strings.Contains(path, "plan-overview") {
-						if len(detail.PlanOverview) != 1 || detail.PlanOverview[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview[0].Targets) != 2 {
-							t.Errorf("%s: plain-profile summary/report reader should see 1 action_outline plan group covering both targets, got %+v", path, detail.PlanOverview)
-						} else if !slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretObject) ||
-							!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldHelmValues) {
-							t.Errorf("%s: planOverview missing aggregated withheldReasons: %+v", path, detail.PlanOverview[0].WithheldReasons)
+						if len(detail.PlanOverview.Items) != 1 || detail.PlanOverview.Items[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview.Items[0].Targets.Items) != 2 {
+							t.Errorf("%s: plain-profile summary/report reader should see 1 action_outline plan group covering both targets, got %+v", path, detail.PlanOverview.Items)
+						} else if !slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldSecretObject) ||
+							!slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldHelmValues) {
+							t.Errorf("%s: planOverview missing aggregated withheldReasons: %+v", path, detail.PlanOverview.Items[0].WithheldReasons)
 						}
 					}
 				default:
@@ -513,11 +513,11 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 				if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
 					t.Fatalf("decode ProfileDetail: %v", err)
 				}
-				if len(detail.PlanOverview) != 1 ||
-					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) ||
-					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretObject) ||
-					!slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldHelmValues) {
-					t.Errorf("secret-source summary reader must see 1 merged plan group with aggregated withheldReasons, got %+v", detail.PlanOverview)
+				if len(detail.PlanOverview.Items) != 1 ||
+					!slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) ||
+					!slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldSecretObject) ||
+					!slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldHelmValues) {
+					t.Errorf("secret-source summary reader must see 1 merged plan group with aggregated withheldReasons, got %+v", detail.PlanOverview.Items)
 				}
 			}
 		}
@@ -573,11 +573,11 @@ func TestProxyAuth_SveltosClusterReportSecretSourceAndFailClosed(t *testing.T) {
 		if err := json.Unmarshal(wPlan.Body.Bytes(), &detail); err != nil {
 			t.Fatalf("decode ProfileDetail: %v", err)
 		}
-		if len(detail.PlanOverview) != 1 || detail.PlanOverview[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview[0].Targets) != 2 {
-			t.Fatalf("full report reader on secret-prof should see 1 action_outline plan group for both targets, got %+v", detail.PlanOverview)
+		if len(detail.PlanOverview.Items) != 1 || detail.PlanOverview.Items[0].GroupingBasis != sveltos.PlanGroupBasisActionOutline || len(detail.PlanOverview.Items[0].Targets.Items) != 2 {
+			t.Fatalf("full report reader on secret-prof should see 1 action_outline plan group for both targets, got %+v", detail.PlanOverview.Items)
 		}
-		if slices.Contains(detail.PlanOverview[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) {
-			t.Fatalf("full report reader should not have secret_source_profile withheld reason: %+v", detail.PlanOverview[0].WithheldReasons)
+		if slices.Contains(detail.PlanOverview.Items[0].WithheldReasons, sveltos.WithheldSecretSourceProfile) {
+			t.Fatalf("full report reader should not have secret_source_profile withheld reason: %+v", detail.PlanOverview.Items[0].WithheldReasons)
 		}
 		wEv := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/secret-prof?include=evidence", "report-viewer", "", "same-origin")
 		if evBody := wEv.Body.String(); wEv.Code != http.StatusOK || !strings.Contains(evBody, secretDiffA) || !strings.Contains(evBody, secretErrMsg) {

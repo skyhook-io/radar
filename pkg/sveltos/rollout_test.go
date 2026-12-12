@@ -10,8 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func spokeRef(name string) ClusterRef {
-	return ClusterRef{
+func spokeRef(name string) Ref {
+	return Ref{
 		Group:     ClusterGroup,
 		Kind:      "SveltosCluster",
 		Namespace: "fleet",
@@ -683,7 +683,7 @@ func TestCAPIV1Beta1WaitingTargetStaysEligibleForRollout(t *testing.T) {
 	// Selector explanation still stays conservative for pre-v1beta2 CAPI clusters.
 	exp := ExplainTargeting(TargetingInput{
 		Profile:             profile,
-		Cluster:             ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
+		Cluster:             Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi-wait"},
 		Registration:        regWait,
 		SiblingProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
 	})

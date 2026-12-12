@@ -6,7 +6,7 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   type SveltosClusterDetail,
-  type SveltosClusterRef,
+  type SveltosRef,
 } from './sveltos-display'
 import type { SveltosClusterDetailHost } from './sveltos-host-adapter'
 import { SveltosClusterDetailView } from './SveltosClusterDetailView'
@@ -16,7 +16,7 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre data-testid="code-viewer">{code}</pre>,
 }))
 
-const targetRef: SveltosClusterRef = {
+const targetRef: SveltosRef = {
   group: SVELTOS_CLUSTER_GROUP,
   kind: 'SveltosCluster',
   namespace: 'fleet',
@@ -45,23 +45,16 @@ function makeClusterDetail(overrides: Partial<SveltosClusterDetail> = {}): Svelt
         counts: { total: 2, delivered: 1, failed: 1 },
       },
     },
-    profiles: [
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'podinfo',
-        state: 'failed',
-        reason: 'Helm upgrade failed',
-        summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-prod-eks' },
+        profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+        delivery: { ref: targetRef, state: 'failed', reason: 'Helm upgrade failed', summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-prod-eks' } },
       },
       {
-        kind: 'Profile',
-        namespace: 'fleet',
-        name: 'team-a',
-        state: 'delivered',
+        profile: { kind: 'Profile', namespace: 'fleet', name: 'team-a' },
+        delivery: { ref: targetRef, state: 'delivered' },
       },
-    ],
-    profilesTotal: 2,
+    ], total: 2 },
     coverage: {},
     ...overrides,
   }
@@ -74,11 +67,11 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
     clustersBackHref: '/gitops?view=clusters',
     onNavigateClustersBack: vi.fn(),
     resolveResourceLink: vi.fn((resource) => ({
-      href: `/c/spoke-1/resources/${resource.kind}/${resource.namespace ?? '_'}/${resource.name}`,
+      href: `/c/spoke-1/resources/${resource.ref.kind}/${resource.ref.namespace ?? '_'}/${resource.ref.name}`,
       onClick: vi.fn(),
     })),
     resolveChartLink: vi.fn((chart) => ({
-      href: `/c/spoke-1/helm/${chart.releaseNamespace}/${chart.releaseName}`,
+      href: `/c/spoke-1/helm/${chart.storageNamespace}/${chart.releaseName}`,
       onClick: vi.fn(),
     })),
     resolveDetailLink: vi.fn((target) => ({
@@ -95,24 +88,20 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
       data: enabled
         ? {
             ...makeClusterDetail(),
-            applied: [
+            applied: { items: [
               {
-                kind: 'ClusterProfile' as const,
-                namespace: '',
-                name: 'podinfo',
-                state: 'recorded' as const,
-                resources: [{ group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo', deploymentType: 'Remote' as const }],
-                charts: [{ releaseNamespace: 'edge', releaseName: 'podinfo', chartVersion: '6.7.0' }],
+                profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'podinfo' },
+                appliedState: 'recorded' as const,
+                resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' as const }], total: 1 },
+                charts: { items: [{ storageNamespace: 'edge',  releaseName: 'podinfo', chartVersion: '6.7.0' }], total: 1 },
               },
               {
-                kind: 'Profile' as const,
-                namespace: 'fleet',
-                name: 'empty-prof',
-                state: 'recorded' as const,
-                resources: [],
-                charts: [],
+                profile: { kind: 'Profile' as const, namespace: 'fleet', name: 'empty-prof' },
+                appliedState: 'recorded' as const,
+                resources: { items: [], total: 0 },
+                charts: { items: [], total: 0 },
               },
-            ],
+            ], total: 2 },
           }
         : undefined,
     })),
@@ -123,7 +112,7 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
         verdict: 'match' as const,
         recorded: 'match' as const,
         reason: 'Matched env=prod',
-        checks: [],
+        checks: { items: [], total: 0 },
       },
     })),
     useClusterNonTargeting: vi.fn(() => ({
@@ -131,15 +120,13 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
       loaded: true,
       total: 1,
       items: [{
-        kind: 'ClusterProfile' as const,
-        namespace: '',
-        name: 'staging-only',
+        profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'staging-only' },
         explanation: {
           ref: targetRef,
           verdict: 'noMatch' as const,
           recorded: 'noMatch' as const,
           reason: 'Label env=staging did not match',
-          checks: [],
+          checks: { items: [], total: 0 },
         },
       }],
     })),
@@ -163,7 +150,7 @@ describe('SveltosClusterDetailView', () => {
                 ref: targetRef,
                 state: 'failed',
                 features: [{ featureID: 'Helm', status: 'Failed', failing: true, failureMessage: 'Helm upgrade failed' }],
-                applied: { state: 'recorded', resources: [], charts: [] },
+                applied: { appliedState: 'recorded',  resources: { items: [], total: 0 }, charts: { items: [], total: 0 } },
               },
             }
           : {}
@@ -253,8 +240,7 @@ describe('SveltosClusterDetailView', () => {
           warnings: ['drift_active'],
         },
       },
-      profiles: [{ kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'delivered', hasDrift: true }],
-      profilesTotal: 1,
+      profiles: { items: [{ profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: targetRef, state: 'delivered', hasDrift: true },     }], total: 1 },
     })
 
     const host = document.createElement('div')
@@ -281,6 +267,7 @@ describe('SveltosClusterDetailView', () => {
 
   it('labels cluster profile state chips as counting shown rows when truncated, and uses lower-bound counts when partial and untruncated', async () => {
     const truncatedDetail = makeClusterDetail({
+ profiles: { ...makeClusterDetail().profiles, total: 5 },
       registration: {
         ...makeClusterDetail().registration,
         profileCount: 5,
@@ -297,8 +284,6 @@ describe('SveltosClusterDetailView', () => {
           counts: { total: 5, failed: 3, delivered: 2 },
         },
       },
-      profilesTotal: 5,
-      profilesTruncated: true,
     })
 
     const host = document.createElement('div')
@@ -325,8 +310,6 @@ describe('SveltosClusterDetailView', () => {
           profileCount: 2,
           profilesPartial: true,
         },
-        profilesTotal: 2,
-        profilesTruncated: false,
       })
       await act(async () => {
         root.render(<SveltosClusterDetailView target={targetRef} detail={partialUntruncated} host={makeHost()} />)
@@ -372,9 +355,9 @@ describe('SveltosClusterDetailView', () => {
             alignedWithApply: 'predatesApply',
           },
         },
-        profiles: [
+        profiles: { items: [
           {
-            ...makeClusterDetail().profiles[0],
+            ...makeClusterDetail().profiles.items[0],
             workloadHealth: {
               level: 'unhealthy',
               label: 'Unhealthy',
@@ -384,14 +367,14 @@ describe('SveltosClusterDetailView', () => {
             },
           },
           {
-            ...makeClusterDetail().profiles[1],
+            ...makeClusterDetail().profiles.items[1],
             workloadHealth: {
               level: 'healthy',
               label: 'Healthy',
               checked: 1,
             },
           },
-        ],
+        ], total: 2 },
       })
 
       await act(async () => {

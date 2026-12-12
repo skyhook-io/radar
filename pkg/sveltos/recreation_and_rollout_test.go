@@ -1,6 +1,7 @@
 package sveltos
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 		tgt.LastApplied != "" || len(tgt.HelmTargets) != 0 {
 		t.Fatalf("profile detail historical target = %+v, want non-Delivered + historical + notDeployed + empty lastApplied/helmTargets", tgt)
 	}
-	if tgt.Applied == nil || !tgt.Applied.Historical || len(tgt.Applied.Resources) != 1 {
+	if tgt.Applied == nil || !tgt.Applied.Historical || len(tgt.Applied.Resources.Items) != 1 {
 		t.Fatalf("profile detail historical applied = %+v, want historical=true with inspectable resources", tgt.Applied)
 	}
 	if pd.Delivery.Counts.Delivered != 0 || pd.Delivery.Counts.HealthEligible != 0 {
@@ -106,7 +107,7 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 	// applied group kept inspectable as historical.
 	cd, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
-		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "uid-B"},
+		Target:                     Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "uid-B"},
 		Registration:               regB,
 		RolloutRegistrations:       []*unstructured.Unstructured{regB},
 		ClusterProfiles:            []*unstructured.Unstructured{profB},
@@ -122,14 +123,14 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cd.Profiles) != 1 || cd.Profiles[0].State == StateDelivered || !cd.Profiles[0].Historical || cd.Profiles[0].LastApplied != "" {
-		t.Fatalf("cluster detail profiles = %+v, want 1 non-Delivered historical profile", cd.Profiles)
+	if len(cd.Profiles.Items) != 1 || cd.Profiles.Items[0].Delivery.State == StateDelivered || !cd.Profiles.Items[0].Delivery.Historical || cd.Profiles.Items[0].Delivery.LastApplied != "" {
+		t.Fatalf("cluster detail profiles = %+v, want 1 non-Delivered historical profile", cd.Profiles.Items)
 	}
 	if cd.Registration.HealthEligibleProfiles != 0 || (cd.Registration.Delivery != nil && cd.Registration.Delivery.Counts.Delivered != 0) {
 		t.Fatalf("cluster detail registration rollup = %+v, want 0 delivered and 0 healthEligible", cd.Registration)
 	}
-	if len(cd.Applied) != 1 || !cd.Applied[0].Historical || len(cd.Applied[0].Resources) != 1 {
-		t.Fatalf("cluster detail applied = %+v, want 1 historical applied group with inspectable resources", cd.Applied)
+	if len(cd.Applied.Items) != 1 || !cd.Applied.Items[0].Historical || len(cd.Applied.Items[0].Resources.Items) != 1 {
+		t.Fatalf("cluster detail applied = %+v, want 1 historical applied group with inspectable resources", cd.Applied.Items)
 	}
 
 	// 3. Overview / Clusters board: neither profile nor cluster row reports Delivered or HealthEligible.
@@ -150,23 +151,23 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.Delivered != 0 || ov.Profiles[0].Delivery.Counts.HealthEligible != 0 || !ov.Profiles[0].Partial {
-		t.Fatalf("overview profile = %+v, want delivered=0 healthEligible=0 partial=true", ov.Profiles)
+	if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Delivery.Counts.Delivered != 0 || ov.Profiles.Items[0].Delivery.Counts.HealthEligible != 0 || !ov.Profiles.Items[0].Partial {
+		t.Fatalf("overview profile = %+v, want delivered=0 healthEligible=0 partial=true", ov.Profiles.Items)
 	}
-	if len(ov.Registrations) != 1 || ov.Registrations[0].HealthEligibleProfiles != 0 || (ov.Registrations[0].Delivery != nil && ov.Registrations[0].Delivery.Counts.Delivered != 0) {
-		t.Fatalf("overview registration = %+v, want delivered=0 healthEligible=0", ov.Registrations)
+	if len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].HealthEligibleProfiles != 0 || (ov.Registrations.Items[0].Delivery != nil && ov.Registrations.Items[0].Delivery.Counts.Delivered != 0) {
+		t.Fatalf("overview registration = %+v, want delivered=0 healthEligible=0", ov.Registrations.Items)
 	}
 
 	// 4. Applied batch agrees: historical + notDeployed + empty LastApplied + inspectable resources.
 	appRes := ResolveAppliedBatch(AppliedBatchInput{
-		Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: AppliedProfileRef{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
+		Pairs:           []AppliedBatchPairRequest{{Target: tk, TargetUID: "uid-B", Profile: Ref{Kind: "ClusterProfile", Name: "app", UID: "cp-1"}}},
 		ClusterProfiles: []*unstructured.Unstructured{profB}, ClusterProfilesRead: allRead,
 		Summaries: []*unstructured.Unstructured{sumA}, SummariesRead: allRead,
 		SveltosClusters: []*unstructured.Unstructured{regB}, SveltosClustersRead: allRead,
 		Configurations: []*unstructured.Unstructured{cfgA}, ConfigurationsRead: allRead,
 	})
 	if len(appRes.Items) != 1 || !appRes.Items[0].Historical || appRes.Items[0].HealthEligibility != HealthEligibilityNotDeployed ||
-		appRes.Items[0].LastApplied != "" || len(appRes.Items[0].Resources) != 1 {
+		appRes.Items[0].LastApplied != "" || len(appRes.Items[0].Resources.Items) != 1 {
 		t.Fatalf("applied batch historical = %+v", appRes.Items)
 	}
 
@@ -195,7 +196,7 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 	if mt.State == StateDelivered || !mt.StaleRegistration || !mt.Historical || mt.HealthEligibility != HealthEligibilityNotDeployed || mt.LastApplied != "" || len(mt.HelmTargets) != 0 {
 		t.Fatalf("UID mismatch target = %+v, want non-Delivered + staleRegistration + historical + empty lastApplied/helmTargets", mt)
 	}
-	if mt.Applied == nil || !mt.Applied.Historical || len(mt.Applied.Resources) != 1 {
+	if mt.Applied == nil || !mt.Applied.Historical || len(mt.Applied.Resources.Items) != 1 {
 		t.Fatalf("UID mismatch applied = %+v, want historical=true with inspectable resources", mt.Applied)
 	}
 	if pdMismatch.Delivery.Counts.Delivered != 0 || !pdMismatch.Partial {
@@ -292,7 +293,7 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 
 	cdPaused, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
-		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
+		Target:                     Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
 		Registration:               prodReg,
 		RolloutRegistrations:       []*unstructured.Unstructured{pausedCanaryReg, prodReg},
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
@@ -305,14 +306,14 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cdPaused.Profiles) != 1 || cdPaused.Profiles[0].State == StateWaiting {
-		t.Fatalf("cluster detail for prod behind paused canary = %+v, must not be waiting/halted", cdPaused.Profiles)
+	if len(cdPaused.Profiles.Items) != 1 || cdPaused.Profiles.Items[0].Delivery.State == StateWaiting {
+		t.Fatalf("cluster detail for prod behind paused canary = %+v, must not be waiting/halted", cdPaused.Profiles.Items)
 	}
 
 	// 3. Unavailable holder registration: omit inferred waiting/halted attribution.
 	cdUnv, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
-		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
+		Target:                     Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod", UID: "u-prod"},
 		Registration:               prodReg,
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
 		Summaries:                  []*unstructured.Unstructured{failedCanarySum},
@@ -324,8 +325,8 @@ func TestPausedCanaryReleasesRolloutWaveSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cdUnv.Profiles) != 1 || cdUnv.Profiles[0].State == StateWaiting {
-		t.Fatalf("cluster detail with unavailable wave holder = %+v, must omit inferred waiting/halted", cdUnv.Profiles)
+	if len(cdUnv.Profiles.Items) != 1 || cdUnv.Profiles.Items[0].Delivery.State == StateWaiting {
+		t.Fatalf("cluster detail with unavailable wave holder = %+v, must omit inferred waiting/halted", cdUnv.Profiles.Items)
 	}
 }
 
@@ -367,8 +368,8 @@ func TestFailedAttemptDoesNotAdvanceLastAppliedClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ov.Profiles[0].Delivery.LastApplied != "" {
-		t.Fatalf("overview LastApplied on failed attempt = %q, want empty", ov.Profiles[0].Delivery.LastApplied)
+	if ov.Profiles.Items[0].Delivery.LastApplied != "" {
+		t.Fatalf("overview LastApplied on failed attempt = %q, want empty", ov.Profiles.Items[0].Delivery.LastApplied)
 	}
 
 	// Repeated failure after earlier deployed inventory: ProfileDetail uses inventory timestamp, never failure timestamp.
@@ -460,7 +461,7 @@ func TestSelectedTargetNeverWidensProfileListScope(t *testing.T) {
 	if withSel.Targets.Total != 1 || len(withSel.Targets.Items) != 1 || withSel.Targets.Items[0].Ref.Name != "p1" {
 		t.Fatalf("selectedTarget widened ordinary list: %+v", withSel.Targets)
 	}
-	if withSel.StateCounts != withoutSel.StateCounts || withSel.Delivery.Counts != withoutSel.Delivery.Counts {
+	if !reflect.DeepEqual(withSel.StateCounts, withoutSel.StateCounts) || withSel.Delivery.Counts != withoutSel.Delivery.Counts {
 		t.Fatalf("selectedTarget altered counts: with=%+v without=%+v", withSel.StateCounts, withoutSel.StateCounts)
 	}
 	if withSel.SelectedTarget == nil || withSel.SelectedTarget.Membership != MembershipActive ||
@@ -560,7 +561,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 		tgtB.HealthEligibility != HealthEligibilityNotDeployed || tgtB.Reason == "" {
 		t.Fatalf("deleted spoke-b = %+v, want historical non-delivered notDeployed with reason", tgtB)
 	}
-	if tgtB.Applied == nil || !tgtB.Applied.Historical || len(tgtB.Applied.Resources) != 1 {
+	if tgtB.Applied == nil || !tgtB.Applied.Historical || len(tgtB.Applied.Resources.Items) != 1 {
 		t.Fatalf("deleted spoke-b applied = %+v, want historical=true with recorded resources", tgtB.Applied)
 	}
 	if pdDeleted.Delivery.Certainty == DeliveryCertaintyExact || !pdDeleted.Partial {
@@ -569,7 +570,7 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 
 	cdDeleted, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
-		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		Target:                     Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
 		RegistrationState:          RegistrationNotRegistered,
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
 		Summaries:                  []*unstructured.Unstructured{sumA, sumB},
@@ -584,14 +585,14 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cdDeleted.Profiles) != 1 || cdDeleted.Profiles[0].State == StateDelivered || !cdDeleted.Profiles[0].Historical {
-		t.Fatalf("deleted cluster detail profiles = %+v, want 1 historical non-delivered profile", cdDeleted.Profiles)
+	if len(cdDeleted.Profiles.Items) != 1 || cdDeleted.Profiles.Items[0].Delivery.State == StateDelivered || !cdDeleted.Profiles.Items[0].Delivery.Historical {
+		t.Fatalf("deleted cluster detail profiles = %+v, want 1 historical non-delivered profile", cdDeleted.Profiles.Items)
 	}
 	if !cdDeleted.Registration.Partial || cdDeleted.Registration.Delivery == nil || cdDeleted.Registration.Delivery.Certainty == DeliveryCertaintyExact {
 		t.Fatalf("deleted cluster detail registration = %+v, want partial rollup", cdDeleted.Registration)
 	}
-	if len(cdDeleted.Applied) != 1 || !cdDeleted.Applied[0].Historical || len(cdDeleted.Applied[0].Resources) != 1 {
-		t.Fatalf("deleted cluster detail applied = %+v, want historical=true with recorded resources", cdDeleted.Applied)
+	if len(cdDeleted.Applied.Items) != 1 || !cdDeleted.Applied.Items[0].Historical || len(cdDeleted.Applied.Items[0].Resources.Items) != 1 {
+		t.Fatalf("deleted cluster detail applied = %+v, want historical=true with recorded resources", cdDeleted.Applied.Items)
 	}
 
 	// 2. Denied registration read in team-b (team-a covered): scoped rollup for team-b is partial/lowerBound,
@@ -613,9 +614,9 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ovScopedB.Profiles) != 1 || ovScopedB.Profiles[0].Delivery.Certainty == DeliveryCertaintyExact ||
-		ovScopedB.Profiles[0].Delivery.Certainty != DeliveryCertaintyLowerBound || !ovScopedB.Profiles[0].Partial {
-		t.Fatalf("scoped overview for unread registration team-b = %+v, want partial + lowerBound", ovScopedB.Profiles)
+	if len(ovScopedB.Profiles.Items) != 1 || ovScopedB.Profiles.Items[0].Delivery.Certainty == DeliveryCertaintyExact ||
+		ovScopedB.Profiles.Items[0].Delivery.Certainty != DeliveryCertaintyLowerBound || !ovScopedB.Profiles.Items[0].Partial {
+		t.Fatalf("scoped overview for unread registration team-b = %+v, want partial + lowerBound", ovScopedB.Profiles.Items)
 	}
 
 	ovScopedA, err := BuildOverview(OverviewInput{
@@ -634,15 +635,15 @@ func TestMissingRegistrationEvidenceGuardsExactDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ovScopedA.Profiles) != 1 ||
-		ovScopedA.Profiles[0].Delivery.Certainty != DeliveryCertaintyExact || ovScopedA.Profiles[0].Partial {
-		t.Fatalf("scoped overview for verified registration team-a = %+v, want complete + exact + partial=false", ovScopedA.Profiles)
+	if len(ovScopedA.Profiles.Items) != 1 ||
+		ovScopedA.Profiles.Items[0].Delivery.Certainty != DeliveryCertaintyExact || ovScopedA.Profiles.Items[0].Partial {
+		t.Fatalf("scoped overview for verified registration team-a = %+v, want complete + exact + partial=false", ovScopedA.Profiles.Items)
 	}
 
 	// 3. Registration rollup for unread registration team-b marks Partial=true and CoverageStatus=partial.
 	cdUnreadable, err := BuildClusterDetail(ClusterDetailInput{
 		Context:                    "mgmt",
-		Target:                     ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
+		Target:                     Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "team-b", Name: "spoke-b"},
 		RegistrationState:          RegistrationUnreadable,
 		ClusterProfiles:            []*unstructured.Unstructured{cp},
 		Summaries:                  []*unstructured.Unstructured{sumA, sumB},

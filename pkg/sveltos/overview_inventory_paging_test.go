@@ -288,15 +288,15 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOverview(unscoped): %v", err)
 	}
-	if len(unscoped.Profiles) != 4 {
-		t.Fatalf("unscoped profiles = %d, want 4", len(unscoped.Profiles))
+	if len(unscoped.Profiles.Items) != 4 {
+		t.Fatalf("unscoped profiles = %d, want 4", len(unscoped.Profiles.Items))
 	}
-	if unscoped.Counts.AttentionProfiles != 2 {
-		t.Fatalf("unscoped attentionProfiles = %d, want 2 (podinfo failed + guardrails-next wouldConflict)", unscoped.Counts.AttentionProfiles)
+	if countSveltosAttentionProfiles(unscoped.Profiles.Items) != 2 {
+		t.Fatalf("unscoped attentionProfiles = %d, want 2 (podinfo failed + guardrails-next wouldConflict)", countSveltosAttentionProfiles(unscoped.Profiles.Items))
 	}
 
-	byName := map[string]ProfileOverview{}
-	for _, p := range unscoped.Profiles {
+	byName := map[string]ProfileSummary{}
+	for _, p := range unscoped.Profiles.Items {
 		byName[p.Name] = p
 	}
 	if byName["podinfo"].Delivery.Bucket != DeliveryBucketFailed || !slices.Contains(byName["podinfo"].Delivery.Warnings, WarningRolloutHalted) {
@@ -314,7 +314,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 		t.Fatalf("unscoped cert-manager delivery = %+v", byName["cert-manager"].Delivery)
 	}
 
-	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}.Key()
+	prodKey := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "prod-eks"}.Key()
 	scoped, err := BuildOverview(OverviewInput{
 		Context:         "cl_mgmt_us",
 		Installed:       new(true),
@@ -330,15 +330,15 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOverview(scoped): %v", err)
 	}
-	if len(scoped.Profiles) != 3 {
-		t.Fatalf("scoped prod-eks profiles = %d, want 3 (experimental-flags excluded)", len(scoped.Profiles))
+	if len(scoped.Profiles.Items) != 3 {
+		t.Fatalf("scoped prod-eks profiles = %d, want 3 (experimental-flags excluded)", len(scoped.Profiles.Items))
 	}
-	if scoped.Counts.AttentionProfiles != 1 {
-		t.Fatalf("scoped attentionProfiles = %d, want 1 (guardrails-next wouldConflict)", scoped.Counts.AttentionProfiles)
+	if countSveltosAttentionProfiles(scoped.Profiles.Items) != 1 {
+		t.Fatalf("scoped attentionProfiles = %d, want 1 (guardrails-next wouldConflict)", countSveltosAttentionProfiles(scoped.Profiles.Items))
 	}
 
-	scopedByName := map[string]ProfileOverview{}
-	for _, p := range scoped.Profiles {
+	scopedByName := map[string]ProfileSummary{}
+	for _, p := range scoped.Profiles.Items {
 		scopedByName[p.Name] = p
 	}
 
@@ -347,8 +347,8 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 		gn.Delivery.State != StateWouldConflict || gn.Delivery.Counts.WouldConflict != 1 || gn.Delivery.Counts.HealthEligible != 0 {
 		t.Fatalf("scoped guardrails-next delivery = %+v", gn.Delivery)
 	}
-	if gn.ProfileContext != nil {
-		t.Fatalf("scoped guardrails-next should not emit profileContext: %+v", gn.ProfileContext)
+	if gn.ProfileTotalTargets != 0 || len(gn.ProfileRolloutHaltedBy) != 0 || gn.ProfileRolloutPartial {
+		t.Fatalf("scoped guardrails-next should not emit profileContext: %+v", gn)
 	}
 
 	pi := scopedByName["podinfo"]
@@ -356,14 +356,13 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 		pi.Delivery.Counts.Total != 1 || pi.Delivery.Counts.Delivered != 1 || pi.Delivery.Counts.HealthEligible != 1 {
 		t.Fatalf("scoped podinfo delivery = %+v", pi.Delivery)
 	}
-	if pi.ProfileContext == nil || !pi.ProfileContext.RolloutHalted ||
-		len(pi.ProfileContext.RolloutHaltedBy) != 1 || pi.ProfileContext.RolloutHaltedBy[0].Name != "staging-onprem" ||
-		pi.ProfileContext.WaitingTargets != 1 || pi.ProfileContext.TotalTargets != 3 || pi.ProfileContext.Partial {
-		t.Fatalf("scoped podinfo profileContext = %+v", pi.ProfileContext)
+	if len(pi.ProfileRolloutHaltedBy) != 1 || pi.ProfileRolloutHaltedBy[0].Name != "staging-onprem" ||
+		pi.ProfileWaitingTargets != 1 || pi.ProfileTotalTargets != 3 || pi.ProfileRolloutPartial {
+		t.Fatalf("scoped podinfo profileContext = %+v", pi)
 	}
 
 	cm := scopedByName["cert-manager"]
-	if cm.Delivery.Bucket != DeliveryBucketDelivered || cm.Delivery.Counts.Delivered != 1 || cm.ProfileContext != nil {
+	if cm.Delivery.Bucket != DeliveryBucketDelivered || cm.Delivery.Counts.Delivered != 1 || cm.ProfileTotalTargets != 0 || len(cm.ProfileRolloutHaltedBy) != 0 || cm.ProfileRolloutPartial {
 		t.Fatalf("scoped cert-manager = %+v", cm)
 	}
 }
@@ -393,8 +392,8 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	scProd := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "visible-ns", "prod-eks", nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
 	scEdge := makeTestUnstructured(testClusterAPIVersion, "SveltosCluster", "visible-ns", "edge-pull", nil, nil, map[string]any{"ready": true, "connectionStatus": "Healthy"})
 
-	prodKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "prod-eks"}.Key()
-	edgeKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "edge-pull"}.Key()
+	prodKey := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "prod-eks"}.Key()
+	edgeKey := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-ns", Name: "edge-pull"}.Key()
 
 	// Case 1: caller can only see visible-ns (secret-ns is hidden).
 	scoped, err := BuildOverview(OverviewInput{
@@ -413,14 +412,14 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	if err != nil {
 		t.Fatalf("BuildOverview(hidden): %v", err)
 	}
-	if len(scoped.Profiles) != 1 {
-		t.Fatalf("scoped profiles = %d, want 1", len(scoped.Profiles))
+	if len(scoped.Profiles.Items) != 1 {
+		t.Fatalf("scoped profiles = %d, want 1", len(scoped.Profiles.Items))
 	}
 	wire, _ := json.Marshal(scoped)
 	if strings.Contains(string(wire), "secret-ns") || strings.Contains(string(wire), "secret-spoke") {
 		t.Fatalf("overview leaked hidden target into response: %s", wire)
 	}
-	if pc := scoped.Profiles[0].ProfileContext; pc != nil {
+	if pc := scoped.Profiles.Items[0]; pc.ProfileTotalTargets != 0 || len(pc.ProfileRolloutHaltedBy) != 0 || pc.ProfileRolloutPartial {
 		t.Fatalf("profileContext = %+v, want nil when wave evidence is incomplete", pc)
 	}
 
@@ -446,7 +445,7 @@ func TestScopedProfileContextWithholdsHiddenAndUnreadableRegistrations(t *testin
 	if strings.Contains(string(wireSplit), "secret-spoke") {
 		t.Fatalf("profileContext leaked registration ref from namespace without registration visibility: %s", wireSplit)
 	}
-	if pcSplit := splitRegs.Profiles[0].ProfileContext; pcSplit != nil {
+	if pcSplit := splitRegs.Profiles.Items[0]; pcSplit.ProfileTotalTargets != 0 || len(pcSplit.ProfileRolloutHaltedBy) != 0 || pcSplit.ProfileRolloutPartial {
 		t.Fatalf("splitRegs profileContext = %+v, want nil when wave holder registration is unreadable", pcSplit)
 	}
 }
@@ -481,8 +480,8 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(page1): %v", err)
 	}
-	if len(page1.Relations) != 3 || !page1.HasMore || page1.NextCursor == "" {
-		t.Fatalf("page1 paging = len=%d hasMore=%v next=%q", len(page1.Relations), page1.HasMore, page1.NextCursor)
+	if len(page1.Relations.Items) != 3 || (page1.Relations.NextCursor == "") {
+		t.Fatalf("page1 paging = len=%d hasMore=%v next=%q", len(page1.Relations.Items), (page1.Relations.NextCursor != ""), page1.Relations.NextCursor)
 	}
 
 	// Cursor from another route is rejected as ErrInvalidCursor.
@@ -497,8 +496,8 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	}
 
 	// Drain remaining pages and verify all memberships + verified coverage.
-	allRels := append([]JoinRelation(nil), page1.Relations...)
-	cursor := page1.NextCursor
+	allRels := append([]JoinRelation(nil), page1.Relations.Items...)
+	cursor := page1.Relations.NextCursor
 	for cursor != "" {
 		nextIn := baseIn
 		nextIn.Cursor = cursor
@@ -506,8 +505,8 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildJoinInventory(next): %v", err)
 		}
-		allRels = append(allRels, pg.Relations...)
-		cursor = pg.NextCursor
+		allRels = append(allRels, pg.Relations.Items...)
+		cursor = pg.Relations.NextCursor
 	}
 	var seenActive, seenCleanup, seenRemoval int
 	for _, r := range allRels {
@@ -535,7 +534,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(unverified): %v", err)
 	}
-	for _, r := range unverifiedPage.Relations {
+	for _, r := range unverifiedPage.Relations.Items {
 		if r.Verification.Status != JoinVerificationUnverified {
 			t.Fatalf("expected unverified relation when summariesRead misses namespace, got %+v", r)
 		}
@@ -543,19 +542,19 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 
 	// Changed query inputDigest restarts cleanly from page 0.
 	changedInput := baseIn
-	changedInput.Cursor = page1.NextCursor
+	changedInput.Cursor = page1.Relations.NextCursor
 	changedInput.InputDigest = "in-2"
 	restarted, err := BuildJoinInventory(changedInput)
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(changedInput): %v", err)
 	}
-	if len(restarted.Relations) != 3 || restarted.Relations[0] != page1.Relations[0] {
-		t.Fatalf("changed inputDigest did not restart from page 0: got %+v", restarted.Relations)
+	if len(restarted.Relations.Items) != 3 || restarted.Relations.Items[0] != page1.Relations.Items[0] {
+		t.Fatalf("changed inputDigest did not restart from page 0: got %+v", restarted.Relations.Items)
 	}
 
 	// Adding a new profile mid-scan continues forward past LastKey without stalling.
 	churnIn := baseIn
-	churnIn.Cursor = page1.NextCursor
+	churnIn.Cursor = page1.Relations.NextCursor
 	extraCP := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "zz-extra", nil,
 		map[string]any{"syncMode": "Continuous"},
 		map[string]any{"matchingClusters": []any{
@@ -568,8 +567,8 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(churn): %v", err)
 	}
-	if len(churnPage.Relations) == 0 || churnPage.Relations[0] == page1.Relations[0] {
-		t.Fatalf("churn continuation did not advance past page1: %+v", churnPage.Relations)
+	if len(churnPage.Relations.Items) == 0 || churnPage.Relations.Items[0] == page1.Relations.Items[0] {
+		t.Fatalf("churn continuation did not advance past page1: %+v", churnPage.Relations.Items)
 	}
 
 	// Byte budget forces page split even with a large Limit.
@@ -580,8 +579,8 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory(byteCap): %v", err)
 	}
-	if len(capped.Relations) < 1 || len(capped.Relations) >= 10 || !capped.HasMore || capped.NextCursor == "" {
-		t.Fatalf("byte-capped join-inventory = len=%d hasMore=%v next=%q", len(capped.Relations), capped.HasMore, capped.NextCursor)
+	if len(capped.Relations.Items) < 1 || len(capped.Relations.Items) >= 10 || (capped.Relations.NextCursor == "") {
+		t.Fatalf("byte-capped join-inventory = len=%d hasMore=%v next=%q", len(capped.Relations.Items), (capped.Relations.NextCursor != ""), capped.Relations.NextCursor)
 	}
 }
 
@@ -625,10 +624,10 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory: %v", err)
 	}
-	if len(inv.Relations) != 2 {
-		t.Fatalf("relations = %+v, want 2 (active + concurrent cleanup)", inv.Relations)
+	if len(inv.Relations.Items) != 2 {
+		t.Fatalf("relations = %+v, want 2 (active + concurrent cleanup)", inv.Relations.Items)
 	}
-	for _, rel := range inv.Relations {
+	for _, rel := range inv.Relations.Items {
 		if rel.RegistrationUID != "uid-A" {
 			t.Fatalf("relation %s stamped live UID %q instead of recorded uid-A", rel.Membership, rel.RegistrationUID)
 		}
@@ -637,7 +636,7 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 		}
 	}
 
-	selKey := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-recreated"}.Key()
+	selKey := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-recreated"}.Key()
 	det, err := BuildProfileDetail(ProfileDetailInput{
 		Context:         "mgmt",
 		Profile:         cp,
@@ -701,16 +700,16 @@ func TestOverviewContiguousRegistrationPrefixAndOversizedRow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildOverview(cur=%q): %v", cur, err)
 		}
-		for _, r := range ov.Registrations {
+		for _, r := range ov.Registrations.Items {
 			drained = append(drained, r.Ref.Name)
 		}
-		if ov.RegistrationsPage == nil || !ov.RegistrationsPage.HasMore {
+		if ov.Registrations.Items == nil || (ov.Registrations.NextCursor == "") {
 			break
 		}
-		if len(ov.Registrations) == 0 {
+		if len(ov.Registrations.Items) == 0 {
 			t.Fatal("non-terminal page returned 0 registrations")
 		}
-		cur = ov.RegistrationsPage.NextCursor
+		cur = ov.Registrations.NextCursor
 	}
 	want := []string{"a-large", "b-small", "c-small"}
 	if fmt.Sprint(drained) != fmt.Sprint(want) {
@@ -762,7 +761,7 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p1): %v", err)
 	}
-	if len(p1.Targets.Items) != 2 || !p1.Targets.HasMore || p1.Targets.NextCursor == "" || p1.Targets.PageReset {
+	if len(p1.Targets.Items) != 2 || (p1.Targets.NextCursor == "") || p1.Targets.Reset {
 		t.Fatalf("p1 targets = %+v", p1.Targets)
 	}
 
@@ -777,7 +776,7 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(p2): %v", err)
 	}
-	if len(p2.Targets.Items) != 1 || p2.Targets.HasMore || p2.Targets.PageReset {
+	if len(p2.Targets.Items) != 1 || (p2.Targets.NextCursor != "") || p2.Targets.Reset {
 		t.Fatalf("p2 targets = %+v", p2.Targets)
 	}
 
@@ -794,7 +793,7 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(pReset): %v", err)
 	}
-	if !pReset.Targets.PageReset || len(pReset.Targets.Items) != 2 {
+	if !pReset.Targets.Reset || len(pReset.Targets.Items) != 2 {
 		t.Fatalf("pReset targets = %+v, want pageReset=true len=2", pReset.Targets)
 	}
 
@@ -808,45 +807,45 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	}{
 		{
 			name:           "active",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-3"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-3"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipActive,
 		},
 		{
 			name:           "cleanup",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-cleanup"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-cleanup"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipCleanup,
 		},
 		{
 			name:           "removalPreview",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-removed"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-removed"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipRemovalPreview,
 		},
 		{
 			name:           "notTargeted",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-matched"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-matched"}.Key(),
 			summariesRead:  testCompleteScope(),
 			wantMembership: MembershipNotTargeted,
 		},
 		{
 			name:           "unverified_visible_ns",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-unread", Name: "c-unread"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "visible-unread", Name: "c-unread"}.Key(),
 			summariesRead:  testNamespaceScope("fleet"),
 			targetAllowed:  func(ns string) bool { return ns == "fleet" || ns == "visible-unread" },
 			wantMembership: MembershipUnverified,
 		},
 		{
 			name:           "hidden_ns_unverified_regardless_of_existence",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-1"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-1"}.Key(),
 			summariesRead:  testNamespaceScope("other"),
 			targetAllowed:  func(ns string) bool { return ns == "other" },
 			wantMembership: MembershipUnverified,
 		},
 		{
 			name:           "hidden_ns_absent_key_same_unverified_result",
-			target:         ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-existed"}.Key(),
+			target:         Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "never-existed"}.Key(),
 			summariesRead:  testNamespaceScope("other"),
 			targetAllowed:  func(ns string) bool { return ns == "other" },
 			wantMembership: MembershipUnverified,
@@ -910,8 +909,8 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage1): %v", err)
 	}
-	if len(capPage1.Cleanup) != MaxInlineCleanupRecords || !capPage1.CleanupTruncated || capPage1.CleanupTotal != 205 {
-		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v", len(capPage1.Cleanup), capPage1.CleanupTotal, capPage1.CleanupTruncated)
+	if len(capPage1.Cleanup.Items) != MaxInlineCleanupRecords || !capPage1.Cleanup.Truncated() || capPage1.Cleanup.Total != 205 {
+		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v", len(capPage1.Cleanup.Items), capPage1.Cleanup.Total, capPage1.Cleanup.Truncated())
 	}
 	if len(capPage1.RemovalPreviews.Items) != 50 || capPage1.RemovalPreviews.Total != 60 || capPage1.RemovalPreviews.NextCursor == "" {
 		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews.Items), capPage1.RemovalPreviews.Total, (capPage1.RemovalPreviews.NextCursor != ""), capPage1.RemovalPreviews.NextCursor)
@@ -928,8 +927,8 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 	if err != nil {
 		t.Fatalf("BuildProfileDetail(capPage2): %v", err)
 	}
-	if len(capPage2.Cleanup) != MaxInlineCleanupRecords || !capPage2.CleanupTruncated {
-		t.Fatalf("cleanup stays inline-capped at %d, got len=%d trunc=%v", MaxInlineCleanupRecords, len(capPage2.Cleanup), capPage2.CleanupTruncated)
+	if len(capPage2.Cleanup.Items) != MaxInlineCleanupRecords || !capPage2.Cleanup.Truncated() {
+		t.Fatalf("cleanup stays inline-capped at %d, got len=%d trunc=%v", MaxInlineCleanupRecords, len(capPage2.Cleanup.Items), capPage2.Cleanup.Truncated())
 	}
 	if len(capPage2.RemovalPreviews.Items) != 10 || capPage2.RemovalPreviews.NextCursor != "" {
 		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews.Items), (capPage2.RemovalPreviews.NextCursor != ""), capPage2.RemovalPreviews.NextCursor)
@@ -981,23 +980,23 @@ func TestBuildJoinInventorySessionGenAndCompletenessDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("p1: %v", err)
 	}
-	if p1.SessionGen != "adm-42" || p1.InventoryDigest == "" || !p1.HasMore || p1.NextCursor == "" {
+	if p1.SessionGen != "adm-42" || p1.InventoryDigest == "" || (p1.Relations.NextCursor == "") {
 		t.Fatalf("p1 = %+v, want sessionGen=adm-42, non-empty inventoryDigest, hasMore=true", p1)
 	}
 	// Cursor must not embed sessionGen.
-	if cur, err := DecodePageCursor(p1.NextCursor, CursorRouteJoinInventory); err != nil || cur.LastKey == "" {
+	if cur, err := DecodePageCursor(p1.Relations.NextCursor, CursorRouteJoinInventory); err != nil || cur.LastKey == "" {
 		t.Fatalf("cursor decode = %+v (%v)", cur, err)
 	}
 
 	// Stable page 2 keeps the same InventoryDigest.
 	p2In := baseIn
-	p2In.Cursor = p1.NextCursor
+	p2In.Cursor = p1.Relations.NextCursor
 	p2, err := BuildJoinInventory(p2In)
 	if err != nil {
 		t.Fatalf("p2: %v", err)
 	}
-	if p2.InventoryDigest != p1.InventoryDigest || p2.HasMore {
-		t.Fatalf("p2 digest=%q want %q (hasMore=%v)", p2.InventoryDigest, p1.InventoryDigest, p2.HasMore)
+	if p2.InventoryDigest != p1.InventoryDigest || (p2.Relations.NextCursor != "") {
+		t.Fatalf("p2 digest=%q want %q (hasMore=%v)", p2.InventoryDigest, p1.InventoryDigest, (p2.Relations.NextCursor != ""))
 	}
 
 	// Inserting an earlier relation ("alpha" < "beta") before the seek key changes InventoryDigest so Hub detects an incomplete drain.

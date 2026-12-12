@@ -10,7 +10,7 @@ import {
   sveltosPauseLabel,
   sveltosSyncModeLabel,
   type SveltosClusterDrawerFacts,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosProfileDrawerFacts,
   type SveltosSummaryDrawerFacts,
 } from '../../gitops/sveltos-display'
@@ -26,7 +26,7 @@ export function SveltosTargetLink({
   target,
   onNavigate,
 }: {
-  target: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>
+  target: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>
   onNavigate?: Navigate
 }) {
   return (
@@ -74,9 +74,8 @@ export function SveltosProfileRenderer({
         : 'Nothing applied')
     : (facts.modeNote && facts.modeNote.text !== syncModeLabel ? facts.modeNote.text : undefined)
 
-  const sourceSummaryLabel = facts.sourceSummary?.label
-    || (facts.sourceSummary && facts.sourceSummary.count > 0
-      ? `${pluralize(facts.sourceSummary.count, 'source')}${facts.sourceSummary.kinds?.length ? ` (${facts.sourceSummary.kinds.join(', ')})` : ''}`
+  const sourceSummaryLabel = (facts.source?.count
+      ? `${pluralize(facts.source.count, 'source')}${facts.source.kinds?.length ? ` (${facts.source.kinds.join(', ')})` : ''}`
       : undefined)
 
   const glance = (
@@ -232,8 +231,8 @@ export function SveltosClusterRenderer({
     (facts.ready === true && facts.connectionStatus === 'Down') ||
     (facts.ready === false && facts.connectionStatus === 'Healthy')
 
-  const alerts = facts.failureMessage && isUnhealthyConnection ? (
-    <AlertBanner variant="error" className="mb-0" title="Sveltos reported a cluster failure" message={facts.failureMessage} />
+  const alerts = facts.reason && isUnhealthyConnection ? (
+    <AlertBanner variant="error" className="mb-0" title="Sveltos reported a cluster failure" message={facts.reason} />
   ) : undefined
 
   const modeLabel = facts.pullMode ? 'Pull mode' : 'Push mode'
@@ -263,9 +262,9 @@ export function SveltosClusterRenderer({
           }
         />
       </SveltosTileGrid>
-      {facts.failureMessage && !isUnhealthyConnection && (
+      {facts.reason && !isUnhealthyConnection && (
         <p className="text-xs text-theme-text-tertiary whitespace-pre-wrap break-words">
-          Last reported failure: {facts.failureMessage}
+          Last reported failure: {facts.reason}
         </p>
       )}
     </div>

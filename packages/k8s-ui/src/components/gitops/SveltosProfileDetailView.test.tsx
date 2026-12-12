@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosProfileDetail,
   type SveltosTargetDetail,
 } from './sveltos-display'
@@ -17,14 +17,14 @@ vi.mock('../ui/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre data-testid="code-viewer">{code}</pre>,
 }))
 
-const spokeA: SveltosClusterRef = {
+const spokeA: SveltosRef = {
   group: SVELTOS_CLUSTER_GROUP,
   kind: 'SveltosCluster',
   namespace: 'fleet',
   name: 'spoke-a',
 }
 
-const spokeB: SveltosClusterRef = {
+const spokeB: SveltosRef = {
   group: SVELTOS_CLUSTER_GROUP,
   kind: 'SveltosCluster',
   namespace: 'fleet',
@@ -61,7 +61,7 @@ function makeProfileDetail(overrides: Partial<SveltosProfileDetail> = {}): Svelt
     maxUpdate: '1',
     tier: 100,
     dependsOn: ['platform-base'],
-    source: { referencedCount: 2, label: '1 Helm chart · 1 ConfigMap/Secret' },
+    source: {  label: '1 Helm chart · 1 ConfigMap/Secret' },
     delivery: {
       scope: 'all',
       bucket: 'failed',
@@ -76,12 +76,12 @@ function makeProfileDetail(overrides: Partial<SveltosProfileDetail> = {}): Svelt
       warnings: ['rollout_halted'],
       rolloutHaltedBy: [spokeA],
     },
-    stateCounts: { total: 2, delivered: 1, failed: 1, waiting: 1 },
+    stateCounts: {  delivered: 1, failed: 1, waiting: 1 },
     specSummary: {
-      policyRefs: [{ kind: 'ConfigMap', namespace: 'ops', name: 'podinfo-cfg' }],
+      policyRefs: { items: [{ kind: 'ConfigMap', namespace: 'ops', name: 'podinfo-cfg' }], total: 1 },
     },
-    targets: { items: targets, total: 2, limit: 50, hasMore: false, pageReset: false },
-    cleanup: [],
+    targets: { items: targets, total: 2,   },
+    cleanup: { items: [], total: 0 },
     removalPreviews: { items: [], total: 0 },
     coverage: {},
     ...overrides,
@@ -93,11 +93,11 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
     backHref: '/gitops',
     onNavigateBack: vi.fn(),
     resolveResourceLink: vi.fn((resource) => ({
-      href: `/resources/${resource.kind}/${resource.namespace ?? '_'}/${resource.name}`,
+      href: `/resources/${resource.ref.kind}/${resource.ref.namespace ?? '_'}/${resource.ref.name}`,
       onClick: vi.fn(),
     })),
     resolveChartLink: vi.fn((chart) => ({
-      href: `/helm/${chart.releaseNamespace}/${chart.releaseName}`,
+      href: `/helm/${chart.storageNamespace}/${chart.releaseName}`,
       onClick: vi.fn(),
     })),
     resolveDetailLink: vi.fn((target) => ({
@@ -118,7 +118,7 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
         verdict: 'noMatch' as const,
         recorded: 'noMatch' as const,
         reason: 'Label env=prod did not match',
-        checks: [],
+        checks: { items: [], total: 0 },
       },
     })),
     ...overrides,
@@ -128,7 +128,7 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
 describe('SveltosProfileDetailView', () => {
   it.each([
     {
-      spec: { clusterSelector: { matchLabels: { env: 'demo' } }, clusterRefs: [spokeA], setRefs: ['edge'] },
+      spec: { clusterSelector: { matchLabels: { items: [{ key: "env", value: 'demo' }], total: 1 } }, clusterRefs: { items: [spokeA], total: 1 }, setRefs: { items: ['edge'], total: 1 } },
       truncated: undefined,
       targets: 'env=demo · 1 cluster ref · Set: edge',
     },
@@ -216,9 +216,9 @@ describe('SveltosProfileDetailView', () => {
           target: {
             ...detail.targets.items[0],
             applied: {
-              state: 'recorded',
-              resources: [{ group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo', deploymentType: 'Remote' }],
-              charts: [{ releaseNamespace: 'edge', releaseName: 'podinfo', chartVersion: '6.7.0' }],
+              appliedState: 'recorded',
+              resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' }], total: 1 },
+              charts: { items: [{ storageNamespace: 'edge',  releaseName: 'podinfo', chartVersion: '6.7.0' }], total: 1 },
             },
           },
         }
@@ -314,7 +314,7 @@ describe('SveltosProfileDetailView', () => {
         certainty: 'exact',
         counts: { total: 1, wouldConflict: 1 },
       },
-      stateCounts: { total: 1, wouldConflict: 1 },
+      stateCounts: {  wouldConflict: 1 },
     })
     const onSelectTarget = vi.fn()
     const profileHost = makeHost({
@@ -325,9 +325,8 @@ describe('SveltosProfileDetailView', () => {
               groupingBasis: 'action_outline',
               previewState: 'wouldConflict',
               summary: '1 conflict',
-              entries: [{ source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'ops', name: 'guardrails' } }],
-              targets: [spokeA],
-              targetsTotal: 1,
+              entries: { items: [{ source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'ops', name: 'guardrails' } }], total: 1 },
+              targets: { items: [spokeA], total: 1 },
             }]
           : undefined,
       }),
@@ -397,13 +396,10 @@ describe('SveltosProfileDetailView', () => {
         certainty: 'lowerBound',
         counts: { total: 1, failed: 1 },
       },
-      stateCounts: { total: 1, failed: 1, attention: 1 },
+      stateCounts: {  failed: 1, },
       targets: {
         items: [makeProfileDetail().targets.items[0]],
         total: 1,
-        limit: 50,
-        hasMore: false,
-        pageReset: false,
       },
     })
 

@@ -24,17 +24,14 @@ import {
   sveltosTargetApiKey,
   sveltosTargetParam,
   sveltosHeaderLink,
-  type SveltosProfileOverview,
+  type SveltosProfileSummary,
 } from './sveltos-display'
 
 describe('sveltos-display', () => {
   it('preserves observed health with partial coverage when eligibility is unknown', () => {
     const row = {
-      kind: 'ClusterProfile',
-      namespace: '',
-      name: 'platform',
-      state: 'unknown',
-      healthEligibility: 'unknown',
+      profile: { kind: 'ClusterProfile', namespace: '', name: 'platform' },
+      delivery: { ref: { kind: 'SveltosCluster', name: 'spoke-a' }, state: 'unknown', healthEligibility: 'unknown' },
     } as const
     expect(sveltosProfileOnClusterWorkloadHealth(row)).toMatchObject({ level: 'unknown', coverageStatus: 'partial' })
     expect(sveltosProfileOnClusterWorkloadHealth({
@@ -57,7 +54,7 @@ describe('sveltos-display', () => {
     expect(sveltosRollupSyncBucket('noTargets')).toBe('NoTargets')
     expect(sveltosRollupSyncBucket('unknown')).toBe('Unknown')
 
-    const makeOverview = (overrides: Partial<SveltosProfileOverview>): SveltosProfileOverview => ({
+    const makeOverview = (overrides: Partial<SveltosProfileSummary>): SveltosProfileSummary => ({
       kind: 'ClusterProfile',
       namespace: '',
       name: 'platform',
@@ -66,7 +63,7 @@ describe('sveltos-display', () => {
       paused: false,
       pauseAnnotationPresent: false,
       pauseState: 'active',
-      source: { referencedCount: 1, label: '1 Helm chart' },
+      source: {  label: '1 Helm chart' },
       delivery: {
         scope: 'all',
         bucket: 'delivered',
@@ -189,8 +186,8 @@ describe('sveltos-display', () => {
   })
 
   it('reads per-state counts and pause labels from derived wire fields', () => {
-    expect(sveltosDeliveryCountForState({ total: 5, failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'notStarted')).toBe(2)
-    expect(sveltosDeliveryCountForState({ total: 5, dryRun: 1 }, 'dryRun')).toBe(1)
+    expect(sveltosDeliveryCountForState({ failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'notStarted')).toBe(2)
+    expect(sveltosDeliveryCountForState({ dryRun: 1 }, 'dryRun')).toBe(1)
     expect(sveltosPauseLabel('paused')).toBe('Paused')
     expect(sveltosPauseLabel('suspended')).toBe('Suspended')
     expect(sveltosPauseLabel('suspended', 'Suspended')).toBe('Suspended')
@@ -245,21 +242,21 @@ describe('sveltos-display', () => {
       ready: true,
       disconnected: false,
       connectionStatus: 'Healthy',
-      failureMessage: 'Previous timeout',
+      reason: 'Previous timeout',
     })).toEqual({ label: 'Connected', severity: 'success', level: 'healthy', known: true })
 
     expect(sveltosClusterConnectionStatus({
       ready: false,
       disconnected: true,
       connectionStatus: 'Down',
-      failureMessage: 'API unreachable',
+      reason: 'API unreachable',
     })).toEqual({ label: 'Disconnected', severity: 'error', level: 'unhealthy', known: true })
 
     expect(sveltosClusterConnectionStatus({
       ready: false,
       disconnected: true,
       connectionStatus: 'Healthy',
-      failureMessage: 'Waiting for readiness',
+      reason: 'Waiting for readiness',
     })).toEqual({ label: 'Not ready', severity: 'error', level: 'unhealthy', known: true })
   })
 })
@@ -268,6 +265,7 @@ describe('sveltosHeaderLink', () => {
   it('resolves Go-provided structured detailTarget and detailLabel across all five Sveltos drawer fact shapes', () => {
     expect(sveltosHeaderLink({
       cluster: {
+        ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         disconnected: false,
         paused: false,
         pullMode: false,
@@ -289,13 +287,13 @@ describe('sveltosHeaderLink', () => {
 
     expect(sveltosHeaderLink({
       summary: {
+        target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         paused: false,
         features: [],
         detailTarget: {
           group: SVELTOS_CONFIG_GROUP,
           kind: 'ClusterProfile',
           name: 'podinfo',
-          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         },
         detailLabel: 'Open profile on this cluster',
       },
@@ -306,11 +304,11 @@ describe('sveltosHeaderLink', () => {
 
     expect(sveltosHeaderLink({
       report: {
+        target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         detailTarget: {
           group: SVELTOS_CONFIG_GROUP,
           kind: 'ClusterProfile',
           name: 'podinfo',
-          target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
         },
         detailLabel: 'Open plan on this cluster',
       },

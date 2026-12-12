@@ -128,14 +128,14 @@ func EvaluateManagers(in ManagersInput) ([]ManagerMatch, bool) {
 				continue
 			}
 			matches = append(matches, ManagerMatch{
-				Profile: ObjectRef{
+				Profile: Ref{
 					Group:     ConfigGroup,
 					Kind:      profile.GetKind(),
 					Namespace: profile.GetNamespace(),
 					Name:      profile.GetName(),
 					UID:       string(profile.GetUID()),
 				},
-				ClusterSummary: ObjectRef{
+				ClusterSummary: Ref{
 					Group:     ConfigGroup,
 					Kind:      "ClusterSummary",
 					Namespace: sum.GetNamespace(),

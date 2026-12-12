@@ -64,7 +64,7 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
     pauseAnnotationPresent: false,
     pauseState: 'active',
     tier: 100,
-    source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+    source: {  label: '1 referenced ConfigMap/Secret' },
     delivery: {
       scope: 'all',
       bucket: 'delivered',
@@ -76,18 +76,15 @@ function makeDetail(overrides: Partial<SveltosProfileDetail> = {}): SveltosProfi
       certainty: 'exact',
       counts: { total: 1, delivered: 1 },
     },
-    stateCounts: { total: 1, delivered: 1 },
+    stateCounts: {  delivered: 1 },
     specSummary: {
-      policyRefs: [{ kind: 'ConfigMap', name: 'platform-cm' }],
+      policyRefs: { items: [{ kind: 'ConfigMap', name: 'platform-cm' }], total: 1 },
     },
     targets: {
       items: defaultItems,
       total: 1,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
-    cleanup: [],
+    cleanup: { items: [], total: 0 },
     removalPreviews: { items: [], total: 0 },
     coverage: {
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -124,9 +121,6 @@ it.each([
         },
       ],
       total: 1,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
     relationships: {
       ownership: {
@@ -251,8 +245,8 @@ it.each([
         certainty: 'exact',
         counts: { total: 0 },
       },
-      stateCounts: { total: 0 },
-      targets: { items: [], total: 0, limit: 50, hasMore: false, pageReset: false },
+      stateCounts: { },
+      targets: { items: [], total: 0,   },
       specSummary: { suspensionReason: reason },
     }),
   )
@@ -306,13 +300,10 @@ it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTar
       return Response.json(makeDetail({
         name: 'canary-config',
         delivery: canaryDelivery,
-        stateCounts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+        stateCounts: {  failed: 1, notStarted: 1, },
         targets: {
           items: [spokeB],
           total: 2,
-          limit: 50,
-          hasMore: false,
-          pageReset: false,
         },
         selectedTarget: { ref: spokeB.ref, membership: 'active', target: spokeB },
       }))
@@ -320,14 +311,11 @@ it('renders EKS-shaped canary-config detail, supports cursor paging, selectedTar
     return Response.json(makeDetail({
       name: 'canary-config',
       delivery: canaryDelivery,
-      stateCounts: { total: 2, failed: 1, notStarted: 1, attention: 1 },
+      stateCounts: {  failed: 1, notStarted: 1, },
       targets: {
         items: [spokeA],
         total: 2,
-        limit: 50,
-        hasMore: true,
         nextCursor: 'cur-page-2',
-        pageReset: false,
       },
       selectedTarget: { ref: spokeB.ref, membership: 'active', target: spokeB },
       envelopeTruncated: ['specSummary.clusterSelector.matchLabels', 'annotations'],
@@ -500,14 +488,11 @@ it('disables paging while a target filter shows placeholder data', async () => {
         certainty: 'exact',
         counts: { total: 12, failed: 1, delivered: 11 },
       },
-      stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      stateCounts: {  failed: 1, delivered: 11, },
       targets: {
         items: pageTargets,
         total: 2,
-        limit: 50,
-        hasMore: pageIdx === 0,
         nextCursor: pageIdx === 0 ? 'cur-1' : undefined,
-        pageReset: false,
       },
     })))
   }))
@@ -553,13 +538,10 @@ it('disables paging while a target filter shows placeholder data', async () => {
         certainty: 'exact',
         counts: { total: 12, failed: 1, delivered: 11 },
       },
-      stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+      stateCounts: {  failed: 1, delivered: 11, },
       targets: {
         items: [makeTarget('spoke-a', 'failed', 'test failure')],
         total: 1,
-        limit: 50,
-        hasMore: false,
-        pageReset: false,
       },
     })))
   } finally {
@@ -587,7 +569,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
       certainty: 'exact',
       counts: { total: 2, dryRun: 2 },
     },
-    stateCounts: { total: 2, dryRun: 2 },
+    stateCounts: {  dryRun: 2 },
     targets: {
       items: [
         {
@@ -604,22 +586,18 @@ it('fetches target evidence on expand, links only Local applied resources, and l
         },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
   const dryOverview: SveltosProfileDetail = {
     ...dryDetail,
-    planOverview: [
+    planOverview: { items: [
       {
         groupingBasis: 'action_outline',
         summary: '1 update',
-        entries: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }],
-        targets: [targetRef, { ...targetRef, name: 'spoke-b' }],
-        targetsTotal: 2,
+        entries: { items: [{ source: 'resources', action: 'Update', ref: { kind: 'ConfigMap', namespace: 'apps', name: 'quotas' } }], total: 1 },
+        targets: { items: [targetRef, { ...targetRef, name: 'spoke-b' }], total: 2 },
       },
-    ],
+    ], total: 1 },
     planUnavailableCount: 0,
   }
   const spokeAWithPlan = {
@@ -629,8 +607,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
       detail: 'full' as const,
       previewState: 'changes' as const,
       summary: '1 update',
-      entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }],
-      entriesTotal: 1,
+      entries: { items: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'quotas' }, diff: '--- a\n+++ b\n' }], total: 1 },
     },
   }
   const dryTargetEvidence: SveltosProfileDetail = {
@@ -744,10 +721,10 @@ it.each([
       certainty: 'exact',
       counts: { total: targetCount, delivered: targetCount },
     },
-    stateCounts: { total: targetCount, delivered: targetCount },
+    stateCounts: {  delivered: targetCount },
     hasClusterPausedTarget,
     hasNonRetriableFailure,
-    specSummary: { suspensionReason: suspension, clusterSelector: { matchLabels: { env: 'demo' } } },
+    specSummary: { suspensionReason: suspension, clusterSelector: { matchLabels: { items: [{ key: "env", value: 'demo' }], total: 1 } } },
     relationships: {},
   })
 
@@ -992,7 +969,7 @@ it('does not send include=plan-overview or include=evidence while capabilities a
       certainty: 'exact',
       counts: { total: 2, dryRun: 2 },
     },
-    stateCounts: { total: 2, dryRun: 2 },
+    stateCounts: {  dryRun: 2 },
     targets: {
       items: [
         {
@@ -1009,9 +986,6 @@ it('does not send include=plan-overview or include=evidence while capabilities a
         },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
 
@@ -1073,15 +1047,11 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
         },
       ],
       total: 1,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
   const candidatesDetail: SveltosProfileDetail = {
     ...detail,
-    explainCandidates: [{ ...targetRef, name: 'spoke-b' }],
-    explainCandidatesTotal: 1,
+    explainCandidates: { items: [{ ...targetRef, name: 'spoke-b' }], total: 1 },
     coverage: {
       ...detail.coverage,
       sveltosclusters: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -1089,17 +1059,17 @@ it('fetches candidate registrations and ?explain= lazily on Why-not disclosure a
   }
   const explainedDetail: SveltosProfileDetail = {
     ...detail,
-    targeting: [
+    targeting: { items: [
       {
         ref: { ...targetRef, name: 'spoke-b' },
         verdict: 'noMatch',
         reason: 'ClusterSet tier-1 did not select this cluster',
         recorded: 'noMatch',
-        checks: [
+        checks: { items: [
           { result: 'noMatch', kind: 'setRef', set: 'ClusterSet tier-1', text: 'ClusterSet tier-1 did not select this cluster' },
-        ],
+        ], total: 1 },
       },
-    ],
+    ], total: 1 },
   }
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -1303,12 +1273,10 @@ it('candidate filter input stays mounted and keeps focus across consecutive unca
   const detail = makeDetail()
   const initialCandidates: SveltosProfileDetail = {
     ...detail,
-    explainCandidates: Array.from({ length: 50 }, (_, i) => ({
+    explainCandidates: { items: Array.from({ length: 50 }, (_, i) => ({
       ...targetRef,
       name: `spoke-${String(i).padStart(2, '0')}`,
-    })),
-    explainCandidatesTotal: 60,
-    explainCandidatesTruncated: true,
+    })), total: 60 },
     coverage: {
       ...detail.coverage,
       sveltosclusters: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -1387,9 +1355,7 @@ it('candidate filter input stays mounted and keeps focus across consecutive unca
     await act(async () => {
       pendingResolvers.get('we')?.(Response.json({
         ...initialCandidates,
-        explainCandidates: [{ ...targetRef, name: 'west-99' }],
-        explainCandidatesTotal: 1,
-        explainCandidatesTruncated: false,
+        explainCandidates: { items: [{ ...targetRef, name: 'west-99' }], total: 1 },
       }))
     })
     await vi.waitFor(async () => {
@@ -1533,13 +1499,10 @@ it('issues one scoped fresh read after pause without sticky query hints, and sur
           certainty: 'exact',
           counts: { total: 12, failed: 1, delivered: 11 },
         },
-        stateCounts: { total: 12, failed: 1, delivered: 11, attention: 1 },
+        stateCounts: {  failed: 1, delivered: 11, },
         targets: {
           items,
           total: state === 'failed' ? 1 : 2,
-          limit: 50,
-          hasMore,
-          pageReset: false,
           nextCursor: hasMore ? 'cursor-page-2' : undefined,
         },
         relationships: {},
@@ -2060,7 +2023,7 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
       rolloutHaltedBy: [targetRef],
       warnings: ['rollout_halted', 'drift_active'],
     },
-    stateCounts: { total: 2, failed: 1, waiting: 1, attention: 1 },
+    stateCounts: {  failed: 1, waiting: 1, },
     targets: {
       items: [
         {
@@ -2079,9 +2042,6 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
         },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
 
@@ -2167,13 +2127,10 @@ it('renders persistent Rollout halted banner with clickable cluster pin, Open Cl
         certainty: 'exact',
         counts: { total: 0 },
       },
-      stateCounts: { total: 0 },
+      stateCounts: { },
       targets: {
         items: [],
         total: 0,
-        limit: 50,
-        hasMore: false,
-        pageReset: false,
       },
     }),
   )
@@ -2212,16 +2169,16 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
       warnings: ['rollout_halted'],
       lastApplied: '2026-12-06T11:00:00Z',
     },
-    stateCounts: { total: 2, failed: 1, waiting: 1, attention: 1 },
+    stateCounts: {  failed: 1, waiting: 1, },
     source: { repositoryURL: 'https://stefanprodan.github.io/podinfo', chartName: 'podinfo/podinfo', chartVersion: 'version set per cluster' },
     specSummary: {
-      helmCharts: [{
+      helmCharts: { items: [{
         repositoryName: 'podinfo',
         chartName: 'podinfo/podinfo',
         chartVersion: templateVersion,
         releaseNamespace: 'podinfo',
         releaseName: 'podinfo',
-      }],
+      }], total: 1 },
     },
     targets: {
       items: [
@@ -2241,9 +2198,6 @@ it('truncates long multi-line Rollout halted causes, omits tab-bar summary and t
         },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
 
@@ -2313,16 +2267,13 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       certainty: 'unknown',
       counts: { total: 2, unread: 2 },
     },
-    stateCounts: { total: 2, unknown: 2 },
+    stateCounts: {  unknown: 2 },
     targets: {
       items: [
         { ref: targetRef, state: 'unknown', features: [] },
         { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
   const partialFailDetail = makeDetail({
@@ -2340,16 +2291,13 @@ it('honors unknown and partial delivery counts in profile tiles without printing
       certainty: 'lowerBound',
       counts: { total: 2, failed: 1, unread: 1 },
     },
-    stateCounts: { total: 2, failed: 1, unknown: 1, attention: 1 },
+    stateCounts: {  failed: 1, unknown: 1, },
     targets: {
       items: [
         { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
         { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'unknown', features: [] },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
 
@@ -2436,16 +2384,13 @@ it('shows exact profile tile counts when every matched target was read despite e
       certainty: 'exact',
       counts: { total: 2, failed: 1, progressing: 1 },
     },
-    stateCounts: { total: 2, failed: 1, provisioning: 1, attention: 1 },
+    stateCounts: {  failed: 1, provisioning: 1, },
     targets: {
       items: [
         { ref: targetRef, state: 'failed', reason: 'chart missing', features: [] },
         { ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, state: 'provisioning', features: [] },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
 
@@ -2502,7 +2447,7 @@ it('shows neutral None headline on healthy profiles in the Needs attention tile 
         certainty: 'exact',
         counts: { total: 2, delivered: 2 },
       },
-      stateCounts: { total: 2, delivered: 2 },
+      stateCounts: {  delivered: 2 },
     }),
   )
   const markup = renderToStaticMarkup(
@@ -2539,7 +2484,7 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         counts: { total: 1, dryRun: 1 },
         lastApplied: '2026-12-06T11:00:00Z',
       },
-      stateCounts: { total: 1, dryRun: 1 },
+      stateCounts: {  dryRun: 1 },
       targets: {
         items: [
           {
@@ -2549,9 +2494,6 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
           },
         ],
         total: 1,
-        limit: 50,
-        hasMore: false,
-        pageReset: false,
       },
     }),
   )
@@ -2590,13 +2532,10 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
         counts: { total: 1, wouldConflict: 1 },
         warnings: ['would_conflict'],
       },
-      stateCounts: { total: 1, wouldConflict: 1, attention: 1 },
+      stateCounts: {  wouldConflict: 1, },
       targets: {
         items: [{ ref: targetRef, state: 'wouldConflict', features: [] }],
         total: 1,
-        limit: 50,
-        hasMore: false,
-        pageReset: false,
       },
     }),
   )
@@ -2630,7 +2569,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
       counts: { total: 2, wouldConflict: 2 },
       warnings: ['would_conflict'],
     },
-    stateCounts: { total: 2, wouldConflict: 2, attention: 2 },
+    stateCounts: {  wouldConflict: 2, },
     targets: {
       items: [
         {
@@ -2638,7 +2577,7 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
           modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
+          summaryRef: { kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
         {
@@ -2646,31 +2585,26 @@ it('keeps per-cluster plan rows collapsed when the summary card reports the same
           state: 'wouldConflict',
           reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
           modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
+          summaryRef: { kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
           features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
         },
       ],
       total: 2,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
   })
   const samePlanOverview = {
     ...dryConflictDetail,
-    planOverview: [
+    planOverview: { items: [
       {
         groupingBasis: 'action_outline',
         summary: '1 conflict · 2 creates',
-        entriesTotal: 1,
-        entries: [{ source: 'resources', action: 'Conflict', ref: { kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }],
-        targetsTotal: 2,
-        targets: [
+        entries: { items: [{ source: 'resources', action: 'Conflict', ref: { kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }], total: 1 },
+        targets: { items: [
           { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-        ],
+        ], total: 2 },
       },
-    ],
+    ], total: 1 },
     planUnavailableCount: 0,
   }
   const requests: string[] = []
@@ -2739,13 +2673,10 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
             certainty: 'exact',
             counts: { total: 2, delivered: 2 },
           },
-          stateCounts: { total: 2, delivered: 2 },
+          stateCounts: {  delivered: 2 },
           targets: {
             items: [makeTarget('spoke-old-1')],
             total: 2,
-            limit: 1,
-            hasMore: true,
-            pageReset: false,
             nextCursor: 'cursor-1',
           },
         }))
@@ -2754,11 +2685,9 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
         return Response.json(makeDetail({
           name: 'reset-profile',
           targets: {
+            reset: true,
             items: [makeTarget('spoke-fresh-1')],
             total: 2,
-            limit: 1,
-            hasMore: true,
-            pageReset: true,
             nextCursor: 'cursor-2',
           },
         }))
@@ -2768,9 +2697,6 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
         targets: {
           items: [makeTarget('spoke-fresh-2')],
           total: 2,
-          limit: 1,
-          hasMore: false,
-          pageReset: false,
         },
       }))
     }
@@ -2837,8 +2763,7 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
       detail: 'full' as const,
       previewState: 'changes' as const,
       summary: '1 delete',
-      entries: [{ source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'old-2' } }],
-      entriesTotal: 1,
+      entries: { items: [{ source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'old-2' } }], total: 1 },
     },
   }
   const baseDetail = makeDetail({
@@ -2858,9 +2783,6 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     targets: {
       items: [makeDryTarget('active-1')],
       total: 1,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
     removalPreviews: { items: [rm1], total: 2, nextCursor: 'rm-cur-2' },
     relationships: {},
@@ -2871,7 +2793,7 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     const url = new URL(String(input), 'http://radar.example')
     requests.push(url.pathname + url.search)
     if (url.searchParams.get('include') === 'plan-overview') {
-      return Response.json({ ...baseDetail, planOverview: [], planUnavailableCount: 0 })
+      return Response.json({ ...baseDetail, planOverview: { items: [], total: 0 }, planUnavailableCount: 0 })
     }
     if (url.searchParams.get('include') === 'evidence') {
       return Response.json({

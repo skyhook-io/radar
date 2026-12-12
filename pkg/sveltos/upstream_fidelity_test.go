@@ -546,8 +546,8 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildProfileDetail: %v", err)
 	}
-	if len(detail.Cleanup) != 0 {
-		t.Fatalf("DryRun removal preview leaked into Cleanup: %+v", detail.Cleanup)
+	if len(detail.Cleanup.Items) != 0 {
+		t.Fatalf("DryRun removal preview leaked into Cleanup: %+v", detail.Cleanup.Items)
 	}
 	if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Ref.Name != "spoke-a" {
 		t.Fatalf("Targets.Items = %+v, want [spoke-a] (dry-run removal preview belongs in RemovalPreviews)", detail.Targets.Items)
@@ -560,18 +560,18 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 	}
 	if spokeB == nil || !spokeB.Unmatched || spokeB.State != StateDryRun || spokeB.Plan == nil ||
 		(spokeB.Plan.Freshness != nil && spokeB.Plan.Freshness.Status == PlanFreshnessPreviousSpec) ||
-		len(spokeB.Plan.Pending) != 0 || spokeB.Plan.EntriesTotal != 1 ||
+		len(spokeB.Plan.Pending) != 0 || spokeB.Plan.Entries.Total != 1 ||
 		spokeB.Plan.ActionCounts == nil || spokeB.Plan.ActionCounts.Delete != 1 ||
-		len(spokeB.Plan.Entries) != 1 || spokeB.Plan.Entries[0].Action != "Delete" {
+		len(spokeB.Plan.Entries.Items) != 1 || spokeB.Plan.Entries.Items[0].Action != "Delete" {
 		t.Fatalf("spoke-b DryRun removal preview target = %+v", spokeB)
 	}
-	hasDeleteGroup := slices.ContainsFunc(detail.PlanOverview, func(g PlanGroup) bool {
-		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" &&
-			len(g.Entries) == 1 && g.Entries[0].Action == "Delete" &&
+	hasDeleteGroup := slices.ContainsFunc(detail.PlanOverview.Items, func(g PlanGroup) bool {
+		return len(g.Targets.Items) == 1 && g.Targets.Items[0].Name == "spoke-b" &&
+			len(g.Entries.Items) == 1 && g.Entries.Items[0].Action == "Delete" &&
 			(g.Freshness == nil || g.Freshness.Status != PlanFreshnessPreviousSpec)
 	})
 	if !hasDeleteGroup {
-		t.Fatalf("PlanOverview missing Delete group for spoke-b: %+v", detail.PlanOverview)
+		t.Fatalf("PlanOverview missing Delete group for spoke-b: %+v", detail.PlanOverview.Items)
 	}
 
 	// Window between clearClusterSummaryRefs and the DryRun report rewrite:
@@ -608,19 +608,19 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		staleSpokeB.Plan.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
 		t.Fatalf("stale Create report during removal window = %+v, want StateDryRun + Plan.Freshness.Status=previousSpec", staleSpokeB)
 	}
-	hasStaleGroup := slices.ContainsFunc(staleDetail.PlanOverview, func(g PlanGroup) bool {
-		return len(g.Targets) == 1 && g.Targets[0].Name == "spoke-b" &&
+	hasStaleGroup := slices.ContainsFunc(staleDetail.PlanOverview.Items, func(g PlanGroup) bool {
+		return len(g.Targets.Items) == 1 && g.Targets.Items[0].Name == "spoke-b" &&
 			g.Freshness != nil && g.Freshness.Status == PlanFreshnessPreviousSpec
 	})
 	if !hasStaleGroup {
-		t.Fatalf("PlanOverview did not mark stale Create report as previousSpec: %+v", staleDetail.PlanOverview)
+		t.Fatalf("PlanOverview did not mark stale Create report as previousSpec: %+v", staleDetail.PlanOverview.Items)
 	}
 
 	// Empty report after clearClusterSummaryRefs has no upstream freshness metadata,
 	// so it remains pending/unverified rather than reporting "No changes reported".
 	emptyRepB := repB.DeepCopy()
 	emptyRepB.Object["status"] = map[string]any{}
-	emptyPlan := ReadPlanWithOptions(profile, emptyRepB, &ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumB, ReadPlanOptions{Detail: PlanDetailFull})
+	emptyPlan := ReadPlanWithOptions(profile, emptyRepB, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumB, ReadPlanOptions{Detail: PlanDetailFull})
 	if emptyPlan.Summary != "Plan pending" {
 		t.Fatalf("empty removal report summary = %q, want %q", emptyPlan.Summary, "Plan pending")
 	}

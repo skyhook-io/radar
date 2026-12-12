@@ -54,7 +54,7 @@ func TestPlanDeliveryEvidenceAndForCluster(t *testing.T) {
 	})
 
 	t.Run("PlanDeliveryEvidenceForCluster includes visible active wave namespaces and skips hidden ones", func(t *testing.T) {
-		targetB := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "production", Name: "b"}
+		targetB := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "production", Name: "b"}
 		plan := PlanDeliveryEvidenceForCluster(targetB, []*unstructured.Unstructured{rolloutCP, dryCP})
 		if plan.SummaryAllNamespaces {
 			t.Fatalf("SummaryAllNamespaces = true, want false")

@@ -6,7 +6,7 @@ import {
   kindToPluralWithGroup,
   sveltosTargetParam,
   type SelectedResource,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosProfileDetailHost,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
@@ -117,10 +117,10 @@ export function SveltosProfileDetail({
       return {
         onClick: () =>
           onOpenResource({
-            kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
-            namespace: resource.namespace ?? '',
-            name: resource.name,
-            group: resource.group,
+            kind: kindToPluralWithGroup(resource.ref.kind, resource.ref.group ?? ''),
+            namespace: resource.ref.namespace ?? '',
+            name: resource.ref.name,
+            group: resource.ref.group,
           }),
       }
     },
@@ -141,8 +141,8 @@ export function SveltosProfileDetail({
         'this cluster runs a Radar that predates dry-run plans.',
       )
       return {
-        groups: overviewQuery.data?.planOverview,
-        omittedGroups: overviewQuery.data?.planOverviewOmittedGroups,
+        groups: overviewQuery.data?.planOverview?.items,
+        omittedGroups: overviewQuery.data?.planOverview && overviewQuery.data.planOverview.total - overviewQuery.data.planOverview.items.length,
         unavailableCount: overviewQuery.data?.planUnavailableCount,
         truncated: overviewQuery.data?.evidenceTruncated,
         loading: overviewQuery.isLoading,
@@ -186,11 +186,11 @@ export function SveltosProfileDetail({
         resourceNarrowedNotice(regCoverage) ??
         resourceCoverageNotice(capiCoverage, 'Cluster API clusters') ??
         resourceNarrowedNotice(capiCoverage)
-      const candidates = candidatesQuery.data?.explainCandidates ?? []
+      const candidates = candidatesQuery.data?.explainCandidates?.items ?? []
       return {
         candidates,
-        total: candidatesQuery.data?.explainCandidatesTotal ?? candidates.length,
-        truncated: candidatesQuery.data?.explainCandidatesTruncated,
+        total: candidatesQuery.data?.explainCandidates?.total ?? candidates.length,
+        truncated: (candidates.length < (candidatesQuery.data?.explainCandidates?.total ?? candidates.length)),
         coverageNotice,
         loading: candidatesQuery.isLoading && !candidatesQuery.data,
         filtering: candidatesQuery.isFetching && candidatesQuery.isPlaceholderData,
@@ -209,7 +209,7 @@ export function SveltosProfileDetail({
         enabled,
       })
       return {
-        explanation: explainQuery.data?.targeting?.[0],
+        explanation: explainQuery.data?.targeting?.items[0],
         loading: explainQuery.isLoading,
         error: explainQuery.error?.message,
         support: explainQuery.support,
@@ -241,7 +241,7 @@ export function SveltosProfileDetail({
       targetsTotal={detailQuery.targetsTotal}
       selectedTarget={selectedTarget}
       selectedTargetEnvelope={detail?.selectedTarget}
-      onSelectTarget={(ref: SveltosClusterRef) => {
+      onSelectTarget={(ref: SveltosRef) => {
         const next = new URLSearchParams(searchParams)
         next.set('target', sveltosTargetParam(ref))
         setSearchParams(next)

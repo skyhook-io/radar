@@ -9,9 +9,10 @@ import {
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
   sveltosClusterKey,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosConfigurationDrawerFacts,
   type SveltosReportDrawerFacts,
+  sveltosPageTruncated,
 } from '../../gitops/sveltos-display'
 import {
   SveltosAppliedList,
@@ -36,7 +37,7 @@ const K8S_VERSION_COMPARISON: Record<string, string> = {
   LessThanOrEqualTo: '≤',
 }
 
-function clusterRefFromObjectRef(ref: any, fallbackNamespace?: string): SveltosClusterRef | undefined {
+function clusterRefFromObjectRef(ref: any, fallbackNamespace?: string): SveltosRef | undefined {
   if (!ref || typeof ref !== 'object' || !ref.name) return undefined
   const kind = typeof ref.kind === 'string' && ref.kind ? ref.kind : 'SveltosCluster'
   const group = apiVersionToGroup(ref.apiVersion) || (kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP)
@@ -139,14 +140,14 @@ export function SveltosClusterConfigurationRenderer({
 
   const clusterRef = facts.target
   const hasStatus = Boolean(facts.hasStatus)
-  const groups = facts.groups ?? []
-  const populatedGroups = groups.filter(g => (g.resources?.length ?? 0) > 0 || (g.charts?.length ?? 0) > 0)
-  const emptyGroups = groups.filter(g => (g.resources?.length ?? 0) === 0 && (g.charts?.length ?? 0) === 0)
-  const totalResources = facts.resourcesTotal ?? groups.reduce((acc, g) => acc + (g.resourcesTotal ?? g.resources?.length ?? 0), 0)
-  const totalCharts = facts.chartsTotal ?? groups.reduce((acc, g) => acc + (g.chartsTotal ?? g.charts?.length ?? 0), 0)
-  const totalGroups = facts.groupsTotal ?? groups.length
+  const groups = facts.groups?.items ?? []
+  const populatedGroups = groups.filter(g => (g.resources?.items.length ?? 0) > 0 || (g.charts?.items.length ?? 0) > 0)
+  const emptyGroups = groups.filter(g => (g.resources?.items.length ?? 0) === 0 && (g.charts?.items.length ?? 0) === 0)
+  const totalResources = groups.reduce((acc, g) => acc + (g.resources?.total ?? 0), 0)
+  const totalCharts = groups.reduce((acc, g) => acc + (g.charts?.total ?? 0), 0)
+  const totalGroups = facts.groups?.total ?? groups.length
 
-  const fallbackTarget: SveltosClusterRef = clusterRef ?? {
+  const fallbackTarget: SveltosRef = clusterRef ?? {
     group: SVELTOS_CLUSTER_GROUP,
     kind: 'SveltosCluster',
     namespace: data?.metadata?.namespace ?? '',
@@ -203,28 +204,28 @@ export function SveltosClusterConfigurationRenderer({
         ) : (
           <div className="space-y-3">
             {populatedGroups.map(group => {
-              const resources = group.resources ?? []
-              const charts = group.charts ?? []
-              const resCount = group.resourcesTotal ?? resources.length
-              const chartCount = group.chartsTotal ?? charts.length
+              const resources = group.resources?.items ?? []
+              const charts = group.charts?.items ?? []
+              const resCount = group.resources?.total ?? resources.length
+              const chartCount = group.charts?.total ?? charts.length
               const countSummary = [
                 chartCount > 0 && pluralize(chartCount, 'Helm release'),
                 resCount > 0 && pluralize(resCount, 'object'),
               ].filter(Boolean).join(' · ')
               return (
                 <div
-                  key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
+                  key={`${group.profile!.kind}/${group.profile!.namespace ?? ''}/${group.profile!.name}`}
                   className="card-inner space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <Badge kind={group.kind} size="sm">{group.kind}</Badge>
+                      <Badge kind={group.profile!.kind} size="sm">{group.profile!.kind}</Badge>
                       <ResourceLink
-                        name={group.name}
-                        namespace={group.namespace}
-                        kind={group.kind}
+                        name={group.profile!.name}
+                        namespace={group.profile!.namespace}
+                        kind={group.profile!.kind}
                         group={SVELTOS_CONFIG_GROUP}
-                        label={[group.namespace, group.name].filter(Boolean).join('/')}
+                        label={[group.profile!.namespace, group.profile!.name].filter(Boolean).join('/')}
                         onNavigate={onNavigate}
                       />
                     </div>
@@ -241,21 +242,21 @@ export function SveltosClusterConfigurationRenderer({
             {emptyGroups.length > 0 && (
               <SveltosEmptyAppliedProfilesLine
                 key={data?.metadata?.uid || `${fallbackTarget.namespace}/${fallbackTarget.name}`}
-                profiles={emptyGroups}
+                profiles={emptyGroups.flatMap(group => group.profile ? [group.profile] : [])}
                 label={`${pluralize(emptyGroups.length, 'profile')} recorded nothing on this cluster:`}
-                renderProfile={group => (
+                renderProfile={profile => (
                   <ResourceLink
-                    name={group.name}
-                    namespace={group.namespace}
-                    kind={group.kind}
+                    name={profile.name}
+                    namespace={profile.namespace}
+                    kind={profile.kind}
                     group={SVELTOS_CONFIG_GROUP}
-                    label={[group.namespace, group.name].filter(Boolean).join('/')}
+                    label={[profile.namespace, profile.name].filter(Boolean).join('/')}
                     onNavigate={onNavigate}
                   />
                 )}
               />
             )}
-            {facts.truncated && (
+            {(sveltosPageTruncated(facts.groups) || groups.some(group => sveltosPageTruncated(group.resources) || sveltosPageTruncated(group.charts))) && (
               <p className="text-xs text-theme-text-tertiary">Applied inventory was shortened to fit the response size limit.</p>
             )}
           </div>
@@ -296,7 +297,7 @@ export function SveltosClusterReportRenderer({
   const clusterRef = facts.target
   const owner = facts.ownerProfile
   const plan = facts.plan
-  const entries = plan?.entries ?? []
+  const entries = plan?.entries?.items ?? []
   const excludedNoAction = plan?.entriesExcludedNoAction ?? 0
   const structureOnly = plan?.detail === 'structure'
   const actionSummary = plan?.summary || (entries.length === 0 ? 'Not reported yet' : undefined)
@@ -406,9 +407,9 @@ export function SveltosClusterReportRenderer({
 // ClusterSet / Set (lib.projectsveltos.io)
 // ============================================================================
 
-function parseClusterRefList(raw: unknown, fallbackNamespace?: string): SveltosClusterRef[] {
+function parseClusterRefList(raw: unknown, fallbackNamespace?: string): SveltosRef[] {
   if (!Array.isArray(raw)) return []
-  const out: SveltosClusterRef[] = []
+  const out: SveltosRef[] = []
   for (const item of raw) {
     const ref = clusterRefFromObjectRef(item, fallbackNamespace)
     if (ref) out.push(ref)
@@ -545,7 +546,7 @@ export function SveltosClusterSetRenderer({
 
 interface ClassifierClusterRow {
   key: string
-  ref?: SveltosClusterRef
+  ref?: SveltosRef
   matched: boolean
   status?: string
   failureMessage?: string
@@ -557,7 +558,7 @@ function mergeClassifierClusterStatuses(matchedStatuses: any[], clusterInfo: any
   const byKey = new Map<string, ClassifierClusterRow>()
   const rows: ClassifierClusterRow[] = []
 
-  const getOrCreate = (ref: SveltosClusterRef | undefined, fallbackKey: string): ClassifierClusterRow => {
+  const getOrCreate = (ref: SveltosRef | undefined, fallbackKey: string): ClassifierClusterRow => {
     const key = ref ? sveltosClusterKey(ref) : fallbackKey
     const existing = byKey.get(key)
     if (existing) return existing

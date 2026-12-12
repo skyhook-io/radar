@@ -4,10 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { GitOpsTableView } from './GitOpsTableView'
 import { SveltosClusterFilterFacets, SveltosClusterTable, buildSveltosClusterSummaryTiles } from './SveltosClusterTable'
-import { SVELTOS_CLUSTER_GROUP, type SveltosRegistrationOverview } from './sveltos-display'
+import { SVELTOS_CLUSTER_GROUP, type SveltosRegistrationRow } from './sveltos-display'
 import { getSeverityColorClass } from '../ui/Badge'
 
-const spokeBNotReady: SveltosRegistrationOverview = {
+const spokeBNotReady: SveltosRegistrationRow = {
   ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
   apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
   labels: { env: 'demo', region: 'us-west-2', tier: '2' },
@@ -30,7 +30,7 @@ const spokeBNotReady: SveltosRegistrationOverview = {
   },
 }
 
-const spokeAHealthy: SveltosRegistrationOverview = {
+const spokeAHealthy: SveltosRegistrationRow = {
   ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
   apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
   labels: { env: 'demo', region: 'us-east-1', tier: '1' },
@@ -54,7 +54,7 @@ const spokeAHealthy: SveltosRegistrationOverview = {
 }
 
 it('shows the cluster mode with prepared rows, working state and search filters, and the application switch', async () => {
-  const rows: SveltosRegistrationOverview[] = [spokeBNotReady, spokeAHealthy]
+  const rows: SveltosRegistrationRow[] = [spokeBNotReady, spokeAHealthy]
   const host = document.createElement('div')
   document.body.append(host)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -149,7 +149,7 @@ it('keeps the mode available for an empty partial read and labels its count unkn
 })
 
 it('shows registration truncation total and unevaluated paused profiles without claiming zero', async () => {
-  const pausedOnlyCluster: SveltosRegistrationOverview = {
+  const pausedOnlyCluster: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-paused' },
     registered: true,
     ready: true,
@@ -194,7 +194,7 @@ it('shows registration truncation total and unevaluated paused profiles without 
 })
 
 it('renders semantic-toned delivery segments, profile lower-bound tooltips, sortable headers, and cluster header KPI tiles', async () => {
-  const mgmtClean: SveltosRegistrationOverview = {
+  const mgmtClean: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'mgmt', name: 'mgmt' },
     registered: true,
     ready: true,
@@ -214,11 +214,11 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
       counts: { total: 0 },
     },
   }
-  const spokeAWithUnevaluated: SveltosRegistrationOverview = {
+  const spokeAWithUnevaluated: SveltosRegistrationRow = {
     ...spokeAHealthy,
     unevaluatedProfiles: 1,
   }
-  const rows: SveltosRegistrationOverview[] = [spokeBNotReady, spokeAWithUnevaluated, mgmtClean]
+  const rows: SveltosRegistrationRow[] = [spokeBNotReady, spokeAWithUnevaluated, mgmtClean]
   const host = document.createElement('div')
   document.body.append(host)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -357,7 +357,7 @@ it('renders semantic-toned delivery segments, profile lower-bound tooltips, sort
 })
 
 it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or profile coverage is incomplete', () => {
-  const cleanRow: SveltosRegistrationOverview = {
+  const cleanRow: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-clean' },
     registered: true,
     ready: true,
@@ -372,7 +372,7 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
       counts: { total: 1, delivered: 1 },
     },
   }
-  const warningRow: SveltosRegistrationOverview = {
+  const warningRow: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-warn' },
     registered: true,
     ready: true,
@@ -417,7 +417,7 @@ it('shows unknown or lower-bound delivery problems KPI when ClusterSummaries or 
 it('makes the unknown fleet delivery problems KPI keyboard focusable with an accessible explanation', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
-  const cleanRow: SveltosRegistrationOverview = {
+  const cleanRow: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-clean' },
     registered: true,
     ready: true,
@@ -480,7 +480,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
   document.body.append(host)
   const root = createRoot(host)
   const onOpenCluster = vi.fn()
-  const onOpenWorkloadHealth = vi.fn((_row: SveltosRegistrationOverview, e: React.MouseEvent<HTMLAnchorElement>) => e.preventDefault())
+  const onOpenWorkloadHealth = vi.fn((_row: SveltosRegistrationRow, e: React.MouseEvent<HTMLAnchorElement>) => e.preventDefault())
   try {
     // Standalone rows without workloadHealth: column stays hidden.
     await act(async () => {
@@ -495,7 +495,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
     expect([...host.querySelectorAll('thead th')].map(th => th.textContent)).not.toContain('Workload health')
 
     // Host-enriched rows: column renders badges, details, href link, em-dash for rows without it, and sorts worst-first.
-    const healthyCluster: SveltosRegistrationOverview = {
+    const healthyCluster: SveltosRegistrationRow = {
       ...spokeAHealthy,
       workloadHealth: {
         level: 'healthy',
@@ -503,7 +503,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
         detail: '4/4 workloads ready',
       },
     }
-    const unhealthyCluster: SveltosRegistrationOverview = {
+    const unhealthyCluster: SveltosRegistrationRow = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-c' },
       registered: true,
       ready: true,
@@ -516,7 +516,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
         href: '/c/spoke-c/resources/deployments/podinfo/podinfo',
       },
     }
-    const degradedCluster: SveltosRegistrationOverview = {
+    const degradedCluster: SveltosRegistrationRow = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-d' },
       registered: true,
       ready: true,
@@ -576,7 +576,7 @@ it('hides Workload health column when no row supplies it and renders, links, and
 })
 
 it('always shows Go delivery verdict badge and tone beside count breakdown (e.g. Drifted alongside 1 delivered)', async () => {
-  const driftedCluster: SveltosRegistrationOverview = {
+  const driftedCluster: SveltosRegistrationRow = {
     ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-drifted' },
     registered: true,
     ready: true,

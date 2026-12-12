@@ -18,27 +18,27 @@ import {
   sveltosRegistrationHasDeliveryProblem,
   sveltosRegistrationWorkloadHealth,
   type SveltosDeliveryUrgency,
-  type SveltosRegistrationOverview,
+  type SveltosRegistrationRow,
 } from './sveltos-display'
 
-const isConnected = (row: Pick<SveltosRegistrationOverview, 'registered' | 'ready' | 'disconnected'>) =>
+const isConnected = (row: Pick<SveltosRegistrationRow, 'registered' | 'ready' | 'disconnected'>) =>
   Boolean(row.registered && row.ready === true && !row.disconnected)
 
-const isConnectionUnknown = (row: Pick<SveltosRegistrationOverview, 'registered' | 'ready' | 'disconnected'>) =>
+const isConnectionUnknown = (row: Pick<SveltosRegistrationRow, 'registered' | 'ready' | 'disconnected'>) =>
   !row.registered || (row.ready == null && !row.disconnected)
 
 const filters = [
-  { state: 'disconnected', matches: (row: SveltosRegistrationOverview) => Boolean(row.disconnected) },
-  { state: 'delivery', matches: (row: SveltosRegistrationOverview) => sveltosRegistrationHasDeliveryProblem(row) },
-  { state: 'ready', matches: (row: SveltosRegistrationOverview) => isConnected(row) },
-  { state: 'unknown', matches: (row: SveltosRegistrationOverview) => isConnectionUnknown(row) },
-  { state: 'paused', matches: (row: SveltosRegistrationOverview) => Boolean(row.paused) },
-] as const satisfies readonly { state: string; matches: (row: SveltosRegistrationOverview) => boolean }[]
+  { state: 'disconnected', matches: (row: SveltosRegistrationRow) => Boolean(row.disconnected) },
+  { state: 'delivery', matches: (row: SveltosRegistrationRow) => sveltosRegistrationHasDeliveryProblem(row) },
+  { state: 'ready', matches: (row: SveltosRegistrationRow) => isConnected(row) },
+  { state: 'unknown', matches: (row: SveltosRegistrationRow) => isConnectionUnknown(row) },
+  { state: 'paused', matches: (row: SveltosRegistrationRow) => Boolean(row.paused) },
+] as const satisfies readonly { state: string; matches: (row: SveltosRegistrationRow) => boolean }[]
 
 export type SveltosClusterFilterState = (typeof filters)[number]['state']
 
 function summarizeSveltosClusters(
-  rows: readonly SveltosRegistrationOverview[],
+  rows: readonly SveltosRegistrationRow[],
   options?: {
     coverageStatus?: ResourceCoverage['status']
     deliveryIncomplete?: boolean
@@ -78,7 +78,7 @@ function summarizeSveltosClusters(
 }
 
 export function buildSveltosClusterSummaryTiles(
-  rows: readonly SveltosRegistrationOverview[],
+  rows: readonly SveltosRegistrationRow[],
   options?: {
     coverageStatus?: ResourceCoverage['status']
     deliveryIncomplete?: boolean
@@ -138,7 +138,7 @@ export function SveltosClusterFilterFacets({
   activeState,
   onSelectState,
 }: {
-  rows: readonly SveltosRegistrationOverview[]
+  rows: readonly SveltosRegistrationRow[]
   coverageStatus?: ResourceCoverage['status']
   deliveryIncomplete?: boolean
   activeState?: string
@@ -218,11 +218,11 @@ const DELIVERY_URGENCY_RANK: Record<SveltosDeliveryUrgency, number> = {
   ok: 0,
 }
 
-function clusterDisplayName(row: SveltosRegistrationOverview): string {
+function clusterDisplayName(row: SveltosRegistrationRow): string {
   return `${row.ref.namespace}/${row.ref.name}`
 }
 
-function connectionRank(row: SveltosRegistrationOverview): number {
+function connectionRank(row: SveltosRegistrationRow): number {
   if (row.connectionStatus === 'Down') return 0
   if (row.disconnected || row.ready === false) return 1
   if (isConnectionUnknown(row)) return 2
@@ -247,24 +247,24 @@ function compareKubernetesVersion(a: string | undefined, b: string | undefined):
   return a.localeCompare(b)
 }
 
-function profileSortValue(row: SveltosRegistrationOverview): number {
+function profileSortValue(row: SveltosRegistrationRow): number {
   const count = row.profileCount ?? 0
   const incomplete = Boolean(row.profilesPartial) || (row.unevaluatedProfiles ?? 0) > 0
   return incomplete && !count ? -1 : count
 }
 
-function deliveryUrgencyRank(row: SveltosRegistrationOverview): number {
+function deliveryUrgencyRank(row: SveltosRegistrationRow): number {
   return row.delivery ? DELIVERY_URGENCY_RANK[row.delivery.urgency] : -1
 }
 
-function workloadHealthRank(row: SveltosRegistrationOverview): number {
+function workloadHealthRank(row: SveltosRegistrationRow): number {
   const health = sveltosRegistrationWorkloadHealth(row)
   return health ? workloadHealthSortRank(health.level, health.reason) : 6
 }
 
 function compareClusterRows(
-  a: SveltosRegistrationOverview,
-  b: SveltosRegistrationOverview,
+  a: SveltosRegistrationRow,
+  b: SveltosRegistrationRow,
   key: ClusterSortKey,
   dir: SortDir,
 ): number {
@@ -284,7 +284,7 @@ const cellClass = clsx(TABLE_DENSITY.cellClass, 'border-b border-theme-border al
 // Readiness and connection status answer one question, whether Sveltos can
 // reach the cluster, so they read as one badge; a pause rides beside it.
 export function SveltosClusterConnectionBadges({ registration }: {
-  registration: Pick<SveltosRegistrationOverview, 'registered' | 'ready' | 'disconnected' | 'connectionStatus' | 'paused'>
+  registration: Pick<SveltosRegistrationRow, 'registered' | 'ready' | 'disconnected' | 'connectionStatus' | 'paused'>
 }) {
   const disconnected = Boolean(registration.disconnected)
   const ready = isConnected(registration)
@@ -301,7 +301,7 @@ export function SveltosClusterConnectionBadges({ registration }: {
 }
 
 export function SveltosClusterMode({ registration }: {
-  registration: Pick<SveltosRegistrationOverview, 'registered' | 'pullMode' | 'agentLastReportTime'>
+  registration: Pick<SveltosRegistrationRow, 'registered' | 'pullMode' | 'agentLastReportTime'>
 }) {
   if (!registration.registered) return <>Unknown</>
   if (!registration.pullMode) return <>Push</>
@@ -335,7 +335,7 @@ export function SveltosClusterTable({
   searchInputRef,
   onClearNamespaces,
 }: {
-  rows: readonly SveltosRegistrationOverview[]
+  rows: readonly SveltosRegistrationRow[]
   coverageStatus: ResourceCoverage['status']
   deliveryIncomplete?: boolean
   truncated?: boolean
@@ -350,12 +350,12 @@ export function SveltosClusterTable({
     state?: string
     onChange: (query: string, state?: string) => void
   }
-  renderCluster: (row: SveltosRegistrationOverview) => ReactNode
-  onOpenCluster?: (row: SveltosRegistrationOverview) => void
+  renderCluster: (row: SveltosRegistrationRow) => ReactNode
+  onOpenCluster?: (row: SveltosRegistrationRow) => void
   /** Optional click handler for host-supplied `row.workloadHealth.href` links (e.g. SPA routing). */
-  onOpenWorkloadHealth?: (row: SveltosRegistrationOverview, event: ReactMouseEvent<HTMLAnchorElement>) => void
+  onOpenWorkloadHealth?: (row: SveltosRegistrationRow, event: ReactMouseEvent<HTMLAnchorElement>) => void
   /** Rows from several management clusters can share a registration identity; the caller then keys them. */
-  rowKey?: (row: SveltosRegistrationOverview) => string
+  rowKey?: (row: SveltosRegistrationRow) => string
   searchInputRef?: Ref<HTMLInputElement>
   onClearNamespaces?: () => void
 }) {

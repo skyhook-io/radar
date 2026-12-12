@@ -10,7 +10,6 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -53,49 +52,22 @@ type AppliedPairCoverage struct {
 	Clipping            AppliedPairClipping             `json:"clipping,omitempty"`
 }
 
-type AppliedProfileRef struct {
-	Group     string `json:"group"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
-}
-
-type AppliedBatchResource struct {
-	Ref             resourceid.Ref `json:"ref"`
-	DeploymentType  string         `json:"deploymentType"`
-	LastAppliedTime string         `json:"lastAppliedTime,omitempty"`
-}
-
-type AppliedBatchChart struct {
-	StorageNamespace        string `json:"storageNamespace,omitempty"`
-	StorageNamespaceMissing bool   `json:"storageNamespaceMissing,omitempty"`
-	ReleaseName             string `json:"releaseName"`
-	ChartVersion            string `json:"chartVersion,omitempty"`
-	LastAppliedTime         string `json:"lastAppliedTime,omitempty"`
-}
-
 type AppliedBatchItem struct {
-	Target            ClusterRef             `json:"target"`
-	Profile           AppliedProfileRef      `json:"profile"`
-	EvidenceRevision  string                 `json:"evidenceRevision,omitempty"`
-	OwnerBinding      OwnerBinding           `json:"ownerBinding"`
-	HealthEligibility HealthEligibility      `json:"healthEligibility"`
-	Historical        bool                   `json:"historical,omitempty"`
-	AppliedState      AppliedState           `json:"appliedState"`
-	UnavailableCode   readreason.Code        `json:"unavailableCode,omitempty"`
-	Coverage          AppliedPairCoverage    `json:"coverage"`
-	LastApplied       string                 `json:"lastApplied,omitempty"`
-	Resources         []AppliedBatchResource `json:"resources,omitempty"`
-	Charts            []AppliedBatchChart    `json:"charts,omitempty"`
-	ResourcesTotal    int                    `json:"resourcesTotal,omitempty"`
-	ChartsTotal       int                    `json:"chartsTotal,omitempty"`
+	AppliedEvidence
+	Target Ref `json:"target"`
+
+	EvidenceRevision  string            `json:"evidenceRevision,omitempty"`
+	OwnerBinding      OwnerBinding      `json:"ownerBinding"`
+	HealthEligibility HealthEligibility `json:"healthEligibility"`
+
+	Coverage    AppliedPairCoverage `json:"coverage"`
+	LastApplied string              `json:"lastApplied,omitempty"`
 }
 
 type AppliedBatchPairRequest struct {
 	Target    TargetKey
 	TargetUID string
-	Profile   AppliedProfileRef
+	Profile   Ref
 }
 
 func AppliedPairKey(req AppliedBatchPairRequest) string {
@@ -132,6 +104,7 @@ type AppliedBatchInput struct {
 }
 
 type AppliedBatchResult struct {
+	Total       int
 	Items       []AppliedBatchItem
 	ItemKeys    []string
 	HasMore     bool
@@ -172,8 +145,8 @@ type pairEvidence struct {
 type resolvedAppliedPair struct {
 	key       string
 	item      AppliedBatchItem
-	resources []AppliedBatchResource
-	charts    []AppliedBatchChart
+	resources []AppliedResource
+	charts    []AppliedChart
 }
 
 // ResolveAppliedBatch indexes ClusterConfigurations once and projects whole
@@ -204,6 +177,7 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 	}
 
 	out := AppliedBatchResult{
+		Total:    len(pairs),
 		Items:    make([]AppliedBatchItem, 0, min(pairLimit, max(0, len(pairs)-startIdx))),
 		ItemKeys: make([]string, 0, min(pairLimit, max(0, len(pairs)-startIdx))),
 	}
@@ -226,7 +200,8 @@ func ResolveAppliedBatch(in AppliedBatchInput) AppliedBatchResult {
 				break
 			}
 			ov := rp.item
-			ov.Resources, ov.Charts = nil, nil
+			ov.Resources = Page[AppliedResource]{Items: []AppliedResource{}, Total: len(rp.resources)}
+			ov.Charts = Page[AppliedChart]{Items: []AppliedChart{}, Total: len(rp.charts)}
 			ov.Coverage = clipAppliedPairCoverage(ov.Coverage, AppliedItemTooLarge)
 			if raw, _ := json.Marshal(ov); len(raw) <= remaining {
 				out.Items = append(out.Items, ov)
@@ -260,17 +235,18 @@ func packAppliedPair(
 	resSlice := rp.resources
 	chartSlice := rp.charts
 
-	trySlice := func(r []AppliedBatchResource, c []AppliedBatchChart) (AppliedBatchItem, int, bool) {
+	trySlice := func(r []AppliedResource, c []AppliedChart) (AppliedBatchItem, int, bool) {
 		truncated := len(r) < resCount || len(c) < chartCount
 		cand := rp.item
 		if cand.AppliedState == AppliedStateRecorded {
 			if r == nil {
-				r = []AppliedBatchResource{}
+				r = []AppliedResource{}
 			}
 			if c == nil {
-				c = []AppliedBatchChart{}
+				c = []AppliedChart{}
 			}
-			cand.Resources, cand.Charts, cand.ResourcesTotal, cand.ChartsTotal = r, c, resCount, chartCount
+			cand.Resources = Page[AppliedResource]{Items: r, Total: resCount}
+			cand.Charts = Page[AppliedChart]{Items: c, Total: chartCount}
 		}
 		if truncated {
 			cand.Coverage = clipAppliedPairCoverage(cand.Coverage, AppliedPairTruncated)
@@ -354,7 +330,7 @@ func buildAppliedIndex(pairs []AppliedBatchPairRequest, in AppliedBatchInput) ap
 		parsed := parseConfigAppliedGroups(cfg)
 		groups := make(map[appliedProfileKey]parsedAppliedGroup, len(parsed))
 		for _, pg := range parsed {
-			groups[appliedProfileKey{pg.group.Kind, pg.group.Namespace, pg.group.Name}] = pg
+			groups[appliedProfileKey{pg.group.Profile.Kind, pg.group.Profile.Namespace, pg.group.Profile.Name}] = pg
 		}
 		configs[tk] = indexedConfig{obj: cfg, uid: string(cfg.GetUID()), groups: groups}
 	}
@@ -525,24 +501,24 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 	tk := req.Target
 	ev := lookupPairEvidence(req, in, idx)
 
-	targetRef := ClusterRef{Group: tk.Group, Kind: tk.Kind, Namespace: tk.Namespace, Name: tk.Name, UID: req.TargetUID}
+	targetRef := Ref{Group: tk.Group, Kind: tk.Kind, Namespace: tk.Namespace, Name: tk.Name, UID: req.TargetUID}
 	if targetRef.UID == "" && ev.liveReg != nil {
 		targetRef.UID = string(ev.liveReg.GetUID())
 	}
-	profileRef := AppliedProfileRef{Group: ConfigGroup, Kind: req.Profile.Kind, Namespace: req.Profile.Namespace, Name: req.Profile.Name, UID: req.Profile.UID}
+	profileRef := Ref{Group: ConfigGroup, Kind: req.Profile.Kind, Namespace: req.Profile.Namespace, Name: req.Profile.Name, UID: req.Profile.UID}
 	if profileRef.UID == "" && ev.profile != nil {
 		profileRef.UID = string(ev.profile.GetUID())
 	}
 
-	item := AppliedBatchItem{Target: targetRef, Profile: profileRef}
+	item := AppliedBatchItem{Target: targetRef, AppliedEvidence: AppliedEvidence{Profile: &profileRef}}
 	addReadGap := func(kind string, code readreason.Code) {
 		if item.Coverage.ReadGaps == nil {
 			item.Coverage.ReadGaps = make(map[string]readreason.Code)
 		}
 		item.Coverage.ReadGaps[kind] = code
 	}
-	var resources []AppliedBatchResource
-	var charts []AppliedBatchChart
+	var resources []AppliedResource
+	var charts []AppliedChart
 
 	switch {
 	case !ev.cfgCovered:
@@ -621,39 +597,22 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 	return resolvedAppliedPair{key: AppliedPairKey(req), item: item, resources: resources, charts: charts}
 }
 
-func projectAppliedBatchGroup(grp AppliedGroup) ([]AppliedBatchResource, []AppliedBatchChart, bool) {
-	resources := make([]AppliedBatchResource, 0, len(grp.Resources))
-	for _, r := range grp.Resources {
-		depType := r.DeploymentType
-		if depType == "" {
-			depType = "Remote"
-		}
-		resources = append(resources, AppliedBatchResource{
-			Ref:             resourceid.NewRef(r.Group, r.Kind, r.Namespace, r.Name),
-			DeploymentType:  depType,
-			LastAppliedTime: r.LastAppliedTime,
-		})
-	}
-	charts := make([]AppliedBatchChart, 0, len(grp.Charts))
+func projectAppliedBatchGroup(grp AppliedEvidence) ([]AppliedResource, []AppliedChart, bool) {
+	resources := slices.Clone(grp.Resources.Items)
+	charts := slices.Clone(grp.Charts.Items)
 	missingStorageNS := false
-	for _, c := range grp.Charts {
-		ch := AppliedBatchChart{
-			StorageNamespace: c.ReleaseNamespace, ReleaseName: c.ReleaseName,
-			ChartVersion: c.ChartVersion, LastAppliedTime: c.LastAppliedTime,
-		}
-		if c.ReleaseNamespace == "" {
-			ch.StorageNamespaceMissing, missingStorageNS = true, true
-		}
-		charts = append(charts, ch)
+	for i := range charts {
+		charts[i].RepoURL = ""
+		missingStorageNS = missingStorageNS || charts[i].StorageNamespaceMissing
 	}
-	slices.SortFunc(resources, func(a, b AppliedBatchResource) int {
+	slices.SortFunc(resources, func(a, b AppliedResource) int {
 		return cmp.Or(
 			cmp.Compare(a.Ref.Group, b.Ref.Group), cmp.Compare(a.Ref.Kind, b.Ref.Kind),
 			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace), cmp.Compare(a.Ref.Name, b.Ref.Name),
 			cmp.Compare(a.DeploymentType, b.DeploymentType), cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
 		)
 	})
-	slices.SortFunc(charts, func(a, b AppliedBatchChart) int {
+	slices.SortFunc(charts, func(a, b AppliedChart) int {
 		return cmp.Or(
 			cmp.Compare(a.StorageNamespace, b.StorageNamespace), cmp.Compare(a.ReleaseName, b.ReleaseName),
 			cmp.Compare(a.ChartVersion, b.ChartVersion), cmp.Compare(a.LastAppliedTime, b.LastAppliedTime),
@@ -662,7 +621,7 @@ func projectAppliedBatchGroup(grp AppliedGroup) ([]AppliedBatchResource, []Appli
 	return resources, charts, missingStorageNS
 }
 
-func derivePairLastApplied(resources []AppliedBatchResource, charts []AppliedBatchChart) string {
+func derivePairLastApplied(resources []AppliedResource, charts []AppliedChart) string {
 	best := ""
 	for _, r := range resources {
 		best = latestTimestamp(best, r.LastAppliedTime)
@@ -676,7 +635,7 @@ func derivePairLastApplied(resources []AppliedBatchResource, charts []AppliedBat
 func computeGroupEvidenceRevision(
 	profileUID, registrationUID string, summary *unstructured.Unstructured,
 	eligibility HealthEligibility, appliedState AppliedState, binding OwnerBinding,
-	configUID string, resources []AppliedBatchResource, charts []AppliedBatchChart,
+	configUID string, resources []AppliedResource, charts []AppliedChart,
 ) string {
 	cs := struct {
 		UID          string            `json:"uid,omitempty"`
@@ -695,8 +654,8 @@ func computeGroupEvidenceRevision(
 	sumDigest := sha256.Sum256(sumBytes)
 
 	grpBytes, _ := json.Marshal(struct {
-		Resources []AppliedBatchResource `json:"resources,omitempty"`
-		Charts    []AppliedBatchChart    `json:"charts,omitempty"`
+		Resources []AppliedResource `json:"resources,omitempty"`
+		Charts    []AppliedChart    `json:"charts,omitempty"`
 	}{Resources: resources, Charts: charts})
 	grpDigest := sha256.Sum256(grpBytes)
 

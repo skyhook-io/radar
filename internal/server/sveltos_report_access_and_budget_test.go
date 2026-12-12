@@ -584,10 +584,10 @@ func TestSveltosStagedSARBudgetPriorityOn100ColdNamespaces(t *testing.T) {
 	if detail.Delivery.Counts.Total != 40 {
 		t.Fatalf("delivery total = %d, want 40", detail.Delivery.Counts.Total)
 	}
-	if len(detail.PlanOverview) == 0 {
-		t.Fatalf("expected D1 planOverview groups once report SAR budget exhausted; planOverview=%+v", detail.PlanOverview)
+	if len(detail.PlanOverview.Items) == 0 {
+		t.Fatalf("expected D1 planOverview groups once report SAR budget exhausted; planOverview=%+v", detail.PlanOverview.Items)
 	}
-	for _, group := range detail.PlanOverview {
+	for _, group := range detail.PlanOverview.Items {
 		if group.Detail != sveltos.PlanDetailFull {
 			t.Fatalf("expected plain profile targets to remain D1 full under exact-report SAR exhaustion; group=%+v", group)
 		}
@@ -715,7 +715,7 @@ func TestSveltosIncludeDestinationsIsolationColdRBACWithCAPI(t *testing.T) {
 
 	// Verify CAPI registrations are present AND destination enrichment succeeded.
 	var sawCAPI, sawEnrichedDest bool
-	for _, r := range ovDest.Registrations {
+	for _, r := range ovDest.Registrations.Items {
 		if r.Ref.Group == sveltos.CAPIGroup {
 			sawCAPI = true
 		}
@@ -724,21 +724,21 @@ func TestSveltosIncludeDestinationsIsolationColdRBACWithCAPI(t *testing.T) {
 		}
 	}
 	if !sawCAPI || !sawEnrichedDest {
-		t.Fatalf("expected CAPI registrations and enriched destinations: sawCAPI=%v sawEnrichedDest=%v regs=%d", sawCAPI, sawEnrichedDest, len(ovDest.Registrations))
+		t.Fatalf("expected CAPI registrations and enriched destinations: sawCAPI=%v sawEnrichedDest=%v regs=%d", sawCAPI, sawEnrichedDest, len(ovDest.Registrations.Items))
 	}
 
 	// Strip only Destination from ovDest and compare base registration IDs, rollups,
 	// counts, truncation, and base coverage keys.
-	if ovBase.Counts != ovDest.Counts || ovBase.Truncated != ovDest.Truncated {
-		t.Fatalf("counts/truncated diverged: base=(%+v,%v) dest=(%+v,%v)", ovBase.Counts, ovBase.Truncated, ovDest.Counts, ovDest.Truncated)
+	if ovBase.Counts != ovDest.Counts || (ovBase.Profiles.Truncated() || ovBase.Registrations.Truncated()) != (ovDest.Profiles.Truncated() || ovDest.Registrations.Truncated()) {
+		t.Fatalf("counts/truncated diverged: base=(%+v,%v) dest=(%+v,%v)", ovBase.Counts, (ovBase.Profiles.Truncated() || ovBase.Registrations.Truncated()), ovDest.Counts, (ovDest.Profiles.Truncated() || ovDest.Registrations.Truncated()))
 	}
-	if len(ovBase.Registrations) != len(ovDest.Registrations) {
-		t.Fatalf("registration count diverged: base=%d dest=%d", len(ovBase.Registrations), len(ovDest.Registrations))
+	if len(ovBase.Registrations.Items) != len(ovDest.Registrations.Items) {
+		t.Fatalf("registration count diverged: base=%d dest=%d", len(ovBase.Registrations.Items), len(ovDest.Registrations.Items))
 	}
-	for i := range ovBase.Registrations {
-		dReg := ovDest.Registrations[i]
+	for i := range ovBase.Registrations.Items {
+		dReg := ovDest.Registrations.Items[i]
 		dReg.Destination = nil
-		bJSON, _ := json.Marshal(ovBase.Registrations[i])
+		bJSON, _ := json.Marshal(ovBase.Registrations.Items[i])
 		dJSON, _ := json.Marshal(dReg)
 		if string(bJSON) != string(dJSON) {
 			t.Fatalf("registration[%d] diverged:\nbase: %s\ndest: %s", i, bJSON, dJSON)
@@ -905,11 +905,11 @@ func TestSveltosD1SameUIDEditedProfileParityAcrossWarmColdPartial(t *testing.T) 
 			if rawDrawer.Sveltos == nil || rawDrawer.Sveltos.Report == nil || rawDrawer.Sveltos.Report.Plan == nil {
 				t.Fatalf("raw drawer missing plan")
 			}
-			if len(detail.PlanOverview) != 1 {
-				t.Fatalf("detail planOverview = %+v, want 1 group", detail.PlanOverview)
+			if len(detail.PlanOverview.Items) != 1 {
+				t.Fatalf("detail planOverview = %+v, want 1 group", detail.PlanOverview.Items)
 			}
 			rawPlan := rawDrawer.Sveltos.Report.Plan
-			derivedGroup := detail.PlanOverview[0]
+			derivedGroup := detail.PlanOverview.Items[0]
 			if rawPlan.Detail != derivedGroup.Detail {
 				t.Fatalf("detail mismatch in %s mode: raw=%q derived=%q", mode, rawPlan.Detail, derivedGroup.Detail)
 			}
@@ -921,13 +921,13 @@ func TestSveltosD1SameUIDEditedProfileParityAcrossWarmColdPartial(t *testing.T) 
 					t.Fatalf("partial_unreadable derived group = %+v, want owner_unresolved", derivedGroup)
 				}
 			} else {
-				if len(rawPlan.Entries) != 1 || rawPlan.Entries[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
-					t.Fatalf("%s raw entries = %+v, want secret_source_profile", mode, rawPlan.Entries)
+				if len(rawPlan.Entries.Items) != 1 || rawPlan.Entries.Items[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
+					t.Fatalf("%s raw entries = %+v, want secret_source_profile", mode, rawPlan.Entries.Items)
 				}
-				if len(derivedGroup.Entries) != 1 || derivedGroup.Entries[0].WithheldReason != "" || !slices.Contains(derivedGroup.WithheldReasons, sveltos.WithheldSecretSourceProfile) {
+				if len(derivedGroup.Entries.Items) != 1 || derivedGroup.Entries.Items[0].WithheldReason != "" || !slices.Contains(derivedGroup.WithheldReasons, sveltos.WithheldSecretSourceProfile) {
 					t.Fatalf("%s derived group = %+v, want outline entry without per-entry withheldReason and group withheldReasons=[secret_source_profile]", mode, derivedGroup)
 				}
-				if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Plan == nil || len(detail.Targets.Items[0].Plan.Entries) != 1 || detail.Targets.Items[0].Plan.Entries[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
+				if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Plan == nil || len(detail.Targets.Items[0].Plan.Entries.Items) != 1 || detail.Targets.Items[0].Plan.Entries.Items[0].WithheldReason != sveltos.WithheldSecretSourceProfile {
 					t.Fatalf("%s per-target plan = %+v, want per-entry secret_source_profile", mode, detail.Targets.Items)
 				}
 			}

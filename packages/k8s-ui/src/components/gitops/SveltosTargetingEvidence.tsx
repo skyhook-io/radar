@@ -16,9 +16,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
   const {
     verdict,
     reason,
-    checks: rawChecks,
-    checksTotal,
-    checksTruncated,
+    checks: { items: checkItems, total: checksTotal },
     recorded,
     disagreement,
     delivery,
@@ -27,7 +25,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
     clusterPaused,
     disconnected,
   } = explanation
-  const checks = rawChecks ?? []
+  const checks = checkItems ?? []
   const deliveryReason = delivery?.reason
 
   return (
@@ -74,7 +72,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
           ))}
         </ul>
       )}
-      {checksTruncated && (
+      {checks.length < checksTotal && (
         <p className="text-theme-text-tertiary">
           {checksTotal !== undefined && checksTotal > checks.length
             ? `Showing ${checks.length} of ${checksTotal} checks to fit the response size limit.`

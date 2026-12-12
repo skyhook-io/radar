@@ -28,25 +28,17 @@ type sveltosAppliedRequest struct {
 }
 
 type sveltosAppliedTargetReq struct {
-	Key      string                     `json:"key"`
-	UID      string                     `json:"uid,omitempty"`
-	Profiles []sveltosAppliedProfileReq `json:"profiles"`
-}
-
-type sveltosAppliedProfileReq struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
+	Key      string        `json:"key"`
+	UID      string        `json:"uid,omitempty"`
+	Profiles []sveltos.Ref `json:"profiles"`
 }
 
 type sveltosAppliedResponse struct {
-	Context    string                           `json:"context"`
-	SessionGen string                           `json:"sessionGen,omitempty"`
-	Items      []sveltos.AppliedBatchItem       `json:"items"`
-	HasMore    bool                             `json:"hasMore"`
-	NextCursor string                           `json:"nextCursor,omitempty"`
-	Coverage   map[string]*resourceapi.Coverage `json:"coverage"`
+	sveltos.Page[sveltos.AppliedBatchItem]
+	Context    string `json:"context"`
+	SessionGen string `json:"sessionGen,omitempty"`
+
+	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +171,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	sampleCursor := makeCursor(longestKey)
 	baseProbe, _ := json.Marshal(sveltosAppliedResponse{
 		Context: conn.ContextName(), SessionGen: sessionGen,
-		Items: []sveltos.AppliedBatchItem{}, HasMore: true, NextCursor: sampleCursor,
+		Page:     sveltos.Page[sveltos.AppliedBatchItem]{Items: []sveltos.AppliedBatchItem{}, Total: len(parsed.pairs), NextCursor: sampleCursor},
 		Coverage: coverage,
 	})
 	itemsBudget := max(sveltos.MaxAppliedBatchResponseBytes-len(baseProbe)-1, 0)
@@ -202,7 +194,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 
 	resp := sveltosAppliedResponse{
 		Context: conn.ContextName(), SessionGen: sessionGen,
-		Items: res.Items, HasMore: res.HasMore, Coverage: coverage,
+		Page: sveltos.Page[sveltos.AppliedBatchItem]{Items: res.Items, Total: res.Total}, Coverage: coverage,
 	}
 	if res.HasMore && res.LastPairKey != "" {
 		resp.NextCursor = makeCursor(res.LastPairKey)
@@ -214,7 +206,6 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	}
 	for len(raw)+1 > sveltos.MaxAppliedBatchResponseBytes && len(resp.Items) > 0 {
 		resp.Items = resp.Items[:len(resp.Items)-1]
-		resp.HasMore = true
 		if len(resp.Items) > 0 && len(resp.Items) <= len(res.ItemKeys) {
 			resp.NextCursor = makeCursor(res.ItemKeys[len(resp.Items)-1])
 		} else {
@@ -324,7 +315,7 @@ func parseSveltosAppliedRequest(req *sveltosAppliedRequest) (parsedAppliedReq, e
 			}
 			out.pairs = append(out.pairs, sveltos.AppliedBatchPairRequest{
 				Target: tk, TargetUID: targetUID,
-				Profile: sveltos.AppliedProfileRef{Group: sveltos.ConfigGroup, Kind: p.Kind, Namespace: ns, Name: name, UID: profUID},
+				Profile: sveltos.Ref{Group: sveltos.ConfigGroup, Kind: p.Kind, Namespace: ns, Name: name, UID: profUID},
 			})
 		}
 	}

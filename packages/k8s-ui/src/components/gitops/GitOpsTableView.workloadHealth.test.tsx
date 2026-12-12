@@ -10,13 +10,13 @@ import {
   normalizeFluxKustomization,
   type GitOpsRow,
 } from './GitOpsTableView'
-import { sveltosOverviewToGitOpsRow, type SveltosProfileOverview } from './sveltos-display'
+import { sveltosOverviewToGitOpsRow, type SveltosProfileSummary } from './sveltos-display'
 import { workloadHealthSortRank } from './workload-health'
 
 const NOW = Date.parse('2026-12-08T18:00:00Z')
 
-function makeProfile(name: string, delivery?: Partial<SveltosProfileOverview['delivery']>): GitOpsRow {
-  const overview: SveltosProfileOverview = {
+function makeProfile(name: string, delivery?: Partial<SveltosProfileSummary['delivery']>): GitOpsRow {
+  const overview: SveltosProfileSummary = {
     kind: 'ClusterProfile',
     namespace: '',
     name,
@@ -25,7 +25,7 @@ function makeProfile(name: string, delivery?: Partial<SveltosProfileOverview['de
     paused: false,
     pauseAnnotationPresent: false,
     pauseState: 'active',
-    source: { referencedCount: 1, label: '1 Helm chart' },
+    source: { label: '1 Helm chart' },
     delivery: {
       scope: 'all',
       bucket: 'delivered',

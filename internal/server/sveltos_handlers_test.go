@@ -267,10 +267,10 @@ users:
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(overview.Registrations) != 1 || overview.Registrations[0].Destination == nil {
-				t.Fatalf("registrations = %+v, want a destination", overview.Registrations)
+			if len(overview.Registrations.Items) != 1 || overview.Registrations.Items[0].Destination == nil {
+				t.Fatalf("registrations = %+v, want a destination", overview.Registrations.Items)
 			}
-			got := *overview.Registrations[0].Destination
+			got := *overview.Registrations.Items[0].Destination
 			if got.IdentitySource != tc.source || got.UnresolvedReason != tc.reason || len(client.Actions()) != tc.gets {
 				t.Fatalf("destination = %+v; Kubernetes operations = %v", got, client.Actions())
 			}
@@ -323,8 +323,8 @@ func TestSveltosDestinationsNoSecretCollection(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Registrations) != 1 || ov.Registrations[0].Destination == nil || ov.Registrations[0].Destination.UnresolvedReason != "secret_unreadable" {
-		t.Fatalf("expected secret_unreadable destination, got %+v", ov.Registrations)
+	if len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].Destination == nil || ov.Registrations.Items[0].Destination.UnresolvedReason != "secret_unreadable" {
+		t.Fatalf("expected secret_unreadable destination, got %+v", ov.Registrations.Items)
 	}
 }
 
@@ -427,20 +427,20 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if ov.Context != "eks-mgmt" || (ov.Installed == nil || !*ov.Installed) || ov.Truncated || ov.Partial {
-			t.Fatalf("overview envelope = context=%q installed=%v truncated=%v partial=%v", ov.Context, ov.Installed, ov.Truncated, ov.Partial)
+		if ov.Context != "eks-mgmt" || (ov.Installed == nil || !*ov.Installed) || (ov.Profiles.Truncated() || ov.Registrations.Truncated()) || ov.Partial {
+			t.Fatalf("overview envelope = context=%q installed=%v truncated=%v partial=%v", ov.Context, ov.Installed, (ov.Profiles.Truncated() || ov.Registrations.Truncated()), ov.Partial)
 		}
-		if ov.ProfilesPage == nil || ov.ProfilesPage.Total != 14 || ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.AttentionProfiles != 4 {
-			t.Fatalf("overview counts = %+v (profilesPage=%+v)", ov.Counts, ov.ProfilesPage)
+		if ov.Profiles.Items == nil || ov.Profiles.Total != 14 || ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || countSveltosAttentionProfiles(ov.Profiles.Items) != 4 {
+			t.Fatalf("overview counts = %+v (profilesPage=%+v)", ov.Counts, ov.Profiles.Items)
 		}
-		if len(ov.Profiles) != 14 || ov.Profiles[0].Name != "canary-config" || ov.Profiles[0].Delivery.State != sveltos.StateFailed {
-			t.Fatalf("first profile = %+v, want canary-config failed", ov.Profiles[0])
+		if len(ov.Profiles.Items) != 14 || ov.Profiles.Items[0].Name != "canary-config" || ov.Profiles.Items[0].Delivery.State != sveltos.StateFailed {
+			t.Fatalf("first profile = %+v, want canary-config failed", ov.Profiles.Items[0])
 		}
-		if ov.Profiles[0].Delivery.Breakdown != "0/2 delivered · 1 failed · 1 waiting for rollout" {
-			t.Fatalf("canary-config breakdown = %q", ov.Profiles[0].Delivery.Breakdown)
+		if ov.Profiles.Items[0].Delivery.Breakdown != "0/2 delivered · 1 failed · 1 waiting for rollout" {
+			t.Fatalf("canary-config breakdown = %q", ov.Profiles.Items[0].Delivery.Breakdown)
 		}
-		if len(ov.Profiles[0].Delivery.RolloutHaltedBy) != 1 || ov.Profiles[0].Delivery.RolloutHaltedBy[0].Name != "spoke-a" {
-			t.Fatalf("canary-config halted rollout = by:%+v", ov.Profiles[0].Delivery.RolloutHaltedBy)
+		if len(ov.Profiles.Items[0].Delivery.RolloutHaltedBy) != 1 || ov.Profiles.Items[0].Delivery.RolloutHaltedBy[0].Name != "spoke-a" {
+			t.Fatalf("canary-config halted rollout = by:%+v", ov.Profiles.Items[0].Delivery.RolloutHaltedBy)
 		}
 		if _, hasSC := ov.Coverage["sveltosclusters"]; hasSC {
 			t.Fatalf("include=profiles must not read sveltosclusters: %+v", ov.Coverage)
@@ -472,11 +472,11 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if _, hasSum := ov.Coverage["clustersummaries"]; hasSum {
 			t.Fatalf("include=destinations must skip clustersummaries: %+v", ov.Coverage)
 		}
-		if ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 || len(ov.Registrations) != 2 {
-			t.Fatalf("registrations = %d (page %+v), want 2", len(ov.Registrations), ov.RegistrationsPage)
+		if ov.Registrations.Items == nil || ov.Registrations.Total != 2 || len(ov.Registrations.Items) != 2 {
+			t.Fatalf("registrations = %d (page %+v), want 2", len(ov.Registrations.Items), ov.Registrations.Items)
 		}
-		if ov.Registrations[0].Ref.Name != "spoke-a" || ov.Registrations[0].Destination == nil {
-			t.Fatalf("first registration = %+v", ov.Registrations[0])
+		if ov.Registrations.Items[0].Ref.Name != "spoke-a" || ov.Registrations.Items[0].Destination == nil {
+			t.Fatalf("first registration = %+v", ov.Registrations.Items[0])
 		}
 	})
 
@@ -489,10 +489,10 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
 			t.Fatal(err)
 		}
-		if ov.Scope != sveltos.DeliveryScopeSelectedTargets || len(ov.Profiles) == 0 {
-			t.Fatalf("expected scoped overview profiles for spoke-a: scope=%q profiles=%d", ov.Scope, len(ov.Profiles))
+		if ov.Scope != sveltos.DeliveryScopeSelectedTargets || len(ov.Profiles.Items) == 0 {
+			t.Fatalf("expected scoped overview profiles for spoke-a: scope=%q profiles=%d", ov.Scope, len(ov.Profiles.Items))
 		}
-		for _, p := range ov.Profiles {
+		for _, p := range ov.Profiles.Items {
 			if p.Delivery.Scope != sveltos.DeliveryScopeSelectedTargets || p.Delivery.Counts.Total == 0 {
 				t.Fatalf("profile %s missing scoped delivery rollup: %+v", p.Name, p)
 			}
@@ -515,7 +515,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if detail.Context != "eks-mgmt" || detail.Name != "canary-config" || detail.Targets.Total != 2 || len(detail.Targets.Items) != 1 {
 			t.Fatalf("detail = name=%q total=%d len=%d", detail.Name, detail.Targets.Total, len(detail.Targets.Items))
 		}
-		if !detail.Targets.HasMore || detail.Targets.NextCursor == "" || detail.Targets.PageReset {
+		if (detail.Targets.NextCursor == "") || detail.Targets.Reset {
 			t.Fatalf("paging = %+v", detail.Targets)
 		}
 		if detail.Targets.Items[0].Ref.Name != "spoke-a" || detail.Targets.Items[0].State != sveltos.StateFailed {
@@ -524,7 +524,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if detail.SelectedTarget == nil || detail.SelectedTarget.Membership != sveltos.MembershipActive || detail.SelectedTarget.Target == nil || detail.SelectedTarget.Target.Ref.Name != "spoke-b" || detail.SelectedTarget.Target.State != sveltos.StateWaiting {
 			t.Fatalf("selectedTarget = %+v, want active spoke-b waiting", detail.SelectedTarget)
 		}
-		if detail.Cleanup == nil {
+		if detail.Cleanup.Items == nil {
 			t.Fatalf("cleanup must be non-nil")
 		}
 
@@ -537,7 +537,7 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 		if err := json.Unmarshal(w2.Body.Bytes(), &page2); err != nil {
 			t.Fatal(err)
 		}
-		if len(page2.Targets.Items) != 1 || page2.Targets.Items[0].Ref.Name != "spoke-b" || page2.SelectedTarget == nil || page2.SelectedTarget.Membership != sveltos.MembershipActive || page2.Targets.HasMore || page2.Targets.NextCursor != "" {
+		if len(page2.Targets.Items) != 1 || page2.Targets.Items[0].Ref.Name != "spoke-b" || page2.SelectedTarget == nil || page2.SelectedTarget.Membership != sveltos.MembershipActive || (page2.Targets.NextCursor != "") {
 			t.Fatalf("page 1 unexpected: page=%+v selected=%+v", page2.Targets, page2.SelectedTarget)
 		}
 
@@ -715,8 +715,8 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if ov.ProfilesPage == nil || ov.ProfilesPage.Total != 3 || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 5 {
-			t.Fatalf("shared no-auth totals = profilesPage:%+v regsPage:%+v, want 3/5", ov.ProfilesPage, ov.RegistrationsPage)
+		if ov.Profiles.Items == nil || ov.Profiles.Total != 3 || ov.Registrations.Items == nil || ov.Registrations.Total != 5 {
+			t.Fatalf("shared no-auth totals = profilesPage:%+v regsPage:%+v, want 3/5", ov.Profiles.Items, ov.Registrations.Items)
 		}
 
 		cross := serveSveltosGet(handler, "/api/sveltos/overview?include=destinations", "", "", "cross-site")
@@ -774,7 +774,7 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 				assertValidCoverageMap(t, deniedOv.Coverage)
 				// Registrations follow namespace visibility (default is visible); profiles
 				// and destination identity require exact per-kind LIST and report user_forbidden.
-				if len(deniedOv.Profiles) != 0 || len(deniedOv.Registrations) != 1 || deniedOv.Registrations[0].Ref.Name != "spoke-default" || deniedOv.Registrations[0].Destination != nil || !deniedOv.Partial {
+				if len(deniedOv.Profiles.Items) != 0 || len(deniedOv.Registrations.Items) != 1 || deniedOv.Registrations.Items[0].Ref.Name != "spoke-default" || deniedOv.Registrations.Items[0].Destination != nil || !deniedOv.Partial {
 					t.Fatalf("denied caller must see zero profiles and only visible registration without destination: %+v", deniedOv)
 				}
 				for _, k := range []string{"clusterprofiles", "profiles", "destinations"} {
@@ -821,7 +821,7 @@ func TestSveltosFourRunModesAndAuthorization(t *testing.T) {
 					t.Fatalf("expected sveltosclusters narrowedBy user_access: %+v", limitedOv.Coverage["sveltosclusters"])
 				}
 				var regNames []string
-				for _, r := range limitedOv.Registrations {
+				for _, r := range limitedOv.Registrations.Items {
 					regNames = append(regNames, r.Ref.Name)
 				}
 				slices.Sort(regNames)
@@ -996,8 +996,8 @@ func TestSveltosCacheSyncAndRadarCollectorGaps(t *testing.T) {
 		if cov := ov.Coverage["clusterprofiles"]; cov == nil || cov.Status != resourceapi.CoveragePartial || cov.Read != nil || len(cov.Gaps) != 1 || cov.Gaps[0].Code != readreason.RadarForbidden {
 			t.Fatalf("clusterprofiles coverage = %+v, want radar_forbidden", cov)
 		}
-		if !ov.Partial || len(ov.Profiles) != 1 || ov.Profiles[0].Name != "prof-1" {
-			t.Fatalf("partial=%v profiles=%+v, want partial overview with prof-1", ov.Partial, ov.Profiles)
+		if !ov.Partial || len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Name != "prof-1" {
+			t.Fatalf("partial=%v profiles=%+v, want partial overview with prof-1", ov.Partial, ov.Profiles.Items)
 		}
 	})
 
@@ -1143,10 +1143,10 @@ func TestSveltosDestinationsOptOut(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
 		t.Fatal(err)
 	}
-	if !ov.DestinationsDisabled || len(ov.Registrations) != 3 {
+	if !ov.DestinationsDisabled || len(ov.Registrations.Items) != 3 {
 		t.Fatalf("disabled overview = %+v", ov)
 	}
-	for _, reg := range ov.Registrations {
+	for _, reg := range ov.Registrations.Items {
 		if reg.Destination != nil {
 			t.Fatalf("registration %s must omit destination when disabled: %+v", reg.Ref.Name, reg.Destination)
 		}
@@ -1210,10 +1210,10 @@ func TestSveltosNamespacePin(t *testing.T) {
 	if err := json.Unmarshal(wNS.Body.Bytes(), &ovNS); err != nil {
 		t.Fatal(err)
 	}
-	if ovNS.RegistrationsPage == nil || ovNS.RegistrationsPage.Total != 2 || ovNS.Counts.Registrations != 2 || len(ovNS.Registrations) != 2 {
-		t.Fatalf("?namespaces=apps registrations = %d (page=%+v counts=%+v): %+v", len(ovNS.Registrations), ovNS.RegistrationsPage, ovNS.Counts, ovNS.Registrations)
+	if ovNS.Registrations.Items == nil || ovNS.Registrations.Total != 2 || ovNS.Counts.Registrations != 2 || len(ovNS.Registrations.Items) != 2 {
+		t.Fatalf("?namespaces=apps registrations = %d (page=%+v counts=%+v): %+v", len(ovNS.Registrations.Items), ovNS.Registrations.Items, ovNS.Counts, ovNS.Registrations.Items)
 	}
-	for _, r := range ovNS.Registrations {
+	for _, r := range ovNS.Registrations.Items {
 		if r.Ref.Namespace != "apps" {
 			t.Fatalf("?namespaces=apps leaked out-of-scope registration: %+v", r)
 		}
@@ -1243,15 +1243,15 @@ func TestSveltosNamespacePin(t *testing.T) {
 	if !slices.Contains(ov.Coverage["profiles"].NarrowedBy, resourceapi.NarrowedByNamespacePin) {
 		t.Fatalf("profiles coverage missing namespace_pin narrowing: %+v", ov.Coverage["profiles"])
 	}
-	for _, p := range ov.Profiles {
+	for _, p := range ov.Profiles.Items {
 		if p.Kind == "Profile" && p.Namespace != "apps" {
 			t.Fatalf("out-of-pin Profile leaked: %+v", p)
 		}
 	}
-	if ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
-		t.Fatalf("pinned registrations = %d (page=%+v counts=%+v): %+v", len(ov.Registrations), ov.RegistrationsPage, ov.Counts, ov.Registrations)
+	if ov.Registrations.Items == nil || ov.Registrations.Total != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations.Items) != 2 {
+		t.Fatalf("pinned registrations = %d (page=%+v counts=%+v): %+v", len(ov.Registrations.Items), ov.Registrations.Items, ov.Counts, ov.Registrations.Items)
 	}
-	for _, r := range ov.Registrations {
+	for _, r := range ov.Registrations.Items {
 		if r.Ref.Namespace != "apps" {
 			t.Fatalf("out-of-pin registration leaked into registrations[]: %+v", r)
 		}
@@ -1394,17 +1394,17 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if !ov.Truncated || ov.Partial {
-			t.Fatalf("expected truncated=true partial=false on complete inventory, got truncated=%v partial=%v", ov.Truncated, ov.Partial)
+		if !(ov.Profiles.Truncated() || ov.Registrations.Truncated()) || ov.Partial {
+			t.Fatalf("expected truncated=true partial=false on complete inventory, got truncated=%v partial=%v", (ov.Profiles.Truncated() || ov.Registrations.Truncated()), ov.Partial)
 		}
-		if ov.ProfilesPage == nil || ov.ProfilesPage.Total != total || ov.Counts.ClusterProfiles != total || ov.Counts.AttentionProfiles != 1 {
-			t.Fatalf("pre-truncation counts wrong: page=%+v counts=%+v", ov.ProfilesPage, ov.Counts)
+		if ov.Profiles.Items == nil || ov.Profiles.Total != total || ov.Counts.ClusterProfiles != total || countSveltosAttentionProfiles(ov.Profiles.Items) != 1 {
+			t.Fatalf("pre-truncation counts wrong: page=%+v counts=%+v", ov.Profiles.Items, ov.Counts)
 		}
-		if len(ov.Profiles) == 0 || len(ov.Profiles) >= total {
-			t.Fatalf("expected partial packed profiles, got %d", len(ov.Profiles))
+		if len(ov.Profiles.Items) == 0 || len(ov.Profiles.Items) >= total {
+			t.Fatalf("expected partial packed profiles, got %d", len(ov.Profiles.Items))
 		}
-		if ov.Profiles[0].Name != fmt.Sprintf("cp-%05d", total-1) || ov.Profiles[0].Delivery.State != sveltos.StateFailed {
-			t.Fatalf("expected failing profile packed first, got %+v", ov.Profiles[0])
+		if ov.Profiles.Items[0].Name != fmt.Sprintf("cp-%05d", total-1) || ov.Profiles.Items[0].Delivery.State != sveltos.StateFailed {
+			t.Fatalf("expected failing profile packed first, got %+v", ov.Profiles.Items[0])
 		}
 		if ov.Coverage["clusterprofiles"].Status != resourceapi.CoverageComplete {
 			t.Fatalf("read coverage must remain complete on packing truncation: %+v", ov.Coverage["clusterprofiles"])
@@ -1449,7 +1449,7 @@ func TestSveltosOversizedReadsAndBudgets(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if ov.Partial || ov.Counts.ClusterProfiles != 3 || ov.Counts.Profiles != 1 || len(ov.Profiles) != 4 {
+		if ov.Partial || ov.Counts.ClusterProfiles != 3 || ov.Counts.Profiles != 1 || len(ov.Profiles.Items) != 4 {
 			t.Fatalf("want a complete overview of all four cached profiles, got %+v", ov)
 		}
 		for _, action := range dyn.Actions() {
@@ -1616,8 +1616,8 @@ func TestSveltosUnscopedClusterProfileHiddenCAPISecretAndRow(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
 		t.Fatal(err)
 	}
-	if ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 1 || ov.Counts.Registrations != 1 || len(ov.Registrations) != 1 || ov.Registrations[0].Ref.Name != "capi-visible" {
-		t.Fatalf("registrations = %+v (page=%+v counts=%+v), want only capi-visible", ov.Registrations, ov.RegistrationsPage, ov.Counts)
+	if ov.Registrations.Items == nil || ov.Registrations.Total != 1 || ov.Counts.Registrations != 1 || len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].Ref.Name != "capi-visible" {
+		t.Fatalf("registrations = %+v (page=%+v counts=%+v), want only capi-visible", ov.Registrations.Items, ov.Registrations.Items, ov.Counts)
 	}
 	mu.Lock()
 	for _, path := range secretGets {
@@ -1747,8 +1747,8 @@ func TestSveltosListAuthFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ov.Coverage)
-		if len(ov.Profiles) != 1 || ov.Profiles[0].Namespace != "apps" || ov.Profiles[0].Name != "prof-apps" {
-			t.Fatalf("expected prof-apps recovered, got %+v", ov.Profiles)
+		if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Namespace != "apps" || ov.Profiles.Items[0].Name != "prof-apps" {
+			t.Fatalf("expected prof-apps recovered, got %+v", ov.Profiles.Items)
 		}
 		pCov := ov.Coverage["profiles"]
 		if pCov == nil || pCov.Status != resourceapi.CoveragePartial || len(pCov.Gaps) != 1 || pCov.Gaps[0].Code != readreason.UserPermissionCheckFailed {
@@ -1765,8 +1765,8 @@ func TestSveltosListAuthFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertValidCoverageMap(t, ovApps.Coverage)
-		if len(ovApps.Profiles) != 1 || ovApps.Coverage["profiles"].Status != resourceapi.CoverageComplete {
-			t.Fatalf("explicit apps recovery = profiles:%+v cov:%+v", ovApps.Profiles, ovApps.Coverage["profiles"])
+		if len(ovApps.Profiles.Items) != 1 || ovApps.Coverage["profiles"].Status != resourceapi.CoverageComplete {
+			t.Fatalf("explicit apps recovery = profiles:%+v cov:%+v", ovApps.Profiles.Items, ovApps.Coverage["profiles"])
 		}
 	})
 }
@@ -1843,8 +1843,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvDenied.Code != http.StatusOK || json.Unmarshal(wOvDenied.Body.Bytes(), &ovDenied) != nil {
 			t.Fatalf("hidden-namespace target overview = %d %s", wOvDenied.Code, wOvDenied.Body.String())
 		}
-		if len(ovDenied.Profiles) != 0 {
-			t.Fatalf("hidden-namespace target overview: profiles=%+v, want empty", ovDenied.Profiles)
+		if len(ovDenied.Profiles.Items) != 0 {
+			t.Fatalf("hidden-namespace target overview: profiles=%+v, want empty", ovDenied.Profiles.Items)
 		}
 
 		// 2. Explicit namespaces=["apps"] + targets=["sveltos/other/spoke"] (other is outside requested scope).
@@ -1855,8 +1855,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvScoped.Code != http.StatusOK || json.Unmarshal(wOvScoped.Body.Bytes(), &ovScoped) != nil {
 			t.Fatalf("scoped former overview = %d %s", wOvScoped.Code, wOvScoped.Body.String())
 		}
-		if len(ovScoped.Profiles) != 0 {
-			t.Fatalf("scoped overview namespaces=apps targets=sveltos/other/spoke: profiles=%+v, want empty", ovScoped.Profiles)
+		if len(ovScoped.Profiles.Items) != 0 {
+			t.Fatalf("scoped overview namespaces=apps targets=sveltos/other/spoke: profiles=%+v, want empty", ovScoped.Profiles.Items)
 		}
 
 		// All cached summaries contribute to cleanup, even when the selected target is a former match.
@@ -1865,8 +1865,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wDetCached.Code != http.StatusOK || json.Unmarshal(wDetCached.Body.Bytes(), &detCached) != nil {
 			t.Fatalf("cached former detail = %d %s", wDetCached.Code, wDetCached.Body.String())
 		}
-		if detCached.Partial || detCached.SelectedTarget == nil || detCached.SelectedTarget.Membership != sveltos.MembershipCleanup || detCached.CleanupTotal != 3 ||
-			!slices.ContainsFunc(detCached.Cleanup, func(record sveltos.CleanupRecord) bool { return record.Ref.Name == "spoke" }) {
+		if detCached.Partial || detCached.SelectedTarget == nil || detCached.SelectedTarget.Membership != sveltos.MembershipCleanup || detCached.Cleanup.Total != 3 ||
+			!slices.ContainsFunc(detCached.Cleanup.Items, func(record sveltos.TargetSummary) bool { return record.Ref.Name == "spoke" }) {
 			t.Fatalf("cached former detail = %+v, want complete coverage and all three cleanup rows", detCached)
 		}
 
@@ -1875,9 +1875,9 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvCached.Code != http.StatusOK || json.Unmarshal(wOvCached.Body.Bytes(), &ovCached) != nil {
 			t.Fatalf("cached former overview = %d %s", wOvCached.Code, wOvCached.Body.String())
 		}
-		if ovCached.Partial || len(ovCached.Profiles) != 1 || ovCached.Profiles[0].Name != "cp-former" ||
-			ovCached.Profiles[0].Partial || ovCached.Profiles[0].Delivery.Counts.Cleanup != 1 {
-			t.Fatalf("cached former overview: partial=%v profiles=%+v, want complete coverage and the selected cleanup row", ovCached.Partial, ovCached.Profiles)
+		if ovCached.Partial || len(ovCached.Profiles.Items) != 1 || ovCached.Profiles.Items[0].Name != "cp-former" ||
+			ovCached.Profiles.Items[0].Partial || ovCached.Profiles.Items[0].Delivery.Counts.Cleanup != 1 {
+			t.Fatalf("cached former overview: partial=%v profiles=%+v, want complete coverage and the selected cleanup row", ovCached.Partial, ovCached.Profiles.Items)
 		}
 
 		// 4. Outside-pin summary namespace (pinned to apps, former target in other).
@@ -1897,8 +1897,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvPin.Code != http.StatusOK || json.Unmarshal(wOvPin.Body.Bytes(), &ovPin) != nil {
 			t.Fatalf("pinned-out former overview = %d %s", wOvPin.Code, wOvPin.Body.String())
 		}
-		if len(ovPin.Profiles) != 0 {
-			t.Fatalf("pinned-out former overview: profiles=%+v, want empty", ovPin.Profiles)
+		if len(ovPin.Profiles.Items) != 0 {
+			t.Fatalf("pinned-out former overview: profiles=%+v, want empty", ovPin.Profiles.Items)
 		}
 	})
 
@@ -1945,8 +1945,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvRead.Code != http.StatusOK || json.Unmarshal(wOvRead.Body.Bytes(), &ovRead) != nil {
 			t.Fatalf("ns-68 overview = %d %s", wOvRead.Code, wOvRead.Body.String())
 		}
-		if len(ovRead.Profiles) != 0 {
-			t.Fatalf("ns-68 is covered in-process; unmatched cp-former should be omitted, got %+v", ovRead.Profiles)
+		if len(ovRead.Profiles.Items) != 0 {
+			t.Fatalf("ns-68 is covered in-process; unmatched cp-former should be omitted, got %+v", ovRead.Profiles.Items)
 		}
 
 		// Target in ns-70 (hidden from caller): indistinguishable from an unknown target.
@@ -1964,8 +1964,8 @@ func TestSveltosFormerTargetCoverageAndOver64Namespaces(t *testing.T) {
 		if wOvDenied.Code != http.StatusOK || json.Unmarshal(wOvDenied.Body.Bytes(), &ovDenied) != nil {
 			t.Fatalf("ns-70 overview = %d %s", wOvDenied.Code, wOvDenied.Body.String())
 		}
-		if len(ovDenied.Profiles) != 0 {
-			t.Fatalf("ns-70 hidden overview: profiles=%+v, want empty", ovDenied.Profiles)
+		if len(ovDenied.Profiles.Items) != 0 {
+			t.Fatalf("ns-70 hidden overview: profiles=%+v, want empty", ovDenied.Profiles.Items)
 		}
 	})
 }
@@ -2078,8 +2078,8 @@ func TestSveltosRelayedKubernetesTokenUsesReviewedGroups(t *testing.T) {
 	if err := json.Unmarshal(wAllow.Body.Bytes(), &ovAllow); err != nil {
 		t.Fatal(err)
 	}
-	if len(ovAllow.Profiles) != 2 {
-		t.Fatalf("relayed token allow profiles = %+v, want 2", ovAllow.Profiles)
+	if len(ovAllow.Profiles.Items) != 2 {
+		t.Fatalf("relayed token allow profiles = %+v, want 2", ovAllow.Profiles.Items)
 	}
 	mu.Lock()
 	if len(seenSARGroups) == 0 {
@@ -2110,8 +2110,8 @@ func TestSveltosRelayedKubernetesTokenUsesReviewedGroups(t *testing.T) {
 	if err := json.Unmarshal(wDeny.Body.Bytes(), &ovDeny); err != nil {
 		t.Fatal(err)
 	}
-	if len(ovDeny.Profiles) != 0 || ovDeny.Coverage["clusterprofiles"].Gaps[0].Code != readreason.UserForbidden {
-		t.Fatalf("forwarded group elevated relayed token: profiles=%+v cov=%+v", ovDeny.Profiles, ovDeny.Coverage)
+	if len(ovDeny.Profiles.Items) != 0 || ovDeny.Coverage["clusterprofiles"].Gaps[0].Code != readreason.UserForbidden {
+		t.Fatalf("forwarded group elevated relayed token: profiles=%+v cov=%+v", ovDeny.Profiles.Items, ovDeny.Coverage)
 	}
 	mu.Lock()
 	for i, groups := range seenSARGroups {
@@ -2160,14 +2160,14 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 				t.Fatalf("coverage[%q] = %+v, want complete", k, ov.Coverage[k])
 			}
 		}
-		if len(ov.Registrations) != 4 || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 4 {
-			t.Fatalf("registrations = %d (page %+v), want 4", len(ov.Registrations), ov.RegistrationsPage)
+		if len(ov.Registrations.Items) != 4 || ov.Registrations.Items == nil || ov.Registrations.Total != 4 {
+			t.Fatalf("registrations = %d (page %+v), want 4", len(ov.Registrations.Items), ov.Registrations.Items)
 		}
-		if ov.Registrations[0].Ref.Name != "spoke-a" || ov.Registrations[0].Delivery == nil || ov.Registrations[0].Delivery.Bucket != sveltos.DeliveryBucketFailed || ov.Registrations[0].Delivery.Counts.Failed != 3 {
-			t.Fatalf("spoke-a registration = %+v", ov.Registrations[0])
+		if ov.Registrations.Items[0].Ref.Name != "spoke-a" || ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Bucket != sveltos.DeliveryBucketFailed || ov.Registrations.Items[0].Delivery.Counts.Failed != 3 {
+			t.Fatalf("spoke-a registration = %+v", ov.Registrations.Items[0])
 		}
-		if ov.Registrations[1].Ref.Name != "spoke-b" || ov.Registrations[1].Delivery == nil || ov.Registrations[1].Delivery.Bucket != sveltos.DeliveryBucketFailed || ov.Registrations[1].Delivery.Counts.Failed != 1 {
-			t.Fatalf("spoke-b registration = %+v", ov.Registrations[1])
+		if ov.Registrations.Items[1].Ref.Name != "spoke-b" || ov.Registrations.Items[1].Delivery == nil || ov.Registrations.Items[1].Delivery.Bucket != sveltos.DeliveryBucketFailed || ov.Registrations.Items[1].Delivery.Counts.Failed != 1 {
+			t.Fatalf("spoke-b registration = %+v", ov.Registrations.Items[1])
 		}
 
 		wCombined := serveSveltosGet(handler, "/api/sveltos/overview?include=registrations,destinations", "", "", "same-origin")
@@ -2175,11 +2175,11 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if wCombined.Code != http.StatusOK || json.Unmarshal(wCombined.Body.Bytes(), &combined) != nil {
 			t.Fatalf("overview?include=registrations,destinations = %d %s", wCombined.Code, wCombined.Body.String())
 		}
-		if len(combined.Registrations) != len(ov.Registrations) {
-			t.Fatalf("combined registration rows = %d, want %d", len(combined.Registrations), len(ov.Registrations))
+		if len(combined.Registrations.Items) != len(ov.Registrations.Items) {
+			t.Fatalf("combined registration rows = %d, want %d", len(combined.Registrations.Items), len(ov.Registrations.Items))
 		}
-		for i, row := range combined.Registrations {
-			want := ov.Registrations[i]
+		for i, row := range combined.Registrations.Items {
+			want := ov.Registrations.Items[i]
 			if row.Ref != want.Ref || !reflect.DeepEqual(row.Delivery, want.Delivery) || row.Destination == nil {
 				t.Fatalf("combined registration = %+v, want destination and rollup for %+v", row, want)
 			}
@@ -2198,8 +2198,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if !detailA.Registration.Registered || detailA.Registration.Ref.Name != "spoke-a" || detailA.Registration.ConnectionStatus != "Healthy" {
 			t.Fatalf("spoke-a registration = %+v", detailA.Registration)
 		}
-		if len(detailA.Profiles) < 3 || detailA.Profiles[0].Name != "canary-config" || detailA.Profiles[0].State != sveltos.StateFailed {
-			t.Fatalf("spoke-a profiles = %+v", detailA.Profiles[:min(3, len(detailA.Profiles))])
+		if len(detailA.Profiles.Items) < 3 || detailA.Profiles.Items[0].Profile.Name != "canary-config" || detailA.Profiles.Items[0].Delivery.State != sveltos.StateFailed {
+			t.Fatalf("spoke-a profiles = %+v", detailA.Profiles.Items[:min(3, len(detailA.Profiles.Items))])
 		}
 
 		// Cluster detail: CAPI with readable Cluster object preserves labels while keeping connection unknown.
@@ -2214,8 +2214,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if detailCapi.Registration.Registered || detailCapi.Registration.Ready != nil || detailCapi.Registration.Labels["env"] != "staging" {
 			t.Fatalf("capi-spoke registration = %+v", detailCapi.Registration)
 		}
-		if len(detailCapi.Profiles) != 1 || detailCapi.Profiles[0].Name != "capi-baseline" {
-			t.Fatalf("capi-spoke profiles = %+v", detailCapi.Profiles)
+		if len(detailCapi.Profiles.Items) != 1 || detailCapi.Profiles.Items[0].Profile.Name != "capi-baseline" {
+			t.Fatalf("capi-spoke profiles = %+v", detailCapi.Profiles.Items)
 		}
 
 		// Cluster detail: CAPI without an underlying Cluster object still succeeds via profile targets
@@ -2231,8 +2231,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if detailCapiNoObj.Registration.RegistrationState != sveltos.RegistrationNotRegistered {
 			t.Fatalf("capi-no-obj registrationState = %q, want %q", detailCapiNoObj.Registration.RegistrationState, sveltos.RegistrationNotRegistered)
 		}
-		if len(detailCapiNoObj.Profiles) != 1 || detailCapiNoObj.Profiles[0].Name != "capi-baseline" {
-			t.Fatalf("capi-no-obj profiles = %+v", detailCapiNoObj.Profiles)
+		if len(detailCapiNoObj.Profiles.Items) != 1 || detailCapiNoObj.Profiles.Items[0].Profile.Name != "capi-baseline" {
+			t.Fatalf("capi-no-obj profiles = %+v", detailCapiNoObj.Profiles.Items)
 		}
 
 		// Cluster detail: missing CAPI Cluster with no targeting profile returns 404.
@@ -2313,8 +2313,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if err := json.Unmarshal(wOvReg.Body.Bytes(), &ovReg); err != nil {
 			t.Fatal(err)
 		}
-		if len(ovReg.Registrations) != 1 || ovReg.Registrations[0].Ref.Name != "spoke-apps" || !ovReg.Registrations[0].Registered || ovReg.Registrations[0].ConnectionStatus != "Healthy" {
-			t.Fatalf("overview?include=registrations under namespace visibility = %+v, want only spoke-apps with facts", ovReg.Registrations)
+		if len(ovReg.Registrations.Items) != 1 || ovReg.Registrations.Items[0].Ref.Name != "spoke-apps" || !ovReg.Registrations.Items[0].Registered || ovReg.Registrations.Items[0].ConnectionStatus != "Healthy" {
+			t.Fatalf("overview?include=registrations under namespace visibility = %+v, want only spoke-apps with facts", ovReg.Registrations.Items)
 		}
 		if strings.Contains(wOvReg.Body.String(), "spoke-other") {
 			t.Fatalf("overview?include=registrations leaked hidden target namespace: %s", wOvReg.Body.String())
@@ -2330,8 +2330,8 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if err := json.Unmarshal(wOvDest.Body.Bytes(), &ovDest); err != nil {
 			t.Fatal(err)
 		}
-		if len(ovDest.Registrations) != 1 || ovDest.Registrations[0].Ref.Name != "spoke-apps" || ovDest.Registrations[0].Destination != nil {
-			t.Fatalf("include=destinations must keep visible registration without destination: %+v", ovDest.Registrations)
+		if len(ovDest.Registrations.Items) != 1 || ovDest.Registrations.Items[0].Ref.Name != "spoke-apps" || ovDest.Registrations.Items[0].Destination != nil {
+			t.Fatalf("include=destinations must keep visible registration without destination: %+v", ovDest.Registrations.Items)
 		}
 		if ovDest.Coverage["sveltosclusters"] == nil || ovDest.Coverage["sveltosclusters"].Status != resourceapi.CoverageComplete {
 			t.Fatalf("include=destinations must not degrade sveltosclusters coverage: %+v", ovDest.Coverage["sveltosclusters"])
@@ -2352,7 +2352,7 @@ func TestSveltosOverviewRegistrationsAndClusterDetail(t *testing.T) {
 		if !d.Registration.Registered || d.Registration.ConnectionStatus != "Healthy" {
 			t.Fatalf("limited cluster detail missing registration facts under namespace visibility: %+v", d.Registration)
 		}
-		if !d.Partial || !d.Registration.ProfilesPartial || len(d.Profiles) != 1 || d.Profiles[0].Name != "cp-apps" {
+		if !d.Partial || !d.Registration.ProfilesPartial || len(d.Profiles.Items) != 1 || d.Profiles.Items[0].Profile.Name != "cp-apps" {
 			t.Fatalf("limited cluster detail = %+v", d)
 		}
 		if d.Coverage["profiles"] == nil || len(d.Coverage["profiles"].Gaps) == 0 || d.Coverage["profiles"].Gaps[0].Code != readreason.UserForbidden {
@@ -2647,8 +2647,8 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wPlan.Body.Bytes(), &detail); err != nil {
 			t.Fatal(err)
 		}
-		if len(detail.PlanOverview) != 1 || len(detail.PlanOverview[0].Targets) != 2 || detail.PlanOverview[0].Summary != "2 updates" || len(detail.PlanOverview[0].WithheldReasons) == 0 {
-			t.Fatalf("planOverview = %+v", detail.PlanOverview)
+		if len(detail.PlanOverview.Items) != 1 || len(detail.PlanOverview.Items[0].Targets.Items) != 2 || detail.PlanOverview.Items[0].Summary != "2 updates" || len(detail.PlanOverview.Items[0].WithheldReasons) == 0 {
+			t.Fatalf("planOverview = %+v", detail.PlanOverview.Items)
 		}
 
 		// Verify real handler contract for target= + include=evidence:
@@ -2690,7 +2690,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wApp.Body.Bytes(), &appDetail); err != nil {
 			t.Fatal(err)
 		}
-		if len(appDetail.Targets.Items) != 1 || appDetail.Targets.Items[0].Applied == nil || len(appDetail.Targets.Items[0].Applied.Charts) != 1 {
+		if len(appDetail.Targets.Items) != 1 || appDetail.Targets.Items[0].Applied == nil || len(appDetail.Targets.Items[0].Applied.Charts.Items) != 1 {
 			t.Fatalf("podinfo applied = %+v", appDetail.Targets.Items)
 		}
 
@@ -2702,7 +2702,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wCluster.Body.Bytes(), &clusterDetail); err != nil {
 			t.Fatal(err)
 		}
-		if len(clusterDetail.Applied) != 1 || clusterDetail.Applied[0].Name != "podinfo" || len(clusterDetail.Applied[0].Charts) != 1 {
+		if len(clusterDetail.Applied.Items) != 1 || clusterDetail.Applied.Items[0].Profile.Name != "podinfo" || len(clusterDetail.Applied.Items[0].Charts.Items) != 1 {
 			t.Fatalf("cluster applied = %+v", clusterDetail.Applied)
 		}
 	})
@@ -2730,8 +2730,8 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wPartial.Body.Bytes(), &partial); err != nil {
 			t.Fatal(err)
 		}
-		if len(partial.PlanOverview) != 1 || len(partial.PlanOverview[0].Targets) != 1 || partial.PlanOverview[0].Targets[0].Name != "spoke-a" || partial.PlanUnavailableCount != 1 {
-			t.Fatalf("partial planOverview = %+v unavail=%d", partial.PlanOverview, partial.PlanUnavailableCount)
+		if len(partial.PlanOverview.Items) != 1 || len(partial.PlanOverview.Items[0].Targets.Items) != 1 || partial.PlanOverview.Items[0].Targets.Items[0].Name != "spoke-a" || partial.PlanUnavailableCount != 1 {
+			t.Fatalf("partial planOverview = %+v unavail=%d", partial.PlanOverview.Items, partial.PlanUnavailableCount)
 		}
 		if partial.Coverage["clusterreports"] == nil || partial.Coverage["clusterreports"].Status != resourceapi.CoveragePartial {
 			t.Fatalf("clusterreports coverage = %+v", partial.Coverage["clusterreports"])
@@ -2746,7 +2746,7 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wDenied.Body.Bytes(), &deniedCluster); err != nil {
 			t.Fatal(err)
 		}
-		if len(deniedCluster.Applied) != 0 || deniedCluster.Coverage["clusterconfigurations"] == nil ||
+		if len(deniedCluster.Applied.Items) != 0 || deniedCluster.Coverage["clusterconfigurations"] == nil ||
 			len(deniedCluster.Coverage["clusterconfigurations"].Gaps) == 0 ||
 			deniedCluster.Coverage["clusterconfigurations"].Gaps[0].Code != readreason.UserForbidden {
 			t.Fatalf("denied cluster applied = %+v cov=%+v", deniedCluster.Applied, deniedCluster.Coverage["clusterconfigurations"])
@@ -2788,8 +2788,8 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		if err := json.Unmarshal(wPinned.Body.Bytes(), &pinnedDetail); err != nil {
 			t.Fatal(err)
 		}
-		if len(pinnedDetail.PlanOverview) != 1 || len(pinnedDetail.PlanOverview[0].Targets) != 1 || pinnedDetail.PlanUnavailableCount != 0 {
-			t.Fatalf("pinned planOverview = %+v unavail=%d", pinnedDetail.PlanOverview, pinnedDetail.PlanUnavailableCount)
+		if len(pinnedDetail.PlanOverview.Items) != 1 || len(pinnedDetail.PlanOverview.Items[0].Targets.Items) != 1 || pinnedDetail.PlanUnavailableCount != 0 {
+			t.Fatalf("pinned planOverview = %+v unavail=%d", pinnedDetail.PlanOverview.Items, pinnedDetail.PlanUnavailableCount)
 		}
 	})
 
@@ -2815,6 +2815,9 @@ func TestSveltosEvidenceAndAppliedIncludes(t *testing.T) {
 		var trimmed sveltos.ProfileDetail
 		if err := json.Unmarshal(wTrim.Body.Bytes(), &trimmed); err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(wTrim.Body.String(), `"items":null`) {
+			t.Fatalf("trimmed page must encode an empty items array: %s", wTrim.Body.String())
 		}
 		if !trimmed.EvidenceTruncated || len(wTrim.Body.Bytes()) > sveltos.MinByteBudget+1 {
 			t.Fatalf("expected graceful evidence trim within %dB: truncated=%v len=%d", sveltos.MinByteBudget, trimmed.EvidenceTruncated, len(wTrim.Body.Bytes()))
@@ -2930,7 +2933,7 @@ func TestSveltosRolloutRegistrationAccessAndCoverageGaps(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
 				t.Fatal(err)
 			}
-			for _, p := range ov.Profiles {
+			for _, p := range ov.Profiles.Items {
 				if p.Delivery.Counts.Waiting != 0 || len(p.Delivery.RolloutHaltedBy) != 0 {
 					t.Fatalf("%s: profile %s leaked waiting/halted without registration access: %+v", path, p.Name, p)
 				}
@@ -2983,13 +2986,13 @@ func TestSveltosRolloutRegistrationAccessAndCoverageGaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		haltedOK := 0
-		for _, p := range ovOK.Profiles {
+		for _, p := range ovOK.Profiles.Items {
 			if len(p.Delivery.RolloutHaltedBy) > 0 {
 				haltedOK++
 			}
 		}
 		if haltedOK != 2 {
-			t.Fatalf("authorized registration reader halted profiles = %d, want 2: %+v", haltedOK, ovOK.Profiles)
+			t.Fatalf("authorized registration reader halted profiles = %d, want 2: %+v", haltedOK, ovOK.Profiles.Items)
 		}
 	})
 
@@ -3026,7 +3029,7 @@ func TestSveltosRolloutRegistrationAccessAndCoverageGaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		haltedFail := 0
-		for _, p := range ov.Profiles {
+		for _, p := range ov.Profiles.Items {
 			if len(p.Delivery.RolloutHaltedBy) > 0 {
 				haltedFail++
 			}
@@ -3177,14 +3180,14 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wExp.Body.Bytes(), &pDet); err != nil {
 			t.Fatal(err)
 		}
-		if len(pDet.Targeting) != 2 {
-			t.Fatalf("targeting len = %d, want 2 (%+v)", len(pDet.Targeting), pDet.Targeting)
+		if len(pDet.Targeting.Items) != 2 {
+			t.Fatalf("targeting len = %d, want 2 (%+v)", len(pDet.Targeting.Items), pDet.Targeting.Items)
 		}
-		if pDet.Targeting[0].Ref.Name != "spoke-a" || pDet.Targeting[0].Verdict != sveltos.VerdictMatch || pDet.Targeting[0].Recorded != sveltos.RecordedMatch {
-			t.Fatalf("targeting[0] = %+v, want match/match on spoke-a", pDet.Targeting[0])
+		if pDet.Targeting.Items[0].Ref.Name != "spoke-a" || pDet.Targeting.Items[0].Verdict != sveltos.VerdictMatch || pDet.Targeting.Items[0].Recorded != sveltos.RecordedMatch {
+			t.Fatalf("targeting[0] = %+v, want match/match on spoke-a", pDet.Targeting.Items[0])
 		}
-		if pDet.Targeting[1].Ref.Name != "spoke-b" || pDet.Targeting[1].Verdict != sveltos.VerdictNoMatch || !strings.Contains(pDet.Targeting[1].Reason, "ClusterSet tier-1 did not select") {
-			t.Fatalf("targeting[1] = %+v, want noMatch on spoke-b", pDet.Targeting[1])
+		if pDet.Targeting.Items[1].Ref.Name != "spoke-b" || pDet.Targeting.Items[1].Verdict != sveltos.VerdictNoMatch || !strings.Contains(pDet.Targeting.Items[1].Reason, "ClusterSet tier-1 did not select") {
+			t.Fatalf("targeting[1] = %+v, want noMatch on spoke-b", pDet.Targeting.Items[1])
 		}
 		if pDet.Coverage["sveltosclusters"] == nil || pDet.Coverage["clustersets"] == nil {
 			t.Fatalf("expected sveltosclusters & clustersets coverage, got %+v", pDet.Coverage)
@@ -3199,13 +3202,13 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wNT.Body.Bytes(), &cDet); err != nil {
 			t.Fatal(err)
 		}
-		if cDet.NonTargeting.Total != 4 || len(cDet.NonTargeting.Items) != 2 || !cDet.NonTargeting.HasMore || cDet.NonTargeting.NextOffset == nil || *cDet.NonTargeting.NextOffset != 2 {
-			t.Fatalf("non-targeting page1 = total:%d len:%d hasMore:%v next:%v", cDet.NonTargeting.Total, len(cDet.NonTargeting.Items), cDet.NonTargeting.HasMore, cDet.NonTargeting.NextOffset)
+		if cDet.NonTargeting.Total != 4 || len(cDet.NonTargeting.Items) != 2 || (cDet.NonTargeting.NextCursor == "") || cDet.NonTargeting.NextCursor != "2" {
+			t.Fatalf("non-targeting page1 = total:%d len:%d hasMore:%v next:%v", cDet.NonTargeting.Total, len(cDet.NonTargeting.Items), (cDet.NonTargeting.NextCursor != ""), cDet.NonTargeting.NextCursor)
 		}
-		if cDet.NonTargeting.Items[0].Name != "z-disagree" || !cDet.NonTargeting.Items[0].Explanation.Disagreement {
+		if cDet.NonTargeting.Items[0].Profile.Name != "z-disagree" || !cDet.NonTargeting.Items[0].Explanation.Disagreement {
 			t.Fatalf("expected disagreement first, got %+v", cDet.NonTargeting.Items[0])
 		}
-		if cDet.NonTargeting.Items[1].Name != "b-invalid-sel" || cDet.NonTargeting.Items[1].Explanation.Verdict != sveltos.VerdictUnknown {
+		if cDet.NonTargeting.Items[1].Profile.Name != "b-invalid-sel" || cDet.NonTargeting.Items[1].Explanation.Verdict != sveltos.VerdictUnknown {
 			t.Fatalf("expected unknown second, got %+v", cDet.NonTargeting.Items[1])
 		}
 
@@ -3215,11 +3218,11 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wNT2.Body.Bytes(), &cDet2); err != nil {
 			t.Fatal(err)
 		}
-		if len(cDet2.NonTargeting.Items) != 2 || cDet2.NonTargeting.HasMore {
-			t.Fatalf("non-targeting page2 = len:%d hasMore:%v", len(cDet2.NonTargeting.Items), cDet2.NonTargeting.HasMore)
+		if len(cDet2.NonTargeting.Items) != 2 || (cDet2.NonTargeting.NextCursor != "") {
+			t.Fatalf("non-targeting page2 = len:%d hasMore:%v", len(cDet2.NonTargeting.Items), (cDet2.NonTargeting.NextCursor != ""))
 		}
-		if cDet2.NonTargeting.Items[0].Name != "a-prod-only" || cDet2.NonTargeting.Items[1].Name != "ns-set-profile" {
-			t.Fatalf("page2 names = [%s, %s], want [a-prod-only, ns-set-profile]", cDet2.NonTargeting.Items[0].Name, cDet2.NonTargeting.Items[1].Name)
+		if cDet2.NonTargeting.Items[0].Profile.Name != "a-prod-only" || cDet2.NonTargeting.Items[1].Profile.Name != "ns-set-profile" {
+			t.Fatalf("page2 names = [%s, %s], want [a-prod-only, ns-set-profile]", cDet2.NonTargeting.Items[0].Profile.Name, cDet2.NonTargeting.Items[1].Profile.Name)
 		}
 
 		// Search filter ?q=
@@ -3228,7 +3231,7 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wQ.Body.Bytes(), &cDetQ); err != nil {
 			t.Fatal(err)
 		}
-		if cDetQ.NonTargeting.Total != 1 || len(cDetQ.NonTargeting.Items) != 1 || cDetQ.NonTargeting.Items[0].Name != "ns-set-profile" {
+		if cDetQ.NonTargeting.Total != 1 || len(cDetQ.NonTargeting.Items) != 1 || cDetQ.NonTargeting.Items[0].Profile.Name != "ns-set-profile" {
 			t.Fatalf("filtered non-targeting = %+v", cDetQ.NonTargeting.Items)
 		}
 	})
@@ -3263,7 +3266,7 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wRegDenied.Body.Bytes(), &dReg); err != nil {
 			t.Fatal(err)
 		}
-		if len(dReg.Targeting) != 1 || dReg.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dReg.Targeting[0].Reason, "unreadable") {
+		if len(dReg.Targeting.Items) != 1 || dReg.Targeting.Items[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dReg.Targeting.Items[0].Reason, "unreadable") {
 			t.Fatalf("reg denied targeting = %+v, want unknown", dReg.Targeting)
 		}
 		if cov := dReg.Coverage["sveltosclusters"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
@@ -3279,7 +3282,7 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wCSDenied.Body.Bytes(), &dCS); err != nil {
 			t.Fatal(err)
 		}
-		if len(dCS.Targeting) != 1 || dCS.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dCS.Targeting[0].Reason, "Radar couldn't read ClusterSet tier-1") {
+		if len(dCS.Targeting.Items) != 1 || dCS.Targeting.Items[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dCS.Targeting.Items[0].Reason, "Radar couldn't read ClusterSet tier-1") {
 			t.Fatalf("clustersets denied targeting = %+v, want unknown", dCS.Targeting)
 		}
 		if cov := dCS.Coverage["clustersets"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
@@ -3295,7 +3298,7 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wSetDenied.Body.Bytes(), &dSet); err != nil {
 			t.Fatal(err)
 		}
-		if len(dSet.Targeting) != 1 || dSet.Targeting[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dSet.Targeting[0].Reason, "Radar couldn't read Set fleet/team-set") {
+		if len(dSet.Targeting.Items) != 1 || dSet.Targeting.Items[0].Verdict != sveltos.VerdictUnknown || !strings.Contains(dSet.Targeting.Items[0].Reason, "Radar couldn't read Set fleet/team-set") {
 			t.Fatalf("sets denied targeting = %+v, want unknown", dSet.Targeting)
 		}
 		if cov := dSet.Coverage["sets"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
@@ -3326,9 +3329,9 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if strings.Contains(string(ntWire), "env=demo") || strings.Contains(string(ntWire), "Cluster is ready") {
 			t.Fatalf("non-targeting explanations leaked registration labels/readiness under denied sveltosclusters: %s", string(ntWire))
 		}
-		var foundNSProfile, foundDisagree *sveltos.NonTargetingProfile
+		var foundNSProfile, foundDisagree *sveltos.ClusterProfileRow
 		for i := range dCluster.NonTargeting.Items {
-			switch dCluster.NonTargeting.Items[i].Name {
+			switch dCluster.NonTargeting.Items[i].Profile.Name {
 			case "ns-set-profile":
 				foundNSProfile = &dCluster.NonTargeting.Items[i]
 			case "z-disagree":
@@ -3370,18 +3373,18 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wBase.Body.Bytes(), &dBase); err != nil {
 			t.Fatal(err)
 		}
-		if len(dBase.Targeting) != 1 || dBase.Targeting[0].Verdict != sveltos.VerdictUnknown || dBase.Targeting[0].Disagreement {
+		if len(dBase.Targeting.Items) != 1 || dBase.Targeting.Items[0].Verdict != sveltos.VerdictUnknown || dBase.Targeting.Items[0].Disagreement {
 			t.Fatalf("base targeting with denied sibling list = %+v, want unknown without disagreement", dBase.Targeting)
 		}
 		hasUnknownDep := false
-		for _, c := range dBase.Targeting[0].Checks {
+		for _, c := range dBase.Targeting.Items[0].Checks.Items {
 			if c.Kind == "dependsOn" && c.Result == sveltos.VerdictUnknown {
 				hasUnknownDep = true
 				break
 			}
 		}
 		if !hasUnknownDep {
-			t.Fatalf("expected unknown dependsOn check when sibling list denied, got %+v", dBase.Targeting[0].Checks)
+			t.Fatalf("expected unknown dependsOn check when sibling list denied, got %+v", dBase.Targeting.Items[0].Checks.Items)
 		}
 		if cov := dBase.Coverage["clusterprofiles"]; cov == nil || len(cov.Gaps) == 0 || cov.Gaps[0].Code != readreason.UserForbidden {
 			t.Fatalf("base coverage[clusterprofiles] = %+v, want user_forbidden", cov)
@@ -3431,8 +3434,8 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &det); err != nil {
 			t.Fatal(err)
 		}
-		if det.TargetingTotal != sveltos.MaxExplainTargets || !det.TargetingTruncated {
-			t.Fatalf("got targetingTotal=%d truncated=%v, want %d/true", det.TargetingTotal, det.TargetingTruncated, sveltos.MaxExplainTargets)
+		if det.Targeting.Total != sveltos.MaxExplainTargets || !det.Targeting.Truncated() {
+			t.Fatalf("got targetingTotal=%d truncated=%v, want %d/true", det.Targeting.Total, det.Targeting.Truncated(), sveltos.MaxExplainTargets)
 		}
 	})
 
@@ -3524,9 +3527,9 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 			t.Fatalf("explain-candidates should skip ClusterSummary/delivery detail, got targets=%d/%d cov=%+v",
 				len(det.Targets.Items), det.Targets.Total, det.Coverage)
 		}
-		if det.ExplainCandidatesTotal != 2 || !det.ExplainCandidatesTruncated || len(det.ExplainCandidates) != 1 || det.ExplainCandidates[0].Name != "cand-alpha" {
+		if det.ExplainCandidates.Total != 2 || !det.ExplainCandidates.Truncated() || len(det.ExplainCandidates.Items) != 1 || det.ExplainCandidates.Items[0].Name != "cand-alpha" {
 			t.Fatalf("explainCandidates(limit=1) = %+v (total=%d trunc=%v), want [cand-alpha] total=2 trunc=true",
-				det.ExplainCandidates, det.ExplainCandidatesTotal, det.ExplainCandidatesTruncated)
+				det.ExplainCandidates.Items, det.ExplainCandidates.Total, det.ExplainCandidates.Truncated())
 		}
 		// Search filter ?q= filters candidates server-side.
 		wQ := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/wide-cp?include=explain-candidates&q=beta&limit=50", "cand-reader", "", "same-origin")
@@ -3534,8 +3537,8 @@ func TestSveltosTargetingExplainAndNonTargeting(t *testing.T) {
 		if err := json.Unmarshal(wQ.Body.Bytes(), &detQ); err != nil {
 			t.Fatal(err)
 		}
-		if detQ.ExplainCandidatesTotal != 1 || len(detQ.ExplainCandidates) != 1 || detQ.ExplainCandidates[0].Name != "cand-beta" {
-			t.Fatalf("filtered explainCandidates = %+v", detQ.ExplainCandidates)
+		if detQ.ExplainCandidates.Total != 1 || len(detQ.ExplainCandidates.Items) != 1 || detQ.ExplainCandidates.Items[0].Name != "cand-beta" {
+			t.Fatalf("filtered explainCandidates = %+v", detQ.ExplainCandidates.Items)
 		}
 	})
 }
@@ -3638,14 +3641,14 @@ func TestSveltosRolloutEvidenceParityAcrossProfileAndClusterPages(t *testing.T) 
 	if err := json.Unmarshal(wCluster.Body.Bytes(), &clusterDet); err != nil {
 		t.Fatal(err)
 	}
-	if len(clusterDet.Profiles) != 1 {
-		t.Fatalf("cluster detail profiles = %+v, want 1", clusterDet.Profiles)
+	if len(clusterDet.Profiles.Items) != 1 {
+		t.Fatalf("cluster detail profiles = %+v, want 1", clusterDet.Profiles.Items)
 	}
-	gotB := clusterDet.Profiles[0]
-	if gotB.State != profB.State || gotB.RolloutPosition != profB.RolloutPosition || gotB.Reason != profB.Reason {
+	gotB := clusterDet.Profiles.Items[0]
+	if gotB.Delivery.State != profB.State || gotB.Delivery.RolloutPosition != profB.RolloutPosition || gotB.Delivery.Reason != profB.Reason {
 		t.Fatalf("profile page (%s/%s/%q) != cluster page (%s/%s/%q)",
 			profB.State, profB.RolloutPosition, profB.Reason,
-			gotB.State, gotB.RolloutPosition, gotB.Reason)
+			gotB.Delivery.State, gotB.Delivery.RolloutPosition, gotB.Delivery.Reason)
 	}
 
 	// Production-only caller (denied canary wave namespace): must not infer
@@ -3668,11 +3671,11 @@ func TestSveltosRolloutEvidenceParityAcrossProfileAndClusterPages(t *testing.T) 
 	if err := json.Unmarshal(wClusterDenied.Body.Bytes(), &clusterDenied); err != nil {
 		t.Fatal(err)
 	}
-	if len(clusterDenied.Profiles) != 1 {
-		t.Fatalf("prod-viewer cluster profiles = %+v, want 1", clusterDenied.Profiles)
+	if len(clusterDenied.Profiles.Items) != 1 {
+		t.Fatalf("prod-viewer cluster profiles = %+v, want 1", clusterDenied.Profiles.Items)
 	}
-	deniedB := clusterDenied.Profiles[0]
-	if deniedB.State != sveltos.StateNotStarted || deniedB.RolloutPosition != "" || strings.Contains(deniedB.Reason, "canary") {
+	deniedB := clusterDenied.Profiles.Items[0]
+	if deniedB.Delivery.State != sveltos.StateNotStarted || deniedB.Delivery.RolloutPosition != "" || strings.Contains(deniedB.Delivery.Reason, "canary") {
 		t.Fatalf("denied wave caller got %+v, want notStarted without rollout position or canary leakage", deniedB)
 	}
 }
@@ -3789,7 +3792,7 @@ func TestResolveSveltosDestinationWorkloadIdentityCASecretRef(t *testing.T) {
 			t.Fatal(err)
 		}
 		byName := map[string]*sveltos.DestinationIdentity{}
-		for _, reg := range ov.Registrations {
+		for _, reg := range ov.Registrations.Items {
 			byName[reg.Ref.Name] = reg.Destination
 		}
 		if dest := byName["eks-a"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || !slices.Equal(dest.CAFingerprints, []string{wantFP}) {
@@ -3902,10 +3905,10 @@ func TestSveltosProfileDetailIncludeEvidenceDoesNotStarveRolloutBudget(t *testin
 	withoutEv := run("/api/sveltos/profiles/clusterprofiles/_/wide-rollout")
 	withEv := run("/api/sveltos/profiles/clusterprofiles/_/wide-rollout?include=evidence")
 
-	if withoutEv.StateCounts.Waiting == 0 || withEv.StateCounts.Waiting != withoutEv.StateCounts.Waiting {
+	if withoutEv.StateCounts[sveltos.StateWaiting] == 0 || withEv.StateCounts[sveltos.StateWaiting] != withoutEv.StateCounts[sveltos.StateWaiting] {
 		t.Fatalf("include=evidence starved rollout waiting count: without=%+v with=%+v", withoutEv.StateCounts, withEv.StateCounts)
 	}
-	if withEv.StateCounts.Unknown != withoutEv.StateCounts.Unknown {
+	if withEv.StateCounts[sveltos.StateUnknown] != withoutEv.StateCounts[sveltos.StateUnknown] {
 		t.Fatalf("include=evidence increased unknown count: without=%+v with=%+v", withoutEv.StateCounts, withEv.StateCounts)
 	}
 }
@@ -4012,8 +4015,8 @@ func TestSveltosOrdinaryProfileReadsGuardRecreatedRegistrationAndManagersRedacts
 	if err := json.Unmarshal(wOv.Body.Bytes(), &ov); err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.Delivered != 0 || !ov.Profiles[0].Partial {
-		t.Fatalf("overview?include=profiles must gate recreated registration: %+v", ov.Profiles)
+	if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Delivery.Counts.Delivered != 0 || !ov.Profiles.Items[0].Partial {
+		t.Fatalf("overview?include=profiles must gate recreated registration: %+v", ov.Profiles.Items)
 	}
 
 	wDet := serveSveltosGet(srv.Handler(), "/api/sveltos/profiles/clusterprofiles/_/app", "", "", "same-origin")
@@ -4157,4 +4160,14 @@ func TestSveltosDerivedRESTRedactsCredentialsAndManagersGuardsUnreadableRegistra
 		deniedResp.Coverage["sveltosclusters"].Status == resourceapi.CoverageComplete {
 		t.Fatalf("managers without reg read = %+v, want empty + partial + sveltosclusters gap", deniedResp)
 	}
+}
+
+func countSveltosAttentionProfiles(profiles []sveltos.ProfileSummary) int {
+	count := 0
+	for _, profile := range profiles {
+		if counts := profile.Delivery.Counts; counts.Failed > 0 || counts.WouldConflict > 0 {
+			count++
+		}
+	}
+	return count
 }

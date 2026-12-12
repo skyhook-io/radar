@@ -46,7 +46,7 @@ type compactTargetingOutcome struct {
 // and registration eligibility once for a single target cluster so evaluating
 // many profiles stays O(profiles + edges + sets) rather than O(profiles^2).
 type clusterTargetingIndex struct {
-	cluster            ClusterRef
+	cluster            Ref
 	key                TargetKey
 	clusterLabel       string
 	registration       *unstructured.Unstructured
@@ -63,7 +63,7 @@ type clusterTargetingIndex struct {
 }
 
 func newClusterTargetingIndex(
-	cluster ClusterRef,
+	cluster Ref,
 	registration *unstructured.Unstructured,
 	clusterProfiles, profiles []*unstructured.Unstructured,
 	clusterSets, sets []*unstructured.Unstructured,
@@ -176,7 +176,7 @@ func ExplainTargeting(in TargetingInput) TargetExplanation {
 			Ref:      cluster,
 			Verdict:  VerdictUnknown,
 			Reason:   msg,
-			Checks:   []TargetingCheck{{Result: VerdictUnknown, Kind: "profile", Text: msg}},
+			Checks:   newPage([]TargetingCheck{{Result: VerdictUnknown, Kind: "profile", Text: msg}}),
 			Recorded: RecordedNoMatch,
 		}
 	}
@@ -335,7 +335,7 @@ func (idx *clusterTargetingIndex) explainFull(
 			Ref:      idx.cluster,
 			Verdict:  VerdictUnknown,
 			Reason:   msg,
-			Checks:   []TargetingCheck{{Result: VerdictUnknown, Kind: "profile", Text: msg}},
+			Checks:   newPage([]TargetingCheck{{Result: VerdictUnknown, Kind: "profile", Text: msg}}),
 			Recorded: RecordedNoMatch,
 		}
 	}
@@ -364,7 +364,7 @@ func (idx *clusterTargetingIndex) explainFull(
 			Ref:           idx.cluster,
 			Verdict:       VerdictNoMatch,
 			Reason:        msg,
-			Checks:        []TargetingCheck{{Result: VerdictNoMatch, Kind: "profile", Text: msg}},
+			Checks:        newPage([]TargetingCheck{{Result: VerdictNoMatch, Kind: "profile", Text: msg}}),
 			Recorded:      recorded,
 			Disagreement:  false,
 			Delivery:      deliveryCopy,
@@ -394,7 +394,7 @@ func (idx *clusterTargetingIndex) explainFull(
 			Ref:           idx.cluster,
 			Verdict:       VerdictUnknown,
 			Reason:        clipDiagnostic(redact, invalidSelectorReason, MaxDiagnosticBytes),
-			Checks:        invalidChecks,
+			Checks:        newPage(invalidChecks),
 			Recorded:      recorded,
 			Disagreement:  false,
 			Delivery:      deliveryCopy,
@@ -420,7 +420,7 @@ func (idx *clusterTargetingIndex) explainFull(
 			Ref:           idx.cluster,
 			Verdict:       VerdictNoMatch,
 			Reason:        nb.Text,
-			Checks:        []TargetingCheck{nb},
+			Checks:        newPage([]TargetingCheck{nb}),
 			Recorded:      recorded,
 			Disagreement:  disagreement,
 			Delivery:      deliveryCopy,
@@ -537,7 +537,7 @@ func (idx *clusterTargetingIndex) explainFull(
 		Ref:           idx.cluster,
 		Verdict:       decisive.Result,
 		Reason:        decisive.Text,
-		Checks:        checks,
+		Checks:        newPage(checks),
 		Recorded:      recorded,
 		Disagreement:  disagreement,
 		Delivery:      deliveryCopy,
@@ -556,7 +556,7 @@ func explicitRefMatches(profile *unstructured.Unstructured, namespaced bool, pro
 	return hasEffectiveClusterRef(extractClusterRefs(raw), namespaced, profileNS, key)
 }
 
-func hasEffectiveClusterRef(refs []ClusterRef, namespaced bool, profileNS string, key TargetKey) bool {
+func hasEffectiveClusterRef(refs []Ref, namespaced bool, profileNS string, key TargetKey) bool {
 	for _, ref := range refs {
 		if namespaced {
 			ref.Namespace = profileNS
@@ -568,7 +568,7 @@ func hasEffectiveClusterRef(refs []ClusterRef, namespaced bool, profileNS string
 	return false
 }
 
-func hasClusterRef(refs []ClusterRef, key TargetKey) bool {
+func hasClusterRef(refs []Ref, key TargetKey) bool {
 	for _, ref := range refs {
 		if normalizeTargetKey(ref.Key()) == key {
 			return true

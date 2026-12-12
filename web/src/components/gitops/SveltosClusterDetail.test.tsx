@@ -52,15 +52,12 @@ function makeClusterDetail({
           counts: { total: 1, delivered: 1 },
         },
       },
-      profiles: [
+      profiles: { items: [
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'canary-config',
-          state: 'delivered',
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'delivered' },
         },
-      ],
-      profilesTotal: 1,
+      ], total: 1 },
       coverage: {
         clusterprofiles: complete({ type: 'cluster' }),
         profiles: complete(fleetScope),
@@ -96,23 +93,16 @@ function makeClusterDetail({
         },
         partial: denyProfiles,
       },
-      profiles: [
+      profiles: { items: [
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'podinfo',
-          state: 'failed',
-          reason: 'podinfo/podinfo: no chart version found for podinfo-99.0.0',
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: 'podinfo/podinfo: no chart version found for podinfo-99.0.0' },
         },
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'podinfo-monitoring',
-          state: 'blocked',
-          reason: 'ClusterProfile podinfo is a dependency',
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo-monitoring' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'blocked', reason: 'ClusterProfile podinfo is a dependency' },
         },
-      ],
-      profilesTotal: 2,
+      ], total: 2 },
       partial: denyProfiles,
       coverage: {
         clusterprofiles: complete({ type: 'cluster' }),
@@ -148,30 +138,20 @@ function makeClusterDetail({
         counts: { total: 3, failed: 3 },
       },
     },
-    profiles: [
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        state: 'failed',
-        reason: "Resources: health check 'canary-ready' for feature Resources failed",
+        profile: { kind: 'ClusterProfile', namespace: '', name: 'canary-config' },
+        delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: "Resources: health check 'canary-ready' for feature Resources failed" },
       },
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'tier1-observability',
-        state: 'failed',
-        reason: 'Resources: apply failed',
+        profile: { kind: 'ClusterProfile', namespace: '', name: 'tier1-observability' },
+        delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'failed', reason: 'Resources: apply failed' },
       },
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'podinfo-rival',
-        state: 'conflict',
-        reason: 'podinfo/podinfo: ClusterSummary podinfo-sveltos-spoke-a managing it',
+        profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo-rival' },
+        delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'conflict', reason: 'podinfo/podinfo: ClusterSummary podinfo-sveltos-spoke-a managing it' },
       },
-    ],
-    profilesTotal: 3,
+    ], total: 3 },
     coverage: {
       clusterprofiles: complete({ type: 'cluster' }),
       profiles: complete(fleetScope),
@@ -228,7 +208,7 @@ async function renderCluster({
         })
       }
       if (url.searchParams.get('include') === 'non-targeting') {
-        const extra = nonTargetingHandler ? await nonTargetingHandler(url, init) : { nonTargeting: { items: [], total: 0, offset: 0, limit: 50, hasMore: false } }
+        const extra = nonTargetingHandler ? await nonTargetingHandler(url, init) : { nonTargeting: { items: [], total: 0,   } }
         if (extra instanceof Response) return extra
         return Response.json({
           ...detail,
@@ -460,8 +440,7 @@ it('shows unreadable, notRegistered, and unknown registration states while keepi
 it('renders paused unevaluated profiles count instead of claiming no profiles target the cluster', async () => {
   const page = await renderCluster({
     detailOverride: {
-      profiles: [],
-      profilesTotal: 0,
+      profiles: { items: [], total: 0 },
       registration: {
         ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         registered: true,
@@ -484,18 +463,16 @@ it('renders paused unevaluated profiles count instead of claiming no profiles ta
 it('lists populated Applied profiles first with kind badges, folds empty profiles into one linked line, and renders Recorded by Sveltos as muted text', async () => {
   const page = await renderCluster({
     appliedOverride: {
-      applied: [
-        { kind: 'ClusterProfile', name: 'preview', state: 'recorded' },
-        { kind: 'ClusterProfile', name: 'podinfo-monitoring', state: 'noProfileGroup' },
+      applied: { items: [
+        { profile: { kind: 'ClusterProfile', name: 'preview' }, appliedState: 'recorded',   },
+        { profile: { kind: 'ClusterProfile', name: 'podinfo-monitoring' }, appliedState: 'noProfileGroup',   },
         {
-          kind: 'ClusterProfile',
-          name: 'baseline',
-          state: 'recorded',
-          resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'settings' }],
+          profile: { kind: 'ClusterProfile', name: 'baseline' },
+          appliedState: 'recorded',
+          resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'settings' } }], total: 1 },
         },
-        { kind: 'ClusterProfile', name: 'other-owner', state: 'ownerMismatch', unavailable: 'The record belongs to a different profile with this name.' },
-      ],
-      appliedOmittedGroups: 2,
+        { profile: { kind: 'ClusterProfile', name: 'other-owner' }, appliedState: 'ownerMismatch',    unavailable: 'The record belongs to a different profile with this name.' },
+      ], total: 4 + 2 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
       },
@@ -529,17 +506,17 @@ it('lists populated Applied profiles first with kind badges, folds empty profile
 it('fetches applied objects lazily on the Applied tab, links only Local objects, and shows upgrade note when sveltosEvidence is unsupported', async () => {
   const page = await renderCluster({
     appliedOverride: {
-      applied: [
+      applied: { items: [
         {
-          kind: 'ClusterProfile',
-          name: 'apps',
-          charts: [{ releaseName: 'web', releaseNamespace: 'apps', chartVersion: '1.2.3' }],
-          resources: [
-            { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cm', deploymentType: 'Local' },
-            { group: 'apps', kind: 'Deployment', namespace: 'apps', name: 'remote-dep', deploymentType: 'Remote' },
-          ],
+          profile: { kind: 'ClusterProfile', name: 'apps' },
+          appliedState: 'recorded',
+          charts: { items: [{ storageNamespace: 'apps', releaseName: 'web',  chartVersion: '1.2.3' }], total: 1 },
+          resources: { items: [
+            { ref: { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cm' },     deploymentType: 'Local' },
+            { ref: { group: 'apps', kind: 'Deployment', namespace: 'apps', name: 'remote-dep' },     deploymentType: 'Remote' },
+          ], total: 2 },
         },
-      ],
+      ], total: 1 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
       },
@@ -586,28 +563,24 @@ it('fetches applied objects lazily on the Applied tab, links only Local objects,
 it('loads non-targeting profiles lazily with search and paging, and shows older-Radar note when sveltosTargeting is unsupported', async () => {
   const clusterRef = { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }
   const page1Item = {
-    kind: 'ClusterProfile' as const,
-    namespace: '',
-    name: 'z-disagree',
+    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'z-disagree' },
     explanation: {
       ref: clusterRef,
       verdict: 'match' as const,
       reason: 'Cluster matches the selector',
       recorded: 'noMatch' as const,
       disagreement: true,
-      checks: [{ result: 'match' as const, kind: 'selector', text: 'Selector env In [demo] · cluster has env=demo' }],
+      checks: { items: [{ result: 'match' as const, kind: 'selector', text: 'Selector env In [demo] · cluster has env=demo' }], total: 1 },
     },
   }
   const page2Item = {
-    kind: 'ClusterProfile' as const,
-    namespace: '',
-    name: 'prod-only',
+    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'prod-only' },
     explanation: {
       ref: clusterRef,
       verdict: 'noMatch' as const,
       reason: 'Selector env In [prod] · cluster has env=demo',
       recorded: 'noMatch' as const,
-      checks: [{ result: 'noMatch' as const, kind: 'selector', text: 'Selector env In [prod] · cluster has env=demo' }],
+      checks: { items: [{ result: 'noMatch' as const, kind: 'selector', text: 'Selector env In [prod] · cluster has env=demo' }], total: 1 },
     },
   }
 
@@ -616,24 +589,24 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
       const q = url.searchParams.get('q') ?? ''
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (q === 'prod') {
-        return { nonTargeting: { items: [page2Item], total: 1, offset: 0, limit: 1, hasMore: false }, }
+        return { nonTargeting: { items: [page2Item], total: 1,   }, }
       }
       if (offset === 0) {
-        return { nonTargeting: { items: [page1Item], total: 2, offset: 0, limit: 1, nextOffset: 1, hasMore: true }, }
+        return { nonTargeting: { nextCursor: "1", items: [page1Item], total: 2,    }, }
       }
-      return { nonTargeting: { items: [page2Item], total: 2, offset: 1, limit: 1, hasMore: false }, }
+      return { nonTargeting: { items: [page2Item], total: 2,   }, }
     },
     explainOverride: {
-      targeting: [
+      targeting: { items: [
         {
           ref: clusterRef,
           verdict: 'match',
           reason: 'Cluster matches the selector',
           recorded: 'match',
           delivery: { ref: clusterRef, state: 'failed', reason: "health check 'canary-ready' failed" },
-          checks: [{ result: 'match', kind: 'selector', text: 'Cluster is ready' }],
+          checks: { items: [{ result: 'match', kind: 'selector', text: 'Cluster is ready' }], total: 1 },
         },
-      ],
+      ], total: 1 },
     },
   })
   try {
@@ -707,26 +680,22 @@ it('loads non-targeting profiles lazily with search and paging, and shows older-
 
 it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HTTP errors', async () => {
   const row0 = {
-    kind: 'ClusterProfile' as const,
-    namespace: '',
-    name: 'nt-first',
+    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-first' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
       reason: 'Does not match env=prod',
-      checks: [],
+      checks: { items: [], total: 0 },
       recorded: 'noMatch' as const,
     },
   }
   const row1 = {
-    kind: 'ClusterProfile' as const,
-    namespace: '',
-    name: 'nt-second',
+    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-second' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
       reason: 'Does not match tier=gold',
-      checks: [],
+      checks: { items: [], total: 0 },
       recorded: 'noMatch' as const,
     },
   }
@@ -740,11 +709,8 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (offset === 0) {
         return {
-          nonTargeting: { items: [row0], total: 2,
-          offset: 0,
-          limit: 1,
-          nextOffset: 1,
-          hasMore: true },
+          nonTargeting: { nextCursor: "1", items: [row0], total: 2,
+          },
         }
       }
       page1Calls++
@@ -762,9 +728,7 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
       }
       return {
         nonTargeting: { items: [row1], total: 2,
-        offset: 1,
-        limit: 1,
-        hasMore: false },
+        },
       }
     },
   })
@@ -808,14 +772,12 @@ it('Show more recovers when page 0 refreshes mid-fetch and displays next-page HT
 
 it('shows budget-omitted wording with working Show more instead of zero profiles when nonTargeting is empty but total is positive', async () => {
   const row1 = {
-    kind: 'ClusterProfile' as const,
-    namespace: '',
-    name: 'nt-page-two',
+    profile: { kind: 'ClusterProfile' as const, namespace: '', name: 'nt-page-two' },
     explanation: {
       ref: { group: registrationGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       verdict: 'noMatch' as const,
       reason: 'Cluster missing label tier=gold',
-      checks: [],
+      checks: { items: [], total: 0 },
       recorded: 'noMatch' as const,
     },
   }
@@ -824,18 +786,13 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
       const offset = Number(url.searchParams.get('offset') ?? '0')
       if (offset === 0) {
         return {
-          nonTargeting: { items: [], total: 3,
-          offset: 0,
-          limit: 50,
-          nextOffset: 1,
-          hasMore: true },
+          nonTargeting: { nextCursor: "1", items: [], total: 3,
+          },
         }
       }
       return {
         nonTargeting: { items: [row1], total: 3,
-        offset: 1,
-        limit: 50,
-        hasMore: false },
+        },
       }
     },
   })
@@ -855,9 +812,9 @@ it('shows budget-omitted wording with working Show more instead of zero profiles
 it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Open resource, and unreadable applied group state', async () => {
   const page = await renderCluster({
     appliedOverride: {
-      applied: [
-        { kind: 'ClusterProfile', name: 'restricted-app', state: 'unavailable', unavailable: 'RBAC denied' },
-      ],
+      applied: { items: [
+        { profile: { kind: 'ClusterProfile', name: 'restricted-app' }, appliedState: 'unavailable',    unavailable: 'RBAC denied' },
+      ], total: 1 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
       },
@@ -968,18 +925,14 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
 it('shows budget-shortened message instead of recorded nothing when an Applied group has nonzero total but zero returned rows', async () => {
   const page = await renderCluster({
     appliedOverride: {
-      applied: [
+      applied: { items: [
         {
-          kind: 'ClusterProfile',
-          name: 'big-app',
-          state: 'recorded',
-          resources: [],
-          charts: [],
-          resourcesTotal: 5,
-          truncated: true,
+          profile: { kind: 'ClusterProfile', name: 'big-app' },
+          appliedState: 'recorded',
+          resources: { items: [], total: 5 },
+          charts: { items: [], total: 0 },
         },
-      ],
-      appliedTruncated: true,
+      ], total: 1 },
       coverage: {
         clusterconfigurations: complete(fleetScope),
       },
@@ -1010,40 +963,27 @@ it('shows read-error state in expanded managed-cluster profile rows when evidenc
 it('shows per-target cleanup policy only when observed on the ClusterSummary and never on DryRun rows', async () => {
   const page = await renderCluster({
     detailOverride: {
-      profiles: [
+      profiles: { items: [
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'withdraw-app',
-          state: 'cleanup',
-          cleaning: true,
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'withdraw-app' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
           stopMatchingBehavior: 'WithdrawPolicies',
         },
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'leave-app',
-          state: 'cleanup',
-          cleaning: true,
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'leave-app' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
           stopMatchingBehavior: 'LeavePolicies',
         },
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'unknown-policy-app',
-          state: 'cleanup',
-          cleaning: true,
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'unknown-policy-app' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
         },
         {
-          kind: 'ClusterProfile',
-          namespace: '',
-          name: 'dryrun-app',
-          state: 'dryRun',
-          cleaning: false,
+          profile: { kind: 'ClusterProfile', namespace: '', name: 'dryrun-app' },
+          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'dryRun', cleaning: false },
           stopMatchingBehavior: 'WithdrawPolicies',
         },
-      ],
-      profilesTotal: 4,
+      ], total: 4 },
     },
   })
   try {

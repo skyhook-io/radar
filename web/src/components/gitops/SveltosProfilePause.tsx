@@ -14,7 +14,7 @@ import {
   isSveltosDetailRouteTarget,
   type GitOpsWrite,
   type SveltosProfileDetail,
-  type SveltosProfileOverview,
+  type SveltosProfileSummary,
 } from '@skyhook-io/k8s-ui'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { getApiBase, subscribeApiBase } from '../../api/config'
@@ -66,7 +66,7 @@ export interface ReviewedSveltosProfile {
   pause: boolean
 }
 
-export function sveltosOverviewToPauseData(profile: SveltosProfileOverview): SveltosProfilePauseData {
+export function sveltosOverviewToPauseData(profile: SveltosProfileSummary): SveltosProfilePauseData {
   return {
     kind: profile.kind,
     namespace: profile.namespace,

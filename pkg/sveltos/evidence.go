@@ -17,7 +17,7 @@ import (
 
 // ClusterConfigurationName returns the Sveltos ClusterConfiguration object
 // name for ref ("capi--<name>" for CAPI Clusters, "sveltos--<name>" otherwise).
-func ClusterConfigurationName(ref ClusterRef) string {
+func ClusterConfigurationName(ref Ref) string {
 	if ref.Kind == "Cluster" {
 		return "capi--" + ref.Name
 	}
@@ -28,7 +28,7 @@ func ClusterConfigurationName(ref ClusterRef) string {
 // and target cluster ("<name>--sveltos--<cluster>" for ClusterProfiles,
 // "p--<name>--sveltos--<cluster>" for namespaced Profiles, using "capi" for
 // Cluster API targets).
-func ClusterReportName(profileKind, profileName string, ref ClusterRef) string {
+func ClusterReportName(profileKind, profileName string, ref Ref) string {
 	if profileName == "" || ref.Name == "" {
 		return ""
 	}
@@ -69,7 +69,7 @@ func configOwnerUIDs(config *unstructured.Unstructured) map[profileOwnerKey][]st
 }
 
 type parsedAppliedGroup struct {
-	group          AppliedGroup
+	group          AppliedEvidence
 	explicitUID    string
 	ownerRefUIDs   []string
 	ambiguousOwner bool
@@ -89,16 +89,11 @@ func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedApplied
 		}
 		resources, charts := extractAppliedFeatures(nestedSlice(entry, "Features"))
 		return parsedAppliedGroup{
-			group: AppliedGroup{
-				State:          AppliedStateRecorded,
-				Kind:           kind,
-				Namespace:      namespace,
-				Name:           name,
-				UID:            resolvedUID,
-				Resources:      resources,
-				Charts:         charts,
-				ResourcesTotal: len(resources),
-				ChartsTotal:    len(charts),
+			group: AppliedEvidence{
+				AppliedState: AppliedStateRecorded,
+				Profile:      &Ref{Group: ConfigGroup, Kind: kind, Namespace: namespace, Name: name, UID: resolvedUID},
+				Resources:    newPage(resources),
+				Charts:       newPage(charts),
 			},
 			explicitUID:    explicitUID,
 			ownerRefUIDs:   refUIDs,
@@ -162,12 +157,12 @@ func matchConfigGroupOwner(pg parsedAppliedGroup, wantUID string) OwnerBinding {
 // groups recorded in a Sveltos ClusterConfiguration's status, attaching each
 // group's owning profile UID from the group record or single unambiguous
 // configuration ownerReference when present.
-func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
+func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedEvidence {
 	parsed := parseConfigAppliedGroups(config)
 	if len(parsed) == 0 {
 		return nil
 	}
-	out := make([]AppliedGroup, len(parsed))
+	out := make([]AppliedEvidence, len(parsed))
 	for i, pg := range parsed {
 		out[i] = pg.group
 	}
@@ -178,7 +173,7 @@ func ReadAppliedGroups(config *unstructured.Unstructured) []AppliedGroup {
 // and verifies profile UID ownership whenever both sides record an unambiguous
 // UID. It distinguishes missing configuration, missing profile group, owner UID
 // mismatch, and a recorded (possibly empty) group.
-func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedGroup, AppliedState) {
+func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*AppliedEvidence, AppliedState) {
 	if config == nil {
 		return nil, AppliedStateNoConfiguration
 	}
@@ -194,14 +189,14 @@ func ResolveAppliedForProfile(config, profile *unstructured.Unstructured) (*Appl
 	wantUID := string(profile.GetUID())
 
 	for _, pg := range parseConfigAppliedGroups(config) {
-		if pg.group.Kind != wantKind || pg.group.Namespace != wantNS || pg.group.Name != wantName {
+		if pg.group.Profile.Kind != wantKind || pg.group.Profile.Namespace != wantNS || pg.group.Profile.Name != wantName {
 			continue
 		}
 		if wantUID != "" && matchConfigGroupOwner(pg, wantUID) == OwnerBindingMismatch {
 			return nil, AppliedStateOwnerMismatch
 		}
 		g := pg.group
-		g.State = AppliedStateRecorded
+		g.AppliedState = AppliedStateRecorded
 		return &g, AppliedStateRecorded
 	}
 	return nil, AppliedStateNoProfileGroup
@@ -225,10 +220,11 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 				depType = "Remote"
 			}
 			resources = append(resources, AppliedResource{
-				Group:           nestedString(rm, "group"),
-				Kind:            nestedString(rm, "kind"),
-				Namespace:       nestedString(rm, "namespace"),
-				Name:            nestedString(rm, "name"),
+				Ref: Ref{Group: nestedString(rm, "group"),
+					Kind:      nestedString(rm, "kind"),
+					Namespace: nestedString(rm, "namespace"),
+					Name:      nestedString(rm, "name"),
+				},
 				LastAppliedTime: nestedString(rm, "lastAppliedTime"),
 				DeploymentType:  depType,
 			})
@@ -239,11 +235,12 @@ func extractAppliedFeatures(features []any) ([]AppliedResource, []AppliedChart) 
 				continue
 			}
 			charts = append(charts, AppliedChart{
-				ReleaseName:      nestedString(cm, "releaseName"),
-				ReleaseNamespace: nestedString(cm, "namespace"),
-				ChartVersion:     nestedString(cm, "chartVersion"),
-				RepoURL:          nestedString(cm, "repoURL"),
-				LastAppliedTime:  nestedString(cm, "lastAppliedTime"),
+				ReleaseName:             nestedString(cm, "releaseName"),
+				StorageNamespace:        nestedString(cm, "namespace"),
+				StorageNamespaceMissing: nestedString(cm, "namespace") == "",
+				ChartVersion:            nestedString(cm, "chartVersion"),
+				RepoURL:                 nestedString(cm, "repoURL"),
+				LastAppliedTime:         nestedString(cm, "lastAppliedTime"),
 			})
 		}
 	}
@@ -284,27 +281,27 @@ func isClusterReportObject(obj *unstructured.Unstructured) bool {
 	return resourceid.GroupFromAPIVersion(obj.GetAPIVersion()) == ConfigGroup && obj.GetKind() == "ClusterReport"
 }
 
-func clusterRefFromTypeLabel(namespace, name, clusterType string) (ClusterRef, bool) {
+func clusterRefFromTypeLabel(namespace, name, clusterType string) (Ref, bool) {
 	if namespace == "" || name == "" {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	switch clusterType {
 	case "Capi":
-		return ClusterRef{
+		return Ref{
 			Group:     CAPIGroup,
 			Kind:      "Cluster",
 			Namespace: namespace,
 			Name:      name,
 		}, true
 	case "Sveltos":
-		return ClusterRef{
+		return Ref{
 			Group:     ClusterGroup,
 			Kind:      "SveltosCluster",
 			Namespace: namespace,
 			Name:      name,
 		}, true
 	default:
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 }
 
@@ -404,7 +401,7 @@ func reportForTarget(
 	profile *unstructured.Unstructured,
 	ownedReports map[TargetKey]*unstructured.Unstructured,
 	key TargetKey,
-	ref ClusterRef,
+	ref Ref,
 	summary *unstructured.Unstructured,
 ) *unstructured.Unstructured {
 	if len(ownedReports) == 0 {
@@ -433,7 +430,7 @@ func extractPlanConflicts(report *unstructured.Unstructured) []planConflict {
 	}
 	plan := ReadPlanWithOptions(nil, report, nil, nil, ReadPlanOptions{Detail: PlanDetailStructure})
 	var out []planConflict
-	for _, e := range plan.Entries {
+	for _, e := range plan.Entries.Items {
 		if e.Action != "Conflict" {
 			continue
 		}
@@ -547,7 +544,7 @@ func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string)
 // Sveltos message is replaced with a uniform withheld reason.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
-	target *ClusterRef,
+	target *Ref,
 	summary *unstructured.Unstructured,
 	opts ReadPlanOptions,
 ) Plan {
@@ -773,8 +770,7 @@ func ReadPlanWithOptions(
 		Failed:                  failed,
 		WithheldReasons:         withheldReasons,
 		EntriesExcludedNoAction: excludedNoAction,
-		Entries:                 entries,
-		EntriesTotal:            len(entries),
+		Entries:                 newPage(entries),
 	}
 	plan.Summary = formatPlanSummary(plan)
 	return plan
@@ -882,7 +878,7 @@ var planActionLabels = map[string]string{
 func formatPlanSummary(plan Plan) string {
 	var order []string
 	counts := make(map[string]int)
-	for _, entry := range plan.Entries {
+	for _, entry := range plan.Entries.Items {
 		if entry.Action == "No Action" {
 			continue
 		}
@@ -953,8 +949,8 @@ type planOutlineDigest struct {
 }
 
 func planOutlineKey(plan Plan) string {
-	entries := make([]planOutlineEntry, len(plan.Entries))
-	for i, e := range plan.Entries {
+	entries := make([]planOutlineEntry, len(plan.Entries.Items))
+	for i, e := range plan.Entries.Items {
 		entries[i] = planOutlineEntry{
 			Source:   e.Source,
 			Category: e.Category,
@@ -1002,10 +998,10 @@ func stripPlanToOutline(plan Plan) (Plan, bool) {
 	out := plan
 	out.WithheldReasons = nil
 	truncated := plan.Truncated
-	if out.EntriesTotal == 0 && len(out.Entries) > 0 {
-		out.EntriesTotal = len(out.Entries)
+	if out.Entries.Total == 0 && len(out.Entries.Items) > 0 {
+		out.Entries.Total = len(out.Entries.Items)
 	}
-	src := out.Entries
+	src := out.Entries.Items
 	if len(src) > MaxPlanEntriesPerTarget {
 		src = src[:MaxPlanEntriesPerTarget]
 		truncated = true
@@ -1021,7 +1017,7 @@ func stripPlanToOutline(plan Plan) (Plan, bool) {
 				Version:  e.Version,
 			}
 		}
-		out.Entries = outline
+		out.Entries.Items = outline
 	}
 	out.Truncated = truncated
 	return out, truncated
@@ -1048,7 +1044,7 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 				gr.withheld[r] = true
 			}
 		}
-		for _, e := range plan.Entries {
+		for _, e := range plan.Entries.Items {
 			if e.WithheldReason != "" {
 				gr.withheld[e.WithheldReason] = true
 			}
@@ -1057,7 +1053,7 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 	for _, item := range items {
 		key := planOutlineKey(item.Plan)
 		if gr, ok := byKey[key]; ok {
-			gr.group.Targets = append(gr.group.Targets, item.Target)
+			gr.group.Targets.Items = append(gr.group.Targets.Items, item.Target)
 			addWithheld(gr, item.Plan)
 		} else {
 			gr := &grouped{
@@ -1065,7 +1061,7 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 				group: &PlanGroup{
 					Plan:          item.Plan,
 					GroupingBasis: PlanGroupBasisActionOutline,
-					Targets:       []ClusterRef{item.Target},
+					Targets:       newPage([]Ref{item.Target}),
 				},
 				withheld: make(map[PlanWithheldReason]bool),
 			}
@@ -1076,14 +1072,14 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 	}
 
 	slices.SortFunc(order, func(a, b *grouped) int {
-		if c := cmp.Compare(len(b.group.Targets), len(a.group.Targets)); c != 0 {
+		if c := cmp.Compare(len(b.group.Targets.Items), len(a.group.Targets.Items)); c != 0 {
 			return c
 		}
-		if len(a.group.Targets) > 0 && len(b.group.Targets) > 0 {
+		if len(a.group.Targets.Items) > 0 && len(b.group.Targets.Items) > 0 {
 			if c := cmp.Or(
-				cmp.Compare(a.group.Targets[0].Namespace, b.group.Targets[0].Namespace),
-				cmp.Compare(a.group.Targets[0].Name, b.group.Targets[0].Name),
-				cmp.Compare(a.group.Targets[0].Kind, b.group.Targets[0].Kind),
+				cmp.Compare(a.group.Targets.Items[0].Namespace, b.group.Targets.Items[0].Namespace),
+				cmp.Compare(a.group.Targets.Items[0].Name, b.group.Targets.Items[0].Name),
+				cmp.Compare(a.group.Targets.Items[0].Kind, b.group.Targets.Items[0].Kind),
 			); c != 0 {
 				return c
 			}
@@ -1095,7 +1091,7 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 	anyTruncated := false
 	for i, item := range order {
 		g := *item.group
-		g.TargetsTotal = len(g.Targets)
+		g.Targets.Total = len(g.Targets.Items)
 		var truncated bool
 		g.Plan, truncated = stripPlanToOutline(g.Plan)
 		if len(item.withheld) > 0 {
@@ -1117,10 +1113,10 @@ func groupPlansByOutline(items []TargetPlan) ([]PlanGroup, bool) {
 func boundPlan(plan Plan, remainingDiff int, redact func(string) string) (Plan, int, bool) {
 	out := plan
 	truncated := plan.Truncated
-	if out.EntriesTotal == 0 && len(out.Entries) > 0 {
-		out.EntriesTotal = len(out.Entries)
+	if out.Entries.Total == 0 && len(out.Entries.Items) > 0 {
+		out.Entries.Total = len(out.Entries.Items)
 	}
-	srcEntries := out.Entries
+	srcEntries := out.Entries.Items
 	if len(srcEntries) > MaxPlanEntriesPerTarget {
 		srcEntries = srcEntries[:MaxPlanEntriesPerTarget]
 		truncated = true
@@ -1151,116 +1147,38 @@ func boundPlan(plan Plan, remainingDiff int, redact func(string) string) (Plan, 
 			}
 			bounded[i] = e
 		}
-		out.Entries = bounded
+		out.Entries.Items = bounded
 	}
 	out.Truncated = truncated
 	return out, max(remainingDiff, 0), truncated
 }
 
-func boundAppliedEvidence(grp *AppliedGroup, state AppliedState, maxResources, maxCharts int, redact func(string) string) (*AppliedEvidence, bool) {
+func boundAppliedEvidence(grp *AppliedEvidence, state AppliedState, maxResources, maxCharts int, redact func(string) string) (*AppliedEvidence, bool) {
 	if grp == nil {
-		ev := &AppliedEvidence{State: state}
+		ev := &AppliedEvidence{AppliedState: state}
 		if state == AppliedStateOwnerMismatch {
 			ev.Unavailable = "ClusterConfiguration records belong to a different profile UID."
 		}
 		return ev, false
 	}
-	resTotal := len(grp.Resources)
-	chartTotal := len(grp.Charts)
-	truncated := grp.Truncated
-
-	res := grp.Resources
-	if len(res) > maxResources {
-		res = res[:maxResources]
-		truncated = true
+	out := *grp
+	out.Resources.Items = nonNilSlice(slices.Clone(grp.Resources.Items[:min(len(grp.Resources.Items), maxResources)]))
+	out.Charts.Items = nonNilSlice(slices.Clone(grp.Charts.Items[:min(len(grp.Charts.Items), maxCharts)]))
+	for i := range out.Charts.Items {
+		out.Charts.Items[i].RepoURL = redactRepoURL(out.Charts.Items[i].RepoURL, redact)
 	}
-	charts := grp.Charts
-	if len(charts) > maxCharts {
-		charts = charts[:maxCharts]
-		truncated = true
-	}
-	var outRes []AppliedResource
-	if len(res) > 0 {
-		outRes = make([]AppliedResource, len(res))
-		copy(outRes, res)
-	}
-	var outCharts []AppliedChart
-	if len(charts) > 0 {
-		outCharts = make([]AppliedChart, len(charts))
-		for i, c := range charts {
-			if c.RepoURL != "" {
-				c.RepoURL = redactRepoURL(c.RepoURL, redact)
-			}
-			outCharts[i] = c
-		}
-	}
-	return &AppliedEvidence{
-		State:          AppliedStateRecorded,
-		UID:            grp.UID,
-		Resources:      outRes,
-		Charts:         outCharts,
-		ResourcesTotal: resTotal,
-		ChartsTotal:    chartTotal,
-		Truncated:      truncated,
-	}, truncated
+	return &out, out.Resources.Truncated() || out.Charts.Truncated()
 }
 
-func boundClusterAppliedGroups(groups []AppliedGroup, maxResources, maxCharts int, redact func(string) string) ([]AppliedGroup, bool) {
-	if len(groups) == 0 {
-		return []AppliedGroup{}, false
+func boundClusterAppliedGroups(groups []AppliedEvidence, maxResources, maxCharts int, redact func(string) string) ([]AppliedEvidence, bool) {
+	out := make([]AppliedEvidence, 0, len(groups))
+	var truncated bool
+	for _, group := range groups {
+		bounded, cut := boundAppliedEvidence(&group, group.AppliedState, maxResources, maxCharts, redact)
+		maxResources -= len(bounded.Resources.Items)
+		maxCharts -= len(bounded.Charts.Items)
+		out = append(out, *bounded)
+		truncated = truncated || cut
 	}
-	remRes := maxResources
-	remCharts := maxCharts
-	anyTruncated := false
-	out := make([]AppliedGroup, 0, len(groups))
-	for _, grp := range groups {
-		state := grp.State
-		if state == "" {
-			state = AppliedStateRecorded
-		}
-		g := AppliedGroup{
-			State:           state,
-			Historical:      grp.Historical,
-			Kind:            grp.Kind,
-			Namespace:       grp.Namespace,
-			Name:            grp.Name,
-			UID:             grp.UID,
-			ResourcesTotal:  len(grp.Resources),
-			ChartsTotal:     len(grp.Charts),
-			Truncated:       grp.Truncated,
-			Unavailable:     grp.Unavailable,
-			UnavailableCode: grp.UnavailableCode,
-		}
-		if len(grp.Resources) > 0 {
-			take := min(len(grp.Resources), remRes)
-			if take < len(grp.Resources) {
-				g.Truncated = true
-				anyTruncated = true
-			}
-			if take > 0 {
-				g.Resources = make([]AppliedResource, take)
-				copy(g.Resources, grp.Resources[:take])
-				remRes -= take
-			}
-		}
-		if len(grp.Charts) > 0 {
-			take := min(len(grp.Charts), remCharts)
-			if take < len(grp.Charts) {
-				g.Truncated = true
-				anyTruncated = true
-			}
-			if take > 0 {
-				g.Charts = make([]AppliedChart, take)
-				for i, c := range grp.Charts[:take] {
-					if c.RepoURL != "" {
-						c.RepoURL = redactRepoURL(c.RepoURL, redact)
-					}
-					g.Charts[i] = c
-				}
-				remCharts -= take
-			}
-		}
-		out = append(out, g)
-	}
-	return out, anyTruncated
+	return out, truncated
 }

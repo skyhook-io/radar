@@ -35,7 +35,7 @@ import {
   gitOpsOwnerFromRelationships,
   resolveSveltosDetailPath,
   sveltosTargetParam,
-  type SveltosDrawerDetailTarget,
+  type SveltosDetailNavigation,
   isDiagnoseKind,
   isRolloutKind,
   canSetWorkloadImages,
@@ -1152,7 +1152,7 @@ export function WorkloadView({
     [navigateRouter, searchParams],
   )
   const handleOpenSveltosDetail = useCallback(
-    (detailTarget: SveltosDrawerDetailTarget) => {
+    (detailTarget: SveltosDetailNavigation) => {
       if (resolveGitOpsDetailRoute) {
         const url = resolveGitOpsDetailRoute({
           kind: detailTarget.kind,

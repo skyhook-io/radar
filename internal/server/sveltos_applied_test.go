@@ -217,7 +217,7 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 		Targets: []sveltosAppliedTargetReq{
 			{
 				Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1",
-				Profiles: []sveltosAppliedProfileReq{
+				Profiles: []sveltos.Ref{
 					{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"},
 					{Kind: "ClusterProfile", Name: "guardrails-next", UID: "cp-dry-1"},
 					{Kind: "Profile", Namespace: "fleet", Name: "ns-prof", UID: "p-1"},
@@ -226,7 +226,7 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 			{
 				// Visible namespace, but exact ClusterConfiguration access denied!
 				Key: "sveltos/team-no-cfg/locked-cluster", UID: "sc-lock-1",
-				Profiles: []sveltosAppliedProfileReq{{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"}},
+				Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"}},
 			},
 		},
 	}
@@ -252,21 +252,21 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	for _, it := range got.Items {
 		byKey[it.Target.Namespace+"/"+it.Profile.Name] = it
 	}
-	if vis := byKey["fleet/podinfo"]; vis.OwnerBinding != sveltos.OwnerBindingBound || vis.HealthEligibility != sveltos.HealthEligibilityEligible || len(vis.Charts) != 1 {
+	if vis := byKey["fleet/podinfo"]; vis.OwnerBinding != sveltos.OwnerBindingBound || vis.HealthEligibility != sveltos.HealthEligibilityEligible || len(vis.Charts.Items) != 1 {
 		t.Fatalf("fleet/podinfo = %+v", vis)
 	}
 	if dry := byKey["fleet/guardrails-next"]; dry.OwnerBinding != sveltos.OwnerBindingBound || dry.HealthEligibility != sveltos.HealthEligibilityDryRun {
 		t.Fatalf("fleet/guardrails-next = %+v", dry)
 	}
-	if denied := byKey["team-no-cfg/podinfo"]; denied.AppliedState != sveltos.AppliedStateUnavailable || denied.UnavailableCode != readreason.UserForbidden || len(denied.Resources) != 0 {
+	if denied := byKey["team-no-cfg/podinfo"]; denied.AppliedState != sveltos.AppliedStateUnavailable || denied.UnavailableCode != readreason.UserForbidden || len(denied.Resources.Items) != 0 {
 		t.Fatalf("denied ClusterConfiguration in visible ns = %+v, want unavailable/user_forbidden", denied)
 	}
 
 	// Conflicting duplicate pair (same target+profile, different UID) -> 400.
 	dupConflict := sveltosAppliedRequest{
 		Targets: []sveltosAppliedTargetReq{
-			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltosAppliedProfileReq{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-a"}}},
-			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltosAppliedProfileReq{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-b"}}},
+			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-a"}}},
+			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-b"}}},
 		},
 	}
 	if wDup := servePostJSON(srv.Handler(), "/api/sveltos/applied", dupConflict, "alice", "", "same-origin"); wDup.Code != http.StatusBadRequest {
@@ -303,7 +303,7 @@ func TestSveltosAppliedHandler_SharedWithoutAuthOriginsAndCursorReset(t *testing
 	reqBody := sveltosAppliedRequest{
 		Targets: []sveltosAppliedTargetReq{{
 			Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1",
-			Profiles: []sveltosAppliedProfileReq{{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"}},
+			Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"}},
 		}},
 	}
 

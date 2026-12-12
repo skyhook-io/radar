@@ -1133,7 +1133,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if regRead.Object == nil && detail.ProfilesTotal == 0 {
+	if regRead.Object == nil && detail.Profiles.Total == 0 {
 		if regHardErr != nil {
 			s.writeReadFailure(w, resourceName, regHardErr, nil)
 			return
@@ -1164,7 +1164,7 @@ func (s *Server) readSveltosClusterRegistration(
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.ClusterRef,
+	target sveltos.Ref,
 	resourceName string,
 ) (SveltosClusterRegistrationRead, *resourceReadFailure, bool) {
 	if conn.Discovery() == nil {
@@ -1205,7 +1205,7 @@ func (s *Server) readSveltosClusterRegistration(
 func missingRegistrationKindResult(
 	conn *k8s.Connection,
 	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.ClusterRef,
+	target sveltos.Ref,
 	resourceName string,
 ) SveltosClusterRegistrationRead {
 	if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
@@ -1230,7 +1230,7 @@ func missingRegistrationKindResult(
 func missingRegistrationKindError(
 	conn *k8s.Connection,
 	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.ClusterRef,
+	target sveltos.Ref,
 	resourceName string,
 ) *resourceReadFailure {
 	if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
@@ -1529,31 +1529,31 @@ func parseSveltosProfilePath(rawKind, rawNS, rawName string) (kindPlural, namesp
 	}
 }
 
-func parseSveltosClusterPath(rawType, rawNS, rawName string) (clusterType string, target sveltos.ClusterRef, resourceName string, err error) {
+func parseSveltosClusterPath(rawType, rawNS, rawName string) (clusterType string, target sveltos.Ref, resourceName string, err error) {
 	name := strings.TrimSpace(rawName)
 	if name == "" {
-		return "", sveltos.ClusterRef{}, "", errors.New("cluster name is required")
+		return "", sveltos.Ref{}, "", errors.New("cluster name is required")
 	}
 	if rawNS == "" || rawNS == "_" || len(validation.IsDNS1123Label(rawNS)) > 0 {
-		return "", sveltos.ClusterRef{}, "", fmt.Errorf("cluster requires a valid namespace, got %q", rawNS)
+		return "", sveltos.Ref{}, "", fmt.Errorf("cluster requires a valid namespace, got %q", rawNS)
 	}
 	switch strings.ToLower(strings.TrimSpace(rawType)) {
 	case "sveltos":
-		return "sveltos", sveltos.ClusterRef{
+		return "sveltos", sveltos.Ref{
 			Group:     sveltos.ClusterGroup,
 			Kind:      "SveltosCluster",
 			Namespace: rawNS,
 			Name:      name,
 		}, "sveltosclusters", nil
 	case "capi":
-		return "capi", sveltos.ClusterRef{
+		return "capi", sveltos.Ref{
 			Group:     sveltos.CAPIGroup,
 			Kind:      "Cluster",
 			Namespace: rawNS,
 			Name:      name,
 		}, "clusters", nil
 	default:
-		return "", sveltos.ClusterRef{}, "", fmt.Errorf("unsupported Sveltos cluster type %q", rawType)
+		return "", sveltos.Ref{}, "", fmt.Errorf("unsupported Sveltos cluster type %q", rawType)
 	}
 }
 

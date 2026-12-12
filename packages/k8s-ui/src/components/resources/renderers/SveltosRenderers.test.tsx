@@ -134,9 +134,9 @@ describe('SveltosRenderers', () => {
       tier: 100,
       dependsOn: ['platform-guardrails'],
       specSummary: {
-        clusterSelector: { matchLabels: { env: 'prod' } },
-        clusterRefs: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
-        setRefs: ['prod-set'],
+        clusterSelector: { matchLabels: { items: [{ key: "env", value: 'prod' }], total: 1 } },
+        clusterRefs: { items: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }], total: 1 },
+        setRefs: { items: ['prod-set'], total: 1 },
         suspensionReason: 'ClusterProfile is paused',
       },
     }
@@ -158,11 +158,11 @@ describe('SveltosRenderers', () => {
     expect(summaryHtml).toContain('fleet/spoke-a')
     expect(summaryHtml).toContain('Provisioned')
 
-    const clusterFacts: SveltosClusterDrawerFacts = {
+    const clusterFacts: SveltosClusterDrawerFacts = { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       ready: false,
       disconnected: true,
       connectionStatus: 'Down',
-      failureMessage: 'connection refused',
+      reason: 'connection refused',
       kubernetesVersion: 'v1.35.9',
       paused: false,
       pullMode: true,
@@ -184,8 +184,7 @@ describe('SveltosRenderers', () => {
           syncMode: 'Continuous',
           pauseState: 'active',
           specSummary: {
-            clusterRefs: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }],
-            clusterRefsTotal: 80,
+            clusterRefs: { items: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }], total: 80 },
           },
           envelopeTruncated: ['specSummary.clusterSelector.matchLabels', 'specSummary.clusterRefs', 'dependsOn'],
         }}
@@ -243,7 +242,7 @@ describe('SveltosRenderers', () => {
         resource={{ kind: 'sveltosclusters', namespace: 'fleet', name: 'spoke-a', group: SVELTOS_CLUSTER_GROUP }}
         data={{ apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', metadata: { name: 'spoke-a', namespace: 'fleet' } }}
         sveltos={{
-          cluster: {
+          cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
             ready: true,
             disconnected: false,
             connectionStatus: 'Healthy',
@@ -276,7 +275,7 @@ describe('SveltosRenderers', () => {
 
     // Go says ready=false / disconnected=true even though raw connectionStatus is Healthy.
     const disconnectedFacts = {
-      cluster: {
+      cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         ready: false,
         disconnected: true,
         connectionStatus: 'Healthy',
@@ -291,11 +290,11 @@ describe('SveltosRenderers', () => {
     expect(diagnoseHealthHint('sveltosclusters', rawHealthy, disconnectedFacts)).toBe('problem')
 
     expect(getResourceStatus('sveltosclusters', rawHealthy, {
-      cluster: { ready: false, disconnected: true, connectionStatus: 'Down', paused: false, pullMode: false },
+      cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, ready: false, disconnected: true, connectionStatus: 'Down', paused: false, pullMode: false },
     })).toMatchObject({ text: 'Disconnected', level: 'unhealthy' })
 
     expect(getResourceStatus('sveltosclusters', rawHealthy, {
-      cluster: { ready: true, disconnected: false, connectionStatus: 'Healthy', paused: false, pullMode: false },
+      cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, ready: true, disconnected: false, connectionStatus: 'Healthy', paused: false, pullMode: false },
     })).toMatchObject({ text: 'Connected', level: 'healthy' })
   })
 
@@ -460,12 +459,12 @@ describe('SveltosRenderers', () => {
 
   it('renders ClusterProfile compact inspector with mode, pause state, and source summary', () => {
     const facts: SveltosProfileDrawerFacts = {
+      source: { count: 3, kinds: ['Helm', 'PolicyRef', 'Kustomization'] },
       matchingCount: 6,
       syncMode: 'ContinuousWithDriftDetection',
       paused: false,
       pauseAnnotationPresent: false,
       pauseState: 'active',
-      sourceSummary: { count: 3, kinds: ['Helm', 'PolicyRef', 'Kustomization'] },
       detailTarget: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', name: 'canary-config' },
       detailLabel: 'Open in GitOps',
     }
@@ -536,7 +535,6 @@ describe('SveltosRenderers', () => {
             group: SVELTOS_CONFIG_GROUP,
             kind: 'ClusterProfile',
             name: 'podinfo',
-            target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           },
           detailLabel: 'Open profile on this cluster',
         }}
@@ -571,6 +569,7 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: true,
           disconnected: false,
           connectionStatus: 'Healthy',
@@ -595,6 +594,7 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-c' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: true,
           disconnected: true,
           connectionStatus: 'Down',
@@ -610,6 +610,7 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-d' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: false,
           disconnected: true,
           connectionStatus: 'Healthy',
@@ -626,6 +627,7 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-e' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: false,
           disconnected: true,
           connectionStatus: 'Down',
@@ -642,24 +644,20 @@ describe('SveltosRenderers', () => {
     const configFacts: SveltosConfigurationDrawerFacts = {
       target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       hasStatus: true,
-      groupsTotal: 2,
-      resourcesTotal: 1,
-      chartsTotal: 1,
-      groups: [
+
+
+      groups: { items: [
         {
-          kind: 'ClusterProfile',
-          name: 'podinfo',
-          charts: [{ releaseName: 'podinfo', releaseNamespace: 'podinfo', chartVersion: '6.17.0' }],
-          chartsTotal: 1,
+          profile: { kind: 'ClusterProfile', name: 'podinfo' },
+          appliedState: 'recorded',
+          charts: { items: [{ storageNamespace: 'podinfo', releaseName: 'podinfo',  chartVersion: '6.17.0' }], total: 1 },
         },
         {
-          kind: 'Profile',
-          namespace: 'fleet',
-          name: 'team-a',
-          resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'cfg' }],
-          resourcesTotal: 1,
+          profile: { kind: 'Profile', namespace: 'fleet', name: 'team-a' },
+          appliedState: 'recorded',
+          resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'app', name: 'cfg' } }], total: 1 },
         },
-      ],
+      ], total: 2 },
       detailTarget: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       detailLabel: 'Open managed cluster',
     }
@@ -702,8 +700,7 @@ describe('SveltosRenderers', () => {
         actionCounts: { update: 3 },
         withheldReasons: ['helm_values', 'secret_object'],
         entriesExcludedNoAction: 2,
-        entriesTotal: 3,
-        entries: [
+        entries: { items: [
           {
             source: 'helm',
             category: 'helmRelease',
@@ -726,13 +723,12 @@ describe('SveltosRenderers', () => {
             ref: { group: '', kind: 'Secret', namespace: 'platform', name: 'quota-api-key' },
             withheldReason: 'secret_object',
           },
-        ],
+        ], total: 3 },
       },
       detailTarget: {
         group: SVELTOS_CONFIG_GROUP,
         kind: 'ClusterProfile',
         name: 'team-quotas',
-        target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
       },
       detailLabel: 'Open plan on this cluster',
     }
@@ -759,10 +755,10 @@ describe('SveltosRenderers', () => {
       report: {
         ...reportFacts,
         plan: {
+          entries: { items: [], total: 3 },
           ...reportFacts.plan!,
           previewState: 'changes',
           actionCounts: { update: 1, other: 2 },
-          entriesTotal: 3,
         },
       },
     })).toMatchObject({ text: '1 change', level: 'neutral' })
@@ -770,10 +766,10 @@ describe('SveltosRenderers', () => {
       report: {
         ...reportFacts,
         plan: {
+          entries: { items: [], total: 5 },
           ...reportFacts.plan!,
           previewState: 'changes',
           actionCounts: { create: 1, update: 1, delete: 2, other: 1 },
-          entriesTotal: 5,
         },
       },
     })).toMatchObject({ text: '4 changes', level: 'neutral' })
@@ -781,10 +777,10 @@ describe('SveltosRenderers', () => {
       report: {
         ...reportFacts,
         plan: {
+          entries: { items: [], total: 3 },
           ...reportFacts.plan!,
           previewState: 'changes',
           actionCounts: undefined,
-          entriesTotal: 3,
         },
       },
     })).toMatchObject({ text: 'Changes', level: 'neutral' })
@@ -813,8 +809,7 @@ describe('SveltosRenderers', () => {
             structureReason: 'owner_unresolved',
             previewState: 'changes',
             summary: '1 update',
-            entriesTotal: 1,
-            entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } }],
+            entries: { items: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' } }], total: 1 },
           },
         }}
       />,
@@ -834,13 +829,12 @@ describe('SveltosRenderers', () => {
             previewState: 'changes',
             summary: '1 update',
             withheldReasons: ['secret_source_profile'],
-            entriesTotal: 1,
-            entries: [{
+            entries: { items: [{
               source: 'resources',
               action: 'Update',
               ref: { group: '', kind: 'ConfigMap', namespace: 'platform', name: 'team-quotas' },
               withheldReason: 'secret_source_profile',
-            }],
+            }], total: 1 },
           },
         }}
       />,
@@ -950,11 +944,11 @@ describe('SveltosRenderers', () => {
         ],
         clusterInfo: [
           {
-            cluster: { apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
+            cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
             status: 'Provisioned',
           },
           {
-            cluster: { apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
+            cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
             status: 'Failed',
             failureMessage: 'failed to deploy classifier agent: context deadline exceeded',
           },
@@ -1060,10 +1054,11 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-a' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: true,
           disconnected: false,
           connectionStatus: 'Healthy',
-          failureMessage: 'Previous timeout',
+          reason: 'Previous timeout',
           kubernetesVersion: 'v1.35.9',
           paused: false,
           pullMode: false,
@@ -1079,11 +1074,11 @@ describe('SveltosRenderers', () => {
       kind: 'SveltosCluster',
       metadata: { name: 'spoke-a', namespace: 'fleet' },
     }, {
-      cluster: {
+      cluster: { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         ready: true,
         disconnected: false,
         connectionStatus: 'Healthy',
-        failureMessage: 'Previous timeout',
+        reason: 'Previous timeout',
         paused: false,
         pullMode: false,
       },
@@ -1095,6 +1090,7 @@ describe('SveltosRenderers', () => {
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-wi' } }}
         facts={{
+          ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           ready: true,
           disconnected: false,
           connectionStatus: 'Healthy',
@@ -1142,30 +1138,27 @@ describe('SveltosRenderers', () => {
             facts={{
               target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
               hasStatus: true,
-              groupsTotal: 9,
-              resourcesTotal: 1,
-              chartsTotal: 1,
-              groups: [
-                { kind: 'ClusterProfile', name: 'empty-1' },
+
+
+              groups: { items: [
+                { profile: { kind: 'ClusterProfile', name: 'empty-1' }, appliedState: 'recorded' },
                 {
-                  kind: 'ClusterProfile',
-                  name: 'real-helm',
-                  charts: [{ releaseName: 'web', releaseNamespace: 'apps', chartVersion: '1.0.0' }],
-                  chartsTotal: 1,
+                  profile: { kind: 'ClusterProfile', name: 'real-helm' },
+                  appliedState: 'recorded',
+                  charts: { items: [{ storageNamespace: 'apps', releaseName: 'web',  chartVersion: '1.0.0' }], total: 1 },
                 },
-                { kind: 'ClusterProfile', name: 'empty-2' },
-                { kind: 'ClusterProfile', name: 'empty-3' },
-                { kind: 'ClusterProfile', name: 'empty-4' },
-                { kind: 'ClusterProfile', name: 'empty-5' },
-                { kind: 'ClusterProfile', name: 'empty-6' },
+                { profile: { kind: 'ClusterProfile', name: 'empty-2' }, appliedState: 'recorded' },
+                { profile: { kind: 'ClusterProfile', name: 'empty-3' }, appliedState: 'recorded' },
+                { profile: { kind: 'ClusterProfile', name: 'empty-4' }, appliedState: 'recorded' },
+                { profile: { kind: 'ClusterProfile', name: 'empty-5' }, appliedState: 'recorded' },
+                { profile: { kind: 'ClusterProfile', name: 'empty-6' }, appliedState: 'recorded' },
                 {
-                  kind: 'ClusterProfile',
-                  name: 'real-res',
-                  resources: [{ group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }],
-                  resourcesTotal: 1,
+                  profile: { kind: 'ClusterProfile', name: 'real-res' },
+                  appliedState: 'recorded',
+                  resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }], total: 1 },
                 },
-                { kind: 'ClusterProfile', name: 'empty-7' },
-              ],
+                { profile: { kind: 'ClusterProfile', name: 'empty-7' }, appliedState: 'recorded' },
+              ], total: 9 },
             }}
             onNavigate={ref => navigated.push({ kind: ref.kind, name: ref.name })}
           />,
@@ -1211,7 +1204,7 @@ describe('SveltosRenderers', () => {
           syncMode: 'Continuous',
           pauseState: 'active',
           specSummary: {
-            helmCharts: [
+            helmCharts: { items: [
               {
                 repositoryName: 'podinfo',
                 chartName: 'podinfo/podinfo',
@@ -1219,7 +1212,7 @@ describe('SveltosRenderers', () => {
                 releaseNamespace: 'podinfo',
                 releaseName: 'podinfo',
               },
-            ],
+            ], total: 1 },
           },
         }}
       />,
@@ -1256,12 +1249,11 @@ describe('SveltosRenderers', () => {
         facts={{
           target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
           hasStatus: true,
-          groupsTotal: 2,
-          resourcesTotal: 1,
-          groups: [
-            { kind: 'ClusterProfile', name: 'p1', resources: [{ group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' }], resourcesTotal: 1 },
-            { kind: 'ClusterProfile', name: 'p2' },
-          ],
+
+          groups: { items: [
+            { profile: { kind: 'ClusterProfile', name: 'p1' }, appliedState: 'recorded',   resources: { items: [{ ref: { group: '', kind: 'ConfigMap', namespace: 'app', name: 'c1' } }], total: 1 }, },
+            { profile: { kind: 'ClusterProfile', name: 'p2' }, appliedState: 'recorded' },
+          ], total: 2 },
         }}
       />,
     )
@@ -1272,7 +1264,7 @@ describe('SveltosRenderers', () => {
     const scHtml = renderToStaticMarkup(
       <SveltosClusterRenderer
         data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
-        facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
+        facts={{ ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
       />,
     )
     expect(scHtml).toContain('text-emerald-700 dark:text-emerald-400">Connected</span>')
@@ -1288,7 +1280,7 @@ describe('SveltosRenderers', () => {
         expanded
         sidebar={<aside data-testid="sc-sidebar">sidebar</aside>}
         data={{ metadata: { namespace: 'fleet', name: 'spoke-b' } }}
-        facts={{ ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
+        facts={{ ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }, ready: true, disconnected: false, connectionStatus: 'Healthy', kubernetesVersion: 'v1.35.9', paused: false, pullMode: false }}
       />,
     )
     expect(scFullHtml).toContain('<span class="font-mono">v1.35.9</span>')

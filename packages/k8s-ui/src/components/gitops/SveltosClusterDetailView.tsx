@@ -36,10 +36,10 @@ import {
   type SveltosClusterDetail,
   sveltosProfileOnClusterWorkloadHealth,
   sveltosRegistrationWorkloadHealth,
-  type SveltosProfileOnCluster,
-  type SveltosClusterRef,
-  type SveltosNonTargetingProfile,
+  type SveltosRef,
+  type SveltosClusterProfileRow,
   type SveltosTargetState,
+  sveltosPageTruncated,
 } from './sveltos-display'
 import {
   SveltosHostLinkElement,
@@ -53,7 +53,7 @@ export type SveltosClusterDetailTab = 'Profiles' | 'Applied' | 'YAML'
 const linkClass = 'text-accent-text hover:underline'
 
 export interface SveltosClusterDetailViewProps {
-  target: SveltosClusterRef
+  target: SveltosRef
   detail?: SveltosClusterDetail
   loading?: boolean
   error?: string
@@ -81,7 +81,7 @@ function profileRouteTarget(
   kind: string,
   namespace: string,
   name: string,
-  target: SveltosClusterRef,
+  target: SveltosRef,
 ) {
   return {
     kind,
@@ -238,7 +238,7 @@ export function SveltosClusterDetailView({
   tooLargeMessage,
   host,
 }: SveltosClusterDetailViewProps) {
-  const { namespace, name } = target
+  const { namespace = '', name } = target
   const capi = target.kind === 'Cluster'
   const targetApiKey = sveltosTargetApiKey(target)
   const [tab, setTab] = useState<SveltosClusterDetailTab>('Profiles')
@@ -265,7 +265,7 @@ export function SveltosClusterDetailView({
 
   const reg = detail?.registration
   const unevaluatedProfiles = reg?.unevaluatedProfiles ?? 0
-  const profileCount = reg?.profileCount ?? detail?.profilesTotal ?? 0
+  const profileCount = reg?.profileCount ?? detail?.profiles.total ?? 0
   const profilesPartial = Boolean(reg?.profilesPartial)
   const profilesIncomplete = profilesPartial || unevaluatedProfiles > 0
   const profilesBoundText = profilesIncomplete && !profileCount
@@ -361,24 +361,25 @@ export function SveltosClusterDetailView({
 
   const profileStateCounts = useMemo(() => {
     const map = new Map<SveltosTargetState, number>()
-    for (const p of detail?.profiles ?? []) {
-      if (p.state !== 'cleanup') map.set(p.state, (map.get(p.state) ?? 0) + 1)
+    for (const p of detail?.profiles.items ?? []) {
+      const state = p.delivery?.state
+      if (state && state !== 'cleanup') map.set(state, (map.get(state) ?? 0) + 1)
     }
     return map
-  }, [detail?.profiles])
+  }, [detail?.profiles.items])
 
   const chipStates = SVELTOS_STATE_ORDER.filter(state => profileStateCounts.has(state) || state === stateFilter)
 
   const filteredProfiles = useMemo(() => {
-    const list = detail?.profiles ?? []
+    const list = detail?.profiles.items ?? []
     const needle = profileQuery.trim().toLowerCase()
     return list.filter(profile => {
-      if (stateFilter && profile.state !== stateFilter) return false
+      if (stateFilter && profile.delivery?.state !== stateFilter) return false
       if (!needle) return true
-      const fullName = `${profile.namespace ? `${profile.namespace}/` : ''}${profile.name}`
-      return fullName.toLowerCase().includes(needle) || profile.kind.toLowerCase().includes(needle)
+      const fullName = `${profile.profile.namespace ? `${profile.profile.namespace}/` : ''}${profile.profile.name}`
+      return fullName.toLowerCase().includes(needle) || profile.profile.kind.toLowerCase().includes(needle)
     })
-  }, [detail?.profiles, profileQuery, stateFilter])
+  }, [detail?.profiles.items, profileQuery, stateFilter])
 
   const toggleProfile = (key: string) => {
     setExpandedProfiles(prev => {
@@ -511,28 +512,28 @@ export function SveltosClusterDetailView({
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      {detail.profiles.length > 0 && (
+                      {detail.profiles.items.length > 0 && (
                         <>
                           <input
                             type="search"
                             value={profileQuery}
                             onChange={event => setProfileQuery(event.target.value)}
                             placeholder={
-                              profilesIncomplete || detail.profilesTruncated
+                              profilesIncomplete || sveltosPageTruncated(detail.profiles)
                                 ? 'Filter targeting profiles…'
-                                : `Filter ${pluralize(detail.profiles.length, 'targeting profile')}…`
+                                : `Filter ${pluralize(detail.profiles.items.length, 'targeting profile')}…`
                             }
                             aria-label="Filter targeting profiles"
                             className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
                           />
                           {chipStates.length > 1 && (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {detail.profilesTruncated && (
+                              {sveltosPageTruncated(detail.profiles) && (
                                 <span className="text-[11px] text-theme-text-tertiary">Shown rows:</span>
                               )}
                               <SveltosStateFilter
                                 label={
-                                  detail.profilesTruncated
+                                  sveltosPageTruncated(detail.profiles)
                                     ? 'Filter shown targeting profiles by delivery state'
                                     : 'Filter targeting profiles by delivery state'
                                 }
@@ -541,7 +542,7 @@ export function SveltosClusterDetailView({
                                   return {
                                     state,
                                     label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-                                    count: !detail.profilesTruncated && profilesIncomplete
+                                    count: !sveltosPageTruncated(detail.profiles) && profilesIncomplete
                                       ? boundedCountLabel(rawCount, true)
                                       : rawCount,
                                     tone: SVELTOS_STATE_TONE[state].dot,
@@ -586,13 +587,13 @@ export function SveltosClusterDetailView({
                     host={host}
                   />
 
-                  {detail.profilesTruncated && (
+                  {sveltosPageTruncated(detail.profiles) && (
                     <p role="status" className="text-xs text-theme-text-tertiary">
-                      Showing {detail.profiles.length} of {boundedCountLabel(detail.profilesTotal, profilesIncomplete)} targeting profiles because the response size limit was reached.
+                      Showing {detail.profiles.items.length} of {boundedCountLabel(detail.profiles.total, profilesIncomplete)} targeting profiles because the response size limit was reached.
                     </p>
                   )}
 
-                  {detail.profiles.length === 0 ? (
+                  {detail.profiles.items.length === 0 ? (
                     <div className="rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm">
                       <p className="text-sm text-theme-text-secondary">
                         {unevaluatedProfiles > 0
@@ -615,7 +616,7 @@ export function SveltosClusterDetailView({
                     </p>
                   ) : (
                     (() => {
-                      const showProfileWorkloadHealth = detail.profiles.some(profile => sveltosProfileOnClusterWorkloadHealth(profile) != null)
+                      const showProfileWorkloadHealth = detail.profiles.items.some(profile => sveltosProfileOnClusterWorkloadHealth(profile) != null)
                       return (
                         <div className="@container">
                           <ul
@@ -627,7 +628,7 @@ export function SveltosClusterDetailView({
                             )}
                           >
                             {filteredProfiles.map(profile => {
-                              const key = `${profile.kind}/${profile.namespace}/${profile.name}`
+                              const key = `${profile.profile.kind}/${profile.profile.namespace}/${profile.profile.name}`
                               const open = expandedProfiles.has(key)
                               const panelId = disclosurePanelId(targetPanelBase, key)
                               return (
@@ -695,8 +696,8 @@ function ClusterProfileRow({
   showWorkloadHealth,
   host,
 }: {
-  profile: SveltosProfileOnCluster
-  target: SveltosClusterRef
+  profile: SveltosClusterProfileRow
+  target: SveltosRef
   targetApiKey: string
   open: boolean
   panelId: string
@@ -704,7 +705,7 @@ function ClusterProfileRow({
   showWorkloadHealth: boolean
   host: SveltosClusterDetailHost
 }) {
-  const profileLink = host.resolveDetailLink?.(profileRouteTarget(profile.kind, profile.namespace, profile.name, target))
+  const profileLink = host.resolveDetailLink?.(profileRouteTarget(profile.profile.kind, profile.profile.namespace ?? '', profile.profile.name, target))
   const [whyOpen, setWhyOpen] = useState(false)
   const whyDisclosure = useDisclosure(whyOpen)
 
@@ -716,7 +717,7 @@ function ClusterProfileRow({
           type="button"
           aria-expanded={open}
           aria-controls={panelId}
-          aria-label={`${open ? 'Hide' : 'Show'} delivery details for ${profile.name}`}
+          aria-label={`${open ? 'Hide' : 'Show'} delivery details for ${profile.profile.name}`}
           onClick={onToggle}
           className="shrink-0 rounded p-1 hover:bg-theme-hover"
         >
@@ -725,18 +726,18 @@ function ClusterProfileRow({
         <div className="min-w-0 max-w-[18rem]">
           <SveltosHostLinkElement
             link={profileLink}
-            title={profile.name}
+            title={profile.profile.name}
             className={clsx(linkClass, 'block truncate')}
           >
-            {profile.name}
+            {profile.profile.name}
           </SveltosHostLinkElement>
           <div className="truncate text-xs text-theme-text-tertiary">
-            {profile.kind}{profile.namespace && ` · ${profile.namespace}`}
+            {profile.profile.kind}{profile.profile.namespace && ` · ${profile.profile.namespace}`}
           </div>
         </div>
         <span className="flex shrink-0 items-center gap-1.5">
-          <SveltosTargetBadge state={profile.state} />
-          {profile.hasDrift && !profile.driftReconciled && (
+          <SveltosTargetBadge state={profile.delivery?.state ?? 'unknown'} />
+          {profile.delivery?.hasDrift && !profile.delivery?.driftReconciled && (
             <Badge severity="warning" size="sm">Drift</Badge>
           )}
         </span>
@@ -755,14 +756,14 @@ function ClusterProfileRow({
           </div>
         )}
         {(() => {
-          const cleanupNote = sveltosActiveCleanupBehaviorLabel(profile)
-          const inlineReason = [cleanupNote, firstSveltosReasonLine(profile.reason)]
+          const cleanupNote = profile.delivery && sveltosActiveCleanupBehaviorLabel({ ...profile.delivery, stopMatchingBehavior: profile.stopMatchingBehavior })
+          const inlineReason = [cleanupNote, firstSveltosReasonLine(profile.delivery?.reason)]
             .filter(Boolean)
             .join(' · ')
           if (!inlineReason) return null
           return (
             <p
-              title={profile.reason || cleanupNote}
+              title={profile.delivery?.reason || cleanupNote}
               className="min-w-0 flex-1 basis-44 line-clamp-2 break-words text-xs text-theme-text-secondary"
             >
               {inlineReason}
@@ -808,15 +809,15 @@ function ClusterProfileDeliveryDiagnostics({
   isOpen,
   host,
 }: {
-  profile: SveltosProfileOnCluster
-  target: SveltosClusterRef
+  profile: SveltosClusterProfileRow
+  target: SveltosRef
   isOpen: boolean
   host: SveltosClusterDetailHost
 }) {
-  const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const kindPlural = profile.profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const dryRun = profile.syncMode === 'DryRun'
   const evidence = host.useTargetEvidence(
-    { kind: kindPlural, namespace: profile.namespace, name: profile.name },
+    { kind: kindPlural, namespace: profile.profile.namespace ?? '', name: profile.profile.name },
     target,
     { enabled: isOpen, isOpen, dryRun },
   )
@@ -824,14 +825,14 @@ function ClusterProfileDeliveryDiagnostics({
   const unsupportedNote = evidence.unsupportedNote
   const evidenceError = unsupportedNote ? undefined : evidence.error
 
-  const summaryAction = profile.summaryRef && host.onOpenResource ? (
+  const summaryAction = profile.delivery?.summaryRef && host.onOpenResource ? (
     <button
       type="button"
       onClick={() => host.onOpenResource!({
         kind: 'clustersummaries',
         group: SVELTOS_CONFIG_GROUP,
-        namespace: profile.summaryRef!.namespace ?? '',
-        name: profile.summaryRef!.name,
+        namespace: profile.delivery?.summaryRef!.namespace ?? '',
+        name: profile.delivery!.summaryRef!.name,
       })}
       className="inline-flex items-center gap-1 text-accent-text hover:underline"
     >
@@ -866,7 +867,7 @@ function ClusterProfileDeliveryDiagnostics({
             }}
             paused={profile.paused}
             onOpenDependency={dep => {
-              const route = profileRouteTarget(profile.kind, profile.namespace, dep, target)
+              const route = profileRouteTarget(profile.profile.kind, profile.profile.namespace ?? '', dep, target)
               if (host.onNavigateDetail) {
                 host.onNavigateDetail(route)
                 return
@@ -904,47 +905,47 @@ function ClusterProfileDeliveryDiagnostics({
     )
   }
 
-  const isProblem = SVELTOS_PROBLEM_STATES.has(profile.state)
+  const isProblem = SVELTOS_PROBLEM_STATES.has(profile.delivery?.state ?? 'unknown')
   return (
     <div className="flex flex-col gap-2 text-xs">
-      {profile.reason && (
+      {profile.delivery?.reason && (
         isProblem ? (
           <AlertBanner
             variant="error"
             className="mb-0"
             title={
               <span className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold">
-                <span>{profile.name}</span>
-                <SveltosTargetBadge state={profile.state} />
+                <span>{profile.profile.name}</span>
+                <SveltosTargetBadge state={profile.delivery?.state ?? 'unknown'} />
               </span>
             }
           >
             <p className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-theme-text-primary">
-              {profile.reason}
+              {profile.delivery?.reason}
             </p>
-            {profile.lastApplied && (
+            {profile.delivery?.lastApplied && (
               <p className="mt-1.5 text-[11px] text-theme-text-tertiary">
-                Last applied <TimeValue timestamp={profile.lastApplied} />
+                Last applied <TimeValue timestamp={profile.delivery?.lastApplied} />
               </p>
             )}
           </AlertBanner>
         ) : (
-          <p className="text-theme-text-secondary">{profile.reason}</p>
+          <p className="text-theme-text-secondary">{profile.delivery?.reason}</p>
         )
       )}
-      {profile.rolloutPosition === 'previous' && (
+      {profile.delivery?.rolloutPosition === 'previous' && (
         <p className="text-theme-text-secondary">
           Sveltos still has the previous profile spec for this cluster.
         </p>
       )}
-      {profile.hasDrift && (
+      {profile.delivery?.hasDrift && (
         <p className="text-theme-text-secondary">
-          {profile.driftReconciled ? 'Drift was detected and Sveltos has reapplied the profile since.' : 'Drift detected; not reapplied yet.'}
+          {profile.delivery?.driftReconciled ? 'Drift was detected and Sveltos has reapplied the profile since.' : 'Drift detected; not reapplied yet.'}
         </p>
       )}
-      {!profile.reason && profile.lastApplied && (
+      {!profile.delivery?.reason && profile.delivery?.lastApplied && (
         <p className="text-theme-text-tertiary">
-          Last applied <TimeValue timestamp={profile.lastApplied} />
+          Last applied <TimeValue timestamp={profile.delivery?.lastApplied} />
         </p>
       )}
       {evidence.loading && (
@@ -971,7 +972,7 @@ function ClusterAppliedTab({
 }: {
   appliedState: ReturnType<SveltosClusterDetailHost['useClusterApplied']>
   namespace: string
-  target: SveltosClusterRef
+  target: SveltosRef
   host: SveltosClusterDetailHost
 }) {
   if (appliedState.unsupportedNote) {
@@ -1002,7 +1003,8 @@ function ClusterAppliedTab({
   const appliedData = appliedState.data
   const configCoverage = appliedData?.coverage?.clusterconfigurations
   const configGap = hasCoverageGap(configCoverage)
-  const groups = appliedData?.applied ?? []
+  const groups = appliedData?.applied?.items ?? []
+  const omittedGroups = Math.max(0, (appliedData?.applied?.total ?? 0) - groups.length)
   const renderAppliedResource = createHostAppliedResourceRenderer(host, target, linkClass)
   const renderAppliedChart = createHostAppliedChartRenderer(host, target, linkClass)
 
@@ -1010,12 +1012,12 @@ function ClusterAppliedTab({
   const specialGroups: typeof groups = []
   const emptyGroups: typeof groups = []
   for (const group of groups) {
-    const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
-    const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+    const resourceCount = group.resources?.total ?? group.resources?.items.length ?? 0
+    const chartCount = group.charts?.total ?? group.charts?.items.length ?? 0
     const totalRecorded = resourceCount + chartCount
-    const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
-    const groupState = group.state ?? 'recorded'
-    const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
+    const hasItems = (group.resources?.items.length ?? 0) + (group.charts?.items.length ?? 0) > 0
+    const groupState = group.appliedState ?? 'recorded'
+    const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean((sveltosPageTruncated(group.resources) || sveltosPageTruncated(group.charts))))
     if (hasItems) {
       populatedGroups.push(group)
     } else if (groupState === 'ownerMismatch' || groupState === 'unavailable' || cutByBudget) {
@@ -1041,12 +1043,12 @@ function ClusterAppliedTab({
           className="mb-0"
         />
       )}
-      {(appliedData?.appliedOmittedGroups ?? 0) > 0 && (
+      {(omittedGroups ?? 0) > 0 && (
         <p role="status" className="text-xs text-theme-text-tertiary">
-          {appliedData?.appliedOmittedGroups} more {appliedData?.appliedOmittedGroups === 1 ? 'profile' : 'profiles'} applied objects here but didn't fit the response size limit.
+          {omittedGroups} more {omittedGroups === 1 ? 'profile' : 'profiles'} applied objects here but didn't fit the response size limit.
         </p>
       )}
-      {appliedData?.appliedTruncated && (
+      {(omittedGroups > 0 || groups.some(group => sveltosPageTruncated(group.resources) || sveltosPageTruncated(group.charts))) && (
         <p role="status" className="text-xs text-theme-text-tertiary">
           Some applied object lists were shortened to fit the response size limit.
         </p>
@@ -1066,28 +1068,28 @@ function ClusterAppliedTab({
             <ul className="space-y-3">
               {cardGroups.map(group => {
                 const profileLink = host.resolveDetailLink?.(
-                  profileRouteTarget(group.kind, group.namespace ?? '', group.name, target),
+                  profileRouteTarget(group.profile!.kind, group.profile!.namespace ?? '', group.profile!.name, target),
                 )
-                const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
-                const resourceCount = group.resourcesTotal ?? group.resources?.length ?? 0
-                const chartCount = group.chartsTotal ?? group.charts?.length ?? 0
+                const profileLabel = group.profile!.namespace ? `${group.profile!.namespace}/${group.profile!.name}` : group.profile!.name
+                const resourceCount = group.resources?.total ?? group.resources?.items.length ?? 0
+                const chartCount = group.charts?.total ?? group.charts?.items.length ?? 0
                 const totalRecorded = resourceCount + chartCount
                 const recordedSummary = [
                   chartCount > 0 && pluralize(chartCount, 'Helm release'),
                   resourceCount > 0 && pluralize(resourceCount, 'object'),
                 ].filter(Boolean).join(' · ')
-                const hasItems = (group.resources?.length ?? 0) + (group.charts?.length ?? 0) > 0
-                const groupState = group.state ?? 'recorded'
-                const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean(group.truncated))
+                const hasItems = (group.resources?.items.length ?? 0) + (group.charts?.items.length ?? 0) > 0
+                const groupState = group.appliedState ?? 'recorded'
+                const cutByBudget = groupState === 'recorded' && !hasItems && (totalRecorded > 0 || Boolean((sveltosPageTruncated(group.resources) || sveltosPageTruncated(group.charts))))
 
                 return (
                   <li
-                    key={`${group.kind}/${group.namespace ?? ''}/${group.name}`}
+                    key={`${group.profile!.kind}/${group.profile!.namespace ?? ''}/${group.profile!.name}`}
                     className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-theme-text-primary">
-                        <Badge kind={group.kind} size="sm">{group.kind}</Badge>
+                        <Badge kind={group.profile!.kind} size="sm">{group.profile!.kind}</Badge>
                         <SveltosHostLinkElement link={profileLink} className={linkClass}>
                           {profileLabel}
                         </SveltosHostLinkElement>
@@ -1121,15 +1123,15 @@ function ClusterAppliedTab({
                       </p>
                     ) : (
                       <SveltosAppliedList
-                        resources={group.resources}
-                        charts={group.charts}
+                        resources={group.resources?.items}
+                        charts={group.charts?.items}
                         target={target}
                         renderAppliedResource={renderAppliedResource}
                         renderAppliedChart={renderAppliedChart}
                       />
                     )}
 
-                    {group.truncated && !cutByBudget && (
+                    {(sveltosPageTruncated(group.resources) || sveltosPageTruncated(group.charts)) && !cutByBudget && (
                       <p className="text-xs text-theme-text-tertiary">
                         Applied list for this profile was shortened to fit the response size limit.
                       </p>
@@ -1143,13 +1145,13 @@ function ClusterAppliedTab({
           {emptyGroups.length > 0 && (
             <SveltosEmptyAppliedProfilesLine
               key={`${target.kind}/${target.namespace}/${target.name}`}
-              profiles={emptyGroups}
+              profiles={emptyGroups.flatMap(group => group.profile ? [group.profile] : [])}
               label="Nothing recorded for:"
-              renderProfile={group => {
+              renderProfile={profile => {
                 const profileLink = host.resolveDetailLink?.(
-                  profileRouteTarget(group.kind, group.namespace ?? '', group.name, target),
+                  profileRouteTarget(profile.kind, profile.namespace ?? '', profile.name, target),
                 )
-                const profileLabel = group.namespace ? `${group.namespace}/${group.name}` : group.name
+                const profileLabel = profile.namespace ? `${profile.namespace}/${profile.name}` : profile.name
                 return (
                   <SveltosHostLinkElement link={profileLink} className={linkClass}>
                     {profileLabel}
@@ -1169,13 +1171,13 @@ function RecordedProfileTargeting({
   targetApiKey,
   host,
 }: {
-  profile: SveltosProfileOnCluster
+  profile: SveltosClusterProfileRow
   targetApiKey: string
   host: SveltosClusterDetailHost
 }) {
-  const kindPlural = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
+  const kindPlural = profile.profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const explain = host.useExplainTarget(
-    { kind: kindPlural, namespace: profile.namespace, name: profile.name },
+    { kind: kindPlural, namespace: profile.profile.namespace ?? '', name: profile.profile.name },
     targetApiKey,
     true,
   )
@@ -1274,7 +1276,7 @@ function NonTargetingProfilesPanel({
               <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-base">
                 {items.map(item => (
                   <NonTargetingProfileRow
-                    key={`${item.kind}/${item.namespace}/${item.name}`}
+                    key={`${item.profile.kind}/${item.profile.namespace}/${item.profile.name}`}
                     item={item}
                   />
                 ))}
@@ -1314,10 +1316,11 @@ function NonTargetingProfilesPanel({
   )
 }
 
-function NonTargetingProfileRow({ item }: { item: SveltosNonTargetingProfile }) {
+function NonTargetingProfileRow({ item }: { item: SveltosClusterProfileRow }) {
   const [open, setOpen] = useState(false)
   const { buttonProps, panelId } = useDisclosure(open)
-  const { name, namespace, explanation } = item
+  const { profile: { name, namespace }, explanation } = item
+  if (!explanation) return null
   const summary = explanation.recorded === 'notEvaluated'
     ? 'Paused · targets not evaluated'
     : explanation.verdict === 'unknown'

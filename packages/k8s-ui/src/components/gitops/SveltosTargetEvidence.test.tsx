@@ -3,27 +3,27 @@ import { describe, expect, it } from 'vitest'
 import {
   SVELTOS_CLUSTER_GROUP,
   type SveltosAppliedEvidence,
-  type SveltosClusterRef,
-  type SveltosPlanEvidence,
+  type SveltosRef,
+  type SveltosPlan,
   type SveltosPlanGroup,
 } from './sveltos-display'
 import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosAppliedList, SveltosPlanEntryRow, SveltosPlanOverview, SveltosTargetEvidence } from './SveltosTargetEvidence'
 
-const spoke = (name: string): SveltosClusterRef => ({
+const spoke = (name: string): SveltosRef => ({
   group: SVELTOS_CLUSTER_GROUP,
   kind: 'SveltosCluster',
   namespace: 'fleet',
   name,
 })
 
-const quotasPlan: SveltosPlanEvidence = {
+const quotasPlan: SveltosPlan = {
   state: 'reported',
   previewState: 'changes',
   summary: '2 updates',
   actionCounts: { update: 2 },
   withheldReasons: ['secret_object'],
-  entries: [
+  entries: { items: [
     {
       source: 'resources',
       action: 'Update',
@@ -36,8 +36,7 @@ const quotasPlan: SveltosPlanEvidence = {
       ref: { group: '', kind: 'Secret', namespace: 'platform-baseline', name: 'quota-api-key' },
       withheldReason: 'secret_object',
     },
-  ],
-  entriesTotal: 2,
+  ], total: 2 },
 }
 
 describe('SveltosTargetEvidence', () => {
@@ -66,13 +65,13 @@ describe('SveltosTargetEvidence', () => {
 
   it('shows previous-spec rollout note and lists applied objects collapsed to a count', () => {
     const applied: SveltosAppliedEvidence = {
-      state: 'recorded',
-      charts: [
-        { releaseName: 'podinfo', releaseNamespace: 'podinfo', chartVersion: '6.17.0', repoURL: 'https://stefanprodan.github.io/podinfo' },
-      ],
-      resources: [
-        { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cfg', deploymentType: 'Local' },
-      ],
+      appliedState: 'recorded',
+      charts: { items: [
+        { storageNamespace: 'podinfo', releaseName: 'podinfo',  chartVersion: '6.17.0', repoURL: 'https://stefanprodan.github.io/podinfo' },
+      ], total: 1 },
+      resources: { items: [
+        { ref: { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cfg' },     deploymentType: 'Local' },
+      ], total: 1 },
     }
     const html = renderToStaticMarkup(
       <SveltosTargetEvidence
@@ -91,15 +90,15 @@ describe('SveltosTargetEvidence', () => {
     const html = renderToStaticMarkup(
       <SveltosAppliedList
         target={spoke('spoke-a')}
-        charts={[{ releaseName: 'web', releaseNamespace: 'apps', chartVersion: '1.0.0' }]}
+        charts={[{ releaseName: 'web', storageNamespace: 'apps', chartVersion: '1.0.0' }]}
         resources={[
-          { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cm', deploymentType: 'Local' },
-          { group: 'apps', kind: 'Deployment', namespace: 'apps', name: 'remote-dep', deploymentType: 'Remote' },
+          { ref: { group: '', kind: 'ConfigMap', namespace: 'fleet', name: 'local-cm' }, deploymentType: 'Local' },
+          { ref: { group: 'apps', kind: 'Deployment', namespace: 'apps', name: 'remote-dep' }, deploymentType: 'Remote' },
         ]}
-        renderAppliedChart={chart => <a href={`#chart/${chart.releaseName}`}>{chart.releaseNamespace}/{chart.releaseName}</a>}
+        renderAppliedChart={chart => <a href={`#chart/${chart.releaseName}`}>{chart.storageNamespace}/{chart.releaseName}</a>}
         renderAppliedResource={resource =>
           resource.deploymentType === 'Local'
-            ? <a href={`#res/${resource.name}`}>{resource.namespace}/{resource.name}</a>
+            ? <a href={`#res/${resource.ref.name}`}>{resource.ref.namespace}/{resource.ref.name}</a>
             : undefined}
       />,
     )
@@ -165,8 +164,7 @@ describe('SveltosTargetEvidence', () => {
       {
         ...quotasPlan,
         groupingBasis: 'action_outline',
-        targets: [spoke('spoke-a'), spoke('spoke-b')],
-        targetsTotal: 2,
+        targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
@@ -187,8 +185,7 @@ describe('SveltosTargetEvidence', () => {
         groups={[{
           ...quotasPlan,
           groupingBasis: 'action_outline',
-          targets: Array.from({ length: 10 }, (_, i) => spoke(`spoke-${i}`)),
-          targetsTotal: 15,
+          targets: { items: Array.from({ length: 10 }, (_, i) => spoke(`spoke-${i}`)), total: 15 },
         }]}
         unavailableCount={0}
         onSelectTarget={() => {}}
@@ -208,13 +205,11 @@ describe('SveltosTargetEvidence', () => {
         groupingBasis: 'action_outline',
         summary: '1 update · 1 delete',
         actionCounts: { update: 1, delete: 1 },
-        entries: [
+        entries: { items: [
           { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, diff: '--- a\n+++ b\n' },
           { source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' } },
-        ],
-        entriesTotal: 2,
-        targets: [spoke('spoke-a'), spoke('spoke-b')],
-        targetsTotal: 2,
+        ], total: 2 },
+        targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
@@ -232,8 +227,8 @@ describe('SveltosTargetEvidence', () => {
       {
         groupingBasis: 'action_outline',
         summary: 'No changes reported',
-        entries: [],
-        targets: [spoke('spoke-a'), spoke('spoke-b')],
+        entries: { items: [], total: 0 },
+        targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
@@ -250,9 +245,8 @@ describe('SveltosTargetEvidence', () => {
         summary: '1 values update',
         actionCounts: { update: 1 },
         withheldReasons: ['helm_values'],
-        entries: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' } }],
-        entriesTotal: 1,
-        targets: [spoke('spoke-a'), spoke('spoke-b')],
+        entries: { items: [{ source: 'helm', action: 'Update Values', ref: { kind: 'HelmRelease', namespace: 'apps', name: 'podinfo' } }], total: 1 },
+        targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
@@ -262,8 +256,8 @@ describe('SveltosTargetEvidence', () => {
 
   it('reports unavailable and pending clusters separately', () => {
     const groups: SveltosPlanGroup[] = [
-      { ...quotasPlan, groupingBasis: 'action_outline', targets: [spoke('spoke-a')] },
-      { groupingBasis: 'action_outline', summary: 'Plan pending', pending: ['Resources'], entries: [], targets: [spoke('spoke-c')] },
+      { ...quotasPlan, groupingBasis: 'action_outline', targets: { items: [spoke('spoke-a')], total: 1 } },
+      { groupingBasis: 'action_outline', summary: 'Plan pending', pending: ['Resources'], entries: { items: [], total: 0 }, targets: { items: [spoke('spoke-c')], total: 1 } },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={2} />)
     expect(html).toContain('Plan unavailable for 2 clusters')
@@ -281,12 +275,9 @@ describe('SveltosTargetEvidence', () => {
         target={spoke('spoke-a')}
         dryRun={false}
         applied={{
-          state: 'recorded',
-          resources: [],
-          charts: [],
-          resourcesTotal: 12,
-          chartsTotal: 2,
-          truncated: true,
+          appliedState: 'recorded',
+          resources: { items: [], total: 12 },
+          charts: { items: [], total: 2 },
         }}
       />,
     )
@@ -306,8 +297,7 @@ describe('SveltosTargetEvidence', () => {
           previewState: 'changes',
           summary: '1 update',
           freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
-          entries: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }],
-          entriesTotal: 1,
+          entries: { items: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }], total: 1 },
         }}
       />,
     )
@@ -325,10 +315,8 @@ describe('SveltosTargetEvidence', () => {
           groupingBasis: 'action_outline',
           summary: '1 update',
           freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
-          entries: [],
-          entriesTotal: 1,
-          targets: [],
-          targetsTotal: 5,
+          entries: { items: [], total: 1 },
+          targets: { items: [], total: 5 },
         }]}
         omittedGroups={3}
         truncated
@@ -341,17 +329,16 @@ describe('SveltosTargetEvidence', () => {
   })
 
   it('renders secret_source_profile withheld entries using typed withheldContent without a Structure only badge', () => {
-    const plan: SveltosPlanEvidence = {
+    const plan: SveltosPlan = {
       state: 'reported',
       detail: 'full',
       previewState: 'error',
       summary: '1 update · 1 error',
       withheldReasons: ['secret_source_profile'],
-      entries: [
+      entries: { items: [
         { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, withheldReason: 'secret_source_profile', withheldContent: 'diff' },
         { source: 'resources', action: 'Error', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'bad' }, withheldReason: 'secret_source_profile', withheldContent: 'message' },
-      ],
-      entriesTotal: 2,
+      ], total: 2 },
     }
     const targetHtml = renderToStaticMarkup(
       <SveltosTargetEvidence target={spoke('spoke-a')} dryRun plan={plan} />,
@@ -362,7 +349,7 @@ describe('SveltosTargetEvidence', () => {
 
     const overviewHtml = renderToStaticMarkup(
       <SveltosPlanOverview
-        groups={[{ ...plan, targets: [spoke('spoke-a'), spoke('spoke-b')], targetsTotal: 2 }]}
+        groups={[{ ...plan, targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 } }]}
       />,
     )
     expect(overviewHtml).not.toContain('Structure only')
@@ -374,7 +361,7 @@ describe('SveltosTargetEvidence', () => {
     const appliedHtml = renderToStaticMarkup(
       <SveltosAppliedList
         target={spoke('spoke-a')}
-        charts={[{ releaseNamespace: 'podinfo', releaseName: 'podinfo', chartVersion: '6.17.0', repoURL, lastAppliedTime: '2026-12-06T12:00:00Z' }]}
+        charts={[{ storageNamespace: 'podinfo', releaseName: 'podinfo', chartVersion: '6.17.0', repoURL, lastAppliedTime: '2026-12-06T12:00:00Z' }]}
       />,
     )
     expect(appliedHtml).toContain(`title="${repoURL}"`)
@@ -399,11 +386,10 @@ describe('SveltosTargetEvidence', () => {
           state: 'reported',
           previewState: 'wouldConflict',
           summary: '1 conflict · 1 create',
-          entries: [
+          entries: { items: [
             { source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'a' } },
             { source: 'resources', action: 'Create', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'b' } },
-          ],
-          entriesTotal: 2,
+          ], total: 2 },
         }}
       />,
     )
@@ -416,12 +402,11 @@ describe('SveltosTargetEvidence', () => {
         target={spoke('spoke-a')}
         dryRun={false}
         applied={{
-          state: 'recorded',
+          appliedState: 'recorded',
           historical: true,
-          resources: [{ group: 'apps', kind: 'Deployment', namespace: 'default', name: 'web', deploymentType: 'Local' }],
-          resourcesTotal: 1,
+          resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'default', name: 'web' },     deploymentType: 'Local' }], total: 1 },
         }}
-        renderAppliedResource={(r) => <a href="#live">{r.name}</a>}
+        renderAppliedResource={(r) => <a href="#live">{r.ref.name}</a>}
       />,
     )
     expect(html).toContain('Applied (recorded by Sveltos): 1 object')

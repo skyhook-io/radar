@@ -66,7 +66,7 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
-import { sveltosHeaderLink, type SveltosDrawerDetailTarget, type SveltosResourceFacts } from '../gitops/sveltos-display'
+import { sveltosHeaderLink, type SveltosDetailNavigation, type SveltosResourceFacts } from '../gitops/sveltos-display'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -373,7 +373,7 @@ type WorkloadViewBaseProps = {
    * resource rather than from owner labels on a managed object.
    */
   onNavigateGitOpsPath?: (path: string) => void
-  onOpenSveltosDetail?: (target: SveltosDrawerDetailTarget) => void
+  onOpenSveltosDetail?: (target: SveltosDetailNavigation) => void
   /** Opens the live traffic view focused on this workload. */
   onOpenLiveTraffic?: () => void
 

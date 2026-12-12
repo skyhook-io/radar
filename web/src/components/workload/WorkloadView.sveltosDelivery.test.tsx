@@ -62,17 +62,15 @@ describe('WorkloadView thin Sveltos drawers and host-aware GitOps navigation', (
             detail: 'full',
             previewState: 'wouldConflict',
             summary: '1 conflict · 1 update',
-            entriesTotal: 2,
-            entries: [
+            entries: { items: [
               { source: 'resources', category: 'resource', action: 'Conflict', ref: { group: '', kind: 'ServiceAccount', namespace: 'ops', name: 'guardrails' }, note: 'Already owned' },
               { source: 'resources', category: 'resource', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'ops', name: 'cfg' }, diff: '--- a\n+++ b\n' },
-            ],
+            ], total: 2 },
           },
           detailTarget: {
             group: SVELTOS_CONFIG_GROUP,
             kind: 'ClusterProfile',
             name: 'guardrails-next',
-            target: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'prod-eks' },
           },
           detailLabel: 'Open plan on this cluster',
         },

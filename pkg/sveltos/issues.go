@@ -96,14 +96,14 @@ func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time, redact f
 	switch {
 	case c.ConnectionStatus == "Down":
 		message := fmt.Sprintf("Sveltos can't reach cluster %s/%s, so it can't deliver or update profiles there.", u.GetNamespace(), u.GetName())
-		if c.FailureMessage != "" {
-			message += " " + c.FailureMessage
+		if c.Reason != "" {
+			message += " " + c.Reason
 		}
 		return []ObjectFinding{{Reason: "SveltosConnectionDown", Message: message}}
-	case c.FailureMessage != "":
+	case c.Reason != "":
 		return []ObjectFinding{{
 			Reason:  "SveltosClusterFailure",
-			Message: fmt.Sprintf("Sveltos cluster %s/%s: %s", u.GetNamespace(), u.GetName(), c.FailureMessage),
+			Message: fmt.Sprintf("Sveltos cluster %s/%s: %s", u.GetNamespace(), u.GetName(), c.Reason),
 		}}
 	case c.Ready != nil && !*c.Ready:
 		created := u.GetCreationTimestamp().Time

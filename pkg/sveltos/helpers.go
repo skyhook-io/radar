@@ -131,9 +131,9 @@ func nestedMaxUpdate(obj map[string]any) string {
 	}
 }
 
-func clusterRefFromMap(m map[string]any) (ClusterRef, bool) {
+func clusterRefFromMap(m map[string]any) (Ref, bool) {
 	if m == nil {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	kind, _ := m["kind"].(string)
 	ns, _ := m["namespace"].(string)
@@ -141,9 +141,9 @@ func clusterRefFromMap(m map[string]any) (ClusterRef, bool) {
 	apiVersion, _ := m["apiVersion"].(string)
 	uid, _ := m["uid"].(string)
 	if kind == "" && name == "" {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
-	return ClusterRef{
+	return Ref{
 		Group:     resourceid.GroupFromAPIVersion(apiVersion),
 		Kind:      kind,
 		Namespace: ns,

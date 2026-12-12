@@ -94,7 +94,7 @@ type ResolvedRegistration struct {
 
 // ResolveRegistration resolves a target reference against live registrations
 // while honoring any recorded UID.
-func ResolveRegistration(ref ClusterRef, regs map[TargetKey]*unstructured.Unstructured) ResolvedRegistration {
+func ResolveRegistration(ref Ref, regs map[TargetKey]*unstructured.Unstructured) ResolvedRegistration {
 	var reg *unstructured.Unstructured
 	if len(regs) > 0 {
 		reg = regs[normalizeTargetKey(ref.Key())]
@@ -163,7 +163,7 @@ func SummaryPredatesRegistration(liveReg, summary *unstructured.Unstructured) bo
 // predates the current registration with no positive post-recreation evidence.
 func AppliedGroupPredatesRegistration(
 	liveReg, cfg, summary *unstructured.Unstructured,
-	grp AppliedGroup,
+	grp AppliedEvidence,
 ) bool {
 	if liveReg == nil {
 		return false
@@ -173,8 +173,8 @@ func AppliedGroupPredatesRegistration(
 		return false
 	}
 	allMembersPostRec := true
-	memberCount := len(grp.Resources) + len(grp.Charts)
-	for _, r := range grp.Resources {
+	memberCount := len(grp.Resources.Items) + len(grp.Charts.Items)
+	for _, r := range grp.Resources.Items {
 		if r.LastAppliedTime == "" {
 			allMembersPostRec = false
 			continue
@@ -187,7 +187,7 @@ func AppliedGroupPredatesRegistration(
 			allMembersPostRec = false
 		}
 	}
-	for _, c := range grp.Charts {
+	for _, c := range grp.Charts.Items {
 		if c.LastAppliedTime == "" {
 			allMembersPostRec = false
 			continue
@@ -214,12 +214,12 @@ func AppliedGroupPredatesRegistration(
 	return false
 }
 
-func latestAppliedGroupTimestamp(grp AppliedGroup) string {
+func latestAppliedGroupTimestamp(grp AppliedEvidence) string {
 	best := ""
-	for _, r := range grp.Resources {
+	for _, r := range grp.Resources.Items {
 		best = latestTimestamp(best, r.LastAppliedTime)
 	}
-	for _, c := range grp.Charts {
+	for _, c := range grp.Charts.Items {
 		best = latestTimestamp(best, c.LastAppliedTime)
 	}
 	return best
@@ -228,7 +228,7 @@ func latestAppliedGroupTimestamp(grp AppliedGroup) string {
 // ActiveTargetMember is one authorized active target in a profile's membership.
 type ActiveTargetMember struct {
 	Key            TargetKey
-	Ref            ClusterRef
+	Ref            Ref
 	Summary        *unstructured.Unstructured
 	Registration   ResolvedRegistration
 	ProfileFailure string
@@ -237,7 +237,7 @@ type ActiveTargetMember struct {
 // RemovalPreviewMember is one authorized unmatched DryRun preview summary.
 type RemovalPreviewMember struct {
 	Key          TargetKey
-	Ref          ClusterRef
+	Ref          Ref
 	Summary      *unstructured.Unstructured
 	Registration ResolvedRegistration
 }
@@ -247,7 +247,7 @@ type RemovalPreviewMember struct {
 // in both Active (recorded intent) and Cleanup (concurrent cleanup evidence).
 type CleanupMember struct {
 	Key            TargetKey
-	Ref            ClusterRef
+	Ref            Ref
 	Summary        *unstructured.Unstructured
 	Registration   ResolvedRegistration
 	Matched        bool
@@ -303,7 +303,7 @@ func SelectProfileMembership(
 	}
 
 	targetOrder := make([]TargetKey, 0)
-	targets := make(map[TargetKey]ClusterRef)
+	targets := make(map[TargetKey]Ref)
 	for _, raw := range nestedSlice(profile.Object, "status", "matchingClusters") {
 		m, ok := raw.(map[string]any)
 		if !ok {
@@ -344,7 +344,7 @@ func SelectProfileMembership(
 
 	byTarget := make(map[TargetKey]*unstructured.Unstructured)
 	dryRunRemovals := make(map[TargetKey]*unstructured.Unstructured)
-	dryRunRemovalRefs := make(map[TargetKey]ClusterRef)
+	dryRunRemovalRefs := make(map[TargetKey]Ref)
 	cleanupMembers := make([]CleanupMember, 0)
 	var hasClusterPausedTarget, hasNonRetriableFailure bool
 
@@ -463,7 +463,7 @@ func SelectProfileMembership(
 }
 
 // TargetAPIKey formats ref as "<sveltos|capi>/<namespace>/<name>".
-func TargetAPIKey(ref ClusterRef) string {
+func TargetAPIKey(ref Ref) string {
 	return TargetKeyAPIString(ref.Key())
 }
 

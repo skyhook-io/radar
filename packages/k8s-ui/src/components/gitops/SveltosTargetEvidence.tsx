@@ -10,13 +10,14 @@ import {
   type SveltosAppliedChart,
   type SveltosAppliedEvidence,
   type SveltosAppliedResource,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosPlanEntry,
-  type SveltosPlanEvidence,
+  type SveltosPlan,
   type SveltosPlanGroup,
   type SveltosPlanWithheldContent,
   type SveltosPlanWithheldReason,
   type SveltosRolloutPosition,
+  sveltosPageTruncated,
 } from './sveltos-display'
 
 const PLAN_SOURCE_LABEL: Record<string, string> = {
@@ -154,8 +155,8 @@ export function SveltosPlanEntryRow({
  * cluster objects to its drawer. Without them the name is plain text.
  */
 export interface SveltosAppliedRenderers {
-  renderAppliedResource?: (resource: SveltosAppliedResource, target: SveltosClusterRef) => ReactNode
-  renderAppliedChart?: (chart: SveltosAppliedChart, target: SveltosClusterRef) => ReactNode
+  renderAppliedResource?: (resource: SveltosAppliedResource, target: SveltosRef) => ReactNode
+  renderAppliedChart?: (chart: SveltosAppliedChart, target: SveltosRef) => ReactNode
 }
 
 export function SveltosAppliedList({
@@ -167,19 +168,19 @@ export function SveltosAppliedList({
 }: {
   resources?: readonly SveltosAppliedResource[]
   charts?: readonly SveltosAppliedChart[]
-  target: SveltosClusterRef
+  target: SveltosRef
 } & SveltosAppliedRenderers) {
   return (
     <ul className="divide-y divide-theme-border-subtle text-xs text-theme-text-secondary">
       {charts.map(chart => (
         <li
-          key={`chart/${chart.releaseNamespace ?? ''}/${chart.releaseName}`}
+          key={`chart/${chart.storageNamespace ?? ''}/${chart.releaseName}`}
           className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <Badge severity="info" size="sm" className="min-w-[5.75rem] shrink-0 justify-center">Helm release</Badge>{' '}
             <span className={clsx('font-mono text-theme-text-primary', chart.repoURL ? 'shrink-0' : 'min-w-0 truncate')}>
-              {renderAppliedChart?.(chart, target) ?? objectName(chart.releaseNamespace, chart.releaseName)}
+              {renderAppliedChart?.(chart, target) ?? objectName(chart.storageNamespace, chart.releaseName)}
             </span>
             {chart.chartVersion && <span className="shrink-0 whitespace-nowrap text-theme-text-tertiary">· {chart.chartVersion}</span>}
             {chart.repoURL && (
@@ -197,13 +198,13 @@ export function SveltosAppliedList({
       ))}
       {resources.map(resource => (
         <li
-          key={`${resource.group ?? ''}/${resource.kind}/${resource.namespace ?? ''}/${resource.name}`}
+          key={`${resource.ref.group ?? ''}/${resource.ref.kind}/${resource.ref.namespace ?? ''}/${resource.ref.name}`}
           className="flex items-center justify-between gap-x-3 py-1.5 first:pt-0 last:pb-0"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Badge kind={resource.kind} size="sm" className="min-w-[5.75rem] shrink-0 justify-center">{resource.kind}</Badge>{' '}
+            <Badge kind={resource.ref.kind} size="sm" className="min-w-[5.75rem] shrink-0 justify-center">{resource.ref.kind}</Badge>{' '}
             <span className="min-w-0 truncate font-mono text-theme-text-primary">
-              {renderAppliedResource?.(resource, target) ?? objectName(resource.namespace, resource.name)}
+              {renderAppliedResource?.(resource, target) ?? objectName(resource.ref.namespace, resource.ref.name)}
             </span>
             {resource.deploymentType === 'Local' && (
               <Badge tone="note" size="sm" className="shrink-0">on the management cluster</Badge>
@@ -307,11 +308,11 @@ function formatPlanGroupHeadline(summary: string, targetCount: number): string {
 }
 
 export interface SveltosTargetEvidenceProps extends SveltosAppliedRenderers {
-  target: SveltosClusterRef
+  target: SveltosRef
   dryRun: boolean
   rolloutPosition?: SveltosRolloutPosition
   applied?: SveltosAppliedEvidence
-  plan?: SveltosPlanEvidence
+  plan?: SveltosPlan
   loading?: boolean
   error?: string
   unsupportedNote?: ReactNode
@@ -335,13 +336,13 @@ export function SveltosTargetEvidence({
   renderAppliedChart,
 }: SveltosTargetEvidenceProps) {
   const previous = !dryRun && rolloutPosition === 'previous'
-  const resources = applied?.resources ?? []
-  const charts = applied?.charts ?? []
-  const resourcesCount = applied?.resourcesTotal ?? resources.length
-  const chartsCount = applied?.chartsTotal ?? charts.length
+  const resources = applied?.resources?.items ?? []
+  const charts = applied?.charts?.items ?? []
+  const resourcesCount = applied?.resources?.total ?? resources.length
+  const chartsCount = applied?.charts?.total ?? charts.length
   const hasAppliedRows = resources.length > 0 || charts.length > 0
-  const hasAppliedSummary = hasAppliedRows || resourcesCount > 0 || chartsCount > 0 || Boolean(applied?.truncated)
-  const entries = plan?.entries ?? []
+  const hasAppliedSummary = hasAppliedRows || resourcesCount > 0 || chartsCount > 0 || Boolean((sveltosPageTruncated(applied?.resources) || sveltosPageTruncated(applied?.charts)))
+  const entries = plan?.entries?.items ?? []
   const pending = plan?.pending ?? []
   const failed = plan?.failed ?? []
   const showPrevious = plan?.freshness?.status === 'previousSpec'
@@ -417,7 +418,7 @@ export function SveltosTargetEvidence({
         )
           : error ? <p className="text-theme-text-secondary">Applied objects unavailable: {error}</p>
           : applied?.unavailable ? <p className="text-theme-text-secondary">Applied objects unavailable: {applied.unavailable}</p>
-          : applied?.state === 'ownerMismatch' ? (
+          : applied?.appliedState === 'ownerMismatch' ? (
             <p className="text-theme-text-secondary">
               The applied record belongs to a different profile with this name.
             </p>
@@ -437,7 +438,7 @@ export function SveltosTargetEvidence({
                   renderAppliedResource={applied.historical ? undefined : renderAppliedResource}
                   renderAppliedChart={applied.historical ? undefined : renderAppliedChart}
                 />
-                {applied.truncated && (
+                {(sveltosPageTruncated(applied.resources) || sveltosPageTruncated(applied.charts)) && (
                   <p className="text-theme-text-tertiary">Applied object list was shortened to fit the response size limit.</p>
                 )}
               </div>
@@ -448,11 +449,11 @@ export function SveltosTargetEvidence({
               {applied.historical && (
                 <p>Recorded before the current cluster registration; awaiting reconciliation.</p>
               )}
-              {applied.truncated && (
+              {(sveltosPageTruncated(applied.resources) || sveltosPageTruncated(applied.charts)) && (
                 <p className="text-theme-text-tertiary">Applied object list was shortened to fit the response size limit.</p>
               )}
             </div>
-          ) : applied && (applied.state === 'noConfiguration' || applied.state === 'noProfileGroup' || applied.state === 'recorded') ? (
+          ) : applied && (applied.appliedState === 'noConfiguration' || applied.appliedState === 'noProfileGroup' || applied.appliedState === 'recorded') ? (
             <p className="text-theme-text-secondary">Applied (recorded by Sveltos): nothing</p>
           ) : null
       )}
@@ -469,7 +470,7 @@ export interface SveltosPlanOverviewProps {
   unsupportedNote?: ReactNode
   truncated?: boolean
   /** Optional click handler to focus/pin a representative target cluster to inspect its per-target report. */
-  onSelectTarget?: (target: SveltosClusterRef) => void
+  onSelectTarget?: (target: SveltosRef) => void
 }
 
 /** Renders server-grouped dry-run plan outlines with selectable member clusters; full diffs open per target. */
@@ -506,7 +507,7 @@ export function SveltosPlanOverview({
   }
   if (groups.length === 0 && unavailableCount === 0 && omittedGroups === 0) return null
 
-  const groupTargetCount = (group: SveltosPlanGroup) => group.targetsTotal ?? group.targets.length
+  const groupTargetCount = (group: SveltosPlanGroup) => group.targets.total
   const plannedCount = groups.reduce((sum, group) => sum + groupTargetCount(group), 0)
 
   return (
@@ -530,13 +531,13 @@ export function SveltosPlanOverview({
               const hasWithheld = Boolean((group.withheldReasons?.length ?? 0) > 0)
               const showPrevious = group.freshness?.status === 'previousSpec'
               const isActionOutline = group.groupingBasis === 'action_outline'
-              const entries = group.entries ?? []
+              const entries = group.entries?.items ?? []
               const visibleEntries = entries.slice(0, MAX_GROUP_OUTLINE_ENTRIES)
-              const outlineTotal = Math.max(group.entriesTotal ?? entries.length, entries.length)
+              const outlineTotal = Math.max(group.entries?.total ?? entries.length, entries.length)
               const hiddenEntries = Math.max(0, outlineTotal - visibleEntries.length)
-              const visibleTargets = group.targets.slice(0, MAX_GROUP_TARGETS_SHOWN)
+              const visibleTargets = group.targets.items.slice(0, MAX_GROUP_TARGETS_SHOWN)
               const hiddenTargets = Math.max(0, targetCount - visibleTargets.length)
-              const groupKey = group.targets[0] ? `${sveltosClusterKey(group.targets[0])}:${index}` : String(index)
+              const groupKey = group.targets.items[0] ? `${sveltosClusterKey(group.targets.items[0])}:${index}` : String(index)
 
               return (
                 <div

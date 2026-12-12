@@ -7,7 +7,7 @@ import {
   SVELTOS_CLUSTER_GROUP,
   type SveltosOverview,
   type SveltosProfileDetail,
-  type SveltosProfileOverview,
+  type SveltosProfileSummary,
   type SveltosTargetDetail,
 } from '@skyhook-io/k8s-ui'
 import { resetConnectionBindingForTest } from './connectionBinding'
@@ -43,8 +43,8 @@ afterEach(async () => {
 
 function makeOverviewProfile(
   name: string,
-  overrides: Partial<SveltosProfileOverview> = {},
-): SveltosProfileOverview {
+  overrides: Partial<SveltosProfileSummary> = {},
+): SveltosProfileSummary {
   return {
     kind: 'ClusterProfile',
     namespace: '',
@@ -74,7 +74,7 @@ function makeOverview(overrides: Partial<SveltosOverview> = {}): SveltosOverview
   return {
     context: 'mgmt',
     installed: true,
-    counts: { clusterProfiles: 0, profiles: 0, registrations: 0, attentionProfiles: 0 },
+    counts: { clusterProfiles: 0, profiles: 0, registrations: 0, },
     coverage: {},
     ...overrides,
   }
@@ -93,14 +93,11 @@ function makeProfileDetailPage(overrides: Partial<SveltosProfileDetail> = {}): S
     ...makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' }),
     context: 'mgmt',
     specSummary: { stopMatchingBehavior: 'WithdrawPolicies' },
-    cleanup: [],
+    cleanup: { items: [], total: 0 },
     removalPreviews: { items: [], total: 0 },
     targets: {
       items: [],
       total: 0,
-      limit: 50,
-      hasMore: false,
-      pageReset: false,
     },
     coverage: {},
     ...overrides,
@@ -119,23 +116,17 @@ it('paginates overview profiles explicitly without auto-draining and trims to pa
     if (!cursor) {
       refetchCount++
       return Response.json(makeOverview({
-        profiles: [makeOverviewProfile(refetchCount === 1 ? 'p-001' : 'p-refreshed')],
-        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-2' },
-        truncated: true,
+        profiles: { items: [makeOverviewProfile(refetchCount === 1 ? 'p-001' : 'p-refreshed')], total: 3, nextCursor: 'p-cur-2' },
       }))
     }
     if (cursor === 'p-cur-2') {
       return Response.json(makeOverview({
-        profiles: [makeOverviewProfile('p-002')],
-        profilesPage: { total: 3, limit: 1, hasMore: true, nextCursor: 'p-cur-3' },
-        truncated: true,
+        profiles: { items: [makeOverviewProfile('p-002')], total: 3, nextCursor: 'p-cur-3' },
       }))
     }
     if (cursor === 'p-cur-3') {
       return Response.json(makeOverview({
-        profiles: [makeOverviewProfile('p-003')],
-        profilesPage: { total: 3, limit: 1, hasMore: false },
-        truncated: false,
+        profiles: { items: [makeOverviewProfile('p-003')], total: 3 },
       }))
     }
     return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
@@ -158,21 +149,21 @@ it('paginates overview profiles explicitly without auto-draining and trims to pa
   await vi.waitFor(() => expect(latest?.isSuccess).toBe(true))
   // Does not auto-drain past page 0.
   expect(requests).toEqual(['/api/sveltos/overview?include=profiles'])
-  expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001'])
+  expect(latest?.data?.profiles?.items?.map(p => p.name)).toEqual(['p-001'])
   expect(latest?.hasNextPage).toBe(true)
 
   await act(async () => { await latest!.fetchNextPage() })
-  await vi.waitFor(() => expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001', 'p-002']))
+  await vi.waitFor(() => expect(latest?.data?.profiles?.items?.map(p => p.name)).toEqual(['p-001', 'p-002']))
 
   await act(async () => { await latest!.fetchNextPage() })
   await vi.waitFor(() => {
-    expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-001', 'p-002', 'p-003'])
+    expect(latest?.data?.profiles?.items?.map(p => p.name)).toEqual(['p-001', 'p-002', 'p-003'])
     expect(latest?.hasNextPage).toBe(false)
   })
 
   const beforeRefetch = requests.length
   await act(async () => { await latest!.refetch() })
-  await vi.waitFor(() => expect(latest?.data?.profiles?.map(p => p.name)).toEqual(['p-refreshed']))
+  await vi.waitFor(() => expect(latest?.data?.profiles?.items?.map(p => p.name)).toEqual(['p-refreshed']))
   expect(requests.slice(beforeRefetch)).toEqual(['/api/sveltos/overview?include=profiles'])
 })
 
@@ -187,11 +178,9 @@ it('paginates overview registrations with retryable loadMoreError while keeping 
 
     if (!regCursor) {
       return Response.json(makeOverview({
-        registrations: [
+        registrations: { items: [
           { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'c-1' }, registered: true },
-        ],
-        registrationsPage: { total: 2, limit: 1, hasMore: true, nextCursor: 'r-cur-2' },
-        registrationsTruncated: true,
+        ], total: 2, nextCursor: 'r-cur-2' },
       }))
     }
     if (regCursor === 'r-cur-2' && failPage2) {
@@ -199,11 +188,9 @@ it('paginates overview registrations with retryable loadMoreError while keeping 
       return Response.json({ error: 'forbidden continuation' }, { status: 403 })
     }
     return Response.json(makeOverview({
-      registrations: [
+      registrations: { items: [
         { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'c-2' }, registered: true },
-      ],
-      registrationsPage: { total: 2, limit: 1, hasMore: false },
-      registrationsTruncated: false,
+      ], total: 2 },
     }))
   }))
 
@@ -221,15 +208,15 @@ it('paginates overview registrations with retryable loadMoreError while keeping 
     )
   })
 
-  await vi.waitFor(() => expect(latest?.data?.registrations?.map(r => r.ref.name)).toEqual(['c-1']))
+  await vi.waitFor(() => expect(latest?.data?.registrations?.items?.map(r => r.ref.name)).toEqual(['c-1']))
 
   await act(async () => { await latest!.fetchNextPage() })
   await vi.waitFor(() => expect(latest?.loadMoreError?.message).toContain('forbidden continuation'))
   expect(latest?.isError).toBe(false)
-  expect(latest?.data?.registrations?.map(r => r.ref.name)).toEqual(['c-1'])
+  expect(latest?.data?.registrations?.items?.map(r => r.ref.name)).toEqual(['c-1'])
 
   await act(async () => { await latest!.fetchNextPage() })
-  await vi.waitFor(() => expect(latest?.data?.registrations?.map(r => r.ref.name)).toEqual(['c-1', 'c-2']))
+  await vi.waitFor(() => expect(latest?.data?.registrations?.items?.map(r => r.ref.name)).toEqual(['c-1', 'c-2']))
   expect(latest?.loadMoreError).toBeNull()
   expect(requests).toEqual([
     '/api/sveltos/overview?include=registrations',
@@ -254,10 +241,7 @@ it('replaces accumulated profile targets on pageReset, preserves loaded rows on 
         targets: {
           items: [makeTarget(page0Calls === 1 ? 'c-1' : 'c-1-refetched')],
           total: 3,
-          limit: 1,
-          hasMore: true,
           nextCursor: 'cur-2',
-          pageReset: false,
         },
       }))
     }
@@ -267,12 +251,12 @@ it('replaces accumulated profile targets on pageReset, preserves loaded rows on 
     }
     if (cursor === 'cur-2') {
       return Response.json(makeProfileDetailPage({
-        targets: { items: [makeTarget('c-2')], total: 3, limit: 1, hasMore: true, nextCursor: 'cur-3', pageReset: false },
+        targets: { items: [makeTarget('c-2')], total: 3,   nextCursor: 'cur-3', },
       }))
     }
     if (cursor === 'cur-3') {
       return Response.json(makeProfileDetailPage({
-        targets: { items: [makeTarget('c-1-reset')], total: 2, limit: 1, hasMore: true, nextCursor: 'cur-2-fresh', pageReset: true },
+        targets: { reset: true, items: [makeTarget('c-1-reset')], total: 2,   nextCursor: 'cur-2-fresh', },
       }))
     }
     return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
@@ -512,7 +496,7 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), 'http://radar.example')
     if (url.pathname === '/api/sveltos/overview') {
-      return Response.json(makeOverview({ profiles: [makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' })] }))
+      return Response.json(makeOverview({ profiles: { items: [makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' })], total: 1 } }))
     }
     if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/baseline') {
       if (url.searchParams.get('refresh') === '1') {
@@ -561,7 +545,7 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
 
   await vi.waitFor(() => {
     expect(latestDetail?.detail?.resourceVersion).toBe('10')
-    expect(latestOverview?.data?.profiles?.[0]?.resourceVersion).toBe('10')
+    expect(latestOverview?.data?.profiles?.items?.[0]?.resourceVersion).toBe('10')
   })
 
   // Start a slow normal detail refetch that captured pre-write RV 10.
@@ -583,8 +567,8 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
 
   expect(latestDetail?.detail?.resourceVersion).toBe('11')
   expect(latestDetail?.detail?.pauseAnnotationPresent).toBe(true)
-  expect(latestOverview?.data?.profiles?.[0]?.resourceVersion).toBe('11')
-  expect(latestOverview?.data?.profiles?.[0]?.pauseAnnotationPresent).toBe(true)
+  expect(latestOverview?.data?.profiles?.items?.[0]?.resourceVersion).toBe('11')
+  expect(latestOverview?.data?.profiles?.items?.[0]?.pauseAnnotationPresent).toBe(true)
 
   // Board-initiated live readback failure keeps the accepted outcome visible until reload.
   failBoardReadback = true
@@ -605,7 +589,7 @@ it('cancels an in-flight pre-write detail read before installing refresh=1 readb
 it('settles only the current profile overview after pause while the first Clusters read completes', async () => {
   const row = makeOverviewProfile('baseline', { uid: 'uid-prof-1', resourceVersion: '10' })
   const replaced = makeOverviewProfile('baseline', { uid: 'uid-replacement', resourceVersion: '20' })
-  const overview = { pages: [makeOverview({ profiles: [row, replaced] })], pageParams: [undefined] }
+  const overview = { pages: [makeOverview({ profiles: { items: [row, replaced], total: 2 } })], pageParams: [undefined] }
   const otherScope = ['sveltos', 'overview', '/api', 'team-b', 'profiles']
   const otherConnection = ['sveltos', 'overview', '/api', 'team-a', 'profiles', 'old-connection']
   client.setQueryData(otherScope, overview)
@@ -624,7 +608,7 @@ it('settles only the current profile overview after pause while the first Cluste
     if (url.searchParams.get('refresh') === '1') {
       return new Promise<Response>(resolve => { finishReadback = resolve })
     }
-    return Response.json(makeOverview({ profiles: [row, replaced] }))
+    return Response.json(makeOverview({ profiles: { items: [row, replaced], total: 2 } }))
   }))
 
   let profiles!: ReturnType<typeof useSveltosOverview>
@@ -638,7 +622,7 @@ it('settles only the current profile overview after pause while the first Cluste
     root.render(<QueryClientProvider client={client}><Harness clusters={clusters} /></QueryClientProvider>)
   })
   await render(false)
-  await vi.waitFor(() => expect(profiles.data?.profiles?.[0]).toEqual(row))
+  await vi.waitFor(() => expect(profiles.data?.profiles?.items?.[0]).toEqual(row))
   let readback!: Promise<void>
   await act(async () => {
     readback = profiles.refreshProfileAfterWrite({
@@ -659,10 +643,10 @@ it('settles only the current profile overview after pause while the first Cluste
   })
   expect(client.getQueryData(['sveltos', 'overview', '/api', 'team-a', 'profiles'])).toEqual({
     ...overview,
-    pages: [makeOverview({ profiles: [
+    pages: [makeOverview({ profiles: { items: [
       { ...row, resourceVersion: '11', paused: true, pauseAnnotationPresent: true, pauseState: 'pauseRequested' },
       replaced,
-    ] })],
+    ], total: 2 } })],
   })
   for (const key of [otherScope, otherConnection]) {
     expect(client.getQueryData(key)).toEqual(overview)
@@ -670,6 +654,6 @@ it('settles only the current profile overview after pause while the first Cluste
   }
 
   const registration = { ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke' } }
-  await act(async () => { finishRegistrations(Response.json(makeOverview({ registrations: [registration] }))) })
-  await vi.waitFor(() => expect(registrations.data?.registrations).toEqual([registration]))
+  await act(async () => { finishRegistrations(Response.json(makeOverview({ registrations: { items: [registration], total: 1 } }))) })
+  await vi.waitFor(() => expect(registrations.data?.registrations?.items).toEqual([registration]))
 })

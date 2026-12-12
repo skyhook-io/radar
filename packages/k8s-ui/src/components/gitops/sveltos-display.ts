@@ -71,6 +71,7 @@ export interface SveltosDeliveryRollupCounts {
   failed?: number
   waiting?: number
   progressing?: number
+  blocked?: number
   wouldConflict?: number
   dryRun?: number
   paused?: number
@@ -94,31 +95,18 @@ export interface SveltosDeliveryRollup {
   certainty: SveltosRollupCertainty
   counts: SveltosDeliveryRollupCounts
   driftTargets?: number
-  rolloutHaltedBy?: SveltosClusterRef[]
+  rolloutHaltedBy?: SveltosRef[]
   warnings?: SveltosDeliveryWarning[]
   lastApplied?: string
 }
 
-export interface SveltosScopedRolloutContext {
-  rolloutHalted?: boolean
-  rolloutHaltedBy?: SveltosClusterRef[]
-  waitingTargets?: number
-  totalTargets?: number
-  partial?: boolean
-}
 
 export interface SveltosModeNote {
   code: string
   text: string
 }
 
-export interface SveltosOverviewPage {
-  total: number
-  limit: number
-  hasMore: boolean
-  nextCursor?: string
-  partial?: boolean
-}
+
 
 export type SveltosTargetMembership =
   | 'active'
@@ -127,21 +115,23 @@ export type SveltosTargetMembership =
   | 'notTargeted'
   | 'unverified'
 
-export interface SveltosTargetPage {
-  items: SveltosTargetDetail[]
+export interface SveltosPage<T> {
+  items: T[]
   total: number
-  limit: number
-  hasMore: boolean
-  pageReset: boolean
   nextCursor?: string
+  reset?: boolean
+}
+
+export function sveltosPageTruncated(page: SveltosPage<unknown> | undefined): boolean {
+  return page !== undefined && page.items.length < page.total
 }
 
 export interface SveltosSelectedTarget {
-  ref: SveltosClusterRef
+  ref: SveltosRef
   membership: SveltosTargetMembership
   staleRegistration?: boolean
   target?: SveltosTargetDetail
-  cleanup?: SveltosCleanupRecord
+  cleanup?: SveltosTargetSummary
   removalPreview?: SveltosTargetDetail
   targeting?: SveltosTargetExplanation
   coverage?: Record<string, ResourceCoverage>
@@ -156,29 +146,17 @@ export type SveltosManagerEvidence =
   | 'dryRun'
   | 'conflict'
 
-export interface SveltosObjectRef {
+export interface SveltosRef {
+  apiVersion?: string
+  controller?: boolean
   group?: string
-  kind?: string
+  kind: string
   namespace?: string
   name: string
   uid?: string
 }
 
-export interface SveltosOwnerRef {
-  apiVersion: string
-  kind: string
-  name: string
-  uid?: string
-  controller?: boolean
-}
 
-export interface SveltosClusterRef {
-  group: string
-  kind: string
-  namespace: string
-  name: string
-  uid?: string
-}
 
 export interface SveltosHelmTarget {
   releaseNamespace: string
@@ -189,16 +167,11 @@ export interface SveltosProfileSource {
   repositoryURL?: string
   chartName?: string
   chartVersion?: string
-  referencedCount?: number
+  count?: number
+  kinds?: string[]
   label?: string
 }
 
-export interface SveltosSourceSummary {
-  count: number
-  kinds?: string[]
-  label?: string
-  primary?: SveltosProfileSource
-}
 
 export interface SveltosDestinationIdentity {
   server?: string
@@ -208,42 +181,29 @@ export interface SveltosDestinationIdentity {
   unresolvedReason?: string
 }
 
-export interface SveltosDeliveryCounts {
-  total: number
-  delivered?: number
-  failed?: number
-  conflict?: number
-  wouldConflict?: number
-  blocked?: number
-  provisioning?: number
-  waiting?: number
-  previous?: number
-  notStarted?: number
-  unknown?: number
-  paused?: number
-  dryRun?: number
-  cleanup?: number
-  attention?: number
-}
+
 
 export interface SveltosTargetSummary {
-  ref: SveltosClusterRef
+  ref: SveltosRef
   state: SveltosRowTargetState
   healthEligibility?: SveltosHealthEligibility
   cleaning?: boolean
   unmatched?: boolean
+  recordedState?: SveltosRowTargetState
+  stopMatchingBehavior?: string
   reason?: string
   rolloutPosition?: SveltosRolloutPosition
   hasDrift?: boolean
   driftReconciled?: boolean
   lastApplied?: string
-  summaryRef?: SveltosObjectRef
+  lastAttemptTime?: string
+  summaryRef?: SveltosRef
   historical?: boolean
   staleRegistration?: boolean
   helmTargets?: SveltosHelmTarget[]
 }
 
-export interface SveltosProfileOverview {
+export interface SveltosProfileSummary {
   kind: 'ClusterProfile' | 'Profile'
   namespace: string
   name: string
@@ -263,16 +223,18 @@ export interface SveltosProfileOverview {
   maxUpdate?: string
   dependsOn?: string[]
   source: SveltosProfileSource
-  sourceSummary?: SveltosSourceSummary
   delivery: SveltosDeliveryRollup
-  profileContext?: SveltosScopedRolloutContext
+  profileRolloutHaltedBy?: SveltosRef[]
+  profileWaitingTargets?: number
+  profileTotalTargets?: number
+  profileRolloutPartial?: boolean
   partial?: boolean
 }
 
 export type SveltosRegistrationState = 'unreadable' | 'notRegistered' | 'unknown'
 
-export interface SveltosRegistrationOverview {
-  ref: SveltosClusterRef
+export interface SveltosRegistrationRow {
+  ref: SveltosRef
   apiVersion?: string
   labels?: Record<string, string>
   registered?: boolean
@@ -286,6 +248,7 @@ export interface SveltosRegistrationOverview {
   pullMode?: boolean
   agentLastReportTime?: string
   kubeconfigSecret?: string
+  hasWorkloadIdentity?: boolean
   profileCount?: number
   healthEligibleProfiles?: number
   profilesPartial?: boolean
@@ -297,26 +260,16 @@ export interface SveltosRegistrationOverview {
   workloadHealth?: GitOpsWorkloadHealth
 }
 
-export interface SveltosProfileOnCluster {
-  kind: 'ClusterProfile' | 'Profile'
-  namespace: string
-  name: string
-  uid?: string
+export interface SveltosClusterProfileRow {
+  profile: SveltosRef & { kind: 'ClusterProfile' | 'Profile' }
+  delivery?: SveltosTargetSummary
   syncMode?: string
   stopMatchingBehavior?: string
   paused?: boolean
-  state: SveltosRowTargetState
-  cleaning?: boolean
-  reason?: string
-  rolloutPosition?: SveltosRolloutPosition
-  hasDrift?: boolean
-  driftReconciled?: boolean
-  lastApplied?: string
-  summaryRef?: SveltosObjectRef
+  pauseState?: SveltosPauseState
   explanation?: SveltosTargetExplanation
   /** Optional host-supplied workload health for this profile on this cluster. */
   workloadHealth?: GitOpsWorkloadHealth
-  healthEligibility?: SveltosHealthEligibility
 }
 
 export type SveltosTargetingVerdict = 'match' | 'noMatch' | 'unknown'
@@ -333,12 +286,12 @@ export interface SveltosTargetingCheck {
 }
 
 export interface SveltosTargetExplanation {
-  ref: SveltosClusterRef
+  ref: SveltosRef
   verdict: SveltosTargetingVerdict
   reason: string
-  checks: SveltosTargetingCheck[]
-  checksTotal?: number
-  checksTruncated?: boolean
+  checks: SveltosPage<SveltosTargetingCheck>
+
+
   recorded: SveltosRecordedTargeting
   disagreement?: boolean
   delivery?: SveltosTargetSummary
@@ -348,15 +301,7 @@ export interface SveltosTargetExplanation {
   disconnected?: boolean
 }
 
-export interface SveltosNonTargetingProfile {
-  kind: 'ClusterProfile' | 'Profile'
-  namespace: string
-  name: string
-  uid?: string
-  syncMode?: string
-  paused?: boolean
-  explanation: SveltosTargetExplanation
-}
+
 
 export type SveltosAppliedState =
   | 'recorded'
@@ -366,49 +311,28 @@ export type SveltosAppliedState =
   | 'unavailable'
 
 export interface SveltosAppliedResource {
-  /** API group (`""` for core resources; always serialized explicitly). */
-  group: string
-  kind: string
-  namespace?: string
-  name: string
-  /** `"Local"` or `"Remote"` when recorded by Sveltos; omitted when unknown. */
-  deploymentType?: 'Local' | 'Remote' | string
+  ref: SveltosRef
+  deploymentType?: string
   lastAppliedTime?: string
 }
 
 export interface SveltosAppliedChart {
   releaseName: string
-  releaseNamespace?: string
+  storageNamespace?: string
+  storageNamespaceMissing?: boolean
   chartVersion?: string
   repoURL?: string
   lastAppliedTime?: string
 }
 
-export interface SveltosAppliedGroup {
-  state?: SveltosAppliedState
-  kind: 'ClusterProfile' | 'Profile'
-  namespace?: string
-  name: string
-  uid?: string
-  historical?: boolean
-  resources?: SveltosAppliedResource[]
-  charts?: SveltosAppliedChart[]
-  resourcesTotal?: number
-  chartsTotal?: number
-  truncated?: boolean
-  unavailable?: string
-  unavailableCode?: string
-}
+
 
 export interface SveltosAppliedEvidence {
-  state?: SveltosAppliedState
-  uid?: string
+  profile?: SveltosRef & { kind: 'ClusterProfile' | 'Profile' }
+  appliedState: SveltosAppliedState
   historical?: boolean
-  resources?: SveltosAppliedResource[]
-  charts?: SveltosAppliedChart[]
-  resourcesTotal?: number
-  chartsTotal?: number
-  truncated?: boolean
+  resources?: SveltosPage<SveltosAppliedResource>
+  charts?: SveltosPage<SveltosAppliedChart>
   unavailable?: string
   unavailableCode?: string
 }
@@ -483,8 +407,8 @@ export interface SveltosPlan {
   freshness?: SveltosPlanFreshness
   pending?: string[]
   failed?: string[]
-  entries?: SveltosPlanEntry[]
-  entriesTotal?: number
+  entries?: SveltosPage<SveltosPlanEntry>
+
   entriesExcludedNoAction?: number
   withheldReasons?: SveltosPlanWithheldReason[]
   truncated?: boolean
@@ -492,33 +416,21 @@ export interface SveltosPlan {
   unavailableCode?: string
 }
 
-export type SveltosPlanEvidence = SveltosPlan
 
 export interface SveltosPlanGroup extends SveltosPlan {
   groupingBasis?: 'action_outline' | string
-  targets: SveltosClusterRef[]
-  targetsTotal?: number
+  targets: SveltosPage<SveltosRef>
+
 }
 
 export interface SveltosClusterDetail {
   context: string
-  registration: SveltosRegistrationOverview
-  profiles: SveltosProfileOnCluster[]
-  profilesTotal: number
-  profilesTruncated?: boolean
-  nonTargeting?: {
-    items: SveltosNonTargetingProfile[]
-    total: number
-    offset: number
-    limit: number
-    nextOffset?: number
-    hasMore: boolean
-  }
-  applied?: SveltosAppliedGroup[]
-  appliedOmittedGroups?: number
+  registration: SveltosRegistrationRow
+  profiles: SveltosPage<SveltosClusterProfileRow>
+  nonTargeting?: SveltosPage<SveltosClusterProfileRow>
+  applied?: SveltosPage<SveltosAppliedEvidence>
   appliedState?: SveltosAppliedState
   appliedUnavailableCode?: string
-  appliedTruncated?: boolean
   envelopeTruncated?: string[]
   partial?: boolean
   coverage: Record<string, ResourceCoverage>
@@ -528,36 +440,37 @@ export interface SveltosOverviewCounts {
   clusterProfiles: number
   profiles: number
   registrations: number
-  attentionProfiles: number
 }
 
 export interface SveltosOverview {
   context: string
   installed?: boolean
   scope?: SveltosDeliveryScope
-  truncated?: boolean
-  registrationsTruncated?: boolean
+
+
   partial?: boolean
   destinationsDisabled?: boolean
   counts: SveltosOverviewCounts
-  profiles?: SveltosProfileOverview[]
-  profilesPage?: SveltosOverviewPage
-  registrations?: SveltosRegistrationOverview[]
-  registrationsPage?: SveltosOverviewPage
+  profiles?: SveltosPage<SveltosProfileSummary>
+  profilesPartial?: boolean
+
+  registrations?: SveltosPage<SveltosRegistrationRow>
+  registrationsPartial?: boolean
+
   coverage: Record<string, ResourceCoverage>
 }
 
 export interface SveltosLabelSelectorRequirement {
   key: string
   operator: string
-  values?: string[]
+  values?: SveltosPage<string>
 }
 
 export interface SveltosLabelSelector {
-  matchLabels?: Record<string, string>
-  matchLabelsTotal?: number
-  matchExpressions?: SveltosLabelSelectorRequirement[]
-  matchExpressionsTotal?: number
+  matchLabels?: SveltosPage<{ key: string; value: string }>
+
+  matchExpressions?: SveltosPage<SveltosLabelSelectorRequirement>
+
 }
 
 export interface SveltosPolicyRefSummary {
@@ -586,16 +499,16 @@ export interface SveltosKustomizationRefSummary {
 
 export interface SveltosSpecSummary {
   clusterSelector?: SveltosLabelSelector
-  clusterRefs?: SveltosClusterRef[]
-  clusterRefsTotal?: number
-  setRefs?: string[]
-  setRefsTotal?: number
-  helmCharts?: SveltosHelmChartSummary[]
-  helmChartsTotal?: number
-  policyRefs?: SveltosPolicyRefSummary[]
-  policyRefsTotal?: number
-  kustomizationRefs?: SveltosKustomizationRefSummary[]
-  kustomizationRefsTotal?: number
+  clusterRefs?: SveltosPage<SveltosRef>
+
+  setRefs?: SveltosPage<string>
+
+  helmCharts?: SveltosPage<SveltosHelmChartSummary>
+
+  policyRefs?: SveltosPage<SveltosPolicyRefSummary>
+
+  kustomizationRefs?: SveltosPage<SveltosKustomizationRefSummary>
+
   stopMatchingBehavior?: string
   suspensionReason?: string
 }
@@ -646,159 +559,123 @@ export interface SveltosPendingItem {
   kind?: string
   namespace?: string
   name: string
-  action?: string
-  reason?: string
+  change: string
+  detail?: string
 }
 
 export interface SveltosPendingFeature {
   featureID: string
-  summary?: string
+  reason: string
+  message?: string
   items?: SveltosPendingItem[]
+  itemsTruncated?: boolean
 }
 
-export interface SveltosTargetDetail extends SveltosTargetSummary {
+interface SveltosTargetDiagnostics {
+  modeNote?: SveltosModeNote
+  dependencies?: string
+  features: SveltosFeatureDetail[]
+  pendingFeatures?: SveltosPendingFeature[]
+  helmReleases?: SveltosHelmReleaseDetail[]
+}
+
+export interface SveltosTargetDetail extends SveltosTargetSummary, SveltosTargetDiagnostics {
   summaryPaused?: boolean
   summarySuspension?: string
   hasNonRetriableFailure?: boolean
   clusterPausedReason?: string
-  modeNote?: SveltosModeNote
   stopMatchingBehavior?: string
   profileFailure?: string
   profileFailureIsOptimisticLockConflict?: boolean
   summaryFailure?: string
   summaryFailureIsOptimisticLockConflict?: boolean
-  dependencies?: string
   dependencyBlockers?: string[]
-  features: SveltosFeatureDetail[]
-  pendingFeatures?: SveltosPendingFeature[]
-  helmReleases?: SveltosHelmReleaseDetail[]
   applied?: SveltosAppliedEvidence
-  plan?: SveltosPlanEvidence
+  plan?: SveltosPlan
   truncated?: boolean
 }
 
-export interface SveltosCleanupRecord {
-  ref: SveltosClusterRef
-  summaryRef: SveltosObjectRef
-  unmatched: boolean
-  state: SveltosRowTargetState
-  cleaning: boolean
-  stopMatchingBehavior?: string
-  reason?: string
-}
 
-export interface SveltosProfileDetail extends SveltosProfileOverview {
+
+export interface SveltosProfileDetail extends SveltosProfileSummary {
   context: string
-  stateCounts?: SveltosDeliveryCounts
+  stateCounts?: Partial<Record<SveltosRowTargetState, number>>
   hasClusterPausedTarget?: boolean
   hasNonRetriableFailure?: boolean
   annotations?: Record<string, string>
-  ownerReferences?: SveltosOwnerRef[]
+  ownerReferences?: SveltosRef[]
   relationships?: Relationships
   specSummary: SveltosSpecSummary
   envelopeTruncated?: string[]
-  targets: SveltosTargetPage
+  targets: SveltosPage<SveltosTargetDetail>
   selectedTarget?: SveltosSelectedTarget
-  cleanup: SveltosCleanupRecord[]
-  cleanupTotal?: number
-  cleanupTruncated?: boolean
-  removalPreviews: {
-    items: SveltosTargetDetail[]
-    total: number
-    nextCursor?: string
-  }
-  planOverview?: SveltosPlanGroup[]
-  planOverviewTotal?: number
-  planOverviewOmittedGroups?: number
+  cleanup: SveltosPage<SveltosTargetSummary>
+
+
+  removalPreviews: SveltosPage<SveltosTargetDetail>
+  planOverview?: SveltosPage<SveltosPlanGroup>
+
+
   planUnavailableCount?: number
-  targeting?: SveltosTargetExplanation[]
-  targetingTotal?: number
-  targetingTruncated?: boolean
-  explainCandidates?: SveltosClusterRef[]
-  explainCandidatesTotal?: number
-  explainCandidatesTruncated?: boolean
+  targeting?: SveltosPage<SveltosTargetExplanation>
+
+
+  explainCandidates?: SveltosPage<SveltosRef>
   evidenceTruncated?: boolean
+
+
   coverage: Record<string, ResourceCoverage>
 }
 
-export interface SveltosDrawerDetailTarget {
-  group?: string
-  kind: string
-  namespace?: string
-  name: string
-  target?: SveltosClusterRef
+export interface SveltosDetailNavigation extends SveltosRef {
+  target?: SveltosRef
 }
 
-export interface SveltosProfileDrawerFacts {
+export interface SveltosProfileDrawerFacts extends Pick<
+  SveltosProfileSummary,
+  'targetsNotEvaluated' | 'syncMode' | 'modeNote' | 'paused' | 'pauseAnnotationPresent' | 'pauseState'
+  | 'reconciliationLabel' | 'maxUpdate' | 'tier' | 'dependsOn'
+> {
   matchingCount: number
-  targetsNotEvaluated?: boolean
-  syncMode: string
-  modeNote?: SveltosModeNote
-  paused: boolean
-  pauseAnnotationPresent: boolean
-  pauseState: SveltosPauseState
-  reconciliationLabel?: string
-  sourceSummary?: SveltosSourceSummary
+  source?: SveltosProfileSource
   specSummary?: SveltosSpecSummary
-  maxUpdate?: string
-  tier?: number
-  dependsOn?: string[]
-  detailTarget?: SveltosDrawerDetailTarget
+  detailTarget?: SveltosRef
   detailLabel?: string
 }
 
-export interface SveltosSummaryDrawerFacts {
-  ownerProfile?: SveltosObjectRef
-  target?: SveltosClusterRef
+export interface SveltosSummaryDrawerFacts extends SveltosTargetDiagnostics {
+  ownerProfile?: SveltosRef
+  target?: SveltosRef
   state?: SveltosRowTargetState
   stateLabel?: string
   cleaning?: boolean
   paused: boolean
   suspensionReason?: string
-  modeNote?: SveltosModeNote
   stopMatchingBehavior?: string
   failureMessage?: string
   isOptimisticLockConflict?: boolean
-  dependencies?: string
-  features: SveltosFeatureDetail[]
-  pendingFeatures?: SveltosPendingFeature[]
-  helmReleases?: SveltosHelmReleaseDetail[]
-  detailTarget?: SveltosDrawerDetailTarget
+  detailTarget?: SveltosRef
   detailLabel?: string
 }
 
-export interface SveltosClusterDrawerFacts {
-  ready?: boolean
-  disconnected: boolean
-  connectionStatus?: string
-  failureMessage?: string
-  kubernetesVersion?: string
-  paused: boolean
-  pullMode: boolean
-  hasWorkloadIdentity?: boolean
-  agentLastReportTime?: string
-  kubeconfigSecret?: string
-  detailTarget?: SveltosDrawerDetailTarget
+export interface SveltosClusterDrawerFacts extends SveltosRegistrationRow {
+  detailTarget?: SveltosRef
   detailLabel?: string
 }
 
 export interface SveltosReportDrawerFacts {
-  ownerProfile?: SveltosObjectRef
-  target?: SveltosClusterRef
+  ownerProfile?: SveltosRef
+  target?: SveltosRef
   plan?: SveltosPlan
-  detailTarget?: SveltosDrawerDetailTarget
+  detailTarget?: SveltosRef
   detailLabel?: string
 }
 
 export interface SveltosConfigurationDrawerFacts {
-  target?: SveltosClusterRef
+  target?: SveltosRef
   hasStatus?: boolean
-  groups?: SveltosAppliedGroup[]
-  groupsTotal?: number
-  resourcesTotal?: number
-  chartsTotal?: number
-  truncated?: boolean
-  detailTarget?: SveltosDrawerDetailTarget
+  groups?: SveltosPage<SveltosAppliedEvidence>
+  detailTarget?: SveltosRef
   detailLabel?: string
 }
 
@@ -810,13 +687,6 @@ export interface SveltosResourceFacts {
   configuration?: SveltosConfigurationDrawerFacts
 }
 
-export interface SveltosManagerMatch {
-  profile: SveltosObjectRef
-  clusterSummary: SveltosObjectRef
-  registeredAs: SveltosClusterRef
-  evidence: SveltosManagerEvidence
-  message?: string
-}
 
 // Display-only helpers
 
@@ -905,7 +775,7 @@ export function sveltosRollupSyncBucket(
 }
 
 export function sveltosRegistrationHasDeliveryProblem(
-  row: Pick<SveltosRegistrationOverview, 'delivery'>,
+  row: Pick<SveltosRegistrationRow, 'delivery'>,
 ): boolean {
   return row.delivery?.bucket === 'failed' || row.delivery?.bucket === 'warning'
 }
@@ -923,15 +793,15 @@ function withSveltosHealthEligibility(health: GitOpsWorkloadHealth | undefined, 
   return { ...health, coverageStatus: 'partial' }
 }
 
-export function sveltosRegistrationWorkloadHealth(row: SveltosRegistrationOverview): GitOpsWorkloadHealth | undefined {
+export function sveltosRegistrationWorkloadHealth(row: SveltosRegistrationRow): GitOpsWorkloadHealth | undefined {
   return withSveltosHealthEligibility(row.workloadHealth, (row.delivery?.counts.healthEligibilityUnknown ?? 0) > 0)
 }
 
-export function sveltosProfileOnClusterWorkloadHealth(row: SveltosProfileOnCluster): GitOpsWorkloadHealth | undefined {
-  return withSveltosHealthEligibility(row.workloadHealth, row.healthEligibility === 'unknown')
+export function sveltosProfileOnClusterWorkloadHealth(row: SveltosClusterProfileRow): GitOpsWorkloadHealth | undefined {
+  return withSveltosHealthEligibility(row.workloadHealth, row.delivery?.healthEligibility === 'unknown')
 }
 
-export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): GitOpsRow {
+export function sveltosOverviewToGitOpsRow(profile: SveltosProfileSummary): GitOpsRow {
   const kindName = profile.kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const rollup = profile.delivery
   const targetTotal = rollup.counts.total
@@ -987,22 +857,8 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileOverview): Git
   }
 }
 
-export function sveltosDeliveryCountForState(counts: SveltosDeliveryCounts | undefined, state: SveltosTargetState): number {
-  if (!counts) return 0
-  switch (state) {
-    case 'failed': return counts.failed ?? 0
-    case 'conflict': return counts.conflict ?? 0
-    case 'wouldConflict': return counts.wouldConflict ?? 0
-    case 'blocked': return counts.blocked ?? 0
-    case 'provisioning': return counts.provisioning ?? 0
-    case 'waiting': return counts.waiting ?? 0
-    case 'previous': return counts.previous ?? 0
-    case 'notStarted': return counts.notStarted ?? 0
-    case 'unknown': return counts.unknown ?? 0
-    case 'paused': return counts.paused ?? 0
-    case 'dryRun': return counts.dryRun ?? 0
-    case 'delivered': return counts.delivered ?? 0
-  }
+export function sveltosDeliveryCountForState(counts: SveltosProfileDetail['stateCounts'], state: SveltosTargetState): number {
+  return counts?.[state] ?? 0
 }
 
 export function sveltosPauseLabel(pauseState: SveltosPauseState | undefined, reconciliationLabel?: string): string | undefined {
@@ -1021,18 +877,18 @@ export function sveltosPauseLabel(pauseState: SveltosPauseState | undefined, rec
   }
 }
 
-export function sveltosClusterKey(ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>): string {
+export function sveltosClusterKey(ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>): string {
   return JSON.stringify([ref.group, ref.kind, ref.namespace, ref.name])
 }
 
 // A Cluster API Cluster and a SveltosCluster can share a namespace and name,
 // so a CAPI target carries a prefix; a SveltosCluster keeps the plain form.
-export function sveltosTargetParam(ref: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>): string {
+export function sveltosTargetParam(ref: Pick<SveltosRef, 'kind' | 'namespace' | 'name'>): string {
   return `${ref.kind === 'Cluster' ? 'capi:' : ''}${ref.namespace}/${ref.name}`
 }
 
 // Server target key format expected by GET /api/sveltos/profiles/...?target= and POST /api/sveltos/overview.
-export function sveltosTargetApiKey(ref: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>): string {
+export function sveltosTargetApiKey(ref: Pick<SveltosRef, 'kind' | 'namespace' | 'name'>): string {
   return `${ref.kind === 'Cluster' ? 'capi' : 'sveltos'}/${ref.namespace}/${ref.name}`
 }
 
@@ -1091,7 +947,7 @@ export function sveltosProfileApiPath(kind: string, namespace: string, name: str
   return `/sveltos/profiles/${encodeURIComponent(segment)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`
 }
 
-export function sveltosClusterType(ref: Pick<SveltosClusterRef, 'kind'>): 'sveltos' | 'capi' {
+export function sveltosClusterType(ref: Pick<SveltosRef, 'kind'>): 'sveltos' | 'capi' {
   return ref.kind === 'Cluster' ? 'capi' : 'sveltos'
 }
 
@@ -1100,7 +956,7 @@ export function sveltosClusterApiPath(type: 'sveltos' | 'capi' | string, namespa
   return `/sveltos/clusters/${encodeURIComponent(segment)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
 }
 
-export function isSveltosClusterTarget(ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>): boolean {
+export function isSveltosClusterTarget(ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>): boolean {
   return Boolean(ref.namespace && ref.name && (
     (ref.kind === 'SveltosCluster' && ref.group === SVELTOS_CLUSTER_GROUP) ||
     (ref.kind === 'Cluster' && ref.group === SVELTOS_CAPI_GROUP)
@@ -1135,9 +991,9 @@ export function formatSveltosCompactTargets(
 ): string | undefined {
   if (!spec) return undefined
   const selector = spec.clusterSelector
-  const labels = Object.entries(selector?.matchLabels ?? {})
-  const expressions = selector?.matchExpressions ?? []
-  const total = (selector?.matchLabelsTotal ?? labels.length) + (selector?.matchExpressionsTotal ?? expressions.length)
+  const labels = (selector?.matchLabels?.items ?? []).map(({ key, value }) => [key, value] as const)
+  const expressions = (selector?.matchExpressions?.items ?? []).map(({ key, operator, values }) => ({ key, operator, values: values?.items }))
+  const total = (selector?.matchLabels?.total ?? labels.length) + (selector?.matchExpressions?.total ?? expressions.length)
   const shownLabels = labels.slice(0, 2)
   const shownExpressions = expressions.slice(0, 2 - shownLabels.length)
   const shown = shownLabels.length + shownExpressions.length
@@ -1145,9 +1001,9 @@ export function formatSveltosCompactTargets(
   const selectorLabel = shown
     ? formatKubernetesLabelSelector({ matchLabels: Object.fromEntries(shownLabels), matchExpressions: shownExpressions }) + extra
     : total > 0 ? pluralize(total, 'selector rule') : undefined
-  const refsTotal = spec.clusterRefsTotal ?? spec.clusterRefs?.length ?? 0
-  const firstSet = spec.setRefs?.[0]
-  const setsTotal = spec.setRefsTotal ?? spec.setRefs?.length ?? 0
+  const refsTotal = spec.clusterRefs?.total ?? spec.clusterRefs?.items?.length ?? 0
+  const firstSet = spec.setRefs?.items?.[0]
+  const setsTotal = spec.setRefs?.total ?? spec.setRefs?.items?.length ?? 0
   const setLabel = firstSet
     ? `Set: ${firstSet}${setsTotal > 1 ? ` +${setsTotal - 1}` : ''}`
     : setsTotal > 0 ? pluralize(setsTotal, 'set') : undefined
@@ -1190,11 +1046,13 @@ export function sveltosCleanupBehaviorLabel(behavior: string | undefined): strin
 
 export function sveltosActiveCleanupBehaviorLabel(record: {
   state?: SveltosRowTargetState
+  recordedState?: SveltosRowTargetState
   cleaning?: boolean
   stopMatchingBehavior?: string
 }): string | undefined {
-  if (!record.cleaning && record.state !== 'cleanup') return undefined
-  if (record.state === 'dryRun' || record.state === 'wouldConflict') return undefined
+  const state = record.recordedState ?? record.state
+  if (!record.cleaning && state !== 'cleanup') return undefined
+  if (state === 'dryRun' || state === 'wouldConflict') return undefined
   return sveltosCleanupBehaviorLabel(record.stopMatchingBehavior)
 }
 
@@ -1206,7 +1064,7 @@ export interface SveltosClusterConnectionSummary {
 }
 
 export function sveltosClusterConnectionStatus(
-  cluster: Pick<SveltosClusterDrawerFacts, 'ready' | 'disconnected' | 'connectionStatus' | 'failureMessage'> & {
+  cluster: Pick<SveltosClusterDrawerFacts, 'ready' | 'disconnected' | 'connectionStatus' | 'reason'> & {
     registered?: boolean
   },
 ): SveltosClusterConnectionSummary {
@@ -1222,7 +1080,7 @@ export function sveltosClusterConnectionStatus(
   if (cluster.ready === true) {
     return { label: 'Connected', severity: 'success', level: 'healthy', known: true }
   }
-  if (cluster.failureMessage) {
+  if (cluster.reason) {
     return { label: 'Failure reported', severity: 'warning', level: 'degraded', known: true }
   }
   return { label: 'Unknown', severity: 'neutral', level: 'unknown', known: false }
@@ -1232,7 +1090,7 @@ export function sveltosProfileGitOpsPath(
   kind: 'ClusterProfile' | 'Profile',
   namespace: string | undefined,
   name: string,
-  target?: Pick<SveltosClusterRef, 'kind' | 'namespace' | 'name'>,
+  target?: Pick<SveltosRef, 'kind' | 'namespace' | 'name'>,
 ): string {
   const plural = kind === 'Profile' ? 'profiles' : 'clusterprofiles'
   const ns = kind === 'Profile' ? (namespace || '_') : '_'
@@ -1242,7 +1100,7 @@ export function sveltosProfileGitOpsPath(
 }
 
 export function sveltosClusterGitOpsPath(
-  ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>,
+  ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>,
 ): string {
   const plural = ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters'
   const group = ref.group || (ref.kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP)
@@ -1250,7 +1108,7 @@ export function sveltosClusterGitOpsPath(
   return `/gitops/detail/${plural}/${encodeURIComponent(ref.namespace || '_')}/${encodeURIComponent(ref.name)}?${params}`
 }
 
-export function resolveSveltosDetailPath(detailTarget: SveltosDrawerDetailTarget): string {
+export function resolveSveltosDetailPath(detailTarget: SveltosDetailNavigation): string {
   if (detailTarget.kind === 'ClusterProfile' || detailTarget.kind === 'Profile') {
     return sveltosProfileGitOpsPath(
       detailTarget.kind,
@@ -1268,7 +1126,7 @@ export function resolveSveltosDetailPath(detailTarget: SveltosDrawerDetailTarget
 }
 
 export interface SveltosHeaderLink {
-  target: SveltosDrawerDetailTarget
+  target: SveltosDetailNavigation
   path: string
   label: string
 }
@@ -1284,9 +1142,11 @@ export function sveltosHeaderLink(facts: SveltosResourceFacts | undefined): Svel
     facts?.report ??
     facts?.configuration
   if (!source?.detailTarget) return null
+  const cluster = facts?.summary?.target ?? facts?.report?.target
+  const target = { ...source.detailTarget, target: cluster?.namespace && cluster.name ? cluster : undefined }
   return {
-    target: source.detailTarget,
-    path: resolveSveltosDetailPath(source.detailTarget),
+    target,
+    path: resolveSveltosDetailPath(target),
     label: source.detailLabel || 'Open in GitOps',
   }
 }

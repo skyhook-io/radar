@@ -43,9 +43,9 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 	if !isClusterReportObject(u) {
 		return nil
 	}
-	var ownerProfile *ObjectRef
+	var ownerProfile *Ref
 	if okKind, okNS, okName, okUID, ok := ReportOwner(u); ok {
-		ownerProfile = &ObjectRef{
+		ownerProfile = &Ref{
 			Group:     ConfigGroup,
 			Kind:      okKind,
 			Namespace: okNS,
@@ -53,17 +53,17 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 			UID:       okUID,
 		}
 	}
-	var target *ClusterRef
+	var target *Ref
 	if ref, ok := ReportTarget(u); ok {
 		target = &ref
 	}
 	plan := ReadPlanWithOptions(nil, u, target, nil, opts)
 	plan, _, _ = boundPlan(plan, MaxPlanTotalDiffBytes, opts.Redact)
 
-	var detailTarget *DrawerDetailTarget
+	var detailTarget *Ref
 	var detailLabel string
 	if ownerProfile != nil && ownerProfile.Name != "" {
-		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
+		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name)
 		if target != nil {
 			detailLabel = "Open plan on this cluster"
 		} else {
@@ -88,11 +88,11 @@ func isOptimisticLockConflict(message string) bool {
 	return strings.Contains(lower, "clustersummaries") && strings.Contains(lower, "the object has been modified")
 }
 
-func profileDetailTarget(kind, namespace, name string, target *ClusterRef) *DrawerDetailTarget {
+func profileDetailTarget(kind, namespace, name string) *Ref {
 	if name == "" {
 		return nil
 	}
-	dt := &DrawerDetailTarget{
+	dt := &Ref{
 		Group: ConfigGroup,
 		Kind:  kind,
 		Name:  name,
@@ -100,14 +100,10 @@ func profileDetailTarget(kind, namespace, name string, target *ClusterRef) *Draw
 	if kind == "Profile" {
 		dt.Namespace = namespace
 	}
-	if target != nil && target.Namespace != "" && target.Name != "" {
-		cp := *target
-		dt.Target = &cp
-	}
 	return dt
 }
 
-func clusterDetailTarget(ref ClusterRef) *DrawerDetailTarget {
+func clusterDetailTarget(ref Ref) *Ref {
 	if ref.Name == "" {
 		return nil
 	}
@@ -119,7 +115,7 @@ func clusterDetailTarget(ref ClusterRef) *DrawerDetailTarget {
 	} else if group == "" {
 		group = ClusterGroup
 	}
-	return &DrawerDetailTarget{
+	return &Ref{
 		Group:     group,
 		Kind:      ref.Kind,
 		Namespace: ref.Namespace,
@@ -133,6 +129,7 @@ func describeProfile(u *unstructured.Unstructured, redact func(string) string) *
 	paused := IsPaused(u)
 	pauseState, reconLabel := profilePauseState(u)
 	matching := nestedSlice(u.Object, "status", "matchingClusters")
+	sourceKinds, sourceCount := profileSourceKinds(u)
 	targetsNotEvaluated := paused && !hasNonNilField(u.Object, "status", "matchingClusters")
 
 	var tier *int64
@@ -147,28 +144,33 @@ func describeProfile(u *unstructured.Unstructured, redact func(string) string) *
 	}
 
 	return &ProfileDrawerFacts{
-		MatchingCount:          len(matching),
-		TargetsNotEvaluated:    targetsNotEvaluated,
-		SyncMode:               syncMode,
-		ModeNote:               ModeNote(syncMode),
-		SourceSummary:          ExtractSourceSummary(u),
-		Paused:                 paused,
-		PauseAnnotationPresent: pauseAnn,
-		PauseState:             pauseState,
-		ReconciliationLabel:    reconLabel,
-		SpecSummary:            specSummary,
-		MaxUpdate:              nestedMaxUpdate(u.Object),
-		Tier:                   tier,
-		DependsOn:              nestedStringSlice(u.Object, "spec", "dependsOn"),
-		DetailTarget:           profileDetailTarget(u.GetKind(), u.GetNamespace(), u.GetName(), nil),
-		DetailLabel:            detailLabel,
+		ProfileSummary: ProfileSummary{
+			Kind: u.GetKind(), Namespace: u.GetNamespace(), Name: u.GetName(), UID: string(u.GetUID()),
+			TargetsNotEvaluated:    targetsNotEvaluated,
+			SyncMode:               syncMode,
+			ModeNote:               ModeNote(syncMode),
+			Source:                 ProfileSource{Kinds: sourceKinds, Count: sourceCount},
+			Paused:                 paused,
+			PauseAnnotationPresent: pauseAnn,
+			PauseState:             pauseState,
+			ReconciliationLabel:    reconLabel,
+			MaxUpdate:              nestedMaxUpdate(u.Object),
+			Tier:                   tier,
+			DependsOn:              nestedStringSlice(u.Object, "spec", "dependsOn"),
+		},
+		MatchingCount: len(matching),
+
+		SpecSummary: specSummary,
+
+		DetailTarget: profileDetailTarget(u.GetKind(), u.GetNamespace(), u.GetName()),
+		DetailLabel:  detailLabel,
 	}
 }
 
 func describeSummary(u *unstructured.Unstructured, redact func(string) string) *SummaryDrawerFacts {
-	var ownerProfile *ObjectRef
+	var ownerProfile *Ref
 	if okKind, okNS, okName, okUID, ok := SummaryOwner(u); ok {
-		ownerProfile = &ObjectRef{
+		ownerProfile = &Ref{
 			Group:     ConfigGroup,
 			Kind:      okKind,
 			Namespace: okNS,
@@ -176,7 +178,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 			UID:       okUID,
 		}
 	}
-	var target *ClusterRef
+	var target *Ref
 	if ref, ok := SummaryTarget(u); ok {
 		target = &ref
 	}
@@ -194,10 +196,10 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	failed := isTargetFailed("", summaryFailure, effective, helmReleases, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, dryRun, pausedPending, "", "", cleaning, effective)
 
-	var detailTarget *DrawerDetailTarget
+	var detailTarget *Ref
 	var detailLabel string
 	if ownerProfile != nil && ownerProfile.Name != "" {
-		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name, target)
+		detailTarget = profileDetailTarget(ownerProfile.Kind, ownerProfile.Namespace, ownerProfile.Name)
 		if target != nil {
 			detailLabel = "Open profile on this cluster"
 		} else {
@@ -206,42 +208,41 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	}
 
 	return &SummaryDrawerFacts{
-		OwnerProfile:             ownerProfile,
-		Target:                   target,
-		State:                    state,
-		StateLabel:               targetStateLabel(state),
-		Cleaning:                 cleaning,
-		Paused:                   paused,
-		SuspensionReason:         clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
-		PendingFeatures:          pendingFeatures,
-		ModeNote:                 ModeNote(syncMode),
+		TargetDiagnostics: TargetDiagnostics{
+			PendingFeatures: pendingFeatures,
+			ModeNote:        ModeNote(syncMode),
+			Dependencies:    clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
+			Features:        features,
+			HelmReleases:    helmReleases,
+		},
+		OwnerProfile:     ownerProfile,
+		Target:           target,
+		State:            state,
+		StateLabel:       targetStateLabel(state),
+		Cleaning:         cleaning,
+		Paused:           paused,
+		SuspensionReason: clipDiagnostic(redact, nestedString(u.Object, "status", "suspensionReason"), MaxDiagnosticBytes),
+
 		StopMatchingBehavior:     truncateDiagnostic(nestedString(specCopy, "stopMatchingBehavior"), maxSpecStringBytes),
 		FailureMessage:           clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
 		IsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
-		Dependencies:             clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), MaxDiagnosticBytes),
-		Features:                 features,
-		HelmReleases:             helmReleases,
-		DetailTarget:             detailTarget,
-		DetailLabel:              detailLabel,
+
+		DetailTarget: detailTarget,
+		DetailLabel:  detailLabel,
 	}
 }
 
 func describeConfiguration(u *unstructured.Unstructured, redact func(string) string) *ConfigurationDrawerFacts {
 	labels := u.GetLabels()
-	var target *ClusterRef
+	var target *Ref
 	if ref, ok := clusterRefFromTypeLabel(u.GetNamespace(), labels["projectsveltos.io/cluster-name"], labels["projectsveltos.io/cluster-type"]); ok {
 		target = &ref
 	}
 	hasStatus := nestedMap(u.Object, "status") != nil
 	rawGroups := ReadAppliedGroups(u)
-	var resourcesTotal, chartsTotal int
-	for _, g := range rawGroups {
-		resourcesTotal += len(g.Resources)
-		chartsTotal += len(g.Charts)
-	}
-	bounded, truncated := boundClusterAppliedGroups(rawGroups, MaxClusterAppliedResources, MaxClusterAppliedCharts, redact)
+	bounded, _ := boundClusterAppliedGroups(rawGroups, MaxClusterAppliedResources, MaxClusterAppliedCharts, redact)
 
-	var detailTarget *DrawerDetailTarget
+	var detailTarget *Ref
 	var detailLabel string
 	if target != nil {
 		detailTarget = clusterDetailTarget(*target)
@@ -249,53 +250,21 @@ func describeConfiguration(u *unstructured.Unstructured, redact func(string) str
 	}
 
 	return &ConfigurationDrawerFacts{
-		Target:         target,
-		HasStatus:      hasStatus,
-		Groups:         bounded,
-		GroupsTotal:    len(rawGroups),
-		ResourcesTotal: resourcesTotal,
-		ChartsTotal:    chartsTotal,
-		Truncated:      truncated,
-		DetailTarget:   detailTarget,
-		DetailLabel:    detailLabel,
+		Target:    target,
+		HasStatus: hasStatus,
+		Groups:    newPage(bounded),
+
+		DetailTarget: detailTarget,
+		DetailLabel:  detailLabel,
 	}
 }
 
 func describeCluster(u *unstructured.Unstructured, redact func(string) string) *ClusterDrawerFacts {
-	conn := readRegistrationConnection(u, redact)
-
-	paused, _ := nestedBool(u.Object, "spec", "paused")
-	pullMode, _ := nestedBool(u.Object, "spec", "pullMode")
-	hasWorkloadIdentity := hasNonNilField(u.Object, "spec", "workloadIdentity")
-	kubeconfigSecret := nestedString(u.Object, "spec", "kubeconfigName")
-	if kubeconfigSecret == "" && !pullMode && !hasWorkloadIdentity && u.GetName() != "" {
-		kubeconfigSecret = u.GetName() + "-sveltos-kubeconfig"
-	}
-
-	version := nestedString(u.Object, "status", "version")
-	if redact != nil && version != "" {
-		version = redact(version)
-	}
-
-	ref := ClusterRef{
-		Group:     ClusterGroup,
-		Kind:      "SveltosCluster",
-		Namespace: u.GetNamespace(),
-		Name:      u.GetName(),
-	}
-
+	row := registrationFromSveltosCluster(u, redact)
+	row.Labels = nil
 	return &ClusterDrawerFacts{
-		Ready:               conn.Ready,
-		Disconnected:        conn.Disconnected,
-		ConnectionStatus:    conn.ConnectionStatus,
-		FailureMessage:      conn.Reason,
-		KubernetesVersion:   version,
-		Paused:              paused,
-		PullMode:            pullMode,
-		HasWorkloadIdentity: hasWorkloadIdentity,
-		AgentLastReportTime: nestedString(u.Object, "status", "agentLastReportTime"),
-		KubeconfigSecret:    kubeconfigSecret,
-		DetailTarget:        clusterDetailTarget(ref),
-		DetailLabel:         "Open managed cluster",
+		RegistrationRow: row,
+		DetailTarget:    clusterDetailTarget(row.Ref),
+		DetailLabel:     "Open managed cluster",
 	}
 }

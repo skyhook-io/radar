@@ -517,8 +517,8 @@ func TestSveltosProfileDetailRefreshLiveReadback(t *testing.T) {
 	if err := json.Unmarshal(wRec.Body.Bytes(), &recDet); err != nil {
 		t.Fatal(err)
 	}
-	if recDet.UID != "uid-recreated" || recDet.ResourceVersion != "19" || recDet.Paused || !recDet.Targets.PageReset {
-		t.Fatalf("recreated detail = uid=%q rv=%q paused=%v pageReset=%v", recDet.UID, recDet.ResourceVersion, recDet.Paused, recDet.Targets.PageReset)
+	if recDet.UID != "uid-recreated" || recDet.ResourceVersion != "19" || recDet.Paused || !recDet.Targets.Reset {
+		t.Fatalf("recreated detail = uid=%q rv=%q paused=%v pageReset=%v", recDet.UID, recDet.ResourceVersion, recDet.Paused, recDet.Targets.Reset)
 	}
 
 	// 4. Live 404 -> 404 object_not_found; live 403 -> 403 user_forbidden.

@@ -1059,7 +1059,7 @@ func readSveltosClusterConfiguration(
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.ClusterRef,
+	target sveltos.Ref,
 ) sveltosClusterConfigRead {
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return sveltosClusterConfigRead{Changed: true}

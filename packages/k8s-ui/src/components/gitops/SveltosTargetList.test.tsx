@@ -7,8 +7,8 @@ import {
   SVELTOS_CAPI_GROUP,
   SVELTOS_CLUSTER_GROUP,
   SVELTOS_CONFIG_GROUP,
-  type SveltosCleanupRecord,
-  type SveltosDeliveryCounts,
+  type SveltosTargetSummary,
+  type SveltosProfileDetail,
   type SveltosTargetDetail,
 } from './sveltos-display'
 import { SveltosTargetList, type SveltosTargetListProps } from './SveltosTargetList'
@@ -43,7 +43,7 @@ describe('SveltosTargetList', () => {
   it('renders worst-first server-ordered targets collapsed by default with derived reasons inline', () => {
     const html = render({
       targets: [spokeB, spokeA],
-      counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
+      counts: { failed: 1, delivered: 1 },
     })
     expect(html.indexOf('spoke-b')).toBeLessThan(html.indexOf('spoke-a'))
     expect(html).toContain('Failed')
@@ -59,7 +59,7 @@ describe('SveltosTargetList', () => {
     const html = render({
       heading: 'Per-cluster plans',
       targets: [spokeA],
-      counts: { total: 1, dryRun: 1 },
+      counts: { dryRun: 1 },
     })
     expect(html).toContain('<h2 class="text-sm font-medium text-theme-text-primary">Per-cluster plans</h2>')
   })
@@ -69,7 +69,7 @@ describe('SveltosTargetList', () => {
     const outOfPageHtml = render({
       targets: [spokeB],
       targetsTotal: 2,
-      counts: { total: 2, failed: 1, delivered: 1, attention: 1 },
+      counts: { failed: 1, delivered: 1 },
       selectedTarget: { ref: spokeA.ref, membership: 'active', target: spokeA },
       selected: 'fleet/spoke-a',
       hasMore: true,
@@ -146,7 +146,7 @@ describe('SveltosTargetList', () => {
       reason: 'No ClusterSummary yet',
       features: [],
     }))
-    const counts: SveltosDeliveryCounts = { total: 60, notStarted: 60 }
+    const counts: SveltosProfileDetail['stateCounts'] = { notStarted: 60 }
     const html = render({
       targets,
       targetsTotal: 60,
@@ -175,7 +175,7 @@ describe('SveltosTargetList', () => {
   })
 
   it('renders bounded cleanup and removal previews with totals, truncation notices, and deep-linked selection open', () => {
-    const pinnedCleanup: SveltosCleanupRecord = {
+    const pinnedCleanup: SveltosTargetSummary = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-spoke' },
       summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-old-spoke', uid: 'u-old' },
       unmatched: true,
@@ -389,7 +389,7 @@ describe('SveltosTargetList', () => {
           <SveltosTargetList
             paused={false}
             targets={[spokeB, spokeA]}
-            counts={{ total: 3, failed: 1, delivered: 1, waiting: 1, attention: 2 }}
+            counts={{ failed: 1, delivered: 1, waiting: 1 }}
             rolloutHaltedBy={[spokeB.ref]}
             renderTarget={ref => <span>{ref.name}</span>}
             renderTargetEvidence={(target, { isOpen }) => {
@@ -440,7 +440,7 @@ describe('SveltosTargetList', () => {
   })
 
   it('uses per-record observed cleanup policy and gates present-tense copy on real cleanup', () => {
-    const withdrawCleanup: SveltosCleanupRecord = {
+    const withdrawCleanup: SveltosTargetSummary = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-spoke' },
       summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-old-spoke', uid: 'u-old' },
       unmatched: true,
@@ -448,11 +448,11 @@ describe('SveltosTargetList', () => {
       cleaning: true,
       stopMatchingBehavior: 'WithdrawPolicies',
     }
-    const leaveCleanup: SveltosCleanupRecord = {
+    const leaveCleanup: SveltosTargetSummary = {
       ...withdrawCleanup,
       stopMatchingBehavior: 'LeavePolicies',
     }
-    const dryRunUnmatched: SveltosCleanupRecord = {
+    const dryRunUnmatched: SveltosTargetSummary = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'dryrun-spoke' },
       summaryRef: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterSummary', namespace: 'fleet', name: 'podinfo-dryrun-spoke', uid: 'u-dry' },
       unmatched: true,

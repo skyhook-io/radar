@@ -36,19 +36,14 @@ type JoinRelationVerification struct {
 	Reason string                         `json:"reason,omitempty"`
 }
 
-// JoinProfileRef identifies the profile side of a join-inventory relation.
-type JoinProfileRef struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-}
+// Ref identifies the profile side of a join-inventory relation.
 
 // JoinRelation is one deterministic profile↔target relation row.
 type JoinRelation struct {
 	TargetKey       string                   `json:"targetKey"`
 	RegistrationUID string                   `json:"registrationUid,omitempty"`
 	ProfileUID      string                   `json:"profileUid"`
-	ProfileRef      JoinProfileRef           `json:"profileRef"`
+	ProfileRef      Ref                      `json:"profileRef"`
 	Membership      JoinMembership           `json:"membership"`
 	Verification    JoinRelationVerification `json:"verification"`
 }
@@ -77,13 +72,12 @@ type JoinInventoryInput struct {
 
 // JoinInventory is the wire response for POST /api/sveltos/join-inventory.
 type JoinInventory struct {
-	Context         string                           `json:"context"`
-	SessionGen      string                           `json:"sessionGen,omitempty"`
-	InventoryDigest string                           `json:"inventoryDigest,omitempty"`
-	Relations       []JoinRelation                   `json:"relations"`
-	HasMore         bool                             `json:"hasMore"`
-	NextCursor      string                           `json:"nextCursor,omitempty"`
-	Coverage        map[string]*resourceapi.Coverage `json:"coverage"`
+	Context         string             `json:"context"`
+	SessionGen      string             `json:"sessionGen,omitempty"`
+	InventoryDigest string             `json:"inventoryDigest,omitempty"`
+	Relations       Page[JoinRelation] `json:"relations"`
+
+	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
 }
 
 // BuildJoinInventory constructs one deterministic, cursor-bound page of
@@ -164,7 +158,7 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		all = append(all, rel)
 	}
 
-	relationVerificationFor := func(ref ClusterRef, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationVerification {
+	relationVerificationFor := func(ref Ref, resolved ResolvedRegistration, profile *unstructured.Unstructured) JoinRelationVerification {
 		if resolved.UIDMismatch {
 			return JoinRelationVerification{Status: JoinVerificationUnverified, Reason: "registration_uid_mismatch"}
 		}
@@ -195,7 +189,8 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 				continue
 			}
 			profileUID := string(p.GetUID())
-			profileRef := JoinProfileRef{
+			profileRef := Ref{
+				Group:     ConfigGroup,
 				Kind:      p.GetKind(),
 				Namespace: p.GetNamespace(),
 				Name:      p.GetName(),
@@ -267,13 +262,13 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		Context:         in.Context,
 		SessionGen:      in.SessionGen,
 		InventoryDigest: computeJoinInventoryDigest(all, coverage),
-		Relations:       []JoinRelation{},
+		Relations:       Page[JoinRelation]{Items: []JoinRelation{}, Total: len(all)},
 		Coverage:        coverage,
 	}
 
 	probe := out
-	probe.HasMore = true
-	probe.NextCursor = EncodePageCursor(PageCursor{
+
+	probe.Relations.NextCursor = EncodePageCursor(PageCursor{
 		Route:      CursorRouteJoinInventory,
 		FilterHash: in.InputDigest,
 		LastKey:    longestSeekKey(all[start:min(start+limit, len(all))], joinRelationSeekKey),
@@ -303,11 +298,11 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		used += delta
 	}
 
-	out.Relations = packed
+	out.Relations.Items = packed
 	nextIdx := start + len(packed)
 	if nextIdx < len(all) && len(packed) > 0 {
-		out.HasMore = true
-		out.NextCursor = EncodePageCursor(PageCursor{
+
+		out.Relations.NextCursor = EncodePageCursor(PageCursor{
 			Route:      CursorRouteJoinInventory,
 			FilterHash: in.InputDigest,
 			LastKey:    joinRelationSeekKey(packed[len(packed)-1]),

@@ -13,150 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/version"
 )
 
-// ProjectProfileForTargets projects an already-computed fleet-wide Delivery onto
-// the selected target keys (matched targets plus any unmatched cleanup records
-// for those keys). Returns ok=false when the profile neither targets nor cleans
-// up any key in allowed.
-func ProjectProfileForTargets(d Delivery, allowed map[TargetKey]bool) (ScopedProfileView, []TargetSummary, bool) {
-	if len(allowed) == 0 {
-		return ScopedProfileView{}, nil, false
-	}
-	normAllowed := make(map[TargetKey]bool, len(allowed))
-	for k, ok := range allowed {
-		if ok {
-			normAllowed[normalizeTargetKey(k)] = true
-		}
-	}
-	if len(normAllowed) == 0 {
-		return ScopedProfileView{}, nil, false
-	}
-
-	matchedKeys := make(map[TargetKey]bool)
-	var matchedProjected []TargetSummary
-	for _, t := range d.Targets {
-		key := t.Detail.Ref.Key()
-		if normAllowed[key] {
-			matchedKeys[key] = true
-			matchedProjected = append(matchedProjected, t.Detail.TargetSummary)
-		}
-	}
-
-	var cleanupCount int
-	var formerOrder []TargetKey
-	formerByKey := make(map[TargetKey]CleanupRecord)
-	for _, c := range d.Cleanup {
-		key := c.Ref.Key()
-		if !normAllowed[key] {
-			continue
-		}
-		cleanupCount++
-		if c.Unmatched && !matchedKeys[key] {
-			if existing, exists := formerByKey[key]; !exists {
-				formerOrder = append(formerOrder, key)
-				formerByKey[key] = c
-			} else if compareFormerCleanupPreference(c, existing) < 0 {
-				formerByKey[key] = c
-			}
-		}
-	}
-
-	projected := make([]TargetSummary, 0, len(matchedProjected)+len(formerOrder))
-	projected = append(projected, matchedProjected...)
-	for _, key := range formerOrder {
-		c := formerByKey[key]
-		refCopy := c.SummaryRef
-		reason := c.Reason
-		if c.State != "" && c.State != StateCleanup {
-			recorded := targetStateLabel(c.State)
-			if reason != "" {
-				reason = recorded + ": " + reason
-			} else {
-				reason = recorded
-			}
-		}
-		projected = append(projected, TargetSummary{
-			Ref:        c.Ref,
-			State:      StateCleanup,
-			Cleaning:   c.Cleaning,
-			Unmatched:  true,
-			Reason:     truncateDiagnostic(reason, MaxDiagnosticBytes),
-			SummaryRef: &refCopy,
-		})
-	}
-
-	if len(projected) == 0 {
-		return ScopedProfileView{}, nil, false
-	}
-
-	seenLabel := make(map[string]bool, len(projected))
-	labels := make([]string, 0, len(projected))
-	dests := make([]string, 0, len(projected))
-	seenDest := make(map[string]bool, len(projected))
-	for _, t := range projected {
-		lbl := targetStateLabel(t.State)
-		if !seenLabel[lbl] {
-			seenLabel[lbl] = true
-			labels = append(labels, lbl)
-		}
-		dest := t.Ref.Namespace + "/" + t.Ref.Name
-		if !seenDest[dest] {
-			seenDest[dest] = true
-			dests = append(dests, dest)
-		}
-	}
-
-	var worst TargetState
-	var attention int
-	var lastApplied string
-	for _, t := range matchedProjected {
-		if t.State != StateCleanup && worst == "" {
-			worst = t.State
-		}
-		if t.State == StateFailed || t.State == StateConflict || t.State == StateWouldConflict {
-			attention++
-		}
-		lastApplied = latestTimestamp(lastApplied, t.LastApplied)
-	}
-
-	boardState := worst
-	if len(matchedProjected) > 0 && d.SyncMode == "DryRun" && worst != StateFailed && worst != StateWouldConflict {
-		boardState = StateDryRun
-	}
-
-	var reason string
-	if len(projected) == 1 {
-		reason = truncateDiagnostic(firstReasonLine(projected[0].Reason), MaxDiagnosticBytes)
-	}
-
-	scoped := ScopedProfileView{
-		DeliveryLabel: strings.Join(labels, " · "),
-		Reason:        reason,
-		Worst:         worst,
-		BoardState:    boardState,
-		Attention:     attention,
-		CleanupCount:  cleanupCount,
-		LastApplied:   lastApplied,
-		Destination:   strings.Join(dests, ", "),
-	}
-	return scoped, projected, true
-}
-
-func compareFormerCleanupPreference(a, b CleanupRecord) int {
-	cleanRank := func(c CleanupRecord) int {
-		if c.Cleaning {
-			return 0
-		}
-		return 1
-	}
-	return cmp.Or(
-		cmp.Compare(StateRank(a.State), StateRank(b.State)),
-		cmp.Compare(cleanRank(a), cleanRank(b)),
-		cmp.Compare(a.SummaryRef.Name, b.SummaryRef.Name),
-		cmp.Compare(a.SummaryRef.Namespace, b.SummaryRef.Namespace),
-		cmp.Compare(a.SummaryRef.UID, b.SummaryRef.UID),
-	)
-}
-
 // BuildOverview builds display-only profile board rows, registration rows,
 // pre-truncation totals, and stable-seek display pages for GET/POST
 // /api/sveltos/overview.
@@ -210,10 +66,10 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		)
 	}
 
-	var allProfiles []ProfileOverview
+	var allProfiles []ProfileSummary
 	var profilesPartial bool
 	if in.IncludeProfiles {
-		allProfiles = []ProfileOverview{}
+		allProfiles = []ProfileSummary{}
 		scopedTargets := in.FilterTargets
 		allScopedExcluded := false
 		if len(scopedTargets) > 0 && in.DisplayNamespaceAllowed != nil {
@@ -250,9 +106,6 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 			} else {
 				out.Counts.Profiles++
 			}
-			if po.Delivery.Counts.Failed > 0 || po.Delivery.Counts.WouldConflict > 0 {
-				out.Counts.AttentionProfiles++
-			}
 			if po.Partial {
 				profilesPartial = true
 				out.Partial = true
@@ -262,7 +115,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		slices.SortFunc(allProfiles, compareProfileOverview)
 	}
 
-	var allRegs []RegistrationOverview
+	var allRegs []RegistrationRow
 	var regsPartial bool
 	includeRegs := in.IncludeRegistrations || in.IncludeDestinations
 	if includeRegs {
@@ -368,23 +221,20 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		return Overview{}, err
 	}
 
-	var profSlice []ProfileOverview
 	if in.IncludeProfiles {
-		profSlice = allProfiles[profStart:min(profStart+profLimit, len(allProfiles))]
+		out.Profiles = Page[ProfileSummary]{Items: nonNilSlice(allProfiles[profStart:min(profStart+profLimit, len(allProfiles))]), Total: len(allProfiles)}
+		out.ProfilesPartial = profilesPartial
 	}
-	var regSlice []RegistrationOverview
 	if includeRegs {
-		regSlice = allRegs[regStart:min(regStart+regLimit, len(allRegs))]
+		out.Registrations = Page[RegistrationRow]{Items: nonNilSlice(allRegs[regStart:min(regStart+regLimit, len(allRegs))]), Total: len(allRegs)}
+		out.RegistrationsPartial = regsPartial
 	}
-
-	out.Profiles = profSlice
-	out.Registrations = regSlice
-	finalizeOverviewPages(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs)
+	finalizeOverviewPages(&out, in, profStart, regStart)
 
 	if in.ByteBudget <= 0 {
 		return out, nil
 	}
-	if err := boundOverview(&out, in, len(allProfiles), profStart, profLimit, profilesPartial, len(allRegs), regStart, regLimit, regsPartial, includeRegs); err != nil {
+	if err := boundOverview(&out, in, profStart, regStart, includeRegs); err != nil {
 		return Overview{}, err
 	}
 	return out, nil
@@ -421,71 +271,27 @@ func resolveOverviewPage[T any](
 	return seekAfterKey(items, cur.LastKey, keyFn), limit, nil
 }
 
-func finalizeOverviewPages(
-	out *Overview,
-	in OverviewInput,
-	totalProfiles, profStart, profLimit int,
-	profilesPartial bool,
-	totalRegs, regStart, regLimit int,
-	regsPartial bool,
-	includeRegs bool,
-) {
-	profFilterHash := in.ProfilesFilterHash
-	if profFilterHash == "" {
-		profFilterHash = in.FilterHash
+func finalizeOverviewPages(out *Overview, in OverviewInput, profStart, regStart int) {
+	if out.Profiles.Items != nil {
+		out.Profiles.NextCursor = overviewNextCursor(out.Profiles, profStart, CursorRouteOverviewProfiles, cmp.Or(in.ProfilesFilterHash, in.FilterHash), profileSeekKey)
 	}
-	regFilterHash := in.RegistrationsFilterHash
-	if regFilterHash == "" {
-		regFilterHash = in.FilterHash
-	}
-	if in.IncludeProfiles {
-		nextIdx := profStart + len(out.Profiles)
-		hasMore := nextIdx < totalProfiles && len(out.Profiles) > 0
-		var nextCur string
-		if hasMore {
-			nextCur = EncodePageCursor(PageCursor{
-				Route:      CursorRouteOverviewProfiles,
-				FilterHash: profFilterHash,
-				LastKey:    profileSeekKey(out.Profiles[len(out.Profiles)-1]),
-			})
-			out.Truncated = true
-		}
-		out.ProfilesPage = &OverviewPage{
-			Total:      totalProfiles,
-			Limit:      profLimit,
-			HasMore:    hasMore,
-			NextCursor: nextCur,
-			Partial:    profilesPartial,
-		}
-	}
-	if includeRegs {
-		nextIdx := regStart + len(out.Registrations)
-		hasMore := nextIdx < totalRegs && len(out.Registrations) > 0
-		var nextCur string
-		if hasMore {
-			nextCur = EncodePageCursor(PageCursor{
-				Route:      CursorRouteOverviewRegistrations,
-				FilterHash: regFilterHash,
-				LastKey:    registrationSeekKey(out.Registrations[len(out.Registrations)-1]),
-			})
-			out.RegistrationsTruncated = true
-			out.Truncated = true
-		}
-		out.RegistrationsPage = &OverviewPage{
-			Total:      totalRegs,
-			Limit:      regLimit,
-			HasMore:    hasMore,
-			NextCursor: nextCur,
-			Partial:    regsPartial,
-		}
+	if out.Registrations.Items != nil {
+		out.Registrations.NextCursor = overviewNextCursor(out.Registrations, regStart, CursorRouteOverviewRegistrations, cmp.Or(in.RegistrationsFilterHash, in.FilterHash), registrationSeekKey)
 	}
 }
 
-func profileSeekKey(p ProfileOverview) string {
+func overviewNextCursor[T any](page Page[T], start int, route CursorRoute, filterHash string, seekKey func(T) string) string {
+	if len(page.Items) == 0 || start+len(page.Items) >= page.Total {
+		return ""
+	}
+	return EncodePageCursor(PageCursor{Route: route, FilterHash: filterHash, LastKey: seekKey(page.Items[len(page.Items)-1])})
+}
+
+func profileSeekKey(p ProfileSummary) string {
 	return fmt.Sprintf("%02d\x00%s\x00%s\x00%s", DeliveryUrgencyRank(p.Delivery.Urgency), p.Kind, p.Namespace, p.Name)
 }
 
-func registrationSeekKey(r RegistrationOverview) string {
+func registrationSeekKey(r RegistrationRow) string {
 	rank := 3
 	if r.Disconnected {
 		rank = 0
@@ -500,7 +306,7 @@ func registrationSeekKey(r RegistrationOverview) string {
 	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", rank, r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
 }
 
-func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ScopedRolloutContext) ProfileOverview {
+func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *ScopedRolloutContext) ProfileSummary {
 	var tier *int64
 	if v, ok := nestedInt64(profile.Object, "spec", "tier"); ok {
 		tier = &v
@@ -511,7 +317,7 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		labels = maps.Clone(l)
 	}
 
-	return ProfileOverview{
+	row := ProfileSummary{
 		Kind:                   profile.GetKind(),
 		Namespace:              profile.GetNamespace(),
 		Name:                   profile.GetName(),
@@ -531,14 +337,21 @@ func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup
 		MaxUpdate:              nestedMaxUpdate(profile.Object),
 		DependsOn:              nestedStringSlice(profile.Object, "spec", "dependsOn"),
 		Source:                 extractProfileSource(profile),
-		SourceSummary:          ExtractSourceSummary(profile),
-		Delivery:               rollup,
-		ProfileContext:         profileCtx,
-		Partial:                rollup.Certainty != DeliveryCertaintyExact,
+
+		Delivery: rollup,
+
+		Partial: rollup.Certainty != DeliveryCertaintyExact,
 	}
+	if profileCtx != nil {
+		row.ProfileRolloutHaltedBy = profileCtx.RolloutHaltedBy
+		row.ProfileWaitingTargets = profileCtx.WaitingTargets
+		row.ProfileTotalTargets = profileCtx.TotalTargets
+		row.ProfileRolloutPartial = profileCtx.Partial
+	}
+	return row
 }
 
-func compareProfileOverview(a, b ProfileOverview) int {
+func compareProfileOverview(a, b ProfileSummary) int {
 	return cmp.Or(
 		cmp.Compare(DeliveryUrgencyRank(a.Delivery.Urgency), DeliveryUrgencyRank(b.Delivery.Urgency)),
 		cmp.Compare(a.Kind, b.Kind),
@@ -603,10 +416,7 @@ func compareAPIVersion(a, b string) int {
 func boundOverview(
 	out *Overview,
 	in OverviewInput,
-	totalProfiles, profStart, profLimit int,
-	profilesPartial bool,
-	totalRegs, regStart, regLimit int,
-	regsPartial bool,
+	profStart, regStart int,
 	includeRegs bool,
 ) error {
 	for {
@@ -617,20 +427,19 @@ func boundOverview(
 		if len(wire)+1 <= in.ByteBudget {
 			return nil
 		}
-		canShrinkProf := in.IncludeProfiles && len(out.Profiles) > 1
-		canShrinkReg := includeRegs && len(out.Registrations) > 1
+		canShrinkProf := in.IncludeProfiles && len(out.Profiles.Items) > 1
+		canShrinkReg := includeRegs && len(out.Registrations.Items) > 1
 		if !canShrinkProf && !canShrinkReg {
 			return ErrDetailTooLarge
 		}
-		if canShrinkProf && (!canShrinkReg || len(out.Profiles) >= len(out.Registrations)) {
-			out.Profiles = out.Profiles[:len(out.Profiles)/2]
-			out.Truncated = true
+		if canShrinkProf && (!canShrinkReg || len(out.Profiles.Items) >= len(out.Registrations.Items)) {
+			out.Profiles.Items = out.Profiles.Items[:len(out.Profiles.Items)/2]
+
 		} else {
-			out.Registrations = out.Registrations[:len(out.Registrations)/2]
-			out.RegistrationsTruncated = true
-			out.Truncated = true
+			out.Registrations.Items = out.Registrations.Items[:len(out.Registrations.Items)/2]
+
 		}
 		out.Partial = true
-		finalizeOverviewPages(out, in, totalProfiles, profStart, profLimit, profilesPartial, totalRegs, regStart, regLimit, regsPartial, includeRegs)
+		finalizeOverviewPages(out, in, profStart, regStart)
 	}
 }

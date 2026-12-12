@@ -37,11 +37,12 @@ import {
   sveltosSyncModeLabel,
   sveltosTargetApiKey,
   sveltosTargetParam,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosProfileDetail,
   type SveltosSelectedTarget,
   type SveltosTargetDetail,
   type SveltosTargetState,
+  sveltosPageTruncated,
 } from './sveltos-display'
 import {
   SveltosHostLinkElement,
@@ -80,7 +81,7 @@ export interface SveltosProfileDetailViewProps {
   targetsTotal?: number
   selectedTarget?: string
   selectedTargetEnvelope?: SveltosSelectedTarget
-  onSelectTarget?: (ref: SveltosClusterRef) => void
+  onSelectTarget?: (ref: SveltosRef) => void
   loading?: boolean
   isPlaceholderData?: boolean
   error?: string
@@ -174,7 +175,7 @@ function ProfileGlanceStrip({
 }) {
   const { delivery } = detail
   const isDryRun = detail.syncMode === 'DryRun'
-  const stateCounts = detail.stateCounts ?? { total: delivery.counts.total }
+  const stateCounts = detail.stateCounts ?? {}
   const total = delivery.counts.total
   const unreadCount = delivery.counts.unread ?? 0
   const isPartial = delivery.certainty !== 'exact'
@@ -182,15 +183,9 @@ function ProfileGlanceStrip({
   const isLowerBound = delivery.certainty === 'lowerBound'
   const boundCount = (n: number) => (isLowerBound ? `≥${n}` : String(n))
 
-  const attentionCounts = ATTENTION_STATES.map(state => {
-    const count =
-      state === 'failed' ? (stateCounts.failed ?? 0)
-        : state === 'conflict' ? (stateCounts.conflict ?? 0)
-        : state === 'wouldConflict' ? (stateCounts.wouldConflict ?? 0)
-        : state === 'blocked' ? (stateCounts.blocked ?? 0)
-        : (stateCounts.waiting ?? 0)
-    return { state, count }
-  }).filter(item => item.count > 0)
+  const attentionCounts = ATTENTION_STATES
+    .map(state => ({ state, count: stateCounts[state] ?? 0 }))
+    .filter(item => item.count > 0)
   const attentionTotal = attentionCounts.reduce((sum, item) => sum + item.count, 0)
   const attentionToneClass =
     delivery.urgency === 'critical'
@@ -414,7 +409,7 @@ export function SveltosProfileDetailView({
         })
     : undefined
 
-  const dependencyRouteTarget = (dependency: string, target?: SveltosClusterRef) => ({
+  const dependencyRouteTarget = (dependency: string, target?: SveltosRef) => ({
     kind: expectedKind,
     group: SVELTOS_CONFIG_GROUP,
     namespace,
@@ -422,10 +417,10 @@ export function SveltosProfileDetailView({
     target: target ? sveltosTargetParam(target) : undefined,
   })
 
-  const dependencyLink = (dependency: string, target?: SveltosClusterRef) =>
+  const dependencyLink = (dependency: string, target?: SveltosRef) =>
     host.resolveDetailLink?.(dependencyRouteTarget(dependency, target))
 
-  const openDependency = (dependency: string, target?: SveltosClusterRef) => {
+  const openDependency = (dependency: string, target?: SveltosRef) => {
     const route = dependencyRouteTarget(dependency, target)
     if (host.onNavigateDetail) {
       host.onNavigateDetail(route)
@@ -476,7 +471,7 @@ export function SveltosProfileDetailView({
   const pauseLabel = detail ? sveltosPauseLabel(detail.pauseState, detail.reconciliationLabel) : undefined
   const unreconciledDrift = detail?.delivery.driftTargets ?? 0
   const rolloutHaltedBy = detail?.delivery.rolloutHaltedBy
-  const cleanupTotal = detail ? (detail.cleanupTotal ?? detail.cleanup.length) : 0
+  const cleanupTotal = detail ? detail.cleanup.total : 0
   const title = namespace ? `${namespace}/${name}` : name
 
   const deliveryIncomplete = Boolean(
@@ -523,10 +518,9 @@ export function SveltosProfileDetailView({
 
   const headerTargets = detail && formatSveltosCompactTargets(detail)
   const headerSourceSummary = detail
-    ? (formatSveltosChartLabel(detail.specSummary.helmCharts?.[0] ?? detail.source) ||
-        detail.sourceSummary?.label ||
-        (detail.sourceSummary && detail.sourceSummary.count > 0
-          ? `${pluralize(detail.sourceSummary.count, 'source')}${detail.sourceSummary.kinds?.length ? ` (${detail.sourceSummary.kinds.join(', ')})` : ''}`
+    ? (formatSveltosChartLabel(detail.specSummary.helmCharts?.items[0] ?? detail.source) ||
+        (detail.source.count
+          ? `${pluralize(detail.source.count, 'source')}${detail.source.kinds?.length ? ` (${detail.source.kinds.join(', ')})` : ''}`
           : detail.source.label))
     : undefined
   const headerModeNote = detail?.modeNote?.text
@@ -644,7 +638,7 @@ export function SveltosProfileDetailView({
     return items
   }, [deliveryIncomplete, detail, isDryRun, totalTargetCount])
 
-  const pinTarget = (ref: SveltosClusterRef, switchToTab?: SveltosProfileDetailTab) => {
+  const pinTarget = (ref: SveltosRef, switchToTab?: SveltosProfileDetailTab) => {
     onSelectTarget?.(ref)
     if (switchToTab) setUserTab(switchToTab)
   }
@@ -678,9 +672,10 @@ export function SveltosProfileDetailView({
       targetsTotal={targetsTotalProp ?? detail.targets.total}
       counts={detail.stateCounts}
       countsLowerBound={deliveryIncomplete}
-      cleanup={detail.cleanup}
-      cleanupTotal={detail.cleanupTotal}
-      cleanupTruncated={detail.cleanupTruncated}
+      limit={limit}
+      cleanup={detail.cleanup.items}
+      cleanupTotal={detail.cleanup.total}
+      cleanupTruncated={sveltosPageTruncated(detail.cleanup)}
       removalPreviews={removalPreviewsProp ?? detail.removalPreviews.items}
       removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviews.total}
       removalPreviewsTruncated={removalPreviewsTruncatedProp ?? Boolean(detail.removalPreviews.nextCursor)}
@@ -695,7 +690,6 @@ export function SveltosProfileDetailView({
       hasMore={!isPlaceholderData && hasMore}
       pageReset={pageReset}
       loadMoreError={loadMoreError}
-      limit={detail.targets.limit}
       onLoadMore={onLoadMore}
       loadingMore={loadingMore}
       query={query}
@@ -790,12 +784,12 @@ export function SveltosProfileDetailView({
               onClick={() => host.onOpenResource!({
                 kind: 'clustersummaries',
                 group: SVELTOS_CONFIG_GROUP,
-                namespace: record.summaryRef.namespace ?? '',
-                name: record.summaryRef.name,
+                namespace: record.summaryRef!.namespace ?? '',
+                name: record.summaryRef!.name,
               })}
               className="text-accent-text hover:underline"
             >
-              {record.summaryRef.name}
+              {record.summaryRef!.name}
             </button>
           )
         : undefined}
@@ -804,7 +798,7 @@ export function SveltosProfileDetailView({
     />
   ) : null
 
-  const renderRolloutHaltedMessage = (haltedRefs: SveltosClusterRef[]) => {
+  const renderRolloutHaltedMessage = (haltedRefs: SveltosRef[]) => {
     const waitingCount = detail?.stateCounts?.waiting ?? detail?.delivery.counts.waiting ?? 0
     return (
       <span>

@@ -8,8 +8,8 @@ import {
   type ResourceCoverage,
   type SelectedResource,
   type SveltosClusterDetailHost,
-  type SveltosClusterRef,
-  type SveltosNonTargetingProfile,
+  type SveltosRef,
+  type SveltosClusterProfileRow,
 } from '@skyhook-io/k8s-ui'
 import { isListTooLargeError, useResource } from '../../api/client'
 import {
@@ -36,14 +36,14 @@ export function SveltosClusterDetail({
   target,
   onOpenResource,
 }: {
-  target: SveltosClusterRef
+  target: SveltosRef
   onOpenResource?: (resource: SelectedResource) => void
 }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const theme = useOptionalTheme()
   const { detailLink, navigateToDetail } = useGitOpsDetailNav()
-  const { namespace, name } = target
+  const { namespace = '', name } = target
   const capi = target.kind === 'Cluster'
   const clusterType = sveltosClusterType(target)
 
@@ -65,10 +65,10 @@ export function SveltosClusterDetail({
       return {
         onClick: () =>
           onOpenResource({
-            kind: kindToPluralWithGroup(resource.kind, resource.group ?? ''),
-            namespace: resource.namespace ?? '',
-            name: resource.name,
-            group: resource.group,
+            kind: kindToPluralWithGroup(resource.ref.kind, resource.ref.group ?? ''),
+            namespace: resource.ref.namespace ?? '',
+            name: resource.ref.name,
+            group: resource.ref.group,
           }),
       }
     },
@@ -124,7 +124,7 @@ export function SveltosClusterDetail({
         enabled,
       })
       return {
-        explanation: explainQuery.data?.targeting?.[0],
+        explanation: explainQuery.data?.targeting?.items[0],
         loading: explainQuery.isLoading,
         error: explainQuery.error?.message,
         support: explainQuery.support,
@@ -143,10 +143,10 @@ export function SveltosClusterDetail({
       const items = useMemo(() => {
         if (!pages?.length) return []
         const seen = new Set<string>()
-        const merged: SveltosNonTargetingProfile[] = []
+        const merged: SveltosClusterProfileRow[] = []
         for (const page of pages) {
           for (const item of page.nonTargeting?.items ?? []) {
-            const key = `${item.kind}/${item.namespace}/${item.name}`
+            const key = `${item.profile.kind}/${item.profile.namespace}/${item.profile.name}`
             if (seen.has(key)) continue
             seen.add(key)
             merged.push(item)
@@ -166,8 +166,8 @@ export function SveltosClusterDetail({
         items,
         total: lastPage?.nonTargeting?.total ?? items.length,
         loaded: lastPage !== undefined,
-        limit: lastPage?.nonTargeting?.limit,
-        nextOffset: lastPage?.nonTargeting?.nextOffset,
+        limit: 50,
+        nextOffset: lastPage?.nonTargeting?.nextCursor === undefined ? undefined : Number(lastPage.nonTargeting.nextCursor),
         hasMore: Boolean(nonTargetingQuery.hasNextPage),
         loading: nonTargetingQuery.isLoading && !pages,
         loadingMore: nonTargetingQuery.isFetchingNextPage,

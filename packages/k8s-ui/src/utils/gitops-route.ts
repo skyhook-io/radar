@@ -26,7 +26,7 @@ import {
   SVELTOS_CONFIG_GROUP,
   resolveSveltosDetailPath,
   sveltosTargetParam,
-  type SveltosDrawerDetailTarget,
+  type SveltosDetailNavigation,
 } from '../components/gitops/sveltos-display'
 import type { SveltosDetailRouteTarget } from '../components/gitops/sveltos-host-adapter'
 import type { Issue, IssueResourceRef } from '../components/issues/types'
@@ -219,7 +219,7 @@ export function gitOpsDetailTargetForResource(resource: GitOpsResource | null | 
   }
 }
 
-export function sveltosDrawerTargetForResource(resource: GitOpsResource | null | undefined): SveltosDrawerDetailTarget | null {
+export function sveltosDrawerTargetForResource(resource: GitOpsResource | null | undefined): SveltosDetailNavigation | null {
   if (!resource) return null
   const kindLower = resource.kind?.toLowerCase()
   const group = apiGroup(resource.apiVersion)

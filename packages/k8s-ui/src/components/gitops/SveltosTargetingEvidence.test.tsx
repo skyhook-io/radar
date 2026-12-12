@@ -12,11 +12,11 @@ describe('SveltosTargetingEvidence', () => {
       verdict: 'noMatch',
       reason: 'Selector env In [prod] · cluster has env=demo',
       recorded: 'noMatch',
-      checks: [
+      checks: { items: [
         { result: 'match', kind: 'eligibility', text: 'Cluster is ready' },
         { result: 'noMatch', kind: 'selector', key: 'env', text: 'Selector env In [prod] · cluster has env=demo' },
         { result: 'noMatch', kind: 'clusterRef', text: 'No explicit reference to this cluster' },
-      ],
+      ], total: 3 },
     }
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={explanation} />)
     expect(html).toContain('Doesn’t match')
@@ -33,9 +33,9 @@ describe('SveltosTargetingEvidence', () => {
       verdict: 'unknown',
       reason: "Radar couldn't read ClusterSet tier-1",
       recorded: 'noMatch',
-      checks: [
+      checks: { items: [
         { result: 'unknown', kind: 'setRef', set: 'ClusterSet tier-1', text: "Radar couldn't read ClusterSet tier-1" },
-      ],
+      ], total: 1 },
     }
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={explanation} />)
     expect(html).toContain('Can’t tell')
@@ -54,7 +54,7 @@ describe('SveltosTargetingEvidence', () => {
       summaryPaused: true,
       clusterPaused: true,
       disconnected: true,
-      checks: [{ result: 'noMatch', text: 'Selector env In [prod] · cluster has env=demo' }],
+      checks: { items: [{ result: 'noMatch', text: 'Selector env In [prod] · cluster has env=demo' }], total: 1 },
     }
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={recordedDisagree} />)
     expect(html).toContain('Target recorded')
@@ -71,7 +71,7 @@ describe('SveltosTargetingEvidence', () => {
       reason: 'Cluster matches the selector',
       recorded: 'noMatch',
       disagreement: true,
-      checks: [{ result: 'match', text: 'Cluster is ready' }],
+      checks: { items: [{ result: 'match', text: 'Cluster is ready' }], total: 1 },
     }
     const htmlMatch = renderToStaticMarkup(<SveltosTargetingEvidence explanation={unrecordedMatch} />)
     expect(htmlMatch).toContain('Matches')
@@ -84,7 +84,7 @@ describe('SveltosTargetingEvidence', () => {
       recorded: 'notEvaluated',
       profilePaused: true,
       summaryPaused: true,
-      checks: [],
+      checks: { items: [], total: 0 },
     }
     const htmlPaused = renderToStaticMarkup(<SveltosTargetingEvidence explanation={pausedNotEval} />)
     expect(htmlPaused).toContain('Targets not evaluated')
@@ -98,9 +98,7 @@ describe('SveltosTargetingEvidence', () => {
       verdict: 'noMatch',
       reason: 'Selector mismatch',
       recorded: 'noMatch',
-      checks: null,
-      checksTotal: 3000,
-      checksTruncated: true,
+      checks: { items: null, total: 3000 },
     } as unknown as SveltosTargetExplanation
     const html = renderToStaticMarkup(<SveltosTargetingEvidence explanation={omittedChecks} />)
     expect(html).toContain('Doesn’t match')

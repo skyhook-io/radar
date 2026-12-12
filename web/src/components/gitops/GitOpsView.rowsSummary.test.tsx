@@ -89,20 +89,15 @@ it.each([true, undefined])('loads Sveltos profiles with installation discovery %
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed,
-    truncated: false,
-    profilesPage: { total: 2, limit: 200, hasMore: false },
-    counts: { clusterProfiles: 2, profiles: 0, registrations: 0, attentionProfiles: 1 },
-    profiles: [
+    counts: { clusterProfiles: 2, profiles: 0, registrations: 0, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        source: {  label: '1 referenced ConfigMap/Secret' },
         delivery: {
           scope: 'all',
           bucket: 'failed',
@@ -116,16 +111,13 @@ it.each([true, undefined])('loads Sveltos profiles with installation discovery %
         },
       },
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'guardrails-next',
-        uid: 'uid-guardrails',
+        kind: 'ClusterProfile', namespace: '', name: 'guardrails-next', uid: 'uid-guardrails',
         syncMode: 'DryRun',
         modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        source: {  label: '1 referenced ConfigMap/Secret' },
         delivery: {
           scope: 'all',
           bucket: 'dryRun',
@@ -138,7 +130,7 @@ it.each([true, undefined])('loads Sveltos profiles with installation discovery %
           counts: { total: 2, dryRun: 2 },
         },
       },
-    ],
+    ], total: 2 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       profiles: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -250,20 +242,15 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
-    truncated: true,
-    profilesPage: { total: 42, limit: 200, hasMore: true },
-    counts: { clusterProfiles: 42, profiles: 0, registrations: 0, attentionProfiles: 1 },
-    profiles: [
+    counts: { clusterProfiles: 42, profiles: 0, registrations: 0, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        source: {  label: '1 referenced ConfigMap/Secret' },
         delivery: {
           scope: 'all',
           bucket: 'failed',
@@ -276,7 +263,7 @@ it('shows returned vs totalProfiles (not unread namespaces) when the Sveltos ove
           counts: { total: 2, failed: 1 },
         },
       },
-    ],
+    ], total: 42 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -336,19 +323,14 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
   const overview: SveltosOverview = {
     context: 'eks-mgmt',
     installed: true,
-    truncated: false,
-    profilesPage: { total: 1, limit: 200, hasMore: false },
-    counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: 0 },
-    profiles: [{
-      kind: 'ClusterProfile',
-      namespace: '',
-      name: 'platform',
-      uid: 'uid-platform',
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 0, },
+    profiles: { items: [{
+      kind: 'ClusterProfile', namespace: '', name: 'platform', uid: 'uid-platform',
       syncMode: 'Continuous',
       paused: false,
       pauseAnnotationPresent: false,
       pauseState: 'active',
-      source: { referencedCount: 1, label: '1 Helm chart' },
+      source: {  label: '1 Helm chart' },
       delivery: {
         scope: 'all',
         bucket: 'delivered',
@@ -360,7 +342,7 @@ it('does not refetch /api/sveltos/overview after an Argo/Flux row mutation', asy
         certainty: 'exact',
         counts: { total: 1, delivered: 1 },
       },
-    }],
+    }], total: 1 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },
@@ -444,21 +426,15 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
   return {
     context: 'eks-mgmt',
     installed: true,
-    truncated: false,
-    profilesPage: { total: 1, limit: 200, hasMore: false },
-    registrationsPage: { total: 2, limit: 200, hasMore: false },
-    counts: { clusterProfiles: 1, profiles: 0, registrations: 2, attentionProfiles: 1 },
-    profiles: [
+    counts: { clusterProfiles: 1, profiles: 0, registrations: 2, },
+    profiles: { items: [
       {
-        kind: 'ClusterProfile',
-        namespace: '',
-        name: 'canary-config',
-        uid: 'uid-canary',
+        kind: 'ClusterProfile', namespace: '', name: 'canary-config', uid: 'uid-canary',
         syncMode: 'Continuous',
         paused: false,
         pauseAnnotationPresent: false,
         pauseState: 'active',
-        source: { referencedCount: 1, label: '1 referenced ConfigMap/Secret' },
+        source: {  label: '1 referenced ConfigMap/Secret' },
         delivery: {
           scope: 'all',
           bucket: 'failed',
@@ -471,8 +447,8 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
           counts: { total: 2, failed: 1 },
         },
       },
-    ],
-    registrations: [
+    ], total: 1 },
+    registrations: { items: [
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         apiVersion: `${SVELTOS_CLUSTER_GROUP}/v1beta1`,
@@ -517,7 +493,7 @@ function makeClustersOverview(overrides: Partial<SveltosOverview> = {}): Sveltos
           counts: { total: 2, failed: 1, progressing: 1 },
         },
       },
-    ],
+    ], total: 2 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       profiles: fleetComplete,
@@ -538,11 +514,10 @@ it('keeps Clusters and its filters through a scope refetch and a detail round tr
   const overview = makeClustersOverview()
   const clusterDetail: SveltosClusterDetail = {
     context: 'eks-mgmt',
-    registration: overview.registrations![1],
-    profiles: [
-      { kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'failed', reason: 'chart failed' },
-    ],
-    profilesTotal: 1,
+    registration: overview.registrations!.items[1],
+    profiles: { items: [
+      { profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: overview.registrations!.items[1].ref, state: 'failed', reason: 'chart failed' },     },
+    ], total: 1 },
     coverage: overview.coverage,
   }
   let releaseOtherScope: (() => void) | undefined
@@ -662,8 +637,7 @@ it('keeps profile targets visible and names the registration gap when registrati
   ]
   const overview = makeClustersOverview({
     partial: true,
-    registrationsPage: { total: 1, limit: 200, hasMore: false },
-    registrations: [
+    registrations: { items: [
       {
         ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
         registered: false,
@@ -680,7 +654,7 @@ it('keeps profile targets visible and names the registration gap when registrati
           counts: { total: 1, failed: 1 },
         },
       },
-    ],
+    ], total: 1 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       clustersummaries: fleetComplete,
@@ -836,11 +810,8 @@ it('shows registrationsTruncated total in the Clusters table without claiming pr
     { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
   ]
   const overview = makeClustersOverview({
-    truncated: true,
-    registrationsTruncated: true,
-    profilesPage: { total: 1, limit: 200, hasMore: false },
-    registrationsPage: { total: 25, limit: 200, hasMore: true },
-    registrations: makeClustersOverview().registrations!.slice(0, 1),
+    profiles: { items: [], total: 1 },
+    registrations: { items: makeClustersOverview().registrations!.items.slice(0, 1), total: 25 },
   })
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
@@ -876,7 +847,7 @@ it('qualifies Clusters and delivery-problem tiles when CAPI cluster coverage or 
     { name: 'sveltosclusters', group: SVELTOS_CLUSTER_GROUP },
   ]
   const healthyReg = {
-    ...makeClustersOverview().registrations![0],
+    ...makeClustersOverview().registrations!.items[0],
     disconnected: false,
     ready: true,
     partial: false,
@@ -894,10 +865,9 @@ it('qualifies Clusters and delivery-problem tiles when CAPI cluster coverage or 
     },
   }
   const overview = makeClustersOverview({
+    registrationsPartial: true,
     partial: true,
-    registrationsTruncated: false,
-    registrationsPage: { total: 1, limit: 200, hasMore: false, partial: true },
-    registrations: [healthyReg],
+    registrations: { items: [healthyReg], total: 1 },
     coverage: {
       clusterprofiles: { status: 'complete', scope: { type: 'cluster' }, read: { type: 'cluster' }, gaps: [] },
       profiles: { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] },

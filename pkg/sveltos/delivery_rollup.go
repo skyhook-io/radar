@@ -87,8 +87,9 @@ const (
 
 // DeliveryRollupCounts holds canonical target/profile counts for one DeliveryRollup.
 type DeliveryRollupCounts struct {
-	Total                    int `json:"total"`
-	Delivered                int `json:"delivered,omitempty"`
+	Total     int `json:"total"`
+	Delivered int `json:"delivered,omitempty"`
+	// Failed counts failed and conflicting deliveries.
 	Failed                   int `json:"failed,omitempty"`
 	Waiting                  int `json:"waiting,omitempty"`
 	Progressing              int `json:"progressing,omitempty"`
@@ -118,7 +119,7 @@ type DeliveryRollup struct {
 	Certainty       DeliveryCertainty    `json:"certainty"`
 	Counts          DeliveryRollupCounts `json:"counts"`
 	DriftTargets    int                  `json:"driftTargets,omitempty"`
-	RolloutHaltedBy []ClusterRef         `json:"rolloutHaltedBy,omitempty"`
+	RolloutHaltedBy []Ref                `json:"rolloutHaltedBy,omitempty"`
 	Warnings        []DeliveryWarning    `json:"warnings,omitempty"`
 	LastApplied     string               `json:"lastApplied,omitempty"`
 }
@@ -126,11 +127,11 @@ type DeliveryRollup struct {
 // ScopedRolloutContext explains out-of-scope rollout state when a profile row is
 // scoped to selectedTargets. Every name and count is strictly caller-authorized.
 type ScopedRolloutContext struct {
-	RolloutHalted   bool         `json:"rolloutHalted,omitempty"`
-	RolloutHaltedBy []ClusterRef `json:"rolloutHaltedBy,omitempty"`
-	WaitingTargets  int          `json:"waitingTargets,omitempty"`
-	TotalTargets    int          `json:"totalTargets,omitempty"`
-	Partial         bool         `json:"partial,omitempty"`
+	RolloutHalted   bool
+	RolloutHaltedBy []Ref
+	WaitingTargets  int
+	TotalTargets    int
+	Partial         bool
 }
 
 // ModeNoteInfo pairs a stable sync-mode code with user-facing explanatory text.
@@ -152,13 +153,13 @@ func ModeNote(syncMode string) *ModeNoteInfo {
 }
 
 // ExtractSourceSummary summarizes the distinct source families configured on profile.
-func ExtractSourceSummary(profile *unstructured.Unstructured) SourceSummary {
+func profileSourceKinds(profile *unstructured.Unstructured) ([]string, int) {
 	if profile == nil {
-		return SourceSummary{}
+		return nil, 0
 	}
 	spec := nestedMap(profile.Object, "spec")
 	if spec == nil {
-		return SourceSummary{}
+		return nil, 0
 	}
 	var kinds []string
 	total := 0
@@ -177,7 +178,7 @@ func ExtractSourceSummary(profile *unstructured.Unstructured) SourceSummary {
 			total += n
 		}
 	}
-	return SourceSummary{Kinds: kinds, Count: total}
+	return kinds, total
 }
 
 // DeliveryUrgencyRank returns the worst-first sort rank of u.
@@ -297,7 +298,7 @@ func BuildProfileDeliveryRollup(
 	}
 
 	var activeTargets []TargetDelivery
-	var cleanupRecords []CleanupRecord
+	var cleanupRecords []TargetSummary
 	for _, td := range d.Targets {
 		if scoped && !normAllowed[normalizeTargetKey(td.Detail.Ref.Key())] {
 			continue
@@ -325,7 +326,7 @@ func BuildProfileDeliveryRollup(
 	}
 
 	// Build scoped or full rolloutHaltedBy.
-	var rolloutHaltedBy []ClusterRef
+	var rolloutHaltedBy []Ref
 	if scoped {
 		for _, ref := range d.RolloutHaltedBy {
 			if normAllowed[normalizeTargetKey(ref.Key())] {
@@ -387,7 +388,7 @@ func buildScopedProfileContext(
 	// visibility + summary + registration visibility when checked) count
 	// toward rolloutHaltedBy, waitingTargets, and totalTargets. Hidden or
 	// unreadable scopes set partial=true with zero leaked names or counts.
-	var haltedVisible []ClusterRef
+	var haltedVisible []Ref
 	for _, ref := range d.RolloutHaltedBy {
 		if (targetAllowed == nil || targetAllowed(ref.Namespace)) &&
 			summariesRead.coversNamespace(ref.Namespace) &&
@@ -445,7 +446,7 @@ func BuildRegistrationDeliveryRollup(
 	unevaluated int,
 ) (DeliveryRollup, int) {
 	targets := make([]TargetDelivery, 0, len(entries))
-	var cleanup []CleanupRecord
+	var cleanup []TargetSummary
 	anyDryRun := false
 	allDryRun := len(entries) > 0
 	allPaused := len(entries) > 0
@@ -461,7 +462,7 @@ func BuildRegistrationDeliveryRollup(
 			allPaused = false
 		}
 		if e.target.Detail.State == StateCleanup || e.target.Detail.Cleaning {
-			cleanup = append(cleanup, CleanupRecord{
+			cleanup = append(cleanup, TargetSummary{
 				Ref:      e.targetRef,
 				State:    e.target.Detail.State,
 				Cleaning: e.target.Detail.Cleaning,
@@ -489,10 +490,10 @@ type rollupParams struct {
 	reconciliationLabel string
 	targetsNotEvaluated bool
 	targets             []TargetDelivery
-	cleanup             []CleanupRecord
+	cleanup             []TargetSummary
 	partial             bool
 	rolloutHalted       bool
-	rolloutHaltedBy     []ClusterRef
+	rolloutHaltedBy     []Ref
 	summariesRead       ScopeRead
 	isRegistration      bool
 }

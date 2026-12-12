@@ -49,7 +49,7 @@ import {
   workloadHealthSortRank,
   type GitOpsWorkloadHealth,
 } from './workload-health'
-import type { SveltosProfileOverview } from './sveltos-display'
+import type { SveltosProfileSummary } from './sveltos-display'
 import { isArgoAutoSyncEnabled, isArgoAutoSyncSwitchedOff, isArgoOperationInProgress, isArgoSuspendedByRadar } from '../resources/resource-utils-argo'
 import { toggleSet } from './GitOpsGraphFilterRail'
 import { useFilterState, defineFilterSchema } from '../../filter-state'
@@ -1791,7 +1791,7 @@ function HealthCell({
   const health = row.workloadHealth
   if (!health) return <HealthStatusBadge health={row.health as any} />
 
-  const delivery = row.tool === 'sveltos' ? (row.raw as SveltosProfileOverview | undefined)?.delivery : undefined
+  const delivery = row.tool === 'sveltos' ? (row.raw as SveltosProfileSummary | undefined)?.delivery : undefined
   const incompleteDelivery = delivery
     ? delivery.certainty !== 'exact' || (delivery.counts.delivered ?? 0) < delivery.counts.total
     : row.delivery?.bucket !== 'delivered'

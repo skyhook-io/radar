@@ -10,9 +10,9 @@ import {
   summarizeGitOpsRows,
   type GitOpsRow,
 } from './GitOpsTableView'
-import { sveltosOverviewToGitOpsRow, type SveltosProfileOverview, type SveltosTargetState } from './sveltos-display'
+import { sveltosOverviewToGitOpsRow, type SveltosProfileSummary, type SveltosTargetState } from './sveltos-display'
 
-function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides: Partial<SveltosProfileOverview> = {}): GitOpsRow {
+function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides: Partial<SveltosProfileSummary> = {}): GitOpsRow {
   const bucket =
     boardState === 'failed' || boardState === 'conflict' ? 'failed'
       : boardState === 'blocked' || boardState === 'wouldConflict' ? 'warning'
@@ -42,7 +42,7 @@ function makeSveltosRow(name: string, boardState: SveltosTargetState, overrides:
     paused: boardState === 'paused',
     pauseAnnotationPresent: boardState === 'paused',
     pauseState: boardState === 'paused' ? 'paused' : 'active',
-    source: { referencedCount: 1, label: '1 ConfigMap/Secret' },
+    source: {  label: '1 ConfigMap/Secret' },
     delivery: {
       scope: 'all',
       bucket,

@@ -6,8 +6,8 @@ import type {
   SveltosAppliedChart,
   SveltosAppliedResource,
   SveltosClusterDetail,
-  SveltosClusterRef,
-  SveltosNonTargetingProfile,
+  SveltosRef,
+  SveltosClusterProfileRow,
   SveltosPlanGroup,
   SveltosProfileDetail,
   SveltosTargetDetail,
@@ -31,7 +31,7 @@ export interface SveltosHostLink {
 
 export interface SveltosHostTargetMeta {
   /** Custom target name node (e.g. Hub target link + workload health chip). */
-  renderName?: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
+  renderName?: (ref: SveltosRef, target?: SveltosTargetDetail) => ReactNode
   /** Extra per-target context shown inside an expanded row (e.g. Hub match proof). */
   renderDetails?: (target: SveltosTargetDetail) => ReactNode
   /** Optional workload health detail block rendered above target evidence when expanded. */
@@ -45,7 +45,7 @@ export interface SveltosHostYamlState {
 }
 
 export interface SveltosHostTargetingCandidatesState {
-  candidates: readonly SveltosClusterRef[]
+  candidates: readonly SveltosRef[]
   total: number
   truncated?: boolean
   coverageNotice?: string
@@ -65,7 +65,7 @@ export interface SveltosHostTargetingExplainState {
 }
 
 export interface SveltosHostNonTargetingState {
-  items: readonly SveltosNonTargetingProfile[]
+  items: readonly SveltosClusterProfileRow[]
   total: number
   loaded?: boolean
   limit?: number
@@ -125,11 +125,11 @@ export interface SveltosDetailHost {
   /** Optional wrapper class around sensitive raw YAML / diff sections (e.g. 'ph-no-capture'). */
   sensitiveClassName?: string
   /** Resolves host-specific per-target metadata (Hub match, workload health, custom target link). */
-  resolveTargetMeta?: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => SveltosHostTargetMeta | undefined
+  resolveTargetMeta?: (ref: SveltosRef, target?: SveltosTargetDetail) => SveltosHostTargetMeta | undefined
   /** Resolves an applied K8s resource into a clickable link (undefined = plain text). */
-  resolveResourceLink: (resource: SveltosAppliedResource, target: SveltosClusterRef) => SveltosHostLink | undefined
+  resolveResourceLink: (resource: SveltosAppliedResource, target: SveltosRef) => SveltosHostLink | undefined
   /** Resolves an applied Helm chart into a clickable link (undefined = plain text). */
-  resolveChartLink?: (chart: SveltosAppliedChart, target: SveltosClusterRef) => SveltosHostLink | undefined
+  resolveChartLink?: (chart: SveltosAppliedChart, target: SveltosRef) => SveltosHostLink | undefined
   /** Opens a management-cluster K8s resource (drawer in Radar, /c/<mgmt>/resources/... in Hub). */
   onOpenResource?: (resource: SelectedResource) => void
   /** Resolves a GitOps detail navigation target into an anchor/button link (profile <-> cluster, dependencies). */
@@ -141,7 +141,7 @@ export interface SveltosDetailHost {
   /** Hook loading per-target evidence lazily when a target or profile row is expanded. */
   useTargetEvidence: (
     profile: { kind: string; namespace: string; name: string },
-    target: SveltosClusterRef,
+    target: SveltosRef,
     options: { enabled: boolean; isOpen: boolean; dryRun: boolean; targetDetail?: SveltosTargetDetail },
   ) => SveltosHostTargetEvidenceState
   /** Hook loading a targeting explanation for one profile/cluster pair. */
@@ -219,13 +219,13 @@ export function SveltosHostLinkElement({
 
 export function createHostAppliedResourceRenderer(
   host: Pick<SveltosDetailHost, 'resolveResourceLink'>,
-  target: SveltosClusterRef,
+  target: SveltosRef,
   className = 'text-accent-text hover:underline',
 ) {
   return (resource: SveltosAppliedResource): ReactNode | undefined => {
     const link = host.resolveResourceLink(resource, target)
     if (!link) return undefined
-    const label = [resource.namespace, resource.name].filter(Boolean).join('/')
+    const label = [resource.ref.namespace, resource.ref.name].filter(Boolean).join('/')
     return (
       <SveltosHostLinkElement link={link} className={className}>
         {label}
@@ -236,7 +236,7 @@ export function createHostAppliedResourceRenderer(
 
 export function createHostAppliedChartRenderer(
   host: Pick<SveltosDetailHost, 'resolveChartLink'>,
-  target: SveltosClusterRef,
+  target: SveltosRef,
   className = 'text-accent-text hover:underline',
 ) {
   if (!host.resolveChartLink) return undefined
@@ -244,7 +244,7 @@ export function createHostAppliedChartRenderer(
   return (chart: SveltosAppliedChart): ReactNode | undefined => {
     const link = resolveChartLink(chart, target)
     if (!link) return undefined
-    const label = chart.releaseNamespace ? `${chart.releaseNamespace}/${chart.releaseName}` : chart.releaseName
+    const label = chart.storageNamespace ? `${chart.storageNamespace}/${chart.releaseName}` : chart.releaseName
     return (
       <SveltosHostLinkElement link={link} className={className}>
         {label}

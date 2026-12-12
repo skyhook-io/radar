@@ -65,24 +65,24 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ov.Truncated || ov.ProfilesPage == nil || ov.ProfilesPage.Total != 14 || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 {
-		t.Fatalf("overview totals: truncated=%v profilesPage=%+v regsPage=%+v", ov.Truncated, ov.ProfilesPage, ov.RegistrationsPage)
+	if (ov.Profiles.Truncated() || ov.Registrations.Truncated()) || ov.Profiles.Items == nil || ov.Profiles.Total != 14 || ov.Registrations.Items == nil || ov.Registrations.Total != 2 {
+		t.Fatalf("overview totals: truncated=%v profilesPage=%+v regsPage=%+v", (ov.Profiles.Truncated() || ov.Registrations.Truncated()), ov.Profiles.Items, ov.Registrations.Items)
 	}
-	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || ov.Counts.AttentionProfiles != 4 {
+	if ov.Counts.ClusterProfiles != 13 || ov.Counts.Profiles != 1 || ov.Counts.Registrations != 2 || countSveltosAttentionProfiles(ov.Profiles.Items) != 4 {
 		t.Fatalf("overview counts = %+v", ov.Counts)
 	}
 	// Worst-first ordering: failed profiles first, then conflict, then blocked.
-	if ov.Profiles[0].Delivery.State != StateFailed || ov.Profiles[0].Name != "canary-config" {
-		t.Fatalf("first profile = %s (%s), want canary-config (failed)", ov.Profiles[0].Name, ov.Profiles[0].Delivery.State)
+	if ov.Profiles.Items[0].Delivery.State != StateFailed || ov.Profiles.Items[0].Name != "canary-config" {
+		t.Fatalf("first profile = %s (%s), want canary-config (failed)", ov.Profiles.Items[0].Name, ov.Profiles.Items[0].Delivery.State)
 	}
-	if ov.Registrations[0].Ref.Name != "spoke-a" || ov.Registrations[0].Destination == nil || ov.Registrations[0].Destination.Server != "https://spoke-a.example" {
-		t.Fatalf("spoke-a registration = %+v", ov.Registrations[0])
+	if ov.Registrations.Items[0].Ref.Name != "spoke-a" || ov.Registrations.Items[0].Destination == nil || ov.Registrations.Items[0].Destination.Server != "https://spoke-a.example" {
+		t.Fatalf("spoke-a registration = %+v", ov.Registrations.Items[0])
 	}
-	if ov.Registrations[0].KubeconfigSecret != "spoke-a-sveltos-kubeconfig" {
-		t.Fatalf("spoke-a kubeconfigSecret = %q", ov.Registrations[0].KubeconfigSecret)
+	if ov.Registrations.Items[0].KubeconfigSecret != "spoke-a-sveltos-kubeconfig" {
+		t.Fatalf("spoke-a kubeconfigSecret = %q", ov.Registrations.Items[0].KubeconfigSecret)
 	}
-	if ov.Registrations[0].Ready == nil || !*ov.Registrations[0].Ready || ov.Registrations[0].Disconnected {
-		t.Fatalf("spoke-a readiness = %+v", ov.Registrations[0])
+	if ov.Registrations.Items[0].Ready == nil || !*ov.Registrations.Items[0].Ready || ov.Registrations.Items[0].Disconnected {
+		t.Fatalf("spoke-a readiness = %+v", ov.Registrations.Items[0])
 	}
 
 	// DestinationsDisabled omits Destination on every registration and sets flag.
@@ -97,7 +97,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ovDisabled.DestinationsDisabled || ovDisabled.Profiles != nil || len(ovDisabled.Registrations) != 2 || ovDisabled.Registrations[0].Destination != nil {
+	if !ovDisabled.DestinationsDisabled || ovDisabled.Profiles.Items != nil || len(ovDisabled.Registrations.Items) != 2 || ovDisabled.Registrations.Items[0].Destination != nil {
 		t.Fatalf("DestinationsDisabled overview = %+v", ovDisabled)
 	}
 
@@ -118,7 +118,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 	if err := json.Unmarshal(emptyReqWire, &topLevel); err != nil {
 		t.Fatal(err)
 	}
-	if string(topLevel["profiles"]) != "[]" {
+	if string(topLevel["profiles"]) != `{"items":[],"total":0}` {
 		t.Fatalf("expected requested empty profiles=[], got %q in %s", string(topLevel["profiles"]), string(emptyReqWire))
 	}
 	if _, hasRegs := topLevel["registrations"]; hasRegs {
@@ -155,8 +155,8 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.Counts.Total != 15 {
-		t.Fatalf("overview profile rollup failed: profiles=%+v", ov.Profiles)
+	if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Delivery.Counts.Total != 15 {
+		t.Fatalf("overview profile rollup failed: profiles=%+v", ov.Profiles.Items)
 	}
 
 	// ByteBudget truncation keeps exact pre-truncation counts and stays within budget.
@@ -183,12 +183,12 @@ func TestBuildOverviewProblemTargetsCapAndByteBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !packed.Truncated || !packed.Partial || packed.ProfilesPage == nil || packed.ProfilesPage.Total != 10 || !packed.ProfilesPage.HasMore || packed.Counts.ClusterProfiles != 10 {
+	if !(packed.Profiles.Truncated() || packed.Registrations.Truncated()) || !packed.Partial || packed.Profiles.Items == nil || packed.Profiles.Total != 10 || (packed.Profiles.NextCursor == "") || packed.Counts.ClusterProfiles != 10 {
 		t.Fatalf("expected truncated overview with exact totals: truncated=%v partial=%v page=%+v counts=%+v",
-			packed.Truncated, packed.Partial, packed.ProfilesPage, packed.Counts)
+			(packed.Profiles.Truncated() || packed.Registrations.Truncated()), packed.Partial, packed.Profiles.Items, packed.Counts)
 	}
-	if len(packed.Profiles) == 0 || len(packed.Profiles) >= 10 {
-		t.Fatalf("expected partial packed profiles, got %d", len(packed.Profiles))
+	if len(packed.Profiles.Items) == 0 || len(packed.Profiles.Items) >= 10 {
+		t.Fatalf("expected partial packed profiles, got %d", len(packed.Profiles.Items))
 	}
 	if len(wire) > budget {
 		t.Fatalf("serialized overview %d bytes exceeded budget %d", len(wire), budget)
@@ -215,8 +215,8 @@ func TestBuildOverviewDiscoversCAPIRegistrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Registrations) != 1 || ov.Registrations[0].Ref.Group != CAPIGroup || ov.Registrations[0].Ref.Kind != "Cluster" || ov.Registrations[0].Ref.Name != "workload-1" {
-		t.Fatalf("CAPI registration = %+v", ov.Registrations)
+	if len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].Ref.Group != CAPIGroup || ov.Registrations.Items[0].Ref.Kind != "Cluster" || ov.Registrations.Items[0].Ref.Name != "workload-1" {
+		t.Fatalf("CAPI registration = %+v", ov.Registrations.Items)
 	}
 }
 
@@ -248,8 +248,8 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(ov.Registrations) != 1 || ov.Registrations[0].APIVersion != CAPIGroup+"/v1beta2" {
-			t.Fatalf("beta1 vs beta2 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations)
+		if len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].APIVersion != CAPIGroup+"/v1beta2" {
+			t.Fatalf("beta1 vs beta2 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations.Items)
 		}
 	}
 
@@ -263,180 +263,9 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(ov.Registrations) != 1 || ov.Registrations[0].APIVersion != CAPIGroup+"/v1" {
-			t.Fatalf("beta2 vs v1 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations)
+		if len(ov.Registrations.Items) != 1 || ov.Registrations.Items[0].APIVersion != CAPIGroup+"/v1" {
+			t.Fatalf("beta2 vs v1 order (%s, %s): got %+v", pair[0].GetName(), pair[1].GetName(), ov.Registrations.Items)
 		}
-	}
-}
-
-func TestProjectProfileForTargets(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
-	fleetRead := ScopeReadFromCoverage(fleetCoverage())
-	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
-	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
-
-	canary := ReadDeliveryWithOptions(findByName(t, cps, "canary-config"), summaries, fleetRead, DeliveryOptions{Registrations: clusters})
-	scA, ptsA, okA := ProjectProfileForTargets(canary, map[TargetKey]bool{spokeA: true})
-	if !okA || len(ptsA) != 1 || scA.BoardState != StateFailed || scA.DeliveryLabel != "Failed" ||
-		!strings.Contains(scA.Reason, "canary-ready") || scA.Attention != 1 || scA.Destination != "fleet/spoke-a" {
-		t.Fatalf("projected spoke-a = (%+v, %+v, %v)", scA, ptsA, okA)
-	}
-
-	scB, ptsB, okB := ProjectProfileForTargets(canary, map[TargetKey]bool{spokeB: true})
-	if !okB || len(ptsB) != 1 || scB.BoardState != StateWaiting || scB.DeliveryLabel != "Waiting for rollout" ||
-		scB.Reason != "Waiting for a rollout slot: the update on spoke-a is failing" || scB.Attention != 0 {
-		t.Fatalf("projected spoke-b = (%+v, %+v, %v)", scB, ptsB, okB)
-	}
-
-	prodOnly := ReadDeliveryWithOptions(findByName(t, cps, "prod-only"), summaries, fleetRead, DeliveryOptions{})
-	if _, _, ok := ProjectProfileForTargets(prodOnly, map[TargetKey]bool{spokeA: true}); ok {
-		t.Fatal("prod-only should not match spoke-a")
-	}
-
-	guardrails := ReadDeliveryWithOptions(findByName(t, cps, "guardrails-next"), summaries, fleetRead, DeliveryOptions{})
-	scG, _, okG := ProjectProfileForTargets(guardrails, map[TargetKey]bool{spokeB: true})
-	if !okG || scG.BoardState != StateDryRun {
-		t.Fatalf("guardrails projected = (%+v, %v)", scG, okG)
-	}
-
-	// FilterTargets inside BuildOverview filters profiles and populates scoped Delivery rollups.
-	ov, err := BuildOverview(OverviewInput{
-		Context:         "eks-mgmt",
-		Installed:       new(true),
-		ClusterProfiles: cps,
-		Summaries:       summaries,
-		SummariesRead:   fleetRead,
-		IncludeProfiles: true,
-		FilterTargets:   map[TargetKey]bool{spokeA: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ov.Scope != DeliveryScopeSelectedTargets {
-		t.Fatalf("ov.Scope = %q, want %q", ov.Scope, DeliveryScopeSelectedTargets)
-	}
-	for _, p := range ov.Profiles {
-		if p.Name == "prod-only" || p.Name == "experimental-flags" {
-			t.Fatalf("unmatched profile %q leaked into FilterTargets overview", p.Name)
-		}
-		if p.Delivery.Scope != DeliveryScopeSelectedTargets || p.Delivery.Counts.Total == 0 {
-			t.Fatalf("profile %q missing scoped Delivery rollup: %+v", p.Name, p.Delivery)
-		}
-	}
-
-	// FilterTargets also narrows registrations before packing, so a tight
-	// budget can't spend itself on registrations nobody asked for.
-	many := append([]*unstructured.Unstructured{}, clusters...)
-	for i := 0; i < 400; i++ {
-		c := clusters[0].DeepCopy()
-		c.SetName(fmt.Sprintf("unrelated-%03d", i))
-		c.SetUID(types.UID(fmt.Sprintf("uid-unrelated-%03d", i)))
-		many = append(many, c)
-	}
-	scoped, err := BuildOverview(OverviewInput{
-		Context:              "eks-mgmt",
-		Installed:            new(true),
-		ClusterProfiles:      cps,
-		Summaries:            summaries,
-		SveltosClusters:      many,
-		SummariesRead:        fleetRead,
-		ClusterProfilesRead:  fleetRead,
-		IncludeProfiles:      true,
-		IncludeRegistrations: true,
-		FilterTargets:        map[TargetKey]bool{spokeA: true},
-		ByteBudget:           32 << 10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(scoped.Registrations) != 1 || scoped.Registrations[0].Ref.Name != "spoke-a" || scoped.RegistrationsPage == nil || scoped.RegistrationsPage.Total != 1 {
-		t.Fatalf("scoped registrations = %d (page %+v), want only spoke-a", len(scoped.Registrations), scoped.RegistrationsPage)
-	}
-
-	// Unmatched cleanup target is included by ProjectProfileForTargets as cleanup, not delivery or attention.
-	podinfo := findByName(t, cps, "podinfo")
-	mc := nestedSlice(podinfo.Object, "status", "matchingClusters")
-	podinfo.Object["status"] = map[string]any{"matchingClusters": []any{mc[0]}} // drops spoke-b -> unmatched cleanup
-	dCleanup := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
-	scC, ptsC, okC := ProjectProfileForTargets(dCleanup, map[TargetKey]bool{spokeB: true})
-	if !okC || len(ptsC) != 1 || !ptsC[0].Unmatched || ptsC[0].State != StateCleanup ||
-		scC.CleanupCount != 1 || scC.Worst != "" || scC.BoardState != "" || scC.Attention != 0 ||
-		scC.DeliveryLabel != "Cleaning up" || !strings.HasPrefix(ptsC[0].Reason, "Failed:") {
-		t.Fatalf("unmatched cleanup projection = (%+v, %+v, %v)", scC, ptsC, okC)
-	}
-}
-
-func TestProjectProfileForTargetsFormerCleanupSemantics(t *testing.T) {
-	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
-	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
-	fleetRead := ScopeReadFromCoverage(fleetCoverage())
-
-	profile := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": ConfigGroup + "/v1beta1",
-		"kind":       "ClusterProfile",
-		"metadata":   map[string]any{"name": "app", "uid": "app-uid"},
-		"spec":       map[string]any{"syncMode": "Continuous"},
-		"status": map[string]any{
-			"matchingClusters": []any{
-				map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-a"},
-			},
-		},
-	}}
-	makeSum := func(name, cluster, status, failMsg string) *unstructured.Unstructured {
-		feat := map[string]any{"featureID": "Resources", "status": status}
-		if failMsg != "" {
-			feat["failureMessage"] = failMsg
-		}
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": ConfigGroup + "/v1beta1",
-			"kind":       "ClusterSummary",
-			"metadata": map[string]any{
-				"name":      name,
-				"namespace": "fleet",
-				"ownerReferences": []any{
-					map[string]any{"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterProfile", "name": "app", "uid": "app-uid"},
-				},
-			},
-			"spec": map[string]any{
-				"clusterName":      cluster,
-				"clusterNamespace": "fleet",
-				"clusterType":      "Sveltos",
-			},
-			"status": map[string]any{"featureSummaries": []any{feat}},
-		}}
-	}
-
-	// Former target with old Provisioned summary never shows Delivered on that spoke.
-	dProv := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{
-		makeSum("app-spoke-a", "spoke-a", "Provisioned", ""),
-		makeSum("app-spoke-b-old", "spoke-b", "Provisioned", ""),
-	}, fleetRead, DeliveryOptions{})
-	scProv, ptsProv, okProv := ProjectProfileForTargets(dProv, map[TargetKey]bool{spokeB: true})
-	if !okProv || len(ptsProv) != 1 || ptsProv[0].State != StateCleanup || !ptsProv[0].Unmatched ||
-		ptsProv[0].Reason != "Delivered" || scProv.DeliveryLabel != "Cleaning up" ||
-		scProv.Worst != "" || scProv.BoardState != "" || scProv.Attention != 0 || scProv.CleanupCount != 1 {
-		t.Fatalf("former provisioned projection = (%+v, %+v, %v)", scProv, ptsProv, okProv)
-	}
-
-	// Multiple former summaries for the same former target key deduplicate to one projected entry
-	// and never increment scoped Attention or set Worst.
-	dDup := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{
-		makeSum("app-spoke-a", "spoke-a", "Provisioned", ""),
-		makeSum("app-spoke-b-1", "spoke-b", "Provisioned", ""),
-		makeSum("app-spoke-b-2", "spoke-b", "Failed", "old error"),
-	}, fleetRead, DeliveryOptions{})
-	scDup, ptsDup, okDup := ProjectProfileForTargets(dDup, map[TargetKey]bool{spokeB: true})
-	if !okDup || len(ptsDup) != 1 || ptsDup[0].State != StateCleanup || !ptsDup[0].Unmatched ||
-		!strings.Contains(ptsDup[0].Reason, "Failed: Resources: old error") ||
-		scDup.Worst != "" || scDup.BoardState != "" || scDup.Attention != 0 || scDup.CleanupCount != 2 {
-		t.Fatalf("duplicate former cleanup projection = (%+v, %+v, %v)", scDup, ptsDup, okDup)
-	}
-
-	// Mixed matched (Delivered) + former failed cleanup: worst and attention derive only from matched row.
-	scMix, ptsMix, okMix := ProjectProfileForTargets(dDup, map[TargetKey]bool{spokeA: true, spokeB: true})
-	if !okMix || len(ptsMix) != 2 || scMix.Worst != StateDelivered || scMix.BoardState != StateDelivered ||
-		scMix.Attention != 0 || scMix.CleanupCount != 2 || scMix.DeliveryLabel != "Delivered · Cleaning up" {
-		t.Fatalf("mixed matched+cleanup projection = (%+v, %+v, %v)", scMix, ptsMix, okMix)
 	}
 }
 
@@ -485,7 +314,7 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if detail.Targets.Total != 2 || !detail.Targets.HasMore || detail.Targets.NextCursor == "" || detail.Targets.PageReset || len(detail.Targets.Items) != 1 {
+	if detail.Targets.Total != 2 || (detail.Targets.NextCursor == "") || detail.Targets.Reset || len(detail.Targets.Items) != 1 {
 		t.Fatalf("pagination+selectedTarget: page=%+v", detail.Targets)
 	}
 	if detail.Targets.Items[0].Ref.Name != "spoke-b" || detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipActive || detail.SelectedTarget.Target == nil || detail.SelectedTarget.Target.Ref.Name != "spoke-a" {
@@ -500,13 +329,13 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	if len(detail.OwnerReferences) != 1 || detail.OwnerReferences[0].Name != "sveltos" || detail.Relationships != rels {
 		t.Fatalf("ownerRefs=%+v relationships=%v", detail.OwnerReferences, detail.Relationships)
 	}
-	if len(detail.SpecSummary.HelmCharts) != 1 || detail.SpecSummary.HelmChartsTotal != 1 || detail.SpecSummary.HelmCharts[0].ChartName != "podinfo/podinfo" {
+	if len(detail.SpecSummary.HelmCharts.Items) != 1 || detail.SpecSummary.HelmCharts.Total != 1 || detail.SpecSummary.HelmCharts.Items[0].ChartName != "podinfo/podinfo" {
 		t.Fatalf("specSummary = %+v", detail.SpecSummary)
 	}
 	if len(detail.EnvelopeTruncated) != 0 {
 		t.Fatalf("expected no EnvelopeTruncated on small profile, got %v", detail.EnvelopeTruncated)
 	}
-	if detail.Cleanup == nil {
+	if detail.Cleanup.Items == nil {
 		t.Fatal("Cleanup must be non-nil []")
 	}
 
@@ -538,7 +367,7 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if missDetail.SelectedTarget == nil || missDetail.SelectedTarget.Membership != MembershipNotTargeted || missDetail.SelectedTarget.Target != nil || missDetail.Targets.Total != 1 || missDetail.Targets.Items[0].Ref.Name != "spoke-a" || missDetail.Targets.NextCursor != "" || missDetail.Targets.HasMore {
+	if missDetail.SelectedTarget == nil || missDetail.SelectedTarget.Membership != MembershipNotTargeted || missDetail.SelectedTarget.Target != nil || missDetail.Targets.Total != 1 || missDetail.Targets.Items[0].Ref.Name != "spoke-a" || (missDetail.Targets.NextCursor != "") {
 		t.Fatalf("missing selected + query filter: selected=%+v page=%+v", missDetail.SelectedTarget, missDetail.Targets)
 	}
 
@@ -565,7 +394,7 @@ func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(emptyWire), `"items":[]`) || !strings.Contains(string(emptyWire), `"cleanup":[]`) {
+	if !strings.Contains(string(emptyWire), `"items":[]`) || !strings.Contains(string(emptyWire), `"cleanup":{"items":[],"total":0}`) {
 		t.Fatalf("expected non-nil empty arrays in ProfileDetail JSON: %s", string(emptyWire))
 	}
 }
@@ -737,8 +566,8 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 
 		// Envelope alone must stay far under 2 MiB (< 1 MiB) by construction.
 		envOnly := detail
-		envOnly.Targets = TargetPage{Items: []TargetDetail{}}
-		envOnly.Cleanup = []CleanupRecord{}
+		envOnly.Targets = Page[TargetDetail]{Items: []TargetDetail{}}
+		envOnly.Cleanup = newPage([]TargetSummary{})
 		envWire, err := json.Marshal(envOnly)
 		if err != nil {
 			t.Fatal(err)
@@ -767,13 +596,13 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		// SpecSummary per-list caps and totals.
 		ss := detail.SpecSummary
 		if ss.ClusterSelector == nil ||
-			len(ss.ClusterSelector.MatchLabels) != MaxSpecSummaryItems || ss.ClusterSelector.MatchLabelsTotal != listLen ||
-			len(ss.ClusterSelector.MatchExpressions) != MaxSpecSummaryItems || ss.ClusterSelector.MatchExpressionsTotal != listLen ||
-			len(ss.ClusterRefs) != MaxSpecSummaryItems || ss.ClusterRefsTotal != listLen ||
-			len(ss.SetRefs) != MaxSpecSummaryItems || ss.SetRefsTotal != listLen ||
-			len(ss.HelmCharts) != MaxSpecSummaryItems || ss.HelmChartsTotal != listLen ||
-			len(ss.PolicyRefs) != MaxSpecSummaryItems || ss.PolicyRefsTotal != listLen ||
-			len(ss.KustomizationRefs) != MaxSpecSummaryItems || ss.KustomizationRefsTotal != listLen {
+			len(ss.ClusterSelector.MatchLabels.Items) != MaxSpecSummaryItems || ss.ClusterSelector.MatchLabels.Total != listLen ||
+			len(ss.ClusterSelector.MatchExpressions.Items) != MaxSpecSummaryItems || ss.ClusterSelector.MatchExpressions.Total != listLen ||
+			len(ss.ClusterRefs.Items) != MaxSpecSummaryItems || ss.ClusterRefs.Total != listLen ||
+			len(ss.SetRefs.Items) != MaxSpecSummaryItems || ss.SetRefs.Total != listLen ||
+			len(ss.HelmCharts.Items) != MaxSpecSummaryItems || ss.HelmCharts.Total != listLen ||
+			len(ss.PolicyRefs.Items) != MaxSpecSummaryItems || ss.PolicyRefs.Total != listLen ||
+			len(ss.KustomizationRefs.Items) != MaxSpecSummaryItems || ss.KustomizationRefs.Total != listLen {
 			t.Fatalf("SpecSummary caps/totals mismatch: %+v", ss)
 		}
 
@@ -781,13 +610,6 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 			"labels",
 			"dependsOn",
 			"annotations",
-			"specSummary.clusterSelector.matchLabels",
-			"specSummary.clusterSelector.matchExpressions",
-			"specSummary.clusterRefs",
-			"specSummary.setRefs",
-			"specSummary.helmCharts",
-			"specSummary.policyRefs",
-			"specSummary.kustomizationRefs",
 		}
 		for _, section := range wantTruncated {
 			if !slices.Contains(detail.EnvelopeTruncated, section) {
@@ -871,7 +693,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(page0.Targets.Items) != 1 || page0.Targets.Items[0].Ref.Name != "spoke-a" || !page0.Targets.Items[0].Truncated {
 			t.Fatalf("page0 targets = %+v", page0.Targets.Items)
 		}
-		if !page0.Targets.HasMore || page0.Targets.NextCursor == "" {
+		if page0.Targets.NextCursor == "" {
 			t.Fatalf("page0 paging = %+v", page0.Targets)
 		}
 		if page0.SelectedTarget == nil || page0.SelectedTarget.Membership != MembershipActive || page0.SelectedTarget.Target == nil || page0.SelectedTarget.Target.Ref.Name != "spoke-b" || !page0.SelectedTarget.Target.Truncated {
@@ -901,7 +723,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if page1.SelectedTarget == nil || page1.SelectedTarget.Membership != MembershipActive || page1.SelectedTarget.Target == nil || page1.SelectedTarget.Target.Ref.Name != "spoke-b" {
 			t.Fatalf("page1 selected = %+v", page1.SelectedTarget)
 		}
-		if !page1.Targets.HasMore || page1.Targets.NextCursor == "" || page1.Targets.PageReset {
+		if (page1.Targets.NextCursor == "") || page1.Targets.Reset {
 			t.Fatalf("page1 paging = %+v", page1.Targets)
 		}
 
@@ -922,7 +744,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if len(wire2) > heavyBudget {
 			t.Fatalf("page2 %d bytes exceeded budget %d", len(wire2), heavyBudget)
 		}
-		if len(page2.Targets.Items) != 1 || page2.Targets.Items[0].Ref.Name != "spoke-c" || page2.Targets.HasMore || page2.Targets.NextCursor != "" {
+		if len(page2.Targets.Items) != 1 || page2.Targets.Items[0].Ref.Name != "spoke-c" || (page2.Targets.NextCursor != "") {
 			t.Fatalf("page2 = %+v", page2.Targets)
 		}
 		if page2.SelectedTarget == nil || page2.SelectedTarget.Membership != MembershipActive || page2.SelectedTarget.Target == nil || page2.SelectedTarget.Target.Ref.Name != "spoke-b" {
@@ -953,7 +775,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		}
 		if len(detail.Targets.Items) != 1 || detail.Targets.Items[0].Ref.Name != "spoke-a" ||
 			detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipActive || detail.SelectedTarget.Target == nil || detail.SelectedTarget.Target.Ref.Name != "spoke-c" ||
-			!detail.Targets.HasMore || detail.Targets.NextCursor == "" {
+			(detail.Targets.NextCursor == "") {
 			t.Fatalf("out-of-page selected = targets=%+v selected=%+v", detail.Targets, detail.SelectedTarget)
 		}
 
@@ -972,7 +794,7 @@ func TestBuildProfileDetailBoundedEnvelopeAndTargetProgress(t *testing.T) {
 		if filteredOut.Targets.Total != 1 || len(filteredOut.Targets.Items) != 1 ||
 			filteredOut.Targets.Items[0].Ref.Name != "spoke-a" || filteredOut.SelectedTarget == nil ||
 			filteredOut.SelectedTarget.Membership != MembershipActive || filteredOut.SelectedTarget.Target == nil ||
-			filteredOut.SelectedTarget.Target.Ref.Name != "spoke-c" || filteredOut.Targets.HasMore || filteredOut.Targets.NextCursor != "" {
+			filteredOut.SelectedTarget.Target.Ref.Name != "spoke-c" || (filteredOut.Targets.NextCursor != "") {
 			t.Fatalf("filtered-out selected = %+v", filteredOut)
 		}
 	})
@@ -1066,8 +888,8 @@ func TestBuildProfileDetailSecondaryReadGapsSetPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dGap.Partial || dGap.Delivery.Counts.Total != 0 || len(dGap.Cleanup) != 0 {
-		t.Fatalf("list_too_large detail = partial=%v total=%d cleanup=%d", dGap.Partial, dGap.Delivery.Counts.Total, len(dGap.Cleanup))
+	if !dGap.Partial || dGap.Delivery.Counts.Total != 0 || len(dGap.Cleanup.Items) != 0 {
+		t.Fatalf("list_too_large detail = partial=%v total=%d cleanup=%d", dGap.Partial, dGap.Delivery.Counts.Total, len(dGap.Cleanup.Items))
 	}
 
 	// Zero matching clusters + complete all_namespaces read has partial=false.
@@ -1173,11 +995,11 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 	if len(wire) > MinByteBudget {
 		t.Fatalf("encoded %d bytes exceeded budget %d", len(wire), MinByteBudget)
 	}
-	if detail.Targets.HasMore || detail.Targets.NextCursor != "" {
+	if detail.Targets.NextCursor != "" {
 		t.Fatalf("cleanup truncation must keep matched-target HasMore=false and NextCursor empty")
 	}
-	if !detail.CleanupTruncated || detail.CleanupTotal != totalCleanup || len(detail.Cleanup) == 0 || len(detail.Cleanup) >= totalCleanup {
-		t.Fatalf("cleanup truncation signal: truncated=%v total=%d len=%d", detail.CleanupTruncated, detail.CleanupTotal, len(detail.Cleanup))
+	if !detail.Cleanup.Truncated() || detail.Cleanup.Total != totalCleanup || len(detail.Cleanup.Items) == 0 || len(detail.Cleanup.Items) >= totalCleanup {
+		t.Fatalf("cleanup truncation signal: truncated=%v total=%d len=%d", detail.Cleanup.Truncated(), detail.Cleanup.Total, len(detail.Cleanup.Items))
 	}
 	if detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipCleanup || detail.SelectedTarget.Target != nil {
 		t.Fatalf("selected former cleanup target should have membership=cleanup: %+v", detail.SelectedTarget)
@@ -1185,7 +1007,7 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 	if detail.SelectedTarget.Cleanup == nil || detail.SelectedTarget.Cleanup.Ref.Name != "former-29" {
 		t.Fatalf("selected former cleanup target should populate Cleanup: %+v", detail.SelectedTarget)
 	}
-	for _, c := range detail.Cleanup {
+	for _, c := range detail.Cleanup.Items {
 		if c.Ref.Name == "former-29" {
 			t.Fatalf("selected former cleanup target should not be duplicated in Cleanup when placed in SelectedTarget.Cleanup")
 		}
@@ -1378,10 +1200,10 @@ func TestBuildOverviewRegistrationNamespaceFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations) != 2 {
-		t.Fatalf("filtered registrations = %d (page=%+v counts=%+v): %+v", len(ov.Registrations), ov.RegistrationsPage, ov.Counts, ov.Registrations)
+	if ov.Registrations.Items == nil || ov.Registrations.Total != 2 || ov.Counts.Registrations != 2 || len(ov.Registrations.Items) != 2 {
+		t.Fatalf("filtered registrations = %d (page=%+v counts=%+v): %+v", len(ov.Registrations.Items), ov.Registrations.Items, ov.Counts, ov.Registrations.Items)
 	}
-	for _, r := range ov.Registrations {
+	for _, r := range ov.Registrations.Items {
 		if r.Ref.Namespace != "apps" {
 			t.Fatalf("out-of-scope registration leaked: %+v", r)
 		}
@@ -1477,8 +1299,8 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ovUncovered.Partial || len(ovUncovered.Profiles) != 1 || ovUncovered.Profiles[0].Name != "cp-former" || !ovUncovered.Profiles[0].Partial {
-		t.Fatalf("uncovered FilterTargets overview = partial:%v profiles:%+v, want partial cp-former only", ovUncovered.Partial, ovUncovered.Profiles)
+	if !ovUncovered.Partial || len(ovUncovered.Profiles.Items) != 1 || ovUncovered.Profiles.Items[0].Name != "cp-former" || !ovUncovered.Profiles.Items[0].Partial {
+		t.Fatalf("uncovered FilterTargets overview = partial:%v profiles:%+v, want partial cp-former only", ovUncovered.Partial, ovUncovered.Profiles.Items)
 	}
 
 	// Overview FilterTargets with covered candidate namespace: omits unmatched profiles cleanly.
@@ -1494,8 +1316,8 @@ func TestFormerTargetRequiresUncappedSummaryCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ovCovered.Partial || len(ovCovered.Profiles) != 0 {
-		t.Fatalf("covered FilterTargets overview = partial:%v profiles:%+v, want empty non-partial", ovCovered.Partial, ovCovered.Profiles)
+	if ovCovered.Partial || len(ovCovered.Profiles.Items) != 0 {
+		t.Fatalf("covered FilterTargets overview = partial:%v profiles:%+v, want empty non-partial", ovCovered.Partial, ovCovered.Profiles.Items)
 	}
 }
 
@@ -1648,8 +1470,8 @@ func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
 		t.Fatalf("Targets = %+v, want matched target carrying summary WithdrawPolicies", detail.Targets.Items)
 	}
 
-	byCluster := map[string]CleanupRecord{}
-	for _, c := range detail.Cleanup {
+	byCluster := map[string]TargetSummary{}
+	for _, c := range detail.Cleanup.Items {
 		byCluster[c.Ref.Name] = c
 	}
 	if got := byCluster["spoke-b"].StopMatchingBehavior; got != "WithdrawPolicies" {
@@ -1669,7 +1491,7 @@ func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
 	// ClusterDetail reads the per-target ClusterSummary policy, not the profile's current setting.
 	clusterDetail, err := BuildClusterDetail(ClusterDetailInput{
 		Context:             "ctx",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		ClusterProfiles:     []*unstructured.Unstructured{profile},
 		Summaries:           []*unstructured.Unstructured{matchedCleaning},
 		ClusterProfilesRead: ScopeRead{ClusterComplete: true},
@@ -1679,8 +1501,8 @@ func TestCleanupStopMatchingBehaviorReadsClusterSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(clusterDetail.Profiles) != 1 || clusterDetail.Profiles[0].StopMatchingBehavior != "WithdrawPolicies" {
-		t.Fatalf("ClusterDetail.Profiles = %+v, want WithdrawPolicies from ClusterSummary", clusterDetail.Profiles)
+	if len(clusterDetail.Profiles.Items) != 1 || clusterDetail.Profiles.Items[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("ClusterDetail.Profiles = %+v, want WithdrawPolicies from ClusterSummary", clusterDetail.Profiles.Items)
 	}
 
 	// SummaryDrawerFacts carries Cleaning and StopMatchingBehavior from the ClusterSummary itself.
@@ -1779,23 +1601,23 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 	// tight byte budget, the coarse size guard pages registrations (keeping
 	// Destination intact on every returned row) and advances NextCursor so
 	// draining all pages yields every registration and its destination proof.
-	if len(baseOv.Registrations) != 8 {
-		t.Fatalf("base registrations = %d, want 8", len(baseOv.Registrations))
+	if len(baseOv.Registrations.Items) != 8 {
+		t.Fatalf("base registrations = %d, want 8", len(baseOv.Registrations.Items))
 	}
-	if len(destOv.Registrations) == 0 || len(destOv.Registrations) >= 8 {
-		t.Fatalf("expected destination-heavy page 1 to shrink registrations, got %d", len(destOv.Registrations))
+	if len(destOv.Registrations.Items) == 0 || len(destOv.Registrations.Items) >= 8 {
+		t.Fatalf("expected destination-heavy page 1 to shrink registrations, got %d", len(destOv.Registrations.Items))
 	}
-	if !destOv.Partial || !destOv.Truncated || !destOv.RegistrationsTruncated {
+	if !destOv.Partial || !(destOv.Profiles.Truncated() || destOv.Registrations.Truncated()) || !destOv.Registrations.Truncated() {
 		t.Fatalf("expected partial/truncated flags on destination-bounded overview: partial=%v trunc=%v regTrunc=%v",
-			destOv.Partial, destOv.Truncated, destOv.RegistrationsTruncated)
+			destOv.Partial, (destOv.Profiles.Truncated() || destOv.Registrations.Truncated()), destOv.Registrations.Truncated())
 	}
-	if destOv.RegistrationsPage == nil || !destOv.RegistrationsPage.HasMore || destOv.RegistrationsPage.NextCursor == "" {
-		t.Fatalf("expected advancing registrations cursor: %+v", destOv.RegistrationsPage)
+	if destOv.Registrations.Items == nil || (destOv.Registrations.NextCursor == "") {
+		t.Fatalf("expected advancing registrations cursor: %+v", destOv.Registrations.Items)
 	}
 	seenRegs := map[TargetKey]bool{}
 	seenDests := 0
 	for page := destOv; ; {
-		for _, r := range page.Registrations {
+		for _, r := range page.Registrations.Items {
 			seenRegs[r.Ref.Key()] = true
 			if r.Ref.Kind == "SveltosCluster" {
 				if r.Destination == nil {
@@ -1804,11 +1626,11 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 				seenDests++
 			}
 		}
-		if page.RegistrationsPage == nil || !page.RegistrationsPage.HasMore {
+		if page.Registrations.Items == nil || (page.Registrations.NextCursor == "") {
 			break
 		}
 		nextIn := destInput
-		nextIn.RegistrationsCursor = page.RegistrationsPage.NextCursor
+		nextIn.RegistrationsCursor = page.Registrations.NextCursor
 		var err error
 		page, err = BuildOverview(nextIn)
 		if err != nil {
@@ -1818,4 +1640,14 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 	if len(seenRegs) != 8 || seenDests != 6 {
 		t.Fatalf("drained registrations=%d dests=%d, want 8 and 6", len(seenRegs), seenDests)
 	}
+}
+
+func countSveltosAttentionProfiles(profiles []ProfileSummary) int {
+	count := 0
+	for _, profile := range profiles {
+		if counts := profile.Delivery.Counts; counts.Failed > 0 || counts.WouldConflict > 0 {
+			count++
+		}
+	}
+	return count
 }

@@ -68,7 +68,7 @@ import {
   type GitOpsTreeRef,
   type GitOpsTreePreset,
   type SelectedResource,
-  type SveltosProfileOverview,
+  type SveltosProfileSummary,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
@@ -356,11 +356,11 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const sveltosClustersEnabled = hasSveltosInventory && !sveltosUnsupported
   const hasActiveGitOpsRowResource = hasArgoFluxRowResource || (hasSveltosProfiles && !sveltosUnsupported)
   const sveltosRows = useMemo(
-    () => (sveltosActive && hasSveltosProfiles ? (sveltosProfiles.data?.profiles ?? []).map(sveltosOverviewToGitOpsRow) : []),
+    () => (sveltosActive && hasSveltosProfiles ? (sveltosProfiles.data?.profiles?.items ?? []).map(sveltosOverviewToGitOpsRow) : []),
     [sveltosActive, hasSveltosProfiles, sveltosProfiles.data?.profiles],
   )
   const sveltosClusterRows = useMemo(
-    () => (sveltosClustersEnabled ? (sveltosRegistrations.data?.registrations ?? []) : []),
+    () => (sveltosClustersEnabled ? (sveltosRegistrations.data?.registrations?.items ?? []) : []),
     [sveltosClustersEnabled, sveltosRegistrations.data?.registrations],
   )
   const clusterCoverage = useMemo(() => {
@@ -378,8 +378,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     )
     const inventory: ResourceCoverage['status'] =
       inventoryHasGap ||
-      Boolean(sveltosRegistrations.data.registrationsPage?.partial) ||
-      sveltosRegistrations.data.registrationsTruncated ||
+      Boolean(sveltosRegistrations.data.registrationsPartial) ||
+      ((sveltosRegistrations.data.registrations?.items.length ?? 0) < (sveltosRegistrations.data.registrations?.total ?? 0)) ||
       sveltosRegistrations.hasNextPage
         ? 'partial'
         : sveltosRegistrations.data.installed === undefined
@@ -404,7 +404,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const sveltosProfilesActive = sveltosActive && hasSveltosProfiles
   const sveltosCoveragePartial = sveltosProfilesActive && (Boolean(sveltosProfiles.data?.partial) || sveltosProfiles.isError)
   const sveltosProfilesTruncated = sveltosProfilesActive && Boolean(
-    sveltosProfiles.hasNextPage || sveltosProfiles.data?.profilesPage?.hasMore || sveltosProfiles.data?.truncated,
+    sveltosProfiles.hasNextPage || (sveltosProfiles.data?.profiles?.items.length ?? 0) < (sveltosProfiles.data?.profiles?.total ?? 0),
   )
   const combinedCoverageStatus: 'complete' | 'partial' | 'unknown' = useMemo(() => {
     const baseStatus = rowsQuery.data?.coverageStatus ?? 'unknown'
@@ -417,8 +417,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }, [rowsQuery.data?.coverageStatus, sveltosUnsupported, sveltosProfilesActive, sveltosCoveragePartial, sveltosProfilesTruncated, sveltosProfiles.data])
   const partialCoverageMessage = useMemo(() => {
     if (combinedCoverageStatus !== 'partial') return undefined
-    const returned = sveltosProfiles.data?.profiles?.length ?? 0
-    const total = sveltosProfiles.data?.profilesPage?.total ?? returned
+    const returned = sveltosProfiles.data?.profiles?.items.length ?? 0
+    const total = sveltosProfiles.data?.profiles?.total ?? returned
     const hasNamespaceGap = baseCoveragePartial || sveltosCoveragePartial
     if (sveltosUnsupported) {
       return hasNamespaceGap
@@ -515,7 +515,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const handleRowAction = (row: GitOpsRow, action: GitOpsRowAction) => {
     if (row.tool === 'sveltos') {
       if ((action !== 'pause' && action !== 'resume') || sveltosSupport === 'unsupported') return
-      const profile = row.raw as SveltosProfileOverview | undefined
+      const profile = row.raw as SveltosProfileSummary | undefined
       if (!profile?.uid || !profile?.resourceVersion) return
       const apiBase = getApiBase()
       setSveltosPauseSelection({
@@ -622,8 +622,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       {sveltosProfiles.hasNextPage && (
         <>
           <span>
-            Showing {sveltosProfiles.data?.profiles?.length ?? 0}
-            {sveltosProfiles.data?.profilesPage?.total != null ? ` of ${sveltosProfiles.data.profilesPage.total}` : ''} Sveltos profiles. Search and filters apply to loaded rows.
+            Showing {sveltosProfiles.data?.profiles?.items.length ?? 0}
+            {sveltosProfiles.data?.profiles?.total != null ? ` of ${sveltosProfiles.data.profiles.total}` : ''} Sveltos profiles. Search and filters apply to loaded rows.
           </span>
           <button
             type="button"
@@ -683,7 +683,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         error={combinedError}
         clusters={sveltosClustersEnabled || (mode === 'clusters' && apiResourcesLoading && sveltosSupport !== 'unsupported') ? {
           rows: sveltosClusterRows,
-          total: sveltosRegistrations.data?.registrationsPage?.total,
+          total: sveltosRegistrations.data?.registrations?.total,
           coverageStatus: clusterCoverage?.inventory,
           loading: clustersLoading,
           summaryTiles: buildSveltosClusterSummaryTiles(sveltosClusterRows, {
@@ -712,8 +712,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
                 rows={clusterRows}
                 coverageStatus={clusterCoverage?.inventory ?? (sveltosRegistrations.isError ? 'unknown' : 'complete')}
                 deliveryIncomplete={clusterCoverage?.deliveryIncomplete}
-                truncated={sveltosRegistrations.data?.registrationsTruncated}
-                totalRegistrations={sveltosRegistrations.data?.registrationsPage?.total}
+                truncated={((sveltosRegistrations.data?.registrations?.items.length ?? 0) < (sveltosRegistrations.data?.registrations?.total ?? 0))}
+                totalRegistrations={sveltosRegistrations.data?.registrations?.total}
                 hasMore={sveltosRegistrations.hasNextPage}
                 loadingMore={sveltosRegistrations.isFetchingNextPage}
                 onLoadMore={() => { void sveltosRegistrations.fetchNextPage() }}
@@ -817,7 +817,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         <SveltosProfilePauseDialog
           reviewed={activeSveltosPause}
           changed={Boolean(
-            (sveltosProfiles.data?.profiles ?? []).find(
+            (sveltosProfiles.data?.profiles?.items ?? []).find(
               p =>
                 p.kind === activeSveltosPause.profile.kind &&
                 p.namespace === activeSveltosPause.profile.namespace &&

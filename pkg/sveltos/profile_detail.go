@@ -5,10 +5,12 @@ import (
 	"container/heap"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -46,12 +48,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	if in.Profile == nil {
 		detail := ProfileDetail{
 			Context: ctx,
-			Targets: TargetPage{
+			Targets: Page[TargetDetail]{
 				Items: []TargetDetail{},
-				Limit: limit,
 			},
-			Cleanup:  []CleanupRecord{},
-			Coverage: coverage,
+			Cleanup:         newPage([]TargetSummary{}),
+			RemovalPreviews: newPage([]TargetDetail{}),
+			Coverage:        coverage,
 		}
 		detail.Partial = hasSecondaryReadGap(nil, in.SummariesRead, coverage)
 		return finalizeProfileDetail(detail, budget)
@@ -59,29 +61,28 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	if in.ExplainCandidatesOnly {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
-		candidates, total, truncated := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
+		candidates, total, _ := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
 		detail := ProfileDetail{
 			Context: ctx,
-			ProfileOverview: ProfileOverview{
+			ProfileSummary: ProfileSummary{
 				Kind:      in.Profile.GetKind(),
 				Namespace: in.Profile.GetNamespace(),
 				Name:      in.Profile.GetName(),
 				UID:       string(in.Profile.GetUID()),
 				Partial:   hasSecondaryReadGap(nil, ScopeRead{}, coverage),
 			},
-			Targets: TargetPage{
+			Targets: Page[TargetDetail]{
 				Items: []TargetDetail{},
-				Limit: limit,
 			},
-			Cleanup:                    []CleanupRecord{},
-			ExplainCandidates:          candidates,
-			ExplainCandidatesTotal:     total,
-			ExplainCandidatesTruncated: truncated,
-			Coverage:                   coverage,
+			Cleanup:           newPage([]TargetSummary{}),
+			RemovalPreviews:   newPage([]TargetDetail{}),
+			ExplainCandidates: Page[Ref]{Items: nonNilSlice(candidates), Total: total},
+
+			Coverage: coverage,
 		}
-		for len(detail.ExplainCandidates) > 0 && jsonLen(detail)+1 > budget {
-			detail.ExplainCandidates = detail.ExplainCandidates[:len(detail.ExplainCandidates)/2]
-			detail.ExplainCandidatesTruncated = true
+		for len(detail.ExplainCandidates.Items) > 0 && jsonLen(detail)+1 > budget {
+			detail.ExplainCandidates.Items = detail.ExplainCandidates.Items[:len(detail.ExplainCandidates.Items)/2]
+
 			detail.Partial = true
 		}
 		return finalizeProfileDetail(detail, budget)
@@ -194,7 +195,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			if in.TargetNamespaceAllowed != nil && !in.TargetNamespaceAllowed(k.Namespace) {
 				continue
 			}
-			ref := ClusterRef{
+			ref := Ref{
 				Group:     k.Group,
 				Kind:      k.Kind,
 				Namespace: k.Namespace,
@@ -240,11 +241,11 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	needle := strings.ToLower(strings.TrimSpace(in.Query))
 
-	var explainCandidates []ClusterRef
+	var explainCandidates []Ref
 	var explainCandidatesTotal int
-	var explainCandidatesTruncated bool
+
 	if in.IncludeExplainCandidates {
-		explainCandidates, explainCandidatesTotal, explainCandidatesTruncated = selectExplainCandidates(
+		explainCandidates, explainCandidatesTotal, _ = selectExplainCandidates(
 			in.Profile,
 			in.SveltosClusters,
 			in.CAPIClusters,
@@ -297,7 +298,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	}
 	remainingDiffBudget := MaxPlanTotalDiffBytes
 	var evidenceTruncated bool
-	targetReport := func(key TargetKey, ref ClusterRef, summary *unstructured.Unstructured) *unstructured.Unstructured {
+	targetReport := func(key TargetKey, ref Ref, summary *unstructured.Unstructured) *unstructured.Unstructured {
 		return reportForTarget(in.Profile, ownedReports, key, ref, summary)
 	}
 
@@ -312,17 +313,15 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				if trunc {
 					evidenceTruncated = true
 				}
-				td.Detail.Plan = &PlanEvidence{Plan: plan}
+				td.Detail.Plan = &plan
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
 				plan := ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary))
-				td.Detail.Plan = &PlanEvidence{Plan: plan}
+				td.Detail.Plan = &plan
 			} else {
-				td.Detail.Plan = &PlanEvidence{
-					Plan: Plan{
-						State:           PlanStateUnavailable,
-						UnavailableCode: in.ReportsRead.gapCodeFor(ref.Namespace, coverage["clusterreports"]),
-					},
-					Unavailable: fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
+				td.Detail.Plan = &Plan{
+					State:           PlanStateUnavailable,
+					UnavailableCode: in.ReportsRead.gapCodeFor(ref.Namespace, coverage["clusterreports"]),
+					Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterReports in %s.", ref.Namespace),
 				}
 			}
 			return
@@ -363,15 +362,15 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Historical:         historical,
 				DryRunRemoval:      td.Detail.Unmatched,
 				AppliedState:       appliedState,
-				HasRecordedMembers: grp != nil && (len(grp.Resources) > 0 || len(grp.Charts) > 0),
+				HasRecordedMembers: grp != nil && (len(grp.Resources.Items) > 0 || len(grp.Charts.Items) > 0),
 			})
 		} else if in.ConfigurationsRead.coversNamespace(ref.Namespace) {
 			td.Detail.Applied = &AppliedEvidence{
-				State: AppliedStateNoConfiguration,
+				AppliedState: AppliedStateNoConfiguration,
 			}
 		} else {
 			td.Detail.Applied = &AppliedEvidence{
-				State:           AppliedStateUnavailable,
+				AppliedState:    AppliedStateUnavailable,
 				Unavailable:     fmt.Sprintf("Radar couldn't verify ClusterConfigurations in %s.", ref.Namespace),
 				UnavailableCode: in.ConfigurationsRead.gapCodeFor(ref.Namespace, coverage["clusterconfigurations"]),
 			}
@@ -450,17 +449,17 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	specSummary, specTruncated := extractSpecSummary(in.Profile, in.Redact)
 	envelopeTruncated = append(envelopeTruncated, specTruncated...)
 
-	var ownerRefs []OwnerRef
+	var ownerRefs []Ref
 	if rawOwners := in.Profile.GetOwnerReferences(); len(rawOwners) > 0 {
-		ownerRefs = make([]OwnerRef, 0, len(rawOwners))
+		ownerRefs = make([]Ref, 0, len(rawOwners))
 		for _, o := range rawOwners {
 			var ctrl *bool
 			if o.Controller != nil {
 				v := *o.Controller
 				ctrl = &v
 			}
-			ownerRefs = append(ownerRefs, OwnerRef{
-				APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name, UID: string(o.UID), Controller: ctrl,
+			ownerRefs = append(ownerRefs, Ref{
+				Group: resourceid.GroupFromAPIVersion(o.APIVersion), APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name, UID: string(o.UID), Controller: ctrl,
 			})
 		}
 	}
@@ -528,7 +527,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	var selectedTarget *SelectedTarget
 	if in.SelectedTarget != nil {
 		pk := normalizeTargetKey(*in.SelectedTarget)
-		ref := ClusterRef{
+		ref := Ref{
 			Group:     pk.Group,
 			Kind:      pk.Kind,
 			Namespace: pk.Namespace,
@@ -560,8 +559,8 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				}
 				selCleanup = selExtraDelivery.Cleanup
 			}
-			var concurrentCleanup *CleanupRecord
-			if cIdx := slices.IndexFunc(selCleanup, func(c CleanupRecord) bool { return normalizeTargetKey(c.Ref.Key()) == pk }); cIdx >= 0 {
+			var concurrentCleanup *TargetSummary
+			if cIdx := slices.IndexFunc(selCleanup, func(c TargetSummary) bool { return normalizeTargetKey(c.Ref.Key()) == pk }); cIdx >= 0 {
 				cCopy := selCleanup[cIdx]
 				concurrentCleanup = &cCopy
 			}
@@ -626,8 +625,8 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	detail := ProfileDetail{
 		Context:                ctx,
-		ProfileOverview:        overview,
-		StateCounts:            d.Counts,
+		ProfileSummary:         overview,
+		StateCounts:            d.StateCounts,
 		HasClusterPausedTarget: d.HasClusterPausedTarget,
 		HasNonRetriableFailure: d.HasNonRetriableFailure,
 		Annotations:            annotations,
@@ -635,27 +634,32 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		Relationships:          in.Relationships,
 		SpecSummary:            specSummary,
 		EnvelopeTruncated:      envelopeTruncated,
-		Targets: TargetPage{
-			Items:     nonNilSlice(regular),
-			Total:     targetsTotal,
-			Limit:     limit,
-			PageReset: pageReset,
+		Targets: Page[TargetDetail]{
+			Items: nonNilSlice(regular),
+			Total: targetsTotal,
+
+			Reset: pageReset,
 		},
-		SelectedTarget:             selectedTarget,
-		Cleanup:                    nonNilSlice(cleanupWindow),
-		CleanupTotal:               len(d.Cleanup),
-		CleanupTruncated:           len(cleanupWindow) < len(d.Cleanup),
-		RemovalPreviews:            RemovalPreviewPage{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
-		PlanOverview:               planOverview,
-		PlanOverviewTotal:          len(planOverview),
-		PlanUnavailableCount:       planUnavailableCount,
-		Targeting:                  targeting,
-		TargetingTotal:             len(targeting),
-		ExplainCandidates:          explainCandidates,
-		ExplainCandidatesTotal:     explainCandidatesTotal,
-		ExplainCandidatesTruncated: explainCandidatesTruncated,
-		EvidenceTruncated:          evidenceTruncated,
-		Coverage:                   coverage,
+		SelectedTarget: selectedTarget,
+		Cleanup:        Page[TargetSummary]{Items: nonNilSlice(cleanupWindow), Total: len(d.Cleanup)},
+
+		RemovalPreviews: Page[TargetDetail]{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
+
+		PlanUnavailableCount: planUnavailableCount,
+
+		Coverage: coverage,
+	}
+
+	detail.EvidenceTruncated = evidenceTruncated
+
+	if in.IncludePlanOverview && dryRun {
+		detail.PlanOverview = newPage(planOverview)
+	}
+	if targeting != nil {
+		detail.Targeting = newPage(targeting)
+	}
+	if in.IncludeExplainCandidates {
+		detail.ExplainCandidates = Page[Ref]{Items: nonNilSlice(explainCandidates), Total: explainCandidatesTotal}
 	}
 
 	nextCursorFn := func(lastKey string) string {
@@ -701,7 +705,7 @@ func finalizeProfileDetail(detail ProfileDetail, budget int) (ProfileDetail, err
 	return detail, nil
 }
 
-func boundOverviewEnvelope(overview *ProfileOverview, truncated *[]string) {
+func boundOverviewEnvelope(overview *ProfileSummary, truncated *[]string) {
 	overview.MaxUpdate = truncateDiagnostic(overview.MaxUpdate, maxSpecStringBytes)
 	overview.Source.RepositoryURL = truncateDiagnostic(overview.Source.RepositoryURL, maxSpecStringBytes)
 	overview.Source.ChartName = truncateDiagnostic(overview.Source.ChartName, maxSpecStringBytes)
@@ -809,12 +813,12 @@ func hasSecondaryReadGap(profile *unstructured.Unstructured, summariesRead Scope
 	return !summariesRead.Complete
 }
 
-func targetMatchesQuery(ref ClusterRef, lowerQuery string) bool {
+func targetMatchesQuery(ref Ref, lowerQuery string) bool {
 	plain := strings.ToLower(ref.Namespace + "/" + ref.Name)
 	return strings.Contains(plain, lowerQuery) || (ref.Kind == "Cluster" && strings.Contains("capi:"+plain, lowerQuery))
 }
 
-func compareClusterRefOrder(a, b ClusterRef) int {
+func compareClusterRefOrder(a, b Ref) int {
 	return cmp.Or(
 		cmp.Compare(a.Namespace, b.Namespace),
 		cmp.Compare(a.Name, b.Name),
@@ -822,12 +826,12 @@ func compareClusterRefOrder(a, b ClusterRef) int {
 	)
 }
 
-type clusterRefMaxHeap []ClusterRef
+type clusterRefMaxHeap []Ref
 
 func (h clusterRefMaxHeap) Len() int           { return len(h) }
 func (h clusterRefMaxHeap) Less(i, j int) bool { return compareClusterRefOrder(h[i], h[j]) > 0 }
 func (h clusterRefMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *clusterRefMaxHeap) Push(x any)        { *h = append(*h, x.(ClusterRef)) }
+func (h *clusterRefMaxHeap) Push(x any)        { *h = append(*h, x.(Ref)) }
 func (h *clusterRefMaxHeap) Pop() any {
 	old := *h
 	n := len(old)
@@ -842,7 +846,7 @@ func selectExplainCandidates(
 	targetAllowed func(ns string) bool,
 	needle string,
 	limit int,
-) ([]ClusterRef, int, bool) {
+) ([]Ref, int, bool) {
 	recordedSet := make(map[TargetKey]bool)
 	if profile != nil {
 		for _, ref := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
@@ -863,7 +867,7 @@ func selectExplainCandidates(
 			if targetAllowed != nil && !targetAllowed(obj.GetNamespace()) {
 				continue
 			}
-			ref := ClusterRef{
+			ref := Ref{
 				Group:     group,
 				Kind:      kind,
 				Namespace: obj.GetNamespace(),
@@ -892,7 +896,7 @@ func selectExplainCandidates(
 	scan(sveltosClusters, ClusterGroup, "SveltosCluster")
 	scan(capiClusters, CAPIGroup, "Cluster")
 	slices.SortFunc(top, compareClusterRefOrder)
-	return []ClusterRef(top), total, total > len(top)
+	return []Ref(top), total, total > len(top)
 }
 
 func targetDetailSeekKey(t TargetDetail) string {
@@ -909,10 +913,10 @@ func boundProfileDetail(
 ) error {
 	updatePages := func() {
 		if next := start + len(detail.Targets.Items); next < targetsTotal && len(detail.Targets.Items) > 0 {
-			detail.Targets.HasMore = true
+
 			detail.Targets.NextCursor = nextCursorFn(targetDetailSeekKey(detail.Targets.Items[len(detail.Targets.Items)-1]))
 		} else {
-			detail.Targets.HasMore = false
+
 			detail.Targets.NextCursor = ""
 		}
 		if next := removalStart + len(detail.RemovalPreviews.Items); next < removalTotal && len(detail.RemovalPreviews.Items) > 0 {
@@ -937,28 +941,27 @@ func boundProfileDetail(
 	detail.Partial = true
 
 	// Step 1: trim optional auxiliary sections before touching SelectedTarget or page progress.
-	if len(detail.PlanOverview) > 0 {
-		for i := range detail.PlanOverview {
-			if len(detail.PlanOverview[i].Entries) > 0 {
-				detail.PlanOverview[i].Entries = nil
-				detail.PlanOverview[i].Truncated = true
+	if len(detail.PlanOverview.Items) > 0 {
+		for i := range detail.PlanOverview.Items {
+			if len(detail.PlanOverview.Items[i].Entries.Items) > 0 {
+				detail.PlanOverview.Items[i].Entries.Items = []PlanEntry{}
+				detail.PlanOverview.Items[i].Truncated = true
 				detail.EvidenceTruncated = true
 			}
-			if len(detail.PlanOverview[i].Targets) > 0 {
-				if detail.PlanOverview[i].TargetsTotal == 0 {
-					detail.PlanOverview[i].TargetsTotal = len(detail.PlanOverview[i].Targets)
+			if len(detail.PlanOverview.Items[i].Targets.Items) > 0 {
+				if detail.PlanOverview.Items[i].Targets.Total == 0 {
+					detail.PlanOverview.Items[i].Targets.Total = len(detail.PlanOverview.Items[i].Targets.Items)
 				}
-				detail.PlanOverview[i].Targets = []ClusterRef{}
-				detail.PlanOverview[i].Truncated = true
+				detail.PlanOverview.Items[i].Targets.Items = []Ref{}
+				detail.PlanOverview.Items[i].Truncated = true
 				detail.EvidenceTruncated = true
 			}
 		}
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}
-		for len(detail.PlanOverview) > 0 {
-			detail.PlanOverview = detail.PlanOverview[:len(detail.PlanOverview)/2]
-			detail.PlanOverviewOmittedGroups = detail.PlanOverviewTotal - len(detail.PlanOverview)
+		for len(detail.PlanOverview.Items) > 0 {
+			detail.PlanOverview.Items = detail.PlanOverview.Items[:len(detail.PlanOverview.Items)/2]
 			detail.EvidenceTruncated = true
 			if ok, err := fits(); err != nil || ok {
 				return err
@@ -966,20 +969,20 @@ func boundProfileDetail(
 		}
 	}
 
-	if len(detail.Targeting) > 0 {
-		detail.Targeting = nil
-		detail.TargetingTruncated = true
+	if len(detail.Targeting.Items) > 0 {
+		detail.Targeting.Items = []TargetExplanation{}
+
 	}
-	if len(detail.ExplainCandidates) > 0 {
-		detail.ExplainCandidates = nil
-		detail.ExplainCandidatesTruncated = true
+	if len(detail.ExplainCandidates.Items) > 0 {
+		detail.ExplainCandidates.Items = []Ref{}
+
 	}
 	if ok, err := fits(); err != nil || ok {
 		return err
 	}
-	for len(detail.Cleanup) > 0 {
-		detail.Cleanup = detail.Cleanup[:len(detail.Cleanup)/2]
-		detail.CleanupTruncated = true
+	for len(detail.Cleanup.Items) > 0 {
+		detail.Cleanup.Items = detail.Cleanup.Items[:len(detail.Cleanup.Items)/2]
+
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}
@@ -1036,12 +1039,9 @@ func boundProfileDetail(
 		}
 		if st.Targeting != nil {
 			t := *st.Targeting
-			if len(t.Checks) > 0 {
-				if t.ChecksTotal == 0 {
-					t.ChecksTotal = len(t.Checks)
-				}
-				t.Checks = []TargetingCheck{}
-				t.ChecksTruncated = true
+			if len(t.Checks.Items) > 0 {
+				t.Checks.Items = []TargetingCheck{}
+
 			}
 			t.Delivery = nil
 			t.Reason = truncateDiagnostic(firstReasonLine(t.Reason), 256)
@@ -1057,13 +1057,13 @@ func boundProfileDetail(
 }
 
 func compactTargetDetail(t TargetDetail) (TargetDetail, bool) {
+	evTrim := false
 	out := t
 	out.Truncated = true
-	evTrim := false
 	if out.Plan != nil {
 		p := *out.Plan
-		if len(p.Entries) > 0 {
-			p.Entries = nil
+		if len(p.Entries.Items) > 0 {
+			p.Entries.Items = []PlanEntry{}
 			p.Truncated = true
 			evTrim = true
 		}
@@ -1071,10 +1071,9 @@ func compactTargetDetail(t TargetDetail) (TargetDetail, bool) {
 	}
 	if out.Applied != nil {
 		a := *out.Applied
-		if len(a.Resources) > 0 || len(a.Charts) > 0 {
-			a.Resources = nil
-			a.Charts = nil
-			a.Truncated = true
+		if len(a.Resources.Items) > 0 || len(a.Charts.Items) > 0 {
+			a.Resources.Items = []AppliedResource{}
+			a.Charts.Items = []AppliedChart{}
 			evTrim = true
 		}
 		out.Applied = &a
@@ -1093,7 +1092,7 @@ func jsonLen(v any) int {
 	return len(b)
 }
 
-func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) ([]T, int) {
+func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) Page[T] {
 	var out []T
 	total := 0
 	for _, item := range items {
@@ -1110,7 +1109,7 @@ func collectSpecMaps[T any](items []any, parse func(map[string]any) (T, bool)) (
 			out = append(out, v)
 		}
 	}
-	return out, total
+	return Page[T]{Items: nonNilSlice(out), Total: total}
 }
 
 func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) string) (SpecSummary, []string) {
@@ -1138,20 +1137,20 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 				}
 			}
 			if len(raw) > 0 {
-				ls.MatchLabelsTotal = len(raw)
-				var cut bool
-				ls.MatchLabels, cut = capStringMap(raw, MaxSpecSummaryItems, maxSpecStringBytes)
-				if cut {
-					truncated = append(truncated, "specSummary.clusterSelector.matchLabels")
+				ls.MatchLabels.Total = len(raw)
+				keys := slices.Sorted(maps.Keys(raw))
+				for _, key := range keys[:min(len(keys), MaxSpecSummaryItems)] {
+					ls.MatchLabels.Items = append(ls.MatchLabels.Items, LabelMatch{Key: key, Value: truncateDiagnostic(raw[key], maxSpecStringBytes)})
 				}
 			}
 		}
 		exprCut := false
-		ls.MatchExpressions, ls.MatchExpressionsTotal = collectSpecMaps(nestedSlice(sel, "matchExpressions"), func(m map[string]any) (LabelSelectorRequirement, bool) {
-			var vals []string
+		ls.MatchExpressions = collectSpecMaps(nestedSlice(sel, "matchExpressions"), func(m map[string]any) (LabelSelectorRequirement, bool) {
+			var vals Page[string]
 			if rawVals := nestedStringSlice(m, "values"); len(rawVals) > 0 {
 				var cut bool
-				vals, cut = capStringSlice(rawVals, maxSelectorValues, maxSpecStringBytes)
+				vals.Items, cut = capStringSlice(rawVals, maxSelectorValues, maxSpecStringBytes)
+				vals.Total = len(rawVals)
 				exprCut = exprCut || cut
 			}
 			return LabelSelectorRequirement{
@@ -1160,29 +1159,22 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 				Values:   vals,
 			}, true
 		})
-		if exprCut || ls.MatchExpressionsTotal > len(ls.MatchExpressions) {
+		if exprCut {
 			truncated = append(truncated, "specSummary.clusterSelector.matchExpressions")
 		}
-		if len(ls.MatchLabels) > 0 || len(ls.MatchExpressions) > 0 {
+		if len(ls.MatchLabels.Items) > 0 || len(ls.MatchExpressions.Items) > 0 {
 			summary.ClusterSelector = &ls
 		}
 	}
 
-	summary.ClusterRefs, summary.ClusterRefsTotal = collectSpecMaps(nestedSlice(spec, "clusterRefs"), clusterRefFromMap)
-	if summary.ClusterRefsTotal > len(summary.ClusterRefs) {
-		truncated = append(truncated, "specSummary.clusterRefs")
-	}
+	summary.ClusterRefs = collectSpecMaps(nestedSlice(spec, "clusterRefs"), clusterRefFromMap)
 
 	if rawSetRefs := nestedStringSlice(spec, "setRefs"); len(rawSetRefs) > 0 {
-		summary.SetRefsTotal = len(rawSetRefs)
-		var cut bool
-		summary.SetRefs, cut = capStringSlice(rawSetRefs, MaxSpecSummaryItems, maxSpecStringBytes)
-		if cut {
-			truncated = append(truncated, "specSummary.setRefs")
-		}
+		summary.SetRefs.Total = len(rawSetRefs)
+		summary.SetRefs.Items, _ = capStringSlice(rawSetRefs, MaxSpecSummaryItems, maxSpecStringBytes)
 	}
 
-	summary.HelmCharts, summary.HelmChartsTotal = collectSpecMaps(nestedSlice(spec, "helmCharts"), func(m map[string]any) (HelmChartSummary, bool) {
+	summary.HelmCharts = collectSpecMaps(nestedSlice(spec, "helmCharts"), func(m map[string]any) (HelmChartSummary, bool) {
 		return HelmChartSummary{
 			RepositoryURL:    clipDiagnostic(redact, nestedString(m, "repositoryURL"), maxSpecStringBytes),
 			RepositoryName:   truncateDiagnostic(nestedString(m, "repositoryName"), maxSpecStringBytes),
@@ -1193,11 +1185,8 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 			HelmChartAction:  truncateDiagnostic(nestedString(m, "helmChartAction"), maxSpecStringBytes),
 		}, true
 	})
-	if summary.HelmChartsTotal > len(summary.HelmCharts) {
-		truncated = append(truncated, "specSummary.helmCharts")
-	}
 
-	summary.PolicyRefs, summary.PolicyRefsTotal = collectSpecMaps(nestedSlice(spec, "policyRefs"), func(m map[string]any) (PolicyRefSummary, bool) {
+	summary.PolicyRefs = collectSpecMaps(nestedSlice(spec, "policyRefs"), func(m map[string]any) (PolicyRefSummary, bool) {
 		return PolicyRefSummary{
 			Kind:           truncateDiagnostic(nestedString(m, "kind"), maxSpecStringBytes),
 			Namespace:      truncateDiagnostic(nestedString(m, "namespace"), maxSpecStringBytes),
@@ -1205,11 +1194,8 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 			DeploymentType: truncateDiagnostic(nestedString(m, "deploymentType"), maxSpecStringBytes),
 		}, true
 	})
-	if summary.PolicyRefsTotal > len(summary.PolicyRefs) {
-		truncated = append(truncated, "specSummary.policyRefs")
-	}
 
-	summary.KustomizationRefs, summary.KustomizationRefsTotal = collectSpecMaps(nestedSlice(spec, "kustomizationRefs"), func(m map[string]any) (KustomizationRefSummary, bool) {
+	summary.KustomizationRefs = collectSpecMaps(nestedSlice(spec, "kustomizationRefs"), func(m map[string]any) (KustomizationRefSummary, bool) {
 		return KustomizationRefSummary{
 			Kind:      truncateDiagnostic(nestedString(m, "kind"), maxSpecStringBytes),
 			Namespace: truncateDiagnostic(nestedString(m, "namespace"), maxSpecStringBytes),
@@ -1217,9 +1203,6 @@ func extractSpecSummary(profile *unstructured.Unstructured, redact func(string) 
 			Path:      truncateDiagnostic(nestedString(m, "path"), maxSpecStringBytes),
 		}, true
 	})
-	if summary.KustomizationRefsTotal > len(summary.KustomizationRefs) {
-		truncated = append(truncated, "specSummary.kustomizationRefs")
-	}
 
 	return summary, truncated
 }

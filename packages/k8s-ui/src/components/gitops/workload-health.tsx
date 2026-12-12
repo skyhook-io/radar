@@ -22,7 +22,7 @@ export type GitOpsWorkloadHealthReason =
 /**
  * Host-supplied workload health rollup (e.g. from Radar Hub) attached to a
  * GitOps board row (`GitOpsRow.workloadHealth`) or managed cluster row
- * (`SveltosRegistrationOverview.workloadHealth`).
+ * (`SveltosRegistrationRow.workloadHealth`).
  *
  * Badges render from `level` through `mapHealthToTone` / `StatusDot` / `Badge`
  * so all shared levels stay visually distinct (`unhealthy` red, `alert` orange,

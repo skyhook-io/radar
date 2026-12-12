@@ -11,7 +11,7 @@ import {
   sveltosClusterGitOpsPath,
   sveltosProfileGitOpsPath,
   type GitOpsOwnerRef,
-  type SveltosClusterRef,
+  type SveltosRef,
   type SveltosHostLink,
 } from '@skyhook-io/k8s-ui'
 import { useNavCustomization, type GitOpsDetailRouteTarget } from '../../context/NavCustomization'
@@ -22,12 +22,12 @@ export function gitOpsDetailPath(kind: string, namespace: string, name: string):
 }
 
 export function sveltosClusterLocation(
-  ref: Pick<SveltosClusterRef, 'group' | 'kind' | 'namespace' | 'name'>,
+  ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>,
   currentParams: URLSearchParams,
 ) {
-  const search = new URLSearchParams({ apiGroup: ref.group })
+  const search = new URLSearchParams({ apiGroup: ref.group ?? (ref.kind === 'Cluster' ? SVELTOS_CAPI_GROUP : SVELTOS_CLUSTER_GROUP) })
   if (currentParams.get('view') === 'clusters') copyClusterFilters(currentParams, search)
-  const pathname = gitOpsDetailPath(ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters', ref.namespace, ref.name)
+  const pathname = gitOpsDetailPath(ref.kind === 'Cluster' ? 'clusters' : 'sveltosclusters', ref.namespace ?? '', ref.name)
   return withCrossViewParams(`${pathname}?${search}`, currentParams.toString())
 }
 

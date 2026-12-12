@@ -647,18 +647,16 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 					PreviewState: sveltos.PlanPreviewChanges,
 					Summary:      "25 updates",
 					ActionCounts: &sveltos.PlanActionCounts{Update: 25},
-					Entries:      entries,
-					EntriesTotal: 25,
+					Entries:      sveltos.Page[sveltos.PlanEntry]{Items: entries, Total: 25},
 				},
-				Targets:      []sveltos.ClusterRef{{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%d", i)}},
-				TargetsTotal: 1,
+				Targets: sveltos.Page[sveltos.Ref]{Items: []sveltos.Ref{{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%d", i)}}, Total: 1},
 			}
 		}
 
 		// With default 64 KiB budget, fixed-size projection bounds diffs/entries/groups under 64 KiB.
 		ctxObj := projectSveltosProfileContext(sveltos.ProfileDetail{
-			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
-			PlanOverview:    groups,
+			ProfileSummary: sveltos.ProfileSummary{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
+			PlanOverview:   sveltos.Page[sveltos.PlanGroup]{Items: groups, Total: len(groups)},
 		})
 		wire, err := json.Marshal(ctxObj)
 		if err != nil {
@@ -667,9 +665,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wire) > mcpSveltosContextMaxBytes {
 			t.Fatalf("encoded profile context = %d bytes, exceeds budget %d", len(wire), mcpSveltosContextMaxBytes)
 		}
-		if !ctxObj.Partial || ctxObj.PlanOverviewTotal != 7 || len(ctxObj.PlanOverview) > mcpSveltosPlanGroupsLimit {
+		if !ctxObj.Partial || ctxObj.PlanOverview.Total != 7 || len(ctxObj.PlanOverview.Items) > mcpSveltosPlanGroupsLimit {
 			t.Fatalf("expected bounded sample with partial=true and total=7, got partial=%v groups=%d total=%d",
-				ctxObj.Partial, len(ctxObj.PlanOverview), ctxObj.PlanOverviewTotal)
+				ctxObj.Partial, len(ctxObj.PlanOverview.Items), ctxObj.PlanOverview.Total)
 		}
 
 		// With a tight budget (700 bytes), fallback drops secondary arrays while keeping totals and selectedTarget.
@@ -677,10 +675,10 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		mcpSveltosContextMaxBytes = 700
 		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
 		tight := projectSveltosProfileContext(sveltos.ProfileDetail{
-			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
-			PlanOverview:    groups,
+			ProfileSummary: sveltos.ProfileSummary{Kind: "ClusterProfile", Name: "big-dryrun", SyncMode: "DryRun"},
+			PlanOverview:   sveltos.Page[sveltos.PlanGroup]{Items: groups, Total: len(groups)},
 			SelectedTarget: &sveltos.SelectedTarget{
-				Ref:        sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-0"},
+				Ref:        sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-0"},
 				Membership: sveltos.MembershipActive,
 			},
 		})
@@ -691,28 +689,24 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireTight) > 700 {
 			t.Fatalf("tight encoded profile context = %d bytes, exceeds 700", len(wireTight))
 		}
-		if !tight.Partial || tight.PlanOverviewTotal != 7 || len(tight.PlanOverview) != 0 || tight.SelectedTarget == nil {
+		if !tight.Partial || tight.PlanOverview.Total != 7 || len(tight.PlanOverview.Items) != 0 || tight.SelectedTarget == nil {
 			t.Fatalf("tight budget fallback = partial:%v groups:%d total:%d selectedTarget:%v",
-				tight.Partial, len(tight.PlanOverview), tight.PlanOverviewTotal, tight.SelectedTarget)
+				tight.Partial, len(tight.PlanOverview.Items), tight.PlanOverview.Total, tight.SelectedTarget)
 		}
 	})
 
 	t.Run("cluster context falls back to bounded core on tight budget and preserves totals", func(t *testing.T) {
-		groups := make([]sveltos.AppliedGroup, 5)
+		groups := make([]sveltos.AppliedEvidence, 5)
 		for i := range 5 {
 			res := make([]sveltos.AppliedResource, 20)
 			for j := range 20 {
 				res[j] = sveltos.AppliedResource{
-					Group: "", Kind: "ConfigMap", Namespace: "apps",
-					Name: fmt.Sprintf("cfg-%d-%d-%s", i, j, strings.Repeat("x", 30)),
+					Ref: sveltos.Ref{Group: "", Kind: "ConfigMap", Namespace: "apps", Name: fmt.Sprintf("cfg-%d-%d-%s", i, j, strings.Repeat("x", 30))},
 				}
 			}
-			groups[i] = sveltos.AppliedGroup{
-				State:          sveltos.AppliedStateRecorded,
-				Kind:           "ClusterProfile",
-				Name:           fmt.Sprintf("prof-%d", i),
-				Resources:      res,
-				ResourcesTotal: 20,
+			groups[i] = sveltos.AppliedEvidence{
+				AppliedState: sveltos.AppliedStateRecorded, Profile: &sveltos.Ref{Kind: "ClusterProfile", Name: fmt.Sprintf("prof-%d", i)},
+				Resources: sveltos.Page[sveltos.AppliedResource]{Items: res, Total: 20},
 			}
 		}
 		prev := mcpSveltosContextMaxBytes
@@ -720,7 +714,7 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
 
 		ctxObj := projectSveltosClusterContext(sveltos.ClusterDetail{
-			Applied:      groups,
+			Applied:      sveltos.Page[sveltos.AppliedEvidence]{Items: groups, Total: len(groups)},
 			AppliedState: sveltos.AppliedStateRecorded,
 		})
 		wire, err := json.Marshal(ctxObj)
@@ -730,9 +724,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wire) > 1200 {
 			t.Fatalf("encoded cluster context = %d bytes, exceeds 1200", len(wire))
 		}
-		if !ctxObj.Partial || ctxObj.AppliedGroupsTotal != 5 || len(ctxObj.Applied) != 0 {
+		if !ctxObj.Partial || ctxObj.Applied.Total != 5 || len(ctxObj.Applied.Items) != 0 {
 			t.Fatalf("cluster context cap = partial:%v total:%d groups:%d",
-				ctxObj.Partial, ctxObj.AppliedGroupsTotal, len(ctxObj.Applied))
+				ctxObj.Partial, ctxObj.Applied.Total, len(ctxObj.Applied.Items))
 		}
 	})
 
@@ -740,18 +734,15 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		reason4K := strings.Repeat("failure detail ", 280) // > 4 KiB
 
 		// Cluster path: 20 profile rows carrying 4 KiB reasons (> 80 KiB raw).
-		clusterProfiles := make([]sveltos.ProfileOnCluster, 20)
+		clusterProfiles := make([]sveltos.ClusterProfileRow, 20)
 		for i := range 20 {
-			clusterProfiles[i] = sveltos.ProfileOnCluster{
-				Kind:   "ClusterProfile",
-				Name:   fmt.Sprintf("prof-%02d", i),
-				State:  sveltos.StateFailed,
-				Reason: reason4K,
+			clusterProfiles[i] = sveltos.ClusterProfileRow{
+				Profile:  sveltos.Ref{Kind: "ClusterProfile", Name: fmt.Sprintf("prof-%02d", i)},
+				Delivery: &sveltos.TargetSummary{State: sveltos.StateFailed, Reason: reason4K},
 			}
 		}
 		clusterCtx := projectSveltosClusterContext(sveltos.ClusterDetail{
-			Profiles:      clusterProfiles,
-			ProfilesTotal: 20,
+			Profiles: sveltos.Page[sveltos.ClusterProfileRow]{Items: clusterProfiles, Total: 20},
 		})
 		wireCluster, err := json.Marshal(clusterCtx)
 		if err != nil {
@@ -760,9 +751,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireCluster) > mcpSveltosContextMaxBytes {
 			t.Fatalf("cluster context with 20x4KiB reasons = %d bytes, exceeds %d", len(wireCluster), mcpSveltosContextMaxBytes)
 		}
-		if clusterCtx.ProfilesTotal != 20 || !clusterCtx.Partial || len(clusterCtx.Profiles[0].Reason) > mcpSveltosStringCap {
+		if clusterCtx.Profiles.Total != 20 || !clusterCtx.Partial || len(clusterCtx.Profiles.Items[0].Delivery.Reason) > mcpSveltosStringCap {
 			t.Fatalf("cluster context unexpected metadata: total=%d partial=%v reasonLen=%d",
-				clusterCtx.ProfilesTotal, clusterCtx.Partial, len(clusterCtx.Profiles[0].Reason))
+				clusterCtx.Profiles.Total, clusterCtx.Partial, len(clusterCtx.Profiles.Items[0].Delivery.Reason))
 		}
 
 		// Tight cluster budget drops profile rows and keeps ProfilesTotal.
@@ -770,8 +761,7 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		mcpSveltosContextMaxBytes = 1500
 		t.Cleanup(func() { mcpSveltosContextMaxBytes = prev })
 		clusterTight := projectSveltosClusterContext(sveltos.ClusterDetail{
-			Profiles:      clusterProfiles,
-			ProfilesTotal: 20,
+			Profiles: sveltos.Page[sveltos.ClusterProfileRow]{Items: clusterProfiles, Total: 20},
 		})
 		wireTightCluster, err := json.Marshal(clusterTight)
 		if err != nil {
@@ -780,9 +770,9 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireTightCluster) > 1500 {
 			t.Fatalf("tight cluster context = %d bytes, exceeds 1500", len(wireTightCluster))
 		}
-		if clusterTight.ProfilesTotal != 20 || !clusterTight.Partial || len(clusterTight.Profiles) != 0 {
+		if clusterTight.Profiles.Total != 20 || !clusterTight.Partial || len(clusterTight.Profiles.Items) != 0 {
 			t.Fatalf("tight cluster context = kept:%d total:%d partial:%v",
-				len(clusterTight.Profiles), clusterTight.ProfilesTotal, clusterTight.Partial)
+				len(clusterTight.Profiles.Items), clusterTight.Profiles.Total, clusterTight.Partial)
 		}
 		mcpSveltosContextMaxBytes = prev
 
@@ -791,28 +781,27 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		for i := range 20 {
 			targets[i] = sveltos.TargetDetail{
 				TargetSummary: sveltos.TargetSummary{
-					Ref:    sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%02d", i)},
+					Ref:    sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%02d", i)},
 					State:  sveltos.StateFailed,
 					Reason: reason4K,
 				},
 			}
 		}
-		cleanups := make([]sveltos.CleanupRecord, 300)
+		cleanups := make([]sveltos.TargetSummary, 300)
 		for i := range 300 {
-			cleanups[i] = sveltos.CleanupRecord{
-				Ref:    sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("old-%03d", i)},
+			cleanups[i] = sveltos.TargetSummary{
+				Ref:    sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("old-%03d", i)},
 				State:  sveltos.StateCleanup,
 				Reason: reason4K,
 			}
 		}
-		halted := make([]sveltos.ClusterRef, 800)
+		halted := make([]sveltos.Ref, 800)
 		for i := range 800 {
-			halted[i] = sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("halted-%03d", i)}
+			halted[i] = sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("halted-%03d", i)}
 		}
 		profCtx := projectSveltosProfileContext(sveltos.ProfileDetail{
-			ProfileOverview: sveltos.ProfileOverview{
-				Kind:     "ClusterProfile",
-				Name:     "noisy-prof",
+			ProfileSummary: sveltos.ProfileSummary{
+				Kind: "ClusterProfile", Name: "noisy-prof",
 				SyncMode: "Continuous",
 				Delivery: sveltos.DeliveryRollup{
 					Scope:           sveltos.DeliveryScopeAll,
@@ -826,9 +815,8 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 					Counts:          sveltos.DeliveryRollupCounts{Total: 20, Failed: 20},
 				},
 			},
-			Targets:      sveltos.TargetPage{Items: targets, Total: 20, Limit: 20},
-			Cleanup:      cleanups,
-			CleanupTotal: 300,
+			Targets: sveltos.Page[sveltos.TargetDetail]{Items: targets, Total: 20},
+			Cleanup: sveltos.Page[sveltos.TargetSummary]{Items: cleanups, Total: 300},
 		})
 		wireProf, err := json.Marshal(profCtx)
 		if err != nil {
@@ -837,26 +825,24 @@ func TestMCPSveltosContextEncodedSizeBudget(t *testing.T) {
 		if len(wireProf) > mcpSveltosContextMaxBytes {
 			t.Fatalf("profile context with 20x4KiB reasons + cleanup + halted = %d bytes, exceeds %d", len(wireProf), mcpSveltosContextMaxBytes)
 		}
-		if !profCtx.Partial || profCtx.CleanupTotal != 300 || len(profCtx.Cleanup) > mcpSveltosCleanupLimit || len(profCtx.Delivery.RolloutHaltedBy) > mcpSveltosTargetsLimit {
+		if !profCtx.Partial || profCtx.Cleanup.Total != 300 || len(profCtx.Cleanup.Items) > mcpSveltosCleanupLimit || len(profCtx.Delivery.RolloutHaltedBy) > mcpSveltosTargetsLimit {
 			t.Fatalf("expected bounded sample with partial=true, got partial=%v cleanupLen=%d cleanupTotal=%d haltedLen=%d",
-				profCtx.Partial, len(profCtx.Cleanup), profCtx.CleanupTotal, len(profCtx.Delivery.RolloutHaltedBy))
+				profCtx.Partial, len(profCtx.Cleanup.Items), profCtx.Cleanup.Total, len(profCtx.Delivery.RolloutHaltedBy))
 		}
 	})
 
 	t.Run("cluster context carries true applied total when REST omitted tail groups", func(t *testing.T) {
 		ctxObj := projectSveltosClusterContext(sveltos.ClusterDetail{
-			Applied: []sveltos.AppliedGroup{
-				{State: sveltos.AppliedStateRecorded, Kind: "ClusterProfile", Name: "p1"},
-				{State: sveltos.AppliedStateRecorded, Kind: "ClusterProfile", Name: "p2"},
-				{State: sveltos.AppliedStateRecorded, Kind: "ClusterProfile", Name: "p3"},
-			},
-			AppliedOmittedGroups: 7,
-			AppliedState:         sveltos.AppliedStateRecorded,
-			AppliedTruncated:     true,
+			Applied: sveltos.Page[sveltos.AppliedEvidence]{Items: []sveltos.AppliedEvidence{
+				{AppliedState: sveltos.AppliedStateRecorded, Profile: &sveltos.Ref{Kind: "ClusterProfile", Name: "p1"}},
+				{AppliedState: sveltos.AppliedStateRecorded, Profile: &sveltos.Ref{Kind: "ClusterProfile", Name: "p2"}},
+				{AppliedState: sveltos.AppliedStateRecorded, Profile: &sveltos.Ref{Kind: "ClusterProfile", Name: "p3"}},
+			}, Total: 10},
+			AppliedState: sveltos.AppliedStateRecorded,
 		})
-		if ctxObj.AppliedGroupsTotal != 10 || !ctxObj.Partial {
+		if ctxObj.Applied.Total != 10 || !ctxObj.Partial {
 			t.Fatalf("expected true AppliedGroupsTotal=10 and Partial=true, got total=%d partial=%v",
-				ctxObj.AppliedGroupsTotal, ctxObj.Partial)
+				ctxObj.Applied.Total, ctxObj.Partial)
 		}
 	})
 }
@@ -946,12 +932,12 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if prof.Delivery.Counts.Total != 0 {
 			t.Fatalf("Delivery.Counts.Total = %d, want 0", prof.Delivery.Counts.Total)
 		}
-		if len(prof.Targeting) != sveltos.MaxExplainTargets {
-			t.Fatalf("len(Targeting) = %d, want %d", len(prof.Targeting), sveltos.MaxExplainTargets)
+		if len(prof.Targeting.Items) != sveltos.MaxExplainTargets {
+			t.Fatalf("len(Targeting) = %d, want %d", len(prof.Targeting.Items), sveltos.MaxExplainTargets)
 		}
-		if prof.Targeting[0].Ref.Name != "spoke-00" || prof.Targeting[0].Verdict != sveltos.VerdictNoMatch ||
-			!strings.Contains(prof.Targeting[0].Reason, "cluster has env=demo") {
-			t.Fatalf("Targeting[0] = %+v", prof.Targeting[0])
+		if prof.Targeting.Items[0].Ref.Name != "spoke-00" || prof.Targeting.Items[0].Verdict != sveltos.VerdictNoMatch ||
+			!strings.Contains(prof.Targeting.Items[0].Reason, "cluster has env=demo") {
+			t.Fatalf("Targeting[0] = %+v", prof.Targeting.Items[0])
 		}
 		wire, err := json.Marshal(prof)
 		if err != nil {
@@ -986,10 +972,10 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 			t.Fatalf("missing sveltos cluster context: %s", tc.Text)
 		}
 		cl := resp.Sveltos.Cluster
-		if cl.TargetingDisagreementsTotal != 2 || len(cl.TargetingDisagreements) != 2 {
-			t.Fatalf("TargetingDisagreements = %+v (total=%d), want 2", cl.TargetingDisagreements, cl.TargetingDisagreementsTotal)
+		if cl.TargetingDisagreements.Total != 2 || len(cl.TargetingDisagreements.Items) != 2 {
+			t.Fatalf("TargetingDisagreements = %+v (total=%d), want 2", cl.TargetingDisagreements.Items, cl.TargetingDisagreements.Total)
 		}
-		names := []string{cl.TargetingDisagreements[0].Name, cl.TargetingDisagreements[1].Name}
+		names := []string{cl.TargetingDisagreements.Items[0].Profile.Name, cl.TargetingDisagreements.Items[1].Profile.Name}
 		if !strings.Contains(strings.Join(names, ","), "stale-recorded") || !strings.Contains(strings.Join(names, ","), "stale-unrecorded") {
 			t.Fatalf("unexpected disagreement profile names: %v", names)
 		}
@@ -1010,18 +996,18 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		bigTargeting := make([]sveltos.TargetExplanation, 10)
 		for i := range 10 {
 			bigTargeting[i] = sveltos.TargetExplanation{
-				Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%02d", i)},
+				Ref:      sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("spoke-%02d", i)},
 				Verdict:  sveltos.VerdictNoMatch,
 				Recorded: sveltos.RecordedNoMatch,
 				Reason:   strings.Repeat("selector mismatch detail ", 20),
-				Checks: []sveltos.TargetingCheck{
+				Checks: sveltos.Page[sveltos.TargetingCheck]{Items: []sveltos.TargetingCheck{
 					{Result: sveltos.VerdictNoMatch, Kind: "selector", Text: strings.Repeat("clause detail ", 20)},
-				},
+				}, Total: 1},
 			}
 		}
 		out := projectSveltosProfileContext(sveltos.ProfileDetail{
-			ProfileOverview: sveltos.ProfileOverview{Kind: "ClusterProfile", Name: "prod-only", SyncMode: "Continuous"},
-			Targeting:       bigTargeting,
+			ProfileSummary: sveltos.ProfileSummary{Kind: "ClusterProfile", Name: "prod-only", SyncMode: "Continuous"},
+			Targeting:      sveltos.Page[sveltos.TargetExplanation]{Items: bigTargeting, Total: len(bigTargeting)},
 		})
 		wire, err := json.Marshal(out)
 		if err != nil {
@@ -1030,9 +1016,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(wire) > 1000 {
 			t.Fatalf("tight profile context = %d bytes, exceeds 1000", len(wire))
 		}
-		if !out.Partial || out.TargetingTotal != 10 || len(out.Targeting) != 0 {
+		if !out.Partial || out.Targeting.Total != 10 || len(out.Targeting.Items) != 0 {
 			t.Fatalf("expected bounded-core fallback with partial=true and total=10, got partial=%v len=%d total=%d",
-				out.Partial, len(out.Targeting), out.TargetingTotal)
+				out.Partial, len(out.Targeting.Items), out.Targeting.Total)
 		}
 		if strings.Contains(string(wire), `"checks":null`) {
 			t.Fatalf("tight profile context serialized checks:null: %s", string(wire))
@@ -1088,9 +1074,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(wire) > mcpSveltosContextMaxBytes {
 			t.Fatalf("huge-zero MCP profile context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
 		}
-		if resp.Sveltos.Profile.TargetingTotal != sveltos.MaxExplainTargets || !resp.Sveltos.Profile.Partial {
+		if resp.Sveltos.Profile.Targeting.Total != sveltos.MaxExplainTargets || !resp.Sveltos.Profile.Partial {
 			t.Fatalf("huge-zero targetingTotal=%d partial=%v, want %d/true",
-				resp.Sveltos.Profile.TargetingTotal, resp.Sveltos.Profile.Partial, sveltos.MaxExplainTargets)
+				resp.Sveltos.Profile.Targeting.Total, resp.Sveltos.Profile.Partial, sveltos.MaxExplainTargets)
 		}
 		if strings.Contains(string(wire), `"checks":null`) {
 			t.Fatalf("huge-zero serialized checks:null")
@@ -1133,9 +1119,9 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if cl == nil {
 			t.Fatalf("missing cluster context: %s", tc.Text)
 		}
-		if cl.TargetingDisagreementsTotal != 201 || len(cl.TargetingDisagreements) != mcpSveltosDisagreementsLimit || !cl.Partial {
+		if cl.TargetingDisagreements.Total != 201 || len(cl.TargetingDisagreements.Items) != mcpSveltosDisagreementsLimit || !cl.Partial {
 			t.Fatalf("201 disagreements = total:%d len:%d partial:%v, want 201/%d/true",
-				cl.TargetingDisagreementsTotal, len(cl.TargetingDisagreements), cl.Partial, mcpSveltosDisagreementsLimit)
+				cl.TargetingDisagreements.Total, len(cl.TargetingDisagreements.Items), cl.Partial, mcpSveltosDisagreementsLimit)
 		}
 	})
 
@@ -1174,7 +1160,7 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		}})
 		detail, err := sveltos.BuildClusterDetail(sveltos.ClusterDetailInput{
 			Context:                      "mgmt",
-			Target:                       sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:                       sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:                 spoke,
 			ClusterProfiles:              cps,
 			ClusterProfilesRead:          allRead,
@@ -1186,12 +1172,12 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)
 		}
-		if !detail.ProfilesTruncated {
+		if !detail.Profiles.Truncated() {
 			t.Fatalf("expected ProfilesTruncated=true")
 		}
 		ctxOut := projectSveltosClusterContext(detail)
-		if ctxOut.TargetingDisagreementsTotal != 1 || len(ctxOut.TargetingDisagreements) != 1 || ctxOut.TargetingDisagreements[0].Name != "zzz-dropped-recorded" {
-			t.Fatalf("projected disagreements = %+v (total=%d), want zzz-dropped-recorded", ctxOut.TargetingDisagreements, ctxOut.TargetingDisagreementsTotal)
+		if ctxOut.TargetingDisagreements.Total != 1 || len(ctxOut.TargetingDisagreements.Items) != 1 || ctxOut.TargetingDisagreements.Items[0].Profile.Name != "zzz-dropped-recorded" {
+			t.Fatalf("projected disagreements = %+v (total=%d), want zzz-dropped-recorded", ctxOut.TargetingDisagreements.Items, ctxOut.TargetingDisagreements.Total)
 		}
 	})
 
@@ -1207,42 +1193,36 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		}
 		detail := sveltos.ClusterDetail{
 			Context: "mgmt",
-			Registration: sveltos.RegistrationOverview{
-				Ref: sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Registration: sveltos.RegistrationRow{
+				Ref: sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			},
 			AppliedState: sveltos.AppliedStateRecorded,
-			Applied: []sveltos.AppliedGroup{
+			Applied: sveltos.Page[sveltos.AppliedEvidence]{Items: []sveltos.AppliedEvidence{
 				{
-					State: sveltos.AppliedStateRecorded,
-					Kind:  "ClusterProfile",
-					Name:  "platform-base",
-					Resources: []sveltos.AppliedResource{
-						{Group: "apps", Kind: "Deployment", Namespace: "app", Name: "web"},
-					},
-					Charts: []sveltos.AppliedChart{
-						{ReleaseNamespace: "ingress", ReleaseName: "nginx", ChartVersion: "4.10.0"},
-					},
-					ResourcesTotal: 1,
-					ChartsTotal:    1,
+					AppliedState: sveltos.AppliedStateRecorded, Profile: &sveltos.Ref{Kind: "ClusterProfile", Name: "platform-base"},
+					Resources: sveltos.Page[sveltos.AppliedResource]{Items: []sveltos.AppliedResource{
+						{Ref: sveltos.Ref{Group: "apps", Kind: "Deployment", Namespace: "app", Name: "web"}},
+					}, Total: 1},
+					Charts: sveltos.Page[sveltos.AppliedChart]{Items: []sveltos.AppliedChart{
+						{StorageNamespace: "ingress", ReleaseName: "nginx", ChartVersion: "4.10.0"},
+					}, Total: 1},
 				},
-			},
-			TargetingDisagreements: []sveltos.NonTargetingProfile{
+			}, Total: 1},
+			TargetingDisagreements: sveltos.Page[sveltos.ClusterProfileRow]{Items: []sveltos.ClusterProfileRow{
 				{
-					Kind: "ClusterProfile",
-					Name: "huge-disagreement",
-					Explanation: sveltos.TargetExplanation{
-						Ref:          sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+					Profile: sveltos.Ref{Kind: "ClusterProfile", Name: "huge-disagreement"},
+					Explanation: &sveltos.TargetExplanation{
+						Ref:          sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 						Verdict:      sveltos.VerdictNoMatch,
 						Recorded:     sveltos.RecordedMatch,
 						Disagreement: true,
 						Reason:       "Selector does not match cluster",
-						Checks:       checks,
+						Checks:       sveltos.Page[sveltos.TargetingCheck]{Items: checks, Total: len(checks)},
 					},
 				},
-			},
-			TargetingDisagreementsTotal: 1,
+			}, Total: 1},
 		}
-		if raw := encodedJSONSize(detail.TargetingDisagreements); raw < 80*1024 {
+		if raw := encodedJSONSize(detail.TargetingDisagreements.Items); raw < 80*1024 {
 			t.Fatalf("test fixture disagreement = %d bytes, want >= 80 KiB", raw)
 		}
 
@@ -1254,75 +1234,72 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		if len(wire) > mcpSveltosContextMaxBytes {
 			t.Fatalf("cluster context = %d bytes, exceeds %d", len(wire), mcpSveltosContextMaxBytes)
 		}
-		if len(ctxOut.Applied) != 1 || len(ctxOut.Applied[0].Resources) != 1 || len(ctxOut.Applied[0].Charts) != 1 {
+		if len(ctxOut.Applied.Items) != 1 || len(ctxOut.Applied.Items[0].Resources.Items) != 1 || len(ctxOut.Applied.Items[0].Charts.Items) != 1 {
 			t.Fatalf("applied group was evicted/stripped by targeting disagreement: %+v", ctxOut.Applied)
 		}
-		if !ctxOut.Partial || ctxOut.TargetingDisagreementsTotal != 1 {
-			t.Fatalf("targeting disagreements metadata = total:%d partial:%v, want 1/true", ctxOut.TargetingDisagreementsTotal, ctxOut.Partial)
+		if !ctxOut.Partial || ctxOut.TargetingDisagreements.Total != 1 {
+			t.Fatalf("targeting disagreements metadata = total:%d partial:%v, want 1/true", ctxOut.TargetingDisagreements.Total, ctxOut.Partial)
 		}
-		if len(ctxOut.TargetingDisagreements) != 1 || len(ctxOut.TargetingDisagreements[0].Explanation.Checks) > mcpSveltosChecksLimit ||
-			ctxOut.TargetingDisagreements[0].Explanation.ChecksTotal != len(checks) || !ctxOut.TargetingDisagreements[0].Explanation.ChecksTruncated {
-			t.Fatalf("expected disagreement checks capped with count preserved, got %+v", ctxOut.TargetingDisagreements)
+		if len(ctxOut.TargetingDisagreements.Items) != 1 || len(ctxOut.TargetingDisagreements.Items[0].Explanation.Checks.Items) > mcpSveltosChecksLimit ||
+			ctxOut.TargetingDisagreements.Items[0].Explanation.Checks.Total != len(checks) || !ctxOut.TargetingDisagreements.Items[0].Explanation.Checks.Truncated() {
+			t.Fatalf("expected disagreement checks capped with count preserved, got %+v", ctxOut.TargetingDisagreements.Items)
 		}
 	})
 }
 
 func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
 	profileDetail := sveltos.ProfileDetail{
-		ProfileOverview: sveltos.ProfileOverview{
-			Kind:     "ClusterProfile",
-			Name:     "one-time-app",
+		ProfileSummary: sveltos.ProfileSummary{
+			Kind: "ClusterProfile", Name: "one-time-app",
 			SyncMode: "OneTime",
 		},
 		SpecSummary: sveltos.SpecSummary{
 			StopMatchingBehavior: "LeavePolicies",
 		},
-		Targets: sveltos.TargetPage{
+		Targets: sveltos.Page[sveltos.TargetDetail]{
 			Items: []sveltos.TargetDetail{
 				{
 					TargetSummary: sveltos.TargetSummary{
-						Ref:      sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
-						State:    sveltos.StateCleanup,
-						Cleaning: true,
+						Ref:                  sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+						State:                sveltos.StateCleanup,
+						Cleaning:             true,
+						StopMatchingBehavior: "WithdrawPolicies",
 					},
-					StopMatchingBehavior: "WithdrawPolicies",
-					Features:             []sveltos.FeatureDetail{},
+					TargetDiagnostics: sveltos.TargetDiagnostics{Features: []sveltos.FeatureDetail{}},
 				},
 			},
 			Total: 1,
-			Limit: 50,
 		},
-		Cleanup: []sveltos.CleanupRecord{
+		Cleanup: sveltos.Page[sveltos.TargetSummary]{Items: []sveltos.TargetSummary{
 			{
-				Ref:                  sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"},
-				SummaryRef:           sveltos.ObjectRef{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-b"},
+				Ref:                  sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"},
+				SummaryRef:           &sveltos.Ref{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-b"},
 				Unmatched:            true,
 				State:                sveltos.StateCleanup,
 				Cleaning:             true,
 				StopMatchingBehavior: "WithdrawPolicies",
 			},
 			{
-				Ref:        sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-c"},
-				SummaryRef: sveltos.ObjectRef{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-c"},
+				Ref:        sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-c"},
+				SummaryRef: &sveltos.Ref{Namespace: "fleet", Name: "one-time-app-sveltos-spoke-c"},
 				Unmatched:  true,
 				State:      sveltos.StateCleanup,
 				Cleaning:   true,
 			},
-		},
-		CleanupTotal: 2,
+		}, Total: 2},
 	}
 
 	profCtx := projectSveltosProfileContext(profileDetail)
-	if profCtx.StopMatchingBehavior != "LeavePolicies" {
-		t.Fatalf("profile context StopMatchingBehavior = %q, want LeavePolicies", profCtx.StopMatchingBehavior)
+	if profCtx.SpecSummary.StopMatchingBehavior != "LeavePolicies" {
+		t.Fatalf("profile context StopMatchingBehavior = %q, want LeavePolicies", profCtx.SpecSummary.StopMatchingBehavior)
 	}
-	if len(profCtx.Targets) != 1 || profCtx.Targets[0].StopMatchingBehavior != "WithdrawPolicies" {
-		t.Fatalf("profile context Targets = %+v, want per-target WithdrawPolicies", profCtx.Targets)
+	if len(profCtx.Targets.Items) != 1 || profCtx.Targets.Items[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("profile context Targets = %+v, want per-target WithdrawPolicies", profCtx.Targets.Items)
 	}
-	if len(profCtx.Cleanup) != 2 || profCtx.Cleanup[0].StopMatchingBehavior != "WithdrawPolicies" || profCtx.Cleanup[1].StopMatchingBehavior != "" {
-		t.Fatalf("profile context Cleanup = %+v, want [WithdrawPolicies, empty]", profCtx.Cleanup)
+	if len(profCtx.Cleanup.Items) != 2 || profCtx.Cleanup.Items[0].StopMatchingBehavior != "WithdrawPolicies" || profCtx.Cleanup.Items[1].StopMatchingBehavior != "" {
+		t.Fatalf("profile context Cleanup = %+v, want [WithdrawPolicies, empty]", profCtx.Cleanup.Items)
 	}
-	rawAbsent, err := json.Marshal(profCtx.Cleanup[1])
+	rawAbsent, err := json.Marshal(profCtx.Cleanup.Items[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1331,22 +1308,22 @@ func TestSveltosMCPPerTargetStopMatchingBehavior(t *testing.T) {
 	}
 
 	clusterCtx := projectSveltosClusterContext(sveltos.ClusterDetail{
-		Registration: sveltos.RegistrationOverview{
-			Ref: sveltos.ClusterRef{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Registration: sveltos.RegistrationRow{
+			Ref: sveltos.Ref{Group: sveltos.ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		},
-		Profiles: []sveltos.ProfileOnCluster{
+		Profiles: sveltos.Page[sveltos.ClusterProfileRow]{Items: []sveltos.ClusterProfileRow{
 			{
-				Kind:                 "ClusterProfile",
-				Name:                 "one-time-app",
-				State:                sveltos.StateCleanup,
-				Cleaning:             true,
+				Profile: sveltos.Ref{Kind: "ClusterProfile", Name: "one-time-app"},
+				Delivery: &sveltos.TargetSummary{
+					State:    sveltos.StateCleanup,
+					Cleaning: true,
+				},
 				StopMatchingBehavior: "WithdrawPolicies",
 			},
-		},
-		ProfilesTotal: 1,
+		}, Total: 1},
 	})
-	if len(clusterCtx.Profiles) != 1 || clusterCtx.Profiles[0].StopMatchingBehavior != "WithdrawPolicies" {
-		t.Fatalf("cluster context Profiles = %+v, want per-target WithdrawPolicies", clusterCtx.Profiles)
+	if len(clusterCtx.Profiles.Items) != 1 || clusterCtx.Profiles.Items[0].StopMatchingBehavior != "WithdrawPolicies" {
+		t.Fatalf("cluster context Profiles = %+v, want per-target WithdrawPolicies", clusterCtx.Profiles.Items)
 	}
 }
 
@@ -1403,19 +1380,19 @@ func TestSveltosDiagnoseDoesNotInterceptCAPIClusterWithoutSveltos(t *testing.T) 
 }
 
 func TestSveltosProfileListIssueSync(t *testing.T) {
-	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Failed: 3}}}); got != "3 target(s) failed delivery" {
+	if got := sveltosProfileListIssue(sveltos.ProfileSummary{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Failed: 3}}}); got != "3 target(s) failed delivery" {
 		t.Fatalf("failed targets issue = %q", got)
 	}
-	if got := sveltosProfileListIssue(sveltos.ProfileOverview{
+	if got := sveltosProfileListIssue(sveltos.ProfileSummary{
 		Delivery: sveltos.DeliveryRollup{
 			Warnings:        []sveltos.DeliveryWarning{sveltos.WarningRolloutHalted},
-			RolloutHaltedBy: []sveltos.ClusterRef{{Namespace: "fleet", Name: "spoke-1"}},
+			RolloutHaltedBy: []sveltos.Ref{{Namespace: "fleet", Name: "spoke-1"}},
 			Counts:          sveltos.DeliveryRollupCounts{Failed: 1},
 		},
 	}); got != "rollout halted" {
 		t.Fatalf("halted rollout issue = %q", got)
 	}
-	if got := sveltosProfileListIssue(sveltos.ProfileOverview{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Delivered: 3}}}); got != "" {
+	if got := sveltosProfileListIssue(sveltos.ProfileSummary{Delivery: sveltos.DeliveryRollup{Counts: sveltos.DeliveryRollupCounts{Delivered: 3}}}); got != "" {
 		t.Fatalf("healthy profile issue = %q, want empty", got)
 	}
 }

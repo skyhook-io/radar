@@ -95,7 +95,7 @@ func TestReadRegistrationConnection(t *testing.T) {
 				}
 				if facts.Cluster.Disconnected != got.Disconnected ||
 					facts.Cluster.ConnectionStatus != got.ConnectionStatus ||
-					facts.Cluster.FailureMessage != got.Reason ||
+					facts.Cluster.Reason != got.Reason ||
 					(facts.Cluster.Ready == nil) != (got.Ready == nil) ||
 					(facts.Cluster.Ready != nil && *facts.Cluster.Ready != *got.Ready) {
 					t.Fatalf("DescribeObject cluster verdict %+v diverged from ReadRegistrationConnection %+v", facts.Cluster, got)
@@ -158,10 +158,10 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ov.Registrations) != 2 ||
-		ov.Registrations[0].Delivery == nil || ov.Registrations[0].Delivery.Breakdown != rows[0].Delivery.Breakdown ||
-		ov.Registrations[1].Delivery == nil || ov.Registrations[1].Delivery.Breakdown != rows[1].Delivery.Breakdown {
-		t.Fatalf("overview registrations diverged from BuildClusterRows: %+v vs %+v", ov.Registrations, rows)
+	if len(ov.Registrations.Items) != 2 ||
+		ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Breakdown != rows[0].Delivery.Breakdown ||
+		ov.Registrations.Items[1].Delivery == nil || ov.Registrations.Items[1].Delivery.Breakdown != rows[1].Delivery.Breakdown {
+		t.Fatalf("overview registrations diverged from BuildClusterRows: %+v vs %+v", ov.Registrations.Items, rows)
 	}
 	// IncludeDestinations alone omits rollups.
 	ovDestOnly, err := BuildOverview(OverviewInput{
@@ -175,8 +175,8 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ovDestOnly.Registrations[0].Delivery != nil || ovDestOnly.Registrations[0].ProfileCount != 0 {
-		t.Fatalf("destinations-only overview should omit rollups: %+v", ovDestOnly.Registrations[0])
+	if ovDestOnly.Registrations.Items[0].Delivery != nil || ovDestOnly.Registrations.Items[0].ProfileCount != 0 {
+		t.Fatalf("destinations-only overview should omit rollups: %+v", ovDestOnly.Registrations.Items[0])
 	}
 
 	// BuildClusterDetail for spoke-a and spoke-b matches worst-first profile ordering and reasons.
@@ -194,20 +194,20 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail(spoke-a): %v", err)
 	}
-	if len(spokeADetail.Profiles) < 3 {
-		t.Fatalf("spoke-a profiles = %+v", spokeADetail.Profiles)
+	if len(spokeADetail.Profiles.Items) < 3 {
+		t.Fatalf("spoke-a profiles = %+v", spokeADetail.Profiles.Items)
 	}
 	wantA := [][2]string{{"canary-config", string(StateFailed)}, {"tier1-observability", string(StateFailed)}, {"podinfo-rival", string(StateConflict)}}
 	for i, w := range wantA {
-		if spokeADetail.Profiles[i].Name != w[0] || string(spokeADetail.Profiles[i].State) != w[1] {
-			t.Fatalf("spoke-a profile[%d] = %s/%s, want %s/%s", i, spokeADetail.Profiles[i].Name, spokeADetail.Profiles[i].State, w[0], w[1])
+		if spokeADetail.Profiles.Items[i].Profile.Name != w[0] || string(spokeADetail.Profiles.Items[i].Delivery.State) != w[1] {
+			t.Fatalf("spoke-a profile[%d] = %s/%s, want %s/%s", i, spokeADetail.Profiles.Items[i].Profile.Name, spokeADetail.Profiles.Items[i].Delivery.State, w[0], w[1])
 		}
 	}
-	if !strings.Contains(spokeADetail.Profiles[0].Reason, "health check 'canary-ready'") {
-		t.Fatalf("spoke-a canary-config reason = %q", spokeADetail.Profiles[0].Reason)
+	if !strings.Contains(spokeADetail.Profiles.Items[0].Delivery.Reason, "health check 'canary-ready'") {
+		t.Fatalf("spoke-a canary-config reason = %q", spokeADetail.Profiles.Items[0].Delivery.Reason)
 	}
-	if !strings.Contains(spokeADetail.Profiles[2].Reason, "ClusterSummary podinfo-sveltos-spoke-a managing it") {
-		t.Fatalf("spoke-a podinfo-rival reason = %q", spokeADetail.Profiles[2].Reason)
+	if !strings.Contains(spokeADetail.Profiles.Items[2].Delivery.Reason, "ClusterSummary podinfo-sveltos-spoke-a managing it") {
+		t.Fatalf("spoke-a podinfo-rival reason = %q", spokeADetail.Profiles.Items[2].Delivery.Reason)
 	}
 
 	spokeBDetail, err := BuildClusterDetail(ClusterDetailInput{
@@ -224,16 +224,16 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail(spoke-b): %v", err)
 	}
-	if len(spokeBDetail.Profiles) < 2 ||
-		spokeBDetail.Profiles[0].Name != "podinfo" || spokeBDetail.Profiles[0].State != StateFailed ||
-		spokeBDetail.Profiles[1].Name != "podinfo-monitoring" || spokeBDetail.Profiles[1].State != StateBlocked {
-		t.Fatalf("spoke-b top profiles = %+v", spokeBDetail.Profiles[:min(3, len(spokeBDetail.Profiles))])
+	if len(spokeBDetail.Profiles.Items) < 2 ||
+		spokeBDetail.Profiles.Items[0].Profile.Name != "podinfo" || spokeBDetail.Profiles.Items[0].Delivery.State != StateFailed ||
+		spokeBDetail.Profiles.Items[1].Profile.Name != "podinfo-monitoring" || spokeBDetail.Profiles.Items[1].Delivery.State != StateBlocked {
+		t.Fatalf("spoke-b top profiles = %+v", spokeBDetail.Profiles.Items[:min(3, len(spokeBDetail.Profiles.Items))])
 	}
-	if !strings.Contains(spokeBDetail.Profiles[0].Reason, "99.0.0") {
-		t.Fatalf("spoke-b podinfo reason = %q", spokeBDetail.Profiles[0].Reason)
+	if !strings.Contains(spokeBDetail.Profiles.Items[0].Delivery.Reason, "99.0.0") {
+		t.Fatalf("spoke-b podinfo reason = %q", spokeBDetail.Profiles.Items[0].Delivery.Reason)
 	}
-	if !strings.Contains(spokeBDetail.Profiles[1].Reason, "podinfo is a dependency") {
-		t.Fatalf("spoke-b podinfo-monitoring reason = %q", spokeBDetail.Profiles[1].Reason)
+	if !strings.Contains(spokeBDetail.Profiles.Items[1].Delivery.Reason, "podinfo is a dependency") {
+		t.Fatalf("spoke-b podinfo-monitoring reason = %q", spokeBDetail.Profiles.Items[1].Delivery.Reason)
 	}
 }
 
@@ -396,7 +396,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 		if len(rows) != 2 {
 			t.Fatalf("len(rows) = %d, want 2", len(rows))
 		}
-		var foundMissing, foundReg *RegistrationOverview
+		var foundMissing, foundReg *RegistrationRow
 		for i := range rows {
 			switch rows[i].Ref.Name {
 			case "missing":
@@ -417,7 +417,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 	allNS := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
 	cpComplete := ScopeRead{Complete: true, ClusterComplete: true}
-	target := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	target := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 
 	t.Run("caps excessive labels with envelopeTruncated and packs profiles within byte budget", func(t *testing.T) {
 		labels := make(map[string]any, MaxEnvelopeLabels+10)
@@ -472,9 +472,9 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 		if len(detail.EnvelopeTruncated) != 1 || detail.EnvelopeTruncated[0] != "registration.labels" {
 			t.Fatalf("envelopeTruncated = %v", detail.EnvelopeTruncated)
 		}
-		if !detail.ProfilesTruncated || !detail.Partial || detail.ProfilesTotal != 80 || len(detail.Profiles) == 0 || len(detail.Profiles) >= 80 {
+		if !detail.Profiles.Truncated() || !detail.Partial || detail.Profiles.Total != 80 || len(detail.Profiles.Items) == 0 || len(detail.Profiles.Items) >= 80 {
 			t.Fatalf("truncation metadata = truncated:%v partial:%v total:%d packed:%d",
-				detail.ProfilesTruncated, detail.Partial, detail.ProfilesTotal, len(detail.Profiles))
+				detail.Profiles.Truncated(), detail.Partial, detail.Profiles.Total, len(detail.Profiles.Items))
 		}
 	})
 
@@ -517,7 +517,7 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 		}}
 		detail, err := BuildClusterDetail(ClusterDetailInput{
 			Context:             "ctx",
-			Target:              ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "workload-1"},
+			Target:              Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "workload-1"},
 			Registration:        capi,
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        allNS,
@@ -532,7 +532,7 @@ func TestBuildClusterDetailBudgetTruncationAndCAPI(t *testing.T) {
 		if !detail.Registration.Paused || detail.Registration.Labels["env"] != "prod" || detail.Registration.Ref.UID != "capi-uid-1" {
 			t.Fatalf("CAPI metadata not preserved: %+v", detail.Registration)
 		}
-		if detail.Profiles == nil || len(detail.Profiles) != 0 || detail.Registration.Delivery == nil || detail.Registration.Delivery.Bucket != DeliveryBucketNoTargets {
+		if detail.Profiles.Items == nil || len(detail.Profiles.Items) != 0 || detail.Registration.Delivery == nil || detail.Registration.Delivery.Bucket != DeliveryBucketNoTargets {
 			t.Fatalf("CAPI empty profiles = %+v", detail)
 		}
 	})
@@ -612,7 +612,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 
 	detail, err := BuildClusterDetail(ClusterDetailInput{
 		Context:             "ctx",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		RegistrationState:   RegistrationUnreadable,
 		ClusterProfiles:     []*unstructured.Unstructured{pausedCP},
 		Profiles:            []*unstructured.Unstructured{pausedSameNS, pausedOtherNS},
@@ -687,14 +687,14 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	if len(wire)+1 > budget {
 		t.Fatalf("overview JSON + newline = %d bytes, exceeds budget %d", len(wire)+1, budget)
 	}
-	if !ov.Truncated || !ov.RegistrationsTruncated || !ov.Partial {
-		t.Fatalf("expected both profiles and registrations truncated: truncated=%v regsTruncated=%v partial=%v", ov.Truncated, ov.RegistrationsTruncated, ov.Partial)
+	if !(ov.Profiles.Truncated() || ov.Registrations.Truncated()) || !ov.Registrations.Truncated() || !ov.Partial {
+		t.Fatalf("expected both profiles and registrations truncated: truncated=%v regsTruncated=%v partial=%v", (ov.Profiles.Truncated() || ov.Registrations.Truncated()), ov.Registrations.Truncated(), ov.Partial)
 	}
-	if len(ov.Profiles) == 0 || len(ov.Profiles) >= len(manyCPs) {
-		t.Fatalf("profiles packed = %d of %d, want partial non-zero share", len(ov.Profiles), len(manyCPs))
+	if len(ov.Profiles.Items) == 0 || len(ov.Profiles.Items) >= len(manyCPs) {
+		t.Fatalf("profiles packed = %d of %d, want partial non-zero share", len(ov.Profiles.Items), len(manyCPs))
 	}
-	if len(ov.Registrations) == 0 || len(ov.Registrations) >= len(manySCs) || ov.RegistrationsPage == nil || ov.RegistrationsPage.Total != len(manySCs) {
-		t.Fatalf("registrations packed = %d (page %+v), want partial non-zero share out of %d", len(ov.Registrations), ov.RegistrationsPage, len(manySCs))
+	if len(ov.Registrations.Items) == 0 || len(ov.Registrations.Items) >= len(manySCs) || ov.Registrations.Items == nil || ov.Registrations.Total != len(manySCs) {
+		t.Fatalf("registrations packed = %d (page %+v), want partial non-zero share out of %d", len(ov.Registrations.Items), ov.Registrations.Items, len(manySCs))
 	}
 
 	// Few registrations with huge profiles: registrations keep 100% of rows while profiles truncate.
@@ -714,9 +714,9 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ovFewRegs.Registrations) != 2 || ovFewRegs.RegistrationsTruncated || !ovFewRegs.Truncated {
+	if len(ovFewRegs.Registrations.Items) != 2 || ovFewRegs.Registrations.Truncated() || !(ovFewRegs.Profiles.Truncated() || ovFewRegs.Registrations.Truncated()) {
 		t.Fatalf("few registrations should not be truncated when profiles overflow: regs=%d regsTruncated=%v truncated=%v",
-			len(ovFewRegs.Registrations), ovFewRegs.RegistrationsTruncated, ovFewRegs.Truncated)
+			len(ovFewRegs.Registrations.Items), ovFewRegs.Registrations.Truncated(), (ovFewRegs.Profiles.Truncated() || ovFewRegs.Registrations.Truncated()))
 	}
 
 	// An oversized first registration row is skipped so later rows still pack while setting RegistrationsTruncated.
@@ -816,7 +816,7 @@ func TestReadRegistrationRedactsConnectionStatusAndVersion(t *testing.T) {
 	if strings.Contains(facts.Cluster.KubernetesVersion, "secret-ver") || !strings.Contains(facts.Cluster.KubernetesVersion, "[REDACTED]") {
 		t.Fatalf("KubernetesVersion not redacted: %q", facts.Cluster.KubernetesVersion)
 	}
-	if strings.Contains(facts.Cluster.FailureMessage, "secret-msg") || !strings.Contains(facts.Cluster.FailureMessage, "[REDACTED]") {
-		t.Fatalf("FailureMessage not redacted: %q", facts.Cluster.FailureMessage)
+	if strings.Contains(facts.Cluster.Reason, "secret-msg") || !strings.Contains(facts.Cluster.Reason, "[REDACTED]") {
+		t.Fatalf("FailureMessage not redacted: %q", facts.Cluster.Reason)
 	}
 }

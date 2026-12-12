@@ -57,8 +57,8 @@ func TestExplainTargeting(t *testing.T) {
 	cps, _, summaries, clusters, clusterSets := loadWhyFixture(t)
 	spokeA := findUnstructured(t, clusters, "spoke-a")
 	spokeB := findUnstructured(t, clusters, "spoke-b")
-	refA := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
-	refB := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
+	refA := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	refB := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 	baseProfile := func(spec, status map[string]any) *unstructured.Unstructured {
 		obj := map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1",
@@ -88,8 +88,8 @@ func TestExplainTargeting(t *testing.T) {
 			t.Fatalf("got = %+v", got)
 		}
 		wantCheck := TargetingCheck{Result: VerdictMatch, Kind: "selector", Key: "region", Text: "Selector region Exists · cluster has region=us-east-1"}
-		if !slices.Contains(got.Checks, wantCheck) {
-			t.Fatalf("checks %+v missing %+v", got.Checks, wantCheck)
+		if !slices.Contains(got.Checks.Items, wantCheck) {
+			t.Fatalf("checks %+v missing %+v", got.Checks.Items, wantCheck)
 		}
 	})
 
@@ -225,8 +225,8 @@ func TestExplainTargeting(t *testing.T) {
 				if got.Verdict != VerdictUnknown || got.Reason != invalidSelectorReason {
 					t.Fatalf("got verdict=%q reason=%q, want unknown / %q", got.Verdict, got.Reason, invalidSelectorReason)
 				}
-				if len(got.Checks) == 0 || got.Checks[0].Text != tc.expectCheck {
-					t.Fatalf("checks = %+v, want first check %q", got.Checks, tc.expectCheck)
+				if len(got.Checks.Items) == 0 || got.Checks.Items[0].Text != tc.expectCheck {
+					t.Fatalf("checks = %+v, want first check %q", got.Checks.Items, tc.expectCheck)
 				}
 			})
 		}
@@ -302,7 +302,7 @@ func TestExplainTargeting(t *testing.T) {
 		if got := ExplainTargeting(TargetingInput{Profile: p, Cluster: refA, Registration: unready, SiblingProfilesRead: clusterScopeRead}); got.Verdict != VerdictMatch {
 			t.Fatalf("explicit match on unready = %+v", got)
 		}
-		capiSame := ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "spoke-a"}
+		capiSame := Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "spoke-a"}
 		if got := ExplainTargeting(TargetingInput{Profile: p, Cluster: capiSame, SiblingProfilesRead: clusterScopeRead}); got.Verdict != VerdictUnknown {
 			t.Fatalf("capi ref with selector + unread reg = %+v", got)
 		}
@@ -346,7 +346,7 @@ func TestExplainTargeting(t *testing.T) {
 		if got := ExplainTargeting(TargetingInput{Profile: prof, Cluster: refA, Sets: []*unstructured.Unstructured{fleetSet}, SiblingProfilesRead: fleetScopeRead}); got.Verdict != VerdictMatch {
 			t.Fatalf("same-ns set = %+v", got)
 		}
-		outsideRef := ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "other", Name: "spoke-a"}
+		outsideRef := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "other", Name: "spoke-a"}
 		profWithOutside := prof.DeepCopy()
 		profWithOutside.Object["spec"] = map[string]any{
 			"clusterRefs": []any{
@@ -416,7 +416,7 @@ func TestExplainTargeting(t *testing.T) {
 			SiblingProfilesRead: clusterScopeRead,
 		})
 		if gotDisagree.Verdict != VerdictMatch || !gotDisagree.Disagreement ||
-			!slices.ContainsFunc(gotDisagree.Checks, func(c TargetingCheck) bool {
+			!slices.ContainsFunc(gotDisagree.Checks.Items, func(c TargetingCheck) bool {
 				return strings.Contains(c.Text, "--auto-deploy-dependencies=false")
 			}) {
 			t.Fatalf("unrecorded reverse dependsOn = %+v, want match + disagreement + flag caveat", gotDisagree)
@@ -524,7 +524,7 @@ func TestExplainTargeting(t *testing.T) {
 	})
 
 	t.Run("Cluster API v1beta2 initialization, onboarding annotation, and CAPI paused annotation", func(t *testing.T) {
-		capiRef := ClusterRef{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi"}
+		capiRef := Ref{Group: CAPIGroup, Kind: "Cluster", Namespace: "fleet", Name: "capi"}
 		mkCAPI := func(apiVer string, status map[string]any, anns map[string]any) *unstructured.Unstructured {
 			meta := map[string]any{
 				"name":      "capi",
@@ -549,7 +549,7 @@ func TestExplainTargeting(t *testing.T) {
 		// and flags disagreement with a --capi-onboard-annotation caveat when unrecorded.
 		gotMatch := ExplainTargeting(TargetingInput{Profile: p, Cluster: capiRef, Registration: reg, SiblingProfilesRead: clusterScopeRead})
 		if gotMatch.Verdict != VerdictMatch || !gotMatch.ClusterPaused || !gotMatch.Disagreement ||
-			!slices.ContainsFunc(gotMatch.Checks, func(c TargetingCheck) bool {
+			!slices.ContainsFunc(gotMatch.Checks.Items, func(c TargetingCheck) bool {
 				return strings.Contains(c.Text, "--capi-onboard-annotation")
 			}) {
 			t.Fatalf("capi match + disagreement + paused annotation = %+v", gotMatch)
@@ -622,7 +622,7 @@ func TestExplainTargeting(t *testing.T) {
 		if strings.Contains(got.Reason, "secret-token") || strings.Contains(got.Reason, "secret-value") {
 			t.Fatalf("unredacted reason: %q", got.Reason)
 		}
-		for _, c := range got.Checks {
+		for _, c := range got.Checks.Items {
 			if strings.Contains(c.Text, "secret-token") || strings.Contains(c.Text, "secret-value") {
 				t.Fatalf("unredacted check: %+v", c)
 			}
@@ -655,7 +655,7 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	detail, err := BuildClusterDetail(ClusterDetailInput{
 		Context:             "mgmt",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		Registration:        spokeA,
 		ClusterProfiles:     []*unstructured.Unstructured{cpNoMatch, cpUnknown, cpDisagree},
 		ClusterProfilesRead: allRead,
@@ -667,19 +667,19 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail: %v", err)
 	}
-	if detail.NonTargeting.Total != 3 || len(detail.NonTargeting.Items) != 2 || !detail.NonTargeting.HasMore || detail.NonTargeting.NextOffset == nil || *detail.NonTargeting.NextOffset != 2 {
-		t.Fatalf("unexpected pagination: total=%d len=%d hasMore=%v next=%v", detail.NonTargeting.Total, len(detail.NonTargeting.Items), detail.NonTargeting.HasMore, detail.NonTargeting.NextOffset)
+	if detail.NonTargeting.Total != 3 || len(detail.NonTargeting.Items) != 2 || (detail.NonTargeting.NextCursor == "") || detail.NonTargeting.NextCursor != "2" {
+		t.Fatalf("unexpected pagination: total=%d len=%d hasMore=%v next=%v", detail.NonTargeting.Total, len(detail.NonTargeting.Items), (detail.NonTargeting.NextCursor != ""), detail.NonTargeting.NextCursor)
 	}
-	if detail.NonTargeting.Items[0].Name != "z-disagree" || !detail.NonTargeting.Items[0].Explanation.Disagreement {
+	if detail.NonTargeting.Items[0].Profile.Name != "z-disagree" || !detail.NonTargeting.Items[0].Explanation.Disagreement {
 		t.Fatalf("expected disagreement first, got %+v", detail.NonTargeting.Items[0])
 	}
-	if detail.NonTargeting.Items[1].Name != "m-unknown" || detail.NonTargeting.Items[1].Explanation.Verdict != VerdictUnknown {
+	if detail.NonTargeting.Items[1].Profile.Name != "m-unknown" || detail.NonTargeting.Items[1].Explanation.Verdict != VerdictUnknown {
 		t.Fatalf("expected unknown second, got %+v", detail.NonTargeting.Items[1])
 	}
 
 	page2, err := BuildClusterDetail(ClusterDetailInput{
 		Context:             "mgmt",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		Registration:        spokeA,
 		ClusterProfiles:     []*unstructured.Unstructured{cpNoMatch, cpUnknown, cpDisagree},
 		ClusterProfilesRead: allRead,
@@ -692,13 +692,13 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail page2: %v", err)
 	}
-	if len(page2.NonTargeting.Items) != 1 || page2.NonTargeting.Items[0].Name != "a-nomatch" || page2.NonTargeting.HasMore {
+	if len(page2.NonTargeting.Items) != 1 || page2.NonTargeting.Items[0].Profile.Name != "a-nomatch" || (page2.NonTargeting.NextCursor != "") {
 		t.Fatalf("unexpected page2: %+v", page2.NonTargeting.Items)
 	}
 
 	filtered, err := BuildClusterDetail(ClusterDetailInput{
 		Context:             "mgmt",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		Registration:        spokeA,
 		ClusterProfiles:     []*unstructured.Unstructured{cpNoMatch, cpUnknown, cpDisagree},
 		ClusterProfilesRead: allRead,
@@ -710,7 +710,7 @@ func TestBuildClusterDetailNonTargetingOrderingAndPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClusterDetail filtered: %v", err)
 	}
-	if filtered.NonTargeting.Total != 1 || len(filtered.NonTargeting.Items) != 1 || filtered.NonTargeting.Items[0].Name != "a-nomatch" {
+	if filtered.NonTargeting.Total != 1 || len(filtered.NonTargeting.Items) != 1 || filtered.NonTargeting.Items[0].Profile.Name != "a-nomatch" {
 		t.Fatalf("unexpected filtered: %+v", filtered.NonTargeting.Items)
 	}
 }
@@ -759,7 +759,7 @@ func TestBuildClusterDetailNonTargetingLinearDeps1000x10(t *testing.T) {
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	detail, visits, err := buildClusterDetail(ClusterDetailInput{
 		Context:             "mgmt",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		Registration:        spokeA,
 		ClusterProfiles:     cps,
 		ClusterProfilesRead: allRead,
@@ -808,7 +808,7 @@ func BenchmarkBuildClusterDetailNonTargeting1000x10(b *testing.B) {
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	in := ClusterDetailInput{
 		Context:             "mgmt",
-		Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+		Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 		Registration:        spokeA,
 		ClusterProfiles:     cps,
 		ClusterProfilesRead: allRead,
@@ -871,8 +871,8 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildProfileDetail with 10x3000 checks failed: %v", err)
 		}
-		if detail.TargetingTotal != MaxExplainTargets || !detail.TargetingTruncated {
-			t.Fatalf("expected TargetingTotal=%d and TargetingTruncated=true, got total=%d trunc=%v", MaxExplainTargets, detail.TargetingTotal, detail.TargetingTruncated)
+		if detail.Targeting.Total != MaxExplainTargets || !detail.Targeting.Truncated() {
+			t.Fatalf("expected TargetingTotal=%d and TargetingTruncated=true, got total=%d trunc=%v", MaxExplainTargets, detail.Targeting.Total, detail.Targeting.Truncated())
 		}
 		wire, err := json.Marshal(detail)
 		if err != nil {
@@ -884,8 +884,8 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if strings.Contains(string(wire), `"checks":null`) {
 			t.Fatalf("checks serialized as null")
 		}
-		for _, exp := range detail.Targeting {
-			if !exp.ChecksTruncated || exp.ChecksTotal < 3000 {
+		for _, exp := range detail.Targeting.Items {
+			if !exp.Checks.Truncated() || exp.Checks.Total < 3000 {
 				t.Fatalf("expected truncated checks with ChecksTotal>=3000, got %+v", exp)
 			}
 		}
@@ -913,9 +913,9 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildProfileDetail under tight budget (%d) failed: %v", tightBudget, err)
 		}
-		if tight.TargetingTotal != MaxExplainTargets || !tight.TargetingTruncated || len(tight.Targeting) >= MaxExplainTargets {
+		if tight.Targeting.Total != MaxExplainTargets || !tight.Targeting.Truncated() || len(tight.Targeting.Items) >= MaxExplainTargets {
 			t.Fatalf("tight TargetingTotal=%d len=%d TargetingTruncated=%v, want %d/<%d/true",
-				tight.TargetingTotal, len(tight.Targeting), tight.TargetingTruncated, MaxExplainTargets, MaxExplainTargets)
+				tight.Targeting.Total, len(tight.Targeting.Items), tight.Targeting.Truncated(), MaxExplainTargets, MaxExplainTargets)
 		}
 		tightWire, _ := json.Marshal(tight)
 		if len(tightWire) > tightBudget {
@@ -1027,7 +1027,7 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		if pinned.SelectedTarget == nil || pinned.SelectedTarget.Membership != MembershipActive || pinned.SelectedTarget.Target == nil || pinned.SelectedTarget.Target.Ref.Name != "pinned-spoke" {
 			t.Fatalf("expected SelectedTarget active pinned-spoke, got %+v", pinned.SelectedTarget)
 		}
-		if !pinned.TargetingTruncated {
+		if !pinned.Targeting.Truncated() {
 			t.Fatalf("expected TargetingTruncated=true when reserving space for pinnedTarget")
 		}
 		wire, _ := json.Marshal(pinned)
@@ -1070,7 +1070,7 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 
 		detail, err := BuildClusterDetail(ClusterDetailInput{
 			Context:             "mgmt",
-			Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:        spokeA,
 			ClusterProfiles:     cps,
 			ClusterProfilesRead: allRead,
@@ -1086,8 +1086,8 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 			t.Fatalf("expected dropped first non-targeting row (total=1 partial=true len=0), got total=%d partial=%v len=%d",
 				detail.NonTargeting.Total, detail.Partial, len(detail.NonTargeting.Items))
 		}
-		if detail.NonTargeting.HasMore || detail.NonTargeting.NextOffset != nil {
-			t.Fatalf("single omitted row should not loop with continuation, got hasMore=%v nextOffset=%v", detail.NonTargeting.HasMore, detail.NonTargeting.NextOffset)
+		if detail.NonTargeting.NextCursor != "" {
+			t.Fatalf("single omitted row should not loop with continuation, got hasMore=%v nextOffset=%v", (detail.NonTargeting.NextCursor != ""), detail.NonTargeting.NextCursor)
 		}
 		wire, _ := json.Marshal(detail)
 		if len(wire)+1 > MinByteBudget {
@@ -1109,7 +1109,7 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 		}})
 		detailMore, err := BuildClusterDetail(ClusterDetailInput{
 			Context:             "mgmt",
-			Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:        spokeA,
 			ClusterProfiles:     cpsWithMore,
 			ClusterProfilesRead: allRead,
@@ -1122,10 +1122,10 @@ func TestTargetingBudgetsNeverBreakProfileOrClusterResponses(t *testing.T) {
 			t.Fatalf("BuildClusterDetail with trailing non-targeting row: %v", err)
 		}
 		if detailMore.NonTargeting.Total != 2 || len(detailMore.NonTargeting.Items) != 0 ||
-			!detailMore.Partial || !detailMore.NonTargeting.HasMore || detailMore.NonTargeting.NextOffset == nil || *detailMore.NonTargeting.NextOffset != 1 {
+			!detailMore.Partial || (detailMore.NonTargeting.NextCursor == "") || detailMore.NonTargeting.NextCursor != "1" {
 			t.Fatalf("empty page with remaining profiles = total:%d len:%d partial:%v hasMore:%v next:%v, want 2/0/true/true/1",
 				detailMore.NonTargeting.Total, len(detailMore.NonTargeting.Items),
-				detailMore.Partial, detailMore.NonTargeting.HasMore, detailMore.NonTargeting.NextOffset)
+				detailMore.Partial, (detailMore.NonTargeting.NextCursor != ""), detailMore.NonTargeting.NextCursor)
 		}
 		wireMore, _ := json.Marshal(detailMore)
 		if len(wireMore)+1 > MinByteBudget {
@@ -1155,7 +1155,7 @@ func TestBuildClusterDetailPrePackingDisagreementsAndLowerBound(t *testing.T) {
 		}
 		detail, err := BuildClusterDetail(ClusterDetailInput{
 			Context:                      "mgmt",
-			Target:                       ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:                       Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:                 spokeA,
 			ClusterProfiles:              cps,
 			ClusterProfilesRead:          allRead,
@@ -1168,11 +1168,11 @@ func TestBuildClusterDetailPrePackingDisagreementsAndLowerBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)
 		}
-		if detail.TargetingDisagreementsTotal != 201 || len(detail.TargetingDisagreements) != MaxExplainTargets ||
-			!detail.TargetingDisagreementsTruncated || detail.TargetingDisagreementsTotalIsLowerBound {
+		if detail.TargetingDisagreements.Total != 201 || len(detail.TargetingDisagreements.Items) != MaxExplainTargets ||
+			!detail.TargetingDisagreements.Truncated() || detail.TargetingDisagreementsTotalIsLowerBound {
 			t.Fatalf("got total=%d len=%d trunc=%v lowerBound=%v, want 201/%d/true/false",
-				detail.TargetingDisagreementsTotal, len(detail.TargetingDisagreements),
-				detail.TargetingDisagreementsTruncated, detail.TargetingDisagreementsTotalIsLowerBound, MaxExplainTargets)
+				detail.TargetingDisagreements.Total, len(detail.TargetingDisagreements.Items),
+				detail.TargetingDisagreements.Truncated(), detail.TargetingDisagreementsTotalIsLowerBound, MaxExplainTargets)
 		}
 	})
 
@@ -1205,7 +1205,7 @@ func TestBuildClusterDetailPrePackingDisagreementsAndLowerBound(t *testing.T) {
 		}})
 		detail, err := BuildClusterDetail(ClusterDetailInput{
 			Context:                      "mgmt",
-			Target:                       ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:                       Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:                 spokeA,
 			ClusterProfiles:              cps,
 			ClusterProfilesRead:          allRead,
@@ -1217,23 +1217,23 @@ func TestBuildClusterDetailPrePackingDisagreementsAndLowerBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)
 		}
-		if !detail.ProfilesTruncated {
-			t.Fatalf("expected ProfilesTruncated=true to exercise dropped-row path, got len=%d/%d", len(detail.Profiles), detail.ProfilesTotal)
+		if !detail.Profiles.Truncated() {
+			t.Fatalf("expected ProfilesTruncated=true to exercise dropped-row path, got len=%d/%d", len(detail.Profiles.Items), detail.Profiles.Total)
 		}
-		for _, p := range detail.Profiles {
-			if p.Name == "zzz-dropped-disagreement" {
+		for _, p := range detail.Profiles.Items {
+			if p.Profile.Name == "zzz-dropped-disagreement" {
 				t.Fatalf("expected zzz-dropped-disagreement to be dropped from Profiles")
 			}
 		}
-		if detail.TargetingDisagreementsTotal != 1 || len(detail.TargetingDisagreements) != 1 || detail.TargetingDisagreements[0].Name != "zzz-dropped-disagreement" {
-			t.Fatalf("disagreements = %+v (total=%d), want zzz-dropped-disagreement", detail.TargetingDisagreements, detail.TargetingDisagreementsTotal)
+		if detail.TargetingDisagreements.Total != 1 || len(detail.TargetingDisagreements.Items) != 1 || detail.TargetingDisagreements.Items[0].Profile.Name != "zzz-dropped-disagreement" {
+			t.Fatalf("disagreements = %+v (total=%d), want zzz-dropped-disagreement", detail.TargetingDisagreements.Items, detail.TargetingDisagreements.Total)
 		}
 	})
 
 	t.Run("incomplete input marks TargetingDisagreementsTotalIsLowerBound", func(t *testing.T) {
 		detail, err := BuildClusterDetail(ClusterDetailInput{
 			Context:                      "mgmt",
-			Target:                       ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:                       Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:                 spokeA,
 			ClusterProfilesRead:          allRead,
 			ProfilesRead:                 ScopeRead{}, // incomplete
@@ -1301,13 +1301,13 @@ func TestBuildProfileDetailExplainCandidatesExcludesFullMatchingClusters(t *test
 	if len(detail.Targets.Items) != 0 || detail.Targets.Total != 0 {
 		t.Fatalf("ExplainCandidatesOnly built targets len=%d total=%d, want 0/0", len(detail.Targets.Items), detail.Targets.Total)
 	}
-	if detail.ExplainCandidatesTotal != 2 || len(detail.ExplainCandidates) != 2 {
-		t.Fatalf("ExplainCandidates = %+v (total=%d), want only unmatched-alpha and unmatched-beta", detail.ExplainCandidates, detail.ExplainCandidatesTotal)
+	if detail.ExplainCandidates.Total != 2 || len(detail.ExplainCandidates.Items) != 2 {
+		t.Fatalf("ExplainCandidates = %+v (total=%d), want only unmatched-alpha and unmatched-beta", detail.ExplainCandidates.Items, detail.ExplainCandidates.Total)
 	}
-	if detail.ExplainCandidates[0].Name != "unmatched-alpha" || detail.ExplainCandidates[1].Name != "unmatched-beta" {
-		t.Fatalf("ExplainCandidates names = %+v", detail.ExplainCandidates)
+	if detail.ExplainCandidates.Items[0].Name != "unmatched-alpha" || detail.ExplainCandidates.Items[1].Name != "unmatched-beta" {
+		t.Fatalf("ExplainCandidates names = %+v", detail.ExplainCandidates.Items)
 	}
-	for _, c := range detail.ExplainCandidates {
+	for _, c := range detail.ExplainCandidates.Items {
 		if c.UID != "" {
 			t.Fatalf("expected names-only candidate without UID, got %+v", c)
 		}
@@ -1332,9 +1332,9 @@ func TestBuildProfileDetailExplainCandidatesExcludesFullMatchingClusters(t *test
 	if err != nil {
 		t.Fatalf("BuildProfileDetail limit=1: %v", err)
 	}
-	if top1.ExplainCandidatesTotal != 3 || !top1.ExplainCandidatesTruncated || len(top1.ExplainCandidates) != 1 ||
-		top1.ExplainCandidates[0].Namespace != "east" || top1.ExplainCandidates[0].Name != "prod-a" {
+	if top1.ExplainCandidates.Total != 3 || !top1.ExplainCandidates.Truncated() || len(top1.ExplainCandidates.Items) != 1 ||
+		top1.ExplainCandidates.Items[0].Namespace != "east" || top1.ExplainCandidates.Items[0].Name != "prod-a" {
 		t.Fatalf("limit=1 explainCandidates = %+v (total=%d trunc=%v), want [east/prod-a] total=3 trunc=true",
-			top1.ExplainCandidates, top1.ExplainCandidatesTotal, top1.ExplainCandidatesTruncated)
+			top1.ExplainCandidates.Items, top1.ExplainCandidates.Total, top1.ExplainCandidates.Truncated())
 	}
 }

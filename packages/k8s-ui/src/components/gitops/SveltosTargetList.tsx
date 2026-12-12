@@ -18,9 +18,9 @@ import {
   sveltosDeliveryCountForState,
   sveltosRolloutWaitingSentence,
   sveltosTargetParam,
-  type SveltosCleanupRecord,
-  type SveltosClusterRef,
-  type SveltosDeliveryCounts,
+  type SveltosTargetSummary,
+  type SveltosRef,
+  type SveltosProfileDetail,
   type SveltosRowTargetState,
   type SveltosSelectedTarget,
   type SveltosTargetDetail,
@@ -49,16 +49,16 @@ export function SveltosTargetBadge({ state }: { state: SveltosRowTargetState }) 
   return <Badge severity={tone.badge}>{label}</Badge>
 }
 
-function cleanupRecordKey(record: SveltosCleanupRecord): string {
-  return record.summaryRef.uid || `${record.summaryRef.namespace ?? ''}/${record.summaryRef.name}`
+function cleanupRecordKey(record: SveltosTargetSummary): string {
+  return record.summaryRef!.uid || `${record.summaryRef!.namespace ?? ''}/${record.summaryRef!.name}`
 }
 
 export interface SveltosTargetListProps {
   targets: SveltosTargetDetail[]
   targetsTotal?: number
-  counts?: SveltosDeliveryCounts
+  counts?: SveltosProfileDetail['stateCounts']
   countsLowerBound?: boolean
-  cleanup?: SveltosCleanupRecord[]
+  cleanup?: SveltosTargetSummary[]
   cleanupTotal?: number
   cleanupTruncated?: boolean
   removalPreviews?: SveltosTargetDetail[]
@@ -71,7 +71,7 @@ export interface SveltosTargetListProps {
   selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
-  rolloutHaltedBy?: SveltosClusterRef[]
+  rolloutHaltedBy?: SveltosRef[]
   paused: boolean
   loading?: boolean
   hasMore?: boolean
@@ -85,7 +85,7 @@ export interface SveltosTargetListProps {
   stateFilter?: SveltosTargetState
   onStateFilterChange?: (state: SveltosTargetState | undefined) => void
   /** The target's name, linked to the cluster wherever the host can take the user. */
-  renderTarget: (ref: SveltosClusterRef, target?: SveltosTargetDetail) => ReactNode
+  renderTarget: (ref: SveltosRef, target?: SveltosTargetDetail) => ReactNode
   /** Extra per-target context shown when the row is expanded, e.g. how the host matched it. */
   renderTargetDetails?: (target: SveltosTargetDetail) => ReactNode
   /** Rollout, plan and applied-object evidence shown when a target row is expanded. */
@@ -93,7 +93,7 @@ export interface SveltosTargetListProps {
   /** Optional link/renderer for an active target's ClusterSummary (when summaryRef is present). */
   renderTargetSummary?: (target: SveltosTargetDetail) => ReactNode
   /** Optional link/renderer for a cleanup record's ClusterSummary. */
-  renderCleanupSummary?: (record: SveltosCleanupRecord) => ReactNode
+  renderCleanupSummary?: (record: SveltosTargetSummary) => ReactNode
   /** Optional card heading rendered above the cluster list (e.g. "Per-cluster plans"). */
   heading?: string
   /** Optional control placed on the right of the target toolbar row (e.g. "Explain targeting"). */
@@ -104,7 +104,7 @@ export interface SveltosTargetListProps {
   missingSelectedAction?: ReactNode
   /** "namespace/name" (or "capi:namespace/name") of a target to open and reveal. */
   selected?: string
-  onOpenDependency?: (profile: string, target: SveltosClusterRef) => void
+  onOpenDependency?: (profile: string, target: SveltosRef) => void
 }
 
 export function SveltosTargetList({
@@ -244,7 +244,9 @@ export function SveltosTargetList({
     return byState
   }, [counts, targets])
 
-  const fleetTotal = counts?.total ?? targetsTotal ?? targets.length
+  const fleetTotal = counts
+    ? Object.values(counts).reduce((total, count) => total + count, 0)
+    : targetsTotal ?? targets.length
   const filtering = query !== '' || stateFilter !== undefined
   const canFilter = Boolean(onQueryChange || onStateFilterChange)
   const filterable = canFilter && (fleetTotal > FILTER_THRESHOLD || filtering)
@@ -633,8 +635,9 @@ export function SveltosTargetList({
                 {effectiveCleanup.map(record => {
                   const recordKey = cleanupRecordKey(record)
                   const isPinned = Boolean(pinnedCleanupKey && pinnedCleanupKey === recordKey)
-                  const stateTone = SVELTOS_STATE_TONE[record.state] ?? SVELTOS_STATE_TONE.cleanup
-                  const stateLabel = SVELTOS_STATE_LABEL[record.state] ?? record.state
+                  const recordedState = record.recordedState ?? record.state
+                  const stateTone = SVELTOS_STATE_TONE[recordedState] ?? SVELTOS_STATE_TONE.cleanup
+                  const stateLabel = SVELTOS_STATE_LABEL[recordedState] ?? recordedState
                   const cleanupNote = sveltosActiveCleanupBehaviorLabel(record)
                   return (
                     <li key={recordKey} className={clsx('space-y-1.5 p-3', isPinned && 'bg-theme-hover/40')}>
@@ -642,7 +645,7 @@ export function SveltosTargetList({
                         {renderTarget(record.ref)}
                         {record.unmatched && <Badge severity="neutral">No longer matched</Badge>}
                         {record.cleaning && <Badge severity="warning">Cleaning up</Badge>}
-                        {record.state !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
+                        {recordedState !== 'cleanup' && <Badge severity={stateTone.badge}>{stateLabel}</Badge>}
                         {renderCleanupSummary && <span className="text-xs font-normal text-theme-text-secondary">{renderCleanupSummary(record)}</span>}
                       </div>
                       {cleanupNote && (

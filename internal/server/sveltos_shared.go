@@ -704,7 +704,7 @@ func ReadSveltosClustersRollup(
 	requested []string,
 	setLimit int,
 	redact func(string) string,
-) (rows []sveltos.RegistrationOverview, relatedCoverage map[string]*resourceapi.Coverage, changed bool) {
+) (rows []sveltos.RegistrationRow, relatedCoverage map[string]*resourceapi.Coverage, changed bool) {
 	var cpRead, pRead sveltosKindRead
 	var wg errgroup.Group
 	wg.Go(func() error {
@@ -805,7 +805,7 @@ func ReadSveltosClustersRollup(
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		return nil, nil, true
 	}
-	return ov.Registrations, relatedCoverage, false
+	return ov.Registrations.Items, relatedCoverage, false
 }
 
 // SveltosClusterRegistrationRead carries the registration object read result
@@ -886,7 +886,7 @@ func ReadSveltosClusterDetailWithOptions(
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.ClusterRef,
+	target sveltos.Ref,
 	registration SveltosClusterRegistrationRead,
 	setLimit int,
 	redact func(string) string,

@@ -144,7 +144,7 @@ type diagnoseResponse struct {
 	GitOpsDiagnosis *gitopsDiagnosis `json:"gitopsDiagnosis,omitempty"`
 	// Sveltos holds derived delivery context for Sveltos ClusterProfile, Profile,
 	// and ClusterSummary diagnoses.
-	Sveltos *diagnoseSveltos `json:"sveltos,omitempty"`
+	Sveltos *resourcecontext.SveltosContext `json:"sveltos,omitempty"`
 	// RunningCode and ConfigRevision are get_resource's cache-only summary of
 	// the commits the containers run and the GitOps revision last deployed,
 	// for the diagnosed workload or, for a Pod, the workload that owns it.

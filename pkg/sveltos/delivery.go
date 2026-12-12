@@ -40,13 +40,14 @@ type Delivery struct {
 	Worst                  TargetState
 	BoardState             TargetState
 	DeliveryLabel          string
-	Counts                 DeliveryCounts
-	RolloutHaltedBy        []ClusterRef
+	Counts                 DeliveryRollupCounts
+	StateCounts            map[TargetState]int
+	RolloutHaltedBy        []Ref
 	DriftTargets           int
 	HasDrift               bool
 	LastApplied            string
 	Targets                []TargetDelivery
-	Cleanup                []CleanupRecord
+	Cleanup                []TargetSummary
 	HasClusterPausedTarget bool
 	HasNonRetriableFailure bool
 }
@@ -105,7 +106,7 @@ func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*un
 	if profile == nil {
 		return Delivery{
 			Targets: []TargetDelivery{},
-			Cleanup: []CleanupRecord{},
+			Cleanup: []TargetSummary{},
 		}
 	}
 	var ownedReports map[TargetKey]*unstructured.Unstructured
@@ -150,14 +151,14 @@ func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructure
 	return owned
 }
 
-func registrationReadActive(ref ClusterRef, scRead, capiRead ScopeRead) bool {
+func registrationReadActive(ref Ref, scRead, capiRead ScopeRead) bool {
 	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
 		return capiRead.Complete || capiRead.Covers != nil
 	}
 	return scRead.Complete || scRead.Covers != nil
 }
 
-func registrationScopeCovers(ref ClusterRef, scRead, capiRead ScopeRead) bool {
+func registrationScopeCovers(ref Ref, scRead, capiRead ScopeRead) bool {
 	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
 		if capiRead.Covers == nil && !capiRead.Complete {
 			return true
@@ -206,12 +207,12 @@ func readDeliveryIndexed(
 
 	membership := SelectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
 
-	cleanup := make([]CleanupRecord, 0, len(membership.Cleanup))
+	cleanup := make([]TargetSummary, 0, len(membership.Cleanup))
 	for _, cm := range membership.Cleanup {
 		cleanup = append(cleanup, evaluateCleanupRecord(profile, profileSpec, dryRun, cm.Ref, cm.Summary, cm.ProfileFailure, cm.Unmatched, cm.Cleaning, redact))
 	}
 
-	slices.SortFunc(cleanup, func(a, b CleanupRecord) int {
+	slices.SortFunc(cleanup, func(a, b TargetSummary) int {
 		return cmp.Or(
 			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
 			cmp.Compare(a.Ref.Name, b.Ref.Name),
@@ -220,10 +221,11 @@ func readDeliveryIndexed(
 		)
 	})
 
-	counts := DeliveryCounts{
+	counts := DeliveryRollupCounts{
 		Total:   len(membership.Active) + len(membership.RemovalPreviews),
 		Cleanup: len(cleanup),
 	}
+	stateCounts := make(map[TargetState]int)
 	wave := parseRolloutWaveForScope(profile, callerAllowed)
 	waveSummariesCovered := wave.allUpdatingNamespacesCovered(read)
 
@@ -290,7 +292,7 @@ func readDeliveryIndexed(
 		slotEligible := waveProvable && nsCovered && targetRegistrationEligible(reg, summary)
 		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, m.Registration.UIDMismatch, regAbsent, regUnavailable, ref, summary, report, pf, read, redact)
 		if td.Detail.State != StateCleanup {
-			incrementStateCount(&counts, td.Detail.State)
+			stateCounts[td.Detail.State]++
 		}
 		if td.Detail.HasDrift {
 			hasDrift = true
@@ -309,12 +311,11 @@ func readDeliveryIndexed(
 		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
 		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, false, false, false, ref, summary, report, "", read, redact)
 		if td.Detail.State != StateCleanup {
-			incrementStateCount(&counts, td.Detail.State)
+			stateCounts[td.Detail.State]++
 		}
 		lastApplied = latestTimestamp(lastApplied, td.Detail.LastApplied)
 		rows = append(rows, td)
 	}
-	counts.Attention = counts.Failed + counts.Conflict + counts.WouldConflict
 
 	slices.SortFunc(rows, func(a, b TargetDelivery) int {
 		return cmp.Or(
@@ -325,8 +326,8 @@ func readDeliveryIndexed(
 		)
 	})
 
-	var rolloutHaltedBy []ClusterRef
-	if waveProvable && counts.Waiting > 0 {
+	var rolloutHaltedBy []Ref
+	if waveProvable && stateCounts[StateWaiting] > 0 {
 		waveStates := make(map[TargetKey]TargetState, len(wave.updating))
 		for _, r := range rows {
 			nk := normalizeTargetKey(r.Detail.Ref.Key())
@@ -334,7 +335,7 @@ func readDeliveryIndexed(
 				waveStates[nk] = r.Detail.State
 			}
 		}
-		var haltedWave []ClusterRef
+		var haltedWave []Ref
 		var hasFailed, hasConflict bool
 		for _, uRef := range wave.updating {
 			st := waveStates[normalizeTargetKey(uRef.Key())]
@@ -350,7 +351,7 @@ func readDeliveryIndexed(
 			}
 		}
 		if len(haltedWave) == len(wave.updating) {
-			slices.SortFunc(haltedWave, func(a, b ClusterRef) int {
+			slices.SortFunc(haltedWave, func(a, b Ref) int {
 				return cmp.Or(
 					cmp.Compare(a.Namespace, b.Namespace),
 					cmp.Compare(a.Name, b.Name),
@@ -382,7 +383,11 @@ func readDeliveryIndexed(
 		boardState = StateDryRun
 	}
 
-	label := buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial, counts)
+	counts.Delivered = stateCounts[StateDelivered]
+	counts.Waiting = stateCounts[StateWaiting]
+	counts.Failed = stateCounts[StateFailed] + stateCounts[StateConflict]
+	counts.WouldConflict = stateCounts[StateWouldConflict]
+	label := buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial, counts, stateCounts)
 
 	return Delivery{
 		SyncMode: syncMode,
@@ -397,6 +402,7 @@ func readDeliveryIndexed(
 		BoardState:             boardState,
 		DeliveryLabel:          label,
 		Counts:                 counts,
+		StateCounts:            stateCounts,
 		RolloutHaltedBy:        rolloutHaltedBy,
 		DriftTargets:           driftTargets,
 		HasDrift:               hasDrift,
@@ -416,7 +422,7 @@ func evaluateTarget(
 	waitingReason string,
 	slotEligible bool,
 	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical, staleRegistration, regAbsent, regUnavailable bool,
-	ref ClusterRef,
+	ref Ref,
 	summary *unstructured.Unstructured,
 	report *unstructured.Unstructured,
 	profileFailure string,
@@ -424,9 +430,10 @@ func evaluateTarget(
 	redact func(string) string,
 ) TargetDelivery {
 	if summaryHistorical {
-		var summaryRef *ObjectRef
+		var summaryRef *Ref
 		if summary != nil {
-			summaryRef = &ObjectRef{
+			summaryRef = &Ref{
+				Group: ConfigGroup, Kind: "ClusterSummary",
 				Namespace: summary.GetNamespace(),
 				Name:      summary.GetName(),
 				UID:       string(summary.GetUID()),
@@ -451,6 +458,9 @@ func evaluateTarget(
 		}
 		return TargetDelivery{
 			Detail: TargetDetail{
+				TargetDiagnostics: TargetDiagnostics{
+					Features: []FeatureDetail{},
+				},
 				TargetSummary: TargetSummary{
 					Ref:               ref,
 					State:             state,
@@ -462,7 +472,6 @@ func evaluateTarget(
 				},
 				ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
 				ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
-				Features:                               []FeatureDetail{},
 			},
 			Summary:        summary,
 			NeedsAttention: profileFailure != "",
@@ -514,10 +523,11 @@ func evaluateTarget(
 	var rawDeps string
 	var summarySuspension, clusterPausedReason, summaryStopMatchingBehavior string
 	var summaryModeNote *ModeNoteInfo
-	var summaryRef *ObjectRef
+	var summaryRef *Ref
 	if summary != nil {
 		rawDeps = strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
-		summaryRef = &ObjectRef{
+		summaryRef = &Ref{
+			Group: ConfigGroup, Kind: "ClusterSummary",
 			Namespace: summary.GetNamespace(),
 			Name:      summary.GetName(),
 			UID:       string(summary.GetUID()),
@@ -563,35 +573,40 @@ func evaluateTarget(
 	driftReconciled := hasDrift && allDriftReconciled
 
 	detail := TargetDetail{
-		TargetSummary: TargetSummary{
-			Ref:             ref,
-			State:           state,
-			Cleaning:        cleaning,
-			Unmatched:       dryRunRemoval,
-			Reason:          reason,
-			RolloutPosition: position,
-			HasDrift:        hasDrift,
-			DriftReconciled: driftReconciled,
-			LastApplied:     targetLastApplied,
-			LastAttemptTime: targetLastAttempt,
-			SummaryRef:      summaryRef,
-			HelmTargets:     HelmTargets(profile, summary),
+		TargetDiagnostics: TargetDiagnostics{
+			PendingFeatures: pendingFeatures,
+			ModeNote:        summaryModeNote,
+			Dependencies:    clipDiagnostic(redact, deps, MaxDiagnosticBytes),
+			Features:        featureDetails,
+			HelmReleases:    helmDetails,
 		},
-		SummaryPaused:                          summaryPaused,
-		SummarySuspension:                      clipDiagnostic(redact, summarySuspension, MaxDiagnosticBytes),
-		PendingFeatures:                        pendingFeatures,
-		HasNonRetriableFailure:                 targetNonRetriable,
-		ClusterPausedReason:                    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
-		ModeNote:                               summaryModeNote,
-		StopMatchingBehavior:                   summaryStopMatchingBehavior,
+		TargetSummary: TargetSummary{
+			StopMatchingBehavior: summaryStopMatchingBehavior,
+			Ref:                  ref,
+			State:                state,
+			Cleaning:             cleaning,
+			Unmatched:            dryRunRemoval,
+			Reason:               reason,
+			RolloutPosition:      position,
+			HasDrift:             hasDrift,
+			DriftReconciled:      driftReconciled,
+			LastApplied:          targetLastApplied,
+			LastAttemptTime:      targetLastAttempt,
+			SummaryRef:           summaryRef,
+			HelmTargets:          HelmTargets(profile, summary),
+		},
+		SummaryPaused:     summaryPaused,
+		SummarySuspension: clipDiagnostic(redact, summarySuspension, MaxDiagnosticBytes),
+
+		HasNonRetriableFailure: targetNonRetriable,
+		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, MaxDiagnosticBytes),
+
 		ProfileFailure:                         clipDiagnostic(redact, profileFailure, MaxDiagnosticBytes),
 		ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
 		SummaryFailure:                         clipDiagnostic(redact, summaryFailure, MaxDiagnosticBytes),
 		SummaryFailureIsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
-		Dependencies:                           clipDiagnostic(redact, deps, MaxDiagnosticBytes),
-		DependencyBlockers:                     blockers,
-		Features:                               featureDetails,
-		HelmReleases:                           helmDetails,
+
+		DependencyBlockers: blockers,
 	}
 
 	td := TargetDelivery{
@@ -617,12 +632,12 @@ func evaluateCleanupRecord(
 	profile *unstructured.Unstructured,
 	profileSpec map[string]any,
 	profileDryRun bool,
-	ref ClusterRef,
+	ref Ref,
 	summary *unstructured.Unstructured,
 	profileFailure string,
 	unmatched, cleaning bool,
 	redact func(string) string,
-) CleanupRecord {
+) TargetSummary {
 	summaryDryRun := SummarySyncMode(summary) == "DryRun"
 	targetDryRun := profileDryRun || summaryDryRun
 
@@ -638,15 +653,17 @@ func evaluateCleanupRecord(
 	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, pausedPending, "", "", cleaning, effective)
 	reason := buildTargetReason(state, "", true, false, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
 
-	return CleanupRecord{
+	return TargetSummary{
 		Ref: ref,
-		SummaryRef: ObjectRef{
+		SummaryRef: &Ref{
+			Group: ConfigGroup, Kind: "ClusterSummary",
 			Namespace: summary.GetNamespace(),
 			Name:      summary.GetName(),
 			UID:       string(summary.GetUID()),
 		},
 		Unmatched:            unmatched,
-		State:                state,
+		State:                StateCleanup,
+		RecordedState:        state,
 		Cleaning:             cleaning,
 		StopMatchingBehavior: truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes),
 		Reason:               reason,
@@ -751,7 +768,7 @@ func compareSummaryPreference(a, b *unstructured.Unstructured) int {
 
 // buildWaitingReason formats, redacts, and clips the rollout-slot waiting
 // message once per profile so large waves do not rebuild it per target.
-func buildWaitingReason(updatingWave []ClusterRef, halted, conflictOnly bool, redact func(string) string) string {
+func buildWaitingReason(updatingWave []Ref, halted, conflictOnly bool, redact func(string) string) string {
 	if len(updatingWave) == 0 {
 		return ""
 	}
@@ -918,36 +935,7 @@ func formatPausedSummaryReason(suspensionReason string, pending []PendingFeature
 	return fmt.Sprintf("%s: pending changes in %s", base, strings.Join(ids, ", "))
 }
 
-func incrementStateCount(counts *DeliveryCounts, state TargetState) {
-	switch state {
-	case StateDelivered:
-		counts.Delivered++
-	case StateFailed:
-		counts.Failed++
-	case StateConflict:
-		counts.Conflict++
-	case StateWouldConflict:
-		counts.WouldConflict++
-	case StateBlocked:
-		counts.Blocked++
-	case StateProvisioning:
-		counts.Provisioning++
-	case StateWaiting:
-		counts.Waiting++
-	case StatePrevious:
-		counts.Previous++
-	case StateNotStarted:
-		counts.NotStarted++
-	case StateUnknown:
-		counts.Unknown++
-	case StatePaused:
-		counts.Paused++
-	case StateDryRun:
-		counts.DryRun++
-	}
-}
-
-func buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial bool, counts DeliveryCounts) string {
+func buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial bool, counts DeliveryRollupCounts, stateCounts map[TargetState]int) string {
 	total := counts.Total
 	bound := func(n int) string {
 		if partial && n < total {
@@ -957,7 +945,7 @@ func buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial bool, count
 	}
 	failureLabel := "failed"
 	if dryRun {
-		if counts.Failed == 1 {
+		if stateCounts[StateFailed] == 1 {
 			failureLabel = "needs attention"
 		} else {
 			failureLabel = "need attention"
@@ -972,49 +960,49 @@ func buildDeliveryLabel(dryRun, paused, targetsNotEvaluated, partial bool, count
 		parts = append(parts, dryRunLabel)
 	case total == 0:
 		parts = append(parts, "No matching clusters")
-	case partial && counts.Delivered == 0:
+	case partial && stateCounts[StateDelivered] == 0:
 		parts = append(parts, "Delivery count unknown")
 	default:
-		parts = append(parts, fmt.Sprintf("%s/%d delivered", bound(counts.Delivered), total))
+		parts = append(parts, fmt.Sprintf("%s/%d delivered", bound(stateCounts[StateDelivered]), total))
 	}
 
-	if counts.Failed > 0 {
-		parts = append(parts, fmt.Sprintf("%s %s", bound(counts.Failed), failureLabel))
+	if stateCounts[StateFailed] > 0 {
+		parts = append(parts, fmt.Sprintf("%s %s", bound(stateCounts[StateFailed]), failureLabel))
 	}
-	if counts.Conflict > 0 {
-		parts = append(parts, fmt.Sprintf("%s in conflict", bound(counts.Conflict)))
+	if stateCounts[StateConflict] > 0 {
+		parts = append(parts, fmt.Sprintf("%s in conflict", bound(stateCounts[StateConflict])))
 	}
-	if counts.WouldConflict > 0 {
-		parts = append(parts, fmt.Sprintf("%s would conflict", bound(counts.WouldConflict)))
+	if stateCounts[StateWouldConflict] > 0 {
+		parts = append(parts, fmt.Sprintf("%s would conflict", bound(stateCounts[StateWouldConflict])))
 	}
-	if counts.Blocked > 0 {
-		parts = append(parts, fmt.Sprintf("%s blocked", bound(counts.Blocked)))
+	if stateCounts[StateBlocked] > 0 {
+		parts = append(parts, fmt.Sprintf("%s blocked", bound(stateCounts[StateBlocked])))
 	}
-	if counts.Provisioning > 0 {
-		parts = append(parts, fmt.Sprintf("%s in progress", bound(counts.Provisioning)))
+	if stateCounts[StateProvisioning] > 0 {
+		parts = append(parts, fmt.Sprintf("%s in progress", bound(stateCounts[StateProvisioning])))
 	}
-	if counts.Waiting > 0 {
-		parts = append(parts, fmt.Sprintf("%d waiting for rollout", counts.Waiting))
+	if stateCounts[StateWaiting] > 0 {
+		parts = append(parts, fmt.Sprintf("%d waiting for rollout", stateCounts[StateWaiting]))
 	}
-	if counts.Previous > 0 {
-		parts = append(parts, fmt.Sprintf("%d on previous version", counts.Previous))
+	if stateCounts[StatePrevious] > 0 {
+		parts = append(parts, fmt.Sprintf("%d on previous version", stateCounts[StatePrevious]))
 	}
-	if counts.NotStarted > 0 {
-		parts = append(parts, fmt.Sprintf("%d not started", counts.NotStarted))
+	if stateCounts[StateNotStarted] > 0 {
+		parts = append(parts, fmt.Sprintf("%d not started", stateCounts[StateNotStarted]))
 	}
-	if counts.Unknown > 0 {
-		parts = append(parts, fmt.Sprintf("%d unknown", counts.Unknown))
+	if stateCounts[StateUnknown] > 0 {
+		parts = append(parts, fmt.Sprintf("%d unknown", stateCounts[StateUnknown]))
 	}
-	if counts.Paused > 0 {
-		parts = append(parts, fmt.Sprintf("%d paused", counts.Paused))
+	if stateCounts[StatePaused] > 0 {
+		parts = append(parts, fmt.Sprintf("%d paused", stateCounts[StatePaused]))
 	}
-	if !dryRun && counts.DryRun > 0 {
-		parts = append(parts, fmt.Sprintf("%d in dry run", counts.DryRun))
+	if !dryRun && stateCounts[StateDryRun] > 0 {
+		parts = append(parts, fmt.Sprintf("%d in dry run", stateCounts[StateDryRun]))
 	}
 	if counts.Cleanup > 0 {
 		parts = append(parts, pluralize(counts.Cleanup, "cleanup record", "cleanup records"))
 	}
-	if paused && !targetsNotEvaluated && counts.Paused == 0 {
+	if paused && !targetsNotEvaluated && stateCounts[StatePaused] == 0 {
 		parts = append(parts, "Paused")
 	}
 	return strings.Join(parts, " · ")
@@ -1058,7 +1046,7 @@ func extractProfileSource(profile *unstructured.Unstructured) ProfileSource {
 			}
 		}
 	}
-	src.ReferencedCount = refCount
+	src.Kinds, src.Count = profileSourceKinds(profile)
 	switch {
 	case src.RepositoryURL != "":
 		src.Label = src.RepositoryURL

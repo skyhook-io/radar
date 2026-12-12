@@ -713,11 +713,11 @@ func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructur
 			Detail:          sveltos.PlanDetailStructure,
 			IncludeNoAction: true,
 		})
-		if len(plan.Entries) == 0 {
+		if len(plan.Entries.Items) == 0 {
 			return nil
 		}
-		out := make(map[sveltosReportKey]sveltos.PlanEntry, len(plan.Entries))
-		for _, e := range plan.Entries {
+		out := make(map[sveltosReportKey]sveltos.PlanEntry, len(plan.Entries.Items))
+		for _, e := range plan.Entries.Items {
 			if e.Ref.Name == "" {
 				continue
 			}

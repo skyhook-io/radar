@@ -21,7 +21,7 @@ type rolloutWave struct {
 	normSpec        any
 	normSpecOK      bool
 	limit           int
-	updating        []ClusterRef
+	updating        []Ref
 	updatingSet     map[TargetKey]bool
 	updatedSet      map[TargetKey]bool
 	waveFull        bool
@@ -39,11 +39,11 @@ func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
 	return parseRolloutWaveForScope(profile, nil)
 }
 
-func filterClusterRefsByNamespace(refs []ClusterRef, allowed func(ns string) bool) []ClusterRef {
+func filterClusterRefsByNamespace(refs []Ref, allowed func(ns string) bool) []Ref {
 	if allowed == nil || len(refs) == 0 {
 		return refs
 	}
-	var out []ClusterRef
+	var out []Ref
 	for _, c := range refs {
 		if allowed(c.Namespace) {
 			out = append(out, c)
@@ -393,11 +393,11 @@ func maxUpdateLimit(profile *unstructured.Unstructured) int {
 	return val
 }
 
-func extractClusterRefs(raw []any) []ClusterRef {
+func extractClusterRefs(raw []any) []Ref {
 	if len(raw) == 0 {
 		return nil
 	}
-	out := make([]ClusterRef, 0, len(raw))
+	out := make([]Ref, 0, len(raw))
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
 		if !ok {

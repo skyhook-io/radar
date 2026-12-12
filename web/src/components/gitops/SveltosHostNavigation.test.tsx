@@ -47,7 +47,7 @@ const profileDetail: SveltosProfileDetailData = {
   pauseAnnotationPresent: false,
   pauseState: 'active',
   dependsOn: ['platform-base'],
-  source: { referencedCount: 1, label: '1 Helm chart' },
+  source: {  label: '1 Helm chart' },
   delivery: {
     scope: 'all',
     bucket: 'delivered',
@@ -59,7 +59,7 @@ const profileDetail: SveltosProfileDetailData = {
     certainty: 'exact',
     counts: { total: 1, delivered: 1 },
   },
-  stateCounts: { total: 1, delivered: 1 },
+  stateCounts: {  delivered: 1 },
   specSummary: {},
   targets: {
     items: [{
@@ -69,11 +69,8 @@ const profileDetail: SveltosProfileDetailData = {
       features: [{ featureID: 'Helm', status: 'Provisioned' }],
     }],
     total: 1,
-    limit: 50,
-    hasMore: false,
-    pageReset: false,
   },
-  cleanup: [],
+  cleanup: { items: [], total: 0 },
   removalPreviews: { items: [], total: 0 },
   coverage: {},
   relationships: {
@@ -115,32 +112,27 @@ const clusterDetail: SveltosClusterDetailData = {
       counts: { total: 1, delivered: 1 },
     },
   },
-  profiles: [
-    { kind: 'ClusterProfile', namespace: '', name: 'podinfo', state: 'delivered' },
-  ],
-  profilesTotal: 1,
+  profiles: { items: [
+    { profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' }, delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'delivered' },    },
+  ], total: 1 },
   coverage: {},
 }
 
 const clusterAppliedDetail: SveltosClusterDetailData = {
   ...clusterDetail,
-  applied: [
+  applied: { items: [
     {
-      kind: 'ClusterProfile',
-      namespace: '',
-      name: 'podinfo',
-      state: 'recorded',
-      resources: [{ group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo', deploymentType: 'Remote' }],
+      profile: { kind: 'ClusterProfile', namespace: '', name: 'podinfo' },
+      appliedState: 'recorded',
+      resources: { items: [{ ref: { group: 'apps', kind: 'Deployment', namespace: 'edge', name: 'podinfo' },     deploymentType: 'Remote' }], total: 1 },
     },
     {
-      kind: 'Profile',
-      namespace: 'fleet',
-      name: 'empty-prof',
-      state: 'recorded',
-      resources: [],
-      charts: [],
+      profile: { kind: 'Profile', namespace: 'fleet', name: 'empty-prof' },
+      appliedState: 'recorded',
+      resources: { items: [], total: 0 },
+      charts: { items: [], total: 0 },
     },
-  ],
+  ], total: 2 },
 }
 
 afterEach(() => {

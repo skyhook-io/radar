@@ -453,7 +453,7 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 	if planOutlineKey(planA) != planOutlineKey(planB) {
 		t.Fatalf("secret-source withheld plans with differing diffs/messages must share identical outline key")
 	}
-	for _, e := range planA.Entries {
+	for _, e := range planA.Entries.Items {
 		if e.Diff != "" || e.Note != "" {
 			t.Errorf("secret-source plan leaked diff/note on %+v", e)
 		}

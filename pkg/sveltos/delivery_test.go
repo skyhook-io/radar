@@ -353,7 +353,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 	t.Run("partial rollout without counting Managing as delivered", func(t *testing.T) {
 		podinfo := findByName(t, cps, "podinfo")
 		d := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
-		if d.DeliveryLabel != "1/2 delivered · 1 failed" || d.Counts.Total != 2 || d.Counts.Delivered != 1 || d.Counts.Failed != 1 || d.Counts.Attention != 1 {
+		if d.DeliveryLabel != "1/2 delivered · 1 failed" || d.Counts.Total != 2 || d.StateCounts[StateDelivered] != 1 || d.StateCounts[StateFailed] != 1 || (d.Counts.Failed+d.Counts.WouldConflict) != 1 {
 			t.Fatalf("podinfo delivery = %+v", d)
 		}
 		src := extractProfileSource(podinfo)
@@ -622,7 +622,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 	t.Run("losing Helm claimant is in conflict and keeps independent failures", func(t *testing.T) {
 		rivalProfile := findByName(t, cps, "podinfo-rival")
 		rival := ReadDeliveryWithOptions(rivalProfile, summaries, fleetRead, DeliveryOptions{})
-		if rival.DeliveryLabel != "0/1 delivered · 1 in conflict" || rival.Counts.Failed != 0 || !rival.Targets[0].NeedsAttention || rival.Targets[0].Detail.State != StateConflict {
+		if rival.DeliveryLabel != "0/1 delivered · 1 in conflict" || rival.StateCounts[StateFailed] != 0 || !rival.Targets[0].NeedsAttention || rival.Targets[0].Detail.State != StateConflict {
 			t.Fatalf("rival = %+v", rival)
 		}
 		if len(rival.Targets[0].Detail.HelmReleases) != 1 || !strings.Contains(rival.Targets[0].Detail.HelmReleases[0].ConflictMessage, "podinfo-sveltos-spoke-a") {
@@ -717,7 +717,7 @@ func TestReadDeliveryV118Cases(t *testing.T) {
 				spokeA = r
 			}
 		}
-		if spokeA.Detail.State != StateFailed || !spokeA.Detail.Cleaning || dTermFail.Counts.Total != 2 || len(dTermFail.Cleanup) != 1 || dTermFail.Cleanup[0].State != StateFailed {
+		if spokeA.Detail.State != StateFailed || !spokeA.Detail.Cleaning || dTermFail.Counts.Total != 2 || len(dTermFail.Cleanup) != 1 || dTermFail.Cleanup[0].RecordedState != StateFailed {
 			t.Fatalf("terminating failing summary: spokeA=%+v counts=%+v cleanup=%+v", spokeA, dTermFail.Counts, dTermFail.Cleanup)
 		}
 	})
@@ -764,9 +764,9 @@ func TestReadDeliveryLiveEKSFixture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := ReadDeliveryWithOptions(p, summaries, fleetRead, DeliveryOptions{Registrations: clusters})
 			if d.Worst != want.worst || d.BoardState != want.boardState || d.DeliveryLabel != want.label ||
-				d.Counts.Total != want.total || d.Counts.Attention != want.attention {
+				d.Counts.Total != want.total || (d.Counts.Failed+d.Counts.WouldConflict) != want.attention {
 				t.Fatalf("%s: got worst=%q board=%q label=%q total=%d attn=%d; want worst=%q board=%q label=%q total=%d attn=%d",
-					name, d.Worst, d.BoardState, d.DeliveryLabel, d.Counts.Total, d.Counts.Attention,
+					name, d.Worst, d.BoardState, d.DeliveryLabel, d.Counts.Total, (d.Counts.Failed + d.Counts.WouldConflict),
 					want.worst, want.boardState, want.label, want.total, want.attention)
 			}
 		})
@@ -1342,7 +1342,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if d.Worst != StateWouldConflict || d.BoardState != StateWouldConflict {
 			t.Fatalf("worst=%q boardState=%q, want wouldConflict", d.Worst, d.BoardState)
 		}
-		if d.Counts.WouldConflict != 2 || d.Counts.Attention != 2 || d.Counts.DryRun != 0 {
+		if d.StateCounts[StateWouldConflict] != 2 || (d.Counts.Failed+d.Counts.WouldConflict) != 2 || d.StateCounts[StateDryRun] != 0 {
 			t.Fatalf("counts = %+v, want wouldConflict=2 attention=2 dryRun=0", d.Counts)
 		}
 		if !strings.Contains(d.DeliveryLabel, "2 would conflict") {
@@ -1370,7 +1370,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict, twoConflicts},
 		})
-		if d.Worst != StateDelivered || d.BoardState != StateDelivered || d.Counts.WouldConflict != 0 || d.Counts.Conflict != 0 {
+		if d.Worst != StateDelivered || d.BoardState != StateDelivered || d.StateCounts[StateWouldConflict] != 0 || d.StateCounts[StateConflict] != 0 {
 			t.Fatalf("non-dry-run profile affected by ClusterReport: worst=%q board=%q counts=%+v", d.Worst, d.BoardState, d.Counts)
 		}
 	})
@@ -1382,13 +1382,13 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 			mkSummary("spoke-b", "DryRun", "Provisioning"),
 		}
 		dNone := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{})
-		if dNone.Worst != StateDryRun || dNone.BoardState != StateDryRun || dNone.Counts.DryRun != 2 || dNone.Counts.WouldConflict != 0 {
+		if dNone.Worst != StateDryRun || dNone.BoardState != StateDryRun || dNone.StateCounts[StateDryRun] != 2 || dNone.StateCounts[StateWouldConflict] != 0 {
 			t.Fatalf("without reports = worst=%q board=%q counts=%+v", dNone.Worst, dNone.BoardState, dNone.Counts)
 		}
 		dClean := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{noConflict},
 		})
-		if dClean.Worst != StateDryRun || dClean.BoardState != StateDryRun || dClean.Counts.DryRun != 2 || dClean.Counts.WouldConflict != 0 {
+		if dClean.Worst != StateDryRun || dClean.BoardState != StateDryRun || dClean.StateCounts[StateDryRun] != 2 || dClean.StateCounts[StateWouldConflict] != 0 {
 			t.Fatalf("without conflict action = worst=%q board=%q counts=%+v", dClean.Worst, dClean.BoardState, dClean.Counts)
 		}
 	})
@@ -1411,7 +1411,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		dCont := ReadDeliveryWithOptions(pCont, drySums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict},
 		})
-		if dCont.Counts.WouldConflict != 0 || dCont.Counts.Conflict != 0 || findTarget(t, dCont, "spoke-a").Detail.State == StateWouldConflict {
+		if dCont.StateCounts[StateWouldConflict] != 0 || dCont.StateCounts[StateConflict] != 0 || findTarget(t, dCont, "spoke-a").Detail.State == StateWouldConflict {
 			t.Fatalf("profile=Continuous summary=DryRun counted plan conflict: counts=%+v targets=%+v", dCont.Counts, dCont.Targets)
 		}
 
@@ -1421,7 +1421,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		dDry := ReadDeliveryWithOptions(pDry, contSums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict},
 		})
-		if dDry.Counts.WouldConflict != 0 || dDry.Counts.Conflict != 0 || dDry.BoardState != StateDryRun {
+		if dDry.StateCounts[StateWouldConflict] != 0 || dDry.StateCounts[StateConflict] != 0 || dDry.BoardState != StateDryRun {
 			t.Fatalf("profile=DryRun summary=Continuous counted plan conflict: board=%q counts=%+v targets=%+v", dDry.BoardState, dDry.Counts, dDry.Targets)
 		}
 	})
@@ -1436,7 +1436,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		dPrev := ReadDeliveryWithOptions(pEditedSpec, sums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict},
 		})
-		if dPrev.Counts.WouldConflict != 0 || dPrev.BoardState != StateDryRun || findTarget(t, dPrev, "spoke-a").Detail.State == StateWouldConflict {
+		if dPrev.StateCounts[StateWouldConflict] != 0 || dPrev.BoardState != StateDryRun || findTarget(t, dPrev, "spoke-a").Detail.State == StateWouldConflict {
 			t.Fatalf("previous plan classified as wouldConflict: board=%q state=%q counts=%+v", dPrev.BoardState, findTarget(t, dPrev, "spoke-a").Detail.State, dPrev.Counts)
 		}
 
@@ -1446,7 +1446,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		dGen2 := ReadDeliveryWithOptions(pGen2, sums, fleetRead, DeliveryOptions{
 			Reports: []*unstructured.Unstructured{oneConflict},
 		})
-		if dGen2.Counts.WouldConflict != 1 || dGen2.BoardState != StateWouldConflict || findTarget(t, dGen2, "spoke-a").Detail.State != StateWouldConflict {
+		if dGen2.StateCounts[StateWouldConflict] != 1 || dGen2.BoardState != StateWouldConflict || findTarget(t, dGen2, "spoke-a").Detail.State != StateWouldConflict {
 			t.Fatalf("gen2 matching-spec plan = state:%q board:%q counts:%+v, want wouldConflict", findTarget(t, dGen2, "spoke-a").Detail.State, dGen2.BoardState, dGen2.Counts)
 		}
 	})
@@ -1466,7 +1466,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 			"canonical last":  {nonCanonicalConflict, canonicalClean},
 		} {
 			d := ReadDeliveryWithOptions(p, sums, fleetRead, DeliveryOptions{Reports: order})
-			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateDryRun || d.Counts.WouldConflict != 0 {
+			if got := findTarget(t, d, "spoke-a").Detail.State; got != StateDryRun || d.StateCounts[StateWouldConflict] != 0 {
 				t.Fatalf("%s: non-canonical report overrode canonical clean report: state=%q", name, got)
 			}
 		}
@@ -1507,11 +1507,11 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildOverview: %v", err)
 		}
-		if len(ov.Profiles) != 1 || ov.Profiles[0].Delivery.State != StateWouldConflict || ov.Profiles[0].Delivery.Counts.WouldConflict != 2 {
-			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles)
+		if len(ov.Profiles.Items) != 1 || ov.Profiles.Items[0].Delivery.State != StateWouldConflict || ov.Profiles.Items[0].Delivery.Counts.WouldConflict != 2 {
+			t.Fatalf("overview guardrails-next = %+v, want wouldConflict (2)", ov.Profiles.Items)
 		}
-		if len(ov.Registrations) == 0 || ov.Registrations[0].Delivery == nil || ov.Registrations[0].Delivery.Counts.WouldConflict != 1 {
-			t.Fatalf("overview registration rollup = %+v, want wouldConflict=1", ov.Registrations)
+		if len(ov.Registrations.Items) == 0 || ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Counts.WouldConflict != 1 {
+			t.Fatalf("overview registration rollup = %+v, want wouldConflict=1", ov.Registrations.Items)
 		}
 
 		pd, err := BuildProfileDetail(ProfileDetailInput{
@@ -1533,7 +1533,7 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 
 		spokeA := findByName(t, clusters, "spoke-a")
 		cd, err := BuildClusterDetail(ClusterDetailInput{
-			Target:              ClusterRef{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
+			Target:              Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"},
 			Registration:        spokeA,
 			ClusterProfiles:     []*unstructured.Unstructured{gn},
 			Summaries:           summaries,
@@ -1545,8 +1545,8 @@ func TestDryRunPlanConflictsClassifyAsWouldConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildClusterDetail: %v", err)
 		}
-		if len(cd.Profiles) != 1 || cd.Profiles[0].State != StateWouldConflict || cd.Profiles[0].Reason != wantReason {
-			t.Fatalf("clusterDetail profiles = %+v, want wouldConflict with %q", cd.Profiles, wantReason)
+		if len(cd.Profiles.Items) != 1 || cd.Profiles.Items[0].Delivery.State != StateWouldConflict || cd.Profiles.Items[0].Delivery.Reason != wantReason {
+			t.Fatalf("clusterDetail profiles = %+v, want wouldConflict with %q", cd.Profiles.Items, wantReason)
 		}
 	})
 }

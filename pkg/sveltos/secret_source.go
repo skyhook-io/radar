@@ -69,16 +69,16 @@ func ReportOwner(report *unstructured.Unstructured) (kind, namespace, name, uid 
 	return "", "", "", "", false
 }
 
-// ReportTarget extracts the target ClusterRef from a ClusterReport whose
+// ReportTarget extracts the target Ref from a ClusterReport whose
 // spec.clusterNamespace matches its stored namespace.
-func ReportTarget(report *unstructured.Unstructured) (ClusterRef, bool) {
+func ReportTarget(report *unstructured.Unstructured) (Ref, bool) {
 	if !isClusterReportObject(report) {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	storedNS := report.GetNamespace()
 	clusterNS := nestedString(report.Object, "spec", "clusterNamespace")
 	if storedNS == "" || clusterNS != storedNS {
-		return ClusterRef{}, false
+		return Ref{}, false
 	}
 	return clusterRefFromTypeLabel(
 		clusterNS,

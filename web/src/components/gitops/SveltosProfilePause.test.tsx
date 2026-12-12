@@ -282,8 +282,8 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
     const overview: SveltosOverview = {
       context: 'mgmt',
       installed: true,
-      counts: { clusterProfiles: 1, profiles: 0, registrations: 0, attentionProfiles: 0 },
-      profiles: [
+      counts: { clusterProfiles: 1, profiles: 0, registrations: 0, },
+      profiles: { items: [
         {
           kind: 'ClusterProfile',
           namespace: '',
@@ -294,7 +294,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
           paused: false,
           pauseAnnotationPresent: false,
           pauseState: 'active',
-          source: { referencedCount: 1, label: '1 Helm chart' },
+          source: {  label: '1 Helm chart' },
           delivery: {
             scope: 'all',
             bucket: 'delivered',
@@ -307,7 +307,7 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
             counts: { total: 1, delivered: 1 },
           },
         },
-      ],
+      ], total: 1 },
       coverage: {},
     }
 

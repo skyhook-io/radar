@@ -15,8 +15,8 @@ import {
   type SveltosClusterDetail,
   type SveltosOverview,
   type SveltosProfileDetail,
-  type SveltosProfileOverview,
-  type SveltosRegistrationOverview,
+  type SveltosProfileSummary,
+  type SveltosRegistrationRow,
   type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
@@ -98,9 +98,9 @@ function settleSveltosOverviewProfileRow(
       if (!data) return data
       let changed = false
       const pages = data.pages.map(page => {
-        if (!page.profiles?.length) return page
+        if (!page.profiles?.items.length) return page
         let pageChanged = false
-        const profiles = page.profiles.map(p => {
+        const profiles = page.profiles.items.map(p => {
           if (p.kind !== fresh.kind || p.namespace !== fresh.namespace || p.name !== fresh.name || p.uid !== fresh.uid) {
             return p
           }
@@ -117,7 +117,7 @@ function settleSveltosOverviewProfileRow(
         })
         if (!pageChanged) return page
         changed = true
-        return { ...page, profiles }
+        return { ...page, profiles: { ...page.profiles, items: profiles } }
       })
       return changed ? { ...data, pages } : data
     },
@@ -172,8 +172,8 @@ export function useSveltosOverview(
       return guard(() => fetchJSON<SveltosOverview>(`/sveltos/overview?${params.toString()}`, signal))
     },
     getNextPageParam: lastPage => {
-      const page = section === 'registrations' ? lastPage.registrationsPage : lastPage.profilesPage
-      return page?.hasMore && page.nextCursor ? page.nextCursor : undefined
+      const page = section === 'registrations' ? lastPage.registrations : lastPage.profiles
+      return page?.nextCursor
     },
     enabled: (options?.enabled ?? true) && support !== 'unsupported',
     staleTime: 30_000,
@@ -187,26 +187,23 @@ export function useSveltosOverview(
     const latest = pages[pages.length - 1]
     if (section === 'registrations') {
       const registrations = dedupeItems(
-        pages.flatMap((page): SveltosRegistrationOverview[] => page.registrations ?? []),
+        pages.flatMap((page): SveltosRegistrationRow[] => page.registrations?.items ?? []),
         row => sveltosClusterKey(row.ref),
       )
-      const hasMore = Boolean(latest.registrationsPage?.hasMore)
+
       return {
         ...latest,
-        registrations,
-        truncated: hasMore || Boolean(latest.truncated),
-        registrationsTruncated: hasMore || Boolean(latest.registrationsTruncated),
+        registrations: latest.registrations && { ...latest.registrations, items: registrations },
       }
     }
     const profiles = dedupeItems(
-      pages.flatMap((page): SveltosProfileOverview[] => page.profiles ?? []),
+      pages.flatMap((page): SveltosProfileSummary[] => page.profiles?.items ?? []),
       row => `${row.kind}/${row.namespace}/${row.name}`,
     )
-    const hasMore = Boolean(latest.profilesPage?.hasMore)
+
     return {
       ...latest,
-      profiles,
-      truncated: hasMore || Boolean(latest.truncated),
+      profiles: latest.profiles && { ...latest.profiles, items: profiles },
     }
   }, [query.data?.pages, section])
 
@@ -418,7 +415,7 @@ export function useSveltosProfileDetail(
       return result
     },
     getNextPageParam: lastPage =>
-      lastPage.targets.hasMore && lastPage.targets.nextCursor ? lastPage.targets.nextCursor : undefined,
+      lastPage.targets.nextCursor,
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
@@ -440,7 +437,7 @@ export function useSveltosProfileDetail(
     if (!pages?.length) {
       return { detail: undefined, targets: [] as SveltosTargetDetail[], targetsTotal: 0, pageReset: false }
     }
-    const active = activePagesSinceReset(pages, page => Boolean(page.targets.pageReset))
+    const active = activePagesSinceReset(pages, page => Boolean(page.targets.reset))
     const latest = active[active.length - 1]
     const mergedTargets = dedupeItems(
       active.flatMap(page => page.targets.items),
@@ -450,7 +447,7 @@ export function useSveltosProfileDetail(
       detail: latest,
       targets: mergedTargets,
       targetsTotal: latest.targets.total,
-      pageReset: Boolean(latest.targets.pageReset),
+      pageReset: Boolean(latest.targets.reset),
     }
   }, [query.data?.pages])
 
@@ -824,10 +821,10 @@ export function useSveltosClusterNonTargeting(
   const nextPageError = extraState.scopeKey === scopeKey ? extraState.error : null
   const pages = firstPageQuery.data ? [firstPageQuery.data, ...extraPages] : undefined
   const lastPage = pages?.[pages.length - 1]?.nonTargeting
-  const hasNextPage = Boolean(lastPage?.hasMore && lastPage?.nextOffset !== undefined)
+  const hasNextPage = Boolean(lastPage?.nextCursor)
 
   const fetchNextPage = useCallback(async () => {
-    if (!isEnabled || isFetchingNextPage || !lastPage?.hasMore || lastPage.nextOffset === undefined) {
+    if (!isEnabled || isFetchingNextPage || !lastPage?.nextCursor) {
       return
     }
     const requestScope = activeScopeRef.current
@@ -843,7 +840,7 @@ export function useSveltosClusterNonTargeting(
     try {
       const search = new URLSearchParams()
       search.set('include', 'non-targeting')
-      search.set('offset', String(lastPage.nextOffset))
+      search.set('offset', lastPage.nextCursor)
       if (limit !== 50) search.set('limit', String(limit))
       if (trimmedQ) search.set('q', trimmedQ)
       const path = sveltosClusterApiPath(type, namespace, name)
