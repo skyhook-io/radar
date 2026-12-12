@@ -62,20 +62,23 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	if in.ExplainCandidatesOnly {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
 		candidates, total, _ := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
+		pauseState, reconciliationLabel := profilePauseState(in.Profile)
+		paused := IsPaused(in.Profile)
 		detail := ProfileDetail{
 			Context: ctx,
 			ProfileSummary: ProfileSummary{
-				Kind:      in.Profile.GetKind(),
-				Namespace: in.Profile.GetNamespace(),
-				Name:      in.Profile.GetName(),
-				UID:       string(in.Profile.GetUID()),
-				Partial:   hasSecondaryReadGap(nil, ScopeRead{}, coverage),
+				Kind:                   in.Profile.GetKind(),
+				Namespace:              in.Profile.GetNamespace(),
+				Name:                   in.Profile.GetName(),
+				UID:                    string(in.Profile.GetUID()),
+				SyncMode:               nestedString(in.Profile.Object, "spec", "syncMode"),
+				Paused:                 paused,
+				PauseAnnotationPresent: PauseAnnotationPresent(in.Profile),
+				PauseState:             pauseState,
+				ReconciliationLabel:    reconciliationLabel,
+				TargetsNotEvaluated:    paused && !hasNonNilField(in.Profile.Object, "status", "matchingClusters"),
+				Partial:                hasSecondaryReadGap(nil, ScopeRead{}, coverage),
 			},
-			Targets: Page[TargetDetail]{
-				Items: []TargetDetail{},
-			},
-			Cleanup:           newPage([]TargetSummary{}),
-			RemovalPreviews:   newPage([]TargetDetail{}),
 			ExplainCandidates: Page[Ref]{Items: nonNilSlice(candidates), Total: total},
 
 			Coverage: coverage,
@@ -656,7 +659,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		detail.PlanOverview = newPage(planOverview)
 	}
 	if targeting != nil {
-		detail.Targeting = newPage(targeting)
+		detail.Targeting = new(newPage(targeting))
 	}
 	if in.IncludeExplainCandidates {
 		detail.ExplainCandidates = Page[Ref]{Items: nonNilSlice(explainCandidates), Total: explainCandidatesTotal}
@@ -969,7 +972,7 @@ func boundProfileDetail(
 		}
 	}
 
-	if len(detail.Targeting.Items) > 0 {
+	if detail.Targeting != nil && len(detail.Targeting.Items) > 0 {
 		detail.Targeting.Items = []TargetExplanation{}
 
 	}

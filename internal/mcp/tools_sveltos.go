@@ -199,21 +199,19 @@ func enrichSveltosClusterList(
 			continue
 		}
 		summary.SveltosCluster = &sveltos.RegistrationRow{
-			Ref:                    r.Ref,
-			Ready:                  r.Ready,
-			Disconnected:           r.Disconnected,
-			ConnectionStatus:       aicontext.RedactSecrets(r.ConnectionStatus),
-			Reason:                 r.Reason,
-			KubernetesVersion:      aicontext.RedactSecrets(r.KubernetesVersion),
-			Paused:                 r.Paused,
-			PullMode:               r.PullMode,
-			AgentLastReportTime:    r.AgentLastReportTime,
-			ProfileCount:           r.ProfileCount,
-			HealthEligibleProfiles: r.HealthEligibleProfiles,
-			ProfilesPartial:        r.ProfilesPartial,
-			UnevaluatedProfiles:    r.UnevaluatedProfiles,
-			Delivery:               r.Delivery,
-			Partial:                r.Partial,
+			Ref:                       r.Ref,
+			Registered:                r.Registered,
+			Ready:                     r.Ready,
+			Disconnected:              r.Disconnected,
+			ConnectionStatus:          aicontext.RedactSecrets(r.ConnectionStatus),
+			Reason:                    r.Reason,
+			KubernetesVersion:         aicontext.RedactSecrets(r.KubernetesVersion),
+			Paused:                    r.Paused,
+			PullMode:                  r.PullMode,
+			AgentLastReportTime:       r.AgentLastReportTime,
+			RegistrationProfileCounts: r.RegistrationProfileCounts,
+			Delivery:                  r.Delivery,
+			Partial:                   r.Partial,
 		}
 		hasProblem := r.Delivery != nil && (r.Delivery.Bucket == sveltos.DeliveryBucketFailed || r.Delivery.Bucket == sveltos.DeliveryBucketWarning)
 		if summary.Issue == "" && hasProblem {
@@ -299,11 +297,13 @@ func enrichSveltosProfileList(
 		}
 		summary.Sveltos = &sveltos.ProfileSummary{
 			Kind: p.Kind, Namespace: p.Namespace, Name: p.Name, UID: p.UID, ReconciliationLabel: p.ReconciliationLabel,
-			SyncMode:   p.SyncMode,
-			Paused:     p.Paused,
-			PauseState: p.PauseState,
-			Delivery:   p.Delivery,
-			Partial:    p.Partial,
+			SyncMode:               p.SyncMode,
+			Paused:                 p.Paused,
+			PauseAnnotationPresent: p.PauseAnnotationPresent,
+			PauseState:             p.PauseState,
+			TargetsNotEvaluated:    p.TargetsNotEvaluated,
+			Delivery:               p.Delivery,
+			Partial:                p.Partial,
 		}
 		if p.Delivery.Breakdown != "" {
 			summary.Status = p.Delivery.Breakdown
@@ -532,7 +532,7 @@ func projectSveltosProfileContext(d sveltos.ProfileDetail) *sveltos.ProfileDetai
 }
 
 func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.ProfileDetail {
-	partial := d.Partial || d.Targets.Truncated() || d.Cleanup.Truncated() || (d.RemovalPreviews.NextCursor != "") || d.Targeting.Truncated() || d.EvidenceTruncated || d.PlanOverview.Truncated()
+	partial := d.Partial || d.Targets.Truncated() || d.Cleanup.Truncated() || (d.RemovalPreviews.NextCursor != "") || d.EvidenceTruncated || d.PlanOverview.Truncated()
 
 	delivery := d.Delivery
 	if len(delivery.RolloutHaltedBy) > mcpSveltosHaltedByCap {
@@ -623,16 +623,18 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 		partial = true
 	}
 
-	targeting := make([]sveltos.TargetExplanation, 0, min(len(d.Targeting.Items), mcpSveltosDisagreementsLimit))
-	for i, te := range d.Targeting.Items {
-		if i >= mcpSveltosDisagreementsLimit {
-			partial = true
-			break
+	var targeting *sveltos.Page[sveltos.TargetExplanation]
+	if d.Targeting != nil {
+		items := d.Targeting.Items[:min(len(d.Targeting.Items), mcpSveltosDisagreementsLimit)]
+		targeting = &sveltos.Page[sveltos.TargetExplanation]{
+			Items: make([]sveltos.TargetExplanation, 0, len(items)),
+			Total: d.Targeting.Total,
 		}
-		if clipMCPTargetingExplanation(&te) {
-			partial = true
+		for _, te := range items {
+			partial = clipMCPTargetingExplanation(&te) || partial
+			targeting.Items = append(targeting.Items, te)
 		}
-		targeting = append(targeting, te)
+		partial = targeting.Truncated() || partial
 	}
 
 	return &sveltos.ProfileDetail{
@@ -640,6 +642,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 			Kind: d.Kind, Namespace: d.Namespace, Name: d.Name, UID: d.UID,
 			SyncMode: d.SyncMode, ModeNote: d.ModeNote, Paused: d.Paused,
 			PauseState: d.PauseState, PauseAnnotationPresent: d.PauseAnnotationPresent,
+			TargetsNotEvaluated: d.TargetsNotEvaluated,
 			ReconciliationLabel: d.ReconciliationLabel, Delivery: delivery, Partial: partial,
 		},
 		SpecSummary:            sveltos.SpecSummary{StopMatchingBehavior: d.SpecSummary.StopMatchingBehavior},
@@ -651,7 +654,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 		RemovalPreviews:        sveltos.Page[sveltos.TargetDetail]{Items: removalPreviews, Total: max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items))},
 		PlanOverview:           sveltos.Page[sveltos.PlanGroup]{Items: planOverview, Total: planTotal},
 		PlanUnavailableCount:   d.PlanUnavailableCount,
-		Targeting:              sveltos.Page[sveltos.TargetExplanation]{Items: targeting, Total: max(d.Targeting.Total, len(d.Targeting.Items))},
+		Targeting:              targeting,
 		Coverage:               d.Coverage,
 	}
 }
@@ -870,7 +873,9 @@ func boundMCPSveltosResponse(
 		profileCtx.Targets.Items = []sveltos.TargetDetail{}
 		profileCtx.Cleanup.Items = []sveltos.TargetSummary{}
 		profileCtx.RemovalPreviews.Items = []sveltos.TargetDetail{}
-		profileCtx.Targeting.Items = []sveltos.TargetExplanation{}
+		if profileCtx.Targeting != nil {
+			profileCtx.Targeting.Items = []sveltos.TargetExplanation{}
+		}
 		profileCtx.Partial = true
 		if measure() <= budget {
 			return

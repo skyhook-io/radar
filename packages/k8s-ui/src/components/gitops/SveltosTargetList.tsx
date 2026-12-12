@@ -244,12 +244,10 @@ export function SveltosTargetList({
     return byState
   }, [counts, targets])
 
-  const fleetTotal = counts
-    ? Object.values(counts).reduce((total, count) => total + count, 0)
-    : targetsTotal ?? targets.length
+  const listedTotal = targetsTotal ?? targets.length
   const filtering = query !== '' || stateFilter !== undefined
   const canFilter = Boolean(onQueryChange || onStateFilterChange)
-  const filterable = canFilter && (fleetTotal > FILTER_THRESHOLD || filtering)
+  const filterable = canFilter && (listedTotal > FILTER_THRESHOLD || filtering)
 
   const page = useMemo(() => {
     if (pinnedTarget && selectedKey) {
@@ -293,7 +291,7 @@ export function SveltosTargetList({
           {missingSelectedAction}
         </div>
       )}
-      {(filterable || (toolbarAction && (fleetTotal > 0 || filtering))) && (
+      {(filterable || (toolbarAction && (listedTotal > 0 || filtering))) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {filterable && (
@@ -303,7 +301,7 @@ export function SveltosTargetList({
                     type="search"
                     value={query}
                     onChange={event => onQueryChange(event.target.value)}
-                    placeholder={`Filter ${boundedCountLabel(fleetTotal, countsLowerBound)} clusters…`}
+                    placeholder={`Filter ${boundedCountLabel(listedTotal, countsLowerBound)} clusters…`}
                     aria-label="Filter target clusters"
                     className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
                   />
@@ -468,7 +466,7 @@ export function SveltosTargetList({
             {list}
           </section>
         ) : list
-      })() : fleetTotal > 0 ? (
+      })() : (listedTotal > 0 || filtering) ? (
         <p className="text-xs text-theme-text-tertiary">
           No clusters match.{' '}
           {filtering && (

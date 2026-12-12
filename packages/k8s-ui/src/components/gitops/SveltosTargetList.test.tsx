@@ -174,6 +174,18 @@ describe('SveltosTargetList', () => {
     expect(errHtml).toContain('Retry')
   })
 
+  it('includes matched cleanup rows when deciding whether to show filters', () => {
+    const html = render({
+      targets: [spokeA, { ...spokeB, state: 'cleanup' }],
+      targetsTotal: 11,
+      counts: { delivered: 10 },
+      onQueryChange: () => {},
+      onStateFilterChange: () => {},
+    })
+    expect(html).toContain('Filter 11 clusters')
+    expect(html).toContain('10 delivered')
+  })
+
   it('renders bounded cleanup and removal previews with totals, truncation notices, and deep-linked selection open', () => {
     const pinnedCleanup: SveltosTargetSummary = {
       ref: { group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'old-spoke' },

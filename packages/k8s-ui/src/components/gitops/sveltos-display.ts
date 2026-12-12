@@ -222,7 +222,7 @@ export interface SveltosProfileSummary {
   tier?: number
   maxUpdate?: string
   dependsOn?: string[]
-  source: SveltosProfileSource
+  source?: SveltosProfileSource
   delivery: SveltosDeliveryRollup
   profileRolloutHaltedBy?: SveltosRef[]
   profileWaitingTargets?: number
@@ -658,7 +658,11 @@ export interface SveltosSummaryDrawerFacts extends SveltosTargetDiagnostics {
   detailLabel?: string
 }
 
-export interface SveltosClusterDrawerFacts extends SveltosRegistrationRow {
+export interface SveltosClusterDrawerFacts extends Pick<
+  SveltosRegistrationRow,
+  'ref' | 'apiVersion' | 'registered' | 'ready' | 'disconnected' | 'connectionStatus' | 'reason'
+  | 'kubernetesVersion' | 'paused' | 'pullMode' | 'agentLastReportTime' | 'kubeconfigSecret' | 'hasWorkloadIdentity'
+> {
   detailTarget?: SveltosRef
   detailLabel?: string
 }
@@ -841,9 +845,9 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileSummary): GitO
     health: '',
     suspended: profile.paused,
     repository: (profile.source?.label || profile.source?.repositoryURL || '').trim(),
-    targetRevision: profile.source.chartVersion ?? '',
+    targetRevision: profile.source?.chartVersion ?? '',
     path: '',
-    chart: profile.source.chartName ?? '',
+    chart: profile.source?.chartName ?? '',
     destination: profile.targetsNotEvaluated
       ? '—'
       : pluralize(targetTotal, 'cluster'),

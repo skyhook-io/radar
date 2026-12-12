@@ -269,6 +269,39 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 	}
 }
 
+func TestBuildOverviewScopedRegistrationsFitBudget(t *testing.T) {
+	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	fleetRead := ScopeReadFromCoverage(fleetCoverage())
+	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
+	many := slices.Clone(clusters)
+	for i := range 400 {
+		c := clusters[0].DeepCopy()
+		c.SetName(fmt.Sprintf("unrelated-%03d", i))
+		c.SetUID(types.UID(fmt.Sprintf("uid-unrelated-%03d", i)))
+		many = append(many, c)
+	}
+	scoped, err := BuildOverview(OverviewInput{
+		Context:              "eks-mgmt",
+		Installed:            new(true),
+		ClusterProfiles:      cps,
+		Summaries:            summaries,
+		SveltosClusters:      many,
+		SummariesRead:        fleetRead,
+		ClusterProfilesRead:  fleetRead,
+		IncludeProfiles:      true,
+		IncludeRegistrations: true,
+		FilterTargets:        map[TargetKey]bool{spokeA: true},
+		ByteBudget:           32 << 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := scoped.Registrations
+	if scoped.Counts.Registrations != 1 || page.Total != 1 || page.NextCursor != "" || len(page.Items) != 1 || page.Items[0].Ref.Key() != spokeA {
+		t.Fatalf("scoped registrations count = %d, page = %+v, want only spoke-a", scoped.Counts.Registrations, page)
+	}
+}
+
 func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
 	cps, _, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())

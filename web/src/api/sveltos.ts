@@ -725,6 +725,10 @@ export function useSveltosProfileExplain(
   return { ...query, support, upgrade }
 }
 
+type SveltosProfileExplainCandidates = Pick<SveltosProfileDetail, 'context' | 'kind' | 'namespace' | 'name' | 'uid' | 'partial' | 'coverage'> & {
+  explainCandidates: NonNullable<SveltosProfileDetail['explainCandidates']>
+}
+
 export function useSveltosProfileExplainCandidates(
   kind: string,
   namespace: string,
@@ -739,7 +743,7 @@ export function useSveltosProfileExplainCandidates(
   const trimmedQ = params.q?.trim() ?? ''
   const limit = params.limit ?? 50
 
-  const query = useQuery<SveltosProfileDetail>({
+  const query = useQuery<SveltosProfileExplainCandidates>({
     queryKey: ['sveltos', 'profile-explain-candidates', base, kind, namespace, name, ns, trimmedQ, limit, ...gatedKey],
     queryFn: ({ signal }) => {
       const search = new URLSearchParams()
@@ -748,7 +752,7 @@ export function useSveltosProfileExplainCandidates(
       if (trimmedQ) search.set('q', trimmedQ)
       if (limit !== 50) search.set('limit', String(limit))
       const path = sveltosProfileApiPath(kind, namespace, name)
-      return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
+      return guard(() => fetchJSON<SveltosProfileExplainCandidates>(`${path}?${search.toString()}`, signal))
     },
     placeholderData: keepPreviousData,
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support === 'supported',

@@ -631,12 +631,14 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected graceful planOverview degradation instead of error: %v", err)
 		}
-		if detail.PlanOverview.Total != 40 || (detail.PlanOverview.Total-len(detail.PlanOverview.Items)) == 0 || !detail.EvidenceTruncated {
-			t.Fatalf("planOverview degradation = total:%d kept:%d omitted:%d trunc:%v",
-				detail.PlanOverview.Total, len(detail.PlanOverview.Items), (detail.PlanOverview.Total - len(detail.PlanOverview.Items)), detail.EvidenceTruncated)
+		kept, total := len(detail.PlanOverview.Items), detail.PlanOverview.Total
+		if kept > total || total != 40 || kept != 5 || !detail.EvidenceTruncated {
+			t.Fatalf("planOverview = kept:%d total:%d evidenceTruncated:%v, want 5/40 and true", kept, total, detail.EvidenceTruncated)
 		}
-		if len(detail.PlanOverview.Items)+(detail.PlanOverview.Total-len(detail.PlanOverview.Items)) != detail.PlanOverview.Total {
-			t.Fatalf("kept(%d) + omitted(%d) != total(%d)", len(detail.PlanOverview.Items), (detail.PlanOverview.Total - len(detail.PlanOverview.Items)), detail.PlanOverview.Total)
+		for _, group := range detail.PlanOverview.Items {
+			if group.Entries.Total != 1 || len(group.Entries.Items) != 0 || group.Targets.Total != 1 || len(group.Targets.Items) != 0 || !group.Truncated {
+				t.Fatalf("expected a clipped group with one observed entry and target: %+v", group)
+			}
 		}
 	})
 
@@ -1205,6 +1207,15 @@ func TestDescribeObjectAndReport_AllFiveDrawerFacts(t *testing.T) {
 		cf.Cluster.DetailTarget.Namespace != "fleet" || cf.Cluster.DetailTarget.Name != "prod-eks" ||
 		cf.Cluster.DetailLabel != "Open managed cluster" {
 		t.Fatalf("cluster drawer facts = %+v", cf)
+	}
+	wire, err := json.Marshal(cf.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"profileCount", "profilesPartial", "healthEligibleProfiles", "unevaluatedProfiles", "delivery"} {
+		if strings.Contains(string(wire), `"`+field+`":`) {
+			t.Fatalf("cluster drawer emitted uncomputed %s: %s", field, wire)
+		}
 	}
 
 	sum := &unstructured.Unstructured{Object: map[string]any{

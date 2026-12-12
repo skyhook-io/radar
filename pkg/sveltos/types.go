@@ -457,7 +457,7 @@ type ProfileSummary struct {
 	Tier                   *int64            `json:"tier,omitempty"`
 	MaxUpdate              string            `json:"maxUpdate,omitempty"`
 	DependsOn              []string          `json:"dependsOn,omitempty"`
-	Source                 ProfileSource     `json:"source"`
+	Source                 ProfileSource     `json:"source,omitzero"`
 
 	Delivery DeliveryRollup `json:"delivery,omitzero"`
 
@@ -486,28 +486,32 @@ const (
 // RegistrationRow describes one registered target (SveltosCluster or
 // profile-derived CAPI Cluster).
 type RegistrationRow struct {
-	HasWorkloadIdentity    bool                 `json:"hasWorkloadIdentity,omitempty"`
-	Ref                    Ref                  `json:"ref"`
-	APIVersion             string               `json:"apiVersion,omitempty"`
-	Labels                 map[string]string    `json:"labels,omitempty"`
-	Registered             bool                 `json:"registered,omitempty"`
-	RegistrationState      RegistrationState    `json:"registrationState,omitempty"`
-	Ready                  *bool                `json:"ready,omitempty"`
-	Disconnected           bool                 `json:"disconnected,omitempty"`
-	ConnectionStatus       string               `json:"connectionStatus,omitempty"`
-	Reason                 string               `json:"reason,omitempty"`
-	KubernetesVersion      string               `json:"kubernetesVersion,omitempty"`
-	Paused                 bool                 `json:"paused,omitempty"`
-	PullMode               bool                 `json:"pullMode,omitempty"`
-	AgentLastReportTime    string               `json:"agentLastReportTime,omitempty"`
-	KubeconfigSecret       string               `json:"kubeconfigSecret,omitempty"`
-	ProfileCount           int                  `json:"profileCount,omitempty"`
-	HealthEligibleProfiles int                  `json:"healthEligibleProfiles,omitempty"`
-	ProfilesPartial        bool                 `json:"profilesPartial,omitempty"`
-	UnevaluatedProfiles    int                  `json:"unevaluatedProfiles,omitempty"`
-	Delivery               *DeliveryRollup      `json:"delivery,omitempty"`
-	Partial                bool                 `json:"partial,omitempty"`
-	Destination            *DestinationIdentity `json:"destination,omitempty"`
+	HasWorkloadIdentity bool              `json:"hasWorkloadIdentity,omitempty"`
+	Ref                 Ref               `json:"ref"`
+	APIVersion          string            `json:"apiVersion,omitempty"`
+	Labels              map[string]string `json:"labels,omitempty"`
+	Registered          bool              `json:"registered,omitempty"`
+	RegistrationState   RegistrationState `json:"registrationState,omitempty"`
+	Ready               *bool             `json:"ready,omitempty"`
+	Disconnected        bool              `json:"disconnected,omitempty"`
+	ConnectionStatus    string            `json:"connectionStatus,omitempty"`
+	Reason              string            `json:"reason,omitempty"`
+	KubernetesVersion   string            `json:"kubernetesVersion,omitempty"`
+	Paused              bool              `json:"paused,omitempty"`
+	PullMode            bool              `json:"pullMode,omitempty"`
+	AgentLastReportTime string            `json:"agentLastReportTime,omitempty"`
+	KubeconfigSecret    string            `json:"kubeconfigSecret,omitempty"`
+	*RegistrationProfileCounts
+	Delivery    *DeliveryRollup      `json:"delivery,omitempty"`
+	Partial     bool                 `json:"partial,omitempty"`
+	Destination *DestinationIdentity `json:"destination,omitempty"`
+}
+
+type RegistrationProfileCounts struct {
+	ProfileCount           int  `json:"profileCount"`
+	HealthEligibleProfiles int  `json:"healthEligibleProfiles"`
+	ProfilesPartial        bool `json:"profilesPartial"`
+	UnevaluatedProfiles    int  `json:"unevaluatedProfiles"`
 }
 
 // ClusterRowsInput feeds BuildClusterRows to build registration rows with
@@ -954,15 +958,15 @@ type ProfileDetail struct {
 	Relationships          *topology.Relationships `json:"relationships,omitempty"`
 	SpecSummary            SpecSummary             `json:"specSummary"`
 	EnvelopeTruncated      []string                `json:"envelopeTruncated,omitempty"`
-	Targets                Page[TargetDetail]      `json:"targets"`
+	Targets                Page[TargetDetail]      `json:"targets,omitzero"`
 	SelectedTarget         *SelectedTarget         `json:"selectedTarget,omitempty"`
-	Cleanup                Page[TargetSummary]     `json:"cleanup"`
+	Cleanup                Page[TargetSummary]     `json:"cleanup,omitzero"`
 
-	RemovalPreviews Page[TargetDetail] `json:"removalPreviews"`
+	RemovalPreviews Page[TargetDetail] `json:"removalPreviews,omitzero"`
 	PlanOverview    Page[PlanGroup]    `json:"planOverview,omitzero"`
 
-	PlanUnavailableCount int                     `json:"planUnavailableCount,omitempty"`
-	Targeting            Page[TargetExplanation] `json:"targeting,omitzero"`
+	PlanUnavailableCount int                      `json:"planUnavailableCount,omitempty"`
+	Targeting            *Page[TargetExplanation] `json:"targeting,omitempty"`
 
 	ExplainCandidates Page[Ref] `json:"explainCandidates,omitzero"`
 

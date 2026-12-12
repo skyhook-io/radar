@@ -1007,7 +1007,7 @@ func TestMCPSveltosTargetingAutoExplainAndDisagreements(t *testing.T) {
 		}
 		out := projectSveltosProfileContext(sveltos.ProfileDetail{
 			ProfileSummary: sveltos.ProfileSummary{Kind: "ClusterProfile", Name: "prod-only", SyncMode: "Continuous"},
-			Targeting:      sveltos.Page[sveltos.TargetExplanation]{Items: bigTargeting, Total: len(bigTargeting)},
+			Targeting:      &sveltos.Page[sveltos.TargetExplanation]{Items: bigTargeting, Total: len(bigTargeting)},
 		})
 		wire, err := json.Marshal(out)
 		if err != nil {

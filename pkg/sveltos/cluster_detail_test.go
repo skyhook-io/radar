@@ -175,7 +175,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ovDestOnly.Registrations.Items[0].Delivery != nil || ovDestOnly.Registrations.Items[0].ProfileCount != 0 {
+	if ovDestOnly.Registrations.Items[0].Delivery != nil || ovDestOnly.Registrations.Items[0].RegistrationProfileCounts != nil {
 		t.Fatalf("destinations-only overview should omit rollups: %+v", ovDestOnly.Registrations.Items[0])
 	}
 
@@ -302,6 +302,13 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		})
 		if len(rows) != 1 || rows[0].ProfileCount != 0 || rows[0].ProfilesPartial || rows[0].Partial || rows[0].Delivery == nil || rows[0].Delivery.Bucket != DeliveryBucketNoTargets {
 			t.Fatalf("zero-target complete profiles row = %+v", rows)
+		}
+		wire, err := json.Marshal(rows[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(wire), `"profileCount":0`) || !strings.Contains(string(wire), `"profilesPartial":false`) {
+			t.Fatalf("zero-target complete profiles row must encode both facts: %s", wire)
 		}
 	})
 

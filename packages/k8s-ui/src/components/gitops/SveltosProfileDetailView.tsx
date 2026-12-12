@@ -517,11 +517,12 @@ export function SveltosProfileDetailView({
   ) : undefined
 
   const headerTargets = detail && formatSveltosCompactTargets(detail)
+  const headerChart = detail?.specSummary.helmCharts?.items[0] ?? detail?.source
   const headerSourceSummary = detail
-    ? (formatSveltosChartLabel(detail.specSummary.helmCharts?.items[0] ?? detail.source) ||
-        (detail.source.count
+    ? ((headerChart && formatSveltosChartLabel(headerChart)) ||
+        (detail.source?.count
           ? `${pluralize(detail.source.count, 'source')}${detail.source.kinds?.length ? ` (${detail.source.kinds.join(', ')})` : ''}`
-          : detail.source.label))
+          : detail.source?.label))
     : undefined
   const headerModeNote = detail?.modeNote?.text
   const hasHeaderFacts = Boolean(

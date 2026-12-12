@@ -273,7 +273,9 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			}
 			if item.Sveltos.SyncMode != want.SyncMode ||
 				item.Sveltos.Paused != want.Paused ||
+				item.Sveltos.PauseAnnotationPresent != want.PauseAnnotationPresent ||
 				item.Sveltos.PauseState != want.PauseState ||
+				item.Sveltos.TargetsNotEvaluated != want.TargetsNotEvaluated ||
 				item.Sveltos.Partial != want.Partial ||
 				!reflect.DeepEqual(item.Sveltos.Delivery, want.Delivery) {
 				t.Fatalf("MCP list_resources(%s) row %s = %+v, REST = %+v", tc.listKind, key, item.Sveltos, want)
@@ -334,6 +336,9 @@ func TestSveltosRESTMCPParityLiveEKSFixture(t *testing.T) {
 			t.Fatalf("get_resource(%s/%s) missing resourceContext.sveltos.profile", tc.kind, tc.name)
 		}
 		assertProfileContextMatchesREST(t, "get_resource("+tc.name+")", mcpGet.ResourceContext.Sveltos.Profile, restDetail)
+		if mcpGet.ResourceContext.Sveltos.Profile.Targeting != nil {
+			t.Fatalf("get_resource(%s/%s) emitted targeting without evaluation", tc.kind, tc.name)
+		}
 
 		// diagnose: for ClusterProfile test both "" and "_" namespace (and /mcp-readonly).
 		nsVariants := []string{tc.namespace}
@@ -2004,6 +2009,86 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 	if !reflect.DeepEqual(gotCluster.TargetingDisagreements.Items[0].Explanation, &restRecordedExplain.Targeting.Items[0]) {
 		t.Fatalf("recorded disagreement explanation mismatch:\nMCP:  %+v\nREST: %+v",
 			gotCluster.TargetingDisagreements.Items[0].Explanation, &restRecordedExplain.Targeting.Items[0])
+	}
+}
+
+func TestSveltosMCPClusterDetailPacksLargeTargetingDisagreements(t *testing.T) {
+	cluster := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": sveltos.ClusterGroup + "/v1beta1",
+		"kind":       "SveltosCluster",
+		"metadata":   map[string]any{"name": "spoke-a", "namespace": "fleet", "uid": "uid-spoke-a"},
+		"status":     map[string]any{"ready": true, "connectionStatus": "Healthy"},
+	}}
+	values := make([]any, 56)
+	for i := range values {
+		values[i] = fmt.Sprintf("%02d-%s", i, strings.Repeat("long-", 11)+"value")
+	}
+	expressions := make([]any, 400)
+	for i := range expressions {
+		expressions[i] = map[string]any{"key": fmt.Sprintf("example.io/label-%03d", i), "operator": "In", "values": values}
+	}
+	matching := map[string]any{
+		"apiVersion": cluster.GetAPIVersion(), "kind": cluster.GetKind(), "namespace": cluster.GetNamespace(),
+		"name": cluster.GetName(), "uid": string(cluster.GetUID()),
+	}
+	objects := []runtime.Object{cluster}
+	target := sveltos.Ref{Group: sveltos.ClusterGroup, Kind: cluster.GetKind(), Namespace: cluster.GetNamespace(), Name: cluster.GetName(), UID: string(cluster.GetUID())}
+	wantChecks := make(map[string]int, 2)
+	rawBytes := 0
+	for i := range 2 {
+		name := fmt.Sprintf("long-selector-%d", i)
+		profile := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": sveltos.ConfigGroup + "/v1beta1",
+			"kind":       "ClusterProfile",
+			"metadata":   map[string]any{"name": name, "uid": "uid-" + name},
+			"spec":       map[string]any{"syncMode": "Continuous", "clusterSelector": map[string]any{"matchExpressions": expressions}},
+			"status":     map[string]any{"matchingClusters": []any{matching}},
+		}}
+		objects = append(objects, profile)
+		explanation := sveltos.ExplainTargeting(sveltos.TargetingInput{
+			Profile: profile, Cluster: target, Registration: cluster,
+			SiblingProfilesRead: sveltos.ScopeRead{ClusterComplete: true}, Redact: aicontext.RedactSecrets,
+		})
+		if !explanation.Disagreement || explanation.Checks.Total < len(expressions) {
+			t.Fatalf("fixture produced %d checks and disagreement=%v", explanation.Checks.Total, explanation.Disagreement)
+		}
+		wantChecks[name] = explanation.Checks.Total
+		wire, err := json.Marshal(explanation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawBytes += len(wire)
+	}
+	if rawBytes <= sveltos.DefaultByteBudget {
+		t.Fatalf("fixture explanations total %d bytes, must exceed %d", rawBytes, sveltos.DefaultByteBudget)
+	}
+
+	setupSveltosParityCluster(t, nil, []string{"fleet"}, objects)
+	srv := server.New(server.Config{DevMode: true, MCPHandler: mcp.NewHandler()})
+	t.Cleanup(srv.Stop)
+	session := newInMemoryMCPSession(t, srv.Handler(), "/mcp", nil)
+	args := map[string]any{"kind": target.Kind, "group": target.Group, "namespace": target.Namespace, "name": target.Name}
+	var get struct {
+		ResourceContext resourcecontext.ResourceContext `json:"resourceContext"`
+	}
+	callMCPJSON(t, session, "get_resource", args, &get)
+	var diagnose struct {
+		Sveltos *resourcecontext.SveltosContext `json:"sveltos"`
+	}
+	callMCPJSON(t, session, "diagnose", args, &diagnose)
+	for tool, ctx := range map[string]*resourcecontext.SveltosContext{"get_resource": get.ResourceContext.Sveltos, "diagnose": diagnose.Sveltos} {
+		if ctx == nil || ctx.Cluster == nil {
+			t.Fatalf("%s omitted cluster context", tool)
+		}
+		page := ctx.Cluster.TargetingDisagreements
+		if !ctx.Cluster.Partial || page.Total != 2 || len(page.Items) != 2 {
+			t.Fatalf("%s disagreements = %d/%d, partial=%v, want 2/2 with clipping", tool, len(page.Items), page.Total, ctx.Cluster.Partial)
+		}
+		for _, row := range page.Items {
+			if e := row.Explanation; e == nil || !e.Disagreement || e.Checks.Total != wantChecks[row.Profile.Name] || len(e.Checks.Items) == 0 || !e.Checks.Truncated() {
+				t.Fatalf("%s lost the disagreement or check counts for %s", tool, row.Profile.Name)
+			}
+		}
 	}
 }
 

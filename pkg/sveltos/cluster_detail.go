@@ -440,12 +440,14 @@ func applyClusterRollup(
 		return e.target.Detail.Historical || e.target.Detail.StaleRegistration || e.target.RegistrationUnverified
 	})
 
-	reg.ProfileCount = len(entries)
-	reg.ProfilesPartial = profilesPartial
-	reg.UnevaluatedProfiles = unevaluatedProfiles
 	reg.Partial = profilesPartial || staleMismatch || targetPartial || (len(entries) > 0 && summariesGap)
 	rollup, healthEligible := BuildRegistrationDeliveryRollup(entries, reg.Partial, profilesPartial, unevaluatedProfiles)
-	reg.HealthEligibleProfiles = healthEligible
+	reg.RegistrationProfileCounts = &RegistrationProfileCounts{
+		ProfileCount:           len(entries),
+		HealthEligibleProfiles: healthEligible,
+		ProfilesPartial:        profilesPartial,
+		UnevaluatedProfiles:    unevaluatedProfiles,
+	}
 	reg.Delivery = &rollup
 }
 
@@ -899,6 +901,45 @@ func boundClusterDetail(
 	}
 	detail.Partial = true
 
+	disagreements := &detail.TargetingDisagreements
+	clipDisagreements := func() error {
+		for len(disagreements.Items) > 0 {
+			checksClipped := false
+			for i := range disagreements.Items {
+				checks := &disagreements.Items[i].Explanation.Checks
+				if n := len(checks.Items); n > 0 {
+					checks.Items = checks.Items[:n/2]
+					checksClipped = true
+				}
+			}
+			if !checksClipped {
+				break
+			}
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
+		for len(disagreements.Items) > 0 {
+			disagreements.Items = disagreements.Items[:len(disagreements.Items)/2]
+			if ok, err := fits(); err != nil || ok {
+				return err
+			}
+		}
+		return ErrDetailTooLarge
+	}
+	if sample := disagreements.Items; len(sample) > 0 {
+		// Preserve the existing cluster sections when the sample alone pushes them over budget.
+		disagreements.Items = sample[:0]
+		coreFits, err := fits()
+		disagreements.Items = sample
+		if err != nil {
+			return err
+		}
+		if coreFits {
+			return clipDisagreements()
+		}
+	}
+
 	if includeApplied && len(detail.Applied.Items) > 0 {
 		stripped := make([]AppliedEvidence, len(detail.Applied.Items))
 		for i, g := range detail.Applied.Items {
@@ -982,5 +1023,5 @@ func boundClusterDetail(
 		}
 	}
 
-	return ErrDetailTooLarge
+	return clipDisagreements()
 }
