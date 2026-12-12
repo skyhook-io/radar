@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
@@ -176,7 +179,7 @@ describe("CapacityCard", () => {
     });
     expect(html).toContain("Capacity");
     expect(html).toContain("GPUs");
-    expect(html).toContain("Present");
+    expect(html).toContain(">NVIDIA<");
     expect(html).not.toContain("NodePools");
   });
 
@@ -207,11 +210,12 @@ describe("CapacityCard", () => {
       state: "not_detected",
     });
     expect(html).toContain("Accelerators");
-    expect(html).toContain("2 keys");
+    expect(html).toContain(">2 types<");
+    expect(html).not.toContain("keys");
     expect(html).not.toContain(">GPUs<");
   });
 
-  it("never prepends >= to non-numeric Present when allocatable certainty is lower_bound", () => {
+  it("never prepends >= to a type name when allocatable certainty is lower_bound", () => {
     mockKarpenterState = "not_detected";
     const html = renderCard({
       ...overview({
@@ -232,8 +236,117 @@ describe("CapacityCard", () => {
       }),
       state: "not_detected",
     });
-    expect(html).toContain("Present");
-    expect(html).not.toContain("≥ Present");
+    expect(html).toContain(">NVIDIA<");
+    expect(html).not.toContain("≥");
+  });
+
+  describe("GPU wording", () => {
+    function gpuCard(
+      resources: Record<string, string>,
+      certainty: "exact" | "lower_bound" = "exact",
+    ): string {
+      return renderCard(gpuOverview(resources, certainty));
+    }
+
+    function gpuOverview(
+      resources: Record<string, string>,
+      certainty: "exact" | "lower_bound" = "exact",
+    ): CapacityOverviewResponse {
+      mockKarpenterState = "not_detected";
+      return {
+        ...overview({
+          poolCount: undefined,
+          claimCount: undefined,
+          managers: [],
+          nodeCount: 7,
+          pendingPodCount: 0,
+          clusterScheduling: {
+            allocatable: {
+              resources: { cpu: "64", memory: "256Gi", ...resources },
+              certainty,
+              granularity: "aggregate_not_binpacked",
+              asOf: generatedAt,
+              sources: ["nodes.status.allocatable"],
+            },
+          },
+        }),
+        state: "not_detected",
+      };
+    }
+
+    it("names how many GPU types exist for whole GPUs mixed with MIG slices, with the resource names on hover", () => {
+      const html = gpuCard({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" });
+      expect(html).toContain(">2 GPU types<");
+      expect(html).not.toContain("keys");
+      expect(html).not.toContain("13");
+    });
+
+    function hoverText(resources: Record<string, string>, valueText: string, certainty: "exact" | "lower_bound" = "exact") {
+      vi.useFakeTimers();
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(["capacity", "overview"], gpuOverview(resources, certainty));
+      try {
+        act(() => {
+          root.render(
+            <QueryClientProvider client={client}>
+              <CapacityCard onNavigate={() => {}} />
+            </QueryClientProvider>,
+          );
+        });
+        const value = [...host.querySelectorAll("div")].find((el) => el.textContent === valueText)!;
+        act(() => {
+          value.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+        });
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        return document.querySelector('[role="tooltip"]')?.textContent;
+      } finally {
+        act(() => root.unmount());
+        host.remove();
+        vi.useRealTimers();
+      }
+    }
+
+    it("shows the resource names on hover", () => {
+      expect(hoverText({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" }, "2 GPU types")).toBe(
+        "nvidia.com/mig-1g.5gb, nvidia.com/gpu",
+      );
+    });
+
+    it("says on hover that other types may exist when allocatable is a lower bound", () => {
+      expect(hoverText({ "nvidia.com/gpu": "6" }, "NVIDIA", "lower_bound")).toBe(
+        "nvidia.com/gpu. Some Nodes could not be read, so there may be other types.",
+      );
+    });
+
+    it("names the vendor for a single whole-GPU key without printing its unit sum", () => {
+      const html = gpuCard({ "nvidia.com/gpu": "8" });
+      expect(html).toContain(">NVIDIA<");
+      expect(html).toContain(">GPUs<");
+      expect(html).not.toContain("Present");
+      expect(html).not.toContain(">8<");
+    });
+
+    it("reads several MIG profiles as one type", () => {
+      const html = gpuCard({ "nvidia.com/mig-1g.5gb": "7", "nvidia.com/mig-2g.10gb": "3" });
+      expect(html).toContain(">MIG<");
+      expect(html).not.toContain("types");
+    });
+
+    it("says time-sliced GPUs are shared instead of counting shares as GPUs", () => {
+      const html = gpuCard({ "nvidia.com/gpu.shared": "16" });
+      expect(html).toContain(">Shared<");
+      expect(html).not.toContain("16");
+    });
+
+    it("hedges the type count when allocatable is a lower bound", () => {
+      const html = gpuCard({ "nvidia.com/gpu": "6", "nvidia.com/mig-1g.5gb": "7" }, "lower_bound");
+      expect(html).toContain(">≥ 2 GPU types<");
+    });
   });
 
   it("renders an omitted NodePool count as unavailable, never zero", () => {
