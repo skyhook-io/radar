@@ -185,5 +185,36 @@ describe('deriveArchView', () => {
     expect(edge?.contracted).toBe(true)
     expect(edge?.kind).toBe('inferred')
     expect(edge?.directionUnknown).toBe(true)
+
+    // Group focus retains cross-group data stores connected via an undirected edge
+    // regardless of whether the data store is stored as source or target.
+    const crossDomainGraph: ArchGraph = {
+      ...sampleGraph,
+      nodes: [
+        { ...sampleGraph.nodes[1], id: 'wl/shop/Deployment/api', name: 'api', layer: 'service', domainId: 'domain/shop' },
+        { ...sampleGraph.nodes[2], id: 'wl/a-data/StatefulSet/postgres', name: 'postgres', layer: 'data', domainId: 'domain/data' },
+      ],
+      domains: [
+        { ...sampleGraph.domains[0], id: 'domain/shop', name: 'shop', nodeIds: ['wl/shop/Deployment/api'] },
+        { ...sampleGraph.domains[0], id: 'domain/data', name: 'data', nodeIds: ['wl/a-data/StatefulSet/postgres'] },
+      ],
+      edges: [
+        {
+          id: 'wl/a-data/StatefulSet/postgres->wl/shop/Deployment/api',
+          source: 'wl/a-data/StatefulSet/postgres',
+          target: 'wl/shop/Deployment/api',
+          kind: 'inferred',
+          contracted: true,
+          directionUnknown: true,
+        },
+      ],
+    }
+    const focusedView = deriveArchView(crossDomainGraph, { layers: {}, hiddenIds: [] }, {
+      focusedDomainId: 'domain/shop',
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      showPlatformNodes: false,
+    })
+    expect(focusedView.visibleNodes.map((n) => n.name)).toContain('postgres')
+    expect(focusedView.visibleEdges).toHaveLength(1)
   })
 })

@@ -1995,6 +1995,8 @@ export function ArchitectureCanvas({
     const reqEpoch = scopeEpochRef.current
     void refetch().then((res) => {
       if (
+        !res.isError &&
+        res.status === 'success' &&
         latestPausedRef.current &&
         latestScopeKeyRef.current === reqScope &&
         scopeEpochRef.current === reqEpoch &&

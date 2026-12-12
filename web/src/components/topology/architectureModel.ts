@@ -235,7 +235,7 @@ export function deriveArchView(
       }
       if (inDomain.has(e.target)) {
         const s = byId.get(e.source)
-        if (s && (s.layer === 'external' || s.layer === 'entry')) {
+        if (s && (s.layer === 'external' || s.layer === 'entry' || (e.directionUnknown && s.layer === 'data'))) {
           expanded.add(s.id)
         }
       }
