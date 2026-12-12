@@ -98,6 +98,7 @@ func Build(snap Snapshot) *Graph {
 			DesiredReplicas: cr.Instances,
 			Badges:          badges,
 			Members: []MemberRef{{
+				Group:     cr.Group,
 				Kind:      cr.Kind,
 				Namespace: cr.Namespace,
 				Name:      cr.Name,
@@ -601,6 +602,7 @@ func Build(snap Snapshot) *Graph {
 		inScopeServiceTargets int
 		resolvedTargets       int
 		readyTargets          int
+		unreadyTargets        int
 		missingServices       []string
 	}
 	entryHealth := make(map[string]*entryHealthAcc)
@@ -648,11 +650,14 @@ func Build(snap Snapshot) *Graph {
 				entryID = existingID
 				if en := nodesByID[entryID]; en != nil {
 					en.Members = append(en.Members, MemberRef{
+						Group:     entry.Group,
 						Kind:      entry.Kind,
 						Namespace: entry.Namespace,
 						Name:      entry.Name,
 					})
-					en.Status = combineWorstStatus(en.Status, normalizeStatus(entry.Status))
+					if entry.Status != "" {
+						en.Status = combineWorstStatus(en.Status, normalizeStatus(entry.Status))
+					}
 					en.Badges = appendUnique(en.Badges, entry.Kind)
 				}
 				entryRouteCount[entryID]++
@@ -673,17 +678,22 @@ func Build(snap Snapshot) *Graph {
 				badges = append(badges, fmt.Sprintf("+%d hosts", len(entry.Hosts)-1))
 			}
 			badges = append(badges, entry.Kind)
+			initialStatus := "neutral"
+			if entry.Status != "" {
+				initialStatus = normalizeStatus(entry.Status)
+			}
 			nodesByID[entryID] = &Node{
 				ID:        entryID,
 				Name:      label,
 				Namespace: entry.Namespace,
 				Kind:      entry.Kind,
 				Layer:     LayerEntry,
-				Status:    normalizeStatus(entry.Status),
+				Status:    initialStatus,
 				Tech:      "ingress",
 				Reason:    fmt.Sprintf("External entrypoint (%s %s)", entry.Kind, entry.Name),
 				Badges:    badges,
 				Members: []MemberRef{{
+					Group:     entry.Group,
 					Kind:      entry.Kind,
 					Namespace: entry.Namespace,
 					Name:      entry.Name,
@@ -702,11 +712,16 @@ func Build(snap Snapshot) *Graph {
 			if t.Path != "" && t.Path != "/" {
 				ev += " (" + t.Path + ")"
 			}
+			if t.NonServiceRef {
+				// Non-Service backend (e.g. TraefikService, Contour delegate, cloud bucket):
+				// do not resolve against core Kubernetes Services of the same name.
+				continue
+			}
 			inScope := len(snap.ScopedNamespaces) == 0 || snap.ScopedNamespaces[tNS]
 			svcKey := tNS + "/" + t.ServiceName
 			svc, svcExists := svcByKey[svcKey]
 			targets := serviceToNodes[svcKey]
-			if !t.NonServiceRef && inScope && t.ServiceName != "" {
+			if inScope && t.ServiceName != "" && !snap.ServicesUnavailable {
 				eh.inScopeServiceTargets++
 				if !svcExists {
 					eh.missingServices = appendUnique(eh.missingServices, t.ServiceName)
@@ -715,16 +730,24 @@ func Build(snap Snapshot) *Graph {
 					eh.readyTargets++
 				} else if len(targets) > 0 {
 					eh.resolvedTargets++
+					targetReady := false
 					for _, tid := range targets {
 						if tn := nodesByID[tid]; tn != nil && (tn.ReadyReplicas > 0 || tn.DesiredReplicas == 0 || tn.Status == "healthy") {
-							eh.readyTargets++
+							targetReady = true
 							break
 						}
+					}
+					if targetReady {
+						eh.readyTargets++
+					} else if !snap.WorkloadsUnavailable {
+						eh.unreadyTargets++
 					}
 				} else if len(svc.Selector) == 0 {
 					// Headless/manual Endpoints Service (no selector) — do not falsely flag as missing.
 					eh.resolvedTargets++
 					eh.readyTargets++
+				} else if !snap.WorkloadsUnavailable {
+					eh.unreadyTargets++
 				}
 			}
 			for _, targetID := range targets {
@@ -755,14 +778,25 @@ func Build(snap Snapshot) *Graph {
 				en.Status = "unhealthy"
 				en.Badges = appendUnique(en.Badges, "No backend")
 				en.Reason += fmt.Sprintf(" — target Service %s not found", strings.Join(eh.missingServices, ", "))
-			} else if eh.resolvedTargets == 0 {
-				en.Status = "degraded"
+			} else if len(eh.missingServices) > 0 {
+				// Partial outage on a multi-route host: preserve missing-service signal even when siblings are healthy.
+				en.Status = combineWorstStatus(en.Status, "degraded")
+				en.Badges = appendUnique(en.Badges, "Missing backend")
+				en.Reason += fmt.Sprintf(" — target Service %s not found", strings.Join(eh.missingServices, ", "))
+			} else if eh.resolvedTargets == 0 && !snap.WorkloadsUnavailable {
+				en.Status = combineWorstStatus(en.Status, "degraded")
 				en.Badges = appendUnique(en.Badges, "0 ready")
 				en.Reason += " — target Service selects no active workloads"
-			} else if eh.readyTargets == 0 {
-				en.Status = "degraded"
+			} else if eh.readyTargets == 0 && eh.unreadyTargets > 0 {
+				en.Status = combineWorstStatus(en.Status, "degraded")
 				en.Badges = appendUnique(en.Badges, "0 ready")
 				en.Reason += " — target workloads have 0 ready replicas"
+			} else if eh.unreadyTargets > 0 {
+				en.Status = combineWorstStatus(en.Status, "degraded")
+				en.Badges = appendUnique(en.Badges, "Degraded backend")
+				en.Reason += fmt.Sprintf(" — %d of %d routed backends have 0 ready replicas", eh.unreadyTargets, eh.inScopeServiceTargets)
+			} else if en.Status == "neutral" && eh.readyTargets > 0 {
+				en.Status = "healthy"
 			}
 		}
 	}
@@ -856,16 +890,24 @@ func Build(snap Snapshot) *Graph {
 			proto = strings.ToUpper(f.Protocol)
 		}
 		health := "ok"
-		if f.ErrorRate > 0.05 {
-			health = "error"
-		} else if f.ErrorRate > 0.01 {
-			health = "warning"
+		// ErrorRate in pkg/traffic is 5xx errors per second, so convert to ratio
+		// against RequestRate before applying percentage thresholds (1% / 5%).
+		if f.RequestRate > 0 && f.ErrorRate > 0 {
+			errRatio := f.ErrorRate / f.RequestRate
+			if errRatio > 0.05 {
+				health = "error"
+			} else if errRatio > 0.01 {
+				health = "warning"
+			}
 		}
 		ev := fmt.Sprintf("Observed via %s", firstNonEmpty(snap.TrafficSource, "traffic"))
+		if f.DirectionUnknown {
+			ev += " (direction unconfirmed)"
+		}
 		if f.RequestRate > 0 {
-			ev = fmt.Sprintf("Observed via %s (%.1f req/s)", firstNonEmpty(snap.TrafficSource, "traffic"), f.RequestRate)
+			ev = fmt.Sprintf("%s (%.1f req/s)", ev, f.RequestRate)
 		} else if f.Connections > 0 {
-			ev = fmt.Sprintf("Observed via %s (%d conns)", firstNonEmpty(snap.TrafficSource, "traffic"), f.Connections)
+			ev = fmt.Sprintf("%s (%d conns)", ev, f.Connections)
 		}
 		addEdge(srcID, dstID, EdgeObserved, proto, f.Port, ev, &ObservedEdgeMetrics{
 			Connections:  f.Connections,
@@ -877,6 +919,11 @@ func Build(snap Snapshot) *Graph {
 			LatencyP95Ms: f.LatencyP95Ms,
 			Health:       health,
 		})
+		if f.DirectionUnknown {
+			if acc := edgesMap[srcID+"->"+dstID]; acc != nil {
+				acc.edge.DirectionUnknown = true
+			}
+		}
 	}
 
 	// Stage 3: Static Edge Inference (Env vars, ConfigMaps, DB secret hints, External URLs).
@@ -1035,7 +1082,10 @@ func Build(snap Snapshot) *Graph {
 		if nodes[i].Namespace != nodes[j].Namespace {
 			return nodes[i].Namespace < nodes[j].Namespace
 		}
-		return nodes[i].Name < nodes[j].Name
+		if nodes[i].Name != nodes[j].Name {
+			return nodes[i].Name < nodes[j].Name
+		}
+		return nodes[i].ID < nodes[j].ID
 	})
 
 	edges := make([]Edge, 0, len(edgesMap))
@@ -1076,6 +1126,21 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
+	if domains == nil {
+		domains = []Domain{}
+	}
+	if domainEdges == nil {
+		domainEdges = []DomainEdge{}
+	}
+	trafficStatus := snap.TrafficStatus
+	if trafficStatus == "" {
+		if snap.TrafficSource != "" && len(snap.Flows) > 0 {
+			trafficStatus = "active"
+		} else {
+			trafficStatus = "none"
+		}
+	}
+
 	return &Graph{
 		Nodes:           nodes,
 		Edges:           edges,
@@ -1084,8 +1149,15 @@ func Build(snap Snapshot) *Graph {
 		PlatformSummary: platSummary,
 		TrafficSource:   snap.TrafficSource,
 		TrafficActive:   snap.TrafficSource != "" && len(snap.Flows) > 0,
-		Stats:           stats,
-		GeneratedAt:     now,
+		Coverage: &GraphCoverage{
+			ServicesComplete:  !snap.ServicesUnavailable,
+			WorkloadsComplete: !snap.WorkloadsUnavailable,
+			TrafficStatus:     trafficStatus,
+			TruncatedFlows:    snap.TruncatedFlows,
+			PartialReasons:    snap.PartialReasons,
+		},
+		Stats:       stats,
+		GeneratedAt: now,
 	}
 }
 
@@ -1169,63 +1241,101 @@ func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edge
 }
 
 func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*edgeAcc) {
+	const (
+		maxContractionProduct = 64
+		maxContractedEdges    = 500
+	)
 	outEdges := make(map[string][]*edgeAcc)
+	inCount := make(map[string]int)
+	outCount := make(map[string]int)
 	for _, acc := range edgesMap {
 		outEdges[acc.edge.Source] = append(outEdges[acc.edge.Source], acc)
+		outCount[acc.edge.Source]++
+		inCount[acc.edge.Target]++
 	}
+
+	// Deterministic node order so budget cap is reproducible across runs.
+	srcIDs := make([]string, 0, len(nodesByID))
+	for id, n := range nodesByID {
+		if n.Layer != LayerPlatform {
+			srcIDs = append(srcIDs, id)
+		}
+	}
+	sort.Strings(srcIDs)
 
 	type candidate struct {
 		src, dst string
 		via      []string
-		kind     EdgeKind
 		proto    string
 		port     int
 		evidence string
 	}
 	var toAdd []candidate
+	seenPair := make(map[string]bool)
 
-	for srcID, srcNode := range nodesByID {
-		if srcNode.Layer == LayerPlatform {
-			continue
+	for _, srcID := range srcIDs {
+		if len(toAdd) >= maxContractedEdges {
+			break
 		}
-		// 1-hop and 2-hop walk through platform nodes only.
+		// 1-hop and 2-hop walk through low-fanout platform bridges only.
 		for _, e1 := range outEdges[srcID] {
+			if len(toAdd) >= maxContractedEdges {
+				break
+			}
 			mid1 := nodesByID[e1.edge.Target]
 			if mid1 == nil || mid1.Layer != LayerPlatform {
 				continue
 			}
+			if inCount[mid1.ID]*outCount[mid1.ID] > maxContractionProduct {
+				continue
+			}
 			for _, e2 := range outEdges[mid1.ID] {
+				if len(toAdd) >= maxContractedEdges {
+					break
+				}
 				dst := nodesByID[e2.edge.Target]
 				if dst == nil || dst.ID == srcID {
 					continue
 				}
 				if dst.Layer != LayerPlatform {
-					toAdd = append(toAdd, candidate{
-						src:      srcID,
-						dst:      dst.ID,
-						via:      []string{mid1.Name},
-						kind:     minEdgeKind(e1.edge.Kind, e2.edge.Kind),
-						proto:    firstNonEmpty(e2.edge.Protocol, e1.edge.Protocol),
-						port:     firstNonZero(e2.edge.Port, e1.edge.Port),
-						evidence: fmt.Sprintf("Transitive path via hidden platform node %s", mid1.Name),
-					})
+					pair := srcID + "->" + dst.ID
+					if edgesMap[pair] == nil && !seenPair[pair] {
+						seenPair[pair] = true
+						toAdd = append(toAdd, candidate{
+							src:      srcID,
+							dst:      dst.ID,
+							via:      []string{mid1.Name},
+							proto:    firstNonEmpty(e2.edge.Protocol, e1.edge.Protocol),
+							port:     firstNonZero(e2.edge.Port, e1.edge.Port),
+							evidence: fmt.Sprintf("Inferred path via hidden platform node %s", mid1.Name),
+						})
+					}
+					continue
+				}
+				if inCount[dst.ID]*outCount[dst.ID] > maxContractionProduct {
 					continue
 				}
 				// 2nd platform hop
 				for _, e3 := range outEdges[dst.ID] {
+					if len(toAdd) >= maxContractedEdges {
+						break
+					}
 					dst2 := nodesByID[e3.edge.Target]
 					if dst2 == nil || dst2.ID == srcID || dst2.Layer == LayerPlatform {
 						continue
 					}
-					toAdd = append(toAdd, candidate{
-						src:      srcID,
-						dst:      dst2.ID,
-						via:      []string{mid1.Name, dst.Name},
-						kind:     minEdgeKind(minEdgeKind(e1.edge.Kind, e2.edge.Kind), e3.edge.Kind),
-						proto:    firstNonEmpty(e3.edge.Protocol, e2.edge.Protocol, e1.edge.Protocol),
-						port:     firstNonZero(e3.edge.Port, e2.edge.Port),
-						evidence: fmt.Sprintf("Transitive path via %s -> %s", mid1.Name, dst.Name),
-					})
+					pair := srcID + "->" + dst2.ID
+					if edgesMap[pair] == nil && !seenPair[pair] {
+						seenPair[pair] = true
+						toAdd = append(toAdd, candidate{
+							src:      srcID,
+							dst:      dst2.ID,
+							via:      []string{mid1.Name, dst.Name},
+							proto:    firstNonEmpty(e3.edge.Protocol, e2.edge.Protocol, e1.edge.Protocol),
+							port:     firstNonZero(e3.edge.Port, e2.edge.Port),
+							evidence: fmt.Sprintf("Inferred path via %s -> %s", mid1.Name, dst.Name),
+						})
+					}
 				}
 			}
 		}
@@ -1234,15 +1344,16 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 	for _, c := range toAdd {
 		key := c.src + "->" + c.dst
 		if edgesMap[key] != nil {
-			// Direct edge already exists; no need to synthesize a contracted one.
 			continue
 		}
+		// Contracted transitive paths through hidden intermediaries are always
+		// EdgeInferred: separately observing A->proxy and proxy->B does not prove A->B.
 		edgesMap[key] = &edgeAcc{
 			edge: Edge{
 				ID:         key,
 				Source:     c.src,
 				Target:     c.dst,
-				Kind:       c.kind,
+				Kind:       EdgeInferred,
 				Protocol:   c.proto,
 				Port:       c.port,
 				Evidence:   []string{c.evidence},

@@ -14,6 +14,8 @@ interface TopologyControlsProps {
   showNoGrouping?: boolean
   showPolicyEffect?: boolean
   onShowPolicyEffectChange?: (show: boolean) => void
+  /** Show the "Architecture" button (false when connected to an older Radar without /api/architecture). */
+  showArchitectureMode?: boolean
   /** Show the "Fleet" button (CAPI cluster management view) */
   showFleetMode?: boolean
   /**
@@ -34,6 +36,7 @@ export function TopologyControls({
   showNoGrouping = true,
   showPolicyEffect = false,
   onShowPolicyEffectChange,
+  showArchitectureMode = true,
   showFleetMode = false,
   onNavigateToTraffic,
   leadingSlot,
@@ -166,40 +169,58 @@ export function TopologyControls({
 
       {/* View mode toggle */}
       <div className="flex items-center gap-0.5 p-1 bg-theme-surface/90 backdrop-blur border border-theme-border rounded-lg">
-        <Tooltip
-          position="bottom"
-          content={
-            <div className="space-y-1.5 text-left">
-              <p className="text-theme-text-secondary">
-                System architecture — hides cluster add-ons and Kubernetes plumbing, groups
-                services by app/namespace, and fuses live traffic with Ingress/Gateway routes and config links.
-              </p>
-              {onNavigateToTraffic && (
-                <p className="text-theme-text-tertiary">
-                  Want raw observed flows, latencies &amp; error rates?{' '}
-                  <button
-                    type="button"
-                    onClick={onNavigateToTraffic}
-                    className="text-skyhook-400 hover:text-skyhook-300 underline underline-offset-2"
-                  >
-                    Open Live Traffic →
-                  </button>
+        {showArchitectureMode ? (
+          <Tooltip
+            position="bottom"
+            content={
+              <div className="space-y-1.5 text-left">
+                <p className="text-theme-text-secondary">
+                  System architecture — hides cluster add-ons and Kubernetes plumbing, groups
+                  services by app/namespace, and fuses live traffic with Ingress/Gateway routes and inferred links.
                 </p>
-              )}
-            </div>
-          }
-        >
-          <button
-            onClick={() => onViewModeChange('architecture')}
-            className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
-              viewMode === 'architecture'
-                ? 'bg-skyhook-600 text-on-brand'
-                : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-            }`}
+                {onNavigateToTraffic && (
+                  <p className="text-theme-text-tertiary">
+                    Want raw observed flows, latencies &amp; error rates?{' '}
+                    <button
+                      type="button"
+                      onClick={onNavigateToTraffic}
+                      className="text-skyhook-400 hover:text-skyhook-300 underline underline-offset-2"
+                    >
+                      Open Live Traffic →
+                    </button>
+                  </p>
+                )}
+              </div>
+            }
           >
-            Architecture
-          </button>
-        </Tooltip>
+            <button
+              onClick={() => onViewModeChange('architecture')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'architecture'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Architecture
+            </button>
+          </Tooltip>
+        ) : (
+          <Tooltip
+            position="bottom"
+            content="Network flow from Ingress, Gateway, and Service configuration (older Radar fallback)."
+          >
+            <button
+              onClick={() => onViewModeChange('traffic')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'traffic'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Network Flow
+            </button>
+          </Tooltip>
+        )}
         <Tooltip
           position="bottom"
           content="Full Kubernetes ownership tree — Deployments, ReplicaSets, Pods, Services, ConfigMaps, PVCs, and NetworkPolicies."

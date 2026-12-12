@@ -128,6 +128,10 @@ type Endpoint struct {
 	// EndpointNetworkPublic or EndpointNetworkPrivate. Empty when the plugin
 	// did not classify it.
 	Network string `json:"network,omitempty"`
+	// DNSName carries optional DNS attribution (e.g. Hubble source_names /
+	// destination_names for External endpoints) without altering Endpoint.Name
+	// identity used for aggregation and record matching.
+	DNSName string `json:"dnsName,omitempty"`
 }
 
 // Endpoint.Network values.

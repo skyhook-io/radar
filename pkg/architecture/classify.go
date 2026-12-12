@@ -434,11 +434,10 @@ func classifyWorkload(
 	// 4b. RBAC cluster-scoped operator/controller detection (catches custom internal
 	// operators even in arbitrary namespaces with private images).
 	if w.HasClusterOperatorRBAC {
-		role := w.ClusterOperatorRole
-		if role == "" {
-			role = "cluster-scoped controller"
+		if w.ClusterOperatorRole != "" {
+			return LayerPlatform, detectTech(w), firstParty, fmt.Sprintf("Holds cluster-wide controller RBAC (ClusterRole %s)", w.ClusterOperatorRole)
 		}
-		return LayerPlatform, detectTech(w), firstParty, fmt.Sprintf("Holds cluster-wide controller RBAC (ClusterRole %s)", role)
+		return LayerPlatform, detectTech(w), firstParty, "Holds cluster-wide controller permissions"
 	}
 
 	// 5. Known platform/operator image repositories.

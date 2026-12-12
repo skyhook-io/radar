@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -26,9 +28,27 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
+// archGraphMemo caches recently built graphs for 5s keyed by connection + scope
+// + authorization posture so N open browser tabs don't each trigger N flow queries.
+type archMemoEntry struct {
+	graph     *architecture.Graph
+	expiresAt time.Time
+}
+
+var (
+	archMemoMu   sync.Mutex
+	archMemoData = map[string]archMemoEntry{}
+)
+
+const (
+	archMemoTTL      = 5 * time.Second
+	archMaxSince     = 24 * time.Hour
+	archMaxMemoItems = 32
+)
+
 // handleArchitecture returns the semantic business-architecture graph for the
 // connected cluster, fusing K8s workloads, Operator CRs, Ingress/Gateway entries,
-// static env/ConfigMap/Secret references, and opportunistic live traffic.
+// static env/ConfigMap references, and opportunistic live traffic.
 //
 // GET /api/architecture
 func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +57,10 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	}
 	namespaces := s.parseNamespacesForUser(r)
 	if readscope.NoNamespaceAccess(namespaces) {
-		s.writeJSON(w, architecture.Build(architecture.Snapshot{}))
+		g := architecture.Build(architecture.Snapshot{
+			PartialReasons: []string{"No accessible namespaces for your current account"},
+		})
+		s.writeJSON(w, g)
 		return
 	}
 
@@ -52,12 +75,22 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	since := 15 * time.Minute
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			if d > archMaxSince {
+				d = archMaxSince
+			}
 			since = d
 		}
 	}
 
-	rbacIdx := s.buildRBACIndex(r.Context(), cache)
-	graph, err := BuildArchitectureGraph(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx)
+	// Only use RBAC index when the caller is authorized to read cluster RBAC;
+	// prevents leaking protected ClusterRole names or operator signals to restricted users.
+	var rbacIdx *rbac.Index
+	canReadRBAC := s.canRead(r, "rbac.authorization.k8s.io", "clusterrolebindings", "", "list") &&
+		s.canRead(r, "rbac.authorization.k8s.io", "clusterroles", "", "list")
+	if canReadRBAC {
+		rbacIdx = s.buildRBACIndex(r.Context(), cache)
+	}
+	graph, err := BuildArchitectureGraph(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC)
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -67,6 +100,7 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 
 // BuildArchitectureGraph builds the business-architecture Graph for a connection
 // and namespace scope. Reused by both GET /api/architecture and MCP get_topology(view="architecture").
+// When canReadRBAC is true and rbacIdx is nil, an RBAC index is built directly from cache.
 func BuildArchitectureGraph(
 	ctx context.Context,
 	conn *k8s.Connection,
@@ -74,6 +108,7 @@ func BuildArchitectureGraph(
 	includeTraffic bool,
 	since time.Duration,
 	rbacIdx *rbac.Index,
+	canReadRBAC bool,
 ) (*architecture.Graph, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("no cluster connection")
@@ -82,11 +117,59 @@ func BuildArchitectureGraph(
 	if cache == nil {
 		return nil, fmt.Errorf("resource cache not ready")
 	}
+	if since <= 0 {
+		since = 15 * time.Minute
+	} else if since > archMaxSince {
+		since = archMaxSince
+	}
+
+	// Short per-connection memoization so concurrent tabs share one graph build.
+	sortedNS := append([]string(nil), namespaces...)
+	sort.Strings(sortedNS)
+	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
+	now := time.Now()
+	archMemoMu.Lock()
+	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
+		archMemoMu.Unlock()
+		return ent.graph, nil
+	}
+	archMemoMu.Unlock()
+
+	if canReadRBAC && rbacIdx == nil {
+		roleLister := cache.Roles()
+		crLister := cache.ClusterRoles()
+		rbLister := cache.RoleBindings()
+		crbLister := cache.ClusterRoleBindings()
+		if roleLister != nil && crLister != nil && rbLister != nil && crbLister != nil {
+			roles, _ := roleLister.List(labels.Everything())
+			crs, _ := crLister.List(labels.Everything())
+			rbs, _ := rbLister.List(labels.Everything())
+			crbs, _ := crbLister.List(labels.Everything())
+			rbacIdx = rbac.BuildIndex(roles, crs, rbs, crbs)
+		}
+	}
+	if !canReadRBAC {
+		rbacIdx = nil
+	}
+
 	allowedNS := namespaceLookup(namespaces)
 
+	svcComplete := cache.AssessKindRead("services", namespaces).Complete && cache.Services() != nil
+	wlComplete := cache.AssessKindRead("deployments", namespaces).Complete && cache.Deployments() != nil
+	var partialReasons []string
+	if !svcComplete {
+		partialReasons = append(partialReasons, "Services list is incomplete or restricted — broken-route checks paused")
+	}
+	if !wlComplete {
+		partialReasons = append(partialReasons, "Workloads list is incomplete or restricted — readiness checks paused")
+	}
+
 	snap := architecture.Snapshot{
-		ConfigMaps:       make(map[string]map[string]string),
-		ScopedNamespaces: allowedNS,
+		ConfigMaps:           make(map[string]map[string]string),
+		ScopedNamespaces:     allowedNS,
+		ServicesUnavailable:  !svcComplete,
+		WorkloadsUnavailable: !wlComplete,
+		PartialReasons:       partialReasons,
 	}
 
 	// Build HPA lookup set: "ns/Kind/name" -> true
@@ -171,12 +254,12 @@ func BuildArchitectureGraph(
 				}
 				if len(targets) > 0 {
 					snap.Entries = append(snap.Entries, architecture.EntryInput{
+						Group:     "networking.k8s.io",
 						Kind:      "Ingress",
 						Namespace: ing.Namespace,
 						Name:      ing.Name,
 						Hosts:     hosts,
 						Targets:   targets,
-						Status:    "healthy",
 						Labels:    ing.Labels,
 					})
 				}
@@ -332,7 +415,23 @@ func BuildArchitectureGraph(
 		enrichSnapshotWithTraffic(ctx, conn, allowedNS, namespaces, since, &snap)
 	}
 
-	return architecture.Build(snap), nil
+	graph := architecture.Build(snap)
+
+	archMemoMu.Lock()
+	if len(archMemoData) >= archMaxMemoItems {
+		for k, v := range archMemoData {
+			if now.After(v.expiresAt) {
+				delete(archMemoData, k)
+			}
+		}
+		if len(archMemoData) >= archMaxMemoItems {
+			archMemoData = map[string]archMemoEntry{}
+		}
+	}
+	archMemoData[memoKey] = archMemoEntry{graph: graph, expiresAt: time.Now().Add(archMemoTTL)}
+	archMemoMu.Unlock()
+
+	return graph, nil
 }
 
 func enrichSnapshotWithTraffic(
@@ -368,12 +467,14 @@ func enrichSnapshotWithTraffic(
 	if active == "" {
 		return
 	}
-	// For gRPC/relay sources (Hubble, Calico) ensure the port-forward is connected first.
-	// Prometheus-backed sources (Istio, Caretta, Beyla) query via the metrics store and
-	// do not require a traffic-manager Connect() to succeed.
+	// Read-only guarantee: NEVER call manager.Connect() from GET /api/architecture
+	// or read-only MCP tools. For port-forwarded relay sources (Hubble, Calico),
+	// only consume flows when the user has already connected via Live Traffic.
 	if active == "hubble" || active == "calico" {
 		if info := manager.GetConnectionInfo(); info == nil || !info.Connected {
-			_, _ = manager.Connect(ctx)
+			snap.TrafficSource = active
+			snap.TrafficStatus = "not_connected"
+			return
 		}
 	}
 
@@ -387,15 +488,26 @@ func enrichSnapshotWithTraffic(
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
+	} else if len(namespaces) > 1 {
+		opts.Namespaces = namespaces
 	}
 
 	resp, err := manager.GetFlows(ctx, opts)
 	if err != nil || resp == nil {
+		snap.TrafficSource = active
+		snap.TrafficStatus = "error"
+		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic query (%s) timed out or failed — showing cluster config only", active))
 		return
 	}
 	snap.TrafficSource = resp.Source
 	if snap.TrafficSource == "" {
 		snap.TrafficSource = active
+	}
+	if len(resp.Flows) >= opts.Limit {
+		snap.TruncatedFlows = true
+		snap.TrafficStatus = "truncated"
+	} else if len(resp.Flows) > 0 {
+		snap.TrafficStatus = "active"
 	}
 
 	flows := resolveFlowWorkloads(conn.ResourceCache(), resp.Flows)
@@ -404,34 +516,49 @@ func enrichSnapshotWithTraffic(
 	agg := traffic.AggregateFlows(graphFlows)
 	for _, a := range agg {
 		if allowedNS != nil {
-			srcOK := a.Source.Namespace != "" && allowedNS[a.Source.Namespace]
-			dstOK := a.Destination.Namespace != "" && allowedNS[a.Destination.Namespace]
-			if !srcOK && !dstOK {
+			// Strict RBAC scope: never include flows whose in-cluster endpoint sits
+			// in an unauthorized namespace (prevents telemetry fan-out & name leaks).
+			if a.Source.Namespace != "" && !allowedNS[a.Source.Namespace] {
+				continue
+			}
+			if a.Destination.Namespace != "" && !allowedNS[a.Destination.Namespace] {
+				continue
+			}
+			if a.Source.Namespace == "" && a.Destination.Namespace == "" {
 				continue
 			}
 		}
+		srcName := a.Source.Name
+		if a.Source.DNSName != "" {
+			srcName = a.Source.DNSName
+		}
+		dstName := a.Destination.Name
+		if a.Destination.DNSName != "" {
+			dstName = a.Destination.DNSName
+		}
 		snap.Flows = append(snap.Flows, architecture.FlowInput{
-			SourceKind:      a.Source.Kind,
-			SourceNamespace: a.Source.Namespace,
-			SourceName:      a.Source.Name,
-			SourceWorkload:  a.Source.Workload,
-			SourceIP:        a.Source.IP,
-			DestKind:        a.Destination.Kind,
-			DestNamespace:   a.Destination.Namespace,
-			DestName:        a.Destination.Name,
-			DestWorkload:    a.Destination.Workload,
-			DestIP:          a.Destination.IP,
-			Protocol:        a.Protocol,
-			L7Protocol:      a.L7Protocol,
-			Port:            a.Port,
-			Connections:     a.Connections,
-			FlowCount:       a.FlowCount,
-			BytesSent:       a.BytesSent,
-			BytesRecv:       a.BytesRecv,
-			RequestRate:     a.RequestRate,
-			ErrorRate:       a.ErrorRate,
-			LatencyP95Ms:    a.LatencyP95Ms,
-			LikelyOverlay:   a.LikelyOverlay,
+			SourceKind:       a.Source.Kind,
+			SourceNamespace:  a.Source.Namespace,
+			SourceName:       srcName,
+			SourceWorkload:   a.Source.Workload,
+			SourceIP:         a.Source.IP,
+			DestKind:         a.Destination.Kind,
+			DestNamespace:    a.Destination.Namespace,
+			DestName:         dstName,
+			DestWorkload:     a.Destination.Workload,
+			DestIP:           a.Destination.IP,
+			Protocol:         a.Protocol,
+			L7Protocol:       a.L7Protocol,
+			Port:             a.Port,
+			Connections:      a.Connections,
+			FlowCount:        a.FlowCount,
+			BytesSent:        a.BytesSent,
+			BytesRecv:        a.BytesRecv,
+			RequestRate:      a.RequestRate,
+			ErrorRate:        a.ErrorRate,
+			LatencyP95Ms:     a.LatencyP95Ms,
+			DirectionUnknown: a.DirectionUnknown,
+			LikelyOverlay:    a.LikelyOverlay,
 		})
 	}
 }
@@ -472,12 +599,13 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "gateway.networking.k8s.io",
 					Kind:      routeKind,
 					Namespace: u.GetNamespace(),
 					Name:      u.GetName(),
 					Hosts:     hosts,
 					Targets:   targets,
-					Status:    "healthy",
+					Status:    extractGatewayRouteStatus(u),
 					Labels:    u.GetLabels(),
 				})
 			}
@@ -526,12 +654,12 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "networking.istio.io",
 					Kind:      "VirtualService",
 					Namespace: u.GetNamespace(),
 					Name:      u.GetName(),
 					Hosts:     hosts,
 					Targets:   targets,
-					Status:    "healthy",
 					Labels:    u.GetLabels(),
 				})
 			}
@@ -594,12 +722,12 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 				if len(targets) > 0 {
 					snap.Entries = append(snap.Entries, architecture.EntryInput{
+						Group:     group,
 						Kind:      routeKind,
 						Namespace: u.GetNamespace(),
 						Name:      u.GetName(),
 						Hosts:     hosts,
 						Targets:   targets,
-						Status:    "healthy",
 						Labels:    u.GetLabels(),
 					})
 				}
@@ -637,12 +765,12 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "projectcontour.io",
 					Kind:      "HTTPProxy",
 					Namespace: u.GetNamespace(),
 					Name:      u.GetName(),
 					Hosts:     hosts,
 					Targets:   targets,
-					Status:    "healthy",
 					Labels:    u.GetLabels(),
 				})
 			}
@@ -656,6 +784,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 		domainMappings := map[string][]string{}
 		if dms, err := cache.ListDynamicReadOnlyWithGroup(ctx, "DomainMapping", "", "serving.knative.dev"); err == nil {
 			for _, dm := range dms {
+				if !nsAllowed(allowedNS, dm.GetNamespace()) {
+					continue
+				}
 				ref, _, _ := unstructured.NestedMap(dm.Object, "spec", "ref")
 				kind, _ := ref["kind"].(string)
 				name, _ := ref["name"].(string)
@@ -715,17 +846,53 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
-					Kind:      "KnativeService",
+					Group:     "serving.knative.dev",
+					Kind:      "Service",
 					Namespace: ns,
 					Name:      name,
 					Hosts:     hosts,
 					Targets:   targets,
-					Status:    "healthy",
 					Labels:    ksvc.GetLabels(),
 				})
 			}
 		}
 	}
+}
+
+func extractGatewayRouteStatus(route *unstructured.Unstructured) string {
+	parents, ok, _ := unstructured.NestedSlice(route.Object, "status", "parents")
+	if !ok || len(parents) == 0 {
+		return ""
+	}
+	sawTrue := false
+	for _, rawP := range parents {
+		pm, ok := rawP.(map[string]any)
+		if !ok {
+			continue
+		}
+		conds, ok, _ := unstructured.NestedSlice(pm, "conditions")
+		if !ok {
+			continue
+		}
+		for _, rawC := range conds {
+			cm, ok := rawC.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			if (ctype == "Accepted" || ctype == "ResolvedRefs") && cstatus == "False" {
+				return "unhealthy"
+			}
+			if ctype == "Accepted" && cstatus == "True" {
+				sawTrue = true
+			}
+		}
+	}
+	if sawTrue {
+		return "healthy"
+	}
+	return ""
 }
 
 func extractGatewayBackendPort(route *unstructured.Unstructured, svcName string) int {
@@ -821,6 +988,28 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				continue
 			}
 			replicas, _, _ := unstructured.NestedInt64(k.Object, "spec", "kafka", "replicas")
+			status := "neutral"
+			readyInst := 0
+			if conds, ok, _ := unstructured.NestedSlice(k.Object, "status", "conditions"); ok {
+				for _, rawC := range conds {
+					cm, ok := rawC.(map[string]any)
+					if !ok {
+						continue
+					}
+					ctype, _ := cm["type"].(string)
+					cstatus, _ := cm["status"].(string)
+					if ctype == "Ready" {
+						if cstatus == "True" {
+							status = "healthy"
+							readyInst = int(replicas)
+						} else if cstatus == "False" {
+							status = "degraded"
+						}
+					} else if ctype == "NotReady" && cstatus == "True" {
+						status = "unhealthy"
+					}
+				}
+			}
 			managedBy, mKind, mName := extractManagedBy(k)
 			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
 				Group:          "kafka.strimzi.io",
@@ -829,8 +1018,8 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Name:           k.GetName(),
 				Tech:           "kafka",
 				Instances:      int(replicas),
-				ReadyInstances: int(replicas),
-				Status:         "healthy",
+				ReadyInstances: readyInst,
+				Status:         status,
 				Labels:         k.GetLabels(),
 				Annotations:    k.GetAnnotations(),
 				ManagedBy:      managedBy,

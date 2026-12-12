@@ -1,4 +1,4 @@
-import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import {
   TopologyGraph,
   TopologySearch,
@@ -49,6 +49,7 @@ export interface TopologyCanvasProps {
   setTopologyFocus: Dispatch<SetStateAction<{ id: string; nonce: number } | null>>
   connectionState?: FreshnessConnection
   clusterKey?: string
+  showArchitectureMode?: boolean
 }
 
 export function TopologyCanvas({
@@ -88,26 +89,9 @@ export function TopologyCanvas({
   setTopologyFocus,
   connectionState,
   clusterKey,
+  showArchitectureMode = true,
 }: TopologyCanvasProps) {
   const [topologyPane, setTopologyPane] = useState<HTMLDivElement | null>(null)
-
-  // Structural fingerprint of non-Pod SSE topology nodes so Architecture refreshes
-  // only when workloads/services/routes change (never on noisy Pod/Event churn).
-  const topologySyncSignal = useMemo(() => {
-    const nodes = displayedTopology?.nodes
-    if (!nodes || nodes.length === 0) return ''
-    let count = 0
-    let hash = 0
-    for (const n of nodes) {
-      if (n.kind === 'Pod' || n.kind === 'ReplicaSet' || n.kind === 'PodGroup') continue
-      count++
-      for (let i = 0; i < n.id.length; i++) {
-        hash = (hash * 31 + n.id.charCodeAt(i)) | 0
-      }
-      hash = (hash * 31 + (n.status?.charCodeAt(0) ?? 0)) | 0
-    }
-    return `${count}:${hash}`
-  }, [displayedTopology])
 
   if (topologyMode === 'architecture') {
     return (
@@ -117,6 +101,7 @@ export function TopologyCanvas({
         onTopologyModeChange={onTopologyModeChange}
         groupingMode={groupingMode}
         onGroupingModeChange={onGroupingModeChange}
+        showArchitectureMode={showArchitectureMode}
         showFleetMode={showFleetMode}
         onNavigateToTraffic={onNavigateToTraffic}
         onOpenResource={onNodeClick}
@@ -124,7 +109,6 @@ export function TopologyCanvas({
         connectionState={connectionState}
         topologyPaused={topologyPaused}
         onTogglePause={onTogglePause}
-        topologySyncSignal={topologySyncSignal}
         clusterKey={clusterKey}
       />
     )
@@ -195,6 +179,7 @@ export function TopologyCanvas({
               showNoGrouping={hasNamespaceFilter}
               showPolicyEffect={showPolicyEffect}
               onShowPolicyEffectChange={onShowPolicyEffectChange}
+              showArchitectureMode={showArchitectureMode}
               showFleetMode={showFleetMode}
               onNavigateToTraffic={onNavigateToTraffic}
               leadingSlot={

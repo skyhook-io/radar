@@ -373,7 +373,7 @@ func splitFlatNamespacesByTraffic(
 		minModularityQ        = 0.30
 	)
 
-	var out []Domain
+	out := make([]Domain, 0, len(domains))
 	for _, dom := range domains {
 		if dom.Source != "namespace" || len(dom.NodeIDs) < minDomainSizeForSplit {
 			out = append(out, dom)

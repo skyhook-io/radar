@@ -1,6 +1,9 @@
 package architecture
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -503,6 +506,117 @@ func TestBuild_ScopedBrokenRouteWarnings(t *testing.T) {
 	tf := findNode(g, "tf.acme.io")
 	if tf == nil || tf.Status != "healthy" || slicesContains(tf.Badges, "No backend") {
 		t.Fatalf("non-Service ref must NOT warn, got %+v", tf)
+	}
+}
+
+func TestBuild_ReviewHardeningRegressions(t *testing.T) {
+	// 1. Empty snapshot must serialize domains/nodes/edges as JSON [] (never null).
+	empty := Build(Snapshot{})
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty graph: %v", err)
+	}
+	if strings.Contains(string(raw), `"domains":null`) || strings.Contains(string(raw), `"nodes":null`) {
+		t.Fatalf("empty graph serialized null array: %s", raw)
+	}
+
+	// 2. ServicesUnavailable suppresses false "No backend"; multi-target host preserves partial missing backend;
+	//    NonServiceRef does not accidentally wire to an unrelated core Service of the same name.
+	unavail := Build(Snapshot{
+		ServicesUnavailable: true,
+		Entries: []EntryInput{
+			{Kind: "Ingress", Namespace: "app", Name: "ing", Hosts: []string{"app.acme.io"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "missing"}}},
+		},
+	})
+	if n := findNode(unavail, "app.acme.io"); n == nil || slicesContains(n.Badges, "No backend") || n.Status == "unhealthy" {
+		t.Fatalf("ServicesUnavailable must suppress No backend, got %+v", n)
+	}
+
+	partial := Build(Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "app", Name: "ok-api", PodLabels: map[string]string{"app": "ok"}, ReadyReplicas: 2, DesiredReplicas: 2, Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/ok:1"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "app", Name: "ok-svc", Selector: map[string]string{"app": "ok"}, Ports: []ServicePortInput{{Port: 80}}},
+		},
+		Entries: []EntryInput{
+			{
+				Kind: "Ingress", Namespace: "app", Name: "multi", Hosts: []string{"multi.acme.io"},
+				Targets: []EntryTarget{
+					{ServiceNamespace: "app", ServiceName: "ok-svc", Port: 80},
+					{ServiceNamespace: "app", ServiceName: "missing-svc", Port: 80},
+				},
+			},
+			{
+				Kind: "IngressRoute", Namespace: "app", Name: "non-svc", Hosts: []string{"delegate.acme.io"},
+				Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "ok-svc", NonServiceRef: true}},
+			},
+		},
+	})
+	if m := findNode(partial, "multi.acme.io"); m == nil || m.Status != "degraded" || !slicesContains(m.Badges, "Missing backend") {
+		t.Fatalf("multi-target host with 1 missing target must warn Missing backend, got %+v", m)
+	}
+	if e := findEdge(partial, "delegate.acme.io", "ok-api"); e != nil {
+		t.Fatalf("NonServiceRef must not wire to unrelated core Service of same name, got %+v", e)
+	}
+
+	// 3. ErrorRate is errors/sec (not ratio): 1 err/s at 1000 req/s (0.1%) is ok; 10 err/s at 100 req/s (10%) is error.
+	//    DirectionUnknown propagates to Edge.
+	trafficGraph := Build(Snapshot{
+		TrafficSource: "istio",
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "app", Name: "web", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/web:1"}}},
+			{Kind: "Deployment", Namespace: "app", Name: "fast-api", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/api:1"}}},
+			{Kind: "Deployment", Namespace: "app", Name: "bad-api", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/bad:1"}}},
+		},
+		Flows: []FlowInput{
+			{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "web", DestKind: "Workload", DestNamespace: "app", DestWorkload: "fast-api", Protocol: "tcp", L7Protocol: "HTTP", Port: 8080, RequestRate: 1000, ErrorRate: 1, DirectionUnknown: true},
+			{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "web", DestKind: "Workload", DestNamespace: "app", DestWorkload: "bad-api", Protocol: "tcp", L7Protocol: "HTTP", Port: 8080, RequestRate: 100, ErrorRate: 10},
+		},
+	})
+	fastEdge := findEdge(trafficGraph, "web", "fast-api")
+	if fastEdge == nil || fastEdge.Observed == nil || fastEdge.Observed.Health != "ok" || !fastEdge.DirectionUnknown {
+		t.Fatalf("expected 1 err/s at 1000 req/s to be health=ok & DirectionUnknown=true, got %+v", fastEdge)
+	}
+	badEdge := findEdge(trafficGraph, "web", "bad-api")
+	if badEdge == nil || badEdge.Observed == nil || badEdge.Observed.Health != "error" {
+		t.Fatalf("expected 10 err/s at 100 req/s to be health=error, got %+v", badEdge)
+	}
+
+	// 4. Platform bridge contraction emits EdgeInferred (never EdgeObserved) AND skips quadratic 20x20 hub blowup.
+	var hubWls []WorkloadInput
+	var hubFlows []FlowInput
+	hubWls = append(hubWls, WorkloadInput{Kind: "Deployment", Namespace: "kube-system", Name: "shared-proxy", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "envoyproxy/envoy:v1"}}})
+	hubWls = append(hubWls, WorkloadInput{Kind: "Deployment", Namespace: "kube-system", Name: "tiny-proxy", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "envoyproxy/envoy:v1"}}})
+	hubWls = append(hubWls,
+		WorkloadInput{Kind: "Deployment", Namespace: "app", Name: "caller-a", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/a:1"}}},
+		WorkloadInput{Kind: "Deployment", Namespace: "app", Name: "callee-b", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/b:1"}}},
+		WorkloadInput{Kind: "Deployment", Namespace: "app", Name: "caller-c", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/c:1"}}},
+	)
+	hubFlows = append(hubFlows,
+		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-a", DestKind: "Workload", DestNamespace: "kube-system", DestWorkload: "tiny-proxy", Protocol: "tcp", Port: 8080, Connections: 10},
+		FlowInput{SourceKind: "Workload", SourceNamespace: "kube-system", SourceWorkload: "tiny-proxy", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
+		FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: "caller-c", DestKind: "Workload", DestNamespace: "app", DestWorkload: "callee-b", Protocol: "tcp", Port: 8080, Connections: 10},
+	)
+	for i := 0; i < 15; i++ {
+		s := fmt.Sprintf("src-%02d", i)
+		d := fmt.Sprintf("dst-%02d", i)
+		hubWls = append(hubWls,
+			WorkloadInput{Kind: "Deployment", Namespace: "app", Name: s, Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/s:1"}}},
+			WorkloadInput{Kind: "Deployment", Namespace: "app", Name: d, Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "acme/d:1"}}},
+		)
+		hubFlows = append(hubFlows,
+			FlowInput{SourceKind: "Workload", SourceNamespace: "app", SourceWorkload: s, DestKind: "Workload", DestNamespace: "kube-system", DestWorkload: "shared-proxy", Protocol: "tcp", Port: 8080, Connections: 5},
+			FlowInput{SourceKind: "Workload", SourceNamespace: "kube-system", SourceWorkload: "shared-proxy", DestKind: "Workload", DestNamespace: "app", DestWorkload: d, Protocol: "tcp", Port: 8080, Connections: 5},
+		)
+	}
+	hubGraph := Build(Snapshot{TrafficSource: "hubble", Workloads: hubWls, Flows: hubFlows})
+	contracted := findEdge(hubGraph, "caller-a", "callee-b")
+	if contracted == nil || !contracted.Contracted || contracted.Kind != EdgeInferred {
+		t.Fatalf("expected contracted platform bridge edge to be EdgeInferred (not EdgeObserved), got %+v", contracted)
+	}
+	if badContracted := findEdge(hubGraph, "src-00", "dst-00"); badContracted != nil {
+		t.Fatalf("expected 15x15=225 > 64 platform hub NOT to synthesize quadratic contracted edges, got %+v", badContracted)
 	}
 }
 

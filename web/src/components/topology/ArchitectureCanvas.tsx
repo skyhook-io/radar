@@ -54,6 +54,7 @@ import {
   GraphExportButton,
   type GraphExportButtonProps,
   PaneLoader,
+  RadarUpgradeNote,
   Tooltip,
   TopologyControls,
   TopologySearch,
@@ -62,7 +63,12 @@ import {
   FreshnessControl,
 } from '@skyhook-io/k8s-ui'
 import type { GroupingMode, TopologyMode, TopologyNode } from '../../types'
-import { fetchJSON } from '../../api/client'
+import { fetchJSON, useRadarFeature } from '../../api/client'
+import { getApiBase } from '../../api/config'
+import {
+  isRadarFeatureUnsupported,
+  shouldRetryRadarQuery,
+} from '../../api/radarFeatures'
 import { COMMUNITY_SLACK_URL } from '../community'
 import { openExternal } from '../../utils/navigation'
 import {
@@ -147,9 +153,9 @@ function edgeKindDisplay(kind: ArchEdgeKind): { label: string; short: string; ti
       }
     case 'inferred':
       return {
-        label: 'Config links',
-        short: 'Config',
-        tip: 'Detected from environment variables, ConfigMaps, or database connection references',
+        label: 'Inferred links',
+        short: 'Inferred',
+        tip: 'Inferred from environment variables, ConfigMaps, or transitive paths across hidden infrastructure',
       }
   }
 }
@@ -1024,9 +1030,9 @@ async function computeGroupedLayout(
     const health = e.observed?.health
     const stroke =
       isObserved && health === 'error'
-        ? '#EF4444'
+        ? 'var(--status-error, #EF4444)'
         : isObserved && health === 'warning'
-          ? '#F59E0B'
+          ? 'var(--status-warning, #F59E0B)'
           : isObserved
             ? 'var(--accent)'
             : isInferred
@@ -1054,12 +1060,16 @@ async function computeGroupedLayout(
       },
       labelBgPadding: [5, 3] as [number, number],
       labelBgBorderRadius: 4,
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        width: 13,
-        height: 13,
-        color: stroke,
-      },
+      // Unoriented conversations (e.g. Beyla flows without confirmed initiator) render
+      // without an arrowhead so the diagram never asserts a fabricated caller direction.
+      markerEnd: e.directionUnknown
+        ? undefined
+        : {
+            type: MarkerType.ArrowClosed,
+            width: 13,
+            height: 13,
+            color: stroke,
+          },
       style: {
         stroke,
         strokeWidth: isObserved ? 2.2 : e.contracted ? 1.8 : 1.5,
@@ -1079,6 +1089,7 @@ export interface ArchitectureCanvasProps {
   onTopologyModeChange: (mode: TopologyMode) => void
   groupingMode: GroupingMode
   onGroupingModeChange: (mode: GroupingMode) => void
+  showArchitectureMode?: boolean
   showFleetMode: boolean
   onNavigateToTraffic?: () => void
   onOpenResource: (node: TopologyNode) => void
@@ -1086,7 +1097,6 @@ export interface ArchitectureCanvasProps {
   connectionState?: FreshnessConnection
   topologyPaused: boolean
   onTogglePause: () => void
-  topologySyncSignal?: string
   clusterKey?: string
 }
 
@@ -1275,9 +1285,9 @@ async function computeSystemMapLayout(
     const isObs = (e.observedCount ?? 0) > 0
     const stroke =
       e.health === 'error'
-        ? '#EF4444'
+        ? 'var(--status-error, #EF4444)'
         : e.health === 'warning'
-          ? '#F59E0B'
+          ? 'var(--status-warning, #F59E0B)'
           : isObs
             ? 'var(--accent)'
             : 'var(--text-tertiary)'
@@ -1338,12 +1348,14 @@ function SystemMapSurface({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [layingOut, setLayingOut] = useState(false)
+  const [layoutError, setLayoutError] = useState<string | null>(null)
+  const [layoutRetry, setLayoutRetry] = useState(0)
   const [zoomTargetDomain, setZoomTargetDomain] = useState<ArchDomain | null>(null)
   const { fitView } = useReactFlow()
   const containerRef = useRef<HTMLDivElement>(null)
   const runRef = useRef(0)
   const lastLayoutKeyRef = useRef<string>('')
-  const prevZoomRef = useRef<number>(1)
+  const hasFittedRef = useRef(false)
   const divingRef = useRef<boolean>(false)
   const diveTimerRef = useRef<number | null>(null)
   const onFocusDomainRef = useRef(onFocusDomain)
@@ -1380,10 +1392,11 @@ function SystemMapSurface({
   }, [domains, domainEdges, backboneNodes, externalNodes])
 
   useEffect(() => {
-    if (lastLayoutKeyRef.current === layoutKey) return
+    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) return
     let cancelled = false
     const run = ++runRef.current
     if (lastLayoutKeyRef.current === '') setLayingOut(true)
+    setLayoutError(null)
     computeSystemMapLayout(domains, domainEdges, backboneNodes, externalNodes, domainTechs, drillIntoDomain)
       .then(({ rfNodes, rfEdges }) => {
         if (cancelled || run !== runRef.current) return
@@ -1391,27 +1404,33 @@ function SystemMapSurface({
         setNodes(rfNodes)
         setEdges(rfEdges)
         setLayingOut(false)
-        requestAnimationFrame(() => fitView({ padding: 0.16, duration: 220, maxZoom: 1.15 }))
+        if (!hasFittedRef.current) {
+          hasFittedRef.current = true
+          requestAnimationFrame(() => fitView({ padding: 0.16, duration: 220, maxZoom: 1.15 }))
+        }
       })
-      .catch(() => {
-        if (!cancelled) setLayingOut(false)
+      .catch((err) => {
+        console.error('[architecture] system map layout error:', err)
+        if (!cancelled) {
+          setLayingOut(false)
+          setLayoutError(err instanceof Error ? err.message : 'Failed to lay out overview map')
+        }
       })
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, drillIntoDomain, setNodes, setEdges, fitView])
+  }, [layoutKey, layoutRetry, drillIntoDomain, setNodes, setEdges, fitView])
 
-  // Google-Maps-style semantic zoom-in on Overview: when the user actively zooms
-  // in over a domain card (zoom >= 1.42), highlight it with a "Keep zooming to open"
-  // cue; continuing past 1.78 smoothly dives into that group's diagram.
+  // Contextual zoom cue on Overview: when the user zooms in over a group card
+  // (zoom >= 1.35), highlight it and show a non-intrusive "Open <group>" pill.
+  // Opening is always an explicit click/button action so zooming in to read labels
+  // never hijacks the viewport unexpectedly.
   const handleViewportMove = useCallback(
     (event: MouseEvent | TouchEvent | null, viewport: Viewport) => {
-      const prevZoom = prevZoomRef.current
-      prevZoomRef.current = viewport.zoom
       // Ignore programmatic fitView/setViewport animations (event is null).
       if (!event || divingRef.current) return
-      if (viewport.zoom < 1.42) {
+      if (viewport.zoom < 1.35) {
         if (zoomTargetDomain) setZoomTargetDomain(null)
         return
       }
@@ -1442,11 +1461,8 @@ function SystemMapSurface({
       if (zoomTargetDomain?.id !== closest.domain.id) {
         setZoomTargetDomain(closest.domain)
       }
-      if (viewport.zoom >= 1.78 && viewport.zoom > prevZoom) {
-        drillIntoDomain(closest.domain.id)
-      }
     },
-    [nodes, zoomTargetDomain, drillIntoDomain],
+    [nodes, zoomTargetDomain],
   )
 
   const displayNodes = useMemo(() => {
@@ -1465,6 +1481,24 @@ function SystemMapSurface({
       {layingOut && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-theme-base/60 backdrop-blur-[1px]">
           <PaneLoader label="Laying out system map…" />
+        </div>
+      )}
+      {layoutError && !layingOut && nodes.length === 0 && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-theme-base/80">
+          <div className="max-w-sm rounded-xl border border-theme-border bg-theme-surface p-5 text-center space-y-2">
+            <p className="text-xs font-medium text-theme-text-primary">Could not lay out overview map</p>
+            <p className="text-[11px] text-theme-text-secondary">{layoutError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                lastLayoutKeyRef.current = ''
+                setLayoutRetry((r) => r + 1)
+              }}
+              className="btn-brand px-3 py-1 text-xs"
+            >
+              Retry layout
+            </button>
+          </div>
         </div>
       )}
       {omittedDomainCount > 0 && (
@@ -1486,7 +1520,7 @@ function SystemMapSurface({
       {zoomTargetDomain && (
         <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3 py-1.5 rounded-full border border-skyhook-500/40 bg-theme-surface/95 backdrop-blur shadow-theme-md text-xs">
           <span className="text-theme-text-secondary">
-            Keep zooming to open{' '}
+            Viewing{' '}
             <strong className="text-theme-text-primary">{zoomTargetDomain.name}</strong>
           </span>
           <button
@@ -1494,7 +1528,7 @@ function SystemMapSurface({
             onClick={() => drillIntoDomain(zoomTargetDomain.id)}
             className="font-medium text-accent-text hover:underline inline-flex items-center gap-0.5"
           >
-            Open now
+            Open group
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1576,18 +1610,21 @@ function ArchitectureGraphSurface({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [layingOut, setLayingOut] = useState(false)
+  const [layoutError, setLayoutError] = useState<string | null>(null)
+  const [layoutRetry, setLayoutRetry] = useState(0)
   const { fitView } = useReactFlow()
   // Semantic Level-of-Detail (LOD): only re-renders on crossing the zoom threshold.
   // Below 0.56x, secondary micro-badges & edge labels fade out cleanly with zero layout jump.
   const isMacroZoom = useStore((s) => s.transform[2] < MACRO_LOD_ZOOM)
   const layoutRunRef = useRef(0)
   const lastLayoutKeyRef = useRef<string>('')
+  const lastFitScopeRef = useRef<string>('')
   const onFocusDomainRef = useRef(onFocusDomain)
   onFocusDomainRef.current = onFocusDomain
   const stableFocusDomain = useCallback((id: string) => onFocusDomainRef.current(id), [])
 
   // Structural fingerprint: only re-run ELK when nodes/edges/domains actually change,
-  // not on parent SSE re-renders, hover, selection, or RPS ticks.
+  // not on parent re-renders, hover, selection, or RPS ticks.
   const layoutKey = useMemo(() => {
     const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
     const eKey = visibleEdges.map((e) => `${e.source}->${e.target}`).sort().join(',')
@@ -1597,8 +1634,9 @@ function ArchitectureGraphSurface({
 
   // Compute ELK layout whenever graph structure changes
   useEffect(() => {
-    if (lastLayoutKeyRef.current === layoutKey) {
-      // Structure unchanged: refresh node data (status/replicas/metrics) in place without flashing or re-running ELK
+    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) {
+      // Structure unchanged: refresh node AND edge data (status/replicas/metrics/labels) in place
+      // without flashing or re-running ELK.
       const byId = new Map(visibleNodes.map((n) => [n.id, n]))
       setNodes((prev) =>
         prev.map((n) => {
@@ -1610,11 +1648,45 @@ function ArchitectureGraphSurface({
           return { ...n, data: { ...cur, arch: fresh } }
         }),
       )
+      const edgeById = new Map(visibleEdges.map((e) => [e.id, e]))
+      const showAllLabels = visibleEdges.length <= 10
+      setEdges((prev) =>
+        prev.map((rfEdge) => {
+          const fresh = edgeById.get(rfEdge.id)
+          if (!fresh) return rfEdge
+          const curData = rfEdge.data as { archEdge?: ArchEdge; fullLabel?: string } | undefined
+          if (curData?.archEdge === fresh) return rfEdge
+          const computedLabel = formatEdgeLabel(fresh)
+          const isObs = fresh.kind === 'observed'
+          const isInf = fresh.kind === 'inferred'
+          const health = fresh.observed?.health
+          const stroke =
+            isObs && health === 'error'
+              ? 'var(--status-error, #EF4444)'
+              : isObs && health === 'warning'
+                ? 'var(--status-warning, #F59E0B)'
+                : isObs
+                  ? 'var(--accent)'
+                  : isInf
+                    ? 'var(--text-tertiary)'
+                    : 'var(--brand-500)'
+          return {
+            ...rfEdge,
+            label: showAllLabels && rfEdge.type !== 'default' ? computedLabel : undefined,
+            markerEnd: fresh.directionUnknown
+              ? undefined
+              : { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
+            style: { ...rfEdge.style, stroke },
+            data: { archEdge: fresh, fullLabel: computedLabel },
+          }
+        }),
+      )
       return
     }
     let cancelled = false
     const runId = ++layoutRunRef.current
     if (lastLayoutKeyRef.current === '') setLayingOut(true)
+    setLayoutError(null)
 
     computeGroupedLayout(visibleNodes, visibleEdges, domains, focusedDomainId, stableFocusDomain)
       .then(({ rfNodes, rfEdges }) => {
@@ -1623,20 +1695,29 @@ function ArchitectureGraphSurface({
         setNodes(rfNodes)
         setEdges(rfEdges)
         setLayingOut(false)
-        requestAnimationFrame(() => {
-          fitView({ padding: 0.16, duration: 220, maxZoom: 1.15 })
-        })
+        // Fit viewport on initial render or when focused domain switches, but preserve
+        // user pan/zoom across live background refreshes of the same scope.
+        const fitScope = `${focusedDomainId ?? '__all__'}|${rfNodes.length > 0 ? 'nonempty' : 'empty'}`
+        if (lastFitScopeRef.current !== fitScope) {
+          lastFitScopeRef.current = fitScope
+          requestAnimationFrame(() => {
+            fitView({ padding: 0.16, duration: 220, maxZoom: 1.15 })
+          })
+        }
       })
       .catch((err) => {
         console.error('[architecture] layout error:', err)
-        if (!cancelled) setLayingOut(false)
+        if (!cancelled) {
+          setLayingOut(false)
+          setLayoutError(err instanceof Error ? err.message : 'Failed to lay out architecture diagram')
+        }
       })
 
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, visibleNodes, stableFocusDomain, setNodes, setEdges, fitView])
+  }, [layoutKey, layoutRetry, visibleNodes, visibleEdges, stableFocusDomain, setNodes, setEdges, fitView])
 
   // Highlight connected neighborhood on hover, selection, or backbone rail hover
   const activeFocusId = hoveredId ?? selectedNodeId
@@ -1707,6 +1788,24 @@ function ArchitectureGraphSurface({
           <PaneLoader label="Laying out architecture…" />
         </div>
       )}
+      {layoutError && !layingOut && nodes.length === 0 && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-theme-base/80">
+          <div className="max-w-sm rounded-xl border border-theme-border bg-theme-surface p-5 text-center space-y-2">
+            <p className="text-xs font-medium text-theme-text-primary">Could not lay out architecture diagram</p>
+            <p className="text-[11px] text-theme-text-secondary">{layoutError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                lastLayoutKeyRef.current = ''
+                setLayoutRetry((r) => r + 1)
+              }}
+              className="btn-brand px-3 py-1 text-xs"
+            >
+              Retry layout
+            </button>
+          </div>
+        </div>
+      )}
       <ReactFlow
         nodes={styledNodes}
         edges={styledEdges}
@@ -1768,6 +1867,7 @@ export function ArchitectureCanvas({
   onTopologyModeChange,
   groupingMode,
   onGroupingModeChange,
+  showArchitectureMode = true,
   showFleetMode,
   onNavigateToTraffic,
   onOpenResource,
@@ -1775,54 +1875,41 @@ export function ArchitectureCanvas({
   connectionState,
   topologyPaused,
   onTogglePause,
-  topologySyncSignal,
-  clusterKey = 'default',
+  clusterKey,
 }: ArchitectureCanvasProps) {
   const [paneContainer, setPaneContainer] = useState<HTMLDivElement | null>(null)
   const [focusTarget, setFocusTarget] = useState<{ id: string; nonce: number } | null>(null)
+  const archFeature = useRadarFeature('architecture')
+  const apiBase = getApiBase()
   const nsKey = namespaces.join(',')
+  const isClusterReady = Boolean(clusterKey)
   const { data: graph, isLoading, isFetching, error, refetch } = useQuery<ArchGraph>({
-    queryKey: ['architecture', clusterKey, nsKey],
-    queryFn: () => {
-      const qs = new URLSearchParams()
-      if (namespaces.length > 0) qs.set('namespaces', namespaces.join(','))
-      const suffix = qs.toString() ? `?${qs.toString()}` : ''
-      return fetchJSON<ArchGraph>(`/architecture${suffix}`)
-    },
+    queryKey: ['architecture', apiBase, clusterKey ?? '', nsKey, ...archFeature.gatedKey],
+    queryFn: ({ signal }) =>
+      archFeature.guard(() => {
+        const qs = new URLSearchParams()
+        if (namespaces.length > 0) qs.set('namespaces', namespaces.join(','))
+        const suffix = qs.toString() ? `?${qs.toString()}` : ''
+        return fetchJSON<ArchGraph>(`/architecture${suffix}`, { signal })
+      }),
+    enabled: isClusterReady && archFeature.support !== 'unsupported',
     staleTime: 15_000,
+    refetchInterval: topologyPaused ? false : 30_000,
     refetchOnWindowFocus: false,
+    retry: shouldRetryRadarQuery,
   })
 
-  // Throttled SSE sync: when the cluster's structural workload/service/route fingerprint changes,
-  // refresh Architecture at most once every 12s (and never while paused).
-  const lastSyncSigRef = useRef<string | undefined>(undefined)
-  const lastRefetchAtRef = useRef<number>(Date.now())
+  const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
+    clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },
+  )
   useEffect(() => {
-    if (!topologySyncSignal) return
-    if (lastSyncSigRef.current === undefined) {
-      lastSyncSigRef.current = topologySyncSignal
-      return
-    }
-    if (lastSyncSigRef.current === topologySyncSignal) return
-    lastSyncSigRef.current = topologySyncSignal
-    if (topologyPaused) return
-
-    const elapsed = Date.now() - lastRefetchAtRef.current
-    const waitMs = Math.max(0, 12_000 - elapsed)
-    const timer = window.setTimeout(() => {
-      lastRefetchAtRef.current = Date.now()
-      void refetch()
-    }, waitMs)
-    return () => window.clearTimeout(timer)
-  }, [topologySyncSignal, topologyPaused, refetch])
-
-  const [overrides, setOverrides] = useState<ArchUserOverrides>(() => loadArchOverrides(clusterKey))
-  useEffect(() => {
+    if (!clusterKey) return
     setOverrides(loadArchOverrides(clusterKey))
   }, [clusterKey])
 
   const updateOverrides = useCallback(
     (updater: (prev: ArchUserOverrides) => ArchUserOverrides) => {
+      if (!clusterKey) return
       setOverrides((prev) => {
         const next = updater(prev)
         saveArchOverrides(clusterKey, next)
@@ -1883,14 +1970,21 @@ export function ArchitectureCanvas({
     config: true,
     inferred: true,
   })
-  const [selectedNode, setSelectedNode] = useState<ArchNode | null>(null)
-  const [selectedEdge, setSelectedEdge] = useState<ArchEdge | null>(null)
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [domainSearch, setDomainSearch] = useState('')
+  const preserveSelectionOnDomainSwitchRef = useRef(false)
 
-  // Reset domain focus & ego state when namespace filter or cluster actually changes
-  const prevScopeRef = useRef(`${clusterKey}|${nsKey}`)
+  // Reset domain focus & ego state ONLY when namespace filter or confirmed cluster actually changes
+  // (never on initial undefined -> real clusterKey load, so shared deep links ?domain=&archView= survive!).
+  const prevScopeRef = useRef<string | null>(clusterKey ? `${clusterKey}|${nsKey}` : null)
   useEffect(() => {
+    if (!clusterKey) return
     const cur = `${clusterKey}|${nsKey}`
+    if (prevScopeRef.current === null) {
+      prevScopeRef.current = cur
+      return
+    }
     if (prevScopeRef.current !== cur) {
       prevScopeRef.current = cur
       setSearchParams(
@@ -1903,19 +1997,24 @@ export function ArchitectureCanvas({
         },
         { replace: true },
       )
-      setSelectedNode(null)
-      setSelectedEdge(null)
+      setSelectedNodeId(null)
+      setSelectedEdgeId(null)
       setEgoFocalId(null)
       setForceExpandAll(false)
     }
   }, [nsKey, clusterKey, setSearchParams])
 
-  // Reset ego & selection when switching focused domain (including via Browser Back/Forward)
+  // Reset ego & selection when switching focused domain (unless triggered by `/` search,
+  // which explicitly sets target selection + ego focal for the destination domain).
   useEffect(() => {
+    if (preserveSelectionOnDomainSwitchRef.current) {
+      preserveSelectionOnDomainSwitchRef.current = false
+      return
+    }
     setEgoFocalId(null)
     setForceExpandAll(false)
-    setSelectedNode(null)
-    setSelectedEdge(null)
+    setSelectedNodeId(null)
+    setSelectedEdgeId(null)
   }, [focusedDomainId])
 
   const derived = useMemo(() => {
@@ -1927,7 +2026,35 @@ export function ArchitectureCanvas({
     })
   }, [graph, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
 
-  const hasDomainEdges = (graph?.domainEdges?.length ?? 0) > 0
+  const selectedNode = useMemo<ArchNode | null>(() => {
+    if (!selectedNodeId) return null
+    return (
+      derived?.visibleNodes.find((n) => n.id === selectedNodeId) ??
+      derived?.platformNodes.find((n) => n.id === selectedNodeId) ??
+      graph?.nodes?.find((n) => n.id === selectedNodeId) ??
+      null
+    )
+  }, [selectedNodeId, derived, graph])
+
+  const selectedEdge = useMemo<ArchEdge | null>(() => {
+    if (!selectedEdgeId) return null
+    return (
+      derived?.visibleEdges.find((e) => e.id === selectedEdgeId) ??
+      graph?.edges?.find((e) => e.id === selectedEdgeId) ??
+      null
+    )
+  }, [selectedEdgeId, derived, graph])
+
+  const setSelectedNode = useCallback((node: ArchNode | null) => {
+    setSelectedNodeId(node?.id ?? null)
+  }, [])
+
+  const setSelectedEdge = useCallback((edge: ArchEdge | null) => {
+    setSelectedEdgeId(edge?.id ?? null)
+  }, [])
+
+  const effectiveDomainEdges = derived?.domainEdges ?? []
+  const hasDomainEdges = effectiveDomainEdges.length > 0
 
   const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
     if (!derived) return 'graph'
@@ -1938,12 +2065,51 @@ export function ArchitectureCanvas({
     return 'graph'
   }, [derived, focusedDomainId, namespaces.length, hasDomainEdges])
 
-  const displayMode = focusedDomainId ? 'graph' : (displayModeOverride ?? autoDisplayMode)
+  // Validate saved URL archView against current graph capabilities (e.g. if Overview
+  // has no cross-group links after edits or namespace narrowing, fall back cleanly).
+  const validatedDisplayModeOverride =
+    displayModeOverride === 'domainMap' && !hasDomainEdges ? null : displayModeOverride
+  const displayMode = focusedDomainId ? 'graph' : (validatedDisplayModeOverride ?? autoDisplayMode)
 
   const overviewMapSelection = useMemo(() => {
-    if (!derived) return { domains: [] as ArchDomain[], omittedCount: 0 }
-    return selectTopDomainsForMap(derived.domains, graph?.domainEdges ?? [], MAX_OVERVIEW_DOMAINS)
-  }, [derived, graph?.domainEdges])
+    if (!derived) {
+      return {
+        domains: [] as ArchDomain[],
+        omittedCount: 0,
+        backboneNodes: [] as ArchNode[],
+        externalNodes: [] as ArchNode[],
+        domainEdges: [] as ArchDomainEdge[],
+      }
+    }
+    const sel = selectTopDomainsForMap(derived.domains, effectiveDomainEdges, MAX_OVERVIEW_DOMAINS)
+    const keptDomainIds = new Set(sel.domains.map((d) => d.id))
+    const touchedIds = new Set<string>(keptDomainIds)
+    const filteredEdges = effectiveDomainEdges.filter(
+      (e) => keptDomainIds.has(e.source) || keptDomainIds.has(e.target),
+    )
+    for (const e of filteredEdges) {
+      touchedIds.add(e.source)
+      touchedIds.add(e.target)
+    }
+    // Bound externals and backbones in Overview to only those touching the top domains
+    // (capped at 24 externals so Overview never hands hundreds of external boxes to ELK).
+    const backboneNodes = derived.backboneNodes.filter((b) => touchedIds.has(b.id)).slice(0, 16)
+    const externalNodes = derived.visibleNodes
+      .filter((n) => n.layer === 'external' && touchedIds.has(n.id))
+      .slice(0, 24)
+    const present = new Set<string>([
+      ...sel.domains.map((d) => d.id),
+      ...backboneNodes.map((b) => b.id),
+      ...externalNodes.map((x) => x.id),
+    ])
+    return {
+      domains: sel.domains,
+      omittedCount: sel.omittedCount,
+      backboneNodes,
+      externalNodes,
+      domainEdges: filteredEdges.filter((e) => present.has(e.source) && present.has(e.target)),
+    }
+  }, [derived, effectiveDomainEdges])
 
   // Only extract shared backbones into the top rail when they actually have >= 3 callers
   // in the current visible scope (so focusing a single group shows its DB/queue directly).
@@ -2010,11 +2176,6 @@ export function ArchitectureCanvas({
     setSelectedNode(n)
   }, [])
 
-  const externalNodesForMap = useMemo(
-    () => (derived ? derived.visibleNodes.filter((n) => n.layer === 'external') : []),
-    [derived],
-  )
-
   const backboneHighlightSet = useMemo(() => {
     if (!hoveredBackboneId || !derived) return null
     return derived.backboneCallers.get(hoveredBackboneId) ?? null
@@ -2078,14 +2239,17 @@ export function ArchitectureCanvas({
   )
 
   const openResourceDrawer = useCallback(
-    (kind: string, namespace: string | undefined, name: string) => {
+    (kind: string, namespace: string | undefined, name: string, group?: string) => {
       if (kind === 'External') return
       onOpenResource({
         id: `${kind.toLowerCase()}/${namespace ?? ''}/${name}`,
         kind: kind as TopologyNode['kind'],
         name,
         status: 'healthy',
-        data: { namespace: namespace ?? '' },
+        data: {
+          namespace: namespace ?? '',
+          ...(group ? { apiVersion: `${group}/v1` } : {}),
+        },
       })
     },
     [onOpenResource],
@@ -2115,10 +2279,10 @@ export function ArchitectureCanvas({
     )
   }, [derived, domainSearch])
 
-  // Compute domain-level tech hints and edge counts for Overview cards
+  // Compute domain-level tech hints and effective edge counts for Overview cards
   const domainMeta = useMemo(() => {
-    if (!graph || !derived) return new Map<string, { techs: string[]; edgeCount: number }>()
-    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]))
+    if (!derived) return new Map<string, { techs: string[]; edgeCount: number }>()
+    const nodeById = new Map(derived.visibleNodes.map((n) => [n.id, n]))
     const map = new Map<string, { techs: string[]; edgeCount: number }>()
     for (const d of derived.domains) {
       const techs = new Set<string>()
@@ -2128,19 +2292,15 @@ export function ArchitectureCanvas({
         if (n?.tech && n.tech !== 'ingress') techs.add(n.tech)
       }
       let edgeCount = 0
-      for (const e of graph.edges) {
+      for (const e of derived.visibleEdges) {
         if (idSet.has(e.source) || idSet.has(e.target)) {
-          const s = nodeById.get(e.source)
-          const t = nodeById.get(e.target)
-          if (s && t && s.layer !== 'platform' && t.layer !== 'platform') {
-            edgeCount++
-          }
+          edgeCount++
         }
       }
       map.set(d.id, { techs: Array.from(techs).slice(0, 4), edgeCount })
     }
     return map
-  }, [graph, derived])
+  }, [derived])
 
   // Group folded platform nodes for the drawer
   const platformGroups = useMemo(() => {
@@ -2195,21 +2355,28 @@ export function ArchitectureCanvas({
     (node: TopologyNode) => {
       const arch = archNodeById.get(node.id)
       if (!arch) return
-      // If currently on Overview Map or Groups cards, jump straight into the node's group (or Full Diagram)
-      if (displayMode !== 'graph') {
-        if (arch.domainId && derived && derived.visibleNodes.length > MAX_GRAPH_NODES) {
-          setFocusedDomainId(arch.domainId)
-        } else {
-          setDisplayModeOverride('graph')
-        }
+      // If searching from Overview/Groups, or from a DIFFERENT focused group, navigate
+      // cleanly into the node's group (or Full Diagram) while preserving selection + Ego focal.
+      const needsDomainSwitch =
+        (focusedDomainId && arch.domainId && arch.domainId !== focusedDomainId) ||
+        (displayMode !== 'graph' && arch.domainId && derived && derived.visibleNodes.length > MAX_GRAPH_NODES)
+
+      if (needsDomainSwitch && arch.domainId) {
+        preserveSelectionOnDomainSwitchRef.current = true
+        setEgoFocalId(arch.id)
+        setForceExpandAll(false)
+        setFocusedDomainId(arch.domainId)
+      } else if (displayMode !== 'graph') {
+        setEgoFocalId(arch.id)
+        setDisplayModeOverride('graph')
       } else if (graphView.egoActive && !graphView.nodes.some((n) => n.id === arch.id)) {
         setEgoFocalId(arch.id)
       }
-      setSelectedEdge(null)
-      setSelectedNode(arch)
+      setSelectedEdgeId(null)
+      setSelectedNodeId(arch.id)
       setFocusTarget((prev) => ({ id: arch.id, nonce: (prev?.nonce ?? 0) + 1 }))
     },
-    [archNodeById, displayMode, derived, graphView, setFocusedDomainId, setDisplayModeOverride],
+    [archNodeById, focusedDomainId, displayMode, derived, graphView, setFocusedDomainId, setDisplayModeOverride],
   )
 
   return (
@@ -2277,11 +2444,8 @@ export function ArchitectureCanvas({
                     </div>
                   }
                 >
-                  <span
-                    tabIndex={0}
-                    className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-skyhook-500/12 text-skyhook-700 dark:text-skyhook-300 border border-skyhook-500/25 cursor-help select-none"
-                  >
-                    Beta
+                  <span tabIndex={0} className="cursor-help select-none">
+                    <Badge tone="accent1" size="sm">Beta</Badge>
                   </span>
                 </Tooltip>
               </div>
@@ -2313,31 +2477,50 @@ export function ArchitectureCanvas({
                     {derived.visibleNodes.length} nodes · {derived.visibleEdges.length} links
                   </span>
                 </Tooltip>
-                {graph && (
-                  <>
-                    <span className="hidden xl:inline">·</span>
-                    <Tooltip
-                      content={
-                        graph.trafficActive
-                          ? `Showing live network traffic from ${graph.trafficSource} combined with routes and app config`
-                          : 'Mapped automatically from Ingress/Gateway routes, Services, and app config (install Hubble or Istio to add live traffic)'
-                      }
-                      position="bottom"
-                    >
-                      <span className="hidden xl:inline-flex items-center gap-1.5 text-theme-text-secondary whitespace-nowrap">
-                        <span
-                          className={clsx(
-                            'h-1.5 w-1.5 rounded-full shrink-0',
-                            graph.trafficActive ? 'bg-emerald-500' : 'bg-skyhook-500',
-                          )}
-                        />
-                        {graph.trafficActive
-                          ? `Live (${graph.trafficSource})`
-                          : 'Cluster config'}
-                      </span>
-                    </Tooltip>
-                  </>
-                )}
+                {graph && (() => {
+                  const cov = graph.coverage
+                  const hasPartial = Boolean(cov?.partialReasons && cov.partialReasons.length > 0)
+                  const notConn = cov?.trafficStatus === 'not_connected'
+                  const truncated = Boolean(cov?.truncatedFlows)
+                  const label = graph.trafficActive
+                    ? truncated
+                      ? `Live (${graph.trafficSource}, sampled)`
+                      : `Live (${graph.trafficSource})`
+                    : hasPartial
+                      ? 'Partial config'
+                      : notConn
+                        ? 'Config only'
+                        : 'Cluster config'
+                  const tip = hasPartial
+                    ? `${cov!.partialReasons!.join(' · ')}`
+                    : graph.trafficActive
+                      ? truncated
+                        ? `Showing sampled live traffic from ${graph.trafficSource} (capped at 2,000 flows) combined with routes and inferred config links.`
+                        : `Showing live network traffic from ${graph.trafficSource} combined with routes and inferred config links.`
+                      : notConn
+                        ? `${graph.trafficSource ?? 'Traffic source'} is installed but not connected — open Live Traffic to connect. Currently showing routes and inferred config links.`
+                        : 'Mapped from Ingress/Gateway routes, Services, and inferred app config (connect Hubble, Istio, or Caretta to add live traffic).'
+                  return (
+                    <>
+                      <span className="hidden xl:inline">·</span>
+                      <Tooltip content={tip} position="bottom">
+                        <span className="hidden xl:inline-flex items-center gap-1.5 text-theme-text-secondary whitespace-nowrap cursor-help">
+                          <span
+                            className={clsx(
+                              'h-1.5 w-1.5 rounded-full shrink-0',
+                              hasPartial
+                                ? 'bg-amber-500'
+                                : graph.trafficActive
+                                  ? 'bg-emerald-500'
+                                  : 'bg-skyhook-500',
+                            )}
+                          />
+                          {label}
+                        </span>
+                      </Tooltip>
+                    </>
+                  )
+                })()}
               </div>
             )}
           </div>
@@ -2512,6 +2695,7 @@ export function ArchitectureCanvas({
             onViewModeChange={onTopologyModeChange}
             groupingMode={groupingMode}
             onGroupingModeChange={onGroupingModeChange}
+            showArchitectureMode={showArchitectureMode}
             showFleetMode={showFleetMode}
             onNavigateToTraffic={onNavigateToTraffic}
             leadingSlot={
@@ -2599,11 +2783,17 @@ export function ArchitectureCanvas({
               className="px-2 py-0.5 text-[11px] rounded-md bg-theme-field border border-theme-border text-theme-text-primary max-w-[200px]"
               aria-label="Center neighborhood on component"
             >
-              {derived.visibleNodes.slice(0, 120).map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name} ({layerLabel(n.layer)})
-                </option>
-              ))}
+              {(() => {
+                const opts = derived.visibleNodes.slice(0, 120)
+                if (!opts.some((n) => n.id === graphView.activeFocal!.id)) {
+                  opts.unshift(graphView.activeFocal!)
+                }
+                return opts.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name} ({layerLabel(n.layer)})
+                  </option>
+                ))
+              })()}
             </select>
             {[1, 2].map((h) => (
               <button
@@ -2642,17 +2832,50 @@ export function ArchitectureCanvas({
         </div>
       )}
 
+      {/* Stale-data notice when a background refresh fails (keeps the last good graph visible!) */}
+      {error && graph && !isRadarFeatureUnsupported(error, 'architecture') && (
+        <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-amber-500/30 bg-amber-500/10 text-xs">
+          <span className="text-theme-text-primary">
+            Refresh failed ({error instanceof Error ? error.message : 'unknown error'}) — showing last loaded architecture.
+          </span>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="text-[11px] font-medium text-accent-text hover:underline shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <div className="relative flex-1 flex min-h-0 min-w-0">
-        {isLoading && !graph ? (
+        {archFeature.support === 'unsupported' || isRadarFeatureUnsupported(error, 'architecture') ? (
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-md space-y-3 text-center">
+              <RadarUpgradeNote
+                requirement={
+                  archFeature.upgrade ?? { feature: 'Architecture views' }
+                }
+              />
+              <button
+                type="button"
+                onClick={() => onTopologyModeChange('resources')}
+                className="btn-brand-muted px-3 py-1.5 text-xs"
+              >
+                Switch to Resources topology
+              </button>
+            </div>
+          </div>
+        ) : (!isClusterReady || isLoading) && !graph ? (
           <div className="flex-1 flex items-center justify-center">
             <PaneLoader label="Analyzing cluster architecture…" />
           </div>
-        ) : error ? (
+        ) : error && !graph ? (
           <div className="flex-1 flex items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-theme-border bg-theme-surface p-6 text-center">
               <p className="text-sm font-medium text-theme-text-primary mb-1">
-                Could not load business architecture
+                Could not load architecture
               </p>
               <p className="text-xs text-theme-text-secondary mb-4">
                 {error instanceof Error ? error.message : 'Unknown error'}
@@ -2671,12 +2894,16 @@ export function ArchitectureCanvas({
             <div className="max-w-md rounded-xl border border-theme-border bg-theme-surface p-6 text-center space-y-2">
               <Boxes className="w-8 h-8 mx-auto text-theme-text-tertiary" />
               <p className="text-sm font-medium text-theme-text-primary">
-                No business workloads in current scope
+                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
+                  ? 'No accessible namespaces'
+                  : 'No business workloads in current scope'}
               </p>
               <p className="text-xs text-theme-text-secondary">
-                {derived && derived.platformNodes.length > 0
-                  ? `${derived.platformNodes.length} platform/add-on workloads were folded away. Inspect them below or switch to a business namespace.`
-                  : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
+                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
+                  ? 'Your current account does not have read access to any namespaces in this scope.'
+                  : derived && derived.platformNodes.length > 0
+                    ? `${derived.platformNodes.length} platform/add-on workloads were folded away. Inspect them below or switch to a business namespace.`
+                    : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
               </p>
               {derived && derived.platformNodes.length > 0 && (
                 <button
@@ -2696,9 +2923,9 @@ export function ArchitectureCanvas({
               domains={overviewMapSelection.domains}
               totalDomainCount={derived.domains.length}
               omittedDomainCount={overviewMapSelection.omittedCount}
-              domainEdges={graph.domainEdges ?? []}
-              backboneNodes={derived.backboneNodes}
-              externalNodes={externalNodesForMap}
+              domainEdges={overviewMapSelection.domainEdges}
+              backboneNodes={overviewMapSelection.backboneNodes}
+              externalNodes={overviewMapSelection.externalNodes}
               domainTechs={domainTechsMap}
               onFocusDomain={handleFocusDomain}
               onShowAllGroups={() => setDisplayModeOverride('overview')}
@@ -2923,9 +3150,9 @@ export function ArchitectureCanvas({
                       <div className="space-y-1">
                         {selectedNode.members.map((m) => (
                           <button
-                            key={`${m.kind}/${m.namespace}/${m.name}`}
+                            key={`${m.group ?? ''}/${m.kind}/${m.namespace ?? ''}/${m.name}`}
                             type="button"
-                            onClick={() => openResourceDrawer(m.kind, m.namespace, m.name)}
+                            onClick={() => openResourceDrawer(m.kind, m.namespace, m.name, m.group)}
                             className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-theme-well hover:bg-theme-hover text-left transition-colors"
                           >
                             <div className="min-w-0 flex-1">
@@ -3133,6 +3360,11 @@ export function ArchitectureCanvas({
                         :{selectedEdge.port}
                       </Badge>
                     ) : null}
+                    {selectedEdge.directionUnknown && (
+                      <Badge tone="note" size="sm">
+                        Direction unconfirmed
+                      </Badge>
+                    )}
                   </div>
                   {selectedEdge.via && selectedEdge.via.length > 0 && (
                     <div className="rounded-lg bg-theme-well border border-theme-border p-2.5 text-[11px] text-theme-text-secondary">

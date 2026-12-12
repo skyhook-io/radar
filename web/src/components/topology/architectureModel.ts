@@ -1,5 +1,6 @@
 import type {
   ArchDomain,
+  ArchDomainEdge,
   ArchEdge,
   ArchEdgeKind,
   ArchGraph,
@@ -45,17 +46,19 @@ export interface DerivedArchView {
   platformNodes: ArchNode[]
   hiddenUserNodes: ArchNode[]
   domains: ArchDomain[]
+  domainEdges: ArchDomainEdge[]
   edgeCounts: Record<ArchEdgeKind, number>
 }
 
-const EDGE_KIND_RANK: Record<ArchEdgeKind, number> = {
-  observed: 3,
-  config: 2,
-  inferred: 1,
+const STATUS_SEVERITY: Record<ArchNode['status'], number> = {
+  unhealthy: 3,
+  degraded: 2,
+  healthy: 1,
+  neutral: 0,
 }
 
-function minEdgeKind(a: ArchEdgeKind, b: ArchEdgeKind): ArchEdgeKind {
-  return EDGE_KIND_RANK[a] <= EDGE_KIND_RANK[b] ? a : b
+function worstStatus(a: ArchNode['status'], b: ArchNode['status']): ArchNode['status'] {
+  return (STATUS_SEVERITY[b] ?? 0) > (STATUS_SEVERITY[a] ?? 0) ? b : a
 }
 
 /**
@@ -75,8 +78,12 @@ export function deriveArchView(
 ): DerivedArchView {
   const hiddenSet = new Set(overrides.hiddenIds)
 
-  // 1. Apply layer overrides on cloned nodes
-  const allNodes: ArchNode[] = graph.nodes.map((n) => {
+  // 1. Apply layer overrides on cloned nodes (defensively handle null/missing arrays on empty graphs)
+  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
+  const rawGraphEdges = Array.isArray(graph.edges) ? graph.edges : []
+  const rawDomains = Array.isArray(graph.domains) ? graph.domains : []
+
+  const allNodes: ArchNode[] = rawNodes.map((n) => {
     const forced = overrides.layers[n.id]
     if (!forced || forced === n.layer) return n
     return {
@@ -100,7 +107,7 @@ export function deriveArchView(
   const hiddenUserNodes = allNodes.filter((n) => hiddenSet.has(n.id))
 
   // 2. Compute transitive edge contraction over suppressed nodes (1-2 hops)
-  const rawEdges = graph.edges.filter((e) => byId.has(e.source) && byId.has(e.target))
+  const rawEdges = rawGraphEdges.filter((e) => byId.has(e.source) && byId.has(e.target))
   const edgeMap = new Map<string, ArchEdge>()
 
   for (const e of rawEdges) {
@@ -157,16 +164,18 @@ export function deriveArchView(
         if (!isNodeSuppressed(dst)) {
           const id = `${src.id}->${dst.id}`
           if (!edgeMap.has(id)) {
+            // Contracted transitive paths through hidden intermediaries are always
+            // 'inferred': separately observing A->mid and mid->B does not prove A->B.
             edgeMap.set(id, {
               id,
               source: src.id,
               target: dst.id,
-              kind: minEdgeKind(e1.kind, e2.kind),
+              kind: 'inferred',
               protocol: e2.protocol || e1.protocol,
               port: e2.port || e1.port,
               via: [mid1.name],
               contracted: true,
-              evidence: [`Transitive path via hidden ${mid1.name}`],
+              evidence: [`Inferred path via hidden ${mid1.name}`],
             })
             contractedAdded++
           }
@@ -226,13 +235,14 @@ export function deriveArchView(
   }
   visibleNodes = visibleNodes.filter((n) => n.layer !== 'external' || connected.has(n.id))
 
-  // Recompute domain counts reflecting current overrides
+  // Recompute domain counts and worst health status reflecting current local overrides
   const domainsById = new Map<string, ArchDomain>()
-  for (const d of graph.domains) {
+  for (const d of rawDomains) {
     domainsById.set(d.id, {
       ...d,
       nodeIds: [],
       counts: { entry: 0, service: 0, worker: 0, data: 0, external: 0, platform: 0 },
+      status: 'neutral',
     })
   }
   for (const n of allNodes) {
@@ -241,10 +251,58 @@ export function deriveArchView(
     if (!d) continue
     d.nodeIds.push(n.id)
     d.counts[n.layer]++
+    d.status = worstStatus(d.status, n.status)
   }
   const domains = Array.from(domainsById.values())
     .filter((d) => d.nodeIds.length > 0)
     .sort((a, b) => b.nodeIds.length - a.nodeIds.length || a.name.localeCompare(b.name))
+
+  // Recompute aggregated domainEdges from the effective post-override graph so Overview
+  // always agrees with local role changes and hidden nodes.
+  const allVisibleEdges = Array.from(edgeMap.values()).filter((e) => options.enabledEdgeKinds[e.kind])
+  const domEdgeAcc = new Map<string, ArchDomainEdge & { protoSet: Set<string> }>()
+  for (const e of allVisibleEdges) {
+    const src = byId.get(e.source)
+    const dst = byId.get(e.target)
+    if (!src || !dst || isNodeSuppressed(src) || isNodeSuppressed(dst)) continue
+    const srcGroup = src.sharedBackbone || src.layer === 'external' ? src.id : src.domainId
+    const dstGroup = dst.sharedBackbone || dst.layer === 'external' ? dst.id : dst.domainId
+    if (!srcGroup || !dstGroup || srcGroup === dstGroup) continue
+    const key = `${srcGroup}->${dstGroup}`
+    let acc = domEdgeAcc.get(key)
+    if (!acc) {
+      acc = {
+        id: `de:${key}`,
+        source: srcGroup,
+        target: dstGroup,
+        linkCount: 0,
+        observedCount: 0,
+        configCount: 0,
+        inferredCount: 0,
+        protocols: [],
+        requestRate: 0,
+        connections: 0,
+        health: 'ok',
+        protoSet: new Set<string>(),
+      }
+      domEdgeAcc.set(key, acc)
+    }
+    acc.linkCount++
+    if (e.kind === 'observed') acc.observedCount = (acc.observedCount ?? 0) + 1
+    else if (e.kind === 'config') acc.configCount = (acc.configCount ?? 0) + 1
+    else acc.inferredCount = (acc.inferredCount ?? 0) + 1
+    if (e.protocol) acc.protoSet.add(e.protocol)
+    if (e.observed) {
+      acc.requestRate = (acc.requestRate ?? 0) + (e.observed.requestRate ?? 0)
+      acc.connections = (acc.connections ?? 0) + (e.observed.connections ?? 0)
+      if (e.observed.health === 'error') acc.health = 'error'
+      else if (e.observed.health === 'warning' && acc.health !== 'error') acc.health = 'warning'
+    }
+  }
+  const domainEdges: ArchDomainEdge[] = Array.from(domEdgeAcc.values()).map(({ protoSet, ...rest }) => ({
+    ...rest,
+    protocols: Array.from(protoSet).sort(),
+  }))
 
   // Track shared backbones and their callers across visible edges before optional rail extraction
   const backboneNodes = visibleNodes.filter((n) => n.sharedBackbone)
@@ -271,6 +329,7 @@ export function deriveArchView(
     platformNodes,
     hiddenUserNodes,
     domains,
+    domainEdges,
     edgeCounts,
   }
 }

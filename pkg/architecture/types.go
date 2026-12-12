@@ -32,8 +32,19 @@ type Graph struct {
 	PlatformSummary PlatformSummary `json:"platformSummary"`
 	TrafficSource   string          `json:"trafficSource,omitempty"`
 	TrafficActive   bool            `json:"trafficActive"`
+	Coverage        *GraphCoverage  `json:"coverage,omitempty"`
 	Stats           GraphStats      `json:"stats"`
 	GeneratedAt     time.Time       `json:"generatedAt"`
+}
+
+// GraphCoverage reports what inputs were complete, partial, or unavailable when
+// building the graph so the UI never presents unknown state as missing or healthy.
+type GraphCoverage struct {
+	ServicesComplete  bool     `json:"servicesComplete"`
+	WorkloadsComplete bool     `json:"workloadsComplete"`
+	TrafficStatus     string   `json:"trafficStatus"` // active | none | not_connected | error | truncated
+	TruncatedFlows    bool     `json:"truncatedFlows,omitempty"`
+	PartialReasons    []string `json:"partialReasons,omitempty"`
 }
 
 // DomainEdge aggregates cross-domain (or domain -> external/backbone) links
@@ -76,6 +87,7 @@ type Node struct {
 
 // MemberRef points to an underlying Kubernetes object collapsed into a Node.
 type MemberRef struct {
+	Group     string `json:"group,omitempty"`
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
@@ -101,9 +113,10 @@ type Edge struct {
 	Protocol   string               `json:"protocol,omitempty"`
 	Port       int                  `json:"port,omitempty"`
 	Evidence   []string             `json:"evidence,omitempty"`
-	Via        []string             `json:"via,omitempty"`
-	Contracted bool                 `json:"contracted,omitempty"`
-	Observed   *ObservedEdgeMetrics `json:"observed,omitempty"`
+	Via              []string             `json:"via,omitempty"`
+	Contracted       bool                 `json:"contracted,omitempty"`
+	DirectionUnknown bool                 `json:"directionUnknown,omitempty"`
+	Observed         *ObservedEdgeMetrics `json:"observed,omitempty"`
 }
 
 // ObservedEdgeMetrics carries live traffic telemetry when observed.
@@ -181,6 +194,12 @@ type Snapshot struct {
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
+	// Coverage hints set by the server handler when caches or traffic are partial/unavailable.
+	ServicesUnavailable  bool
+	WorkloadsUnavailable bool
+	TrafficStatus        string // active | none | not_connected | error | truncated
+	TruncatedFlows       bool
+	PartialReasons       []string
 	// Overrides allow per-node layer or domain overrides (keyed by "ns/kind/name" or "ns/name").
 	LayerOverrides  map[string]Layer
 	DomainOverrides map[string]string
@@ -270,6 +289,7 @@ type ServicePortInput struct {
 }
 
 type EntryInput struct {
+	Group     string // Canonical API group (e.g. "networking.k8s.io", "gateway.networking.k8s.io", "networking.istio.io")
 	Kind      string // Ingress | Gateway | HTTPRoute | GRPCRoute | IngressRoute | VirtualService | Service
 	Namespace string
 	Name      string
@@ -308,7 +328,8 @@ type FlowInput struct {
 	BytesSent       int64
 	BytesRecv       int64
 	RequestRate     float64
-	ErrorRate       float64
-	LatencyP95Ms    float64
-	LikelyOverlay   bool
+	ErrorRate        float64
+	LatencyP95Ms     float64
+	DirectionUnknown bool
+	LikelyOverlay    bool
 }

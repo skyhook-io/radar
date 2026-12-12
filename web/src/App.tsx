@@ -482,12 +482,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [navigate])
 
-  // Initialize state from URL
+  // Initialize state from URL (legacy ?mode=traffic is remapped to
+  // architecture once capabilities confirm /api/architecture is supported).
   const getInitialState = () => {
     const namespaces = namespacesFromSearch(searchParams)
     const rawMode = searchParams.get('mode')
-    const topologyMode: TopologyMode =
-      rawMode === 'traffic' ? 'architecture' : (rawMode as TopologyMode) || 'resources'
+    const topologyMode: TopologyMode = (rawMode as TopologyMode) || 'resources'
     return {
       namespaces,
       topologyMode,
@@ -627,6 +627,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const productHuntRailEntry = useProductHuntRailEntry()
   const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
   const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const archFeature = useRadarFeature('architecture')
   const { data: gpuDiscovery } = useGPUSidebarDiscovery({
     enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
   })
@@ -677,6 +678,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [drawerInitialTab, setDrawerInitialTab] = useState<'detail' | 'yaml'>('detail')
   const [selectedHelmRelease, setSelectedHelmRelease] = useState<SelectedHelmRelease | null>(null)
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(getInitialState().topologyMode)
+  // Remap legacy ?mode=traffic links to Architecture only when the connected Radar supports it.
+  useEffect(() => {
+    if (archFeature.support === 'supported' && topologyMode === 'traffic') {
+      setTopologyMode('architecture')
+    }
+  }, [archFeature.support, topologyMode])
   const [groupingMode, setGroupingMode] = useState<GroupingMode>(getInitialState().grouping)
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state
@@ -697,6 +704,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // Topology live-update pause state
   const [topologyPaused, setTopologyPaused] = useState(false)
+  const topologyPausedRef = useRef(false)
+  topologyPausedRef.current = topologyPaused
   const desktopBlobDownload = useDesktopBlobDownload()
   const [displayedTopology, setDisplayedTopology] = useState<typeof topology>(null)
   const pendingTopologyRef = useRef<typeof topology>(null)
@@ -1356,6 +1365,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           gpusDiscoveryInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
+        if (fastInvalidationRef.current.structuralKinds.size > 0 && !topologyPausedRef.current) {
+          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] })
+        }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
     }
@@ -1477,9 +1489,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       // fetched graphs, which only the Topology screen gets streamed.
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] })
     },
     onK8sEvent: handleK8sEvent,
-  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology')
+  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')
 
   useContextSwitchOutcome(applyContextChange)
   useResetViewsOnContextChange(connection.state, connection.context, shownContextRef, applyContextChange)
@@ -2460,7 +2473,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'topology' && (
           <>
             {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 && topologyMode !== 'architecture' ? (
-              /* Large cluster: prompt user to select a namespace or open Business Architecture */
+              /* Large cluster: prompt user to select a namespace or open Architecture */
               <div className="flex-1 flex items-center justify-center">
                 <div className="max-w-md w-full mx-4 text-center">
                   <div className="bg-theme-surface border border-theme-border rounded-xl shadow-lg p-6">
@@ -2471,16 +2484,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                       Large Cluster Detected
                     </h2>
                     <p className="text-sm text-theme-text-secondary mb-5">
-                      This cluster has too many resources to render the full raw topology.
-                      Open Business Architecture for an auto-grouped domain map, or pick a namespace.
+                      {archFeature.support !== 'unsupported'
+                        ? 'This cluster has too many resources to render the full raw topology. Open Architecture for an auto-grouped overview, or pick a namespace.'
+                        : 'This cluster has too many resources to render the full topology. Select a namespace to explore.'}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setTopologyMode('architecture')}
-                      className="btn-brand w-full py-2 px-4 text-sm font-medium mb-4"
-                    >
-                      Open Business Architecture →
-                    </button>
+                    {archFeature.support !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={() => setTopologyMode('architecture')}
+                        className="btn-brand w-full py-2 px-4 text-sm font-medium mb-4"
+                      >
+                        Open Architecture →
+                      </button>
+                    )}
                     <div className="relative">
                       <LargeClusterNamespacePicker
                         namespaces={availableNamespaces}
@@ -2540,7 +2556,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 topologyFocus={topologyFocus}
                 setTopologyFocus={setTopologyFocus}
                 connectionState={connection.state}
-                clusterKey={clusterContext}
+                clusterKey={clusterContext ? `${getApiBase()}|${clusterContext}` : undefined}
+                showArchitectureMode={archFeature.support !== 'unsupported'}
               />
             )}
           </>

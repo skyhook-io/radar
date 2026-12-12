@@ -239,6 +239,8 @@ export interface CloudConnectCapability {
 }
 
 export interface FeatureCapabilities {
+  /** GET /api/architecture — heuristic business-architecture view in Topology. */
+  architecture?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean

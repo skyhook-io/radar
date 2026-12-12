@@ -1719,13 +1719,6 @@ func convertHubbleFlow(pbFlow *flowpb.Flow) Flow {
 // evaluation draws different conclusions from each: a selector can never
 // admit an External endpoint, nothing is decidable about a Host one, and an
 // Unknown one must not be mistaken for either.
-func applyExternalDNSName(ep Endpoint, dnsNames []string) Endpoint {
-	if ep.Kind == EndpointKindExternal && len(dnsNames) > 0 && dnsNames[0] != "" {
-		ep.Name = dnsNames[0]
-	}
-	return ep
-}
-
 func convertEndpoint(ep *flowpb.Endpoint, ip string) Endpoint {
 	if ep == nil {
 		return Endpoint{
@@ -1763,6 +1756,15 @@ func convertEndpoint(ep *flowpb.Endpoint, ip string) Endpoint {
 	}
 
 	return endpoint
+}
+
+// applyExternalDNSName attaches Hubble's resolved DNS attribution to External
+// endpoints without mutating ep.Name so traffic aggregation identity stays stable.
+func applyExternalDNSName(ep Endpoint, dnsNames []string) Endpoint {
+	if ep.Kind == EndpointKindExternal && len(dnsNames) > 0 && dnsNames[0] != "" {
+		ep.DNSName = dnsNames[0]
+	}
+	return ep
 }
 
 // rolloutOfReplicaSet names the Argo Rollout behind a ReplicaSet Cilium

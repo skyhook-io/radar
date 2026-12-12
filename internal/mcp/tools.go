@@ -1907,17 +1907,30 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 
 	conn := k8s.BoundOrCurrent(ctx)
 	if strings.EqualFold(input.View, "architecture") {
-		arch, err := server.BuildArchitectureGraph(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil)
+		canReadRBAC := canReadClusterScopedKind(ctx, "clusterrolebindings", "rbac.authorization.k8s.io", "list") &&
+			canReadClusterScopedKind(ctx, "clusterroles", "rbac.authorization.k8s.io", "list")
+		arch, err := server.BuildArchitectureGraph(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil, canReadRBAC)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
 		}
-		if !scope.PartialScope {
-			return toJSONResult(arch)
+		// Keep MCP payloads bounded for agents: drop folded platform nodes & their
+		// raw edges (PlatformSummary retains the counts), and honor format="summary".
+		filtered := filterArchitectureForMCP(arch)
+		if input.Format == "summary" {
+			return toJSONResult(buildArchitectureSummaryMCP(filtered, scope))
+		}
+		var warning string
+		if len(filtered.Nodes) > 300 {
+			warning = fmt.Sprintf("Large architecture graph (%d business nodes). Pass namespace=\"<ns>\" or format=\"summary\" for a smaller response.", len(filtered.Nodes))
+		}
+		if !scope.PartialScope && warning == "" {
+			return toJSONResult(filtered)
 		}
 		return toJSONResult(struct {
 			topologyScopeMCP
+			Warning string `json:"warning,omitempty"`
 			*architecture.Graph
-		}{topologyScopeMCP: scope, Graph: arch})
+		}{topologyScopeMCP: scope, Warning: warning, Graph: filtered})
 	}
 	if input.View == "traffic" {
 		opts.ViewMode = topology.ViewModeTraffic
@@ -1963,6 +1976,98 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 type topologyScopeMCP struct {
 	PartialScope    bool     `json:"partialScope,omitempty"`
 	ScopeNamespaces []string `json:"scopeNamespaces,omitempty"`
+}
+
+func filterArchitectureForMCP(g *architecture.Graph) *architecture.Graph {
+	if g == nil {
+		return nil
+	}
+	kept := make(map[string]bool, len(g.Nodes))
+	nodes := make([]architecture.Node, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if n.Layer == architecture.LayerPlatform {
+			continue
+		}
+		kept[n.ID] = true
+		nodes = append(nodes, n)
+	}
+	edges := make([]architecture.Edge, 0, len(g.Edges))
+	for _, e := range g.Edges {
+		if kept[e.Source] && kept[e.Target] {
+			edges = append(edges, e)
+		}
+	}
+	out := *g
+	out.Nodes = nodes
+	out.Edges = edges
+	return &out
+}
+
+func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) any {
+	type domainSummary struct {
+		ID         string                   `json:"id"`
+		Name       string                   `json:"name"`
+		Namespaces []string                 `json:"namespaces,omitempty"`
+		Counts     architecture.LayerCounts `json:"counts"`
+		Status     string                   `json:"status"`
+	}
+	domains := make([]domainSummary, 0, len(g.Domains))
+	for _, d := range g.Domains {
+		domains = append(domains, domainSummary{
+			ID:         d.ID,
+			Name:       d.Name,
+			Namespaces: d.Namespaces,
+			Counts:     d.Counts,
+			Status:     d.Status,
+		})
+	}
+	edges := make([]string, 0, min(len(g.Edges), 60))
+	nodeName := make(map[string]string, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if n.Namespace != "" {
+			nodeName[n.ID] = n.Namespace + "/" + n.Name
+		} else {
+			nodeName[n.ID] = n.Name
+		}
+	}
+	for _, e := range g.Edges {
+		if len(edges) >= 60 {
+			break
+		}
+		arrow := "->"
+		if e.DirectionUnknown {
+			arrow = "<->"
+		}
+		line := fmt.Sprintf("%s %s %s [%s", nodeName[e.Source], arrow, nodeName[e.Target], e.Kind)
+		if e.Protocol != "" {
+			line += " " + e.Protocol
+		}
+		line += "]"
+		edges = append(edges, line)
+	}
+	return struct {
+		topologyScopeMCP
+		Stats           architecture.GraphStats     `json:"stats"`
+		Coverage        *architecture.GraphCoverage `json:"coverage,omitempty"`
+		TrafficSource   string                      `json:"trafficSource,omitempty"`
+		TrafficActive   bool                        `json:"trafficActive"`
+		Domains         []domainSummary             `json:"domains"`
+		DomainEdges     []architecture.DomainEdge   `json:"domainEdges,omitempty"`
+		PlatformFolded  int                         `json:"platformFolded"`
+		Connections     []string                    `json:"connections"`
+		TotalEdges      int                         `json:"totalEdges"`
+	}{
+		topologyScopeMCP: scope,
+		Stats:            g.Stats,
+		Coverage:         g.Coverage,
+		TrafficSource:    g.TrafficSource,
+		TrafficActive:    g.TrafficActive,
+		Domains:          domains,
+		DomainEdges:      g.DomainEdges,
+		PlatformFolded:   g.PlatformSummary.TotalNodes,
+		Connections:      edges,
+		TotalEdges:       len(g.Edges),
+	}
 }
 
 // topologyWithScope is a graph plus its scope marker. topology.Topology has

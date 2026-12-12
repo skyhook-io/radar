@@ -3,6 +3,7 @@ export type ArchLayer = 'entry' | 'service' | 'worker' | 'data' | 'external' | '
 export type ArchEdgeKind = 'observed' | 'config' | 'inferred'
 
 export interface ArchMemberRef {
+  group?: string
   kind: string
   namespace?: string
   name: string
@@ -60,6 +61,7 @@ export interface ArchEdge {
   evidence?: string[]
   via?: string[]
   contracted?: boolean
+  directionUnknown?: boolean
   observed?: ArchObservedMetrics
 }
 
@@ -128,6 +130,14 @@ export interface ArchDomainEdge {
   health?: 'ok' | 'warning' | 'error'
 }
 
+export interface ArchCoverage {
+  servicesComplete: boolean
+  workloadsComplete: boolean
+  trafficStatus: 'active' | 'none' | 'not_connected' | 'error' | 'truncated' | string
+  truncatedFlows?: boolean
+  partialReasons?: string[]
+}
+
 export interface ArchGraph {
   nodes: ArchNode[]
   edges: ArchEdge[]
@@ -136,6 +146,7 @@ export interface ArchGraph {
   platformSummary: ArchPlatformSummary
   trafficSource?: string
   trafficActive: boolean
+  coverage?: ArchCoverage
   stats: ArchGraphStats
   generatedAt: string
 }

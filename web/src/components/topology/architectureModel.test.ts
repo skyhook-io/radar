@@ -152,4 +152,32 @@ describe('deriveArchView', () => {
     expect(res.domains[0].id).toBe('d-39')
     expect(res.domains[1].id).toBe('d-38')
   })
+
+  it('handles null/empty domains safely without crashing and marks contracted edges as inferred', () => {
+    const emptyGraph = { ...sampleGraph, nodes: [], edges: [], domains: null as unknown as ArchGraph['domains'] }
+    const emptyView = deriveArchView(emptyGraph, { layers: {}, hiddenIds: [] }, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      showPlatformNodes: false,
+    })
+    expect(emptyView.domains).toEqual([])
+    expect(emptyView.visibleNodes).toEqual([])
+
+    // Hiding an intermediary whose incoming and outgoing edges are BOTH observed still produces 'inferred'
+    const obsGraph: ArchGraph = {
+      ...sampleGraph,
+      edges: [
+        { id: 'web->api', source: 'wl/shop/Deployment/web', target: 'wl/shop/Deployment/api', kind: 'observed', protocol: 'HTTP' },
+        { id: 'api->db', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/db', kind: 'observed', protocol: 'PostgreSQL' },
+      ],
+    }
+    const contractedView = deriveArchView(obsGraph, { layers: {}, hiddenIds: ['wl/shop/Deployment/api'] }, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      showPlatformNodes: false,
+    })
+    const edge = contractedView.visibleEdges.find((e) => e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db')
+    expect(edge?.contracted).toBe(true)
+    expect(edge?.kind).toBe('inferred')
+  })
 })
