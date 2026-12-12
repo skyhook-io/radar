@@ -758,6 +758,8 @@ export interface DashboardCertificateHealth {
   // Certificates counted from cert-manager where TLS Secrets weren't read;
   // other TLS Secrets there stay unknown.
   certManager?: number;
+  /** The certificates that expire first, expired ones included; up to five. */
+  soonest?: { namespace: string; name: string; daysLeft: number }[];
 }
 
 export interface DashboardNetworkPolicyCoverage {

@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { clsx } from 'clsx'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { categorizeResources, pluralize } from '@skyhook-io/k8s-ui'
-import { Tooltip } from '@skyhook-io/k8s-ui/components/ui/Tooltip'
+import { Tooltip } from '../ui/Tooltip'
 import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
@@ -299,6 +299,7 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
   // counted kind has no total.
   const forbidden = new Set(counts?.forbidden ?? [])
   const sum = (rs: APIResource[]) => ({
+    kinds: rs,
     denied: rs.length > 0 && rs.every((r) => forbidden.has(key(r))),
     objects: rs.some((r) => count(r) !== undefined) ? rs.reduce((n, r) => n + (count(r) ?? 0), 0) : undefined,
     floor: rs.some((r) => partial(r) || forbidden.has(key(r))),
@@ -313,7 +314,8 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
     <HomeCard title="All resources" art="resources" tone="info" status={apiResources ? `${listable.length} kinds installed` : undefined} onNavigate={onNavigate}>
       <div className="space-y-1">
         {rows.map((row) => (
-          <div key={row.name} className="flex items-baseline gap-2 text-xs">
+          <Tooltip key={row.name} content={groupTip(row.kinds, count)} wrapperClassName="!block">
+          <div className="flex items-baseline gap-2 text-xs">
             <span className="truncate text-theme-text-secondary">{row.name}</span>
             <span className="min-w-4 flex-1 border-b border-dotted border-theme-border" />
             <span className="num shrink-0 tabular-nums text-theme-text-primary">
@@ -329,10 +331,24 @@ export function AllResourcesCard({ namespaces, apiResources, onNavigate }: {
               })()}
             </span>
           </div>
+          </Tooltip>
         ))}
         {uncounted && <p className="pt-1 text-[11px] text-theme-text-tertiary">Kinds Radar hasn’t loaded yet, or can’t read everywhere, aren’t fully counted.</p>}
       </div>
     </HomeCard>
+  )
+}
+
+/** The kinds behind a group's total, largest first. */
+function groupTip(kinds: APIResource[], count: (r: APIResource) => number | undefined): ReactNode {
+  const counted = kinds.map((r) => ({ r, n: count(r) })).filter((k) => (k.n ?? 0) > 0).sort((a, b) => b.n! - a.n!)
+  if (counted.length === 0) return undefined
+  const shown = counted.slice(0, 8)
+  return (
+    <div className="space-y-0.5">
+      {shown.map(({ r, n }) => <div key={`${r.group}/${r.kind}`} className="flex justify-between gap-4"><span>{r.kind}</span><span className="tabular-nums">{formatCount(n!)}</span></div>)}
+      {counted.length > shown.length && <div className="text-theme-text-tertiary">+{counted.length - shown.length} more kinds</div>}
+    </div>
   )
 }
 

@@ -515,7 +515,10 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
                 >
                   {row.label}
                 </button>
-                <SplitBar className="h-2.5" parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
+                {/* Above the row's stretched hit area, so the bar can answer a hover; a click still opens the kind. */}
+                <Tooltip content={workloadBarTip(row)} wrapperClassName="relative !block min-w-0 cursor-pointer">
+                  <SplitBar onClick={() => onNavigateToKind(row.kind)} className="h-2.5" parts={[{ value: row.ok, tone: 'ok' }, { value: row.quiet ?? 0, tone: 'quiet' }, { value: row.warn, tone: 'warn' }, { value: row.bad, tone: 'crit' }]} />
+                </Tooltip>
                 {/* Ready out of total on every row that has a readiness, healthy or not; Jobs have none. */}
                 <span className="num whitespace-nowrap text-right text-sm font-medium tabular-nums text-theme-text-primary">{row.restricted ? <span className="text-theme-text-tertiary">—</span> : row.floorNote ? boundedCountLabel(row.total, true) : row.kind !== 'jobs' ? <>{formatCount(row.ok)}<span className="text-theme-text-tertiary">/{formatCount(row.total)}</span></> : formatCount(row.total)}</span>
                 {row.restricted ? (
@@ -582,6 +585,15 @@ export function withZeros(counts: DashboardResponse['resourceCounts']): Dashboar
     nodes: zero(counts.nodes, ['total', 'ready', 'notReady', 'cordoned']),
     pvcs: zero(counts.pvcs, ['total', 'bound', 'pending', 'unbound']),
   }
+}
+
+const READY_WORD: Record<string, string> = { deployments: 'available', statefulsets: 'ready', daemonsets: 'ready', pods: 'healthy', persistentvolumeclaims: 'bound' }
+
+/** The bar's parts in words: the healthy count, then what the row's note already names. */
+function workloadBarTip(row: WorkloadRow): string | undefined {
+  if (row.restricted) return undefined
+  const ready = READY_WORD[row.kind]
+  return [ready ? `${formatCount(row.ok)} ${ready}` : `${formatCount(row.total)} ${row.label.toLowerCase()}`, row.note].filter(Boolean).join(' · ')
 }
 
 /** Which cluster this is and how an agent can reach it, on one line; its facts and freshness on the next. */

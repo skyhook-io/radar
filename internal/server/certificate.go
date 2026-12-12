@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -389,6 +390,38 @@ type DashboardCertificateHealth struct {
 	// in namespaces whose TLS Secrets weren't read. Other TLS Secrets there
 	// stay unknown, so it comes with Partial.
 	CertManager int `json:"certManager,omitempty"`
+	// Soonest names the certificates that expire first, expired ones included,
+	// up to dashboardSoonestCerts of them.
+	Soonest []DashboardCertificate `json:"soonest,omitempty"`
+}
+
+// DashboardCertificate is one certificate and the days until it expires;
+// negative once it has.
+type DashboardCertificate struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	DaysLeft  int    `json:"daysLeft"`
+}
+
+const dashboardSoonestCerts = 5
+
+func (h *DashboardCertificateHealth) noteSoonest(c DashboardCertificate) {
+	i, _ := slices.BinarySearchFunc(h.Soonest, c, func(a, b DashboardCertificate) int {
+		if a.DaysLeft != b.DaysLeft {
+			return a.DaysLeft - b.DaysLeft
+		}
+		if a.Namespace != b.Namespace {
+			return strings.Compare(a.Namespace, b.Namespace)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	if i >= dashboardSoonestCerts {
+		return
+	}
+	h.Soonest = slices.Insert(h.Soonest, i, c)
+	if len(h.Soonest) > dashboardSoonestCerts {
+		h.Soonest = h.Soonest[:dashboardSoonestCerts]
+	}
 }
 
 // collectedAmong narrows the namespaces a caller may read Secrets in (nil:
@@ -433,6 +466,7 @@ func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespa
 		}
 		added++
 		days := int(math.Floor(in.NotAfter.Sub(now).Hours() / 24))
+		health.noteSoonest(DashboardCertificate{Namespace: in.Namespace, Name: in.Name, DaysLeft: days})
 		switch {
 		case !in.NotAfter.After(now):
 			health.Expired++
@@ -471,8 +505,10 @@ func (s *Server) getDashboardCertificateHealth(cache *k8s.ResourceCache, namespa
 	}
 
 	health := &DashboardCertificateHealth{}
-	for _, ce := range expiry {
+	for key, ce := range expiry {
 		health.Total++
+		ns, name, _ := strings.Cut(key, "/")
+		health.noteSoonest(DashboardCertificate{Namespace: ns, Name: name, DaysLeft: ce.DaysLeft})
 		switch {
 		case ce.Expired:
 			health.Expired++

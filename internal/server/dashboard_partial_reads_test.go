@@ -147,6 +147,9 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		if got == nil || !got.Partial || got.Unread || got.Total != 2 || got.CertManager != 2 || got.Healthy != 1 || got.Critical != 1 {
 			t.Fatalf("certificateHealth = %+v, want the two issued Certificates counted from cert-manager, still partial", got)
 		}
+		if len(got.Soonest) != 2 || got.Soonest[0].Name != "soon" || got.Soonest[0].DaysLeft > 3 || got.Soonest[1].Name != "api" {
+			t.Fatalf("soonest = %+v, want soon then api", got.Soonest)
+		}
 	})
 
 	t.Run("readable namespaces hold no TLS secrets", func(t *testing.T) {
@@ -829,5 +832,19 @@ func TestCollectedAmong(t *testing.T) {
 				t.Fatalf("collectedAmong(%v, %v) = %#v, want %#v", tc.allowed, tc.collected, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNoteSoonestKeepsTheFiveThatExpireFirst(t *testing.T) {
+	h := &DashboardCertificateHealth{}
+	for i, d := range []int{40, -2, 12, 90, 3, 12, 60, 7} {
+		h.noteSoonest(DashboardCertificate{Namespace: "ns", Name: string(rune('a' + i)), DaysLeft: d})
+	}
+	var got []int
+	for _, c := range h.Soonest {
+		got = append(got, c.DaysLeft)
+	}
+	if !slices.Equal(got, []int{-2, 3, 7, 12, 12}) {
+		t.Fatalf("soonest days = %v", got)
 	}
 }
