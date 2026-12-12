@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { isProblematicEvent } from '../../utils/resource-hierarchy'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
@@ -324,13 +324,13 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
           // A card never fits more than a few dozen; the rest is only a count.
           rows={[...shown.filter((r) => rank(r) < 3), ...observedBad, ...shown.filter((r) => rank(r) === 3), ...observed.filter((r) => !observedUnhealthy(r))].slice(0, 40).map((r) => {
             if (!('status' in r)) {
-              return <AttentionLine key={`${r.namespace}/${r.name}`} tone={observedUnhealthy(r) ? 'warn' : 'quiet'} name={r.name} reason={observedReason(r)} keepReason={!observedUnhealthy(r)} />
+              return <AttentionLine key={`${r.namespace}/${r.name}`} tone={observedUnhealthy(r) ? 'warn' : 'quiet'} name={r.name} reason={observedReason(r)} keepReason={!observedUnhealthy(r)} tip={observedTip(r)} />
             }
             // A release whose health left objects out isn't shown as healthy.
             const unchecked = r.statusUnreadCount ? `${r.statusUnreadCount} ${r.statusUnreadCount === 1 ? 'object' : 'objects'} not checked` : undefined
             const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : unchecked ? 'quiet' : 'ok'
             const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : unchecked ?? (r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`)
-            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} />
+            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion} · revision ${r.revision}, ${r.status} ${new Date(r.updated).toLocaleDateString(undefined, { dateStyle: 'medium' })}`} />
           })}
           more={(n) => { const hidden = n + Math.max(0, shown.length + observed.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
         />
@@ -342,6 +342,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
 }
 
 const observedUnhealthy = (r: ObservedHelmRelease) => r.resourceHealth === 'degraded' || r.resourceHealth === 'unhealthy'
+const observedTip = (r: ObservedHelmRelease) => `Namespace ${r.namespace} · ${formatCount(r.resourceCount ?? 0)} objects with Helm’s labels · release status not read`
 const observedReason = (r: ObservedHelmRelease) => observedUnhealthy(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : r.chart && r.chart !== r.name ? `${r.chart} ${r.chartVersion ?? ''}`.trim() : (r.chartVersion ?? '')
 
 // Releases found from the labels and annotations Helm puts on objects. Their
@@ -368,6 +369,7 @@ function ObservedHelmCard({ releases, onNavigate }: { releases: ObservedHelmRele
             name={r.name}
             reason={observedReason(r)}
             keepReason={!observedUnhealthy(r)}
+            tip={observedTip(r)}
           />
         ))}
         more={(n) => { const hidden = n + Math.max(0, shown.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
@@ -958,14 +960,31 @@ export function CertificatesCard({ data, onNavigate }: { data: DashboardResponse
       calmText={<><span className="font-medium text-theme-text-primary">{c.total} certificates</span>, none expiring soon.</>}
       onNavigate={onNavigate}
     >
-      <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
+      <Tooltip content={soonestTip(c.soonest)} wrapperClassName="!block">
+        <SplitBar parts={[{ value: c.expired, tone: 'crit' }, { value: c.critical, tone: 'alert' }, { value: c.warning, tone: 'warn' }, { value: c.healthy, tone: 'ok' }]} />
+      </Tooltip>
       <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
-        <Figure value={c.expired} label="expired" tone={c.expired ? 'crit' : undefined} />
-        <Figure value={c.critical} label="≤ 7 days" tone={c.critical ? 'alert' : undefined} />
-        <Figure value={c.warning} label="≤ 30 days" tone={c.warning ? 'warn' : undefined} />
+        <Figure value={c.expired} label="expired" tone={c.expired ? 'crit' : undefined} tip={soonestTip(c.soonest)} />
+        <Figure value={c.critical} label="≤ 7 days" tone={c.critical ? 'alert' : undefined} tip={soonestTip(c.soonest)} />
+        <Figure value={c.warning} label="≤ 30 days" tone={c.warning ? 'warn' : undefined} tip={soonestTip(c.soonest)} />
       </div>
       <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{c.certManager === c.total ? `${formatCount(c.total)} cert-manager certificates` : `${formatCount(c.total)} TLS certificates Radar could read${c.certManager ? `, ${formatCount(c.certManager)} from cert-manager` : ''}`}</div>
     </HomeCard>
+  )
+}
+
+function soonestTip(soonest?: { namespace: string; name: string; daysLeft: number }[]): ReactNode {
+  if (!soonest?.length) return undefined
+  return (
+    <div className="space-y-0.5">
+      <div className="text-theme-text-tertiary">Expiring first</div>
+      {soonest.map((s) => (
+        <div key={`${s.namespace}/${s.name}`} className="flex justify-between gap-4">
+          <span>{s.name} <span className="text-theme-text-tertiary">{s.namespace}</span></span>
+          <span className="tabular-nums">{s.daysLeft < 0 ? `expired ${-s.daysLeft}d ago` : s.daysLeft === 0 ? 'today' : `${s.daysLeft}d`}</span>
+        </div>
+      ))}
+    </div>
   )
 }
 

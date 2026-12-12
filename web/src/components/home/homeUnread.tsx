@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
-import { Tooltip } from '@skyhook-io/k8s-ui/components/ui/Tooltip'
+import { Tooltip } from '../ui/Tooltip'
 
 export interface UnreadArea {
   title: string

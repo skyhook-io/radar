@@ -163,10 +163,10 @@ const COMPACT_FLOOR = new Intl.NumberFormat('en-US', { notation: 'compact', maxi
 export const formatCompactFloor = (n: number, from = 10_000) => (Math.abs(n) < from ? formatCount(Math.floor(n)) : COMPACT_FLOOR.format(n))
 
 /** A headline figure with its label under it. Large counts are shortened, with the exact one on hover. */
-export function Figure({ value, label, tone }: { value: ReactNode; label: string; tone?: CardTone }) {
+export function Figure({ value, label, tone, tip }: { value: ReactNode; label: string; tone?: CardTone; tip?: ReactNode }) {
   return (
     <div className="shrink-0">
-      <Tooltip content={typeof value === 'number' && Math.abs(value) >= 10_000 ? formatCount(value) : undefined}>
+      <Tooltip content={tip ?? (typeof value === 'number' && Math.abs(value) >= 10_000 ? formatCount(value) : undefined)} wrapperClassName="!block">
         <div className={clsx('num text-2xl font-semibold leading-none tabular-nums @max-[300px]/card:text-xl', tone && tone !== 'ok' && tone !== 'quiet' ? TONE_TEXT[tone] : 'text-theme-text-primary')}>
           {typeof value === 'number' ? formatCompactCount(value) : value}
         </div>
@@ -177,12 +177,12 @@ export function Figure({ value, label, tone }: { value: ReactNode; label: string
 }
 
 /** A bar split into parts, each a share of the total; a 2px gap separates parts. */
-export function SplitBar({ parts, className }: { parts: { value: number; tone: CardTone }[]; className?: string }) {
+export function SplitBar({ parts, className, onClick }: { parts: { value: number; tone: CardTone }[]; className?: string; onClick?: () => void }) {
   // The server leaves zero counts out of its answers.
   parts = parts.map((part) => ({ ...part, value: Number.isFinite(part.value) ? Math.max(0, part.value) : 0 }))
   const total = parts.reduce((sum, part) => sum + part.value, 0)
   return (
-    <div className={clsx('flex h-2 w-full gap-[2px] overflow-hidden rounded-full bg-theme-elevated', className)}>
+    <div onClick={onClick} className={clsx('flex h-2 w-full gap-[2px] overflow-hidden rounded-full bg-theme-elevated', className)}>
       {total > 0 &&
         parts
           .filter((part) => part.value > 0)
@@ -201,8 +201,8 @@ export function needAttention(n: number, atLeast = false): string {
 }
 
 /** One named thing that needs attention, with its reason. */
-export function AttentionLine({ tone, name, reason, age, keepReason }: { tone: CardTone; name: ReactNode; reason: ReactNode; age?: string; keepReason?: boolean }) {
-  return (
+export function AttentionLine({ tone, name, reason, age, keepReason, tip }: { tone: CardTone; name: ReactNode; reason: ReactNode; age?: string; keepReason?: boolean; tip?: ReactNode }) {
+  const line = (
     <div className="flex min-w-0 items-baseline gap-2 text-xs">
       <span className={clsx('relative top-[-1px] h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[tone])} />
       {/* Generated names repeat in the middle, so they give way there. A short
@@ -212,6 +212,7 @@ export function AttentionLine({ tone, name, reason, age, keepReason }: { tone: C
       {age && <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">{age}</span>}
     </div>
   )
+  return tip ? <Tooltip content={tip} wrapperClassName="!block w-full min-w-0">{line}</Tooltip> : line
 }
 
 function TrimmedName({ text }: { text: string }) {
