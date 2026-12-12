@@ -76,25 +76,39 @@ cd radar
 # Install all dependencies (Go + npm)
 make deps
 
-# Run in development mode
-# Terminal 1: Backend
-go run ./cmd/explorer --dev --no-browser
+# Run in development mode (two terminals)
+# Terminal 1: Backend with hot reload (Air, port 9280)
+make watch-backend
 
-# Terminal 2: Frontend with hot reload
-cd web
-npm run dev
+# Terminal 2: Frontend with hot reload (Vite, port 9273)
+make watch-frontend
 ```
+
+Open http://localhost:9273 — Vite proxies `/api` requests to the Go backend.
+`make help` lists every other target.
 
 ### Running Tests
 
+Use the fast loop while iterating; run the full suite once before opening a PR.
+
 ```bash
-# Backend tests
-go test ./...
+# Fast: only the Go packages, tsc, and frontend tests your change touches
+make test-changed
+
+# Full Go test suite (root module + pkg/ module)
+make test
+
+# go vet on both modules
+make lint
 
 # Frontend type check
-cd web
-npm run tsc
+make tsc
+
+# Frontend unit tests
+cd web && npm test
 ```
+
+CI runs the full suite on the pushed branch, so a full local run isn't required before every push — but run it yourself for anything CI won't cover, such as a stacked PR.
 
 ### Building
 
@@ -112,30 +126,23 @@ cd web && npm run build
 
 ## Project Structure
 
-```
-├── cmd/
-│   ├── explorer/       # CLI entry point
-│   └── desktop/        # Desktop app entry point (Wails v2)
-├── internal/
-│   ├── k8s/           # Kubernetes client and caching
-│   ├── server/        # HTTP server, REST API, SSE
-│   ├── helm/          # Helm SDK client and handlers
-│   ├── mcp/           # MCP (Model Context Protocol) server
-│   └── ...            # opencost, prometheus, config, settings, traffic
-├── pkg/
-│   ├── k8score/       # Shared K8s caching layer (informers, listers)
-│   ├── topology/      # Graph construction and relationships
-│   ├── ai/context/    # AI context minification
-│   └── timeline/      # Timeline event storage
-├── packages/k8s-ui/   # Shared UI package (@skyhook-io/k8s-ui)
-├── web/               # React frontend
-│   ├── src/
-│   │   ├── api/       # API client and hooks
-│   │   ├── components/# React components
-│   │   └── utils/     # Utilities
-│   └── package.json
-└── deploy/            # Docker, Helm, Krew configs
-```
+At a glance:
+
+| Directory | What's in it |
+|---|---|
+| `cmd/` | Entry points — `explorer` (CLI), `desktop` (Wails app), plus dev tools (`radarload`, `testserver`, …) |
+| `internal/` | Server-side Go packages — HTTP/REST/SSE, the Kubernetes cache, MCP server, and one package per integration (Helm, Prometheus, OpenCost, traffic, …) |
+| `pkg/` | Dependency-light Go packages with no `internal/` imports — shared with Radar Hub (topology, ownership, health, timeline, …); its own Go module |
+| `packages/k8s-ui/` | Shared, presentation-only UI package (`@skyhook-io/k8s-ui`) |
+| `web/` | The React frontend (`@skyhook-io/radar-app`) — API client, components, hooks |
+| `deploy/` | Docker, Helm chart, Krew packaging |
+| `docs/` | Feature-area reference docs |
+| `scripts/` | Release scripts and demo-cluster fixtures (`make *-demo`) |
+
+Both `internal/` and `pkg/` have grown into many small, single-purpose packages
+rather than a handful of large ones — browse the directories themselves, or
+see [docs/STRUCTURE.md](docs/STRUCTURE.md) for the full map and
+[CLAUDE.md](CLAUDE.md) for which doc to read before changing a given area.
 
 ## Coding Standards
 
@@ -154,20 +161,21 @@ cd web && npm run build
 
 ### Commits
 
-We follow conventional commits:
-
-```
-type(scope): description
-
-[optional body]
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
+Write a clear, descriptive summary line of what changed. A `type(scope):`
+prefix (conventional-commit style) is welcome when the scope is useful, but
+it isn't required — most merged commits are a plain descriptive sentence
+(`git log` is the best guide to the house style). If you do use a prefix, the
+common types are `feat`, `fix`, `docs`, `perf`, `refactor`, `test`, `chore`.
 
 Examples:
-- `feat(topology): add support for StatefulSets`
+- `Treat a DaemonSet with no matching nodes as healthy`
+- `perf(ui): code-split non-Home views, drawers, dock`
 - `fix(sse): handle reconnection on network errors`
-- `docs: update installation instructions`
+
+Don't reference ticket/PR/bug numbers inside code comments — see the
+[code comments guidance in CLAUDE.md](CLAUDE.md#code-comments). GitHub adds
+the PR number to the commit title automatically on merge, so you don't need
+to add it yourself.
 
 ## Review Process
 
