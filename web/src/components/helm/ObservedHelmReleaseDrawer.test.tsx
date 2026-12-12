@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import type { ObservedHelmReleaseDetail, SelectedHelmRelease } from '../../types'
@@ -94,5 +94,29 @@ describe('versions on an observed release', () => {
     const text = mount(<ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />).textContent
     expect(text).toContain('Mixed: 1.0.0, 2.0.0')
     expect(text).toContain('Mixed: 1.0, 2.0')
+  })
+})
+
+describe('the link to the owning Flux HelmRelease', () => {
+  it('keeps the namespace pick', () => {
+    detail.current = { data: { ...seen, managedByFluxHelmRelease: 'flux-system/web' } }
+    let url = ''
+    function Location() {
+      const { pathname, search } = useLocation()
+      url = pathname + search
+      return null
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => root!.render(
+      <MemoryRouter initialEntries={['/helm?namespaces=team-a']}>
+        <ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />
+        <Location />
+      </MemoryRouter>,
+    ))
+    const link = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Managed by Flux'))
+    act(() => link!.click())
+    expect(url).toBe('/gitops/detail/helmreleases/flux-system/web?namespaces=team-a')
   })
 })
