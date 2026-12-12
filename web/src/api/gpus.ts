@@ -434,6 +434,95 @@ export function useGPUWorkloads(
   })
 }
 
+export type GPUMeasurementUnit = 'physical_gpu' | 'mig_slice' | 'mig_compute_instance'
+
+export type GPUFleetTelemetryStatus =
+  | 'available'
+  | 'prometheus_unavailable'
+  | 'query_failed'
+  | 'scope_unprovable'
+  | 'no_dcgm_series'
+  | 'no_series_for_target'
+
+/** Latest fresh readings of devices of one unit; a mean is absent when no device reported. */
+export interface GPUReadingSummary {
+  devices: number
+  computeDevices: number
+  computeMeanPercent?: number
+  memoryDevices: number
+  fbUsedBytes?: number
+  fbTotalBytes?: number
+}
+
+export interface GPUFleetNodeTelemetry extends GPUReadingSummary {
+  node: string
+  unit: GPUMeasurementUnit
+  migProfile?: string
+  sharing: AcceleratorSharingMode
+  expectedDevices?: number
+}
+
+export interface GPUWorkloadReading extends GPUReadingSummary {
+  unit: GPUMeasurementUnit
+  provenance: 'uid_verified' | 'pod_label_only'
+  otherUnitDevices?: number
+}
+
+export interface GPUWorkloadTelemetry {
+  /** Joins GPUWorkloadRow.id. */
+  id: string
+  /** The root's UID, as GPUWorkloadRow.uid. */
+  uid?: string
+  reading?: GPUWorkloadReading
+  sharedPods?: number
+  /** Shared GPUs' device readings; only for callers who can list Nodes. */
+  sharedDevices?: GPUReadingSummary
+  /** Scheduled GPU Pods; those neither reading nor shared have no reading at all. */
+  scheduledPods: number
+  readingPods: number
+  /** Whole NVIDIA GPUs the reading Pods request; absent when unknown. */
+  expectedDevices?: number
+}
+
+export interface GPUFleetTelemetryResponse {
+  status: GPUFleetTelemetryStatus
+  reason?: string
+  evaluatedAt: number
+  nodesWithheld?: boolean
+  nodes: GPUFleetNodeTelemetry[]
+  workloads: GPUWorkloadTelemetry[]
+  selectedNamespaces: string[]
+}
+
+// Live Compute and GPU memory for the Devices and Workloads tabs. An older
+// Radar has no endpoint: supported is false and the columns stay hidden.
+export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enabled?: boolean; nodesOnly?: boolean }) {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const { support, guard, gatedKey } = useRadarFeature('gpuFleetTelemetry')
+  const base = getApiBase()
+  const supported = support === 'supported'
+  const nsKey = [...namespaces].sort().join(',')
+  const view = options?.nodesOnly ? 'nodes' : ''
+  const query = useQuery<GPUFleetTelemetryResponse>({
+    queryKey: ['gpus', 'telemetry', base, nsKey, view, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => {
+        const qs = new URLSearchParams()
+        if (nsKey) qs.set('namespaces', nsKey)
+        if (view) qs.set('view', view)
+        const suffix = qs.size > 0 ? `?${qs}` : ''
+        return fetchJSON<GPUFleetTelemetryResponse>(`/gpus/telemetry${suffix}`, signal, base)
+      }),
+    enabled: !gpusDisabled && supported && (options?.enabled ?? true),
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey && prevQuery?.queryKey[4] === view ? prev : undefined,
+    retry: shouldRetryRadarQuery,
+  })
+  return { ...query, supported }
+}
+
 // access_denied (403) and some query_failed (502/503) answers arrive as error
 // statuses whose body is still the telemetry contract, so the strip can name them.
 async function fetchGPUBody<T>(path: string, signal: AbortSignal, base: string): Promise<T> {

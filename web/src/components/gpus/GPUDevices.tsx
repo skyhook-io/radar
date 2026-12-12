@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Badge, RadarUpgradeNote, SearchBox, Tooltip, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
-import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
+import { useGPUDevices, useGPUFleetTelemetry, type GPUDeviceRow } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
@@ -27,6 +27,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { ComputeCell, MemoryCell, deviceTelemetryCell } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -65,6 +66,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     limit: PAGE_SIZE,
     offset,
   })
+  const telemetry = useGPUFleetTelemetry([], { nodesOnly: true })
+  const showTelemetry = telemetry.supported
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -153,7 +156,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
-      width: '30%',
+      width: showTelemetry ? '24%' : '30%',
       cell: (row) => {
         const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
         const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
@@ -199,7 +202,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Allocatable / Advertised',
-      width: '18%',
+      width: showTelemetry ? '14%' : '18%',
       cell: (row) => (
         <UnitQuantityCell
           fact={row.allocatable}
@@ -222,17 +225,31 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Requested',
-      width: '18%',
+      width: showTelemetry ? '13%' : '18%',
       cell: (row) => <UnitQuantityCell fact={row.requested} unitLabel={row.unitLabel} />,
     },
     {
       header: 'Pods',
-      width: '12%',
+      width: showTelemetry ? '8%' : '12%',
       cell: (row) => <UnitQuantityCell fact={row.pods} />,
     },
+    ...(showTelemetry
+      ? [
+          {
+            header: 'Compute',
+            width: '11%',
+            cell: (row: GPUDeviceRow) => <ComputeCell cell={deviceTelemetryCell(row, telemetry)} />,
+          },
+          {
+            header: 'GPU memory',
+            width: '13%',
+            cell: (row: GPUDeviceRow) => <MemoryCell cell={deviceTelemetryCell(row, telemetry)} />,
+          },
+        ]
+      : []),
     {
       header: 'Status',
-      width: '22%',
+      width: showTelemetry ? '17%' : '22%',
       cell: (row) => {
         const draTainted = (row.taintedCount ?? 0) > 0
         const reducedCapacity = (row.notAllocatable ?? 0) > 0
@@ -314,7 +331,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         )}
       </div>
 
-      <RefreshFailedNotice queries={[query]} />
+      <RefreshFailedNotice queries={[query, telemetry]} />
 
       {nodesDenied ? (
         <Notice>
@@ -426,7 +443,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."
-              minWidth={740}
+              minWidth={showTelemetry ? 960 : 740}
             />
           ))}
         </div>

@@ -762,6 +762,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
 			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
+			r.Get("/gpus/telemetry", s.handleGPUsTelemetry)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -1723,6 +1724,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
+		GPUFleetTelemetry:            true,
 	}
 }
 

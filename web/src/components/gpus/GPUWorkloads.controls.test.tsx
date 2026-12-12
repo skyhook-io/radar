@@ -12,6 +12,7 @@ const calls: { namespaces: string[]; classId?: string; q?: string; offset: numbe
 const fetcher = vi.fn<(args: { namespaces: string[]; classId?: string; q?: string; offset: number }) => Promise<GPUWorkloadsResponse>>()
 
 vi.mock('../../api/gpus', () => ({
+  useGPUFleetTelemetry: () => ({ supported: false, data: undefined, isPending: false, error: null }),
   useGPUWorkloads: (args: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number }) => {
     const offset = args.offset ?? 0
     calls.push({ namespaces: args.namespaces, classId: args.classId, q: args.q, offset })
