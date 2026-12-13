@@ -57,6 +57,18 @@ describe('areas Radar could read nothing of', () => {
     expect(host.querySelector('button')).not.toBeNull()
   })
 
+  it('folds Helm into the line when every picked namespace’s records were refused, named', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { count: 1, names: ['team-b'] }, objectCoverage: { status: 'complete' } }
+    const text = await renderInLine(<HelmCard namespaces={['team-b']} onNavigate={() => {}} />)
+    expect(text).toBe('Not readable here: Helm.')
+  })
+
+  it('says Radar doesn’t collect Helm’s records when its Secret collection is off', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, storageNotCollected: true, objectCoverage: { status: 'complete' } }
+    await act(async () => root.render(<UnreadAreasProvider render={(areas) => <span>{areas.map((x) => x.why).join('|')}</span>}><HelmCard namespaces={[]} onNavigate={() => {}} /></UnreadAreasProvider>))
+    expect(host.textContent).toContain('Radar doesn’t collect Secrets here')
+  })
+
   it('shows the server’s reason when the first read fails', async () => {
     inventory.error = new Error('impersonation denied for user dev')
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)

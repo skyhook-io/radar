@@ -114,6 +114,7 @@ const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
 // and a release mid-operation is followed more closely until it settles.
 const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
 const HELM_HOME_PENDING_REFRESH_INTERVAL_MS = 10_000;
+const HELM_HOME_FOLLOW_OPERATION_MS = 10 * 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
 // While Radar is still loading part of the cluster, the answer changes within
@@ -7078,12 +7079,13 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
   return updates < HELM_INVENTORY_FAST_POLLS ? 5000 : 60000;
 }
 
-// Home's pace: once a minute, every 10 seconds while a release is mid-operation,
-// and faster still while the inventory itself is settling.
-export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases"> | undefined, updates: number): number {
+// Home's pace: once a minute, every 10 seconds while a release's operation is
+// recent, and faster still while the inventory itself is settling. A release
+// stuck mid-operation, or a read that keeps failing, falls back to the minute.
+export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases"> | undefined, updates: number, failed = false, now = Date.now()): number {
   const settling = helmInventoryRefetchInterval(inventory, updates)
-  const pending = inventory?.releases.some((r) => r.status.startsWith("pending") || r.status === "uninstalling")
-  const steady = pending ? HELM_HOME_PENDING_REFRESH_INTERVAL_MS : HELM_HOME_REFRESH_INTERVAL_MS
+  const following = !failed && inventory?.releases.some((r) => (r.status.startsWith("pending") || r.status === "uninstalling") && now - Date.parse(r.updated) < HELM_HOME_FOLLOW_OPERATION_MS)
+  const steady = following ? HELM_HOME_PENDING_REFRESH_INTERVAL_MS : HELM_HOME_REFRESH_INTERVAL_MS
   return settling === false ? steady : Math.min(settling, steady)
 }
 
@@ -7107,7 +7109,7 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
     staleTime: 30000, // 30 seconds
     refetchInterval: (query) =>
       options?.poll
-        ? helmSummaryRefetchInterval(query.state.data, query.state.dataUpdateCount)
+        ? helmSummaryRefetchInterval(query.state.data, query.state.dataUpdateCount, query.state.status === "error")
         : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }

@@ -261,12 +261,16 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const storageUnread = inventory?.storageDenied
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
-  // Denied only when no namespace's records were read; a partial gap keeps its names.
-  const denied = noneFound && storageUnread?.extent === 'all' && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
+  // No namespace's records were read: refused everywhere in scope, or the picked
+  // namespaces all named among the refused. A partial gap keeps its names.
+  const unreadEverywhere = storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
+  const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
+  // Radar's own Secret collection is off: no one's access is at fault.
+  const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // An older Radar, with no inventory, answers a denied release read with 403 and searches no objects.
   const legacyDenied = !inventory && isForbiddenError(inventoryError)
   const inLine = useUnreadArea(
-    denied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here, and no object you can read carries Helm’s release labels.' }
+    denied ? { title: 'Helm', why: `${recordsWhy}, and no object you can read carries Helm’s release labels.` }
       : legacyDenied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here.' }
         : undefined,
   )
@@ -277,7 +281,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // An empty answer whose refresh failed may no longer be empty.
   if (noneFound && inventoryFailed) return <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
   // Some records were read and held none, or the label search hasn't reached everything: a partial answer, kept as a card.
-  if (noneFound) return storageUnread ? <UncheckedCard keepCard title="Helm" art="helm" what="Helm releases" detail={gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
+  if (noneFound) return storageUnread ? <UncheckedCard keepCard={!unreadEverywhere} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
   if (all.length === 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.
@@ -299,15 +303,17 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // A refresh that failed comes first: the rows shown may no longer be current.
   const unread = inventoryFailed
     ? "the release list didn’t refresh"
-    : storageUnread
-      ? "some namespaces weren’t read"
-      : all.some((r) => r.statusUnreadCount)
-        ? "some workloads’ live status wasn’t read"
-        : statusUnknown
-          ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
-          : healthUnknown
-            ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
-            : undefined
+    : inventory.storageNotCollected
+      ? "Radar doesn’t collect Helm’s release records here"
+      : storageUnread
+        ? "some namespaces weren’t read"
+        : all.some((r) => r.statusUnreadCount)
+          ? "some workloads’ live status wasn’t read"
+          : statusUnknown
+            ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
+            : healthUnknown
+              ? `workload health unknown for ${healthUnknown} ${healthUnknown === 1 ? 'release' : 'releases'}`
+              : undefined
   return (
     <HomeCard
       title="Helm"
