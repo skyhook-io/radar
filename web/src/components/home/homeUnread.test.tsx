@@ -49,6 +49,17 @@ describe('areas Radar could read nothing of', () => {
     expect(text).toBe('Not readable here: Helm.')
   })
 
+  it('explains a partial gap as a partial read, and a refusal of all records as a refusal', async () => {
+    const whyOf = async () => {
+      await act(async () => root.render(<UnreadAreasProvider render={(areas) => <span>{areas.map((x) => x.why).join('|')}</span>}><HelmCard namespaces={[]} onNavigate={() => {}} /></UnreadAreasProvider>))
+      return host.textContent ?? ''
+    }
+    inventory.value = { releases: [], observed: [], storageDenied: { count: 1, names: ['team-b'] }, objectCoverage: { status: 'complete' } }
+    expect(await whyOf()).toContain('couldn’t read Helm releases everywhere')
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'complete' } }
+    expect(await whyOf()).toContain('no object you can read carries Helm’s release labels')
+  })
+
   it('names Certificates in one line when no Secret or cert-manager Certificate is readable', async () => {
     const text = await renderInLine(<CertificatesCard data={dashboard({ total: 0, healthy: 0, warning: 0, critical: 0, expired: 0, partial: true, unread: true })} onNavigate={() => {}} />)
     expect(text).toBe('Not readable here: Certificates.')

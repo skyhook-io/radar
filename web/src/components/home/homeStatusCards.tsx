@@ -259,9 +259,15 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const storageUnread = inventory?.storageDenied
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
-  // An older Radar, with no inventory, answers a denied release read with 403.
-  const denied = (noneFound && !!storageUnread && !inventoryFailed && inventory.objectCoverage?.status === 'complete') || (!inventory && isForbiddenError(inventoryError))
-  const inLine = useUnreadArea(denied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here, and no object you can read carries Helm’s release labels.' } : undefined)
+  // Denied only when no namespace's records were read; a partial gap keeps its names.
+  const denied = noneFound && storageUnread?.extent === 'all' && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
+  // An older Radar, with no inventory, answers a denied release read with 403 and searches no objects.
+  const legacyDenied = !inventory && isForbiddenError(inventoryError)
+  const inLine = useUnreadArea(
+    denied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here, and no object you can read carries Helm’s release labels.' }
+      : legacyDenied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here.' }
+        : undefined,
+  )
   if (inLine) return null
   if (!inventory) return inventoryFailed ? <UncheckedCard failed title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} /> : null
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
