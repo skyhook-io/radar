@@ -1263,6 +1263,34 @@
         "executionId": "exec-01J0000001",
         "dispatch": "unknown"
       }
+    },
+    {
+      "httpStatus": 503,
+      "body": {
+        "code": "partially_applied",
+        "message": "drain of Node worker-1 is incomplete: the node is cordoned and 3 evictions were accepted; still on the node: shop/web-2; evictions that failed: data/db-0; left in place: shop/bare (not managed by a controller)",
+        "retry": "reapprove",
+        "executionId": "exec-01J0000001",
+        "dispatch": "partial",
+        "partial": {
+          "remaining": [
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "data", "name": "db-0", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b01"},
+              "state": "pdb_blocked"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "bare", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b03"},
+              "state": "left_in_place",
+              "reason": "not managed by a controller"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "web-2", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b02"},
+              "state": "terminating"
+            }
+          ],
+          "remainingTotal": 3
+        }
+      }
     }
   ],
   "parameterValidation": {

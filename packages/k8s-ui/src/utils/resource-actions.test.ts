@@ -430,4 +430,15 @@ describe('error classification', () => {
     expect(isResourceActionDispatchUncertain(connChangedUncertain)).toBe(true)
     expect(resourceActionDialogResult(connChangedUncertain)?.state).toBe('unknown')
   })
+
+  it('keeps a partially applied envelope uncertain and never offers reapproval from it', () => {
+    const partial = Object.assign(new Error('drain of Node worker-1 is incomplete'), {
+      code: 'partially_applied',
+      retry: 'reapprove',
+      dispatch: 'partial',
+      status: 503,
+    })
+    expect(isResourceActionDispatchUncertain(partial)).toBe(true)
+    expect(requiresReapproval(partial)).toBe(false)
+  })
 })

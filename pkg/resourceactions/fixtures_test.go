@@ -222,6 +222,25 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		if e.Body.Code == ErrCodeTargetReplaced && (e.HTTPStatus != 409 || e.Body.Retry != RetryNone || e.Body.Dispatch != DispatchNotDispatched) {
 			t.Errorf("target_replaced fixture = %+v, want 409/none/not_dispatched", e)
 		}
+		if e.Body.Code == ErrCodePartiallyApplied {
+			p := e.Body.Partial
+			if e.HTTPStatus != 503 || e.Body.Retry != RetryReapprove || e.Body.Dispatch != DispatchPartial || p == nil || len(p.Remaining) == 0 || p.RemainingTotal < len(p.Remaining) {
+				t.Errorf("partially_applied fixture must be 503/reapprove/partial with a remaining list, got %d %+v", e.HTTPStatus, e.Body)
+			}
+		} else if e.Body.Partial != nil {
+			t.Errorf("error fixture %q must not carry a partial block", e.Body.Code)
+		}
+	}
+	var rawErrors struct {
+		Errors []struct {
+			Body json.RawMessage `json:"body"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &rawErrors); err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range rawErrors.Errors {
+		assertRoundTripExact[ErrorResponse](t, "errors."+string(fx.Errors[i].Body.Code), e.Body)
 	}
 	allCodes := []ErrorCode{
 		ErrCodeInvalidRequest, ErrCodeConnectionChanged, ErrCodePreviewRequired, ErrCodeIdentityRequired,
@@ -229,6 +248,7 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		ErrCodePreviewMismatch, ErrCodeTargetReplaced, ErrCodeActionVersionMismatch,
 		ErrCodeAPIVersionUnavailable, ErrCodeExecutionConflict,
 		ErrCodeActionNotApplicable, ErrCodeTemporarilyUnavailable, ErrCodeDispatchUnknown,
+		ErrCodePartiallyApplied,
 	}
 	for _, c := range allCodes {
 		if !seenCodes[c] {
