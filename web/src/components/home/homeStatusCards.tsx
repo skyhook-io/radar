@@ -265,6 +265,8 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // namespaces all named among the refused. A partial gap keeps its names.
   const unreadEverywhere = !!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
+  // A gap that a retry or a wait can close means the search is still running; any other gap stays until something changes.
+  const searching = !!inventory?.objectCoverage?.gaps?.some((gap) => gap.action === 'retry' || gap.action === 'wait')
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // An older Radar, with no inventory, answers a denied release read with this
@@ -272,7 +274,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // failed read with its reason.
   const legacyDenied = !inventory && isForbiddenError(inventoryError) && inventoryError?.message === 'insufficient permissions to list Helm releases'
   const inLine = useUnreadArea(
-    denied ? { title: 'Helm', why: `${recordsWhy}, and no object you can read carries Helm’s release labels.` }
+    denied ? { title: 'Helm', why: `${recordsWhy}, and no object Radar searched carries Helm’s release labels.` }
       : legacyDenied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here.' }
         : undefined,
   )
@@ -282,11 +284,11 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
   // An empty answer whose refresh failed may no longer be empty.
   if (noneFound && inventoryFailed) return <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
-  // No records readable anywhere, and the label search still running: say both.
+  // No records readable anywhere, and the label search incomplete: say both, and why it's incomplete.
   if (noneFound && unreadEverywhere) {
     return (
-      <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial="the label search isn’t finished" onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">{recordsWhy}. Radar is still searching the objects you can read for Helm’s labels, so this isn’t a health verdict.</div>
+      <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={searching ? 'the label search isn’t finished' : 'some objects weren’t searched'} onNavigate={onNavigate}>
+        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }

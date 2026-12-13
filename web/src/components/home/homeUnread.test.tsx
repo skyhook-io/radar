@@ -78,11 +78,18 @@ describe('areas Radar could read nothing of', () => {
   })
 
   it('keeps the Helm card while the label search over refused records is unfinished', async () => {
-    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial' } }
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial', gaps: [{ code: 'kind_sync_pending', action: 'retry' }] } }
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).not.toContain('Not readable here')
     expect(text).toContain('can’t be read here')
     expect(text).toContain('still searching')
+  })
+
+  it('says the label search couldn’t reach everything when its gap won’t close by waiting', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial', gaps: [{ code: 'radar_credentials_rejected', action: 'radar_config' }] } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).not.toContain('still searching')
+    expect(text).toContain('couldn’t search every object')
     expect(host.querySelector('button')).not.toBeNull()
   })
 
