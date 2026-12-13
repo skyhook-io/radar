@@ -352,7 +352,7 @@ func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
 		}
 	}
 
-	// Multi-Gateway: parent A accepts, parent B rejects -> unhealthy status, NOT rejected (still serves!).
+	// Multi-Gateway: parent A accepts, parent B rejects -> unhealthy status, accepted=true, NOT rejected (still serves!).
 	multi := makeRoute(2, []any{
 		map[string]any{"conditions": []any{
 			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(2)},
@@ -361,29 +361,39 @@ func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
 			map[string]any{"type": "Accepted", "status": "False", "observedGeneration": int64(2)},
 		}},
 	})
-	if status, rejected := extractGatewayRouteStatusAndRejected(multi); status != "unhealthy" || rejected {
-		t.Fatalf("multi-gateway partial accept: got status=%q rejected=%v, want unhealthy/false", status, rejected)
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(multi); status != "unhealthy" || !accepted || rejected {
+		t.Fatalf("multi-gateway partial accept: got status=%q accepted=%v rejected=%v, want unhealthy/true/false", status, accepted, rejected)
 	}
 
-	// ResolvedRefs=False while Accepted=True -> unhealthy status, NOT rejected (valid sibling backends still serve!).
+	// ResolvedRefs=False while Accepted=True -> unhealthy status, accepted=true, NOT rejected (valid sibling backends still serve!).
 	badRef := makeRoute(2, []any{
 		map[string]any{"conditions": []any{
 			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(2)},
 			map[string]any{"type": "ResolvedRefs", "status": "False", "observedGeneration": int64(2)},
 		}},
 	})
-	if status, rejected := extractGatewayRouteStatusAndRejected(badRef); status != "unhealthy" || rejected {
-		t.Fatalf("ResolvedRefs=False with Accepted=True: got status=%q rejected=%v, want unhealthy/false", status, rejected)
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(badRef); status != "unhealthy" || !accepted || rejected {
+		t.Fatalf("ResolvedRefs=False with Accepted=True: got status=%q accepted=%v rejected=%v, want unhealthy/true/false", status, accepted, rejected)
 	}
 
-	// All parents Accepted=False -> unhealthy AND rejected.
+	// ResolvedRefs=False ONLY (no Accepted condition) -> unhealthy status, accepted=false, rejected=false (cannot clear sibling rejection).
+	badRefOnly := makeRoute(2, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "ResolvedRefs", "status": "False", "observedGeneration": int64(2)},
+		}},
+	})
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(badRefOnly); status != "unhealthy" || accepted || rejected {
+		t.Fatalf("ResolvedRefs=False alone: got status=%q accepted=%v rejected=%v, want unhealthy/false/false", status, accepted, rejected)
+	}
+
+	// All parents Accepted=False -> unhealthy, accepted=false, rejected=true.
 	allRejected := makeRoute(2, []any{
 		map[string]any{"conditions": []any{
 			map[string]any{"type": "Accepted", "status": "False", "observedGeneration": int64(2)},
 		}},
 	})
-	if status, rejected := extractGatewayRouteStatusAndRejected(allRejected); status != "unhealthy" || !rejected {
-		t.Fatalf("all parents rejected: got status=%q rejected=%v, want unhealthy/true", status, rejected)
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(allRejected); status != "unhealthy" || accepted || !rejected {
+		t.Fatalf("all parents rejected: got status=%q accepted=%v rejected=%v, want unhealthy/false/true", status, accepted, rejected)
 	}
 
 	// Stale generation Accepted=False ignored when current generation has Accepted=True.
@@ -393,7 +403,7 @@ func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
 			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(3)},
 		}},
 	})
-	if status, rejected := extractGatewayRouteStatusAndRejected(stale); status != "healthy" || rejected {
-		t.Fatalf("stale generation condition should be ignored: got status=%q rejected=%v, want healthy/false", status, rejected)
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(stale); status != "healthy" || !accepted || rejected {
+		t.Fatalf("stale generation condition should be ignored: got status=%q accepted=%v rejected=%v, want healthy/true/false", status, accepted, rejected)
 	}
 }

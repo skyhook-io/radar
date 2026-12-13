@@ -761,8 +761,9 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 					Image:             "acme/up:v1",
 					EnvFromConfigMaps: []string{"s3-override-cm", "s3-override-cm"},
 					EnvFromConfigMapEntries: []EnvFromConfigMapRef{
-						{Name: "s3-override-cm", Prefix: "BACKUP_"},
+						// Order AWS_ BEFORE BACKUP_ so a last-prefix-wins bug would lose AWS_ and fail S3 suppression.
 						{Name: "s3-override-cm", Prefix: "AWS_"},
+						{Name: "s3-override-cm", Prefix: "BACKUP_"},
 					},
 					Env: []EnvInput{
 						{Name: "S3_BUCKET", Value: "local-bucket"},

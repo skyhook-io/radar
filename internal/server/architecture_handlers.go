@@ -840,7 +840,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				})
 			}
 			if len(targets) > 0 {
-				routeStatus, routeRejected := extractGatewayRouteStatusAndRejected(u)
+				routeStatus, routeAccepted, routeRejected := extractGatewayRouteStatusAndRejected(u)
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
 					Group:     "gateway.networking.k8s.io",
 					Kind:      routeKind,
@@ -849,6 +849,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Hosts:     hosts,
 					Targets:   targets,
 					Status:    routeStatus,
+					Accepted:  routeAccepted,
 					Rejected:  routeRejected,
 					Labels:    u.GetLabels(),
 				})
@@ -1172,16 +1173,18 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 // extractGatewayRouteStatusAndRejected inspects current-generation Gateway API
 // parent status conditions. Per the Gateway API spec:
 //   - status is "unhealthy" if any parent reports Accepted=False or ResolvedRefs=False.
-//   - rejected is true ONLY when at least one parent reported Accepted and NO parent
-//     reported Accepted=True (so ResolvedRefs=False on one bad ref, or a route accepted
-//     by one Gateway and rejected by another, does not hide live exposed backends).
-func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (status string, rejected bool) {
+//   - accepted is true only when at least one current-generation parent reports Accepted=True.
+//   - rejected is true ONLY when at least one current-generation parent reported Accepted=False
+//     and NO parent reported Accepted=True (so ResolvedRefs=False on one bad ref, a pending
+//     Accepted=Unknown route, or a route accepted by one Gateway and rejected by another does
+//     not hide live exposed backends).
+func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (status string, accepted bool, rejected bool) {
 	parents, ok, _ := unstructured.NestedSlice(route.Object, "status", "parents")
 	if !ok || len(parents) == 0 {
-		return "", false
+		return "", false, false
 	}
 	routeGen := route.GetGeneration()
-	sawAcceptedCond := false
+	sawAcceptedFalse := false
 	sawAcceptedTrue := false
 	sawAnyFailure := false
 	for _, rawP := range parents {
@@ -1207,10 +1210,10 @@ func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (sta
 			ctype, _ := cm["type"].(string)
 			cstatus, _ := cm["status"].(string)
 			if ctype == "Accepted" {
-				sawAcceptedCond = true
 				if cstatus == "True" {
 					sawAcceptedTrue = true
 				} else if cstatus == "False" {
+					sawAcceptedFalse = true
 					sawAnyFailure = true
 				}
 			} else if ctype == "ResolvedRefs" && cstatus == "False" {
@@ -1218,14 +1221,15 @@ func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (sta
 			}
 		}
 	}
-	rejected = sawAcceptedCond && !sawAcceptedTrue
+	accepted = sawAcceptedTrue
+	rejected = sawAcceptedFalse && !sawAcceptedTrue
 	if sawAnyFailure {
-		return "unhealthy", rejected
+		return "unhealthy", accepted, rejected
 	}
 	if sawAcceptedTrue {
-		return "healthy", false
+		return "healthy", true, false
 	}
-	return "", rejected
+	return "", false, rejected
 }
 
 func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
@@ -1384,6 +1388,7 @@ func collectArgoRollouts(
 					}
 				}
 				var envCMs, envSecs []string
+				var envCMEntries []architecture.EnvFromConfigMapRef
 				if rawEF, ok, _ := unstructured.NestedSlice(cm, "envFrom"); ok {
 					for _, ref := range rawEF {
 						efm, ok := ref.(map[string]any)
@@ -1391,7 +1396,12 @@ func collectArgoRollouts(
 							continue
 						}
 						if cmName, _, _ := unstructured.NestedString(efm, "configMapRef", "name"); cmName != "" {
+							prefix, _, _ := unstructured.NestedString(efm, "prefix")
 							envCMs = append(envCMs, cmName)
+							envCMEntries = append(envCMEntries, architecture.EnvFromConfigMapRef{
+								Name:   cmName,
+								Prefix: prefix,
+							})
 						}
 						if secName, _, _ := unstructured.NestedString(efm, "secretRef", "name"); secName != "" {
 							envSecs = append(envSecs, secName)
@@ -1401,16 +1411,17 @@ func collectArgoRollouts(
 				cmd, _, _ := unstructured.NestedStringSlice(cm, "command")
 				args, _, _ := unstructured.NestedStringSlice(cm, "args")
 				containers = append(containers, architecture.ContainerInput{
-					Name:              cname,
-					Image:             cimg,
-					IsSidecar:         isNativeSidecar,
-					IsInit:            isInitList && !isNativeSidecar,
-					Ports:             ports,
-					Env:               envs,
-					EnvFromConfigMaps: envCMs,
-					EnvFromSecrets:    envSecs,
-					Command:           cmd,
-					Args:              args,
+					Name:                    cname,
+					Image:                   cimg,
+					IsSidecar:               isNativeSidecar,
+					IsInit:                  isInitList && !isNativeSidecar,
+					Ports:                   ports,
+					Env:                     envs,
+					EnvFromConfigMaps:       envCMs,
+					EnvFromConfigMapEntries: envCMEntries,
+					EnvFromSecrets:          envSecs,
+					Command:                 cmd,
+					Args:                    args,
 				})
 			}
 		}
@@ -2107,6 +2118,22 @@ func overlayArchitectureSignals(
 				}
 			}
 		}
+		hasRollouts := false
+		for k := range wlToNodeIdx {
+			if strings.Contains(k, "/Rollout/") {
+				hasRollouts = true
+				break
+			}
+		}
+		if hasRollouts {
+			if items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Rollout", "", "argoproj.io"); err == nil {
+				for _, ro := range items {
+					if nsAllowed(allowedNS, ro.GetNamespace()) && ro.GetUID() != "" {
+						liveWorkloadUIDs[ro.GetNamespace()+"/Rollout/"+ro.GetName()] = string(ro.GetUID())
+					}
+				}
+			}
+		}
 		ownerUIDMatches := func(wKey, refUID string) bool {
 			liveUID := liveWorkloadUIDs[wKey]
 			if liveUID == "" || refUID == "" {
@@ -2269,7 +2296,10 @@ func overlayArchitectureSignals(
 							wKey = cand
 						}
 					case ref.Kind == "Rollout" && grp == "argoproj.io":
-						wKey = p.Namespace + "/Rollout/" + ref.Name
+						cand := p.Namespace + "/Rollout/" + ref.Name
+						if ownerUIDMatches(cand, string(ref.UID)) {
+							wKey = cand
+						}
 					}
 					break
 				}

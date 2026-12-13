@@ -865,9 +865,10 @@ func Build(snap Snapshot) *Graph {
 						if !acc.hasAcceptedEdge {
 							acc.edge.RouteRejected = true
 						}
-					} else if entry.Group != "gateway.networking.k8s.io" || entry.Status != "" {
-						// Ingresses / reconciled Gateway routes clear sibling rejection; an
-						// un-reconciled Gateway route with no status yet cannot override it.
+					} else if entry.Group != "gateway.networking.k8s.io" || entry.Accepted {
+						// Ingresses or explicitly accepted Gateway routes clear sibling rejection;
+						// a Gateway route without Accepted=True (e.g. empty status or ResolvedRefs=False only)
+						// cannot clear a sibling's rejection.
 						acc.hasAcceptedEdge = true
 						acc.edge.RouteRejected = false
 					}

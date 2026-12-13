@@ -385,7 +385,8 @@ type EntryInput struct {
 	Hosts     []string
 	Targets   []EntryTarget
 	Status    string
-	Rejected  bool // True when gateway/route controller reported Accepted=False or ResolvedRefs=False
+	Accepted  bool // True when a Gateway route parent explicitly reported Accepted=True
+	Rejected  bool // True when Gateway route parents reported Accepted=False and none Accepted=True
 	Labels    map[string]string
 }
 
