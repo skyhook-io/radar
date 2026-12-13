@@ -38,7 +38,7 @@ func registerRoutingActions(e *Engine) error {
 		warning := "Changing a Pod template starts a rollout and can change traffic and NetworkPolicy selection."
 		if service {
 			path = []string{"spec", "selector"}
-			warning = "This change reroutes traffic. Ready Pods may still fail requests. EndpointSlices can take time to update."
+			warning = "This reroutes traffic. Ready Pods can still fail requests. If the set of Ready Pods changes before approval, review the new preview."
 			def.Permissions = append(targetGetPatchPermissions("", "services"), Permission{Verb: "list", Resource: "pods"}, Permission{Verb: "list", Group: discoveryv1.GroupName, Resource: "endpointslices"})
 		} else {
 			def.Permissions = append(targetGetPatchPermissions("apps", "deployments"), Permission{Verb: "list", Resource: "services"})
