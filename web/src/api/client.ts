@@ -110,11 +110,8 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
-// Home's Helm card reads every release record each time; once a minute is enough for a card,
-// and a release mid-operation is followed more closely until it settles.
+// Home's Helm card reads every release record each time; once a minute is enough for a card.
 const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
-const HELM_HOME_PENDING_REFRESH_INTERVAL_MS = 10_000;
-const HELM_HOME_FOLLOW_OPERATION_MS = 10 * 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
 // While Radar is still loading part of the cluster, the answer changes within
@@ -7079,18 +7076,13 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
   return updates < HELM_INVENTORY_FAST_POLLS ? 5000 : 60000;
 }
 
-// Home's pace: once a minute, every 10 seconds while a release's operation is
-// recent, and faster still while the inventory itself is settling. A release
-// stuck mid-operation, or a read that failed, falls back to the minute. Only a
-// full storage read follows operations: a partial one also searches every
-// readable object. Uninstalls aren't followed, since a row's time is its last
-// deploy, not when the uninstall began.
-export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases" | "storageDenied"> | undefined, updates: number, failed = false, now = Date.now()): number {
+// Home's pace: once a minute, faster only while the inventory itself is still
+// settling, and a minute after a failed read. A release mid-operation is not
+// followed faster: every read decodes every release record in scope.
+export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage"> | undefined, updates: number, failed = false): number {
   if (failed) return HELM_HOME_REFRESH_INTERVAL_MS
   const settling = helmInventoryRefetchInterval(inventory, updates)
-  const following = !inventory?.storageDenied && inventory?.releases.some((r) => r.status.startsWith("pending") && now - Date.parse(r.updated) < HELM_HOME_FOLLOW_OPERATION_MS)
-  const steady = following ? HELM_HOME_PENDING_REFRESH_INTERVAL_MS : HELM_HOME_REFRESH_INTERVAL_MS
-  return settling === false ? steady : Math.min(settling, steady)
+  return settling === false ? HELM_HOME_REFRESH_INTERVAL_MS : Math.min(settling, HELM_HOME_REFRESH_INTERVAL_MS)
 }
 
 // The Helm list as far as the caller's access reaches. An older Radar has no
