@@ -334,10 +334,8 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
   // An unanswered check in some namespaces still leaves the Pods counted in the others.
   const podsUncheckedAll = accessUnchecked.has('pods') && !c.podsPartial
   const podsUnknown = (c.restricted ?? []).includes('pods') || podsUncheckedAll || podsLoading || podsFailed
-  // One extended-resource key can mix whole cards, MIG slices and time-sliced
-  // shares, so Home says accelerators are there rather than printing a sum.
-  const accelerators = getAcceleratorResourceSummary(capacity?.summary.clusterScheduling?.allocatable?.resources)
-  const acceleratorNote = accelerators.length ? `${accelerators.every((e) => e.isGpu) ? 'GPUs' : 'Accelerators'} present` : undefined
+  const allocatable = capacity?.summary.clusterScheduling?.allocatable
+  const acceleratorNote = acceleratorSummaryNote(getAcceleratorResourceSummary(allocatable?.resources), allocatable?.certainty)
   // Usage covers the cluster; requests cover only the namespaces whose pods were
   // read, and none read means unknown, not 0%.
   const requestsScope = resolveRequestsScope(m?.requestsNamespaces, namespaces)
@@ -759,7 +757,7 @@ function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, e
   onWaiting: () => void
   onAll: () => void
   /** A fact about the pools, not a gap in the data. */
-  info?: string
+  info?: DataNote
   notes: DataNote[]
 }) {
   const details = poolCount <= DETAIL_POOLS
@@ -809,7 +807,7 @@ function PoolTable({ pools, others, poolCount, requestedByPool, newestVersion, e
         </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-theme-text-tertiary">
-        {info && <NotesChip notes={[{ text: info }]} />}
+        {info && <NotesChip notes={[info]} />}
         <NotesChip notes={notes} />
         {waiting && (
           <button type="button" onClick={onWaiting} className="flex items-center gap-1.5 text-left text-xs hover:underline">
@@ -855,6 +853,34 @@ function OtherPoolsRow({ others, onAll }: { others: OtherPools; onAll: () => voi
 
 /** A gap in the pool figures, and what to do about it when there's something to do. */
 type DataNote = { text: string; detail?: string }
+
+// Allocatable sums extended resources across every node, where one key like
+// nvidia.com/gpu may span whole cards, MIG slices or time-sliced shares; only
+// node labels (the GPUs page) tell them apart. So Home names the kind of
+// accelerator and never prints a sum. The resource keys are on hover.
+export function acceleratorSummaryNote(entries: { key: string; isGpu: boolean }[], certainty: string | undefined): DataNote | undefined {
+  if (!entries.length) return undefined
+  const allGpu = entries.every((e) => e.isGpu)
+  const prefix = certainty && certainty !== 'exact' ? '≥ ' : ''
+  const names = [...new Set(entries.map((e) => acceleratorTypeName(e.key)))]
+  const text = names.length === 1 ? `${names[0]} ${allGpu ? 'GPUs' : 'accelerators'}` : `${prefix}${names.length} ${allGpu ? 'GPU types' : 'accelerator types'}`
+  const keys = entries.map((e) => e.key).join(', ')
+  return { text, detail: prefix ? `${keys}. Some Nodes couldn’t be read, so there may be other types.` : keys }
+}
+
+function acceleratorTypeName(key: string): string {
+  if (key.endsWith('.shared')) return 'Shared'
+  if (key.startsWith('nvidia.com/mig-')) return 'MIG'
+  if (key === 'nvidia.com/vgpu') return 'Virtual'
+  if (key.startsWith('aws.amazon.com/neuron')) return 'AWS Neuron'
+  if (key === 'google.com/tpu') return 'TPU'
+  if (key === 'habana.ai/gaudi') return 'Gaudi'
+  const domain = key.split('/')[0]
+  if (domain === 'nvidia.com') return 'NVIDIA'
+  if (domain === 'amd.com') return 'AMD'
+  if (domain === 'gpu.intel.com') return 'Intel'
+  return domain
+}
 
 function metricsServerHint(platform: string): string {
   const p = platform.toLowerCase()

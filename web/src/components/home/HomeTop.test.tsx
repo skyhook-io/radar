@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import type { DashboardNodePool, DashboardResponse } from '../../api/client'
-import { HomeTop } from './HomeTop'
+import { HomeTop, acceleratorSummaryNote } from './HomeTop'
 
 const capacity = vi.hoisted(() => ({ data: undefined as unknown, isError: false, isPending: false }))
 vi.mock('../../api/client', async (importOriginal) => ({
@@ -348,7 +348,7 @@ describe('HomeTop requests', () => {
     }
     try {
       const host = render(dashboard({ metrics: { ...dashboard().metrics!, usageMissingNodes: 1 }, nodePools: { pools: [pool({})], poolCount: 1, podsAllocatable: 20, unhealthy: 0 } }))
-      expect(text(host)).toContain('GPUs present')
+      expect(text(host)).toContain('NVIDIA GPUs')
       // A fact about the pools isn't counted among the gaps in the data.
       expect(text(host)).toContain('2 gaps in this data')
     } finally {
@@ -712,5 +712,30 @@ describe('HomeTop round 3', () => {
     const c = dashboard().resourceCounts
     const host = render(dashboard({ resourceCounts: { ...c, nodes: { ...c.nodes, total: 0, ready: 0 } } }), [], false)
     expect(text(host)).not.toContain('all ready')
+  })
+})
+
+describe('the accelerator note', () => {
+  const e = (key: string, isGpu = true) => ({ key, isGpu })
+  it('names one kind of GPU, with the resource names on hover', () => {
+    expect(acceleratorSummaryNote([e('nvidia.com/gpu')], 'exact')).toEqual({ text: 'NVIDIA GPUs', detail: 'nvidia.com/gpu' })
+    expect(acceleratorSummaryNote([e('amd.com/gpu')], 'exact')?.text).toBe('AMD GPUs')
+    expect(acceleratorSummaryNote([e('nvidia.com/mig-1g.5gb'), e('nvidia.com/mig-2g.10gb')], 'exact')?.text).toBe('MIG GPUs')
+    expect(acceleratorSummaryNote([e('nvidia.com/gpu.shared')], 'exact')?.text).toBe('Shared GPUs')
+    expect(acceleratorSummaryNote([e('google.com/tpu', false)], 'exact')?.text).toBe('TPU accelerators')
+  })
+  it('counts types when there are several, as a lower bound when Nodes went unread', () => {
+    expect(acceleratorSummaryNote([e('nvidia.com/gpu'), e('nvidia.com/mig-1g.5gb')], 'exact')).toEqual({ text: '2 GPU types', detail: 'nvidia.com/gpu, nvidia.com/mig-1g.5gb' })
+    expect(acceleratorSummaryNote([e('nvidia.com/gpu'), e('google.com/tpu', false)], 'exact')?.text).toBe('2 accelerator types')
+    const partial = acceleratorSummaryNote([e('nvidia.com/gpu'), e('nvidia.com/mig-1g.5gb')], 'lowerBound')
+    expect(partial?.text).toBe('≥ 2 GPU types')
+    expect(partial?.detail).toContain('may be other types')
+    // A single name never gets the ≥; its hover says other types may exist.
+    const one = acceleratorSummaryNote([e('nvidia.com/gpu')], 'lowerBound')
+    expect(one?.text).toBe('NVIDIA GPUs')
+    expect(one?.detail).toContain('may be other types')
+  })
+  it('says nothing when there are no accelerators', () => {
+    expect(acceleratorSummaryNote([], 'exact')).toBeUndefined()
   })
 })
