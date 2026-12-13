@@ -17,6 +17,7 @@ import (
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
 	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyRouting           Family = pkgactions.FamilyRouting
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
@@ -216,6 +217,8 @@ func registerExistingCatalog(r *Registry) error {
 
 	entries := []Entry{
 		// Deployment pause/resume (2).
+		catalogEntry(FamilyRouting, deployTarget, "set-pod-template-label"),
+		catalogEntry(FamilyRouting, svcTarget, "set-selector-label"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
 

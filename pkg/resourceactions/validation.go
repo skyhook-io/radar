@@ -80,13 +80,27 @@ func ValidateParameters(id ActionID, raw json.RawMessage) error {
 
 // DecodeParameters validates raw JSON parameters against the closed v1
 // parameter schema for id and returns the typed parameter struct
-// (ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
+// (LabelParams, ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
 func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 	spec, ok := catalogByID[id]
 	if !ok {
 		return nil, fmt.Errorf("unknown resource action %q", id)
 	}
 	switch spec.schema {
+	case paramSchemaLabel:
+		fields, err := decodeStrictObjectMap(bytes.TrimSpace(raw))
+		if err != nil || len(fields) != 2 {
+			return nil, errors.New("parameters must contain only key and value")
+		}
+		key, err := decodeRequiredStringField(fields, "key", "parameters")
+		if err != nil || len(content.IsLabelKey(key)) != 0 || key == "pod-template-hash" {
+			return nil, errors.New("invalid or reserved label key")
+		}
+		value, err := decodeRequiredStringField(fields, "value", "parameters")
+		if err != nil || len(content.IsLabelValue(value)) != 0 {
+			return nil, errors.New("an explicit Kubernetes label value is required")
+		}
+		return LabelParams{Key: key, Value: value}, nil
 	case paramSchemaScale:
 		n, err := decodeBoundedIntParam(raw, "replicas", minScaleReplicas, maxScaleReplicas)
 		if err != nil {

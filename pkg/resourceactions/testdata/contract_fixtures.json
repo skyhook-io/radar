@@ -226,6 +226,30 @@
         "observe": false
       },
       {
+        "id": "apps/Deployment/set-pod-template-label",
+        "actionVersion": 1,
+        "family": "routing",
+        "verb": "set-pod-template-label",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/StatefulSet/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -524,6 +548,30 @@
         "parametersSchema": {
           "additionalProperties": false,
           "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Service/set-selector-label",
+        "actionVersion": 1,
+        "family": "routing",
+        "verb": "set-selector-label",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value"
+          ],
           "type": "object"
         },
         "observe": false
