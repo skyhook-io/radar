@@ -35,6 +35,11 @@ func TestDashboardNamespaceRequestsWithoutNodeAccess(t *testing.T) {
 		allocatableNode(t), limited, bare, done,
 		requestingPod(t, "team-b", "api"), requestingPod(t, "other", "hidden"),
 		quota(t, "team-a", "wide", corev1.ResourceList{corev1.ResourceRequestsCPU: mustQty(t, "8")}, corev1.ResourceList{corev1.ResourceRequestsCPU: mustQty(t, "500m")}),
+		func() *corev1.ResourceQuota {
+			q := quota(t, "team-a", "scoped", corev1.ResourceList{corev1.ResourceRequestsCPU: mustQty(t, "1")}, corev1.ResourceList{})
+			q.Spec.Scopes = []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeBestEffort}
+			return q
+		}(),
 		quota(t, "team-a", "tight", corev1.ResourceList{corev1.ResourceRequestsCPU: mustQty(t, "4"), corev1.ResourceRequestsMemory: mustQty(t, "4Gi")}, corev1.ResourceList{corev1.ResourceRequestsCPU: mustQty(t, "500m"), corev1.ResourceRequestsMemory: mustQty(t, "1Gi")}),
 	)
 	installDashboardCache(t, func() error { return k8s.InitTestResourceCache(client) })
@@ -86,8 +91,20 @@ func TestDashboardNamespaceRequestsWithoutNodeAccess(t *testing.T) {
 			}
 			q := got.Quota
 			if q == nil || q.Namespaces != 1 || q.CPUHardMillis != 4000 || q.CPUUsedMillis != 500 || q.MemoryHardBytes != 4<<30 {
-				t.Errorf("quota = %+v, want team-a's tightest quota: 4 cpu, 4Gi", q)
+				t.Errorf("quota = %+v, want team-a's tightest unscoped quota: 4 cpu, 4Gi", q)
 			}
 		})
+	}
+}
+
+func TestEveryContainerLimitsCountsInitContainers(t *testing.T) {
+	limited := corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: mustQty(t, "1"), corev1.ResourceMemory: mustQty(t, "1Gi")}}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Resources: limited}}}}
+	if !everyContainerLimits(pod) {
+		t.Fatal("a Pod whose only container is limited should count as limited")
+	}
+	pod.Spec.InitContainers = []corev1.Container{{Name: "sidecar"}}
+	if everyContainerLimits(pod) {
+		t.Fatal("an unlimited init container leaves the Pod unlimited")
 	}
 }

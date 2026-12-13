@@ -555,7 +555,16 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			resp.CertificateHealth.Partial = true
 			// Where Secrets weren't read, cert-manager's Certificates still
 			// say when their certificates expire.
-			added := addCertManagerHealth(ctx, cache, namespaces, collectedAmong(certNamespaces, cache.KindNamespaces(k8score.Secrets)), resp.CertificateHealth, time.Now())
+			canList := map[string]bool{}
+			canListCerts := func(ns string) bool {
+				ok, seen := canList[ns]
+				if !seen {
+					ok = s.canRead(r, "cert-manager.io", "certificates", ns, "list")
+					canList[ns] = ok
+				}
+				return ok
+			}
+			added := addCertManagerHealth(ctx, cache, namespaces, collectedAmong(certNamespaces, cache.KindNamespaces(k8score.Secrets)), canListCerts, resp.CertificateHealth, time.Now())
 			resp.CertificateHealth.Unread = certNamespaces != nil && len(certNamespaces) == 0 && added == 0
 		}
 	}

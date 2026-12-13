@@ -83,8 +83,9 @@ function stepAge(ms: number) {
 function laneMarkers<E extends { id: string; timestamp: string; eventType: string }>(events: E[], now: number, span: number) {
   const bySlot = new Map<number, { event: E; x: number }>()
   for (const event of events) {
-    const age = now - Date.parse(event.timestamp)
-    if (age < 0 || age > span) continue
+    // A cluster clock a little ahead of the browser reads as just now.
+    const age = Math.max(0, now - Date.parse(event.timestamp))
+    if (age > span) continue
     const x = (1 - age / span) * 100
     const slot = Math.round((x / 100) * MARKER_SLOTS)
     const kept = bySlot.get(slot)
@@ -121,8 +122,9 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
   const capped = !!truncated
   const motion = !prefersReducedMotion()
 
-  const relevant = useMemo(() => (events ?? []).filter((e) => !NOISE_KINDS.has(e.kind)), [events])
-  const total = useMemo(() => relevant.filter((e) => now - Date.parse(e.timestamp) <= 24 * 3_600_000).length, [relevant, now])
+  // The ring is loaded once for 24 hours and then only grows, so older events age out here.
+  const relevant = useMemo(() => (events ?? []).filter((e) => !NOISE_KINDS.has(e.kind) && now - Date.parse(e.timestamp) <= 24 * 3_600_000), [events, now])
+  const total = relevant.length
   const { span, lanes, objects } = useMemo(() => {
     const byObject = new Map<string, { key: string; name: string; kind: string; newest: number; events: typeof relevant }>()
     for (const e of relevant) {
@@ -330,7 +332,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
             const unchecked = r.statusUnreadCount ? `${r.statusUnreadCount} ${r.statusUnreadCount === 1 ? 'object' : 'objects'} not checked` : undefined
             const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : unchecked ? 'quiet' : 'ok'
             const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? (r.healthIssue ?? r.healthSummary ?? `resources ${r.resourceHealth}`) : unchecked ?? (r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`)
-            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion} · revision ${r.revision}, ${r.status} ${new Date(r.updated).toLocaleDateString(undefined, { dateStyle: 'medium' })}`} />
+            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion} · revision ${r.revision}, ${r.status}${Number.isNaN(Date.parse(r.updated)) ? '' : ` ${new Date(r.updated).toLocaleDateString(undefined, { dateStyle: 'medium' })}`}`} />
           })}
           more={(n) => { const hidden = n + Math.max(0, shown.length + observed.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
         />
@@ -488,7 +490,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
       calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread}
       partial={failedSources.length ? `${failedSources.join(' and ')} couldn’t be read` : staleSources.length ? `${staleSources.join(' and ')} didn’t refresh` : partlyRead ? 'some namespaces weren’t read' : controllersUnread ? `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}` : undefined}
       partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText([appsQ.coverage, kssQ.coverage, hrsQ.coverage]) : undefined}
-      calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {argo ? 'applications' : fluxKs && fluxHr ? 'Flux objects' : fluxKs ? 'Kustomizations' : 'HelmReleases'}</span> synced and healthy.</>}
+      calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {(() => { const one = rows.length === 1; return argo && flux ? (one ? 'GitOps object' : 'GitOps objects') : argo ? (one ? 'application' : 'applications') : fluxKs && fluxHr ? (one ? 'Flux object' : 'Flux objects') : fluxKs ? (one ? 'Kustomization' : 'Kustomizations') : one ? 'HelmRelease' : 'HelmReleases' })()}</span> synced and healthy.</>}
       onNavigate={onNavigate}
     >
       {/* Empty but not a complete read: the rest may be where Radar couldn't look. */}
@@ -595,7 +597,8 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
   const attention = fleet.rows.filter((r) => r.attention)
   const protection = fleet.categoryCounts.protection
   const incomplete = fleet.incompleteKinds.length ? `${fleet.incompleteKinds.join(', ')} not fully read` : undefined
-  const short = (r: CNPGFleetRow) => r.readinessContradicted || (r.instances.ready ?? 0) < (r.instances.desired ?? 0)
+  // Unreported readiness isn't ready: it keeps the card from its all-clear.
+  const short = (r: CNPGFleetRow) => r.readinessContradicted || r.instances.ready === null || r.instances.ready < (r.instances.desired ?? 0)
   const notReady = fleet.rows.filter((r) => !r.hibernated && short(r))
   return (
     <HomeCard
@@ -779,7 +782,9 @@ export function AgentsCard({ namespaces, apiResources }: { namespaces: string[];
     box && sandbox && (!sandbox.attentionComplete || sandbox.counts.sandboxes?.lowerBound) && "some sandboxes weren’t read",
     kag && kagent && (kagent.counts.findings.lowerBound || kagent.counts.agents.lowerBound) && "some kagent objects weren’t read",
   ].filter(Boolean) as string[]
-  const worst: CardTone = bad.some((r) => r.tone === 'crit') ? 'crit' : bad.length ? 'warn' : 'ok'
+  // Nothing read and something failed: no verdict either way.
+  const unchecked = rows.length === 0 && gaps.length > 0
+  const worst: CardTone = bad.some((r) => r.tone === 'crit') ? 'crit' : bad.length ? 'warn' : unchecked ? 'quiet' : 'ok'
   const only = rows.length === 1 ? rows[0] : undefined
   const loading = rows.length === 0 && gaps.length === 0
   const partial = [...gaps, ...(rows.length && reading.length ? [`reading ${reading.join(', ')}…`] : [])]
@@ -788,7 +793,7 @@ export function AgentsCard({ namespaces, apiResources }: { namespaces: string[];
       title={only?.label ?? 'AI agents'}
       art="agents"
       tone={worst}
-      status={bad.length ? (only ? only.problem : needAttention(bad.length)) : undefined}
+      status={bad.length ? (only ? only.problem : needAttention(bad.length)) : unchecked ? 'Couldn’t check' : undefined}
       calm={rows.length > 0 && bad.length === 0}
       partial={partial.length ? partial.join('; ') : undefined}
       calmText={<>{rows.map((r) => <div key={r.key}><span className="font-medium text-theme-text-primary">{r.label}</span> · {r.figures}</div>)}<div className="text-theme-text-tertiary">Nothing needs attention.</div></>}

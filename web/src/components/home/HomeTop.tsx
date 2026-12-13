@@ -609,6 +609,13 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
   const cpu = (m: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(m, 'cpu', false, floor)}`
   const mem = (b: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(b / MIB, 'memory', b >= 1024 ** 4, floor)} ${b >= 1024 ** 4 ? 'TiB' : 'GiB'}`
   const limitsFloor = !!r.partial
+  if (r.pods === 0) {
+    return (
+      <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">
+        {r.partial ? 'No running Pods in the namespaces Radar could read.' : 'No running Pods in your namespaces.'} Node capacity needs permission to list Nodes.
+      </p>
+    )
+  }
   const q = r.quota
   const quotaText = !q ? undefined : q.namespaces === 0
     ? 'No ResourceQuota caps them'
@@ -618,7 +625,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
       <Tooltip content={r.partial ? 'Pods in some of these namespaces weren’t read, so the totals may be short.' : 'Summed over the Pods you can read, as the scheduler counts their requests.'}>
         <span className="text-theme-text-secondary">
           <span className="font-medium text-theme-text-primary">{at}{cpu(r.cpuRequestMillis)} cpu · {at}{mem(r.memoryRequestBytes)}</span>{' '}
-          requested by {at}{formatCount(r.pods)} Pods in {r.namespaces === 1 ? 'your namespace' : `your ${formatCount(r.namespaces)} namespaces`}
+          requested by {at}{formatCount(r.pods)} {r.pods === 1 ? 'Pod' : 'Pods'} in {r.namespaces === 1 ? 'your namespace' : `your ${formatCount(r.namespaces)} namespaces`}
         </span>
       </Tooltip>
       <span className="text-theme-text-secondary">
@@ -629,7 +636,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
           </Tooltip>
         )}
       </span>
-      {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} Pods request nothing</span>}
+      {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} {r.podsWithoutRequests === 1 ? 'Pod requests' : 'Pods request'} nothing</span>}
       {quotaText && <span className="text-theme-text-secondary">{quotaText}</span>}
       <span className="text-theme-text-tertiary">Node capacity needs permission to list Nodes.</span>
     </div>
@@ -932,6 +939,11 @@ function otherPools({ shown, listed, poolCount, requestedByPool, clusterRequests
       a = totalAlloc !== undefined && sa !== undefined ? totalAlloc - sa : undefined
       r = totalReq !== undefined && sr !== undefined ? totalReq - sr : undefined
       u = totalUse !== undefined && su !== undefined && !inUseFloor ? totalUse - su : undefined
+      // The totals and the shown pools come from different polls; a remainder
+      // below zero means they disagree, not that the other pools are empty.
+      if (a !== undefined && a <= 0) a = r = u = undefined
+      if (r !== undefined && r < 0) r = undefined
+      if (u !== undefined && u < 0) u = undefined
     }
     return {
       percent: a && r !== undefined ? (floor ? Math.floor : Math.round)((r / a) * 100) : undefined,

@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -75,16 +76,20 @@ func (s *Server) getDashboardNamespaceRequests(r *http.Request, cache *k8s.Resou
 			pods = append(pods, nsPods...)
 		}
 	}
-	out := sumNamespaceRequests(pods)
+	out, withPods := sumNamespaceRequests(pods)
 	if target != nil {
 		out.Namespaces = len(target)
+	} else {
+		// Read cluster-wide, the namespaces are the ones holding Pods; quotas
+		// are summed over those same namespaces.
+		target = withPods
 	}
 	out.Partial = podsPartialRead(cache, namespaces, podNamespaces) || len(read.Failed) > 0
 	out.Quota = s.dashboardQuotaUse(r, cache, target)
 	return out
 }
 
-func sumNamespaceRequests(pods []*corev1.Pod) *DashboardNamespaceRequests {
+func sumNamespaceRequests(pods []*corev1.Pod) (*DashboardNamespaceRequests, []string) {
 	out := &DashboardNamespaceRequests{}
 	seen := map[string]bool{}
 	for _, pod := range pods {
@@ -109,16 +114,25 @@ func sumNamespaceRequests(pods []*corev1.Pod) *DashboardNamespaceRequests {
 		}
 	}
 	out.Namespaces = len(seen)
-	return out
+	withPods := make([]string, 0, len(seen))
+	for ns := range seen {
+		withPods = append(withPods, ns)
+	}
+	slices.Sort(withPods)
+	return out, withPods
 }
 
 func everyContainerLimits(pod *corev1.Pod) bool {
 	if l := pod.Spec.Resources; l != nil && !l.Limits.Cpu().IsZero() && !l.Limits.Memory().IsZero() {
 		return true
 	}
-	for _, c := range pod.Spec.Containers {
-		if c.Resources.Limits.Cpu().IsZero() || c.Resources.Limits.Memory().IsZero() {
-			return false
+	// An init container's limit counts too: the Pod's limit is the larger of
+	// its init containers' and the sum of the rest.
+	for _, cs := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for _, c := range cs {
+			if c.Resources.Limits.Cpu().IsZero() || c.Resources.Limits.Memory().IsZero() {
+				return false
+			}
 		}
 	}
 	return true
@@ -165,6 +179,11 @@ func sumQuotaUse(quotas []*corev1.ResourceQuota) *DashboardQuotaUse {
 		}
 	}
 	for _, q := range quotas {
+		// A scoped quota caps only some Pods (by priority class, QoS or
+		// lifetime), so it isn't the namespace's cap.
+		if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
+			continue
+		}
 		if h, u, ok := quotaRequest(q, corev1.ResourceRequestsCPU, corev1.ResourceCPU); ok {
 			tighten(cpu, q.Namespace, h, u)
 		}

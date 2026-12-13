@@ -113,6 +113,12 @@ describe('HomeTop when nodes cannot be listed', () => {
     expect(t).toContain('Quota: 1 of 4 cpu used in 1 of 2 namespaces')
   })
 
+  it('reads one Pod in the singular, and no Pods as none', () => {
+    expect(restricted({ ...sums, pods: 1, namespaces: 1, podsWithoutRequests: 1 })).toContain('requested by 1 Pod in your namespace')
+    expect(restricted({ ...sums, pods: 1, namespaces: 1, podsWithoutRequests: 1 })).toContain('1 Pod requests nothing')
+    expect(restricted({ ...sums, pods: 0, namespaces: 0 })).toContain('No running Pods in your namespaces.')
+  })
+
   it('leaves quota out when it couldn’t be read everywhere', () => {
     const t = restricted(sums)
     expect(t).not.toContain('Quota')

@@ -447,7 +447,9 @@ func collectedAmong(allowed, collected []string) []string {
 // namespaces (nil: all) that lie outside secretNamespaces (nil: all), where
 // the TLS Secret read didn't reach. A Certificate not yet issued has no
 // expiry and isn't counted. It returns how many it counted.
-func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespaces, secretNamespaces []string, health *DashboardCertificateHealth, now time.Time) int {
+// canList says whether the caller may list cert-manager Certificates in a
+// namespace: they come from Radar's own cache, and their names reach the caller.
+func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespaces, secretNamespaces []string, canList func(ns string) bool, health *DashboardCertificateHealth, now time.Time) int {
 	if secretNamespaces == nil {
 		return 0
 	}
@@ -461,7 +463,7 @@ func addCertManagerHealth(ctx context.Context, cache *k8s.ResourceCache, namespa
 	added := 0
 	for _, it := range items {
 		in := projectCertManagerCert(it.Object)
-		if in.NotAfter == nil || !topology.MatchesNamespace(namespaces, in.Namespace) || slices.Contains(secretNamespaces, in.Namespace) {
+		if in.NotAfter == nil || !topology.MatchesNamespace(namespaces, in.Namespace) || slices.Contains(secretNamespaces, in.Namespace) || !canList(in.Namespace) {
 			continue
 		}
 		added++

@@ -350,3 +350,30 @@ describe('Round 3 card states', () => {
     expect(html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)).toBe('')
   })
 })
+
+describe('Final review card states', () => {
+  it('Postgres gives no all-clear when an instance reports no readiness', () => {
+    state.cnpg = {
+      fleet: { rows: [{ key: 'db/pg', name: 'pg', attention: false, hibernated: false, problems: [], instances: { ready: null, desired: null }, protection: { summary: { text: 'backed up' } } }], incompleteKinds: [], attentionCount: 0, categoryCounts: { protection: {} } },
+      query: { isError: false, error: null },
+    }
+    const out = html(<PostgresCard namespaces={[]} apiResources={[{ group: 'postgresql.cnpg.io', name: 'clusters' }] as never} />)
+    expect(out).not.toContain('All running instances ready')
+    expect(out).toContain('readiness not reported')
+  })
+
+  it('AI agents says it couldn’t check when every source failed', () => {
+    state.sandbox = { isError: true, error: new Error('boom') }
+    const out = html(<AgentsCard namespaces={[]} apiResources={[{ group: 'agents.x-k8s.io', name: 'sandboxes' }] as never} />)
+    expect(out).toContain('Couldn’t check')
+  })
+
+  it('GitOps names one object in the singular, and Argo CD with Flux as GitOps objects', () => {
+    const healthy = { metadata: { name: 'web' }, status: { sync: { status: 'Synced' }, health: { status: 'Healthy' } } }
+    state.lists.applications = { data: [healthy], coverage: { status: 'complete' } }
+    expect(gitops()).toContain('1 application</span> synced and healthy')
+    state.lists.kustomizations = { data: [{ metadata: { name: 'k', generation: 1 }, status: { observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True' }] } }], coverage: { status: 'complete' } }
+    const both = html(<GitOpsCard namespaces={[]} apiResources={[{ name: 'applications', group: 'argoproj.io' }, { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' }] as never} onNavigate={() => {}} data={{} as DashboardResponse} />)
+    expect(both).toContain('2 GitOps objects</span>')
+  })
+})

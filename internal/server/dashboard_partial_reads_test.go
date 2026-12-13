@@ -142,6 +142,7 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		env := newAuthTestServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: nil}
 		perms.SetCanI("list", "", "secrets", "", false)
+		perms.SetCanI("list", "cert-manager.io", "certificates", "default", true)
 		env.srv.seedUserPerms("viewer", nil, perms)
 		got := decodeDashboard(t, env.authGet(t, "/api/dashboard", "viewer", "")).CertificateHealth
 		if got == nil || !got.Partial || got.Unread || got.Total != 2 || got.CertManager != 2 || got.Healthy != 1 || got.Critical != 1 {
@@ -149,6 +150,20 @@ func TestDashboardCertificateHealthPartialReads(t *testing.T) {
 		}
 		if len(got.Soonest) != 2 || got.Soonest[0].Name != "soon" || got.Soonest[0].DaysLeft > 3 || got.Soonest[1].Name != "api" {
 			t.Fatalf("soonest = %+v, want soon then api", got.Soonest)
+		}
+	})
+
+	t.Run("cert-manager Certificates the caller can't list stay out", func(t *testing.T) {
+		installDashboardCache(t, func() error { return k8s.InitTestResourceCache(fake.NewClientset()) })
+		useCertManagerFixture(t, certManagerCertificate("api"))
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms.SetCanI("list", "", "secrets", "", false)
+		perms.SetCanI("list", "cert-manager.io", "certificates", "default", false)
+		env.srv.seedUserPerms("no-certs", nil, perms)
+		got := decodeDashboard(t, env.authGet(t, "/api/dashboard", "no-certs", "")).CertificateHealth
+		if got == nil || !got.Unread || got.Total != 0 || len(got.Soonest) != 0 {
+			t.Fatalf("certificateHealth = %+v, want unread with no names", got)
 		}
 	})
 
