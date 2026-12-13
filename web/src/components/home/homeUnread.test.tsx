@@ -44,9 +44,17 @@ describe('areas Radar could read nothing of', () => {
 
   it('names Helm in one line when an older Radar refuses the release list', async () => {
     const { ApiError } = await import('../../api/client')
-    inventory.error = new ApiError('forbidden', 403)
+    inventory.error = new ApiError('insufficient permissions to list Helm releases', 403)
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).toBe('Not readable here: Helm.')
+  })
+
+  it('treats any other 403, such as a refused sign-in, as a failed read with its reason', async () => {
+    const { ApiError } = await import('../../api/client')
+    inventory.error = new ApiError('token rejected by the cluster', 403)
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).not.toContain('Not readable here')
+    expect(text).toContain('token rejected by the cluster')
   })
 
   it('keeps a partly checked Helm card when the records it read held no release', async () => {
