@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/opencost"
+	"github.com/skyhook-io/radar/internal/server"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,6 +59,7 @@ const (
 	// their access is restricted.
 	costPinnedViewFmt               = "Totals cover only namespace %s, which radar is pinned to with --namespace-scope — not the whole cluster, and not a limit on this identity's permissions."
 	costWasteExplainer              = "unallocatedHourlyCost is node compute capacity no workload requested or used; unusedRequestHourlyCost is capacity requested but not used. The two do not overlap, and neither is money saved until nodes are actually removed. unusedRequestHourlyCost covers CPU and memory requests only, so idle GPUs are not in it."
+	costIdleGPUExplainer            = "idleGpus counts GPUs the efficiency advisory found compute-quiet (one Pod alone on a whole GPU, activity p95 under 5% for 24h) and prices each at its node's OpenCost per-GPU rate (node_gpu_hourly_cost, never divided by the GPU count). It is separate from unallocatedHourlyCost and unusedRequestHourlyCost and in no total. pricedHourlySubtotal covers pricedGpus of quietGpus only, so it is not a complete total while any are withheld; withheldByReason says why, and it is null when none is priced. An hourly price, not money saved."
 	costWorkloadNotFoundRemediation = "The cost source answered for this namespace but reported no allocation for the requested workload. Check the kind and name, or call view=workloads without kind/name to see what the namespace does have."
 	costTrendSeriesExplainer        = "Series values are hourly rates at each point, not cumulative spend. Each series and trendTotal carry startHourlyCost, endHourlyCost and changePercent for net change, plus minHourlyCost, peakHourlyCost and peakAt for observed excursions. A small net change does not mean the interval was flat; use include_points=true to inspect its shape. These extrema describe returned samples, not spikes between samples. changePercent spans the trendTotal's from..to, which is shorter than range when the source retains less history."
 	// The cost source caps the series and sums the remainder into one named
@@ -79,13 +81,14 @@ func roundHourly(v float64) float64  { return math.Round(v*1e4) / 1e4 }
 func roundMonthly(v float64) float64 { return math.Round(v*100) / 100 }
 
 type getCostInput struct {
-	IncludePoints *bool  `json:"include_points,omitempty" jsonschema:"trend only: include raw time-series points (default false); summaries are always returned"`
-	View          string `json:"view,omitempty" jsonschema:"summary (default) for cluster totals plus per-namespace spend, workloads for one namespace broken down by workload (requires namespace), nodes for per-node spend, trend for spend over time"`
-	Namespace     string `json:"namespace,omitempty" jsonschema:"required for view=workloads; filters summary and trend to one namespace"`
-	Range         string `json:"range,omitempty" jsonschema:"trend only: 6h, 24h (default), or 7d"`
-	Limit         int    `json:"limit,omitempty" jsonschema:"max rows for summary/workloads/nodes (default 20, max 100)"`
-	Kind          string `json:"kind,omitempty" jsonschema:"with view=workloads only: return just this workload (Deployment, StatefulSet, DaemonSet, ...) instead of the namespace's top spenders; requires name"`
-	Name          string `json:"name,omitempty" jsonschema:"workloads: exact workload name, requires kind; nodes: exact node name"`
+	IncludePoints  *bool  `json:"include_points,omitempty" jsonschema:"trend only: include raw time-series points (default false); summaries are always returned"`
+	View           string `json:"view,omitempty" jsonschema:"summary (default) for cluster totals plus per-namespace spend, workloads for one namespace broken down by workload (requires namespace), nodes for per-node spend, trend for spend over time"`
+	Namespace      string `json:"namespace,omitempty" jsonschema:"required for view=workloads; filters summary and trend to one namespace"`
+	Range          string `json:"range,omitempty" jsonschema:"trend only: 6h, 24h (default), or 7d"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"max rows for summary/workloads/nodes (default 20, max 100)"`
+	Kind           string `json:"kind,omitempty" jsonschema:"with view=workloads only: return just this workload (Deployment, StatefulSet, DaemonSet, ...) instead of the namespace's top spenders; requires name"`
+	Name           string `json:"name,omitempty" jsonschema:"workloads: exact workload name, requires kind; nodes: exact node name"`
+	IncludeIdleGPU bool   `json:"include_idle_gpu,omitempty" jsonschema:"summary only: add idleGpus, the compute-quiet GPUs and their hourly prices (default false)"`
 }
 
 type costTotals struct {
@@ -232,7 +235,11 @@ type costResponse struct {
 	// UsageClusterScope says why efficiency and unused-request cost are null
 	// when only the usage metrics could not be kept to this cluster.
 	UsageClusterScope *pkgopencost.ClusterScope `json:"usageClusterScope,omitempty"`
-	Guidance          []string                  `json:"guidance,omitempty"`
+	// IdleGPUs is view=summary's compute-quiet GPUs and their prices with
+	// include_idle_gpu, the block GET /api/opencost/gpu-idle-prices carries;
+	// absent while the GPU advisory is off or the namespace is refused.
+	IdleGPUs *server.IdleGPUs `json:"idleGpus,omitempty"`
+	Guidance []string         `json:"guidance,omitempty"`
 }
 
 func handleGetCost(ctx context.Context, _ *mcp.CallToolRequest, input getCostInput) (*mcp.CallToolResult, any, error) {
@@ -319,7 +326,11 @@ func costResponseForDeadline(ctx context.Context, resp costResponse, view string
 func costView(ctx context.Context, set connectionruntime.Set, input getCostInput, view string, limit int) (costResponse, error) {
 	switch view {
 	case "summary":
-		return costSummaryView(ctx, set, input, limit)
+		resp, err := costSummaryView(ctx, set, input, limit)
+		if err == nil && wantsIdleGPUs(input, resp) {
+			attachIdleGPUs(ctx, &resp, input.Namespace)
+		}
+		return resp, err
 	case "workloads":
 		return costWorkloadsView(ctx, set, input, limit)
 	case "nodes":
@@ -334,6 +345,32 @@ func costView(ctx context.Context, set connectionruntime.Set, input getCostInput
 		return costTrendView(ctx, set, input)
 	default:
 		return costResponse{}, fmt.Errorf("unknown view %q — use summary (cluster totals + per-namespace), workloads (one namespace, requires namespace), nodes, or trend", input.View)
+	}
+}
+
+// wantsIdleGPUs: the caller opted in and the namespace was not refused,
+// since a refused namespace would still get a zero-GPU block.
+func wantsIdleGPUs(input getCostInput, resp costResponse) bool {
+	return input.IncludeIdleGPU && resp.Reason != pkgopencost.ReasonAccessDenied && resp.Reason != ReasonOutsideNamespacePin
+}
+
+// idleGPUReserve is the part of the call budget the optional idle-GPU block
+// never spends, so a slow GPU read cannot turn a summary that already
+// answered into cost_deadline_exceeded.
+const idleGPUReserve = 2 * time.Second
+
+func attachIdleGPUs(ctx context.Context, resp *costResponse, namespace string) {
+	if deadline, ok := ctx.Deadline(); ok {
+		if time.Until(deadline) <= idleGPUReserve {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-idleGPUReserve))
+		defer cancel()
+	}
+	if idle := server.IdleGPUsForCaller(ctx, namespace); idle != nil {
+		resp.IdleGPUs = idle
+		resp.Guidance = append(resp.Guidance, costIdleGPUExplainer)
 	}
 }
 

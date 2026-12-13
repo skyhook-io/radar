@@ -52,7 +52,7 @@ function GPUViewContent({
   // Only poll /api/gpus/workspace on Overview; Devices and Workloads own their
   // own bounded endpoints without duplicating fleet-wide ledger or holder work.
   const workspaceQuery = useGPUWorkspace(namespaces, { enabled: isOverview })
-  const advisories = useGPUAdvisories({ enabled: isOverview && workspaceQuery.data?.discovered === true })
+  const advisories = useGPUAdvisories({ enabled: isOverview && workspaceQuery.data?.discovered === true, prices: true })
   const loadError = useRetriableLoadError(
     workspaceQuery,
     `${getApiBase()}\0${[...namespaces].sort().join(',')}`,

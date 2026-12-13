@@ -29,3 +29,23 @@ export function advisoryFixture(overrides: Partial<GPUAdvisoriesResponse> = {}):
     ...overrides,
   }
 }
+
+/** A firing GPU from a Radar that prices idle GPUs: rate, or null with why. */
+export function pricedGPU(pod: string, uuid: string, rate: number | null, withheld?: string) {
+  return {
+    ...firingGPU(pod, uuid),
+    idleGpuHourlyRate: rate,
+    ...(withheld ? { idleGpuHourlyRateWithheld: withheld } : {}),
+    basis: 'opencost_node_gpu_hourly_cost',
+    currency: 'USD',
+  }
+}
+
+export function idleGPUsFixture(overrides: Partial<NonNullable<GPUAdvisoriesResponse['idleGpus']>> = {}): NonNullable<GPUAdvisoriesResponse['idleGpus']> {
+  return {
+    quietGpus: 2, pricedGpus: 2, pricedHourlySubtotal: 5, currency: 'USD', withheldByReason: {},
+    basis: 'opencost_node_gpu_hourly_cost',
+    coverage: { status: 'available', lowerBound: false, judged: 3, total: 7 },
+    ...overrides,
+  }
+}

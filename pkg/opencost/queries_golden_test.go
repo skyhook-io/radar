@@ -123,6 +123,13 @@ func costGoldenCases(scope *StoreScope) []costGoldenCase {
 		}
 		ComputeApplicationCostTrendFromProm(ctx, c, opts)
 	}
+	gpuPrices := func(ctx context.Context, c *prom.Client) {
+		var s StoreScope
+		if scope != nil {
+			s = *scope
+		}
+		ComputeGPUPrices(ctx, c, s, "USD")
+	}
 	return []costGoldenCase{
 		{name: "summary", run: summary(false)},
 		{name: "summary-skip-node-cost", run: summary(true)},
@@ -136,6 +143,7 @@ func costGoldenCases(scope *StoreScope) []costGoldenCase {
 		{name: "workload-trend-fallback", failAllocations: true, run: workloadTrend("Deployment")},
 		{name: "application-trend", run: appTrend},
 		{name: "application-trend-fallback", failAllocations: true, run: appTrend},
+		{name: "gpu-prices", run: gpuPrices},
 	}
 }
 
