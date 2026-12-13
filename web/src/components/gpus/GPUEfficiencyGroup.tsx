@@ -12,6 +12,7 @@ import {
 import { PodUIDSetupHint, STATE_TITLES } from '@skyhook-io/k8s-ui/components/resources/GPUTelemetryStrip'
 import type { GPUAdvisoriesResponse, GPUAdvisoryRow } from '../../api/gpus'
 import {
+  advisoryLastKnownNote,
   advisoryReasonLabel,
   advisoryRowPath,
   advisoryRuleSentence,
@@ -44,6 +45,7 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
   const window = advisoryWindowLabel(advisory)
   const rule = `${advisoryRuleSentence(advisory)}. Only a GPU used by one Pod alone, with readings for the whole window, is judged.`
   const hints = advisorySetupHints(advisory)
+  const lastKnown = advisoryLastKnownNote(advisory)
   const lb = advisory.lowerBound ? '≥' : ''
   const preview = advisory.rows.slice(0, PREVIEW_ROWS)
   const extra = advisory.rows.slice(PREVIEW_ROWS)
@@ -81,10 +83,16 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
                 {formatComputeQuietCount(row.computeQuietGpus, advisory.lowerBound)} compute-quiet {window}
               </Badge>
             )}
-            {p95s.length > 0 && <span>p95 up to {formatPercent(Math.max(...p95s))}</span>}
-            {idleCost && <span data-idle-cost>{idleCost}</span>}
-            {active > 0 && <span>{active} active</span>}
-            {reasons.length > 0 && <span>not judged: {reasons.join(', ')}</span>}
+            {[
+              p95s.length > 0 && `p95 up to ${formatPercent(Math.max(...p95s))}`,
+              idleCost,
+              active > 0 && `${active} active`,
+              reasons.length > 0 && `not judged: ${reasons.join(', ')}`,
+            ]
+              .filter(Boolean)
+              .map((part, i) => (
+                <span key={i}>{i > 0 && '· '}{part}</span>
+              ))}
           </span>
         </span>
         <span className="mt-0.5 shrink-0 text-xs font-medium text-theme-text-tertiary group-hover:text-accent">Metrics</span>
@@ -122,6 +130,11 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
         </p>
       ) : (
         <>
+          {lastKnown && (
+            <p data-advisory-last-known className="px-4 pb-2 text-xs text-theme-text-tertiary">
+              {lastKnown}
+            </p>
+          )}
           {(hints.podUID || hints.noDCGM) && (
             <div className="space-y-2 px-4 pb-2">
               {hints.noDCGM && (

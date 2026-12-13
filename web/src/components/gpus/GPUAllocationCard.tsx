@@ -21,6 +21,7 @@ import type { SelectedResource } from '../../types'
 import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { PhysicalInventorySummary, SharingBadge } from './shared'
 import {
+  advisoryLastKnownNote,
   advisoryRuleSentence,
   advisoryWindowLabel,
   formatClassSplit,
@@ -198,6 +199,7 @@ function ClassAllocationRow({
   podsCoverageText,
   attentionLowerBound,
   advisorySplit,
+  advisoryLastKnown,
   onClick,
 }: {
   row: AcceleratorClass
@@ -207,6 +209,7 @@ function ClassAllocationRow({
   podsCoverageText: string
   attentionLowerBound: boolean
   advisorySplit?: GPUAdvisoryClassSplit
+  advisoryLastKnown?: string
   onClick: () => void
 }) {
   const alloc = row.allocatable.certainty !== 'unknown' ? row.allocatable.value : null
@@ -475,7 +478,7 @@ function ClassAllocationRow({
         </div>
       </div>
 
-      {advisorySplit && <AdvisorySplitLine split={advisorySplit} />}
+      {advisorySplit && <AdvisorySplitLine split={advisorySplit} lastKnown={advisoryLastKnown} />}
 
       {hasStatusBadges && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -735,12 +738,13 @@ function matchingSplit(advisory: GPUAdvisoriesResponse | undefined, row: Acceler
 }
 
 // Requested stays the class's total; the advisory only says what its GPUs did.
-function AdvisorySplitLine({ split }: { split: GPUAdvisoryClassSplit }) {
+function AdvisorySplitLine({ split, lastKnown }: { split: GPUAdvisoryClassSplit; lastKnown?: string }) {
   const reasons = formatNotJudgedReasons(split.notJudgedByReason)
   return (
     <span data-advisory-split={split.classId} className="inline-flex flex-wrap items-center gap-1 text-[11px] tabular-nums text-theme-text-secondary">
       <span>{formatClassSplit(split)}</span>
       {reasons && <span className="text-theme-text-tertiary">({reasons})</span>}
+      {lastKnown && <span data-advisory-last-known className="text-theme-text-tertiary">· {lastKnown}</span>}
     </span>
   )
 }
@@ -749,12 +753,13 @@ function AdvisoryNote({ advisory, nodesDenied }: { advisory: GPUAdvisoriesRespon
   const noNodes = advisory.classSplit === 'needs_node_access'
   if (!noNodes && advisory.classes.length === 0) return null
   const judgedAny = advisory.coverage.judged > 0 || advisory.computeQuietGpus > 0
+  const lastKnown = advisoryLastKnownNote(advisory)
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
       {noNodes && (
         <span className="text-theme-text-secondary">
-          {advisory.status === 'available' && judgedAny &&
-            `${formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for ${advisoryWindowLabel(advisory)}. `}
+          {(advisory.status === 'available' || lastKnown) && judgedAny &&
+            `${formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for ${advisoryWindowLabel(advisory)}${lastKnown ? ` (${lastKnown})` : ''}. `}
           {nodesDenied
             ? 'Splitting Requested by GPU activity needs permission to list Nodes.'
             : 'Splitting Requested by GPU activity needs the Node list, and Radar has not read the Node list yet.'}
@@ -1019,6 +1024,7 @@ export function GPUAllocationCard({
               podsCoverageText={podsCoverageText}
               attentionLowerBound={data.attentionLowerBound}
               advisorySplit={matchingSplit(advisory, row)}
+              advisoryLastKnown={advisory && advisoryLastKnownNote(advisory)}
               onClick={() => onOpenClassRow(row)}
             />
           )

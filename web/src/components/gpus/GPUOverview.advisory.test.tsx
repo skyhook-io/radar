@@ -73,6 +73,16 @@ describe('GPUOverview advisory split', () => {
     expect(t).toContain('Splitting Requested by GPU activity needs permission to list Nodes')
   })
 
+  it('labels the split and the count kept while Prometheus is unreachable as last known', () => {
+    const held = { status: 'prometheus_unavailable', coverage: { judged: 3, total: 7, oldestEvaluatedAt: Math.floor(Date.now() / 1000) - 12 * 60 } }
+    expect(text(advisoryFixture(held))).toContain('4 not judged(3 under 24h of readings, 1 inference server)· Last known, 12m ago · Prometheus unreachable')
+    const t = text(advisoryFixture({ ...held, classSplit: 'needs_node_access', classes: [] }), {
+      ...workspace,
+      coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
+    })
+    expect(t).toContain('2 GPUs compute-quiet for 24h (Last known, 12m ago · Prometheus unreachable)')
+  })
+
   it('withholds a split whose total disagrees with the class row (another snapshot)', () => {
     const advisory = advisoryFixture()
     advisory.classes = advisory.classes.map((c) => ({ ...c, requested: 9, notJudged: 6 }))

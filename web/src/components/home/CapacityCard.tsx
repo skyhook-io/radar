@@ -2,12 +2,13 @@ import { Layers3 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { StatusDot, type StatusTone } from '@skyhook-io/k8s-ui'
 import { getAcceleratorResourceSummary, type AcceleratorResourceEntry } from '@skyhook-io/k8s-ui/utils/extended-resources'
-import { useCapacityOverview } from '../../api/client'
-import { useGPUAdvisories, useGPUSidebarDiscovery } from '../../api/gpus'
+import { useCapacityOverview, useRadarFeature } from '../../api/client'
+import { useGPUAdvisories, useGPUAdvisoriesOn, useGPUSidebarDiscovery } from '../../api/gpus'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { coverageIsLowerBound, formatActionReasons, humanizeCode } from '../capacity/shared'
-import { advisoryWindowLabel, formatComputeQuietCount } from '../gpus/advisory'
+import { advisoryLastKnownNote, advisoryWindowLabel, formatComputeQuietCount } from '../gpus/advisory'
+import { Tooltip } from '../ui/Tooltip'
 
 // CapacityCard surfaces the cluster's capacity posture on the Home dashboard
 // so morning triage reaches the Capacity view without knowing it exists. It
@@ -29,7 +30,11 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
   // The GPU discovery the sidebar already polls, so a cluster without GPUs
   // never starts the server's fleet advisory read; it also counts GPU Pods
   // for a caller who cannot list Nodes.
-  const gpuDiscovery = useGPUSidebarDiscovery({ enabled: mayHaveStory && Boolean(onNavigateToGPUs) })
+  const advisoryOn = useGPUAdvisoriesOn()
+  const gpuWorkspaceSupported = useRadarFeature('gpuWorkspace').support === 'supported'
+  const gpuDiscovery = useGPUSidebarDiscovery({
+    enabled: mayHaveStory && Boolean(onNavigateToGPUs) && advisoryOn && gpuWorkspaceSupported,
+  })
   const advisories = useGPUAdvisories({ enabled: gpuDiscovery.data?.discovered === true })
   if (!mayHaveStory || !data) return null
   const karpenterDenied = data.state === 'denied'
@@ -45,6 +50,8 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
     return null
 
   const actions = data.summary.actions ?? []
+  const showGPULine = Boolean(advisory && quietGPUs > 0 && onNavigateToGPUs)
+  const lastKnown = advisory && advisoryLastKnownNote(advisory)
   const worst = actions.find((a) => a.highestSeverity === 'critical') ?? actions.find((a) => a.highestSeverity === 'warning')
   // A denied Karpenter must not read as healthy: "no signals" would be a
   // claim about a fleet this identity cannot see.
@@ -102,7 +109,8 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
         </div>
 
         <div className="flex-1 min-h-0 px-5 py-3">
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+          {/* Takes the pointer so a hint on a value can open; a click still opens Capacity. */}
+          <div className="pointer-events-auto grid grid-cols-2 gap-x-4 gap-y-3" onClick={onNavigate}>
             {stats.map((stat) => (
               <div key={stat.label}>
                 <div className="text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</div>
@@ -112,7 +120,7 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
           </div>
           {actions.length > 0 && (
             <div className="mt-3 space-y-1">
-              {actions.slice(0, 2).map((action) => (
+              {actions.slice(0, showGPULine ? 1 : 2).map((action) => (
                 <div key={action.code} className="flex items-center gap-1.5 text-[11px] text-theme-text-secondary">
                   <StatusDot tone={actionSeverityTone(action.highestSeverity)} size="xs" className="shrink-0" />
                   <span className="truncate">
@@ -126,19 +134,22 @@ export function CapacityCard({ onNavigate, onNavigateToGPUs }: { onNavigate: () 
               ))}
             </div>
           )}
-          {advisory && quietGPUs > 0 && onNavigateToGPUs && (
-            <button
-              type="button"
-              data-gpu-advisory-line
-              onClick={onNavigateToGPUs}
-              className="pointer-events-auto mt-1 flex items-center gap-1.5 text-[11px] text-theme-text-secondary hover:text-accent"
-            >
-              <StatusDot tone="neutral" size="xs" className="shrink-0" />
-              <span className="truncate">
-                {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
-                {advisoryWindowLabel(advisory)}
-              </span>
-            </button>
+          {advisory && showGPULine && (
+            <Tooltip content={lastKnown}>
+              <button
+                type="button"
+                data-gpu-advisory-line
+                onClick={onNavigateToGPUs}
+                className="pointer-events-auto mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-theme-text-secondary hover:text-accent"
+              >
+                <StatusDot tone="neutral" size="xs" className="shrink-0" />
+                <span className="truncate">
+                  {formatComputeQuietCount(advisory.computeQuietGpus, advisory.lowerBound)} compute-quiet for{' '}
+                  {advisoryWindowLabel(advisory)}
+                  {lastKnown && <span className="text-theme-text-tertiary"> · {lastKnown}</span>}
+                </span>
+              </button>
+            </Tooltip>
           )}
         </div>
 
