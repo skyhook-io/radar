@@ -270,7 +270,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // An older Radar, with no inventory, answers a denied release read with this
   // 403 and searches no objects. Any other 403, such as a refused sign-in, is a
   // failed read with its reason.
-  const legacyDenied = !inventory && isForbiddenError(inventoryError) && inventoryError.message === 'insufficient permissions to list Helm releases'
+  const legacyDenied = !inventory && isForbiddenError(inventoryError) && inventoryError?.message === 'insufficient permissions to list Helm releases'
   const inLine = useUnreadArea(
     denied ? { title: 'Helm', why: `${recordsWhy}, and no object you can read carries Helm’s release labels.` }
       : legacyDenied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here.' }
