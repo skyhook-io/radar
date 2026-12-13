@@ -29,8 +29,6 @@ import {
   ArrowRight,
   Blocks,
   Boxes,
-  Check,
-  ChevronDown,
   ChevronRight,
   Clock,
   Cloud,
@@ -52,7 +50,6 @@ import {
   RotateCcw,
   Server,
   Shield,
-  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import {
@@ -61,10 +58,13 @@ import {
   type GraphExportButtonProps,
   PaneLoader,
   RadarUpgradeNote,
+  SelectMenu,
+  type SelectMenuOption,
   Tooltip,
   TopologyControls,
   TopologySearch,
   TruncatedText,
+  toneTextClass,
   type FreshnessConnection,
   FreshnessControl,
 } from '@skyhook-io/k8s-ui'
@@ -229,7 +229,7 @@ interface ArchFlowNodeData extends Record<string, unknown> {
 function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
   switch (ring) {
     case 'error':
-      return 'ring-2 ring-red-500/75 shadow-theme-md'
+      return 'ring-2 ring-rose-500/75 shadow-theme-md'
     case 'warning':
       return 'ring-2 ring-amber-500/70 shadow-theme-md'
     case 'info':
@@ -237,7 +237,7 @@ function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
     case 'success':
       return 'ring-1 ring-emerald-500/60 shadow-theme-sm'
     case 'accent':
-      return 'ring-2 ring-indigo-500/65 shadow-theme-md'
+      return 'ring-2 ring-accent/70 shadow-theme-md'
     default:
       return ''
   }
@@ -1945,13 +1945,20 @@ function ArchitectureGraphSurface({
     return edges.map((e) => {
       const touches = e.source === activeFocusId || e.target === activeFocusId
       const fullLabel = (e.data as { fullLabel?: string } | undefined)?.fullLabel
+      const deco = lensOverlay?.edges.get(e.id)
+      const stroke = touches ? (deco?.stroke ?? (e.style?.stroke as string | undefined)) : (e.style?.stroke as string | undefined)
       return {
         ...e,
-        label: touches ? fullLabel : undefined,
+        label: touches ? (deco?.label ?? fullLabel) : undefined,
+        markerEnd:
+          touches && e.markerEnd && typeof e.markerEnd === 'object' && stroke
+            ? { ...e.markerEnd, color: stroke }
+            : e.markerEnd,
         style: {
           ...e.style,
+          ...(touches && stroke ? { stroke } : {}),
           opacity: touches ? 1 : 0.14,
-          strokeWidth: touches ? 2.6 : 1.2,
+          strokeWidth: touches ? Math.max(deco?.strokeWidth ?? 2.6, 2.4) : 1.2,
         },
       }
     })
@@ -2073,12 +2080,15 @@ export function ArchitectureCanvas({
   const activeLens: ArchLens =
     rawLens === 'health' || rawLens === 'policy' || rawLens === 'traffic' ? rawLens : 'structure'
   const setActiveLens = useCallback(
-    (lens: ArchLens) => {
+    (lens: ArchLens, opts?: { openDiagram?: boolean }) => {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev)
           if (lens === 'structure') next.delete('lens')
           else next.set('lens', lens)
+          if (opts?.openDiagram && lens !== 'structure') {
+            next.set('archView', 'graph')
+          }
           return next
         },
         { replace: false },
@@ -2086,57 +2096,118 @@ export function ArchitectureCanvas({
     },
     [setSearchParams],
   )
-  const [lensMenuOpen, setLensMenuOpen] = useState(false)
-  const lensMenuRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (!lensMenuOpen) return
-    const onPointerDown = (ev: MouseEvent) => {
-      if (lensMenuRef.current && !lensMenuRef.current.contains(ev.target as globalThis.Node)) {
-        setLensMenuOpen(false)
-      }
-    }
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setLensMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [lensMenuOpen])
 
-  const wantsSignals = activeLens === 'health' || activeLens === 'policy'
   const archFeature = useRadarFeature('architecture')
+  const archSignalsFeature = useRadarFeature('architectureSignals')
   const apiBase = getApiBase()
   const nsKey = namespaces.join(',')
   const scopeKey = `${apiBase}|${clusterKey ?? ''}|${nsKey}`
   const isClusterReady = Boolean(clusterKey)
-  const { data: liveGraphRaw, isLoading, isFetching, error, refetch } = useQuery<ArchGraph>({
-    queryKey: ['architecture', apiBase, clusterKey ?? '', nsKey, wantsSignals ? 'signals' : 'base', ...archFeature.gatedKey],
+
+  const focusedDomainId = searchParams.get('domain') || null
+  const archViewParam = searchParams.get('archView')
+  const displayModeOverride: 'domainMap' | 'overview' | 'graph' | null =
+    archViewParam === 'domainMap' || archViewParam === 'overview' || archViewParam === 'graph'
+      ? archViewParam
+      : null
+
+  const lensNeedsSignals = activeLens === 'health' || activeLens === 'policy'
+  const signalsSupported = archSignalsFeature.support !== 'unsupported'
+  // Avoid double-polling: pause base polling whenever the signals query is active in Diagram mode.
+  const canPollSignals =
+    lensNeedsSignals &&
+    signalsSupported &&
+    (Boolean(focusedDomainId) || displayModeOverride === 'graph')
+
+  const {
+    data: baseGraphRaw,
+    isLoading: baseLoading,
+    isFetching: baseFetching,
+    error: baseError,
+    refetch: refetchBase,
+  } = useQuery<ArchGraph>({
+    queryKey: ['architecture', apiBase, clusterKey ?? '', nsKey, 'base', ...archFeature.gatedKey],
     queryFn: ({ signal }) =>
       archFeature.guard(() => {
         const qs = new URLSearchParams()
         if (namespaces.length > 0) qs.set('namespaces', namespaces.join(','))
-        if (wantsSignals) qs.set('signals', '1')
         const suffix = qs.toString() ? `?${qs.toString()}` : ''
         return fetchJSON<ArchGraph>(`/architecture${suffix}`, { signal })
       }),
     enabled: isClusterReady && archFeature.support !== 'unsupported',
+    staleTime: 15_000,
+    refetchInterval: topologyPaused || canPollSignals ? false : 30_000,
+    refetchOnWindowFocus: false,
+    retry: shouldRetryRadarQuery,
+  })
+
+  // Compute display mode cleanly from base graph so a remembered ?lens= NEVER hijacks
+  // large-cluster autoDisplayMode (Overview / Groups) or triggers ?signals=1 outside Diagram.
+  const baseDomainCount = baseGraphRaw?.domains?.length ?? 0
+  const baseBusinessNodeCount = baseGraphRaw?.stats?.businessNodes ?? baseGraphRaw?.nodes?.length ?? 0
+  const baseHasDomainEdges = (baseGraphRaw?.domainEdges?.length ?? 0) > 0
+  const baseAutoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
+    if (!baseGraphRaw) return 'graph'
+    if (focusedDomainId || namespaces.length === 1 || baseDomainCount <= 1) return 'graph'
+    if (baseDomainCount > 12 || baseBusinessNodeCount > 65) {
+      return baseHasDomainEdges && baseDomainCount <= 36 ? 'domainMap' : 'overview'
+    }
+    return 'graph'
+  }, [baseGraphRaw, focusedDomainId, namespaces.length, baseDomainCount, baseBusinessNodeCount, baseHasDomainEdges])
+
+  const provisionalDisplayMode = focusedDomainId
+    ? 'graph'
+    : (displayModeOverride === 'domainMap' && !baseHasDomainEdges ? null : displayModeOverride) ?? baseAutoDisplayMode
+
+  const wantsSignals =
+    lensNeedsSignals &&
+    signalsSupported &&
+    Boolean(baseGraphRaw) &&
+    provisionalDisplayMode === 'graph'
+
+  const {
+    data: signalsGraphRaw,
+    isFetching: signalsFetching,
+    error: signalsError,
+    refetch: refetchSignals,
+  } = useQuery<ArchGraph>({
+    queryKey: [
+      'architecture',
+      apiBase,
+      clusterKey ?? '',
+      nsKey,
+      'signals',
+      ...archFeature.gatedKey,
+      ...archSignalsFeature.gatedKey,
+    ],
+    queryFn: ({ signal }) =>
+      archFeature.guard(() =>
+        archSignalsFeature.guard(() => {
+          const qs = new URLSearchParams()
+          if (namespaces.length > 0) qs.set('namespaces', namespaces.join(','))
+          qs.set('signals', '1')
+          return fetchJSON<ArchGraph>(`/architecture?${qs.toString()}`, { signal })
+        }),
+      ),
+    enabled:
+      isClusterReady &&
+      archFeature.support !== 'unsupported' &&
+      archSignalsFeature.support === 'supported' &&
+      wantsSignals,
     staleTime: 15_000,
     refetchInterval: topologyPaused ? false : 30_000,
     refetchOnWindowFocus: false,
     retry: shouldRetryRadarQuery,
   })
 
-  // Keep showing the last graph from the EXACT SAME scopeKey while switching between
-  // base and ?signals=1 so toggling a lens never flashes a loading screen or drops pan/zoom.
-  const sameScopeCacheRef = useRef<{ scopeKey: string; graph: ArchGraph } | undefined>(undefined)
-  if (liveGraphRaw) {
-    sameScopeCacheRef.current = { scopeKey, graph: liveGraphRaw }
-  }
-  const liveGraph =
-    liveGraphRaw ?? (sameScopeCacheRef.current?.scopeKey === scopeKey ? sameScopeCacheRef.current.graph : undefined)
+  // Keep the base graph visible while ?signals=1 loads so toggling a lens never flashes
+  // a loading screen or drops pan/zoom; computeLensOverlay handles the honest loading strip.
+  const liveGraph = wantsSignals ? (signalsGraphRaw ?? baseGraphRaw) : baseGraphRaw
+  const liveGraphExact = wantsSignals ? signalsGraphRaw : baseGraphRaw
+  const isLoading = baseLoading
+  const isFetching = wantsSignals ? signalsFetching : baseFetching
+  const error = wantsSignals ? (signalsError ?? baseError) : baseError
+  const refetch = wantsSignals ? refetchSignals : refetchBase
 
   // Freeze the presented snapshot while Paused (even if an in-flight response lands
   // or deferred_ready triggers an invalidation). Key by cluster+namespace+signals scope so
@@ -2159,11 +2230,11 @@ export function ArchitectureCanvas({
     } else if (!topologyPaused && prevPausedRef.current) {
       setFrozenSnapshot(undefined)
       void refetch()
-    } else if (topologyPaused && liveGraphRaw && frozenSnapshot?.scopeKey !== snapshotKey) {
-      setFrozenSnapshot({ scopeKey: snapshotKey, graph: liveGraphRaw })
+    } else if (topologyPaused && liveGraphExact && frozenSnapshot?.scopeKey !== snapshotKey) {
+      setFrozenSnapshot({ scopeKey: snapshotKey, graph: liveGraphExact })
     }
     prevPausedRef.current = topologyPaused
-  }, [topologyPaused, liveGraph, liveGraphRaw, snapshotKey, frozenSnapshot?.scopeKey, refetch])
+  }, [topologyPaused, liveGraph, liveGraphExact, snapshotKey, frozenSnapshot?.scopeKey, refetch])
 
   const handleManualRefresh = useCallback(() => {
     const reqScope = snapshotKey
@@ -2204,13 +2275,6 @@ export function ArchitectureCanvas({
     },
     [clusterKey],
   )
-
-  const focusedDomainId = searchParams.get('domain') || null
-  const archViewParam = searchParams.get('archView')
-  const displayModeOverride: 'domainMap' | 'overview' | 'graph' | null =
-    archViewParam === 'domainMap' || archViewParam === 'overview' || archViewParam === 'graph'
-      ? archViewParam
-      : null
 
   const setFocusedDomainId = useCallback(
     (id: string | null, opts?: { replace?: boolean }) => {
@@ -2354,12 +2418,11 @@ export function ArchitectureCanvas({
   // has no cross-group links after edits or namespace narrowing, fall back cleanly).
   const validatedDisplayModeOverride =
     displayModeOverride === 'domainMap' && !hasDomainEdges ? null : displayModeOverride
-  // When a user explicitly opens a lens (or follows a ?lens= deep link), prefer the
-  // Diagram surface unless they explicitly picked Overview/Groups.
-  const displayMode =
-    focusedDomainId || (activeLens !== 'structure' && !validatedDisplayModeOverride)
-      ? 'graph'
-      : (validatedDisplayModeOverride ?? autoDisplayMode)
+  // Never let a remembered ?lens= hijack large-cluster Overview / Groups autoDisplayMode;
+  // users can pick any lens from Overview or Groups to navigate explicitly into Diagram.
+  const displayMode = focusedDomainId
+    ? 'graph'
+    : (validatedDisplayModeOverride ?? autoDisplayMode)
 
   const overviewMapSelection = useMemo(() => {
     if (!derived) {
@@ -2461,12 +2524,61 @@ export function ArchitectureCanvas({
     [setFocusedDomainId],
   )
 
+  const lensOptions = useMemo<SelectMenuOption[]>(
+    () => [
+      {
+        value: 'structure',
+        label: 'Lens: Structure',
+        description: 'Default map of routes and links',
+      },
+      {
+        value: 'health',
+        label: 'Health & Changes',
+        description: 'Faulty pods, impact, and 24h changes',
+      },
+      {
+        value: 'policy',
+        label: 'Entry & Policy',
+        description: 'Direct entry backends and K8s NetPol',
+      },
+      {
+        value: 'traffic',
+        label: 'Traffic',
+        description: graph?.trafficActive
+          ? 'Live RPS, error rate, and max p95'
+          : 'Live flow volume when traffic is active',
+      },
+    ],
+    [graph?.trafficActive],
+  )
+
   const lensOverlay = useMemo(
     () =>
       displayMode === 'graph' && graph
-        ? computeLensOverlay(activeLens, graphView.nodes, graphView.edges, graph.coverage)
+        ? computeLensOverlay(activeLens, graphView.nodes, graphView.edges, graph.coverage, {
+            signalsLoading:
+              wantsSignals &&
+              !graph.coverage?.signalsIncluded &&
+              (signalsFetching || archSignalsFeature.support === 'unknown' || !signalsError),
+            signalsSupported,
+            signalsError: Boolean(wantsSignals && signalsError && !graph.coverage?.signalsIncluded),
+            scopeFiltered: graphView.egoActive || Boolean(focusedDomainId),
+          })
         : null,
-    [displayMode, graph, activeLens, graphView.nodes, graphView.edges],
+    [
+      displayMode,
+      graph,
+      activeLens,
+      graphView.nodes,
+      graphView.edges,
+      graphView.egoActive,
+      focusedDomainId,
+      wantsSignals,
+      signalsFetching,
+      archSignalsFeature.support,
+      signalsSupported,
+      signalsError,
+    ],
   )
 
   const handleSelectSystemNode = useCallback((n: ArchNode | null) => {
@@ -2903,118 +3015,21 @@ export function ArchitectureCanvas({
             </>
           )}
 
-          {/* Zone 2b: Compact mutually-exclusive Lens menu (zero clutter in default Structure mode) */}
-          {derived && displayMode === 'graph' && (
+          {/* Zone 2b: Shared SelectMenu for mutually-exclusive Architecture lenses (accessible from Overview, Groups, and Diagram) */}
+          {derived && (
             <>
               <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
-              <div ref={lensMenuRef} className="relative">
-                <Tooltip
-                  content="Switch visual overlay lens without changing layout (Structure, Health & Changes, Entry & Policy, Traffic)"
-                  position="bottom"
-                >
-                  <button
-                    type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={lensMenuOpen}
-                    onClick={() => setLensMenuOpen((v) => !v)}
-                    className={clsx(
-                      'flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-lg border transition-colors whitespace-nowrap',
-                      activeLens === 'structure'
-                        ? 'bg-theme-surface border-theme-border text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover'
-                        : 'bg-skyhook-600/12 border-skyhook-500/45 text-accent-text font-medium',
-                    )}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {activeLens === 'structure'
-                        ? 'Lens'
-                        : activeLens === 'health'
-                          ? 'Health & Changes'
-                          : activeLens === 'policy'
-                            ? 'Entry & Policy'
-                            : 'Traffic'}
-                    </span>
-                    <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
-                  </button>
-                </Tooltip>
-                {lensMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Architecture overlay lens"
-                    className="absolute left-0 top-full mt-1.5 z-40 w-72 rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1.5 space-y-0.5"
-                  >
-                    {(
-                      [
-                        {
-                          id: 'structure' as ArchLens,
-                          label: 'Structure',
-                          desc: 'Default clean map of routes, services, and inferred links',
-                          icon: Network,
-                        },
-                        {
-                          id: 'health' as ArchLens,
-                          label: 'Health & Changes',
-                          desc: 'Highlight faulty components, impacted routes, and recent 24h changes',
-                          icon: Clock,
-                        },
-                        {
-                          id: 'policy' as ArchLens,
-                          label: 'Entry & Policy',
-                          desc: 'Highlight configured entry routes and Kubernetes NetworkPolicy coverage',
-                          icon: Shield,
-                        },
-                        {
-                          id: 'traffic' as ArchLens,
-                          label: 'Traffic',
-                          desc: graph?.trafficActive
-                            ? 'Scale live links by volume, errors, and max p95 latency'
-                            : 'Shows live flow volume & errors when a traffic source is connected',
-                          icon: Activity,
-                        },
-                      ]
-                    ).map((opt) => {
-                      const Icon = opt.icon
-                      const isActive = activeLens === opt.id
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isActive}
-                          onClick={() => {
-                            setActiveLens(opt.id)
-                            setLensMenuOpen(false)
-                          }}
-                          className={clsx(
-                            'w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors',
-                            isActive
-                              ? 'bg-skyhook-600/12 text-theme-text-primary'
-                              : 'hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary',
-                          )}
-                        >
-                          <Icon
-                            className={clsx(
-                              'w-3.5 h-3.5 mt-0.5 shrink-0',
-                              isActive ? 'text-accent-text' : 'text-theme-text-tertiary',
-                            )}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-theme-text-primary">
-                                {opt.label}
-                              </span>
-                              {isActive && <Check className="w-3.5 h-3.5 text-accent-text shrink-0" />}
-                            </div>
-                            <div className="text-[10px] text-theme-text-tertiary leading-snug mt-0.5">
-                              {opt.desc}
-                            </div>
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
+              <SelectMenu
+                ariaLabel="Architecture overlay lens"
+                value={displayMode === 'graph' ? activeLens : 'structure'}
+                options={lensOptions}
+                onChange={(next) => {
+                  const chosen =
+                    next === 'health' || next === 'policy' || next === 'traffic' ? next : 'structure'
+                  setActiveLens(chosen, { openDiagram: displayMode !== 'graph' && chosen !== 'structure' })
+                }}
+                className="w-[10.5rem] shrink-0"
+              />
             </>
           )}
 
@@ -3204,13 +3219,13 @@ export function ArchitectureCanvas({
               {lensOverlay.summaryParts.join(' · ')}
             </span>
             {lensOverlay.caveat && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+              <span className={clsx('inline-flex items-center gap-1 text-[11px]', toneTextClass('degraded'))}>
                 <AlertTriangle className="w-3 h-3 shrink-0" />
                 {lensOverlay.caveat}
               </span>
             )}
-            {wantsSignals && isFetching && (
-              <span className="text-[10px] text-theme-text-tertiary">Updating signals…</span>
+            {wantsSignals && signalsFetching && graph?.coverage?.signalsIncluded && (
+              <span className="text-[10px] text-theme-text-tertiary">Refreshing signals…</span>
             )}
           </div>
           <button
@@ -3626,36 +3641,60 @@ export function ArchitectureCanvas({
                   )}
 
                   {/* Kubernetes NetworkPolicy posture (Entry & Policy lens or when loaded) */}
-                  {(selectedNode.signals?.networkPolicy || (activeLens === 'policy' && selectedNode.layer !== 'entry' && selectedNode.layer !== 'external')) && (
+                  {(selectedNode.signals?.networkPolicy ||
+                    selectedNode.signals?.privileged ||
+                    selectedNode.signals?.hostNetwork ||
+                    (activeLens === 'policy' && selectedNode.layer !== 'entry' && selectedNode.layer !== 'external')) && (
                     <div className="rounded-lg bg-theme-well border border-theme-border p-2.5 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-theme-text-primary">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-theme-text-primary flex-wrap">
                         <span className="inline-flex items-center gap-1.5">
-                          <Shield className="w-3.5 h-3.5 text-emerald-500" />
+                          <Shield className="w-3.5 h-3.5 text-theme-text-secondary" />
                           Kubernetes NetworkPolicy
                         </span>
-                        {selectedNode.signals?.privileged && (
-                          <Badge severity="error" size="sm">Privileged</Badge>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {selectedNode.signals?.privileged && (
+                            <Badge severity="error" size="sm">Privileged</Badge>
+                          )}
+                          {selectedNode.signals?.hostNetwork && (
+                            <Badge severity="warning" size="sm">Host network</Badge>
+                          )}
+                        </div>
                       </div>
-                      {!graph?.coverage?.networkPoliciesComplete ? (
+                      {!signalsSupported ? (
+                        <div className="text-[11px] text-theme-text-tertiary">
+                          Upgrade Radar on this cluster to inspect Kubernetes NetworkPolicy coverage.
+                        </div>
+                      ) : !graph?.coverage?.signalsIncluded ? (
+                        <div className="text-[11px] text-theme-text-tertiary">
+                          {signalsFetching ? 'Loading NetworkPolicy signals…' : 'NetworkPolicy signals unavailable.'}
+                        </div>
+                      ) : !graph?.coverage?.podsComplete ? (
+                        <div className="text-[11px] text-theme-text-tertiary">
+                          Pod visibility is restricted or incomplete — NetworkPolicy and container posture signals are withheld.
+                        </div>
+                      ) : !graph?.coverage?.networkPoliciesComplete ? (
                         <div className="text-[11px] text-theme-text-tertiary">
                           NetworkPolicy visibility is restricted or still syncing for this scope.
                         </div>
+                      ) : selectedNode.signals?.hostNetwork && !selectedNode.signals?.networkPolicy ? (
+                        <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
+                          Uses hostNetwork — core Kubernetes NetworkPolicies do not apply to host-networked pods.
+                        </div>
                       ) : !selectedNode.signals?.networkPolicy ? (
                         <div className="text-[11px] text-theme-text-tertiary">
-                          No running pods to evaluate core NetworkPolicy selectors against.
+                          No live non-hostNetwork pods to evaluate core NetworkPolicy selectors against.
                         </div>
                       ) : (selectedNode.signals.networkPolicy.policyNames?.length ?? 0) > 0 ? (
                         <div className="space-y-1">
                           <div className="text-[11px] text-theme-text-secondary">
                             {selectedNode.signals.networkPolicy.ingressIsolated &&
                             selectedNode.signals.networkPolicy.egressIsolated
-                              ? 'Ingress and egress isolated by core NetworkPolicy'
+                              ? 'Selected by core NetworkPolicy (Ingress and Egress policyTypes)'
                               : selectedNode.signals.networkPolicy.ingressIsolated
-                                ? 'Ingress isolated by core NetworkPolicy'
-                                : 'Egress isolated by core NetworkPolicy'}
+                                ? 'Selected by core NetworkPolicy (Ingress policyType)'
+                                : 'Selected by core NetworkPolicy (Egress policyType)'}
                             {selectedNode.signals.networkPolicy.mixedReplicas
-                              ? ' (selection differs across replicas)'
+                              ? ' — selection differs across replicas'
                               : ''}
                           </div>
                           <div className="flex flex-wrap gap-1 pt-0.5">
@@ -3675,13 +3714,13 @@ export function ArchitectureCanvas({
                           </div>
                         </div>
                       ) : (
-                        <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                          No matching core Kubernetes NetworkPolicy on running pods.
+                        <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
+                          No matching core Kubernetes NetworkPolicy on live pods.
                         </div>
                       )}
                       {graph?.coverage?.cniPoliciesPresent && (
                         <div className="text-[10px] text-theme-text-tertiary">
-                          Cilium or Calico policies are also installed and may enforce additional rules.
+                          Cilium or Calico policy CRDs are detected on this cluster and may enforce additional rules.
                         </div>
                       )}
                     </div>

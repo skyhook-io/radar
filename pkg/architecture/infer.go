@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -176,8 +177,11 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				}
 			}
 		}
+		// Scan command + args as one continuous argv sequence so a bind flag at the
+		// end of command (e.g. command: ["app", "--bind"], args: ["redis:6379"]) skips
+		// the bound listen address in args.
+		prevBindFlag := false
 		scanTokens := func(tokens []string, label string) {
-			prevBindFlag := false
 			for _, tok := range tokens {
 				lower := strings.ToLower(strings.TrimSpace(tok))
 				if lower == "" {
@@ -360,6 +364,23 @@ func isKnownExternalServiceHost(host string) bool {
 	return false
 }
 
+// isValidExplicitExternalName validates an explicit Kubernetes ExternalName Service target.
+// Unlike heuristic env/ConfigMap extraction, ExternalName is an operator-declared DNS alias
+// so valid private/internal DNS names (e.g. db.corp.internal, *.ec2.internal) are preserved.
+func isValidExplicitExternalName(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || strings.ContainsAny(h, " \t\n/\\:@") {
+		return false
+	}
+	if h == "localhost" {
+		return false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return !ip.IsLoopback() && !ip.IsUnspecified()
+	}
+	return len(h) <= 253
+}
+
 func isValidExternalHost(host string, selfHosts map[string]bool, clusterNS map[string]bool) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" || !strings.Contains(h, ".") {
@@ -514,22 +535,76 @@ type cloudResourceEnvMatch struct {
 // extractExternalEnvHints inspects container env var NAMES (never reading Secret
 // values or copying raw values/secret keys into evidence) to produce:
 //   - cloudLinks: unambiguous managed cloud resource env vars (SQS, SNS, Pub/Sub,
-//     BigQuery, DynamoDB, GCS, and S3 only when no custom S3/MinIO endpoint is set)
+//     BigQuery, DynamoDB, GCS, and S3 only when no custom endpoint/emulator is set)
 //   - hints: Inspector-only SaaS/SDK credential hints (Stripe, OpenAI, Sentry, etc.)
-func extractExternalEnvHints(w WorkloadInput) (cloudLinks []cloudResourceEnvMatch, hints []ExternalHint) {
-	hasCustomS3Endpoint := false
+func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]string) (cloudLinks []cloudResourceEnvMatch, hints []ExternalHint) {
+	var (
+		hasCustomAWSEndpoint    bool
+		hasCustomS3Endpoint     bool
+		hasCustomSQSEndpoint    bool
+		hasCustomSNSEndpoint    bool
+		hasCustomDynamoEndpoint bool
+		hasCustomKinesisEndpt   bool
+		hasGCSEmulator          bool
+		hasPubSubEmulator       bool
+		hasBigQueryEmulator     bool
+	)
+	checkOverrideName := func(rawName string) {
+		u := strings.ToUpper(strings.TrimSpace(rawName))
+		switch {
+		case u == "AWS_ENDPOINT_URL":
+			hasCustomAWSEndpoint = true
+		case u == "S3_ENDPOINT" || u == "S3_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL_S3" || u == "AWS_S3_ENDPOINT" || strings.HasPrefix(u, "MINIO_"):
+			hasCustomS3Endpoint = true
+		case u == "SQS_ENDPOINT" || u == "SQS_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL_SQS":
+			hasCustomSQSEndpoint = true
+		case u == "SNS_ENDPOINT" || u == "SNS_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL_SNS":
+			hasCustomSNSEndpoint = true
+		case u == "DYNAMODB_ENDPOINT" || u == "DYNAMODB_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL_DYNAMODB":
+			hasCustomDynamoEndpoint = true
+		case u == "KINESIS_ENDPOINT" || u == "KINESIS_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL_KINESIS":
+			hasCustomKinesisEndpt = true
+		case u == "STORAGE_EMULATOR_HOST" || u == "GCS_EMULATOR_HOST":
+			hasGCSEmulator = true
+		case u == "PUBSUB_EMULATOR_HOST":
+			hasPubSubEmulator = true
+		case u == "BIGQUERY_EMULATOR_HOST":
+			hasBigQueryEmulator = true
+		}
+	}
 	for _, c := range w.Containers {
 		if isSidecarContainer(c) {
 			continue
 		}
 		for _, e := range c.Env {
-			u := strings.ToUpper(strings.TrimSpace(e.Name))
-			if u == "S3_ENDPOINT" || u == "S3_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL" ||
-				u == "AWS_ENDPOINT_URL_S3" || u == "AWS_S3_ENDPOINT" || strings.HasPrefix(u, "MINIO_") {
-				hasCustomS3Endpoint = true
-				break
+			checkOverrideName(e.Name)
+		}
+		for _, cmName := range c.EnvFromConfigMaps {
+			if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
+				for k := range cm {
+					checkOverrideName(k)
+				}
 			}
 		}
+	}
+
+	// If an explicit literal or ConfigMap URL value points to a non-matching/local host
+	// (e.g. SQS_QUEUE_URL=http://localstack:4566/...), the explicit host wins over the env name.
+	explicitNonCloudURL := func(e EnvInput, expectedSuffix string) bool {
+		val := strings.TrimSpace(e.Value)
+		if val == "" && e.ConfigMapRef != "" && e.ConfigMapKey != "" {
+			if cm := configMaps[w.Namespace+"/"+e.ConfigMapRef]; cm != nil {
+				val = strings.TrimSpace(cm[e.ConfigMapKey])
+			}
+		}
+		if val == "" || !strings.Contains(val, "://") {
+			return false
+		}
+		if u, err := url.Parse(val); err == nil && u.Hostname() != "" {
+			h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+			return !strings.HasSuffix(h, expectedSuffix)
+		}
+		return false
 	}
 
 	seenCloud := map[string]bool{}
@@ -566,23 +641,27 @@ func extractExternalEnvHints(w WorkloadInput) (cloudLinks []cloudResourceEnvMatc
 			if u == "" {
 				continue
 			}
-			// High-precision managed cloud resource env vars (never values)
+			// High-precision managed cloud resource env vars (never secret values)
 			switch {
-			case u == "SQS_QUEUE_URL" || u == "SQS_QUEUE_NAME" || u == "AWS_SQS_QUEUE_URL" || u == "AWS_SQS_QUEUE_NAME":
-				addCloud("sqs.amazonaws.com", "AWS SQS", e.Name)
-			case u == "SNS_TOPIC_ARN" || u == "AWS_SNS_TOPIC_ARN":
-				addCloud("sns.amazonaws.com", "AWS SNS", e.Name)
-			case u == "DYNAMODB_TABLE" || u == "DYNAMODB_TABLE_NAME" || u == "AWS_DYNAMODB_TABLE":
+			case !hasCustomAWSEndpoint && !hasCustomSQSEndpoint && (u == "SQS_QUEUE_URL" || u == "SQS_QUEUE_NAME" || u == "AWS_SQS_QUEUE_URL" || u == "AWS_SQS_QUEUE_NAME"):
+				if !explicitNonCloudURL(e, ".amazonaws.com") {
+					addCloud("sqs.amazonaws.com", "AWS SQS", e.Name)
+				}
+			case !hasCustomAWSEndpoint && !hasCustomSNSEndpoint && (u == "SNS_TOPIC_ARN" || u == "AWS_SNS_TOPIC_ARN"):
+				if !explicitNonCloudURL(e, ".amazonaws.com") {
+					addCloud("sns.amazonaws.com", "AWS SNS", e.Name)
+				}
+			case !hasCustomAWSEndpoint && !hasCustomDynamoEndpoint && (u == "DYNAMODB_TABLE" || u == "DYNAMODB_TABLE_NAME" || u == "AWS_DYNAMODB_TABLE"):
 				addCloud("dynamodb.amazonaws.com", "AWS DynamoDB", e.Name)
-			case u == "KINESIS_STREAM_NAME" || u == "AWS_KINESIS_STREAM":
+			case !hasCustomAWSEndpoint && !hasCustomKinesisEndpt && (u == "KINESIS_STREAM_NAME" || u == "AWS_KINESIS_STREAM"):
 				addCloud("kinesis.amazonaws.com", "AWS Kinesis", e.Name)
-			case !hasCustomS3Endpoint && (u == "S3_BUCKET" || u == "S3_BUCKET_NAME" || u == "AWS_S3_BUCKET" || u == "AWS_S3_BUCKET_NAME"):
+			case !hasCustomAWSEndpoint && !hasCustomS3Endpoint && (u == "S3_BUCKET" || u == "S3_BUCKET_NAME" || u == "AWS_S3_BUCKET" || u == "AWS_S3_BUCKET_NAME"):
 				addCloud("s3.amazonaws.com", "AWS S3", e.Name)
-			case u == "GCS_BUCKET" || u == "GCS_BUCKET_NAME" || u == "GOOGLE_CLOUD_STORAGE_BUCKET":
+			case !hasGCSEmulator && (u == "GCS_BUCKET" || u == "GCS_BUCKET_NAME" || u == "GOOGLE_CLOUD_STORAGE_BUCKET"):
 				addCloud("storage.googleapis.com", "Google Cloud Storage", e.Name)
-			case u == "PUBSUB_TOPIC" || u == "PUBSUB_SUBSCRIPTION" || u == "GCP_PUBSUB_TOPIC" || u == "GOOGLE_PUBSUB_TOPIC":
+			case !hasPubSubEmulator && (u == "PUBSUB_TOPIC" || u == "PUBSUB_SUBSCRIPTION" || u == "GCP_PUBSUB_TOPIC" || u == "GOOGLE_PUBSUB_TOPIC"):
 				addCloud("pubsub.googleapis.com", "GCP Pub/Sub", e.Name)
-			case u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET":
+			case !hasBigQueryEmulator && (u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET"):
 				addCloud("bigquery.googleapis.com", "Google BigQuery", e.Name)
 			// Inspector-only SaaS credential/SDK hints (exact names, no Structure canvas clutter)
 			case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET":
@@ -615,15 +694,18 @@ func extractExternalEnvHints(w WorkloadInput) (cloudLinks []cloudResourceEnvMatc
 	return cloudLinks, hints
 }
 
-// matchServiceEntry checks whether a raw external host matches an Istio ServiceEntry
-// visible to srcNS (respecting spec.exportTo).
-func matchServiceEntry(rawHost, srcNS string, entries []ServiceEntryInput) (ServiceEntryInput, bool) {
+// matchServiceEntry checks whether a raw external host (and port, when declared)
+// matches an Istio ServiceEntry visible to srcNS (respecting spec.exportTo).
+func matchServiceEntry(rawHost string, port int, srcNS string, entries []ServiceEntryInput) (ServiceEntryInput, bool) {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
 	if h == "" || len(entries) == 0 {
 		return ServiceEntryInput{}, false
 	}
 	for _, se := range entries {
 		if !serviceEntryVisibleTo(se, srcNS) {
+			continue
+		}
+		if port > 0 && len(se.Ports) > 0 && !slices.Contains(se.Ports, port) {
 			continue
 		}
 		for _, pattern := range se.Hosts {
@@ -643,6 +725,23 @@ func matchServiceEntry(rawHost, srcNS string, entries []ServiceEntryInput) (Serv
 		}
 	}
 	return ServiceEntryInput{}, false
+}
+
+// IsAllowedKEDAConsumerTrigger returns true only for KEDA scaler types where the
+// scaled workload actually consumes from the trigger target (queues, brokers, caches,
+// datastores) — never metrics/observability scalers like prometheus/loki/datadog.
+func IsAllowedKEDAConsumerTrigger(triggerType string) bool {
+	switch strings.ToLower(strings.TrimSpace(triggerType)) {
+	case "kafka", "rabbitmq",
+		"redis", "redis-cluster", "redis-sentinel", "redis-streams",
+		"aws-sqs-queue", "aws-kinesis-stream",
+		"gcp-pubsub", "azure-queue", "azure-servicebus",
+		"nats-jetstream", "stan",
+		"postgresql", "mysql", "mongodb":
+		return true
+	default:
+		return false
+	}
 }
 
 func serviceEntryVisibleTo(se ServiceEntryInput, srcNS string) bool {

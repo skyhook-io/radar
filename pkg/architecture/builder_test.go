@@ -733,7 +733,8 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				Containers: []ContainerInput{{
 					Name:    "api",
 					Image:   "acme/api:v1",
-					Command: []string{"/bin/app", "--listen", "0.0.0.0:8080", "--upstream=http://db-alias:5432", "http://$DYNAMIC_HOST:9000"},
+					Command: []string{"/bin/app", "--listen", "0.0.0.0:8080", "--upstream=http://db-alias:5432", "http://$DYNAMIC_HOST:9000", "--bind"},
+					Args:    []string{"redis:6379"},
 					Env: []EnvInput{
 						{Name: "SQS_QUEUE_URL", Value: "https://sqs.us-east-1.amazonaws.com/123/orders"},
 						{Name: "S3_BUCKET", Value: "prod-invoices"},
@@ -742,9 +743,9 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 					},
 				}},
 				Signals: &NodeSignals{
-					ActiveFaultPods: 1,
-					RecentChange:    &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "Image updated to v1", EventType: "update"},
-					NetworkPolicy:   &NetPolPosture{IngressIsolated: true, PolicyNames: []string{"allow-ingress"}},
+					UnhealthyPods: 1,
+					RecentChange:  &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "Image updated to v1", EventType: "update"},
+					NetworkPolicy: &NetPolPosture{IngressIsolated: true, PolicyNames: []string{"allow-ingress"}},
 				},
 			},
 			{
@@ -756,11 +757,14 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				DesiredReplicas: 1,
 				Status:          "healthy",
 				Containers: []ContainerInput{{
-					Name:  "up",
-					Image: "acme/up:v1",
+					Name:              "up",
+					Image:             "acme/up:v1",
+					EnvFromConfigMaps: []string{"s3-override-cm"},
 					Env: []EnvInput{
-						{Name: "S3_ENDPOINT", Value: "http://minio.app.svc.cluster.local:9000"},
 						{Name: "S3_BUCKET", Value: "local-bucket"},
+						{Name: "SQS_QUEUE_URL", Value: "http://localstack.app.svc.cluster.local:4566/000/orders"},
+						{Name: "PUBSUB_EMULATOR_HOST", Value: "pubsub-emu:8085"},
+						{Name: "PUBSUB_TOPIC", Value: "events"},
 					},
 				}},
 			},
@@ -795,8 +799,12 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				Containers:      []ContainerInput{{Name: "w", Image: "acme/worker:v2"}},
 			},
 		},
+		ConfigMaps: map[string]map[string]string{
+			"app/s3-override-cm": {"AWS_ENDPOINT_URL_S3": "http://minio.app.svc.cluster.local:9000"},
+		},
 		Services: []ServiceInput{
 			{Namespace: "app", Name: "db-alias", Type: "ExternalName", ExternalName: "orders.abc.us-east-1.rds.amazonaws.com", Ports: []ServicePortInput{{Port: 5432}}},
+			{Namespace: "app", Name: "corp-alias", Type: "ExternalName", ExternalName: "db.corp.internal", Ports: []ServicePortInput{{Port: 5432}}},
 			{Namespace: "app", Name: "route-alias", Type: "ExternalName", ExternalName: "db-alias.app.svc.cluster.local"},
 			{Namespace: "app", Name: "cycle-a", Type: "ExternalName", ExternalName: "cycle-b.app.svc.cluster.local"},
 			{Namespace: "app", Name: "cycle-b", Type: "ExternalName", ExternalName: "cycle-a.app.svc.cluster.local"},
@@ -804,16 +812,22 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 		},
 		Entries: []EntryInput{
 			{Kind: "Ingress", Namespace: "app", Name: "ext-ing", Hosts: []string{"db.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "route-alias", Port: 5432}}},
+			{Kind: "Ingress", Namespace: "app", Name: "corp-ing", Hosts: []string{"corp.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "corp-alias", Port: 5432}}},
 		},
 		KEDATriggers: []KEDATriggerInput{
 			// Targets apps/Deployment/app/worker — must NOT match argoproj.io/Rollout/app/worker.
 			{ScaledObjectName: "worker-redis", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "redis", Address: "redis.app.svc.cluster.local:6379"},
 			{ScaledObjectName: "worker-sqs", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "aws-sqs-queue"},
+			// Metrics scalers like prometheus MUST NOT create workload dependency edges.
+			{ScaledObjectName: "worker-prom", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "prometheus", Address: "prom.monitoring.example.net:9090"},
 		},
 		ServiceEntries: []ServiceEntryInput{
-			{Namespace: "app", Name: "stripe-egress", Hosts: []string{"*.stripe.com"}, ExportTo: []string{"."}},
-			{Namespace: "other", Name: "hidden-se", Hosts: []string{"*.stripe.com"}, ExportTo: []string{"."}},
+			{Namespace: "app", Name: "stripe-wrong-port", Hosts: []string{"*.stripe.com"}, Ports: []int{8443}, ExportTo: []string{"."}},
+			{Namespace: "app", Name: "stripe-egress", Hosts: []string{"*.stripe.com"}, Ports: []int{443}, ExportTo: []string{"."}},
+			{Namespace: "other", Name: "hidden-se", Hosts: []string{"*.stripe.com"}, Ports: []int{443}, ExportTo: []string{"."}},
 		},
+		SignalsIncluded:         true,
+		PodsComplete:            true,
 		NetworkPoliciesComplete: true,
 	})
 
@@ -822,28 +836,45 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	if ingEdge == nil || ingEdge.Kind != EdgeConfig {
 		t.Fatalf("expected Ingress -> ExternalName chain -> AWS RDS EdgeConfig, got %+v", ingEdge)
 	}
+	// Explicit private DNS ExternalName target (db.corp.internal) is preserved.
+	corpEdge := findEdge(extGraph, "corp.example.com", "corp.internal")
+	if corpEdge == nil || corpEdge.Kind != EdgeConfig {
+		t.Fatalf("expected Ingress -> ExternalName private DNS db.corp.internal EdgeConfig, got %+v", corpEdge)
+	}
 	// ExternalName route readiness stays unknown (neutral), never falsely healthy.
 	for _, n := range extGraph.Nodes {
-		if n.Name == "db.example.com" && n.Status == "healthy" {
+		if (n.Name == "db.example.com" || n.Name == "corp.example.com") && n.Status == "healthy" {
 			t.Fatalf("expected ExternalName-only Ingress status to stay neutral (unknown readiness), got healthy")
 		}
 	}
-	// Container Command resolved --upstream=http://db-alias:5432 -> AWS RDS, skipping 0.0.0.0 and $DYNAMIC_HOST.
+	// Container Command resolved --upstream=http://db-alias:5432 -> AWS RDS,
+	// skipping 0.0.0.0, $DYNAMIC_HOST, AND redis:6379 across command--bind -> args continuity.
 	cmdEdge := findEdge(extGraph, "api", "AWS RDS")
 	if cmdEdge == nil || !strings.Contains(strings.Join(cmdEdge.Evidence, ";"), "Container command") {
 		t.Fatalf("expected Container command edge api -> AWS RDS, got %+v", cmdEdge)
 	}
-	// Cloud resource links + MinIO suppression: api -> AWS S3 & AWS SQS, minio-uploader NOT -> AWS S3.
+	if bogusBindEdge := findEdge(extGraph, "api", "redis"); bogusBindEdge != nil {
+		t.Fatalf("expected --bind at end of command to suppress redis:6379 in args, got %+v", bogusBindEdge)
+	}
+	// Cloud resource links + envFrom/emulator/LocalStack suppression:
 	if e := findEdge(extGraph, "api", "AWS S3"); e == nil {
 		t.Fatalf("expected api -> AWS S3 from S3_BUCKET")
 	}
 	if e := findEdge(extGraph, "minio-uploader", "AWS S3"); e != nil {
-		t.Fatalf("expected minio-uploader with S3_ENDPOINT NOT to link to AWS S3, got %+v", e)
+		t.Fatalf("expected minio-uploader with envFrom AWS_ENDPOINT_URL_S3 NOT to link to AWS S3, got %+v", e)
 	}
-	// Stripe URL edge carries ServiceEntry declaration evidence while remaining EdgeInferred.
+	if e := findEdge(extGraph, "minio-uploader", "AWS SQS"); e != nil {
+		t.Fatalf("expected minio-uploader with LocalStack SQS_QUEUE_URL NOT to link to AWS SQS, got %+v", e)
+	}
+	if e := findEdge(extGraph, "minio-uploader", "GCP Pub/Sub"); e != nil {
+		t.Fatalf("expected minio-uploader with PUBSUB_EMULATOR_HOST NOT to link to GCP Pub/Sub, got %+v", e)
+	}
+	// Stripe URL edge matches port-443 ServiceEntry (not 8443 stripe-wrong-port) while remaining EdgeInferred.
 	stripeEdge := findEdge(extGraph, "api", "Stripe")
-	if stripeEdge == nil || stripeEdge.Kind != EdgeInferred || !strings.Contains(strings.Join(stripeEdge.Evidence, ";"), "ServiceEntry app/stripe-egress") {
-		t.Fatalf("expected Stripe EdgeInferred with ServiceEntry declaration evidence, got %+v", stripeEdge)
+	if stripeEdge == nil || stripeEdge.Kind != EdgeInferred ||
+		!strings.Contains(strings.Join(stripeEdge.Evidence, ";"), "ServiceEntry app/stripe-egress") ||
+		strings.Contains(strings.Join(stripeEdge.Evidence, ";"), "stripe-wrong-port") {
+		t.Fatalf("expected Stripe EdgeInferred with port-443 ServiceEntry app/stripe-egress only, got %+v", stripeEdge)
 	}
 	// Inspector hints present on api without leaking SecretKey.
 	var apiNode *Node
@@ -856,10 +887,10 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	if apiNode == nil || len(apiNode.ExternalHints) == 0 || apiNode.ExternalHints[0].Provider != "Stripe" {
 		t.Fatalf("expected Stripe ExternalHint on api node, got %+v", apiNode)
 	}
-	if apiNode.Signals == nil || apiNode.Signals.ActiveFaultPods != 1 || apiNode.Signals.NetworkPolicy == nil || !apiNode.Signals.NetworkPolicy.IngressIsolated {
+	if apiNode.Signals == nil || apiNode.Signals.UnhealthyPods != 1 || apiNode.Signals.NetworkPolicy == nil || !apiNode.Signals.NetworkPolicy.IngressIsolated {
 		t.Fatalf("expected NodeSignals propagated to api node, got %+v", apiNode.Signals)
 	}
-	// KEDA ScaledObject wired apps/Deployment/worker -> redis & AWS SQS, NOT argoproj.io/Rollout/worker.
+	// KEDA ScaledObject wired apps/Deployment/worker -> redis & AWS SQS, NOT Rollout and NOT prometheus.
 	kedaRedis := findEdge(extGraph, "worker", "redis")
 	if kedaRedis == nil || kedaRedis.Kind != EdgeInferred || !strings.Contains(kedaRedis.Source, "/Deployment/worker") {
 		t.Fatalf("expected KEDA ScaledObject Deployment/worker -> redis, got %+v", kedaRedis)
@@ -867,10 +898,22 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	if kedaSQS := findEdge(extGraph, "worker", "AWS SQS"); kedaSQS == nil || !strings.Contains(kedaSQS.Source, "/Deployment/worker") {
 		t.Fatalf("expected KEDA ScaledObject Deployment/worker -> AWS SQS, got %+v", kedaSQS)
 	}
+	if kedaProm := findEdge(extGraph, "worker", "example.net"); kedaProm != nil {
+		t.Fatalf("KEDA prometheus metrics scaler must not create workload dependency edge: %+v", kedaProm)
+	}
 	for _, e := range extGraph.Edges {
 		if strings.Contains(e.Source, "/Rollout/worker") {
 			t.Fatalf("KEDA ScaledObject targeting apps/Deployment must not wire argoproj.io/Rollout: %+v", e)
 		}
+	}
+
+	// MergeNodeSignals parses RFC3339 timestamps cleanly even with different timezone offsets.
+	merged := MergeNodeSignals(
+		&NodeSignals{RecentChange: &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "older"}},
+		&NodeSignals{RecentChange: &RecentChangeInfo{Timestamp: "2026-12-13T12:30:00+02:00", Summary: "newer"}},
+	)
+	if merged.RecentChange.Summary != "newer" {
+		t.Fatalf("expected RFC3339 timestamp comparison to pick newer change, got %+v", merged.RecentChange)
 	}
 }
 

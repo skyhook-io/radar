@@ -41,10 +41,12 @@ export interface ArchNetPolPosture {
 }
 
 export interface ArchNodeSignals {
-  activeFaultPods?: number
+  unhealthyPods?: number
+  degradedPods?: number
   recentChange?: ArchRecentChange
   networkPolicy?: ArchNetPolPosture
   privileged?: boolean
+  hostNetwork?: boolean
 }
 
 export interface ArchNode {
@@ -167,9 +169,13 @@ export interface ArchCoverage {
   trafficStatus: 'active' | 'none' | 'not_connected' | 'error' | 'truncated' | string
   truncatedFlows?: boolean
   partialReasons?: string[]
+  signalsIncluded?: boolean
+  podsComplete?: boolean
   networkPoliciesComplete?: boolean
   cniPoliciesPresent?: boolean
+  changesAvailable?: boolean
   changesSaturated?: boolean
+  changesCapped?: boolean
   changesHistoryIncomplete?: boolean
 }
 

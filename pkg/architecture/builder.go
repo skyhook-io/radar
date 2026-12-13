@@ -9,8 +9,10 @@ import (
 )
 
 type edgeAcc struct {
-	edge Edge
-	ev   map[string]bool
+	edge          Edge
+	ev            map[string]bool
+	obsEvCount    int
+	staticEvCount int
 }
 
 // Build runs the 4-stage heuristic pipeline on a cluster Snapshot and returns
@@ -535,7 +537,8 @@ func Build(snap Snapshot) *Graph {
 
 	// 1d. Create Entry nodes for Ingresses, Gateways, HTTPRoutes, LoadBalancer Services,
 	// and index ExternalName Services BEFORE routes so route backends resolve cleanly.
-	const maxEdgeEvidence = 8
+	const maxObsEdgeEvidence = 4
+	const maxStaticEdgeEvidence = 4
 	edgesMap := make(map[string]*edgeAcc)
 	addEdge := func(src, dst string, kind EdgeKind, protocol string, port int, evidence string, obs *ObservedEdgeMetrics) {
 		if src == "" || dst == "" || src == dst {
@@ -570,9 +573,19 @@ func Build(snap Snapshot) *Graph {
 		if acc.edge.Port == 0 && port > 0 {
 			acc.edge.Port = port
 		}
-		if evidence != "" && !acc.ev[evidence] && len(acc.edge.Evidence) < maxEdgeEvidence {
-			acc.ev[evidence] = true
-			acc.edge.Evidence = append(acc.edge.Evidence, evidence)
+		// Keep separate evidence budgets for observed vs. static/declaration evidence so
+		// noisy multi-flow observations never evict ServiceEntry or config explanations.
+		if evidence != "" && !acc.ev[evidence] {
+			isObsEv := obs != nil
+			if isObsEv && acc.obsEvCount < maxObsEdgeEvidence {
+				acc.ev[evidence] = true
+				acc.obsEvCount++
+				acc.edge.Evidence = append(acc.edge.Evidence, evidence)
+			} else if !isObsEv && acc.staticEvCount < maxStaticEdgeEvidence {
+				acc.ev[evidence] = true
+				acc.staticEvCount++
+				acc.edge.Evidence = append(acc.edge.Evidence, evidence)
+			}
 		}
 		if obs != nil {
 			if acc.edge.Observed == nil {
@@ -654,8 +667,9 @@ func Build(snap Snapshot) *Graph {
 				}
 				break
 			}
-			// External DNS host — only create an External node if it's a valid external host.
-			if isValidExternalHost(targetHost, nil, clusterNS) {
+			// Explicit ExternalName DNS target: preserve valid private/internal DNS hosts
+			// (e.g. db.corp.internal, *.ec2.internal) while keeping readiness unknown.
+			if isValidExplicitExternalName(targetHost) {
 				extID := ensureExternalNode(targetHost, firstPort(svc.Ports), fmt.Sprintf("Kubernetes ExternalName Service (%s/%s -> %s)", svc.Namespace, svc.Name, targetHost))
 				externalNameResolvedHost[startKey] = targetHost
 				serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], extID)
@@ -1004,7 +1018,7 @@ func Build(snap Snapshot) *Graph {
 			}
 		}
 		if f.DestKind == "External" && f.DestName != "" {
-			if se, matched := matchServiceEntry(f.DestName, f.SourceNamespace, snap.ServiceEntries); matched {
+			if se, matched := matchServiceEntry(f.DestName, f.Port, f.SourceNamespace, snap.ServiceEntries); matched {
 				addEdge(srcID, dstID, EdgeObserved, proto, f.Port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
 			}
 		}
@@ -1087,7 +1101,16 @@ func Build(snap Snapshot) *Graph {
 					}
 					addEdge(srcID, extID, EdgeInferred, proto, cand.port, ev, nil)
 					// Declaration confirmation via Istio ServiceEntry (keeps EdgeInferred confidence honest).
-					if se, matched := matchServiceEntry(cand.host, w.Namespace, snap.ServiceEntries); matched {
+					sePort := cand.port
+					if sePort == 0 {
+						switch strings.ToLower(cand.scheme) {
+						case "https":
+							sePort = 443
+						case "http":
+							sePort = 80
+						}
+					}
+					if se, matched := matchServiceEntry(cand.host, sePort, w.Namespace, snap.ServiceEntries); matched {
 						addEdge(srcID, extID, EdgeInferred, proto, cand.port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
 					}
 				}
@@ -1095,7 +1118,7 @@ func Build(snap Snapshot) *Graph {
 
 			// 3a-ii. Cloud managed-resource env names (graph links) + SaaS credential env names (Inspector hints).
 			if srcNode.Layer != LayerPlatform {
-				cloudLinks, hints := extractExternalEnvHints(w)
+				cloudLinks, hints := extractExternalEnvHints(w, snap.ConfigMaps)
 				for _, cl := range cloudLinks {
 					extID := ensureExternalNode(cl.canonicalHost, 443, fmt.Sprintf("Inferred from env %s on %s", cl.envName, srcNode.Name))
 					addEdge(srcID, extID, EdgeInferred, "HTTPS", 443, fmt.Sprintf("Env %s -> %s", cl.envName, cl.provider), nil)
@@ -1180,13 +1203,17 @@ func Build(snap Snapshot) *Graph {
 			grp := workloadGroupForKind(w.Kind)
 			workloadByGKN[grp+"/"+w.Kind+"/"+w.Namespace+"/"+w.Name] = nid
 			if w.Signals != nil {
-				n.Signals = mergeNodeSignals(n.Signals, w.Signals)
+				n.Signals = MergeNodeSignals(n.Signals, w.Signals)
 			}
 		}
 	}
 
-	// Stage 3c: KEDA ScaledObject autoscaling trigger relationships (strict group/kind/ns/name match).
+	// Stage 3c: KEDA ScaledObject autoscaling trigger relationships (strict group/kind/ns/name match,
+	// workload-consuming scalers only — never metrics/observability scalers).
 	for _, kt := range snap.KEDATriggers {
+		if !IsAllowedKEDAConsumerTrigger(kt.TriggerType) {
+			continue
+		}
 		targetID := workloadByGKN[kt.TargetGroup+"/"+kt.TargetKind+"/"+kt.Namespace+"/"+kt.TargetName]
 		if targetID == "" {
 			continue
@@ -1338,9 +1365,13 @@ func Build(snap Snapshot) *Graph {
 			TrafficStatus:            trafficStatus,
 			TruncatedFlows:           snap.TruncatedFlows,
 			PartialReasons:           snap.PartialReasons,
+			SignalsIncluded:          snap.SignalsIncluded,
+			PodsComplete:             snap.PodsComplete,
 			NetworkPoliciesComplete:  snap.NetworkPoliciesComplete,
 			CNIPoliciesPresent:       snap.CNIPoliciesPresent,
+			ChangesAvailable:         snap.ChangesAvailable,
 			ChangesSaturated:         snap.ChangesSaturated,
+			ChangesCapped:            snap.ChangesCapped,
 			ChangesHistoryIncomplete: snap.ChangesHistoryIncomplete,
 		},
 		Stats:       stats,
@@ -2103,7 +2134,19 @@ func workloadGroupForKind(kind string) string {
 	}
 }
 
-func mergeNodeSignals(dst, src *NodeSignals) *NodeSignals {
+func isNewerTimestamp(candidate, current string) bool {
+	tc, errC := time.Parse(time.RFC3339Nano, candidate)
+	tu, errU := time.Parse(time.RFC3339Nano, current)
+	if errC == nil && errU == nil {
+		return tc.After(tu)
+	}
+	return candidate > current
+}
+
+// MergeNodeSignals merges src lens signals into dst (returning a newly allocated copy
+// when dst is nil) so multi-workload semantic Nodes and cached-graph overlays combine
+// pod health, security posture, NetworkPolicy selection, and latest meaningful change cleanly.
+func MergeNodeSignals(dst, src *NodeSignals) *NodeSignals {
 	if src == nil {
 		return dst
 	}
@@ -2120,9 +2163,11 @@ func mergeNodeSignals(dst, src *NodeSignals) *NodeSignals {
 		}
 		return &cp
 	}
-	dst.ActiveFaultPods += src.ActiveFaultPods
+	dst.UnhealthyPods += src.UnhealthyPods
+	dst.DegradedPods += src.DegradedPods
 	dst.Privileged = dst.Privileged || src.Privileged
-	if src.RecentChange != nil && (dst.RecentChange == nil || src.RecentChange.Timestamp > dst.RecentChange.Timestamp) {
+	dst.HostNetwork = dst.HostNetwork || src.HostNetwork
+	if src.RecentChange != nil && (dst.RecentChange == nil || isNewerTimestamp(src.RecentChange.Timestamp, dst.RecentChange.Timestamp)) {
 		rc := *src.RecentChange
 		dst.RecentChange = &rc
 	}

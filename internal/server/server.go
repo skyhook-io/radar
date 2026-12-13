@@ -1651,6 +1651,7 @@ func (s *Server) handleClusterInfo(w http.ResponseWriter, r *http.Request) {
 func advertisedFeatures() k8s.FeatureCapabilities {
 	return k8s.FeatureCapabilities{
 		Architecture:                 true,
+		ArchitectureSignals:          true,
 		ApplicationEvidence:          true,
 		DatadogAgentPresence:         true,
 		DatadogRightsizing:           true,

@@ -45,9 +45,13 @@ type GraphCoverage struct {
 	TrafficStatus            string   `json:"trafficStatus"` // active | none | not_connected | error | truncated
 	TruncatedFlows           bool     `json:"truncatedFlows,omitempty"`
 	PartialReasons           []string `json:"partialReasons,omitempty"`
+	SignalsIncluded          bool     `json:"signalsIncluded,omitempty"`
+	PodsComplete             bool     `json:"podsComplete,omitempty"`
 	NetworkPoliciesComplete  bool     `json:"networkPoliciesComplete,omitempty"`
 	CNIPoliciesPresent       bool     `json:"cniPoliciesPresent,omitempty"`
+	ChangesAvailable         bool     `json:"changesAvailable,omitempty"`
 	ChangesSaturated         bool     `json:"changesSaturated,omitempty"`
+	ChangesCapped            bool     `json:"changesCapped,omitempty"`
 	ChangesHistoryIncomplete bool     `json:"changesHistoryIncomplete,omitempty"`
 }
 
@@ -103,10 +107,12 @@ type ExternalHint struct {
 // NodeSignals carries opt-in lens signals (Health & Changes, Entry & Policy)
 // attached only when requested by authorized UI callers (never on MCP).
 type NodeSignals struct {
-	ActiveFaultPods int               `json:"activeFaultPods,omitempty"`
-	RecentChange    *RecentChangeInfo `json:"recentChange,omitempty"`
-	NetworkPolicy   *NetPolPosture    `json:"networkPolicy,omitempty"`
-	Privileged      bool              `json:"privileged,omitempty"`
+	UnhealthyPods int               `json:"unhealthyPods,omitempty"`
+	DegradedPods  int               `json:"degradedPods,omitempty"`
+	RecentChange  *RecentChangeInfo `json:"recentChange,omitempty"`
+	NetworkPolicy *NetPolPosture    `json:"networkPolicy,omitempty"`
+	Privileged    bool              `json:"privileged,omitempty"`
+	HostNetwork   bool              `json:"hostNetwork,omitempty"`
 }
 
 // RecentChangeInfo summarizes the most recent meaningful workload change in the window.
@@ -241,9 +247,13 @@ type Snapshot struct {
 	TrafficStatus            string // active | none | not_connected | error | truncated
 	TruncatedFlows           bool
 	PartialReasons           []string
+	SignalsIncluded          bool
+	PodsComplete             bool
 	NetworkPoliciesComplete  bool
 	CNIPoliciesPresent       bool
+	ChangesAvailable         bool
 	ChangesSaturated         bool
+	ChangesCapped            bool
 	ChangesHistoryIncomplete bool
 	// Overrides allow per-node layer or domain overrides (keyed by "ns/kind/name" or "ns/name").
 	LayerOverrides  map[string]Layer

@@ -532,6 +532,15 @@ export function formatRelativeAge(isoTimestamp: string, nowMs = Date.now()): str
   return `${Math.floor(diffHr / 24)}d ago`
 }
 
+export interface ComputeLensOptions {
+  nowMs?: number
+  signalsLoading?: boolean
+  signalsSupported?: boolean
+  signalsError?: boolean
+  /** True when the rendered diagram is a filtered/ego subset of the full scope. */
+  scopeFiltered?: boolean
+}
+
 /**
  * Pure client-side visual overlay for mutually-exclusive Architecture lenses.
  * Never mutates layout coordinates or triggers ELK reflow; returns null in default
@@ -542,91 +551,166 @@ export function computeLensOverlay(
   nodes: ArchNode[],
   edges: ArchEdge[],
   coverage?: ArchCoverage,
-  nowMs = Date.now(),
+  options?: ComputeLensOptions | number,
 ): ArchLensOverlay | null {
   if (lens === 'structure') return null
 
+  const opts: ComputeLensOptions = typeof options === 'number' ? { nowMs: options } : (options ?? {})
+  const nowMs = opts.nowMs ?? Date.now()
+  const scopeNoun = opts.scopeFiltered ? 'displayed components' : 'components'
+
   const nodeDeco = new Map<string, ArchLensNodeDecoration>()
   const edgeDeco = new Map<string, ArchLensEdgeDecoration>()
-  const byId = new Map(nodes.map((n) => [n.id, n]))
+
+  // Honest availability states for signals-backed lenses before drawing conclusions.
+  if (lens === 'health' || lens === 'policy') {
+    if (opts.signalsSupported === false) {
+      return {
+        lens,
+        nodes: nodeDeco,
+        edges: edgeDeco,
+        summaryParts: ['Requires a newer Radar version'],
+        caveat:
+          lens === 'health'
+            ? 'Upgrade Radar on this cluster to view live pod fault and recent-change signals.'
+            : 'Upgrade Radar on this cluster to evaluate Kubernetes NetworkPolicy and pod posture signals.',
+      }
+    }
+    if (!coverage?.signalsIncluded) {
+      if (opts.signalsError) {
+        return {
+          lens,
+          nodes: nodeDeco,
+          edges: edgeDeco,
+          summaryParts: [
+            lens === 'health'
+              ? 'Health & Changes signals failed to load'
+              : 'Entry & Policy signals failed to load',
+          ],
+          caveat: 'Retry to fetch live pod, policy, and change signals for this scope.',
+        }
+      }
+      if (opts.signalsLoading) {
+        return {
+          lens,
+          nodes: nodeDeco,
+          edges: edgeDeco,
+          summaryParts: [
+            lens === 'health'
+              ? 'Loading Health & Changes signals…'
+              : 'Loading Entry & Policy signals…',
+          ],
+        }
+      }
+    }
+  }
 
   if (lens === 'health') {
-    const faultIds = new Set<string>()
+    const unhealthyIds = new Set<string>()
+    const degradedIds = new Set<string>()
     const changedIds = new Set<string>()
     for (const n of nodes) {
-      const faults = n.signals?.activeFaultPods ?? 0
-      if (n.status === 'unhealthy' || n.status === 'degraded' || faults > 0) {
-        faultIds.add(n.id)
+      const unhealthyPods = n.signals?.unhealthyPods ?? 0
+      const degradedPods = n.signals?.degradedPods ?? 0
+      if (n.status === 'unhealthy' || unhealthyPods > 0) {
+        unhealthyIds.add(n.id)
+      } else if (n.status === 'degraded' || degradedPods > 0) {
+        degradedIds.add(n.id)
       }
       if (n.signals?.recentChange) {
         changedIds.add(n.id)
       }
     }
 
-    // Trace upstream impact ONLY from unhealthy/degraded/actively-faulting seeds
-    // across directed edges; healthy recent rollouts NEVER seed an incident path.
-    const inboundByTarget = new Map<string, ArchEdge[]>()
+    // Trace upstream impact ONLY from severe unhealthy seeds and ONLY across verified
+    // config/observed directed edges (never inferred env/KEDA edges or contracted shortcuts,
+    // and never from merely degraded replicas or healthy recent rollouts).
+    const inboundTrustedByTarget = new Map<string, ArchEdge[]>()
     for (const e of edges) {
-      if (e.directionUnknown) continue
-      const list = inboundByTarget.get(e.target) ?? []
+      if ((e.kind !== 'config' && e.kind !== 'observed') || e.contracted || e.directionUnknown) continue
+      const list = inboundTrustedByTarget.get(e.target) ?? []
       list.push(e)
-      inboundByTarget.set(e.target, list)
+      inboundTrustedByTarget.set(e.target, list)
     }
 
-    const impactedIds = new Set<string>()
+    const impactedDepth = new Map<string, number>()
     const impactedEdgeIds = new Set<string>()
-    const queue = Array.from(faultIds)
-    const visited = new Set<string>(faultIds)
+    const queue: Array<{ id: string; depth: number }> = Array.from(unhealthyIds).map((id) => ({ id, depth: 0 }))
+    const visited = new Set<string>(unhealthyIds)
     while (queue.length > 0) {
-      const cur = queue.shift()!
-      for (const e of inboundByTarget.get(cur) ?? []) {
+      const { id: cur, depth } = queue.shift()!
+      for (const e of inboundTrustedByTarget.get(cur) ?? []) {
         impactedEdgeIds.add(e.id)
         if (!visited.has(e.source)) {
           visited.add(e.source)
-          impactedIds.add(e.source)
-          queue.push(e.source)
+          const nextDepth = depth + 1
+          impactedDepth.set(e.source, nextDepth)
+          queue.push({ id: e.source, depth: nextDepth })
         }
       }
     }
 
-    const hasFocus = faultIds.size > 0 || changedIds.size > 0
+    const hasFocus = unhealthyIds.size > 0 || degradedIds.size > 0 || changedIds.size > 0
     let impactedEntryCount = 0
 
     for (const n of nodes) {
-      const isFault = faultIds.has(n.id)
-      const isImpacted = impactedIds.has(n.id)
+      const isUnhealthy = unhealthyIds.has(n.id)
+      const isDegraded = degradedIds.has(n.id)
+      const depth = impactedDepth.get(n.id)
       const rc = n.signals?.recentChange
-      const faults = n.signals?.activeFaultPods ?? 0
+      const unhealthyPods = n.signals?.unhealthyPods ?? 0
+      const degradedPods = n.signals?.degradedPods ?? 0
 
-      if (isFault) {
-        const isSevere = n.status === 'unhealthy' || faults > 0
+      if (isUnhealthy) {
         const label =
-          faults > 0
-            ? `${faults} faulty pod${faults === 1 ? '' : 's'}`
-            : n.status === 'unhealthy'
-              ? 'Unhealthy'
-              : 'Degraded'
+          unhealthyPods > 0
+            ? `${unhealthyPods} unhealthy pod${unhealthyPods === 1 ? '' : 's'}`
+            : 'Unhealthy'
         nodeDeco.set(n.id, {
-          ring: isSevere ? 'error' : 'warning',
+          ring: 'error',
           pill: {
             label,
-            tone: isSevere ? 'error' : 'warning',
+            tone: 'error',
             tip: rc
               ? `${label} · Changed ${formatRelativeAge(rc.timestamp, nowMs)}: ${rc.summary}`
               : `${label} (${n.reason})`,
           },
         })
-      } else if (isImpacted) {
-        const isEntry = n.layer === 'entry'
-        if (isEntry) impactedEntryCount++
+      } else if (isDegraded) {
+        const label =
+          degradedPods > 0
+            ? `${degradedPods} degraded pod${degradedPods === 1 ? '' : 's'}`
+            : 'Degraded'
         nodeDeco.set(n.id, {
           ring: 'warning',
           pill: {
-            label: isEntry ? 'Impacted route' : 'Upstream caller',
+            label,
             tone: 'warning',
-            tip: isEntry
-              ? 'Configured route leading to an unhealthy or degraded component'
-              : 'Calls an unhealthy or degraded downstream component',
+            tip: rc
+              ? `${label} · Changed ${formatRelativeAge(rc.timestamp, nowMs)}: ${rc.summary}`
+              : `${label} (${n.reason})`,
+          },
+        })
+      } else if (depth !== undefined) {
+        const isEntry = n.layer === 'entry'
+        if (isEntry) impactedEntryCount++
+        const isDirect = depth === 1
+        nodeDeco.set(n.id, {
+          ring: 'warning',
+          pill: {
+            label: isDirect
+              ? isEntry
+                ? 'Impacted route'
+                : 'Upstream caller'
+              : isEntry
+                ? 'Transitive route'
+                : 'Transitive caller',
+            tone: isDirect ? 'warning' : 'neutral',
+            tip: isDirect
+              ? isEntry
+                ? 'Configured route directly targeting an unhealthy component'
+                : 'Observed or configured caller of an unhealthy component'
+              : `Transitively depends on an unhealthy component (${depth} verified hops)`,
           },
         })
       } else if (rc) {
@@ -646,77 +730,119 @@ export function computeLensOverlay(
 
     for (const e of edges) {
       if (impactedEdgeIds.has(e.id)) {
-        const tgt = byId.get(e.target)
-        const severe = tgt?.status === 'unhealthy' || (tgt?.signals?.activeFaultPods ?? 0) > 0
+        const isDirectToFault = unhealthyIds.has(e.target)
         edgeDeco.set(e.id, {
-          stroke: severe ? 'var(--status-error, #EF4444)' : 'var(--status-warning, #F59E0B)',
-          strokeWidth: 2.6,
+          stroke: isDirectToFault ? 'var(--status-error, #EF4444)' : 'var(--status-warning, #F59E0B)',
+          strokeWidth: isDirectToFault ? 2.6 : 2.1,
         })
       } else if (hasFocus) {
         edgeDeco.set(e.id, { dimmed: true })
       }
     }
 
+    const signalsReady = Boolean(coverage?.signalsIncluded)
+    const healthComplete = Boolean(coverage?.workloadsComplete && coverage?.podsComplete)
+    const changesComplete = Boolean(
+      coverage?.changesAvailable &&
+        !coverage.changesCapped &&
+        !coverage.changesSaturated &&
+        !coverage.changesHistoryIncomplete,
+    )
+
     const summaryParts: string[] = []
-    if (faultIds.size > 0) {
-      summaryParts.push(`${faultIds.size} unhealthy/degraded`)
-    } else {
-      summaryParts.push('All components healthy')
+    if (unhealthyIds.size > 0) {
+      summaryParts.push(`${unhealthyIds.size} unhealthy`)
+    }
+    if (degradedIds.size > 0) {
+      summaryParts.push(`${degradedIds.size} degraded`)
+    }
+    if (unhealthyIds.size === 0 && degradedIds.size === 0) {
+      if (healthComplete) {
+        summaryParts.push(`All ${scopeNoun} healthy`)
+      } else {
+        summaryParts.push(`No faults detected in ${scopeNoun} (partial visibility)`)
+      }
     }
     if (impactedEntryCount > 0) {
       summaryParts.push(`${impactedEntryCount} impacted route${impactedEntryCount === 1 ? '' : 's'}`)
     }
     if (changedIds.size > 0) {
       summaryParts.push(`${changedIds.size} changed in last 24h`)
-    } else if (faultIds.size === 0) {
+    } else if (unhealthyIds.size === 0 && degradedIds.size === 0 && changesComplete) {
       summaryParts.push('no meaningful changes in last 24h')
     }
 
-    const caveat =
-      coverage?.changesSaturated || coverage?.changesHistoryIncomplete
-        ? 'Recent change history is partial or capped for this 24h window.'
-        : undefined
+    const caveats: string[] = []
+    if (signalsReady && !coverage?.podsComplete) {
+      caveats.push('Pod health visibility is restricted or incomplete for this scope.')
+    }
+    if (signalsReady && !coverage?.changesAvailable) {
+      caveats.push('Recent change history is unavailable right now.')
+    } else if (coverage?.changesCapped || coverage?.changesSaturated || coverage?.changesHistoryIncomplete) {
+      caveats.push('Recent change history is partial or capped for this 24h window.')
+    }
 
-    return { lens, nodes: nodeDeco, edges: edgeDeco, summaryParts, caveat }
+    return {
+      lens,
+      nodes: nodeDeco,
+      edges: edgeDeco,
+      summaryParts,
+      caveat: caveats.length > 0 ? caveats.join(' ') : undefined,
+    }
   }
 
   if (lens === 'policy') {
-    // Trace configured/observed entry-routed paths ONLY (never inferred, contracted,
-    // or direction-unknown edges so we never fabricate an entry path).
+    // Distinguish 1-hop DIRECT Entry backends (configured Entry -> target edges only)
+    // from deeper downstream dependencies reached via observed/configured service calls.
+    // Exposure & privileged counts apply ONLY to direct entry backends.
+    const entryIds = new Set<string>(nodes.filter((n) => n.layer === 'entry').map((n) => n.id))
+    const directEntryIds = new Set<string>()
+    const directEntryEdgeIds = new Set<string>()
     const outTrusted = new Map<string, ArchEdge[]>()
+
     for (const e of edges) {
       if ((e.kind !== 'config' && e.kind !== 'observed') || e.contracted || e.directionUnknown) continue
+      if (entryIds.has(e.source) && e.kind === 'config') {
+        directEntryIds.add(e.target)
+        directEntryEdgeIds.add(e.id)
+      }
       const list = outTrusted.get(e.source) ?? []
       list.push(e)
       outTrusted.set(e.source, list)
     }
 
-    const entryIds = new Set<string>(nodes.filter((n) => n.layer === 'entry').map((n) => n.id))
-    const entryRoutedIds = new Set<string>()
-    const entryPathEdgeIds = new Set<string>()
-    const queue = Array.from(entryIds)
-    const visited = new Set<string>(entryIds)
+    const downstreamDepth = new Map<string, number>()
+    const downstreamEdgeIds = new Set<string>()
+    const queue: Array<{ id: string; depth: number }> = Array.from(directEntryIds).map((id) => ({ id, depth: 1 }))
+    const visited = new Set<string>([...entryIds, ...directEntryIds])
     while (queue.length > 0) {
-      const cur = queue.shift()!
+      const { id: cur, depth } = queue.shift()!
       for (const e of outTrusted.get(cur) ?? []) {
-        entryPathEdgeIds.add(e.id)
+        if (!directEntryEdgeIds.has(e.id)) {
+          downstreamEdgeIds.add(e.id)
+        }
         if (!visited.has(e.target)) {
           visited.add(e.target)
-          entryRoutedIds.add(e.target)
-          queue.push(e.target)
+          const nextDepth = depth + 1
+          downstreamDepth.set(e.target, nextDepth)
+          queue.push({ id: e.target, depth: nextDepth })
         }
       }
     }
 
-    const npComplete = Boolean(coverage?.networkPoliciesComplete)
-    let protectedCount = 0
-    let exposedNoNetPolCount = 0
-    let privilegedExposedCount = 0
+    const podsComplete = Boolean(coverage?.podsComplete)
+    const npComplete = Boolean(podsComplete && coverage?.networkPoliciesComplete)
+    let selectedNetPolCount = 0
+    let directNoNetPolCount = 0
+    let directPrivilegedOrHostCount = 0
 
     for (const n of nodes) {
       const isEntry = entryIds.has(n.id)
-      const isEntryRouted = entryRoutedIds.has(n.id)
+      const isDirectEntry = directEntryIds.has(n.id)
+      const downHops = downstreamDepth.get(n.id)
       const np = n.signals?.networkPolicy
+      const isPrivileged = Boolean(n.signals?.privileged)
+      const isHostNet = Boolean(n.signals?.hostNetwork)
       const isWorkload = n.layer === 'service' || n.layer === 'worker' || n.layer === 'data'
 
       if (isEntry) {
@@ -724,22 +850,38 @@ export function computeLensOverlay(
         continue
       }
 
+      if (isDirectEntry && (isPrivileged || isHostNet)) {
+        directPrivilegedOrHostCount++
+        const postureTag =
+          isPrivileged && isHostNet
+            ? 'Privileged · Host network'
+            : isPrivileged
+              ? 'Privileged'
+              : 'Host network'
+        nodeDeco.set(n.id, {
+          ring: isPrivileged ? 'error' : 'warning',
+          pill: {
+            label: `Entry backend · ${postureTag}`,
+            tone: isPrivileged ? 'error' : 'warning',
+            tip: isHostNet && !isPrivileged
+              ? 'Direct backend of a configured entry route using hostNetwork (bypasses core Kubernetes NetworkPolicies)'
+              : 'Direct backend of a configured entry route running a privileged container',
+          },
+        })
+        if (npComplete && isWorkload && np && (np.ingressIsolated || np.egressIsolated)) {
+          selectedNetPolCount++
+        } else if (npComplete && isWorkload && !isHostNet) {
+          directNoNetPolCount++
+        }
+        continue
+      }
+
       if (npComplete && isWorkload && np) {
         const hasPolicy = Boolean(np.ingressIsolated || np.egressIsolated)
-        if (hasPolicy) protectedCount++
-        if (!hasPolicy && isEntryRouted) exposedNoNetPolCount++
-        if (n.signals?.privileged && isEntryRouted) privilegedExposedCount++
+        if (hasPolicy) selectedNetPolCount++
+        if (!hasPolicy && isDirectEntry && !isHostNet) directNoNetPolCount++
 
-        if (n.signals?.privileged && isEntryRouted) {
-          nodeDeco.set(n.id, {
-            ring: 'error',
-            pill: {
-              label: 'Entry-routed · Privileged',
-              tone: 'error',
-              tip: 'Directly reachable from a configured entry route and runs a privileged or hostNetwork container',
-            },
-          })
-        } else if (hasPolicy) {
+        if (hasPolicy) {
           const scopeLabel =
             np.ingressIsolated && np.egressIsolated
               ? 'K8s NetPol (in/out)'
@@ -747,41 +889,57 @@ export function computeLensOverlay(
                 ? 'K8s NetPol (in)'
                 : 'K8s NetPol (out)'
           nodeDeco.set(n.id, {
-            ring: isEntryRouted ? 'accent' : 'success',
+            ring: isDirectEntry ? 'accent' : undefined,
             pill: {
               label: np.mixedReplicas ? `${scopeLabel} · mixed` : scopeLabel,
-              tone: 'success',
-              tip: `Selected by Kubernetes NetworkPolicy: ${(np.policyNames ?? []).join(', ') || 'matched'}${np.mixedReplicas ? ' (differs across replicas)' : ''}`,
+              tone: 'neutral',
+              tip: `Selected by Kubernetes NetworkPolicy: ${(np.policyNames ?? []).join(', ') || 'matched'} (selector match — inspect rules to verify allow/deny scope)${np.mixedReplicas ? '; selection differs across replicas' : ''}`,
             },
           })
-        } else if (isEntryRouted || n.layer === 'data') {
+        } else if (isDirectEntry) {
           nodeDeco.set(n.id, {
-            ring: isEntryRouted ? 'warning' : undefined,
+            ring: 'warning',
+            pill: {
+              label: 'Entry backend · No K8s NetPol',
+              tone: 'warning',
+              tip: 'Direct backend of a configured entry route with no matching core Kubernetes NetworkPolicy',
+            },
+          })
+        } else if (n.layer === 'data') {
+          nodeDeco.set(n.id, {
             pill: {
               label: 'No K8s NetPol',
               tone: 'warning',
-              tip: isEntryRouted
-                ? 'Configured entry-routed workload with no matching core Kubernetes NetworkPolicy'
-                : 'Data store with no matching core Kubernetes NetworkPolicy',
+              tip: 'Data store with no matching core Kubernetes NetworkPolicy',
+            },
+          })
+        } else if (downHops !== undefined) {
+          nodeDeco.set(n.id, {
+            pill: {
+              label: 'Downstream of entry',
+              tone: 'neutral',
+              tip: `Called ${downHops} hops downstream of an entry backend (not directly routed from ingress)`,
             },
           })
         } else if (entryIds.size > 0) {
           nodeDeco.set(n.id, { dimmed: true })
         }
-      } else if (isEntryRouted) {
+      } else if (isDirectEntry) {
         nodeDeco.set(n.id, {
-          ring: n.signals?.privileged ? 'error' : 'accent',
-          pill: n.signals?.privileged
-            ? {
-                label: 'Entry-routed · Privileged',
-                tone: 'error',
-                tip: 'Reached from a configured entry route and runs a privileged or hostNetwork container',
-              }
-            : {
-                label: 'Entry-routed',
-                tone: 'info',
-                tip: 'Reached via configured or observed links from an entry route in this view',
-              },
+          ring: 'accent',
+          pill: {
+            label: 'Entry backend',
+            tone: 'info',
+            tip: 'Direct backend of a configured Ingress, Gateway, or LoadBalancer route',
+          },
+        })
+      } else if (downHops !== undefined) {
+        nodeDeco.set(n.id, {
+          pill: {
+            label: 'Downstream of entry',
+            tone: 'neutral',
+            tip: `Called ${downHops} hops downstream of an entry backend (not directly routed from ingress)`,
+          },
         })
       } else if (entryIds.size > 0) {
         nodeDeco.set(n.id, { dimmed: true })
@@ -789,36 +947,43 @@ export function computeLensOverlay(
     }
 
     for (const e of edges) {
-      if (entryPathEdgeIds.has(e.id)) {
-        edgeDeco.set(e.id, { stroke: '#6366F1', strokeWidth: 2.4 })
+      if (directEntryEdgeIds.has(e.id)) {
+        edgeDeco.set(e.id, { stroke: 'var(--accent)', strokeWidth: 2.5 })
+      } else if (downstreamEdgeIds.has(e.id)) {
+        edgeDeco.set(e.id, { stroke: 'var(--accent)', strokeWidth: 1.8 })
       } else if (entryIds.size > 0) {
         edgeDeco.set(e.id, { dimmed: true })
       }
     }
 
     const summaryParts: string[] = [
-      `${entryRoutedIds.size} entry-routed`,
+      `${directEntryIds.size} entry backend${directEntryIds.size === 1 ? '' : 's'}`,
     ]
+    if (downstreamDepth.size > 0) {
+      summaryParts.push(`${downstreamDepth.size} downstream`)
+    }
     if (npComplete) {
-      summaryParts.push(`${protectedCount} with K8s NetPol`)
-      if (exposedNoNetPolCount > 0) {
-        summaryParts.push(`${exposedNoNetPolCount} entry-routed without K8s NetPol`)
+      summaryParts.push(`${selectedNetPolCount} selected by K8s NetPol`)
+      if (directNoNetPolCount > 0) {
+        summaryParts.push(`${directNoNetPolCount} entry backend${directNoNetPolCount === 1 ? '' : 's'} without K8s NetPol`)
       }
-      if (privilegedExposedCount > 0) {
-        summaryParts.push(`${privilegedExposedCount} privileged on entry path`)
+      if (directPrivilegedOrHostCount > 0) {
+        summaryParts.push(`${directPrivilegedOrHostCount} privileged/hostNetwork entry backend${directPrivilegedOrHostCount === 1 ? '' : 's'}`)
       }
     }
 
-    const caveat = !npComplete
-      ? 'Kubernetes NetworkPolicies are restricted or still syncing for this scope.'
-      : coverage?.cniPoliciesPresent
-        ? 'Showing core Kubernetes NetworkPolicies only — Cilium or Calico policies are also installed.'
-        : undefined
+    const caveat = !podsComplete
+      ? 'Pod visibility is restricted or incomplete — NetworkPolicy and container posture signals are withheld.'
+      : !npComplete
+        ? 'Kubernetes NetworkPolicies are restricted or still syncing for this scope.'
+        : coverage?.cniPoliciesPresent
+          ? 'Showing core Kubernetes NetworkPolicies only — Cilium or Calico policy CRDs are detected on this cluster.'
+          : undefined
 
     return { lens, nodes: nodeDeco, edges: edgeDeco, summaryParts, caveat }
   }
 
-  // 'traffic' lens (Golden Signals / availability state)
+  // 'traffic' lens (Golden Signals / distinct availability states)
   const observedEdges = edges.filter((e) => e.kind === 'observed')
   const activeNodeIds = new Set<string>()
   let maxRate = 0
@@ -884,22 +1049,30 @@ export function computeLensOverlay(
   }
 
   const unobsCount = edges.length - observedEdges.length
-  const summaryParts: string[] =
-    observedEdges.length > 0
-      ? [
-          `${observedEdges.length} live link${observedEdges.length === 1 ? '' : 's'}`,
-          ...(errorEdges > 0 ? [`${errorEdges} with errors`] : []),
-          ...(slowEdges > 0 ? [`${slowEdges} high latency (≥250ms)`] : []),
-          ...(unobsCount > 0 ? [`${unobsCount} not observed in this window`] : []),
-        ]
-      : ['No live flows observed in this window']
+  const trafficStatus = coverage?.trafficStatus
+  let summaryParts: string[]
+  let caveat: string | undefined
 
-  const caveat =
-    observedEdges.length === 0
-      ? 'Connect Hubble, Istio, Beyla, Caretta, or Calico in Live Traffic (or wait for traffic in this scope).'
-      : coverage?.truncatedFlows
-        ? 'Live traffic sample was capped at 2,000 flows.'
-        : undefined
+  if (observedEdges.length > 0) {
+    summaryParts = [
+      `${observedEdges.length} live link${observedEdges.length === 1 ? '' : 's'}`,
+      ...(errorEdges > 0 ? [`${errorEdges} with errors`] : []),
+      ...(slowEdges > 0 ? [`${slowEdges} high latency (≥250ms)`] : []),
+      ...(unobsCount > 0 ? [`${unobsCount} not observed in this window`] : []),
+    ]
+    if (coverage?.truncatedFlows) {
+      caveat = 'Live traffic sample was capped — some low-volume links may be omitted.'
+    }
+  } else if (trafficStatus === 'error') {
+    summaryParts = ['Live traffic query failed']
+    caveat = 'Could not query the live traffic collector right now. Retry or check Live Traffic.'
+  } else if (trafficStatus === 'not_connected') {
+    summaryParts = ['No live traffic source connected']
+    caveat = 'Connect Hubble, Istio, Beyla, Caretta, or Calico in Live Traffic to overlay RPS, errors, and latency.'
+  } else {
+    summaryParts = ['No live flows observed in this window']
+    caveat = 'Traffic collection is active, but no flows matched this scope during the current window.'
+  }
 
   return { lens, nodes: nodeDeco, edges: edgeDeco, summaryParts, caveat }
 }

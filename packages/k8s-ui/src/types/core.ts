@@ -241,6 +241,8 @@ export interface CloudConnectCapability {
 export interface FeatureCapabilities {
   /** GET /api/architecture — heuristic business-architecture view in Topology. */
   architecture?: boolean
+  /** GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals. */
+  architectureSignals?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean

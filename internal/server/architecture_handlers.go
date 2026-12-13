@@ -15,11 +15,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
@@ -107,14 +107,20 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 
 	var sigOpts archSignalOpts
 	if r.URL.Query().Get("signals") == "1" {
-		npClusterWide, npNS := s.dashboardPolicyReadScope(r, namespaces, "networking.k8s.io", "networkpolicies")
-		sigOpts = archSignalOpts{
-			enabled:           true,
-			netPolClusterWide: npClusterWide,
-			netPolNamespaces:  npNS,
-			changeAllow:       s.recentChangeReadFilter(r.Context()),
-			changeViewer:      s.recentChangeViewer(r.Context()),
-			reqCtx:            r.Context(),
+		effectiveNS, blockedReason := resolveArchitectureNamespaces(conn, namespaces)
+		if blockedReason == "" {
+			podsClusterWide, podsNS := s.archPodReadScope(r, effectiveNS)
+			npClusterWide, npNS := s.dashboardPolicyReadScope(r, effectiveNS, "networking.k8s.io", "networkpolicies")
+			sigOpts = archSignalOpts{
+				enabled:           true,
+				podsClusterWide:   podsClusterWide,
+				podsNamespaces:    podsNS,
+				netPolClusterWide: npClusterWide,
+				netPolNamespaces:  npNS,
+				changeAllow:       s.recentChangeReadFilter(r.Context()),
+				changeViewer:      s.recentChangeViewer(r.Context()),
+				reqCtx:            r.Context(),
+			}
 		}
 	}
 
@@ -128,11 +134,66 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 
 type archSignalOpts struct {
 	enabled           bool
+	podsClusterWide   bool
+	podsNamespaces    []string
 	netPolClusterWide bool
 	netPolNamespaces  []string
 	changeAllow       func(issuesapi.RecentChange) bool
 	changeViewer      meaningfulchanges.Viewer
 	reqCtx            context.Context
+}
+
+// archPodReadScope mirrors dashboardPolicyReadScope for Pods while requiring both
+// list and get on core/v1 pods so Architecture never reveals pod-derived policy or
+// privileged posture under a weaker gate than Radar's dedicated policy evaluator.
+func (s *Server) archPodReadScope(r *http.Request, namespaces []string) (clusterWide bool, readable []string) {
+	allNamespaces := namespaces == nil || (len(namespaces) == 0 && auth.UserFromContext(r.Context()) == nil)
+	if allNamespaces {
+		return s.canRead(r, "", "pods", "", "list") && s.canRead(r, "", "pods", "", "get"), nil
+	}
+	if len(namespaces) == 0 {
+		return false, nil
+	}
+	for _, ns := range namespaces {
+		if s.canRead(r, "", "pods", ns, "list") && s.canRead(r, "", "pods", ns, "get") {
+			readable = append(readable, ns)
+		}
+	}
+	return false, readable
+}
+
+func resolveArchitectureNamespaces(conn *k8s.Connection, namespaces []string) ([]string, string) {
+	if !k8s.ForceNamespaceScope {
+		return namespaces, ""
+	}
+	target := conn.NamespaceScopeTarget()
+	switch {
+	case target == "":
+		return nil, "No accessible namespace under active --namespace-scope"
+	case len(namespaces) == 0:
+		return []string{target}, ""
+	default:
+		if !slices.Contains(namespaces, target) {
+			return nil, fmt.Sprintf("Requested namespace is outside active --namespace-scope (%s)", target)
+		}
+		return []string{target}, ""
+	}
+}
+
+func allNamespacesCovered(requested, authorized []string) bool {
+	if len(requested) == 0 {
+		return false
+	}
+	authSet := make(map[string]bool, len(authorized))
+	for _, ns := range authorized {
+		authSet[ns] = true
+	}
+	for _, ns := range requested {
+		if !authSet[ns] {
+			return false
+		}
+	}
+	return true
 }
 
 // BuildArchitectureGraph builds the business-architecture Graph for a connection
@@ -174,94 +235,89 @@ func buildArchitectureGraph(
 	}
 
 	// Enforce --namespace-scope pin uniformly across both REST and MCP callers.
-	if k8s.ForceNamespaceScope {
-		target := conn.NamespaceScopeTarget()
-		switch {
-		case target == "":
-			return architecture.Build(architecture.Snapshot{
-				PartialReasons: []string{"No accessible namespace under active --namespace-scope"},
-			}), nil
-		case len(namespaces) == 0:
-			namespaces = []string{target}
-		default:
-			if !slices.Contains(namespaces, target) {
-				return architecture.Build(architecture.Snapshot{
-					PartialReasons: []string{fmt.Sprintf("Requested namespace is outside active --namespace-scope (%s)", target)},
-				}), nil
-			}
-			namespaces = []string{target}
-		}
+	effectiveNS, blockedReason := resolveArchitectureNamespaces(conn, namespaces)
+	if blockedReason != "" {
+		return architecture.Build(architecture.Snapshot{
+			PartialReasons: []string{blockedReason},
+		}), nil
 	}
+	namespaces = effectiveNS
 
-	// Short per-connection memoization + singleflight coalescing for default Structure
-	// builds. Caller-authorized lens signal builds (?signals=1) bypass the shared memo so
-	// per-user NetworkPolicy and Timeline permissions can never leak across callers.
+	// Always build/serve the base Structure graph through the short per-connection
+	// memo + singleflight cache so concurrent tabs and ?signals=1 polls never repeat
+	// CRD lists or Hubble/Prometheus flow queries. Per-user lens signals are overlaid
+	// onto a shallow copy of the cached graph after return, preserving strict RBAC isolation.
+	baseGraph, err := buildBaseArchitectureGraph(ctx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC)
+	if err != nil || baseGraph == nil || !sigOpts.enabled {
+		return baseGraph, err
+	}
+	return overlayArchitectureSignals(ctx, conn, cache, baseGraph, namespaces, sigOpts), nil
+}
+
+func buildBaseArchitectureGraph(
+	ctx context.Context,
+	conn *k8s.Connection,
+	cache *k8s.ResourceCache,
+	namespaces []string,
+	includeTraffic bool,
+	since time.Duration,
+	rbacIdx *rbac.Index,
+	canReadRBAC bool,
+) (*architecture.Graph, error) {
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
 	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
-	var call *archInflightCall
-	if !sigOpts.enabled {
-		now := time.Now()
-		archMemoMu.Lock()
-		if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
-			archMemoMu.Unlock()
-			return ent.graph, nil
-		}
-		if inflight, waiting := archInflight[memoKey]; waiting {
-			archMemoMu.Unlock()
-			select {
-			case <-inflight.done:
-				return inflight.graph, inflight.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		call = &archInflightCall{done: make(chan struct{})}
-		archInflight[memoKey] = call
+	now := time.Now()
+	archMemoMu.Lock()
+	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
 		archMemoMu.Unlock()
+		return ent.graph, nil
 	}
+	if inflight, waiting := archInflight[memoKey]; waiting {
+		archMemoMu.Unlock()
+		select {
+		case <-inflight.done:
+			return inflight.graph, inflight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &archInflightCall{done: make(chan struct{})}
+	archInflight[memoKey] = call
+	archMemoMu.Unlock()
 
 	// Detach shared singleflight builds from the leader's request cancellation so a
-	// disconnected first caller cannot poison waiters. Caller-scoped signal builds bind
-	// directly to ctx with a 15s cap.
-	var buildCtx context.Context
-	var buildCancel context.CancelFunc
-	if sigOpts.enabled {
-		buildCtx, buildCancel = context.WithTimeout(ctx, 15*time.Second)
-	} else {
-		buildCtx, buildCancel = context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	}
+	// disconnected first caller cannot poison waiters.
+	buildCtx, buildCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer buildCancel()
 
 	var (
 		builtGraph *architecture.Graph
 		builtErr   error
 	)
-	if call != nil {
-		defer func() {
-			call.graph = builtGraph
-			call.err = builtErr
-			archMemoMu.Lock()
-			delete(archInflight, memoKey)
-			if builtErr == nil && builtGraph != nil &&
-				(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
-				if len(archMemoData) >= archMaxMemoItems {
-					t := time.Now()
-					for k, v := range archMemoData {
-						if t.After(v.expiresAt) {
-							delete(archMemoData, k)
-						}
-					}
-					if len(archMemoData) >= archMaxMemoItems {
-						archMemoData = map[string]archMemoEntry{}
+	defer func() {
+		call.graph = builtGraph
+		call.err = builtErr
+		archMemoMu.Lock()
+		delete(archInflight, memoKey)
+		if builtErr == nil && builtGraph != nil &&
+			(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
+			if len(archMemoData) >= archMaxMemoItems {
+				t := time.Now()
+				for k, v := range archMemoData {
+					if t.After(v.expiresAt) {
+						delete(archMemoData, k)
 					}
 				}
-				archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
+				if len(archMemoData) >= archMaxMemoItems {
+					archMemoData = map[string]archMemoEntry{}
+				}
 			}
-			archMemoMu.Unlock()
-			close(call.done)
-		}()
-	}
+			archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
+		}
+		archMemoMu.Unlock()
+		close(call.done)
+	}()
 
 	if canReadRBAC && rbacIdx == nil {
 		roleLister := cache.Roles()
@@ -540,11 +596,6 @@ func buildArchitectureGraph(
 	collectKEDAScaledObjects(buildCtx, cache, allowedNS, &snap)
 	collectIstioServiceEntries(buildCtx, cache, allowedNS, &snap)
 
-	// Optional lens signals (?signals=1 on UI requests; never run on MCP or default Structure).
-	if sigOpts.enabled {
-		enrichWorkloadSignals(buildCtx, conn, cache, allowedNS, namespaces, podsComplete, sigOpts, &snap)
-	}
-
 	// Resolve ONLY ConfigMaps actually referenced by collected workloads (Secrets are NEVER read).
 	// Avoids iterating thousands of unrelated Helm/operator ConfigMaps on large clusters.
 	if cmLister := cache.ConfigMaps(); cmLister != nil {
@@ -599,6 +650,7 @@ func enrichSnapshotWithTraffic(
 ) {
 	manager := connectionruntime.SetFor(conn).Traffic
 	if manager == nil {
+		snap.TrafficStatus = "not_connected"
 		return
 	}
 	// Read-only guarantee: NEVER trigger cold source detection (which can probe or
@@ -607,6 +659,7 @@ func enrichSnapshotWithTraffic(
 	// live flows when an active traffic source is ALREADY selected and connected.
 	active, idle := manager.ActiveSourceNameIfIdle()
 	if !idle || active == "" {
+		snap.TrafficStatus = "not_connected"
 		return
 	}
 	if info := manager.GetConnectionInfoPassive(); info == nil || !info.Connected {
@@ -1816,7 +1869,8 @@ func collectKEDAScaledObjects(
 		noteDynamicReadError("ScaledObject", err, snap)
 		return
 	}
-	// Allowlisted non-secret metadata fields by trigger type.
+	// Allowlisted non-secret metadata fields for workload-consuming KEDA scalers only
+	// (never metrics/observability scalers like prometheus, loki, or graphite).
 	addressKeys := []string{"address", "host", "bootstrapServers", "queueURL", "serverAddress"}
 	for _, so := range items {
 		ns := so.GetNamespace()
@@ -1838,7 +1892,7 @@ func collectKEDAScaledObjects(
 				continue
 			}
 			tType, _, _ := unstructured.NestedString(tm, "type")
-			if tType == "" {
+			if !architecture.IsAllowedKEDAConsumerTrigger(tType) {
 				continue
 			}
 			meta, _, _ := unstructured.NestedStringMap(tm, "metadata")
@@ -1905,33 +1959,85 @@ func collectIstioServiceEntries(
 	}
 }
 
-// enrichWorkloadSignals attaches opt-in, caller-authorized lens signals (active pod
-// health faults, Kubernetes NetworkPolicy pod posture, privileged flags, and recent
-// meaningful changes) to snap.Workloads. Never called on MCP or default Structure builds.
-func enrichWorkloadSignals(
+// overlayArchitectureSignals shallow-clones the shared cached Structure graph and
+// attaches per-user authorized lens signals (active pod health faults, privileged /
+// hostNetwork posture, core Kubernetes NetworkPolicy selector matches, and recent
+// meaningful changes). Never mutates the shared cached graph and never runs on MCP.
+func overlayArchitectureSignals(
 	ctx context.Context,
 	conn *k8s.Connection,
 	cache *k8s.ResourceCache,
-	allowedNS map[string]bool,
+	base *architecture.Graph,
 	namespaces []string,
-	podsComplete bool,
 	sigOpts archSignalOpts,
-	snap *architecture.Snapshot,
-) {
-	wlIndex := make(map[string]int, len(snap.Workloads))
-	for i, w := range snap.Workloads {
-		wlIndex[w.Namespace+"/"+w.Kind+"/"+w.Name] = i
+) *architecture.Graph {
+	if base == nil {
+		return nil
 	}
-	ensureSig := func(idx int) *architecture.NodeSignals {
-		if snap.Workloads[idx].Signals == nil {
-			snap.Workloads[idx].Signals = &architecture.NodeSignals{}
+	out := *base
+	out.Nodes = make([]architecture.Node, len(base.Nodes))
+	copy(out.Nodes, base.Nodes)
+	var cov architecture.GraphCoverage
+	if base.Coverage != nil {
+		cov = *base.Coverage
+	}
+	cov.SignalsIncluded = true
+	out.Coverage = &cov
+
+	// Map constituent workload keys ("ns/Kind/name") -> node indices in out.Nodes.
+	wlToNodeIdx := make(map[string][]int, len(out.Nodes))
+	for i := range out.Nodes {
+		n := &out.Nodes[i]
+		if n.Layer == architecture.LayerEntry || n.Layer == architecture.LayerExternal {
+			continue
 		}
-		return snap.Workloads[idx].Signals
+		if len(n.Members) > 0 {
+			for _, m := range n.Members {
+				if m.Namespace != "" && m.Kind != "" && m.Name != "" {
+					key := m.Namespace + "/" + m.Kind + "/" + m.Name
+					wlToNodeIdx[key] = append(wlToNodeIdx[key], i)
+				}
+			}
+		} else if n.Namespace != "" && n.Kind != "" && n.Name != "" {
+			key := n.Namespace + "/" + n.Kind + "/" + n.Name
+			wlToNodeIdx[key] = append(wlToNodeIdx[key], i)
+		}
 	}
 
-	// 1. Pod-level active health faults, privileged posture, and K8s NetworkPolicy evaluation.
-	if podsComplete && cache.Pods() != nil {
-		// Resolve ReplicaSet -> parent Deployment/Rollout via ownerReferences.
+	allowedNS := namespaceLookup(namespaces)
+	podsAuthorized := sigOpts.podsClusterWide || len(sigOpts.podsNamespaces) > 0
+	var podsAllowedNS map[string]bool
+	if !sigOpts.podsClusterWide && len(sigOpts.podsNamespaces) > 0 {
+		podsAllowedNS = make(map[string]bool, len(sigOpts.podsNamespaces))
+		for _, ns := range sigOpts.podsNamespaces {
+			podsAllowedNS[ns] = true
+		}
+	}
+	cachePodsComplete := cache.AssessKindRead("pods", namespaces).Complete && cache.Pods() != nil
+	cov.PodsComplete = cachePodsComplete &&
+		(sigOpts.podsClusterWide || allNamespacesCovered(namespaces, sigOpts.podsNamespaces))
+
+	// Lightweight discovery-only check for CNI policy CRDs (zero watches).
+	if disc := conn.Discovery(); disc != nil {
+		for _, gvk := range [][2]string{
+			{"CiliumNetworkPolicy", "cilium.io"},
+			{"CiliumClusterwideNetworkPolicy", "cilium.io"},
+			{"NetworkPolicy", "crd.projectcalico.org"},
+			{"GlobalNetworkPolicy", "crd.projectcalico.org"},
+			{"NetworkPolicy", "projectcalico.org"},
+			{"GlobalNetworkPolicy", "projectcalico.org"},
+		} {
+			if _, ok := disc.GetGVRWithGroup(gvk[0], gvk[1]); ok {
+				cov.CNIPoliciesPresent = true
+				break
+			}
+		}
+	}
+
+	// 1. Pod-level active health faults, privileged / hostNetwork posture, and K8s NetworkPolicy evaluation.
+	// Strictly gated on caller Pod read permission (list+get) so cached Pods never leak across RBAC boundaries.
+	if podsAuthorized && cachePodsComplete && ctx.Err() == nil {
+		// Resolve ReplicaSet -> Deployment/Rollout and Job -> CronJob via controller ownerReferences.
 		rsOwner := map[string]string{}
 		if rsLister := cache.ReplicaSets(); rsLister != nil {
 			if rss, err := rsLister.List(labels.Everything()); err == nil {
@@ -1948,86 +2054,19 @@ func enrichWorkloadSignals(
 				}
 			}
 		}
-
-		// Determine authorized & complete Kubernetes NetworkPolicy coverage.
-		var npByNS map[string][]*networkingv1.NetworkPolicy
-		npAuthorized := sigOpts.netPolClusterWide || len(sigOpts.netPolNamespaces) > 0
-		if npAuthorized && cache.NetworkPolicies() != nil && cache.AssessKindRead("networkpolicies", namespaces).Complete {
-			var npAllowed map[string]bool
-			if !sigOpts.netPolClusterWide {
-				npAllowed = make(map[string]bool, len(sigOpts.netPolNamespaces))
-				for _, ns := range sigOpts.netPolNamespaces {
-					npAllowed[ns] = true
-				}
-			}
-			if allNPs, err := cache.NetworkPolicies().List(labels.Everything()); err == nil {
-				npByNS = make(map[string][]*networkingv1.NetworkPolicy)
-				for _, np := range allNPs {
-					if !nsAllowed(allowedNS, np.Namespace) {
+		jobOwner := map[string]string{}
+		jobActive := map[string]bool{}
+		if jobLister := cache.Jobs(); jobLister != nil {
+			if jobs, err := jobLister.List(labels.Everything()); err == nil {
+				for _, j := range jobs {
+					if !nsAllowed(allowedNS, j.Namespace) {
 						continue
 					}
-					if npAllowed != nil && !npAllowed[np.Namespace] {
-						continue
-					}
-					npByNS[np.Namespace] = append(npByNS[np.Namespace], np)
-				}
-				// Mark coverage complete only when all requested namespaces are authorized.
-				if sigOpts.netPolClusterWide || (len(namespaces) > 0 && len(sigOpts.netPolNamespaces) == len(namespaces)) {
-					snap.NetworkPoliciesComplete = true
-				}
-			}
-		}
-
-		// Lightweight discovery-only check for CNI policy CRDs (zero watches).
-		if disc := conn.Discovery(); disc != nil {
-			for _, gvk := range [][2]string{
-				{"CiliumNetworkPolicy", "cilium.io"},
-				{"CiliumClusterwideNetworkPolicy", "cilium.io"},
-				{"NetworkPolicy", "crd.projectcalico.org"},
-				{"GlobalNetworkPolicy", "crd.projectcalico.org"},
-			} {
-				if _, ok := disc.GetGVRWithGroup(gvk[0], gvk[1]); ok {
-					snap.CNIPoliciesPresent = true
-					break
-				}
-			}
-		}
-
-		podsByWorkload := map[int][]*corev1.Pod{}
-		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
-			now := time.Now()
-			for _, p := range pods {
-				if !nsAllowed(allowedNS, p.Namespace) || p.DeletionTimestamp != nil {
-					continue
-				}
-				var wKey string
-				for _, ref := range p.OwnerReferences {
-					if ref.Controller == nil || !*ref.Controller {
-						continue
-					}
-					if ref.Kind == "ReplicaSet" {
-						wKey = rsOwner[p.Namespace+"/"+ref.Name]
-					} else {
-						wKey = p.Namespace + "/" + ref.Kind + "/" + ref.Name
-					}
-					break
-				}
-				idx, ok := wlIndex[wKey]
-				if !ok {
-					continue
-				}
-				podsByWorkload[idx] = append(podsByWorkload[idx], p)
-
-				v := health.Pod(p, now)
-				if v.Level == health.LevelUnhealthy || v.Level == health.LevelDegraded {
-					ensureSig(idx).ActiveFaultPods++
-				}
-				if p.Spec.HostNetwork {
-					ensureSig(idx).Privileged = true
-				} else {
-					for _, c := range p.Spec.Containers {
-						if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
-							ensureSig(idx).Privileged = true
+					jKey := j.Namespace + "/" + j.Name
+					jobActive[jKey] = j.Status.Active > 0
+					for _, ref := range j.OwnerReferences {
+						if ref.Controller != nil && *ref.Controller {
+							jobOwner[jKey] = j.Namespace + "/" + ref.Kind + "/" + ref.Name
 							break
 						}
 					}
@@ -2035,13 +2074,145 @@ func enrichWorkloadSignals(
 			}
 		}
 
-		if npByNS != nil {
-			for idx, wPods := range podsByWorkload {
+		// Pre-compile authorized Kubernetes NetworkPolicy selectors ONCE per policy per namespace.
+		type compiledNetPol struct {
+			name    string
+			sel     labels.Selector
+			ingress bool
+			egress  bool
+		}
+		var npByNS map[string][]compiledNetPol
+		var npAllowedNS map[string]bool
+		npAuthorized := sigOpts.netPolClusterWide || len(sigOpts.netPolNamespaces) > 0
+		if npAuthorized && cache.NetworkPolicies() != nil && cache.AssessKindRead("networkpolicies", namespaces).Complete {
+			if !sigOpts.netPolClusterWide {
+				npAllowedNS = make(map[string]bool, len(sigOpts.netPolNamespaces))
+				for _, ns := range sigOpts.netPolNamespaces {
+					npAllowedNS[ns] = true
+				}
+			}
+			if allNPs, err := cache.NetworkPolicies().List(labels.Everything()); err == nil {
+				npByNS = make(map[string][]compiledNetPol)
+				for _, np := range allNPs {
+					if !nsAllowed(allowedNS, np.Namespace) {
+						continue
+					}
+					if podsAllowedNS != nil && !podsAllowedNS[np.Namespace] {
+						continue
+					}
+					if npAllowedNS != nil && !npAllowedNS[np.Namespace] {
+						continue
+					}
+					sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
+					if err != nil {
+						continue
+					}
+					pt := netpol.EffectivePolicyTypes(np)
+					npByNS[np.Namespace] = append(npByNS[np.Namespace], compiledNetPol{
+						name:    np.Name,
+						sel:     sel,
+						ingress: pt.Ingress,
+						egress:  pt.Egress,
+					})
+				}
+				if cov.PodsComplete && (sigOpts.netPolClusterWide || allNamespacesCovered(namespaces, sigOpts.netPolNamespaces)) {
+					cov.NetworkPoliciesComplete = true
+				}
+			}
+		}
+
+		wlSignals := make(map[string]*architecture.NodeSignals)
+		ensureWLSig := func(wKey string) *architecture.NodeSignals {
+			s := wlSignals[wKey]
+			if s == nil {
+				s = &architecture.NodeSignals{}
+				wlSignals[wKey] = s
+			}
+			return s
+		}
+		liveNetPolPods := make(map[string][]*corev1.Pod)
+
+		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
+			now := time.Now()
+			for i, p := range pods {
+				if i&255 == 0 && ctx.Err() != nil {
+					break
+				}
+				if !nsAllowed(allowedNS, p.Namespace) || p.DeletionTimestamp != nil {
+					continue
+				}
+				if podsAllowedNS != nil && !podsAllowedNS[p.Namespace] {
+					continue
+				}
+				if p.Status.Phase == corev1.PodSucceeded {
+					continue
+				}
+				var wKey string
+				isStandaloneJob := false
+				jobKey := ""
+				for _, ref := range p.OwnerReferences {
+					if ref.Controller == nil || !*ref.Controller {
+						continue
+					}
+					switch ref.Kind {
+					case "ReplicaSet":
+						wKey = rsOwner[p.Namespace+"/"+ref.Name]
+					case "Job":
+						jobKey = p.Namespace + "/" + ref.Name
+						if cj, ok := jobOwner[jobKey]; ok {
+							wKey = cj
+						} else {
+							wKey = p.Namespace + "/Job/" + ref.Name
+							isStandaloneJob = true
+						}
+					default:
+						wKey = p.Namespace + "/" + ref.Kind + "/" + ref.Name
+					}
+					break
+				}
+				if wKey == "" || len(wlToNodeIdx[wKey]) == 0 {
+					continue
+				}
+
+				// Active pod health faults: skip historical failed pods of finished standalone Jobs
+				// (whose Job status already reflects failure) so old GC-retained pods don't inflate fault counts.
+				skipHistoricalJobFault := isStandaloneJob && p.Status.Phase == corev1.PodFailed && !jobActive[jobKey]
+				if !skipHistoricalJobFault {
+					v := health.Pod(p, now)
+					switch v.Level {
+					case health.LevelUnhealthy:
+						ensureWLSig(wKey).UnhealthyPods++
+					case health.LevelDegraded:
+						ensureWLSig(wKey).DegradedPods++
+					}
+				}
+
+				// Track privileged containers (regular + init/native sidecars) separately from hostNetwork.
+				isLivePod := p.Status.Phase == corev1.PodRunning || p.Status.Phase == corev1.PodPending
+				if isLivePod {
+					if p.Spec.HostNetwork {
+						ensureWLSig(wKey).HostNetwork = true
+					} else {
+						// Core Kubernetes NetworkPolicies apply only to live non-hostNetwork pods.
+						liveNetPolPods[wKey] = append(liveNetPolPods[wKey], p)
+					}
+					if podHasPrivilegedContainer(p) {
+						ensureWLSig(wKey).Privileged = true
+					}
+				}
+			}
+		}
+
+		if npByNS != nil && ctx.Err() == nil {
+			for wKey, wPods := range liveNetPolPods {
+				if ctx.Err() != nil {
+					break
+				}
 				if len(wPods) == 0 {
 					continue
 				}
-				ns := snap.Workloads[idx].Namespace
-				if !sigOpts.netPolClusterWide && !slices.Contains(sigOpts.netPolNamespaces, ns) {
+				ns := wPods[0].Namespace
+				if npAllowedNS != nil && !npAllowedNS[ns] {
 					continue
 				}
 				nsPolicies := npByNS[ns]
@@ -2049,20 +2220,19 @@ func enrichWorkloadSignals(
 				policySet := map[string]bool{}
 				firstIng, firstEg := false, false
 				for pi, p := range wPods {
+					podLabels := labels.Set(p.Labels)
 					podIng, podEg := false, false
 					for _, np := range nsPolicies {
-						sel, err := netpol.Selects(np, p)
-						if err != nil || !sel {
+						if !np.sel.Matches(podLabels) {
 							continue
 						}
-						pt := netpol.EffectivePolicyTypes(np)
-						if pt.Ingress {
+						if np.ingress {
 							podIng = true
 						}
-						if pt.Egress {
+						if np.egress {
 							podEg = true
 						}
-						policySet[np.Name] = true
+						policySet[np.name] = true
 					}
 					if pi == 0 {
 						firstIng, firstEg = podIng, podEg
@@ -2076,7 +2246,13 @@ func enrichWorkloadSignals(
 					posture.PolicyNames = append(posture.PolicyNames, name)
 				}
 				sort.Strings(posture.PolicyNames)
-				ensureSig(idx).NetworkPolicy = posture
+				ensureWLSig(wKey).NetworkPolicy = posture
+			}
+		}
+
+		for wKey, sig := range wlSignals {
+			for _, nodeIdx := range wlToNodeIdx[wKey] {
+				out.Nodes[nodeIdx].Signals = architecture.MergeNodeSignals(out.Nodes[nodeIdx].Signals, sig)
 			}
 		}
 	}
@@ -2098,25 +2274,45 @@ func enrichWorkloadSignals(
 		Viewer:      sigOpts.changeViewer,
 		TrackedOnly: true,
 	}); err == nil {
-		snap.ChangesSaturated = res.FetchSaturated
-		snap.ChangesHistoryIncomplete = res.History.Incomplete
+		cov.ChangesAvailable = true
+		cov.ChangesSaturated = res.FetchSaturated
+		cov.ChangesCapped = res.OutputCapped || res.FetchSaturated
+		cov.ChangesHistoryIncomplete = res.History.Incomplete
 		for _, ch := range res.Changes {
-			idx, ok := wlIndex[ch.Namespace+"/"+ch.Kind+"/"+ch.Name]
-			if !ok {
+			nodeIdxs := wlToNodeIdx[ch.Namespace+"/"+ch.Kind+"/"+ch.Name]
+			if len(nodeIdxs) == 0 {
 				continue
 			}
-			sig := ensureSig(idx)
-			if sig.RecentChange == nil || ch.Timestamp > sig.RecentChange.Timestamp {
-				summary := ch.Summary
-				if summary == "" {
-					summary = ch.ChangeType
-				}
-				sig.RecentChange = &architecture.RecentChangeInfo{
+			summary := ch.Summary
+			if summary == "" {
+				summary = ch.ChangeType
+			}
+			chSig := &architecture.NodeSignals{
+				RecentChange: &architecture.RecentChangeInfo{
 					Timestamp: ch.Timestamp,
 					Summary:   summary,
 					EventType: ch.ChangeType,
-				}
+				},
+			}
+			for _, nodeIdx := range nodeIdxs {
+				out.Nodes[nodeIdx].Signals = architecture.MergeNodeSignals(out.Nodes[nodeIdx].Signals, chSig)
 			}
 		}
 	}
+
+	return &out
+}
+
+func podHasPrivilegedContainer(p *corev1.Pod) bool {
+	for _, c := range p.Spec.Containers {
+		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+			return true
+		}
+	}
+	for _, c := range p.Spec.InitContainers {
+		if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+			return true
+		}
+	}
+	return false
 }
