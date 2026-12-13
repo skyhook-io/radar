@@ -97,7 +97,7 @@ export function CapacityCard({ onNavigate }: { onNavigate: () => void }) {
             {stats.map((stat) => (
               <div key={stat.label}>
                 <Tooltip content={stat.hint}>
-                  <div className="text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</div>
+                  <span className="block text-lg font-semibold tabular-nums text-theme-text-primary">{stat.value}</span>
                 </Tooltip>
                 <div className="text-[11px] text-theme-text-tertiary">{stat.label}</div>
               </div>

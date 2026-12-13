@@ -296,7 +296,7 @@ describe("CapacityCard", () => {
             </QueryClientProvider>,
           );
         });
-        const value = [...host.querySelectorAll("div")].find((el) => el.textContent === valueText)!;
+        const value = [...host.querySelectorAll("span")].find((el) => el.textContent === valueText && el.children.length === 0)!;
         act(() => {
           value.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
         });
