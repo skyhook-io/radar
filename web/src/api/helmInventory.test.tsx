@@ -113,12 +113,17 @@ describe('Home’s Helm pace', () => {
   it('reads once a minute when settled, every 10 seconds while an operation is recent', () => {
     expect(helmSummaryRefetchInterval({ releases: [release('deployed')] }, 1, false, now)).toBe(60_000)
     expect(helmSummaryRefetchInterval({ releases: [release('deployed'), release('pending-upgrade')] }, 1, false, now)).toBe(10_000)
-    expect(helmSummaryRefetchInterval({ releases: [release('uninstalling')] }, 1, false, now)).toBe(10_000)
+    expect(helmSummaryRefetchInterval({ releases: [release('uninstalling')] }, 1, false, now)).toBe(60_000)
     expect(helmSummaryRefetchInterval(undefined, 0, false, now)).toBe(60_000)
   })
 
   it('falls back to the minute for a release stuck mid-operation, or after a failed read', () => {
     expect(helmSummaryRefetchInterval({ releases: [release('pending-upgrade', 30)] }, 1, false, now)).toBe(60_000)
     expect(helmSummaryRefetchInterval({ releases: [release('pending-upgrade')] }, 1, true, now)).toBe(60_000)
+  })
+
+  it('doesn’t follow operations when a partial read also searches objects, or settle fast after a failure', () => {
+    expect(helmSummaryRefetchInterval({ releases: [release('pending-upgrade')], storageDenied: { count: 1, names: ['b'] } }, 1, false, now)).toBe(60_000)
+    expect(helmSummaryRefetchInterval({ releases: [], storageDenied: { count: 1, names: ['b'] }, objectCoverage: { status: 'partial' } as never }, 1, true, now)).toBe(60_000)
   })
 })

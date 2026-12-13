@@ -245,7 +245,7 @@ function UncheckedCard({ title, art, what, detail, failed, reason, keepCard, onN
   }
   return (
     <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" partial="some namespaces weren’t read" partialDetail={detail} onNavigate={onNavigate}>
-      <div className="text-xs text-theme-text-secondary">{keepCard ? `Radar found no ${what} where it could read them, and some namespaces weren’t read, so this isn’t a health verdict.` : `Radar couldn’t read ${what} everywhere, and none were readable, so this isn’t a health verdict.`}</div>
+      <div className="text-xs text-theme-text-secondary">{keepCard ? `Radar has found no ${what} so far, and not everything was read, so this isn’t a health verdict.` : `Radar couldn’t read ${what} everywhere, and none were readable, so this isn’t a health verdict.`}</div>
     </HomeCard>
   )
 }
@@ -281,7 +281,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // An empty answer whose refresh failed may no longer be empty.
   if (noneFound && inventoryFailed) return <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
   // Some records were read and held none, or the label search hasn't reached everything: a partial answer, kept as a card.
-  if (noneFound) return storageUnread ? <UncheckedCard keepCard={!unreadEverywhere} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
+  if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
   if (all.length === 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'
   // Uninstalling is a release mid-operation too.

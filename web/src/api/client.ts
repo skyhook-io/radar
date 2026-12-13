@@ -7081,10 +7081,14 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 
 // Home's pace: once a minute, every 10 seconds while a release's operation is
 // recent, and faster still while the inventory itself is settling. A release
-// stuck mid-operation, or a read that keeps failing, falls back to the minute.
-export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases"> | undefined, updates: number, failed = false, now = Date.now()): number {
+// stuck mid-operation, or a read that failed, falls back to the minute. Only a
+// full storage read follows operations: a partial one also searches every
+// readable object. Uninstalls aren't followed, since a row's time is its last
+// deploy, not when the uninstall began.
+export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases" | "storageDenied"> | undefined, updates: number, failed = false, now = Date.now()): number {
+  if (failed) return HELM_HOME_REFRESH_INTERVAL_MS
   const settling = helmInventoryRefetchInterval(inventory, updates)
-  const following = !failed && inventory?.releases.some((r) => (r.status.startsWith("pending") || r.status === "uninstalling") && now - Date.parse(r.updated) < HELM_HOME_FOLLOW_OPERATION_MS)
+  const following = !inventory?.storageDenied && inventory?.releases.some((r) => r.status.startsWith("pending") && now - Date.parse(r.updated) < HELM_HOME_FOLLOW_OPERATION_MS)
   const steady = following ? HELM_HOME_PENDING_REFRESH_INTERVAL_MS : HELM_HOME_REFRESH_INTERVAL_MS
   return settling === false ? steady : Math.min(settling, steady)
 }

@@ -69,6 +69,13 @@ describe('areas Radar could read nothing of', () => {
     expect(host.textContent).toContain('Radar doesn’t collect Secrets here')
   })
 
+  it('keeps the Helm card while the label search over refused records is unfinished', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial' } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).not.toContain('Not readable here')
+    expect(host.querySelector('button')).not.toBeNull()
+  })
+
   it('shows the server’s reason when the first read fails', async () => {
     inventory.error = new Error('impersonation denied for user dev')
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
