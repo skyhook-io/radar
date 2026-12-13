@@ -542,7 +542,8 @@ func knativeServingRevisionServices(ksvc *unstructured.Unstructured) []string {
 				continue
 			}
 			rev, _, _ := unstructured.NestedString(tm, "revisionName")
-			if pct, hasPct, _ := unstructured.NestedInt64(tm, "percent"); hasPct && pct <= 0 {
+			// Per Knative Serving TrafficTarget spec, an omitted percent is treated as 0% (e.g. tagged candidate).
+			if pct, hasPct, _ := unstructured.NestedInt64(tm, "percent"); !hasPct || pct <= 0 {
 				continue
 			}
 			if rev != "" && !seenRev[rev] {

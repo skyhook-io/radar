@@ -542,7 +542,7 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 		t.Fatalf("metadata-only template must preserve spec.data keys, got target=%q keys=%v ok=%v", target, keys, ok)
 	}
 
-	// knativeServingRevisionServices extracts active <rev>-private services and skips 0%-traffic candidates.
+	// knativeServingRevisionServices extracts active <rev>-private services and skips 0% and omitted-percent tagged candidates.
 	ksvc := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": map[string]any{"name": "greeter", "namespace": "events"},
@@ -550,12 +550,13 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 				"traffic": []any{
 					map[string]any{"revisionName": "greeter-00001", "percent": int64(100)},
 					map[string]any{"revisionName": "greeter-00002", "percent": int64(0)},
+					map[string]any{"revisionName": "greeter-00003", "tag": "candidate"},
 				},
 			},
 		},
 	}
 	if revs := knativeServingRevisionServices(ksvc); len(revs) != 1 || revs[0] != "greeter-00001-private" {
-		t.Fatalf("expected only 100%%-traffic greeter-00001-private (skipping 0%% candidate), got %v", revs)
+		t.Fatalf("expected only 100%%-traffic greeter-00001-private (skipping 0%% and omitted-percent candidates), got %v", revs)
 	}
 
 	// convertContainer preserves EnvFrom prefixes for both ConfigMaps and Secrets.

@@ -509,13 +509,14 @@ func Build(snap Snapshot) *Graph {
 			}
 		}
 		// 2. Fallback to operator AssociatedNames (CNPG Pooler / Strimzi) ONLY when the workload
-		// is not owned by an unrelated controller (allow unowned or CNPG Pooler / Strimzi owners).
+		// is unowned or owned by the SAME API group as the destination CR (never cross-operator).
 		if crNodeID, ok := collapsedWorkloadKeys[w.Namespace+"/"+w.Name]; ok {
-			ownedByUnrelated := w.OwnerKind != "" &&
-				w.OwnerKind != "Pooler" &&
-				w.OwnerGroup != "postgresql.cnpg.io" &&
-				w.OwnerGroup != "kafka.strimzi.io"
-			if !ownedByUnrelated && foldIntoCR(crNodeID, false) {
+			destGroup := ""
+			if crNode := nodesByID[crNodeID]; crNode != nil && len(crNode.Members) > 0 {
+				destGroup = crNode.Members[0].Group
+			}
+			ownerMatches := w.OwnerKind == "" || (destGroup != "" && w.OwnerGroup == destGroup)
+			if ownerMatches && foldIntoCR(crNodeID, false) {
 				continue
 			}
 		}

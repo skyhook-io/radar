@@ -1042,14 +1042,14 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 				Status:          "healthy",
 				Containers:      []ContainerInput{{Name: "helper", Image: "acme/helper:v1"}},
 			},
-			// Unrelated Deployment owned by another controller sharing a Strimzi-style name must NOT be absorbed.
+			// Unrelated Deployment owned by a DIFFERENT operator (CNPG Pooler) sharing a Strimzi-style name must NOT be absorbed by Strimzi Kafka.
 			{
 				Kind:            "Deployment",
 				Namespace:       "events",
 				Name:            "stream-kafka",
-				OwnerGroup:      "apps.acme.io",
-				OwnerKind:       "CustomApp",
-				OwnerName:       "my-app",
+				OwnerGroup:      "postgresql.cnpg.io",
+				OwnerKind:       "Pooler",
+				OwnerName:       "my-pooler",
 				ReadyReplicas:   1,
 				DesiredReplicas: 1,
 				Status:          "healthy",
