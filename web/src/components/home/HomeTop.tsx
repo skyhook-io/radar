@@ -608,7 +608,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
   const at = r.partial ? '≥' : ''
   const cpu = (m: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(m, 'cpu', false, floor)}`
   const mem = (b: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(b / MIB, 'memory', b >= 1024 ** 4, floor)} ${b >= 1024 ** 4 ? 'TiB' : 'GiB'}`
-  const limitsFloor = r.partial || r.podsWithoutLimits > 0
+  const limitsFloor = !!r.partial
   const q = r.quota
   const quotaText = !q ? undefined : q.namespaces === 0
     ? 'No ResourceQuota caps them'
@@ -621,9 +621,14 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
           requested by {at}{formatCount(r.pods)} Pods in {r.namespaces === 1 ? 'your namespace' : `your ${formatCount(r.namespaces)} namespaces`}
         </span>
       </Tooltip>
-      <Tooltip content={r.podsWithoutLimits ? `${formatCount(r.podsWithoutLimits)} Pods leave CPU or memory unlimited, so the limits can reach further.` : undefined}>
-        <span className="text-theme-text-secondary">limits {cpu(r.cpuLimitMillis, limitsFloor)} cpu · {mem(r.memoryLimitBytes, limitsFloor)}</span>
-      </Tooltip>
+      <span className="text-theme-text-secondary">
+        limits {cpu(r.cpuLimitMillis, limitsFloor)} cpu · {mem(r.memoryLimitBytes, limitsFloor)}
+        {r.podsWithoutLimits > 0 && (
+          <Tooltip content="Without a limit a container may use whatever its node has free, so the limits above don’t cap these Pods.">
+            <span> · {formatCount(r.podsWithoutLimits)} {r.podsWithoutLimits === 1 ? 'Pod has' : 'Pods have'} no limit</span>
+          </Tooltip>
+        )}
+      </span>
       {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} Pods request nothing</span>}
       {quotaText && <span className="text-theme-text-secondary">{quotaText}</span>}
       <span className="text-theme-text-tertiary">Node capacity needs permission to list Nodes.</span>

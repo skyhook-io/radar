@@ -100,13 +100,15 @@ describe('HomeTop when nodes cannot be listed', () => {
     expect(t).toContain('limits 23 cpu · 29 GiB')
     expect(t).toContain('No ResourceQuota caps them')
     expect(t).not.toContain('request nothing')
+    expect(t).not.toContain('no limit')
+    expect(restricted({ ...sums, podsWithoutLimits: 1 })).toContain('limits 23 cpu · 29 GiB · 1 Pod has no limit')
   })
 
   it('marks floors, Pods without requests and quota use', () => {
     const t = restricted({ ...sums, partial: true, podsWithoutRequests: 3, podsWithoutLimits: 2, quota: { namespaces: 1, cpuHardMillis: 4000, cpuUsedMillis: 1000, memoryHardBytes: 0, memoryUsedBytes: 0 } })
     expect(t).toContain('≥1.4 cpu')
     expect(t).toContain('requested by ≥23 Pods')
-    expect(t).toContain('limits ≥22 cpu')
+    expect(t).toContain('limits ≥22 cpu · ≥29 GiB · 2 Pods have no limit')
     expect(t).toContain('3 Pods request nothing')
     expect(t).toContain('Quota: 1 of 4 cpu used in 1 of 2 namespaces')
   })
