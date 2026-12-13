@@ -230,15 +230,17 @@ type GraphStats struct {
 
 // Snapshot is the pure, cache-free input to Build().
 type Snapshot struct {
-	Workloads      []WorkloadInput
-	OperatorCRs    []OperatorCRInput
-	Services       []ServiceInput
-	Entries        []EntryInput
-	KEDATriggers   []KEDATriggerInput
-	ServiceEntries []ServiceEntryInput
-	Flows          []FlowInput
-	TrafficSource  string
-	ConfigMaps     map[string]map[string]string // "ns/name" -> key -> value
+	Workloads          []WorkloadInput
+	OperatorCRs        []OperatorCRInput
+	Services           []ServiceInput
+	Entries            []EntryInput
+	KEDATriggers       []KEDATriggerInput
+	ServiceEntries     []ServiceEntryInput
+	KnativeEventLinks  []KnativeEventLinkInput
+	Flows              []FlowInput
+	TrafficSource      string
+	ConfigMaps         map[string]map[string]string // "ns/name" -> key -> value
+	ExternalSecretKeys map[string][]string          // "ns/targetSecretName" -> declared secretKey names (zero values!)
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
@@ -281,6 +283,22 @@ type ServiceEntryInput struct {
 	ExportTo  []string
 }
 
+// KnativeEventLinkInput describes a Knative Eventing Trigger (Broker -> subscriber)
+// or SinkBinding (workload -> Broker/Service) relationship resolved via pkg/configrefs.
+type KnativeEventLinkInput struct {
+	Kind            string // Trigger | SinkBinding
+	Namespace       string
+	Name            string
+	SourceGroup     string
+	SourceKind      string
+	SourceNamespace string
+	SourceName      string
+	TargetGroup     string
+	TargetKind      string
+	TargetNamespace string
+	TargetName      string
+}
+
 type WorkloadInput struct {
 	Kind                   string
 	Namespace              string
@@ -312,23 +330,22 @@ type WorkloadInput struct {
 	Signals                *NodeSignals
 }
 
-type EnvFromConfigMapRef struct {
+type EnvFromRef struct {
 	Name   string
 	Prefix string
 }
 
 type ContainerInput struct {
-	Name                    string
-	Image                   string
-	IsSidecar               bool
-	IsInit                  bool
-	Ports                   []int
-	Env                     []EnvInput
-	EnvFromConfigMaps       []string
-	EnvFromConfigMapEntries []EnvFromConfigMapRef
-	EnvFromSecrets          []string
-	Command                 []string
-	Args                    []string
+	Name              string
+	Image             string
+	IsSidecar         bool
+	IsInit            bool
+	Ports             []int
+	Env               []EnvInput
+	EnvFromConfigMaps []EnvFromRef
+	EnvFromSecrets    []EnvFromRef
+	Command           []string
+	Args              []string
 }
 
 type EnvInput struct {

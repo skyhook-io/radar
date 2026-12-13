@@ -258,7 +258,7 @@ func TestScale_1000WorkloadMultiNamespaceWithPathologicalConfigMap(t *testing.T)
 			}
 			if nsIdx == 0 && i == 0 {
 				wl.MountedConfigMaps = []string{"noisy-config"}
-				wl.Containers[0].EnvFromConfigMaps = []string{"noisy-config"}
+				wl.Containers[0].EnvFromConfigMaps = []EnvFromRef{{Name: "noisy-config"}}
 			}
 			wls = append(wls, wl)
 			svcs = append(svcs, ServiceInput{

@@ -1,0 +1,1346 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/traffic"
+	"github.com/skyhook-io/radar/pkg/architecture"
+	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
+
+func enrichSnapshotWithTraffic(
+	parentCtx context.Context,
+	conn *k8s.Connection,
+	allowedNS map[string]bool,
+	namespaces []string,
+	since time.Duration,
+	snap *architecture.Snapshot,
+) {
+	manager := connectionruntime.SetFor(conn).Traffic
+	if manager == nil {
+		snap.TrafficStatus = "not_connected"
+		return
+	}
+	// Read-only guarantee: NEVER trigger cold source detection (which can probe or
+	// port-forward Prometheus/Beyla) and NEVER open or replace a relay/Goldmane
+	// port-forward from GET /api/architecture or read-only MCP tools. Only consume
+	// live flows when an active traffic source is ALREADY selected and connected.
+	active, idle := manager.ActiveSourceNameIfIdle()
+	if !idle || active == "" {
+		snap.TrafficStatus = "not_connected"
+		return
+	}
+	if info := manager.GetConnectionInfoPassive(); info == nil || !info.Connected {
+		snap.TrafficSource = active
+		snap.TrafficStatus = "not_connected"
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancel()
+
+	if since <= 0 {
+		since = 15 * time.Minute
+	}
+	opts := traffic.FlowOptions{
+		Since:       since,
+		Limit:       2000,
+		ExcludeHost: true,
+		NoReconnect: true,
+	}
+	if len(namespaces) == 1 {
+		opts.Namespace = namespaces[0]
+	} else if len(namespaces) > 1 {
+		opts.Namespaces = namespaces
+	}
+
+	resp, err := manager.GetFlows(ctx, opts)
+	if err != nil || resp == nil {
+		snap.TrafficSource = active
+		snap.TrafficStatus = "error"
+		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic query (%s) timed out or failed — showing cluster config only", active))
+		return
+	}
+	snap.TrafficSource = resp.Source
+	if snap.TrafficSource == "" {
+		snap.TrafficSource = active
+	}
+	if resp.Warning != "" {
+		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic (%s): %s", snap.TrafficSource, resp.Warning))
+	}
+
+	flows := resolveFlowWorkloads(conn.ResourceCache(), resp.Flows)
+	// Before aggregating for Architecture, distinguish Hubble External ("world") flows
+	// by their DNS attribution or IP on a local copy so distinct external destinations
+	// (e.g. Stripe, Datadog, AWS S3 on :443) do not collapse into one "world" edge.
+	localFlows := make([]traffic.Flow, len(flows))
+	for i, f := range flows {
+		// For External sources (e.g. inbound internet visitors in Hubble labeled "world"),
+		// keep "world" intact unless DNS attribution exists so builder.go filters raw
+		// visitor client IPs instead of turning each internet visitor into an External node.
+		if f.Source.Kind == traffic.EndpointKindExternal && f.Source.DNSName != "" {
+			f.Source.Name = f.Source.DNSName
+		}
+		if f.Destination.Kind == traffic.EndpointKindExternal {
+			if f.Destination.DNSName != "" {
+				f.Destination.Name = f.Destination.DNSName
+			} else if f.Destination.IP != "" && (f.Destination.Name == "" || f.Destination.Name == "world") {
+				f.Destination.Name = f.Destination.IP
+			}
+		}
+		localFlows[i] = f
+	}
+	graphFlows := traffic.GraphFlows(localFlows)
+	agg := traffic.AggregateFlows(graphFlows)
+	authorizedRawFlows := int64(0)
+	for _, a := range agg {
+		if allowedNS != nil {
+			// Strict RBAC scope: never include flows whose in-cluster endpoint sits
+			// in an unauthorized namespace (prevents telemetry fan-out & name leaks).
+			if a.Source.Namespace != "" && !allowedNS[a.Source.Namespace] {
+				continue
+			}
+			if a.Destination.Namespace != "" && !allowedNS[a.Destination.Namespace] {
+				continue
+			}
+			if a.Source.Namespace == "" && a.Destination.Namespace == "" {
+				continue
+			}
+		}
+		authorizedRawFlows += a.FlowCount
+		srcName := a.Source.Name
+		if a.Source.DNSName != "" {
+			srcName = a.Source.DNSName
+		}
+		dstName := a.Destination.Name
+		if a.Destination.DNSName != "" {
+			dstName = a.Destination.DNSName
+		}
+		snap.Flows = append(snap.Flows, architecture.FlowInput{
+			SourceKind:       a.Source.Kind,
+			SourceNamespace:  a.Source.Namespace,
+			SourceName:       srcName,
+			SourceWorkload:   a.Source.Workload,
+			SourceIP:         a.Source.IP,
+			DestKind:         a.Destination.Kind,
+			DestNamespace:    a.Destination.Namespace,
+			DestName:         dstName,
+			DestWorkload:     a.Destination.Workload,
+			DestIP:           a.Destination.IP,
+			Protocol:         a.Protocol,
+			L7Protocol:       a.L7Protocol,
+			Port:             a.Port,
+			Connections:      a.Connections,
+			FlowCount:        a.FlowCount,
+			BytesSent:        a.BytesSent,
+			BytesRecv:        a.BytesRecv,
+			RequestRate:      a.RequestRate,
+			ErrorRate:        a.ErrorRate,
+			LatencyP95Ms:     a.LatencyP95Ms,
+			DirectionUnknown: a.DirectionUnknown,
+			LikelyOverlay:    a.LikelyOverlay,
+		})
+	}
+	// Derive traffic status and truncation strictly from authorized scope so
+	// namespace-restricted callers never see cluster-wide activity/volume side channels.
+	if len(snap.Flows) > 0 {
+		if allowedNS == nil && len(resp.Flows) >= opts.Limit {
+			snap.TruncatedFlows = true
+			snap.TrafficStatus = "truncated"
+		} else if allowedNS != nil && authorizedRawFlows >= int64(opts.Limit) {
+			snap.TruncatedFlows = true
+			snap.TrafficStatus = "truncated"
+		} else {
+			snap.TrafficStatus = "active"
+		}
+	} else if resp.WarningKind == traffic.WarningTransient || (resp.Warning != "" && resp.WarningKind == "") {
+		// Transient query/connection warnings returned inside FlowsResponse (empty
+		// WarningKind is also transient per pkg/traffic/types.go) should retry rather
+		// than caching "none" in the short memo.
+		snap.TrafficStatus = "error"
+	} else {
+		snap.TrafficStatus = "none"
+	}
+}
+
+var reTraefikHost = regexp.MustCompile(`(?i)Host(?:SNI)?\(\s*` + "`" + `([^` + "`" + `]+)` + "`")
+
+func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
+	// 1. Gateway API routes: HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute
+	gatewayRouteProto := map[string]string{
+		"HTTPRoute": "HTTP",
+		"GRPCRoute": "gRPC",
+		"TCPRoute":  "TCP",
+		"TLSRoute":  "TLS",
+		"UDPRoute":  "UDP",
+	}
+	for _, routeKind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
+		routes, err := cache.ListDynamicReadOnlyWithGroup(ctx, routeKind, "", "gateway.networking.k8s.io")
+		if err != nil {
+			noteDynamicReadError(routeKind, err, snap)
+			continue
+		}
+		for _, u := range routes {
+			if !nsAllowed(allowedNS, u.GetNamespace()) {
+				continue
+			}
+			var hosts []string
+			if raw, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "hostnames"); ok {
+				hosts = raw
+			}
+			var targets []architecture.EntryTarget
+			seenTarget := map[string]bool{}
+			for _, ref := range configrefs.GatewayRouteBackendServices(u) {
+				if ref.Ref.Name == "" {
+					continue
+				}
+				port := extractGatewayBackendPort(u, ref.Ref.Namespace, ref.Ref.Name)
+				k := fmt.Sprintf("%s/%s:%d", ref.Ref.Namespace, ref.Ref.Name, port)
+				if seenTarget[k] {
+					continue
+				}
+				seenTarget[k] = true
+				targets = append(targets, architecture.EntryTarget{
+					ServiceNamespace: ref.Ref.Namespace,
+					ServiceName:      ref.Ref.Name,
+					Port:             port,
+					Protocol:         gatewayRouteProto[routeKind],
+				})
+			}
+			if len(targets) > 0 {
+				routeStatus, routeAccepted, routeRejected := extractGatewayRouteStatusAndRejected(u)
+				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "gateway.networking.k8s.io",
+					Kind:      routeKind,
+					Namespace: u.GetNamespace(),
+					Name:      u.GetName(),
+					Hosts:     hosts,
+					Targets:   targets,
+					Status:    routeStatus,
+					Accepted:  routeAccepted,
+					Rejected:  routeRejected,
+					Labels:    u.GetLabels(),
+				})
+			}
+		}
+	}
+
+	// 2. Istio VirtualService — ONLY external gateway-bound ones (never internal "mesh"-only rules).
+	if vss, err := cache.ListDynamicReadOnlyWithGroup(ctx, "VirtualService", "", "networking.istio.io"); err == nil {
+		for _, u := range vss {
+			if !nsAllowed(allowedNS, u.GetNamespace()) {
+				continue
+			}
+			gws, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "gateways")
+			hasExternalGW := false
+			for _, g := range gws {
+				if g != "" && g != "mesh" {
+					hasExternalGW = true
+					break
+				}
+			}
+			if !hasExternalGW {
+				continue
+			}
+			rawHosts, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "hosts")
+			var hosts []string
+			for _, h := range rawHosts {
+				if h != "" && h != "*" {
+					hosts = append(hosts, h)
+				}
+			}
+			var targets []architecture.EntryTarget
+			seenTarget := map[string]bool{}
+			for _, dest := range configrefs.IstioVirtualServiceDestinations(u, "cluster.local") {
+				if dest.Ref.Name == "" {
+					continue
+				}
+				k := dest.Ref.Namespace + "/" + dest.Ref.Name
+				if seenTarget[k] {
+					continue
+				}
+				seenTarget[k] = true
+				targets = append(targets, architecture.EntryTarget{
+					ServiceNamespace: dest.Ref.Namespace,
+					ServiceName:      dest.Ref.Name,
+				})
+			}
+			if len(targets) > 0 {
+				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "networking.istio.io",
+					Kind:      "VirtualService",
+					Namespace: u.GetNamespace(),
+					Name:      u.GetName(),
+					Hosts:     hosts,
+					Targets:   targets,
+					Labels:    u.GetLabels(),
+				})
+			}
+		}
+	}
+
+	// 3. Traefik IngressRoute / IngressRouteTCP / IngressRouteUDP (traefik.io preferred over legacy traefik.containo.us).
+	// Also index TraefikService objects so weighted/mirroring routes expand to their backing Services.
+	traefikServices := map[string]*unstructured.Unstructured{}
+	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
+		if tsvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "TraefikService", "", group); err == nil {
+			for _, ts := range tsvcs {
+				if !nsAllowed(allowedNS, ts.GetNamespace()) {
+					continue
+				}
+				k := ts.GetNamespace() + "/" + ts.GetName()
+				if _, exists := traefikServices[k]; !exists {
+					traefikServices[k] = ts
+				}
+			}
+		}
+	}
+	traefikRouteProto := map[string]string{
+		"IngressRoute":    "HTTP",
+		"IngressRouteTCP": "TCP",
+		"IngressRouteUDP": "UDP",
+	}
+	seenTraefik := map[string]bool{}
+	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
+		for _, routeKind := range []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"} {
+			routes, err := cache.ListDynamicReadOnlyWithGroup(ctx, routeKind, "", group)
+			if err != nil {
+				continue
+			}
+			for _, u := range routes {
+				if !nsAllowed(allowedNS, u.GetNamespace()) {
+					continue
+				}
+				key := routeKind + "/" + u.GetNamespace() + "/" + u.GetName()
+				if seenTraefik[key] {
+					continue
+				}
+				seenTraefik[key] = true
+
+				var hosts []string
+				hostSeen := map[string]bool{}
+				if routeList, ok, _ := unstructured.NestedSlice(u.Object, "spec", "routes"); ok {
+					for _, raw := range routeList {
+						rm, ok := raw.(map[string]any)
+						if !ok {
+							continue
+						}
+						match, _, _ := unstructured.NestedString(rm, "match")
+						for _, m := range reTraefikHost.FindAllStringSubmatch(match, -1) {
+							h := strings.TrimSpace(m[1])
+							if h != "" && h != "*" && !hostSeen[h] {
+								hostSeen[h] = true
+								hosts = append(hosts, h)
+							}
+						}
+					}
+				}
+				var targets []architecture.EntryTarget
+				seenTarget := map[string]bool{}
+				visitedTS := map[string]bool{}
+				var expandTraefik func(obj *unstructured.Unstructured, depth int)
+				expandTraefik = func(obj *unstructured.Unstructured, depth int) {
+					if depth > 4 {
+						return
+					}
+					for _, ref := range configrefs.TraefikBackendReferences(obj) {
+						if ref.Ref.Name == "" {
+							continue
+						}
+						if ref.Ref.Kind == "TraefikService" {
+							tsKey := ref.Ref.Namespace + "/" + ref.Ref.Name
+							if tsObj := traefikServices[tsKey]; tsObj != nil {
+								if !visitedTS[tsKey] {
+									visitedTS[tsKey] = true
+									expandTraefik(tsObj, depth+1)
+								}
+								continue
+							}
+						}
+						nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
+						k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+						if seenTarget[k] {
+							continue
+						}
+						seenTarget[k] = true
+						targets = append(targets, architecture.EntryTarget{
+							ServiceNamespace: ref.Ref.Namespace,
+							ServiceName:      ref.Ref.Name,
+							Protocol:         traefikRouteProto[routeKind],
+							NonServiceRef:    nonSvc,
+						})
+					}
+				}
+				expandTraefik(u, 0)
+				if len(targets) > 0 {
+					snap.Entries = append(snap.Entries, architecture.EntryInput{
+						Group:     group,
+						Kind:      routeKind,
+						Namespace: u.GetNamespace(),
+						Name:      u.GetName(),
+						Hosts:     hosts,
+						Targets:   targets,
+						Labels:    u.GetLabels(),
+					})
+				}
+			}
+		}
+	}
+
+	// 4. Contour HTTPProxy (projectcontour.io): emit Public Entries only for root
+	// HTTPProxies (those with spec.virtualhost.fqdn) and recursively expand spec.includes
+	// delegated child HTTPProxies so cross-namespace routes stay attached to their host.
+	if proxies, err := cache.ListDynamicReadOnlyWithGroup(ctx, "HTTPProxy", "", "projectcontour.io"); err == nil {
+		proxyByKey := make(map[string]*unstructured.Unstructured, len(proxies))
+		for _, u := range proxies {
+			if !nsAllowed(allowedNS, u.GetNamespace()) {
+				continue
+			}
+			proxyByKey[u.GetNamespace()+"/"+u.GetName()] = u
+		}
+		for _, u := range proxies {
+			if !nsAllowed(allowedNS, u.GetNamespace()) {
+				continue
+			}
+			fqdn, _, _ := unstructured.NestedString(u.Object, "spec", "virtualhost", "fqdn")
+			if fqdn == "" {
+				continue
+			}
+			var targets []architecture.EntryTarget
+			seenTarget := map[string]bool{}
+			visitedProxy := map[string]bool{u.GetNamespace() + "/" + u.GetName(): true}
+			var expandProxy func(obj *unstructured.Unstructured, depth int)
+			expandProxy = func(obj *unstructured.Unstructured, depth int) {
+				if depth > 6 {
+					return
+				}
+				for _, ref := range configrefs.ContourBackendReferences(obj) {
+					if ref.Ref.Name == "" {
+						continue
+					}
+					if ref.Ref.Kind == "HTTPProxy" {
+						childKey := ref.Ref.Namespace + "/" + ref.Ref.Name
+						if child := proxyByKey[childKey]; child != nil {
+							if !visitedProxy[childKey] {
+								visitedProxy[childKey] = true
+								expandProxy(child, depth+1)
+							}
+							continue
+						}
+					}
+					nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
+					k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+					if seenTarget[k] {
+						continue
+					}
+					seenTarget[k] = true
+					targets = append(targets, architecture.EntryTarget{
+						ServiceNamespace: ref.Ref.Namespace,
+						ServiceName:      ref.Ref.Name,
+						NonServiceRef:    nonSvc,
+					})
+				}
+			}
+			expandProxy(u, 0)
+			if len(targets) > 0 {
+				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "projectcontour.io",
+					Kind:      "HTTPProxy",
+					Namespace: u.GetNamespace(),
+					Name:      u.GetName(),
+					Hosts:     []string{fqdn},
+					Targets:   targets,
+					Labels:    u.GetLabels(),
+				})
+			}
+		}
+	}
+
+	// 5. Knative Serving (Service + DomainMapping): emit a Public Entry only when externally
+	// exposed (not cluster-local, or explicitly mapped by a DomainMapping), pointing to the
+	// active revision's private Service so it links cleanly to the underlying revision Deployment.
+	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err == nil && len(ksvcs) > 0 {
+		domainMappings := map[string][]string{}
+		if dms, err := cache.ListDynamicReadOnlyWithGroup(ctx, "DomainMapping", "", "serving.knative.dev"); err == nil {
+			for _, dm := range dms {
+				if !nsAllowed(allowedNS, dm.GetNamespace()) {
+					continue
+				}
+				ref, _, _ := unstructured.NestedMap(dm.Object, "spec", "ref")
+				kind, _ := ref["kind"].(string)
+				name, _ := ref["name"].(string)
+				if (kind != "Service" && kind != "Route") || name == "" {
+					continue
+				}
+				ns, _ := ref["namespace"].(string)
+				if ns == "" {
+					ns = dm.GetNamespace()
+				}
+				domainMappings[ns+"/"+name] = append(domainMappings[ns+"/"+name], dm.GetName())
+			}
+		}
+		for _, ksvc := range ksvcs {
+			ns := ksvc.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			name := ksvc.GetName()
+			mapped := domainMappings[ns+"/"+name]
+			isClusterLocal := ksvc.GetLabels()["networking.knative.dev/visibility"] == "cluster-local"
+			if isClusterLocal && len(mapped) == 0 {
+				continue
+			}
+			var hosts []string
+			hosts = append(hosts, mapped...)
+			if statusURL, _, _ := unstructured.NestedString(ksvc.Object, "status", "url"); statusURL != "" {
+				if parsed, err := url.Parse(statusURL); err == nil && parsed.Hostname() != "" {
+					hosts = append(hosts, parsed.Hostname())
+				}
+			}
+			var targets []architecture.EntryTarget
+			seenRev := map[string]bool{}
+			if trafficList, ok, _ := unstructured.NestedSlice(ksvc.Object, "status", "traffic"); ok {
+				for _, item := range trafficList {
+					tm, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					rev, _, _ := unstructured.NestedString(tm, "revisionName")
+					if rev != "" && !seenRev[rev] {
+						seenRev[rev] = true
+						targets = append(targets, architecture.EntryTarget{
+							ServiceNamespace: ns,
+							ServiceName:      rev + "-private",
+						})
+					}
+				}
+			}
+			if len(targets) == 0 {
+				if latest, _, _ := unstructured.NestedString(ksvc.Object, "status", "latestReadyRevisionName"); latest != "" {
+					targets = append(targets, architecture.EntryTarget{
+						ServiceNamespace: ns,
+						ServiceName:      latest + "-private",
+					})
+				}
+			}
+			if len(targets) > 0 {
+				snap.Entries = append(snap.Entries, architecture.EntryInput{
+					Group:     "serving.knative.dev",
+					Kind:      "Service",
+					Namespace: ns,
+					Name:      name,
+					Hosts:     hosts,
+					Targets:   targets,
+					Labels:    ksvc.GetLabels(),
+				})
+			}
+		}
+	}
+}
+
+// extractGatewayRouteStatusAndRejected inspects current-generation Gateway API
+// parent status conditions. Per the Gateway API spec:
+//   - status is "unhealthy" if any parent reports Accepted=False or ResolvedRefs=False.
+//   - accepted is true only when at least one current-generation parent reports Accepted=True.
+//   - rejected is true ONLY when at least one current-generation parent reported Accepted=False
+//     and NO parent reported Accepted=True (so ResolvedRefs=False on one bad ref, a pending
+//     Accepted=Unknown route, or a route accepted by one Gateway and rejected by another does
+//     not hide live exposed backends).
+func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (status string, accepted bool, rejected bool) {
+	parents, ok, _ := unstructured.NestedSlice(route.Object, "status", "parents")
+	if !ok || len(parents) == 0 {
+		return "", false, false
+	}
+	routeGen := route.GetGeneration()
+	sawAcceptedFalse := false
+	sawAcceptedTrue := false
+	sawAnyFailure := false
+	for _, rawP := range parents {
+		pm, ok := rawP.(map[string]any)
+		if !ok {
+			continue
+		}
+		conds, ok, _ := unstructured.NestedSlice(pm, "conditions")
+		if !ok {
+			continue
+		}
+		for _, rawC := range conds {
+			cm, ok := rawC.(map[string]any)
+			if !ok {
+				continue
+			}
+			// When metadata.generation is present, require a matching observedGeneration
+			// so missing/0 or stale conditions never prove current-generation acceptance/rejection.
+			if routeGen > 0 {
+				if obsGen, ok, _ := unstructured.NestedInt64(cm, "observedGeneration"); !ok || obsGen != routeGen {
+					continue
+				}
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			if ctype == "Accepted" {
+				if cstatus == "True" {
+					sawAcceptedTrue = true
+				} else if cstatus == "False" {
+					sawAcceptedFalse = true
+					sawAnyFailure = true
+				}
+			} else if ctype == "ResolvedRefs" && cstatus == "False" {
+				sawAnyFailure = true
+			}
+		}
+	}
+	accepted = sawAcceptedTrue
+	rejected = sawAcceptedFalse && !sawAcceptedTrue
+	if sawAnyFailure {
+		return "unhealthy", accepted, rejected
+	}
+	if sawAcceptedTrue {
+		return "healthy", true, false
+	}
+	return "", false, rejected
+}
+
+func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
+	rules, ok, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+	if !ok {
+		return 0
+	}
+	routeNS := route.GetNamespace()
+	for _, r := range rules {
+		rm, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		brefs, ok, _ := unstructured.NestedSlice(rm, "backendRefs")
+		if !ok {
+			continue
+		}
+		for _, b := range brefs {
+			bm, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(bm, "name")
+			bns, _, _ := unstructured.NestedString(bm, "namespace")
+			if bns == "" {
+				bns = routeNS
+			}
+			if name == svcName && (targetNS == "" || bns == targetNS) {
+				port, _, _ := unstructured.NestedInt64(bm, "port")
+				if port > 0 {
+					return int(port)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func isPodReady(p *corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+func countMatchingReadyPods(selector map[string]string, pods []*corev1.Pod) int {
+	count := 0
+	for _, p := range pods {
+		matched := true
+		for k, v := range selector {
+			if p.Labels[k] != v {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			count++
+		}
+	}
+	return count
+}
+
+func noteDynamicReadError(kind string, err error, snap *architecture.Snapshot) {
+	if err == nil {
+		return
+	}
+	msg := strings.ToLower(err.Error())
+	// Ignore "CRD not installed" / unknown resource errors (normal on clusters without that CRD).
+	if strings.Contains(msg, "not found") || strings.Contains(msg, "unknown") || strings.Contains(msg, "no matches for kind") {
+		return
+	}
+	snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Could not read %s resources (restricted or syncing)", kind))
+}
+
+func collectArgoRollouts(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	hpaTargets map[string]bool,
+	saOpCheck *saOperatorChecker,
+	snap *architecture.Snapshot,
+) {
+	rollouts, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Rollout", "", "argoproj.io")
+	if err != nil {
+		noteDynamicReadError("Rollout", err, snap)
+		return
+	}
+	for _, r := range rollouts {
+		ns := r.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		desired := int64(1)
+		if v, ok, _ := unstructured.NestedInt64(r.Object, "spec", "replicas"); ok {
+			desired = v
+		}
+		ready, _, _ := unstructured.NestedInt64(r.Object, "status", "readyReplicas")
+		status := "healthy"
+		if desired == 0 {
+			status = "neutral"
+		} else if ready == 0 {
+			status = "unhealthy"
+		} else if ready < desired {
+			status = "degraded"
+		}
+		podLabels, _, _ := unstructured.NestedStringMap(r.Object, "spec", "template", "metadata", "labels")
+		if len(podLabels) == 0 {
+			podLabels, _, _ = unstructured.NestedStringMap(r.Object, "spec", "selector", "matchLabels")
+		}
+		var containers []architecture.ContainerInput
+		parseRolloutContainers := func(path []string, isInitList bool) {
+			rawCs, ok, _ := unstructured.NestedSlice(r.Object, path...)
+			if !ok {
+				return
+			}
+			for _, rc := range rawCs {
+				cm, ok := rc.(map[string]any)
+				if !ok {
+					continue
+				}
+				cname, _, _ := unstructured.NestedString(cm, "name")
+				cimg, _, _ := unstructured.NestedString(cm, "image")
+				restartPolicy, _, _ := unstructured.NestedString(cm, "restartPolicy")
+				isNativeSidecar := isInitList && restartPolicy == string(corev1.ContainerRestartPolicyAlways)
+				var ports []int
+				if rawPs, ok, _ := unstructured.NestedSlice(cm, "ports"); ok {
+					for _, rp := range rawPs {
+						if pm, ok := rp.(map[string]any); ok {
+							if cp, ok, _ := unstructured.NestedInt64(pm, "containerPort"); ok && cp > 0 {
+								ports = append(ports, int(cp))
+							}
+						}
+					}
+				}
+				var envs []architecture.EnvInput
+				if rawEnvs, ok, _ := unstructured.NestedSlice(cm, "env"); ok {
+					for _, re := range rawEnvs {
+						em, ok := re.(map[string]any)
+						if !ok {
+							continue
+						}
+						ename, _, _ := unstructured.NestedString(em, "name")
+						eval, _, _ := unstructured.NestedString(em, "value")
+						ei := architecture.EnvInput{Name: ename, Value: eval}
+						if cmName, _, _ := unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "name"); cmName != "" {
+							ei.ConfigMapRef = cmName
+							ei.ConfigMapKey, _, _ = unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "key")
+						}
+						if secName, _, _ := unstructured.NestedString(em, "valueFrom", "secretKeyRef", "name"); secName != "" {
+							ei.SecretRef = secName
+							ei.SecretKey, _, _ = unstructured.NestedString(em, "valueFrom", "secretKeyRef", "key")
+						}
+						envs = append(envs, ei)
+					}
+				}
+				var envCMs, envSecs []architecture.EnvFromRef
+				if rawEF, ok, _ := unstructured.NestedSlice(cm, "envFrom"); ok {
+					for _, ref := range rawEF {
+						efm, ok := ref.(map[string]any)
+						if !ok {
+							continue
+						}
+						prefix, _, _ := unstructured.NestedString(efm, "prefix")
+						if cmName, _, _ := unstructured.NestedString(efm, "configMapRef", "name"); cmName != "" {
+							envCMs = append(envCMs, architecture.EnvFromRef{
+								Name:   cmName,
+								Prefix: prefix,
+							})
+						}
+						if secName, _, _ := unstructured.NestedString(efm, "secretRef", "name"); secName != "" {
+							envSecs = append(envSecs, architecture.EnvFromRef{
+								Name:   secName,
+								Prefix: prefix,
+							})
+						}
+					}
+				}
+				cmd, _, _ := unstructured.NestedStringSlice(cm, "command")
+				args, _, _ := unstructured.NestedStringSlice(cm, "args")
+				containers = append(containers, architecture.ContainerInput{
+					Name:              cname,
+					Image:             cimg,
+					IsSidecar:         isNativeSidecar,
+					IsInit:            isInitList && !isNativeSidecar,
+					Ports:             ports,
+					Env:               envs,
+					EnvFromConfigMaps: envCMs,
+					EnvFromSecrets:    envSecs,
+					Command:           cmd,
+					Args:              args,
+				})
+			}
+		}
+		parseRolloutContainers([]string{"spec", "template", "spec", "initContainers"}, true)
+		parseRolloutContainers([]string{"spec", "template", "spec", "containers"}, false)
+		var explicitServices []string
+		seenExplicit := map[string]bool{}
+		for _, path := range [][]string{
+			{"spec", "strategy", "canary", "canaryService"},
+			{"spec", "strategy", "canary", "stableService"},
+			{"spec", "strategy", "blueGreen", "activeService"},
+			{"spec", "strategy", "blueGreen", "previewService"},
+		} {
+			if svcName, _, _ := unstructured.NestedString(r.Object, path...); svcName != "" && !seenExplicit[svcName] {
+				seenExplicit[svcName] = true
+				explicitServices = append(explicitServices, svcName)
+			}
+		}
+		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
+		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
+		managedBy, mKind, mName := extractManagedBy(r)
+		snap.Workloads = append(snap.Workloads, architecture.WorkloadInput{
+			Kind:                   "Rollout",
+			Namespace:              ns,
+			Name:                   r.GetName(),
+			ExplicitServices:       explicitServices,
+			Labels:                 r.GetLabels(),
+			Annotations:            r.GetAnnotations(),
+			PodLabels:              podLabels,
+			ReadyReplicas:          int(ready),
+			DesiredReplicas:        int(desired),
+			Status:                 status,
+			Containers:             containers,
+			HasHPA:                 hpaTargets[ns+"/Rollout/"+r.GetName()],
+			ManagedBy:              managedBy,
+			ManagedByKind:          mKind,
+			ManagedByName:          mName,
+			HasClusterOperatorRBAC: hasOpRBAC,
+			ClusterOperatorRole:    opRole,
+		})
+	}
+}
+
+func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
+	// CloudNativePG Clusters + Poolers
+	poolersByCluster := map[string][]string{}
+	if poolers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Pooler", "", "postgresql.cnpg.io"); err == nil {
+		for _, p := range poolers {
+			if !nsAllowed(allowedNS, p.GetNamespace()) {
+				continue
+			}
+			clusterName, _, _ := unstructured.NestedString(p.Object, "spec", "cluster", "name")
+			if clusterName != "" {
+				poolersByCluster[p.GetNamespace()+"/"+clusterName] = append(poolersByCluster[p.GetNamespace()+"/"+clusterName], p.GetName())
+			}
+		}
+	}
+	if clusters, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Cluster", "", "postgresql.cnpg.io"); err == nil {
+		for _, c := range clusters {
+			if !nsAllowed(allowedNS, c.GetNamespace()) {
+				continue
+			}
+			inst, _, _ := unstructured.NestedInt64(c.Object, "spec", "instances")
+			ready, _, _ := unstructured.NestedInt64(c.Object, "status", "readyInstances")
+			phase, _, _ := unstructured.NestedString(c.Object, "status", "phase")
+			status := "healthy"
+			if ready < inst {
+				status = "degraded"
+			}
+			if ready == 0 && inst > 0 {
+				status = "unhealthy"
+			}
+			if strings.Contains(strings.ToLower(phase), "healthy") && ready >= inst {
+				status = "healthy"
+			}
+			managedBy, mKind, mName := extractManagedBy(c)
+			assoc := append([]string(nil), poolersByCluster[c.GetNamespace()+"/"+c.GetName()]...)
+			// Also associate standard CNPG pooler deployment names "<name>-pooler-rw" / "<name>-pooler-ro"
+			assoc = append(assoc, c.GetName()+"-pooler-rw", c.GetName()+"-pooler-ro")
+			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+				Group:           "postgresql.cnpg.io",
+				Kind:            "Cluster",
+				Namespace:       c.GetNamespace(),
+				Name:            c.GetName(),
+				Tech:            "postgres",
+				Instances:       int(inst),
+				ReadyInstances:  int(ready),
+				Status:          status,
+				Labels:          c.GetLabels(),
+				Annotations:     c.GetAnnotations(),
+				ManagedBy:       managedBy,
+				ManagedByKind:   mKind,
+				ManagedByName:   mName,
+				AssociatedNames: assoc,
+			})
+		}
+	}
+
+	// Strimzi Kafka
+	if kafkas, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Kafka", "", "kafka.strimzi.io"); err == nil {
+		for _, k := range kafkas {
+			if !nsAllowed(allowedNS, k.GetNamespace()) {
+				continue
+			}
+			replicas, _, _ := unstructured.NestedInt64(k.Object, "spec", "kafka", "replicas")
+			status := "neutral"
+			readyInst := 0
+			if conds, ok, _ := unstructured.NestedSlice(k.Object, "status", "conditions"); ok {
+				for _, rawC := range conds {
+					cm, ok := rawC.(map[string]any)
+					if !ok {
+						continue
+					}
+					ctype, _ := cm["type"].(string)
+					cstatus, _ := cm["status"].(string)
+					if ctype == "Ready" {
+						if cstatus == "True" {
+							status = "healthy"
+							readyInst = int(replicas)
+						} else if cstatus == "False" {
+							status = "degraded"
+						}
+					} else if ctype == "NotReady" && cstatus == "True" {
+						status = "unhealthy"
+					}
+				}
+			}
+			managedBy, mKind, mName := extractManagedBy(k)
+			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+				Group:          "kafka.strimzi.io",
+				Kind:           "Kafka",
+				Namespace:      k.GetNamespace(),
+				Name:           k.GetName(),
+				Tech:           "kafka",
+				Instances:      int(replicas),
+				ReadyInstances: readyInst,
+				Status:         status,
+				Labels:         k.GetLabels(),
+				Annotations:    k.GetAnnotations(),
+				ManagedBy:      managedBy,
+				ManagedByKind:  mKind,
+				ManagedByName:  mName,
+				AssociatedNames: []string{
+					k.GetName() + "-kafka",
+					k.GetName() + "-zookeeper",
+					k.GetName() + "-entity-operator",
+				},
+			})
+		}
+	}
+
+	// Additional popular Data Store Operator CRs (RabbitMQ, MongoDB, Redis, Elasticsearch, OpenSearch).
+	// ListDynamicReadOnlyWithGroup skips non-installed CRDs in O(1) via discovery cache.
+	type genericDataOp struct {
+		group       string
+		kind        string
+		tech        string
+		replicaPath []string
+		assocSuffix []string
+		assocPrefix []string
+	}
+	extraOps := []genericDataOp{
+		{
+			group: "rabbitmq.com", kind: "RabbitmqCluster", tech: "rabbitmq",
+			replicaPath: []string{"spec", "replicas"},
+			assocSuffix: []string{"-server", "-nodes"},
+		},
+		{
+			group: "mongodbcommunity.mongodb.com", kind: "MongoDBCommunity", tech: "mongodb",
+			replicaPath: []string{"spec", "members"},
+			assocSuffix: []string{"-svc"},
+		},
+		{
+			group: "redis.redis.opstreelabs.in", kind: "Redis", tech: "redis",
+			assocSuffix: []string{"-headless", "-additional"},
+		},
+		{
+			group: "redis.redis.opstreelabs.in", kind: "RedisCluster", tech: "redis",
+			replicaPath: []string{"spec", "clusterSize"},
+			assocSuffix: []string{"-leader", "-follower", "-leader-headless", "-follower-headless"},
+		},
+		{
+			group: "databases.spotahome.com", kind: "RedisFailover", tech: "redis",
+			replicaPath: []string{"spec", "redis", "replicas"},
+			assocPrefix: []string{"rfr-", "rfs-"},
+		},
+		{
+			group: "elasticsearch.k8s.elastic.co", kind: "Elasticsearch", tech: "elasticsearch",
+			assocSuffix: []string{"-es-http", "-es-default", "-es-internal-http"},
+		},
+		{
+			group: "opensearch.opster.io", kind: "OpenSearchCluster", tech: "elasticsearch",
+			assocSuffix: []string{"-masters", "-nodes", "-bootstrap"},
+		},
+	}
+	for _, op := range extraOps {
+		items, err := cache.ListDynamicReadOnlyWithGroup(ctx, op.kind, "", op.group)
+		if err != nil {
+			noteDynamicReadError(op.kind, err, snap)
+			continue
+		}
+		for _, item := range items {
+			ns := item.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			var inst int64
+			if len(op.replicaPath) > 0 {
+				inst, _, _ = unstructured.NestedInt64(item.Object, op.replicaPath...)
+			}
+			status := readyConditionStatus(item)
+			readyInst := 0
+			if status == "healthy" && inst > 0 {
+				readyInst = int(inst)
+			}
+			managedBy, mKind, mName := extractManagedBy(item)
+			name := item.GetName()
+			assoc := make([]string, 0, len(op.assocSuffix)+len(op.assocPrefix))
+			for _, suf := range op.assocSuffix {
+				assoc = append(assoc, name+suf)
+			}
+			for _, pref := range op.assocPrefix {
+				assoc = append(assoc, pref+name)
+			}
+			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+				Group:           op.group,
+				Kind:            op.kind,
+				Namespace:       ns,
+				Name:            name,
+				Tech:            op.tech,
+				Instances:       int(inst),
+				ReadyInstances:  readyInst,
+				Status:          status,
+				Labels:          item.GetLabels(),
+				Annotations:     item.GetAnnotations(),
+				ManagedBy:       managedBy,
+				ManagedByKind:   mKind,
+				ManagedByName:   mName,
+				AssociatedNames: assoc,
+			})
+		}
+	}
+}
+
+func readyConditionStatus(obj *unstructured.Unstructured) string {
+	// Check explicit health before phase (e.g. Elasticsearch can report phase=Ready with health=yellow/red).
+	if health, _, _ := unstructured.NestedString(obj.Object, "status", "health"); health != "" {
+		switch strings.ToLower(health) {
+		case "green", "healthy":
+			return "healthy"
+		case "yellow", "degraded":
+			return "degraded"
+		case "red", "unhealthy":
+			return "unhealthy"
+		}
+	}
+	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase != "" {
+		switch strings.ToLower(phase) {
+		case "running", "ready", "green", "healthy":
+			return "healthy"
+		case "yellow", "degraded", "updating", "pending":
+			return "degraded"
+		case "red", "failed", "error":
+			return "unhealthy"
+		}
+	}
+	if conds, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
+		for _, rawC := range conds {
+			cm, ok := rawC.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			if ctype == "Ready" || ctype == "AllReplicasReady" || ctype == "ClusterAvailable" {
+				if cstatus == "True" {
+					return "healthy"
+				}
+				if cstatus == "False" {
+					return "degraded"
+				}
+			}
+		}
+	}
+	return "neutral"
+}
+
+// collectKEDAScaledObjects reads KEDA ScaledObjects (keda.sh) strictly within allowedNS
+// and extracts allowlisted non-secret trigger addresses for autoscaling link inference.
+func collectKEDAScaledObjects(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ScaledObject", "", "keda.sh")
+	if err != nil {
+		noteDynamicReadError("ScaledObject", err, snap)
+		return
+	}
+	// Allowlisted non-secret metadata fields for workload-consuming KEDA scalers only
+	// (never metrics/observability scalers like prometheus, loki, or graphite).
+	addressKeys := []string{"address", "host", "bootstrapServers", "queueURL", "serverAddress"}
+	for _, so := range items {
+		ns := so.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		apiVersion, targetKind, targetName, ok := configrefs.KEDAScaleTarget(so)
+		if !ok {
+			continue
+		}
+		targetGroup := resourceid.GroupFromAPIVersion(apiVersion)
+		triggers, ok, _ := unstructured.NestedSlice(so.Object, "spec", "triggers")
+		if !ok {
+			continue
+		}
+		for _, rawT := range triggers {
+			tm, ok := rawT.(map[string]any)
+			if !ok {
+				continue
+			}
+			tType, _, _ := unstructured.NestedString(tm, "type")
+			if !architecture.IsAllowedKEDAConsumerTrigger(tType) {
+				continue
+			}
+			meta, _, _ := unstructured.NestedStringMap(tm, "metadata")
+			var addr string
+			for _, k := range addressKeys {
+				if v := strings.TrimSpace(meta[k]); v != "" {
+					addr = v
+					break
+				}
+			}
+			snap.KEDATriggers = append(snap.KEDATriggers, architecture.KEDATriggerInput{
+				ScaledObjectName: so.GetName(),
+				Namespace:        ns,
+				TargetGroup:      targetGroup,
+				TargetKind:       targetKind,
+				TargetName:       targetName,
+				TriggerType:      tType,
+				Address:          addr,
+			})
+		}
+	}
+}
+
+// collectIstioServiceEntries reads Istio ServiceEntry resources (networking.istio.io)
+// strictly within allowedNS so external links can carry ServiceEntry declaration evidence.
+func collectIstioServiceEntries(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ServiceEntry", "", "networking.istio.io")
+	if err != nil {
+		noteDynamicReadError("ServiceEntry", err, snap)
+		return
+	}
+	for _, se := range items {
+		ns := se.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		hosts, _, _ := unstructured.NestedStringSlice(se.Object, "spec", "hosts")
+		if len(hosts) == 0 {
+			continue
+		}
+		exportTo, _, _ := unstructured.NestedStringSlice(se.Object, "spec", "exportTo")
+		var ports []int
+		if rawPorts, ok, _ := unstructured.NestedSlice(se.Object, "spec", "ports"); ok {
+			for _, rp := range rawPorts {
+				if pm, ok := rp.(map[string]any); ok {
+					if num, ok, _ := unstructured.NestedInt64(pm, "number"); ok && num > 0 {
+						ports = append(ports, int(num))
+					}
+				}
+			}
+		}
+		snap.ServiceEntries = append(snap.ServiceEntries, architecture.ServiceEntryInput{
+			Namespace: ns,
+			Name:      se.GetName(),
+			Hosts:     hosts,
+			Ports:     ports,
+			ExportTo:  exportTo,
+		})
+	}
+}
+
+// collectKnativeEventing reads Knative Eventing Brokers, Triggers, and SinkBindings
+// strictly within allowedNS (reusing pkg/configrefs Knative parsers) to wire
+// event-driven Broker -> subscriber and subject -> Broker/Service links.
+func collectKnativeEventing(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	if brokers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Broker", "", configrefs.KnativeEventingGroup); err != nil {
+		noteDynamicReadError("Broker", err, snap)
+	} else {
+		for _, b := range brokers {
+			ns := b.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			managedBy, mKind, mName := extractManagedBy(b)
+			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+				Group:         configrefs.KnativeEventingGroup,
+				Kind:          "Broker",
+				Namespace:     ns,
+				Name:          b.GetName(),
+				Tech:          "queue",
+				Status:        readyConditionStatus(b),
+				Labels:        b.GetLabels(),
+				Annotations:   b.GetAnnotations(),
+				ManagedBy:     managedBy,
+				ManagedByKind: mKind,
+				ManagedByName: mName,
+			})
+		}
+	}
+
+	if triggers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Trigger", "", configrefs.KnativeEventingGroup); err != nil {
+		noteDynamicReadError("Trigger", err, snap)
+	} else {
+		for _, tr := range triggers {
+			ns := tr.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			brokerRef, ok := configrefs.KnativeTriggerBroker(tr)
+			if !ok || !nsAllowed(allowedNS, brokerRef.Ref.Namespace) {
+				continue
+			}
+			for _, dest := range configrefs.KnativeEventDestinations(tr) {
+				if !nsAllowed(allowedNS, dest.Ref.Namespace) {
+					continue
+				}
+				snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+					Kind:            "Trigger",
+					Namespace:       ns,
+					Name:            tr.GetName(),
+					SourceGroup:     brokerRef.Ref.Group,
+					SourceKind:      brokerRef.Ref.Kind,
+					SourceNamespace: brokerRef.Ref.Namespace,
+					SourceName:      brokerRef.Ref.Name,
+					TargetGroup:     dest.Ref.Group,
+					TargetKind:      dest.Ref.Kind,
+					TargetNamespace: dest.Ref.Namespace,
+					TargetName:      dest.Ref.Name,
+				})
+			}
+		}
+	}
+
+	if bindings, err := cache.ListDynamicReadOnlyWithGroup(ctx, "SinkBinding", "", configrefs.KnativeSourcesGroup); err != nil {
+		noteDynamicReadError("SinkBinding", err, snap)
+	} else {
+		for _, sb := range bindings {
+			ns := sb.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			subjMap, ok, _ := unstructured.NestedMap(sb.Object, "spec", "subject")
+			if !ok {
+				continue
+			}
+			subjRef, ok := configrefs.KnativeReference(subjMap, ns)
+			if !ok || !nsAllowed(allowedNS, subjRef.Namespace) {
+				continue
+			}
+			for _, dest := range configrefs.KnativeEventDestinations(sb) {
+				if !nsAllowed(allowedNS, dest.Ref.Namespace) {
+					continue
+				}
+				snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+					Kind:            "SinkBinding",
+					Namespace:       ns,
+					Name:            sb.GetName(),
+					SourceGroup:     subjRef.Group,
+					SourceKind:      subjRef.Kind,
+					SourceNamespace: subjRef.Namespace,
+					SourceName:      subjRef.Name,
+					TargetGroup:     dest.Ref.Group,
+					TargetKind:      dest.Ref.Kind,
+					TargetNamespace: dest.Ref.Namespace,
+					TargetName:      dest.Ref.Name,
+				})
+			}
+		}
+	}
+}
+
+// collectExternalSecretKeys reads ONLY declared secretKey names from ExternalSecret CRs
+// (external-secrets.io) strictly within allowedNS so workloads mounting synced Secrets via
+// envFrom.secretRef surface cloud resource links & Inspector SDK hints without ever reading Secret values.
+func collectExternalSecretKeys(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ExternalSecret", "", "external-secrets.io")
+	if err != nil {
+		noteDynamicReadError("ExternalSecret", err, snap)
+		return
+	}
+	for _, es := range items {
+		ns := es.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		targetName, _, _ := unstructured.NestedString(es.Object, "spec", "target", "name")
+		if targetName == "" {
+			targetName = es.GetName()
+		}
+		rawData, ok, _ := unstructured.NestedSlice(es.Object, "spec", "data")
+		if !ok || len(rawData) == 0 {
+			continue
+		}
+		var keys []string
+		for _, item := range rawData {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if sk, _ := m["secretKey"].(string); strings.TrimSpace(sk) != "" {
+				keys = append(keys, strings.TrimSpace(sk))
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		if snap.ExternalSecretKeys == nil {
+			snap.ExternalSecretKeys = make(map[string][]string)
+		}
+		key := ns + "/" + targetName
+		snap.ExternalSecretKeys[key] = append(snap.ExternalSecretKeys[key], keys...)
+	}
+}

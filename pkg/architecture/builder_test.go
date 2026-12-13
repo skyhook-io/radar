@@ -757,10 +757,9 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				DesiredReplicas: 1,
 				Status:          "healthy",
 				Containers: []ContainerInput{{
-					Name:              "up",
-					Image:             "acme/up:v1",
-					EnvFromConfigMaps: []string{"s3-override-cm", "s3-override-cm"},
-					EnvFromConfigMapEntries: []EnvFromConfigMapRef{
+					Name:  "up",
+					Image: "acme/up:v1",
+					EnvFromConfigMaps: []EnvFromRef{
 						// Order AWS_ BEFORE BACKUP_ so a last-prefix-wins bug would lose AWS_ and fail S3 suppression.
 						{Name: "s3-override-cm", Prefix: "AWS_"},
 						{Name: "s3-override-cm", Prefix: "BACKUP_"},
@@ -931,6 +930,95 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	)
 	if merged.RecentChange.Summary != "newer" {
 		t.Fatalf("expected RFC3339 timestamp comparison to pick newer change, got %+v", merged.RecentChange)
+	}
+}
+
+func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
+	g := Build(Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "producer",
+				PodLabels:       map[string]string{"app": "producer"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers: []ContainerInput{{
+					Name:  "app",
+					Image: "acme/producer:v1",
+					EnvFromSecrets: []EnvFromRef{
+						{Name: "eso-synced-creds", Prefix: ""},
+					},
+					Env: []EnvInput{
+						{Name: "AMQP_URL", Value: "amqp://orders-mq-nodes:5672"},
+					},
+				}},
+			},
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "consumer",
+				PodLabels:       map[string]string{"app": "consumer"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/consumer:v1"}},
+			},
+		},
+		OperatorCRs: []OperatorCRInput{
+			{
+				Group: "eventing.knative.dev", Kind: "Broker", Namespace: "events", Name: "default",
+				Tech: "queue", Instances: 1, ReadyInstances: 1, Status: "healthy",
+			},
+			{
+				Group: "rabbitmq.com", Kind: "RabbitmqCluster", Namespace: "events", Name: "orders-mq",
+				Tech: "rabbitmq", Instances: 3, ReadyInstances: 3, Status: "healthy",
+				AssociatedNames: []string{"orders-mq-server", "orders-mq-nodes"},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "events", Name: "consumer", Selector: map[string]string{"app": "consumer"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "events", Name: "orders-mq-nodes", Ports: []ServicePortInput{{Port: 5672}}},
+		},
+		KnativeEventLinks: []KnativeEventLinkInput{
+			{
+				Kind: "SinkBinding", Namespace: "events", Name: "bind-producer",
+				SourceGroup: "apps", SourceKind: "Deployment", SourceNamespace: "events", SourceName: "producer",
+				TargetGroup: "eventing.knative.dev", TargetKind: "Broker", TargetNamespace: "events", TargetName: "default",
+			},
+			{
+				Kind: "Trigger", Namespace: "events", Name: "sub-consumer",
+				SourceGroup: "eventing.knative.dev", SourceKind: "Broker", SourceNamespace: "events", SourceName: "default",
+				TargetGroup: "", TargetKind: "Service", TargetNamespace: "events", TargetName: "consumer",
+			},
+		},
+		ExternalSecretKeys: map[string][]string{
+			"events/eso-synced-creds": {"S3_BUCKET", "OPENAI_API_KEY"},
+		},
+	})
+
+	if e := findEdge(g, "producer", "default"); e == nil || e.Kind != EdgeConfig || e.Protocol != "CloudEvents" {
+		t.Fatalf("expected SinkBinding producer -> Knative Broker default EdgeConfig, got %+v", e)
+	}
+	if e := findEdge(g, "default", "consumer"); e == nil || e.Kind != EdgeConfig || e.Protocol != "CloudEvents" {
+		t.Fatalf("expected Trigger Broker default -> consumer EdgeConfig, got %+v", e)
+	}
+	if e := findEdge(g, "producer", "orders-mq"); e == nil {
+		t.Fatalf("expected producer -> RabbitmqCluster orders-mq via associated Service orders-mq-nodes")
+	}
+	if e := findEdge(g, "producer", "AWS S3"); e == nil {
+		t.Fatalf("expected producer -> AWS S3 via ExternalSecret declared key S3_BUCKET")
+	}
+	var prod *Node
+	for i := range g.Nodes {
+		if g.Nodes[i].Name == "producer" {
+			prod = &g.Nodes[i]
+			break
+		}
+	}
+	if prod == nil || len(prod.ExternalHints) == 0 || prod.ExternalHints[0].Provider != "OpenAI" {
+		t.Fatalf("expected OpenAI ExternalHint via ExternalSecret declared key OPENAI_API_KEY, got %+v", prod)
 	}
 }
 

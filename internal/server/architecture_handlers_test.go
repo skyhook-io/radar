@@ -417,3 +417,65 @@ func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
 		t.Fatalf("missing observedGeneration should not prove acceptance: got status=%q accepted=%v rejected=%v, want \"\"/false/false", status, accepted, rejected)
 	}
 }
+
+func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
+	// Elasticsearch ECK: health=yellow overrides phase=Ready.
+	esYellow := &unstructured.Unstructured{
+		Object: map[string]any{
+			"status": map[string]any{"phase": "Ready", "health": "yellow"},
+		},
+	}
+	if got := readyConditionStatus(esYellow); got != "degraded" {
+		t.Fatalf("expected ECK health=yellow to yield degraded, got %q", got)
+	}
+
+	// RabbitmqCluster: AllReplicasReady=True condition -> healthy.
+	rmq := &unstructured.Unstructured{
+		Object: map[string]any{
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "AllReplicasReady", "status": "True"},
+				},
+			},
+		},
+	}
+	if got := readyConditionStatus(rmq); got != "healthy" {
+		t.Fatalf("expected RabbitmqCluster AllReplicasReady=True to yield healthy, got %q", got)
+	}
+
+	// Knative Broker: Ready=False -> degraded.
+	broker := &unstructured.Unstructured{
+		Object: map[string]any{
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "False"},
+				},
+			},
+		},
+	}
+	if got := readyConditionStatus(broker); got != "degraded" {
+		t.Fatalf("expected Broker Ready=False to yield degraded, got %q", got)
+	}
+
+	// convertContainer preserves EnvFrom prefixes for both ConfigMaps and Secrets.
+	ci := convertContainer(corev1.Container{
+		Name:  "api",
+		Image: "acme/api:v1",
+		EnvFrom: []corev1.EnvFromSource{
+			{
+				Prefix:       "AWS_",
+				ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "aws-cfg"}},
+			},
+			{
+				Prefix:    "EXT_",
+				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "eso-creds"}},
+			},
+		},
+	}, false)
+	if len(ci.EnvFromConfigMaps) != 1 || ci.EnvFromConfigMaps[0].Name != "aws-cfg" || ci.EnvFromConfigMaps[0].Prefix != "AWS_" {
+		t.Fatalf("unexpected EnvFromConfigMaps: %+v", ci.EnvFromConfigMaps)
+	}
+	if len(ci.EnvFromSecrets) != 1 || ci.EnvFromSecrets[0].Name != "eso-creds" || ci.EnvFromSecrets[0].Prefix != "EXT_" {
+		t.Fatalf("unexpected EnvFromSecrets: %+v", ci.EnvFromSecrets)
+	}
+}

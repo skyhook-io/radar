@@ -170,28 +170,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				}
 			}
 		}
-		forEachEnvFromCM := func(c ContainerInput, fn func(prefix, key, val string)) {
-			if len(c.EnvFromConfigMapEntries) > 0 {
-				for _, entry := range c.EnvFromConfigMapEntries {
-					if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
-						for k, val := range cm {
-							fn(entry.Prefix, k, val)
-						}
-					}
-				}
-				return
-			}
-			for _, cmName := range c.EnvFromConfigMaps {
-				if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
-					for k, val := range cm {
-						fn("", k, val)
-					}
+		for _, entry := range c.EnvFromConfigMaps {
+			if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
+				for k, val := range cm {
+					scanValue(entry.Prefix+k, val)
 				}
 			}
 		}
-		forEachEnvFromCM(c, func(prefix, k, val string) {
-			scanValue(prefix+k, val)
-		})
 		// Scan command + args as one continuous argv sequence so a bind flag at the
 		// end of command (e.g. command: ["app", "--bind"], args: ["redis:6379"]) skips
 		// the bound listen address in args.
@@ -555,11 +540,12 @@ type cloudResourceEnvMatch struct {
 }
 
 // extractExternalEnvHints inspects container env var NAMES (never reading Secret
-// values or copying raw values/secret keys into evidence) to produce:
+// values or copying raw values/secret keys into evidence) and ExternalSecret declared
+// key names mounted via envFrom secretRef to produce:
 //   - cloudLinks: unambiguous managed cloud resource env vars (SQS, SNS, Pub/Sub,
 //     BigQuery, DynamoDB, GCS, and S3 only when no custom endpoint/emulator is set)
 //   - hints: Inspector-only SaaS/SDK credential hints (Stripe, OpenAI, Sentry, etc.)
-func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]string) (cloudLinks []cloudResourceEnvMatch, hints []ExternalHint) {
+func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]string, externalSecretKeys map[string][]string) (cloudLinks []cloudResourceEnvMatch, hints []ExternalHint) {
 	var (
 		hasCustomAWSEndpoint    bool
 		hasCustomS3Endpoint     bool
@@ -601,21 +587,16 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		for _, e := range c.Env {
 			checkOverrideName(e.Name)
 		}
-		if len(c.EnvFromConfigMapEntries) > 0 {
-			for _, entry := range c.EnvFromConfigMapEntries {
-				if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
-					for k := range cm {
-						checkOverrideName(entry.Prefix + k)
-					}
+		for _, entry := range c.EnvFromConfigMaps {
+			if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
+				for k := range cm {
+					checkOverrideName(entry.Prefix + k)
 				}
 			}
-		} else {
-			for _, cmName := range c.EnvFromConfigMaps {
-				if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
-					for k := range cm {
-						checkOverrideName(k)
-					}
-				}
+		}
+		for _, entry := range c.EnvFromSecrets {
+			for _, k := range externalSecretKeys[w.Namespace+"/"+entry.Name] {
+				checkOverrideName(entry.Prefix + k)
 			}
 		}
 	}
@@ -664,62 +645,75 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		})
 	}
 
+	classifyName := func(rawName string, env *EnvInput) {
+		u := strings.ToUpper(strings.TrimSpace(rawName))
+		if u == "" {
+			return
+		}
+		isNonCloud := func(suffix string) bool {
+			return env != nil && explicitNonCloudURL(*env, suffix)
+		}
+		// High-precision managed cloud resource env vars (never secret values)
+		switch {
+		case !hasCustomAWSEndpoint && !hasCustomSQSEndpoint && (u == "SQS_QUEUE_URL" || u == "SQS_QUEUE_NAME" || u == "AWS_SQS_QUEUE_URL" || u == "AWS_SQS_QUEUE_NAME"):
+			if !isNonCloud(".amazonaws.com") {
+				addCloud("sqs.amazonaws.com", "AWS SQS", rawName)
+			}
+		case !hasCustomAWSEndpoint && !hasCustomSNSEndpoint && (u == "SNS_TOPIC_ARN" || u == "AWS_SNS_TOPIC_ARN"):
+			if !isNonCloud(".amazonaws.com") {
+				addCloud("sns.amazonaws.com", "AWS SNS", rawName)
+			}
+		case !hasCustomAWSEndpoint && !hasCustomDynamoEndpoint && (u == "DYNAMODB_TABLE" || u == "DYNAMODB_TABLE_NAME" || u == "AWS_DYNAMODB_TABLE"):
+			addCloud("dynamodb.amazonaws.com", "AWS DynamoDB", rawName)
+		case !hasCustomAWSEndpoint && !hasCustomKinesisEndpt && (u == "KINESIS_STREAM_NAME" || u == "AWS_KINESIS_STREAM"):
+			addCloud("kinesis.amazonaws.com", "AWS Kinesis", rawName)
+		case !hasCustomAWSEndpoint && !hasCustomS3Endpoint && (u == "S3_BUCKET" || u == "S3_BUCKET_NAME" || u == "AWS_S3_BUCKET" || u == "AWS_S3_BUCKET_NAME"):
+			addCloud("s3.amazonaws.com", "AWS S3", rawName)
+		case !hasGCSEmulator && (u == "GCS_BUCKET" || u == "GCS_BUCKET_NAME" || u == "GOOGLE_CLOUD_STORAGE_BUCKET"):
+			addCloud("storage.googleapis.com", "Google Cloud Storage", rawName)
+		case !hasPubSubEmulator && (u == "PUBSUB_TOPIC" || u == "PUBSUB_SUBSCRIPTION" || u == "GCP_PUBSUB_TOPIC" || u == "GOOGLE_PUBSUB_TOPIC"):
+			addCloud("pubsub.googleapis.com", "GCP Pub/Sub", rawName)
+		case !hasBigQueryEmulator && (u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET"):
+			addCloud("bigquery.googleapis.com", "Google BigQuery", rawName)
+		// Inspector-only SaaS credential/SDK hints (exact names, no Structure canvas clutter)
+		case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET":
+			addHint("Stripe", "payment", rawName)
+		case u == "OPENAI_API_KEY":
+			addHint("OpenAI", "ai", rawName)
+		case u == "ANTHROPIC_API_KEY":
+			addHint("Anthropic", "ai", rawName)
+		case u == "GEMINI_API_KEY" || u == "GOOGLE_GENAI_API_KEY":
+			addHint("Google Gemini", "ai", rawName)
+		case u == "SENTRY_DSN":
+			addHint("Sentry", "monitoring", rawName)
+		case u == "SENDGRID_API_KEY":
+			addHint("SendGrid", "email", rawName)
+		case u == "TWILIO_ACCOUNT_SID" || u == "TWILIO_AUTH_TOKEN":
+			addHint("Twilio", "messaging", rawName)
+		case u == "AUTH0_DOMAIN" || u == "AUTH0_CLIENT_ID":
+			addHint("Auth0", "auth", rawName)
+		case u == "DATADOG_API_KEY" || u == "DD_API_KEY":
+			addHint("Datadog", "monitoring", rawName)
+		case u == "SLACK_WEBHOOK_URL" || u == "SLACK_BOT_TOKEN":
+			addHint("Slack", "messaging", rawName)
+		case u == "POSTHOG_API_KEY" || u == "POSTHOG_KEY":
+			addHint("PostHog", "analytics", rawName)
+		case u == "PAGERDUTY_ROUTING_KEY" || u == "PAGERDUTY_API_KEY":
+			addHint("PagerDuty", "monitoring", rawName)
+		}
+	}
+
 	for _, c := range w.Containers {
 		if isSidecarContainer(c) {
 			continue
 		}
-		for _, e := range c.Env {
-			u := strings.ToUpper(strings.TrimSpace(e.Name))
-			if u == "" {
-				continue
-			}
-			// High-precision managed cloud resource env vars (never secret values)
-			switch {
-			case !hasCustomAWSEndpoint && !hasCustomSQSEndpoint && (u == "SQS_QUEUE_URL" || u == "SQS_QUEUE_NAME" || u == "AWS_SQS_QUEUE_URL" || u == "AWS_SQS_QUEUE_NAME"):
-				if !explicitNonCloudURL(e, ".amazonaws.com") {
-					addCloud("sqs.amazonaws.com", "AWS SQS", e.Name)
-				}
-			case !hasCustomAWSEndpoint && !hasCustomSNSEndpoint && (u == "SNS_TOPIC_ARN" || u == "AWS_SNS_TOPIC_ARN"):
-				if !explicitNonCloudURL(e, ".amazonaws.com") {
-					addCloud("sns.amazonaws.com", "AWS SNS", e.Name)
-				}
-			case !hasCustomAWSEndpoint && !hasCustomDynamoEndpoint && (u == "DYNAMODB_TABLE" || u == "DYNAMODB_TABLE_NAME" || u == "AWS_DYNAMODB_TABLE"):
-				addCloud("dynamodb.amazonaws.com", "AWS DynamoDB", e.Name)
-			case !hasCustomAWSEndpoint && !hasCustomKinesisEndpt && (u == "KINESIS_STREAM_NAME" || u == "AWS_KINESIS_STREAM"):
-				addCloud("kinesis.amazonaws.com", "AWS Kinesis", e.Name)
-			case !hasCustomAWSEndpoint && !hasCustomS3Endpoint && (u == "S3_BUCKET" || u == "S3_BUCKET_NAME" || u == "AWS_S3_BUCKET" || u == "AWS_S3_BUCKET_NAME"):
-				addCloud("s3.amazonaws.com", "AWS S3", e.Name)
-			case !hasGCSEmulator && (u == "GCS_BUCKET" || u == "GCS_BUCKET_NAME" || u == "GOOGLE_CLOUD_STORAGE_BUCKET"):
-				addCloud("storage.googleapis.com", "Google Cloud Storage", e.Name)
-			case !hasPubSubEmulator && (u == "PUBSUB_TOPIC" || u == "PUBSUB_SUBSCRIPTION" || u == "GCP_PUBSUB_TOPIC" || u == "GOOGLE_PUBSUB_TOPIC"):
-				addCloud("pubsub.googleapis.com", "GCP Pub/Sub", e.Name)
-			case !hasBigQueryEmulator && (u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET"):
-				addCloud("bigquery.googleapis.com", "Google BigQuery", e.Name)
-			// Inspector-only SaaS credential/SDK hints (exact names, no Structure canvas clutter)
-			case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET":
-				addHint("Stripe", "payment", e.Name)
-			case u == "OPENAI_API_KEY":
-				addHint("OpenAI", "ai", e.Name)
-			case u == "ANTHROPIC_API_KEY":
-				addHint("Anthropic", "ai", e.Name)
-			case u == "GEMINI_API_KEY" || u == "GOOGLE_GENAI_API_KEY":
-				addHint("Google Gemini", "ai", e.Name)
-			case u == "SENTRY_DSN":
-				addHint("Sentry", "monitoring", e.Name)
-			case u == "SENDGRID_API_KEY":
-				addHint("SendGrid", "email", e.Name)
-			case u == "TWILIO_ACCOUNT_SID" || u == "TWILIO_AUTH_TOKEN":
-				addHint("Twilio", "messaging", e.Name)
-			case u == "AUTH0_DOMAIN" || u == "AUTH0_CLIENT_ID":
-				addHint("Auth0", "auth", e.Name)
-			case u == "DATADOG_API_KEY" || u == "DD_API_KEY":
-				addHint("Datadog", "monitoring", e.Name)
-			case u == "SLACK_WEBHOOK_URL" || u == "SLACK_BOT_TOKEN":
-				addHint("Slack", "messaging", e.Name)
-			case u == "POSTHOG_API_KEY" || u == "POSTHOG_KEY":
-				addHint("PostHog", "analytics", e.Name)
-			case u == "PAGERDUTY_ROUTING_KEY" || u == "PAGERDUTY_API_KEY":
-				addHint("PagerDuty", "monitoring", e.Name)
+		for i := range c.Env {
+			e := &c.Env[i]
+			classifyName(e.Name, e)
+		}
+		for _, entry := range c.EnvFromSecrets {
+			for _, k := range externalSecretKeys[w.Namespace+"/"+entry.Name] {
+				classifyName(entry.Prefix+k, nil)
 			}
 		}
 	}
