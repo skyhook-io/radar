@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
 import { GitBranch, History, Link2, Package, RefreshCw, X } from 'lucide-react'
 import { FactGrid, FactRow, FactValue, FetchResult, type Fact } from '@skyhook-io/k8s-ui'
@@ -50,7 +50,7 @@ interface ObservedHelmReleaseDrawerProps {
  * those routes know stays visibly unknown.
  */
 export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const { data, isLoading, error, refetch: refetchRelease } = useObservedHelmRelease(release.namespace, release.name)
   const [refetch, isRefreshAnimating] = useRefreshAnimation(refetchRelease)
