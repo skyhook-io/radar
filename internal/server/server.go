@@ -986,6 +986,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/opencost/workload/{kind}/{namespace}/{name}", s.handleOpenCostWorkload)
 			r.Get("/opencost/workload/{kind}/{namespace}/{name}/trend", s.handleOpenCostWorkloadTrend)
 			opencost.RegisterRoutes(r, s.openCostRouteScope())
+			r.Get("/opencost/gpu-idle-prices", s.handleOpenCostGPUIdlePrices)
 
 			// FluxCD routes
 			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/reconcile", resourceactions.FluxActionIDs("reconcile"), s.bindWrite(s.handleFluxReconcile))

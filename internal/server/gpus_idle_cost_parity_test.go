@@ -14,8 +14,8 @@ import (
 	"github.com/skyhook-io/radar/internal/server"
 )
 
-// The Cost tab reads idleGpus from GET /api/gpus/advisories and the AI from
-// get_cost view=summary; both must carry the same block.
+// The UI reads idleGpus from GET /api/opencost/gpu-idle-prices and the AI from
+// get_cost view=summary with include_idle_gpu; both must carry the same block.
 func TestGPUIdleCostRESTAndMCPCarryTheSameBlock(t *testing.T) {
 	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	server.SeedGPUIdleCostCluster(t)
@@ -32,7 +32,7 @@ func TestGPUIdleCostRESTAndMCPCarryTheSameBlock(t *testing.T) {
 
 	for _, namespace := range []string{"", "ml"} {
 		t.Run("namespace="+namespace, func(t *testing.T) {
-			url := ts.URL + "/api/gpus/advisories"
+			url := ts.URL + "/api/opencost/gpu-idle-prices"
 			if namespace != "" {
 				url += "?namespaces=" + namespace
 			}
@@ -52,7 +52,7 @@ func TestGPUIdleCostRESTAndMCPCarryTheSameBlock(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			args := map[string]any{"view": "summary"}
+			args := map[string]any{"view": "summary", "include_idle_gpu": true}
 			if namespace != "" {
 				args["namespace"] = namespace
 			}
@@ -100,9 +100,19 @@ func TestGPUIdleCostRESTAndMCPCarryTheSameBlock(t *testing.T) {
 		})
 	}
 
+	t.Run("not asked", func(t *testing.T) {
+		result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "get_cost", Arguments: map[string]any{"view": "summary"}})
+		if err != nil || result.IsError {
+			t.Fatalf("get_cost failed: %v %+v", err, result)
+		}
+		if text := result.Content[0].(*mcpsdk.TextContent).Text; strings.Contains(text, "idleGpus") {
+			t.Fatalf("idleGpus without include_idle_gpu: %s", text)
+		}
+	})
+
 	t.Run("advisory off", func(t *testing.T) {
 		t.Setenv("RADAR_GPU_ADVISORY", "")
-		result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "get_cost", Arguments: map[string]any{"view": "summary"}})
+		result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "get_cost", Arguments: map[string]any{"view": "summary", "include_idle_gpu": true}})
 		if err != nil || result.IsError {
 			t.Fatalf("get_cost failed: %v %+v", err, result)
 		}

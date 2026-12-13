@@ -301,6 +301,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'range', desc: 'trend only: 6h, 24h (default), or 7d' },
       { arg: 'include_points', desc: 'trend only: include raw points (default false); summaries are always returned' },
       { arg: 'limit', desc: 'max rows (default 10, max 100)' },
+      { arg: 'include_idle_gpu', desc: 'summary only: add compute-quiet GPUs and their hourly prices (default false)' },
     ],
   },
   {

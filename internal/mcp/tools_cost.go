@@ -81,13 +81,14 @@ func roundHourly(v float64) float64  { return math.Round(v*1e4) / 1e4 }
 func roundMonthly(v float64) float64 { return math.Round(v*100) / 100 }
 
 type getCostInput struct {
-	IncludePoints *bool  `json:"include_points,omitempty" jsonschema:"trend only: include raw time-series points (default false); summaries are always returned"`
-	View          string `json:"view,omitempty" jsonschema:"summary (default) for cluster totals plus per-namespace spend, workloads for one namespace broken down by workload (requires namespace), nodes for per-node spend, trend for spend over time"`
-	Namespace     string `json:"namespace,omitempty" jsonschema:"required for view=workloads; filters summary and trend to one namespace"`
-	Range         string `json:"range,omitempty" jsonschema:"trend only: 6h, 24h (default), or 7d"`
-	Limit         int    `json:"limit,omitempty" jsonschema:"max rows for summary/workloads/nodes (default 20, max 100)"`
-	Kind          string `json:"kind,omitempty" jsonschema:"with view=workloads only: return just this workload (Deployment, StatefulSet, DaemonSet, ...) instead of the namespace's top spenders; requires name"`
-	Name          string `json:"name,omitempty" jsonschema:"workloads: exact workload name, requires kind; nodes: exact node name"`
+	IncludePoints  *bool  `json:"include_points,omitempty" jsonschema:"trend only: include raw time-series points (default false); summaries are always returned"`
+	View           string `json:"view,omitempty" jsonschema:"summary (default) for cluster totals plus per-namespace spend, workloads for one namespace broken down by workload (requires namespace), nodes for per-node spend, trend for spend over time"`
+	Namespace      string `json:"namespace,omitempty" jsonschema:"required for view=workloads; filters summary and trend to one namespace"`
+	Range          string `json:"range,omitempty" jsonschema:"trend only: 6h, 24h (default), or 7d"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"max rows for summary/workloads/nodes (default 20, max 100)"`
+	Kind           string `json:"kind,omitempty" jsonschema:"with view=workloads only: return just this workload (Deployment, StatefulSet, DaemonSet, ...) instead of the namespace's top spenders; requires name"`
+	Name           string `json:"name,omitempty" jsonschema:"workloads: exact workload name, requires kind; nodes: exact node name"`
+	IncludeIdleGPU bool   `json:"include_idle_gpu,omitempty" jsonschema:"summary only: add idleGpus, the compute-quiet GPUs and their hourly prices (default false)"`
 }
 
 type costTotals struct {
@@ -234,9 +235,9 @@ type costResponse struct {
 	// UsageClusterScope says why efficiency and unused-request cost are null
 	// when only the usage metrics could not be kept to this cluster.
 	UsageClusterScope *pkgopencost.ClusterScope `json:"usageClusterScope,omitempty"`
-	// IdleGPUs is view=summary's compute-quiet GPUs and their prices, the
-	// same block GET /api/gpus/advisories carries; absent while the GPU
-	// advisory is off.
+	// IdleGPUs is view=summary's compute-quiet GPUs and their prices with
+	// include_idle_gpu, the block GET /api/opencost/gpu-idle-prices carries;
+	// absent while the GPU advisory is off or the namespace is refused.
 	IdleGPUs *server.IdleGPUs `json:"idleGpus,omitempty"`
 	Guidance []string         `json:"guidance,omitempty"`
 }
@@ -326,7 +327,7 @@ func costView(ctx context.Context, set connectionruntime.Set, input getCostInput
 	switch view {
 	case "summary":
 		resp, err := costSummaryView(ctx, set, input, limit)
-		if err == nil {
+		if err == nil && wantsIdleGPUs(input, resp) {
 			attachIdleGPUs(ctx, &resp, input.Namespace)
 		}
 		return resp, err
@@ -345,6 +346,12 @@ func costView(ctx context.Context, set connectionruntime.Set, input getCostInput
 	default:
 		return costResponse{}, fmt.Errorf("unknown view %q — use summary (cluster totals + per-namespace), workloads (one namespace, requires namespace), nodes, or trend", input.View)
 	}
+}
+
+// wantsIdleGPUs: the caller opted in and the namespace was not refused,
+// since a refused namespace would still get a zero-GPU block.
+func wantsIdleGPUs(input getCostInput, resp costResponse) bool {
+	return input.IncludeIdleGPU && resp.Reason != pkgopencost.ReasonAccessDenied && resp.Reason != ReasonOutsideNamespacePin
 }
 
 // idleGPUReserve is the part of the call budget the optional idle-GPU block

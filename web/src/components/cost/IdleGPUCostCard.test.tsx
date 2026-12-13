@@ -24,7 +24,10 @@ async function mount(opts: { features?: Record<string, boolean>; gpuAdvisory?: b
     }
     if (url.pathname.endsWith('/version')) return json({ currentVersion: 'v1.20.0' })
     if (url.pathname.endsWith('/gpus/workspace')) return json({ context: 'test', discovered: opts.discovered ?? true })
-    if (url.pathname.endsWith('/gpus/advisories')) return json(opts.advisory ?? advisoryFixture({ idleGpus: idleGPUsFixture() }))
+    // The advisory never carries prices; idleGpus is served by the cost route.
+    const { idleGpus, ...advisory } = (opts.advisory ?? advisoryFixture({ idleGpus: idleGPUsFixture() })) as { idleGpus?: unknown }
+    if (url.pathname.endsWith('/gpus/advisories')) return json(advisory)
+    if (url.pathname.endsWith('/opencost/gpu-idle-prices')) return idleGpus ? json({ idleGpus, rows: [] }) : json({ error: 'failed' }, 500)
     return json({})
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -45,17 +48,22 @@ async function mount(opts: { features?: Record<string, boolean>; gpuAdvisory?: b
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30)) })
 
-it('shows the count and priced total of compute-quiet GPUs with its basis', async () => {
+const hint = (host: HTMLElement) => host.querySelector('[data-idle-gpus-hint]')?.getAttribute('aria-label') ?? ''
+
+it('shows the count, hourly and estimated monthly price on one line with the caveats in a hint', async () => {
   const m = await mount({})
   try {
     await vi.waitFor(() => expect(m.host.querySelector('[data-idle-gpus="priced"]')).not.toBeNull())
     const t = m.host.textContent ?? ''
-    expect(t).toContain('Idle GPUs (compute-quiet 24h)')
+    expect(t).toContain('Compute-quiet GPUs (24h)')
+    expect(t).not.toMatch(/idle/i)
     expect(t).toContain('2 GPUs')
-    expect(t).toContain('$5.00/hr for 2 of 2 GPUs')
-    expect(t).toContain('Judged 3 of 7 GPUs')
-    expect(t).toContain("node's OpenCost per-GPU rate")
-    expect(t).toContain('not savings')
+    expect(t).toContain('$5.00/hr (≈ $3.7k/mo) for 2 of 2 priced')
+    expect(t).not.toContain('Judged')
+    expect(hint(m.host)).toContain('Judged 3 of 7 GPUs')
+    expect(hint(m.host)).toContain("node's OpenCost per-GPU rate")
+    expect(hint(m.host)).toContain('not savings')
+    expect(hint(m.host)).toContain('stay compute-quiet all month')
     expect(t).toContain('View GPUs')
   } finally {
     m.unmount()
@@ -65,8 +73,8 @@ it('shows the count and priced total of compute-quiet GPUs with its basis', asyn
 it('labels a partly priced total as covering n of m GPUs and says why the rest have none', async () => {
   const m = await mount({ advisory: advisoryFixture({ idleGpus: idleGPUsFixture({ pricedGpus: 1, pricedHourlySubtotal: 2.5, withheldByReason: { no_price: 1 } }) }) })
   try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('$2.50/hr for 1 of 2 GPUs'))
-    expect(m.host.textContent).toContain('Withheld: no OpenCost GPU price for its node')
+    await vi.waitFor(() => expect(m.host.textContent).toContain('for 1 of 2 priced'))
+    expect(hint(m.host)).toContain('Withheld: no OpenCost GPU price for its node')
   } finally {
     m.unmount()
   }
@@ -90,7 +98,8 @@ it('keeps the count and judged GPUs when the cluster has no cost source, withhol
     const t = m.host.textContent ?? ''
     expect(t).toContain('2 GPUs')
     expect(t).toContain('Price withheld: cost source unavailable')
-    expect(t).toContain('Judged 3 of 7 GPUs')
+    expect(hint(m.host)).toContain('Judged 3 of 7 GPUs')
+    expect(hint(m.host)).not.toContain('monthly')
     expect(t).not.toContain('$')
   } finally {
     m.unmount()
@@ -101,7 +110,7 @@ it('shows the line with a hint to turn on the advisory while it is off, without 
   const m = await mount({ gpuAdvisory: false })
   try {
     await vi.waitFor(() => expect(m.host.querySelector('[data-idle-gpus="advisory-off"]')).not.toBeNull())
-    expect(m.host.textContent).toContain('Idle GPUs (compute-quiet 24h)')
+    expect(m.host.textContent).toContain('Compute-quiet GPUs (24h)')
     expect(m.host.textContent).toContain('RADAR_GPU_ADVISORY=on')
     expect(m.host.querySelector('a')?.getAttribute('href')).toContain('docs/gpu-telemetry.md#efficiency-advisory')
     await settle()
@@ -119,6 +128,8 @@ it('tells a Radar without pricing apart from withheld prices', async () => {
     expect(m.host.textContent).toContain('2 GPUs')
     expect(m.host.textContent).toContain('Hourly prices need a newer Radar.')
     expect(m.host.textContent).not.toContain('withheld')
+    await settle()
+    expect(m.requests).not.toContain('/api/opencost/gpu-idle-prices')
   } finally {
     m.unmount()
   }

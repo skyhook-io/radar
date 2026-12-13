@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Certainty } from '@skyhook-io/k8s-ui'
 import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
@@ -531,7 +532,7 @@ export interface GPUAdvisoryRowGPU extends GPUAdvisoryDevice, Partial<GPUIdleRat
   evaluatedAt: number
 }
 
-/** Mirrors IdleGPUs in internal/server/gpus_advisories.go; MCP get_cost carries the same block. */
+/** Mirrors IdleGPUs in internal/server/gpus_advisories.go; MCP get_cost with include_idle_gpu carries the same block. */
 export interface GPUIdleGPUs {
   quietGpus: number
   pricedGpus: number
@@ -583,8 +584,37 @@ export interface GPUAdvisoriesResponse {
   rowsTotal: number
   selectedNamespaces: string[]
   forcedNamespace?: string
-  /** Sent by Radars that advertise gpuIdleCost. */
+  /** Joined from GET /api/opencost/gpu-idle-prices; never sent by the advisory route. */
   idleGpus?: GPUIdleGPUs
+}
+
+/** Mirrors GPUIdlePricesResponse: rows list firing GPUs only. */
+export interface GPUIdlePricesResponse {
+  idleGpus: GPUIdleGPUs
+  rows: { workloadId: string; gpus: ({ node: string; gpu?: string; uuid?: string } & GPUIdleRate)[] }[]
+}
+
+function idleRateKey(workloadId: string, g: { node: string; gpu?: string; uuid?: string }): string {
+  return [workloadId, g.node, g.gpu ?? '', g.uuid ?? ''].join('|')
+}
+
+/** The advisory with each firing GPU's rate and the idleGpus block joined in. */
+export function withIdlePrices(advisory: GPUAdvisoriesResponse, prices: GPUIdlePricesResponse): GPUAdvisoriesResponse {
+  const rates = new Map<string, GPUIdleRate>()
+  for (const row of prices.rows) {
+    for (const { node, gpu, uuid, ...rate } of row.gpus) rates.set(idleRateKey(row.workloadId, { node, gpu, uuid }), rate)
+  }
+  return {
+    ...advisory,
+    idleGpus: prices.idleGpus,
+    rows: advisory.rows.map((row) => ({
+      ...row,
+      gpus: row.gpus.map((g) => {
+        const rate = g.fire ? rates.get(idleRateKey(row.workloadId, g)) : undefined
+        return rate ? { ...g, ...rate } : g
+      }),
+    })),
+  }
 }
 
 export function useGPUAdvisoriesOn(): boolean {
@@ -600,11 +630,16 @@ export function useGPUAdvisoriesOn(): boolean {
 // current is withheld after a failed refresh, and while the query is
 // disabled (React Query keeps its last data): the server expires old
 // decisions, and a kept answer would show them past that.
-export function useGPUAdvisories(options?: { enabled?: boolean }) {
+// prices joins the compute-quiet GPUs' prices from the cost route, read only
+// while Cost is not disabled for this user.
+export function useGPUAdvisories(options?: { enabled?: boolean; prices?: boolean }) {
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
+  const costDisabled = useIsFeatureDisabled('cost')
+  const idleCost = useRadarFeature('gpuIdleCost')
   // Whether this Radar prices compute-quiet GPUs at all, so a missing price
   // reads "needs a newer Radar" rather than withheld.
-  const pricing = useRadarFeature('gpuIdleCost').support === 'supported'
+  const pricesSupported = idleCost.support === 'supported'
+  const pricing = (options?.prices ?? false) && !costDisabled && pricesSupported
   const base = getApiBase()
   const on = useGPUAdvisoriesOn()
   const enabled = on && (options?.enabled ?? true)
@@ -617,5 +652,24 @@ export function useGPUAdvisories(options?: { enabled?: boolean }) {
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, on, supported: support === 'supported', pricing, current: enabled && !query.isRefetchError ? query.data : undefined }
+  const pricesQuery = useQuery<GPUIdlePricesResponse>({
+    queryKey: ['opencost', 'gpu-idle-prices', base, ...idleCost.gatedKey],
+    queryFn: ({ signal }) => idleCost.guard(() => fetchJSON<GPUIdlePricesResponse>('/opencost/gpu-idle-prices', signal, base)),
+    enabled: enabled && pricing,
+    staleTime: 60_000,
+    refetchInterval: 2 * 60_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const advisory = enabled && !query.isRefetchError ? query.data : undefined
+  const prices = pricing && !pricesQuery.isError ? pricesQuery.data : undefined
+  const current = useMemo(() => (advisory && prices ? withIdlePrices(advisory, prices) : advisory), [advisory, prices])
+  return {
+    ...query,
+    on,
+    supported: support === 'supported',
+    pricesSupported,
+    pricing,
+    pricesFailed: pricing && pricesQuery.isError,
+    current,
+  }
 }

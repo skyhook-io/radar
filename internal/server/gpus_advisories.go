@@ -76,12 +76,14 @@ type GPUAdvisoriesResponse struct {
 	SelectedNamespaces []string         `json:"selectedNamespaces"`
 	ForcedNamespace    string           `json:"forcedNamespace,omitempty"`
 	// IdleGPUs prices every compute-quiet GPU counted here, rows past the
-	// cap included.
-	IdleGPUs IdleGPUs `json:"idleGpus"`
+	// cap included. Set only on a priced read (the cost route and MCP), never
+	// on GET /api/gpus/advisories.
+	IdleGPUs *IdleGPUs `json:"idleGpus,omitempty"`
 }
 
-// IdleGPUs is the idleGpus block of this response and of MCP get_cost
-// view=summary, which takes it from the same projection: the caller's
+// IdleGPUs is the idleGpus block of GET /api/opencost/gpu-idle-prices and of
+// MCP get_cost view=summary with include_idle_gpu, both from the advisory's
+// projection: the caller's
 // compute-quiet GPUs, each priced at OpenCost's per-GPU rate for its node.
 // The subtotal covers pricedGpus of quietGpus only.
 type IdleGPUs struct {
@@ -158,7 +160,8 @@ type GPUAdvisoryRow struct {
 type GPUAdvisoryRowGPU struct {
 	prometheuspkg.GPUAdvisoryDevice
 	EvaluatedAt int64 `json:"evaluatedAt"`
-	// Set on a firing GPU only: its hourly price, or why it has none.
+	// Set on a firing GPU of a priced read only: its hourly price, or why it
+	// has none.
 	*pkgopencost.IdleGPURate
 }
 
@@ -188,7 +191,7 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	resp, status, msg := s.gpuAdvisories(r, parseNamespaces(r.URL.Query()), mode)
+	resp, status, msg := s.gpuAdvisories(r, parseNamespaces(r.URL.Query()), mode, false)
 	if status != http.StatusOK {
 		s.writeError(w, status, msg)
 		return
@@ -196,10 +199,67 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, resp)
 }
 
+// GPUIdlePricesResponse is GET /api/opencost/gpu-idle-prices: the OpenCost
+// prices of the caller's compute-quiet GPUs, from the same projection as GET
+// /api/gpus/advisories (rows past its cap counted in idleGpus only). Rows
+// list firing GPUs only, keyed like the advisory's rows.
+type GPUIdlePricesResponse struct {
+	IdleGPUs IdleGPUs          `json:"idleGpus"`
+	Rows     []GPUIdlePriceRow `json:"rows"`
+}
+
+type GPUIdlePriceRow struct {
+	WorkloadID string         `json:"workloadId"`
+	GPUs       []GPUIdlePrice `json:"gpus"`
+}
+
+// GPUIdlePrice is one firing GPU's rate, named by the advisory device's node,
+// gpu and uuid.
+type GPUIdlePrice struct {
+	Node string `json:"node"`
+	GPU  string `json:"gpu,omitempty"`
+	UUID string `json:"uuid,omitempty"`
+	pkgopencost.IdleGPURate
+}
+
+// handleOpenCostGPUIdlePrices serves GET /api/opencost/gpu-idle-prices
+// ?namespaces=. It lives with the cost routes so a host that hides cost hides
+// these prices too. It answers only what the advisory answers the same
+// caller (same Pod and Node gates), plus prices, which need Node list access.
+func (s *Server) handleOpenCostGPUIdlePrices(w http.ResponseWriter, r *http.Request) {
+	mode := prometheuspkg.GPUAdvisoryModeFromEnv()
+	if mode == prometheuspkg.GPUAdvisoryOff {
+		s.writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
+		return
+	}
+	if !s.requireConnected(w) {
+		return
+	}
+	resp, status, msg := s.gpuAdvisories(r, parseNamespaces(r.URL.Query()), mode, true)
+	if status != http.StatusOK {
+		s.writeError(w, status, msg)
+		return
+	}
+	out := GPUIdlePricesResponse{IdleGPUs: *resp.IdleGPUs, Rows: []GPUIdlePriceRow{}}
+	for _, row := range resp.Rows {
+		var priced []GPUIdlePrice
+		for _, g := range row.GPUs {
+			if g.IdleGPURate != nil {
+				priced = append(priced, GPUIdlePrice{Node: g.Node, GPU: g.GPU, UUID: g.UUID, IdleGPURate: *g.IdleGPURate})
+			}
+		}
+		if len(priced) > 0 {
+			out.Rows = append(out.Rows, GPUIdlePriceRow{WorkloadID: row.WorkloadID, GPUs: priced})
+		}
+	}
+	s.writeJSON(w, out)
+}
+
 // gpuAdvisories builds the caller's answer for the requested namespaces, or
-// the status and message to refuse with. MCP's get_cost reads its idleGpus
-// block through here, so both surfaces carry the same projection.
-func (s *Server) gpuAdvisories(r *http.Request, requested []string, mode prometheuspkg.GPUAdvisoryMode) (GPUAdvisoriesResponse, int, string) {
+// the status and message to refuse with. withPrices adds the OpenCost prices
+// of its compute-quiet GPUs; the price route and MCP's get_cost read them
+// through here, so every surface carries the same projection.
+func (s *Server) gpuAdvisories(r *http.Request, requested []string, mode prometheuspkg.GPUAdvisoryMode, withPrices bool) (GPUAdvisoriesResponse, int, string) {
 	snap, coherent, ok := s.loadGPUClusterSnapshot(r, gpuSnapshotOptions{resolveRoots: true, skipIssues: true, skipAttention: true})
 	if !ok {
 		return GPUAdvisoriesResponse{}, http.StatusServiceUnavailable, "Resource cache not available"
@@ -220,14 +280,18 @@ func (s *Server) gpuAdvisories(r *http.Request, requested []string, mode prometh
 		}
 	}
 	ctx := r.Context()
-	prices := func() pkgopencost.GPUPriceTable {
-		if s.gpuPrices != nil {
-			return s.gpuPrices(ctx)
+	var prices func() pkgopencost.GPUPriceTable
+	var currency func() string
+	if withPrices {
+		prices = func() pkgopencost.GPUPriceTable {
+			if s.gpuPrices != nil {
+				return s.gpuPrices(ctx)
+			}
+			set := connectionruntime.Capture(ctx)
+			return set.Cost.GPUPrices(ctx, set.Currency.Resolve())
 		}
-		set := connectionruntime.Capture(ctx)
-		return set.Cost.GPUPrices(ctx, set.Currency.Resolve())
+		currency = func() string { return connectionruntime.Capture(ctx).Currency.Resolve() }
 	}
-	currency := func() string { return connectionruntime.Capture(ctx).Currency.Resolve() }
 	resp := projectGPUAdvisories(snap, fleet, selected, mode == prometheuspkg.GPUAdvisoryValidation, prices, currency)
 	resp.Mode = string(mode)
 	if !snap.stillCurrent(ctx) {
@@ -265,7 +329,8 @@ func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
 // units; a retained decision counts for a Pod only when its Pod UID is the
 // live Pod's. Decisions without a UID (the exporter sends none) are joined
 // by name for their reason only, and never fire.
-// prices is read only when a GPU fired and the caller may list Nodes.
+// prices is read only when a GPU fired and the caller may list Nodes; nil
+// prices leaves the answer unpriced.
 func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool, prices func() pkgopencost.GPUPriceTable, currency func() string) GPUAdvisoriesResponse {
 	nodesReadable, observedNodes := observedNodeSet(snap)
 	classByID := make(map[string]gpus.AcceleratorClass, len(snap.model.Classes))
@@ -433,20 +498,22 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		}
 	}
 
-	var table pkgopencost.GPUPriceTable
-	switch {
-	case len(quietInputs) == 0:
-		table = pkgopencost.GPUPriceTable{Currency: currency()}
-	case snap.nodesState == gpus.SourceDenied:
-		table = pkgopencost.GPUPriceTable{Currency: currency()}.ForCaller(false)
-	default:
-		table = prices()
+	if prices != nil {
+		var table pkgopencost.GPUPriceTable
+		switch {
+		case len(quietInputs) == 0:
+			table = pkgopencost.GPUPriceTable{Currency: currency()}
+		case snap.nodesState == gpus.SourceDenied:
+			table = pkgopencost.GPUPriceTable{Currency: currency()}.ForCaller(false)
+		default:
+			table = prices()
+		}
+		rates, summary := pkgopencost.PriceIdleGPUs(quietInputs, table)
+		for i, q := range quiet {
+			q.row.GPUs[q.index].IdleGPURate = &rates[i]
+		}
+		resp.IdleGPUs = &IdleGPUs{IdleGPUSummary: summary, ClusterScope: table.ClusterScope}
 	}
-	rates, summary := pkgopencost.PriceIdleGPUs(quietInputs, table)
-	for i, q := range quiet {
-		q.row.GPUs[q.index].IdleGPURate = &rates[i]
-	}
-	resp.IdleGPUs = IdleGPUs{IdleGPUSummary: summary, ClusterScope: table.ClusterScope}
 
 	if !nodesReadable {
 		resp.NotJudgedByReason = notJudged
@@ -480,7 +547,9 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		}
 		resp.Fleet.NodesWaiting, resp.Fleet.NodesFailing = &waiting, &failing
 	}
-	resp.IdleGPUs.Coverage = IdleGPUsCoverage{Status: resp.Status, LowerBound: lowerBound, GPUAdvisoryCoverage: resp.Coverage}
+	if resp.IdleGPUs != nil {
+		resp.IdleGPUs.Coverage = IdleGPUsCoverage{Status: resp.Status, LowerBound: lowerBound, GPUAdvisoryCoverage: resp.Coverage}
+	}
 	for _, row := range rows {
 		resp.Rows = append(resp.Rows, *row)
 	}
@@ -575,10 +644,10 @@ func IdleGPUsForCaller(ctx context.Context, namespace string) *IdleGPUs {
 	if namespace = strings.TrimSpace(namespace); namespace != "" {
 		requested = []string{namespace}
 	}
-	resp, status, msg := s.gpuAdvisories(r, requested, mode)
+	resp, status, msg := s.gpuAdvisories(r, requested, mode, true)
 	if status != http.StatusOK {
 		log.Printf("[gpu-advisory] idle GPU block for get_cost unavailable: %d %s", status, msg)
 		return nil
 	}
-	return &resp.IdleGPUs
+	return resp.IdleGPUs
 }

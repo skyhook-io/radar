@@ -715,3 +715,22 @@ func TestTrendTotalPeakUsesSimultaneousCosts(t *testing.T) {
 		t.Fatal("an empty series has no observed extrema")
 	}
 }
+
+func TestGetCostAddsIdleGPUsOnlyWhenAskedAndTheNamespaceIsReadable(t *testing.T) {
+	for _, tc := range []struct {
+		include bool
+		reason  string
+		want    bool
+	}{
+		{false, "", false},
+		{true, "", true},
+		{true, pkgopencost.ReasonNoMetrics, true},
+		{true, pkgopencost.ReasonAccessDenied, false},
+		{true, ReasonOutsideNamespacePin, false},
+	} {
+		got := wantsIdleGPUs(getCostInput{IncludeIdleGPU: tc.include}, costResponse{Reason: tc.reason})
+		if got != tc.want {
+			t.Errorf("include=%v reason=%q: got %v, want %v", tc.include, tc.reason, got, tc.want)
+		}
+	}
+}

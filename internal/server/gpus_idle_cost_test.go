@@ -33,13 +33,16 @@ func withPrices(s *Server, table pkgopencost.GPUPriceTable) *int {
 	return calls
 }
 
-func firingRates(resp GPUAdvisoriesResponse) map[string]*pkgopencost.IdleGPURate {
+func getIdlePrices(t *testing.T, s *Server, req *http.Request) (GPUIdlePricesResponse, []byte) {
+	t.Helper()
+	return getGPUsJSONRaw[GPUIdlePricesResponse](t, s.handleOpenCostGPUIdlePrices, req)
+}
+
+func firingRates(resp GPUIdlePricesResponse) map[string]*pkgopencost.IdleGPURate {
 	out := map[string]*pkgopencost.IdleGPURate{}
 	for _, row := range resp.Rows {
 		for _, g := range row.GPUs {
-			if g.Fire {
-				out[g.UUID] = g.IdleGPURate
-			}
+			out[g.UUID] = &g.IdleGPURate
 		}
 	}
 	return out
@@ -51,7 +54,7 @@ func TestGPUIdleCostPricesEachQuietGPUAtItsNodesPerGPURate(t *testing.T) {
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
-	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	resp, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
 
 	// Two quiet GPUs at 2.5 each on 8-GPU nodes: 5.0, never 2.5/8 per GPU.
 	idle := resp.IdleGPUs
@@ -78,7 +81,7 @@ func TestGPUIdleCostPartlyPricedIsASubtotalWithReasons(t *testing.T) {
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	withPrices(s, gpuPriceFixture("gpu-1"))
-	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	resp, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
 	idle := resp.IdleGPUs
 	if idle.QuietGPUs != 2 || idle.PricedGPUs != 1 || *idle.PricedHourlySubtotal != 2.5 || idle.WithheldByReason[pkgopencost.IdleGPUNoPrice] != 1 {
 		t.Fatalf("idleGpus = %s", body)
@@ -99,7 +102,7 @@ func TestGPUIdleCostCallerWithoutNodeAccessGetsCountsButNoPrices(t *testing.T) {
 	s.seedUserPerms("bob", nil, mlScopedPerms(false))
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	calls := withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
-	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
+	resp, body := getIdlePrices(t, s, requestWithUser(http.MethodGet, "/api/opencost/gpu-idle-prices", &auth.User{Username: "bob"}))
 	idle := resp.IdleGPUs
 	if idle.QuietGPUs != 1 || idle.PricedGPUs != 0 || idle.PricedHourlySubtotal != nil || idle.WithheldByReason[pkgopencost.IdleGPUPriceAccessDenied] != 1 {
 		t.Fatalf("idleGpus = %s", body)
@@ -122,7 +125,7 @@ func TestGPUIdleCostNamespaceScopedCallerWithNodeAccessSeesOnlyTheirGPUs(t *test
 	s.seedUserPerms("alice", nil, mlScopedPerms(true))
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
-	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "alice"}))
+	resp, body := getIdlePrices(t, s, requestWithUser(http.MethodGet, "/api/opencost/gpu-idle-prices", &auth.User{Username: "alice"}))
 	if idle := resp.IdleGPUs; idle.QuietGPUs != 1 || idle.PricedGPUs != 1 || *idle.PricedHourlySubtotal != 2.5 {
 		t.Fatalf("idleGpus = %s", body)
 	}
@@ -134,7 +137,7 @@ func TestGPUIdleCostKubecostLaneWithholdsEveryPrice(t *testing.T) {
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	withPrices(s, pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostSourceUnsupported, "USD"))
-	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	resp, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
 	if idle := resp.IdleGPUs; idle.QuietGPUs != 2 || idle.PricedGPUs != 0 || idle.PricedHourlySubtotal != nil || idle.WithheldByReason[pkgopencost.IdleGPUCostSourceUnsupported] != 2 {
 		t.Fatalf("idleGpus = %s", body)
 	}
@@ -148,13 +151,13 @@ func TestGPUIdleCostWithoutACostSourceKeepsTheFigures(t *testing.T) {
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	withPrices(s, pkgopencost.WithheldGPUPrices(pkgopencost.IdleGPUCostUnavailable, "USD"))
-	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	resp, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
 	if idle := resp.IdleGPUs; idle.QuietGPUs != 2 || idle.PricedGPUs != 0 || idle.PricedHourlySubtotal != nil || idle.WithheldByReason[pkgopencost.IdleGPUCostUnavailable] != 2 || idle.Coverage.Judged != 3 {
 		t.Fatalf("idleGpus = %s", body)
 	}
 	rates := firingRates(resp)
-	if resp.ComputeQuietGPUs != 2 || len(rates) != 2 {
-		t.Fatalf("quiet GPUs = %d, firing rows = %d: %s", resp.ComputeQuietGPUs, len(rates), body)
+	if len(rates) != 2 {
+		t.Fatalf("firing GPUs = %d: %s", len(rates), body)
 	}
 	for uuid, r := range rates {
 		if r == nil || r.HourlyRate != nil || r.Withheld != pkgopencost.IdleGPUCostUnavailable {
@@ -169,7 +172,7 @@ func TestGPUIdleCostReadsNoPricesWithoutAQuietGPU(t *testing.T) {
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	calls := withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
-	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=nobody", nil))
+	resp, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices?namespaces=nobody", nil))
 	if *calls != 0 || resp.IdleGPUs.QuietGPUs != 0 || resp.IdleGPUs.PricedHourlySubtotal != nil || resp.IdleGPUs.WithheldByReason == nil {
 		t.Fatalf("prices read %d times; idleGpus = %s", *calls, body)
 	}
@@ -194,5 +197,80 @@ func TestGPUIdleCostNodeCacheNotReadyIsNotAccessDenied(t *testing.T) {
 	resp := projectGPUAdvisories(snap, fleet, nil, false, prices, func() string { return "USD" })
 	if reads != 1 || resp.IdleGPUs.WithheldByReason[pkgopencost.IdleGPUPriceAccessDenied] != 0 || resp.IdleGPUs.WithheldByReason[pkgopencost.IdleGPUCountMismatch] != resp.IdleGPUs.QuietGPUs || resp.IdleGPUs.QuietGPUs == 0 {
 		t.Fatalf("price reads %d, idleGpus %+v", reads, resp.IdleGPUs)
+	}
+}
+
+// Prices live on the cost route only, so a host that hides cost also hides
+// them: the advisory never reads or carries one.
+func TestGPUAdvisoriesCarryNoPrice(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newTestServer(t)
+	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	calls := withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if resp.ComputeQuietGPUs != 2 {
+		t.Fatalf("computeQuietGpus = %d: %s", resp.ComputeQuietGPUs, body)
+	}
+	if *calls != 0 || strings.Contains(string(body), "idleGpu") || strings.Contains(string(body), "2.5") {
+		t.Fatalf("prices read %d times; advisory carries a price: %s", *calls, body)
+	}
+}
+
+func TestGPUIdlePricesOffWithTheAdvisory(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "")
+	seedGPUAdvisoryCluster(t)
+	s := newTestServer(t)
+	calls := withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
+	rec := httptest.NewRecorder()
+	s.handleOpenCostGPUIdlePrices(rec, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
+	if rec.Code != http.StatusNotFound || *calls != 0 {
+		t.Fatalf("status %d, price reads %d: %s", rec.Code, *calls, rec.Body.String())
+	}
+}
+
+// The price route answers only for GPUs the advisory shows the same caller:
+// a namespace-scoped caller never learns of another namespace's quiet GPU.
+func TestGPUIdlePricesHideGPUsTheAdvisoryHides(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	s.seedUserPerms("alice", nil, mlScopedPerms(true))
+	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
+	user := &auth.User{Username: "alice"}
+	advisory, _ := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", user))
+	prices, body := getIdlePrices(t, s, requestWithUser(http.MethodGet, "/api/opencost/gpu-idle-prices", user))
+	if int64(prices.IdleGPUs.QuietGPUs) != int64(advisory.ComputeQuietGPUs) || len(prices.Rows) != len(advisory.Rows) {
+		t.Fatalf("prices cover %d GPUs in %d rows, advisory %d in %d: %s", prices.IdleGPUs.QuietGPUs, len(prices.Rows), advisory.ComputeQuietGPUs, len(advisory.Rows), body)
+	}
+	for _, row := range prices.Rows {
+		if !strings.Contains(row.WorkloadID, "/ml/") {
+			t.Fatalf("row outside the caller's namespaces: %s", body)
+		}
+	}
+	if strings.Contains(string(body), "GPU-f") {
+		t.Fatalf("another namespace's GPU leaked: %s", body)
+	}
+}
+
+// Shared without authentication everyone reads as Radar's identity, as the
+// other cost routes do: the same answer as local, prices included.
+func TestGPUIdlePricesSharedWithoutAuthReadAsRadar(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newAuthServer(auth.Config{Mode: "none"})
+	s.listenAddress = "0.0.0.0:9280"
+	if !s.sharedListener() {
+		t.Fatal("not a shared listener")
+	}
+	withFleet(s, gpuAdvisoryFleetFixture(), nil)
+	withPrices(s, gpuPriceFixture("gpu-1", "gpu-2"))
+	prices, body := getIdlePrices(t, s, httptest.NewRequest(http.MethodGet, "/api/opencost/gpu-idle-prices", nil))
+	if prices.IdleGPUs.QuietGPUs != 2 || prices.IdleGPUs.PricedGPUs != 2 || len(firingRates(prices)) != 2 {
+		t.Fatalf("idle prices = %s", body)
+	}
+	if _, advisoryBody := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil)); strings.Contains(string(advisoryBody), "idleGpu") {
+		t.Fatalf("advisory carries a price: %s", advisoryBody)
 	}
 }
