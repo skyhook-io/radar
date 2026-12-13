@@ -92,7 +92,7 @@ const ready = (data: GPUFleetTelemetryResponse) => ({ data, isPending: false, er
 
 describe('deviceTelemetryCell', () => {
   it('shows the mean over reporting GPUs against the Node count', () => {
-    expect(text(deviceTelemetryCell(device(), ready(fleet())))).toBe('42%3 of 4 reporting|20 / 240 GiB3 of 4 reporting')
+    expect(text(deviceTelemetryCell(device(), ready(fleet())))).toBe('42%3 of 4 reporting|20.0 / 240 GiB3 of 4 reporting')
   })
 
   it('matches a MIG row to the Node\'s MIG readings and names a missing metric', () => {
@@ -113,7 +113,7 @@ describe('deviceTelemetryCell', () => {
         { node: 'gpu-mig', unit: 'mig_compute_instance', migProfile: '1g.10gb', sharing: 'mig', devices: 1, computeDevices: 1, computeMeanPercent: 60, memoryDevices: 0 },
       ],
     })
-    expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '1g.10gb' }), ready(data)))).toBe('60%1 MIG slice reporting|3 / 10 GiB')
+    expect(text(deviceTelemetryCell(device({ nodeName: 'gpu-mig', unit: 'mig_slice', migProfile: '1g.10gb' }), ready(data)))).toBe('60%1 MIG slice reporting|3.00 / 10 GiB')
   })
 
   it('never shows 0% for a Node without readings', () => {
@@ -148,7 +148,7 @@ describe('workloadTelemetryCell', () => {
   })
 
   it('marks readings matched by Pod name', () => {
-    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1 / 2 GiB2 GPUs · name-matched · 1 Pod without a reading')
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/notebook' }), ready(fleet())))).toBe('42%2 GPUs · name-matched · 1 Pod without a reading|1.00 / 2 GiB2 GPUs · name-matched · 1 Pod without a reading')
   })
 
   it('says when devices of another unit are left out', () => {
@@ -174,7 +174,7 @@ describe('workloadTelemetryCell', () => {
   })
 
   it('says when only some GPUs report compute', () => {
-    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/partial' }), ready(fleet())))).toBe('0%1 of 2 GPUs|1 / 2 GiB')
+    expect(text(workloadTelemetryCell(workload({ id: '/Pod/ml/partial' }), ready(fleet())))).toBe('0%1 of 2 GPUs|1.00 / 2 GiB')
   })
 
   it('gives a Pod on a shared GPU no number of its own', () => {

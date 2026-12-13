@@ -159,9 +159,8 @@ function formatPercent(value: number): string {
 
 // "489.6 / 640 GiB": one unit when both sides share it, so the pair fits one line.
 function memoryPair(used: number, total: number): [string, string] {
-  const trim = (s: string) => s.replace(/\.0+ /, ' ')
-  const u = trim(formatMemoryBytes(used))
-  const t = trim(formatMemoryBytes(total))
+  const u = formatMemoryBytes(used)
+  const t = formatMemoryBytes(total).replace(/\.0+ /, ' ')
   const unit = t.slice(t.indexOf(' '))
   return [u.endsWith(unit) ? u.slice(0, -unit.length) : u, t]
 }
