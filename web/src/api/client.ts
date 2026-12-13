@@ -110,7 +110,8 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
-// Home's Helm card reads every release record each time; once a minute is enough for a card.
+// Home's Helm card reads every release record, and may search every readable object, each
+// time; once a minute is enough for a card, even while the inventory is still settling.
 const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
@@ -7076,15 +7077,6 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
   return updates < HELM_INVENTORY_FAST_POLLS ? 5000 : 60000;
 }
 
-// Home's pace: once a minute, faster only while the inventory itself is still
-// settling, and a minute after a failed read. A release mid-operation is not
-// followed faster: every read decodes every release record in scope.
-export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage"> | undefined, updates: number, failed = false): number {
-  if (failed) return HELM_HOME_REFRESH_INTERVAL_MS
-  const settling = helmInventoryRefetchInterval(inventory, updates)
-  return settling === false ? HELM_HOME_REFRESH_INTERVAL_MS : Math.min(settling, HELM_HOME_REFRESH_INTERVAL_MS)
-}
-
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
 // `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
@@ -7105,7 +7097,7 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
     staleTime: 30000, // 30 seconds
     refetchInterval: (query) =>
       options?.poll
-        ? helmSummaryRefetchInterval(query.state.data, query.state.dataUpdateCount, query.state.status === "error")
+        ? HELM_HOME_REFRESH_INTERVAL_MS
         : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }

@@ -263,7 +263,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
   // No namespace's records were read: refused everywhere in scope, or the picked
   // namespaces all named among the refused. A partial gap keeps its names.
-  const unreadEverywhere = storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
+  const unreadEverywhere = !!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'

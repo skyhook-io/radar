@@ -84,6 +84,12 @@ describe('areas Radar could read nothing of', () => {
     expect(host.querySelector('button')).not.toBeNull()
   })
 
+  it('folds Helm into the line when no records were read anywhere, even with the refused namespaces named', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { count: 1, names: ['team-a'] }, storageReadNowhere: true, objectCoverage: { status: 'complete' } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toBe('Not readable here: Helm.')
+  })
+
   it('shows the server’s reason when the first read fails', async () => {
     inventory.error = new Error('impersonation denied for user dev')
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)

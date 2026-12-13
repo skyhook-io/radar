@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, helmInventoryRefetchInterval, helmSummaryRefetchInterval, observedHelmReleaseRefetchInterval, useHelmInventory } from './client'
+import { ApiError, helmInventoryRefetchInterval, observedHelmReleaseRefetchInterval, useHelmInventory } from './client'
 import type { HelmInventory, ObservedHelmReleaseDetail } from '../types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -104,15 +104,5 @@ describe('observedHelmReleaseRefetchInterval', () => {
   it('retries a retryable error and stops on a stable one', () => {
     expect(observedHelmReleaseRefetchInterval(undefined, 0, new ApiError('busy', 503))).toBe(15000)
     expect(observedHelmReleaseRefetchInterval(undefined, 0, new ApiError('gone', 404))).toBe(false)
-  })
-})
-
-describe('Home’s Helm pace', () => {
-  it('reads once a minute when settled, faster while settling, and a minute after a failure', () => {
-    const settling = { objectCoverage: { status: 'partial', gaps: [{ action: 'retry' }] } as never }
-    expect(helmSummaryRefetchInterval({ objectCoverage: { status: 'complete', gaps: [] } as never }, 1)).toBe(60_000)
-    expect(helmSummaryRefetchInterval(undefined, 0)).toBe(60_000)
-    expect(helmSummaryRefetchInterval(settling, 1)).toBe(5_000)
-    expect(helmSummaryRefetchInterval(settling, 1, true)).toBe(60_000)
   })
 })
