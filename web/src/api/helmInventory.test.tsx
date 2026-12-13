@@ -134,4 +134,24 @@ describe('usePrefetchHelmInventory', () => {
       vi.useRealTimers()
     }
   })
+
+  it('cancels a read whose scope the picker replaced', async () => {
+    const signals: Record<string, AbortSignal | undefined> = {}
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://radar.test')
+      if (url.pathname.endsWith('/capabilities')) return json(200, { features: { helmInventory: true } })
+      signals[url.searchParams.get('namespaces') ?? ''] = init?.signal ?? undefined
+      return new Promise<Response>(() => {})
+    }))
+    function Probe({ namespaces }: { namespaces: string[] }) {
+      usePrefetchHelmInventory(namespaces)
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    root = createRoot(document.createElement('div'))
+    await act(async () => { root!.render(<QueryClientProvider client={client}><Probe namespaces={['team-a']} /></QueryClientProvider>) })
+    await vi.waitFor(() => expect(signals['team-a']).toBeDefined())
+    await act(async () => { root!.render(<QueryClientProvider client={client}><Probe namespaces={['team-b']} /></QueryClientProvider>) })
+    await vi.waitFor(() => expect(signals['team-a']?.aborted).toBe(true))
+  })
 })

@@ -7091,10 +7091,12 @@ function helmInventoryQuery(namespaces: string[], hasInventory: boolean) {
   const params = helmNamespaceParams(namespaces);
   return {
     queryKey: ["helm-releases", namespaces, hasInventory],
-    queryFn: async (): Promise<HelmInventoryResponse> =>
+    // The signal lets a read nobody watches any more, such as one for a scope the
+    // picker replaced, stop instead of finishing a full scan.
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<HelmInventoryResponse> =>
       hasInventory
-        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
-        : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
+        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`, signal)
+        : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`, signal), observed: [] },
     staleTime: 30000, // 30 seconds
   };
 }
@@ -7112,18 +7114,19 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
   });
 }
 
-// Starts one inventory read without observing it, so a page can begin the read
-// before the view that shows it mounts; that view's own observer polls.
+// Starts the inventory read before the view that shows it mounts. It reads once
+// and never polls; the view's own observer polls. Watching the read, rather than
+// prefetching it, cancels it when the scope changes or the page goes away.
 export function usePrefetchHelmInventory(namespaces: string[]) {
-  const queryClient = useQueryClient();
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
-  const hasInventory = support === "supported";
-  const key = JSON.stringify(namespaces);
-  useEffect(() => {
-    if (capabilitiesPending) return;
-    void queryClient.prefetchQuery(helmInventoryQuery(JSON.parse(key) as string[], hasInventory));
-  }, [queryClient, capabilitiesPending, hasInventory, key]);
+  useQuery<HelmInventoryResponse>({
+    ...helmInventoryQuery(namespaces, support === "supported"),
+    enabled: !capabilitiesPending,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
 }
 
 // Kubernetes refused the caller's own read of Helm's storage. Other 403s on the

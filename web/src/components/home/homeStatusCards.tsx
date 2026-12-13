@@ -268,8 +268,10 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
   // Still running only while a kind is loading or Radar is connecting; any other gap is a reason to name.
   const gaps = inventory?.objectCoverage?.gaps ?? []
-  const searching = gaps.some((gap) => gap.code === 'kind_sync_pending' || gap.code === 'cluster_connecting')
-  const searchGaps = [...new Set(gaps.map((gap) => gapReasonText(gap.code)))].join('; ')
+  const loading = (code: string) => code === 'kind_sync_pending' || code === 'cluster_connecting'
+  const searching = gaps.some((gap) => loading(gap.code))
+  // Lasting reasons are named even while other kinds still load.
+  const searchGaps = [...new Set(gaps.filter((gap) => !loading(gap.code)).map((gap) => gapReasonText(gap.code)))].join('; ')
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // An older Radar, with no inventory, answers a denied release read with this
@@ -291,7 +293,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   if (noneFound && unreadEverywhere) {
     return (
       <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={searching ? 'the label search isn’t finished' : 'some objects weren’t searched'} onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : `Radar couldn’t search every object you can read for Helm’s labels${searchGaps ? ` (${searchGaps})` : ''}`}, so this isn’t a health verdict.</div>
+        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}{searching && searchGaps ? `, and couldn’t search some of them (${searchGaps})` : !searching && searchGaps ? ` (${searchGaps})` : ''}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
