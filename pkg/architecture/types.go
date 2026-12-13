@@ -40,11 +40,15 @@ type Graph struct {
 // GraphCoverage reports what inputs were complete, partial, or unavailable when
 // building the graph so the UI never presents unknown state as missing or healthy.
 type GraphCoverage struct {
-	ServicesComplete  bool     `json:"servicesComplete"`
-	WorkloadsComplete bool     `json:"workloadsComplete"`
-	TrafficStatus     string   `json:"trafficStatus"` // active | none | not_connected | error | truncated
-	TruncatedFlows    bool     `json:"truncatedFlows,omitempty"`
-	PartialReasons    []string `json:"partialReasons,omitempty"`
+	ServicesComplete         bool     `json:"servicesComplete"`
+	WorkloadsComplete        bool     `json:"workloadsComplete"`
+	TrafficStatus            string   `json:"trafficStatus"` // active | none | not_connected | error | truncated
+	TruncatedFlows           bool     `json:"truncatedFlows,omitempty"`
+	PartialReasons           []string `json:"partialReasons,omitempty"`
+	NetworkPoliciesComplete  bool     `json:"networkPoliciesComplete,omitempty"`
+	CNIPoliciesPresent       bool     `json:"cniPoliciesPresent,omitempty"`
+	ChangesSaturated         bool     `json:"changesSaturated,omitempty"`
+	ChangesHistoryIncomplete bool     `json:"changesHistoryIncomplete,omitempty"`
 }
 
 // DomainEdge aggregates cross-domain (or domain -> external/backbone) links
@@ -66,24 +70,58 @@ type DomainEdge struct {
 
 // Node represents a collapsed semantic component in the architecture.
 type Node struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name"`
-	Namespace       string      `json:"namespace,omitempty"`
-	Kind            string      `json:"kind"` // Primary K8s kind for opening the resource drawer
-	Layer           Layer       `json:"layer"`
-	DomainID        string      `json:"domainId,omitempty"`
-	Status          string      `json:"status"` // healthy | degraded | unhealthy | neutral
-	Tech            string      `json:"tech,omitempty"`
-	Reason          string      `json:"reason"`
-	FirstParty      bool        `json:"firstParty,omitempty"`
-	ReadyReplicas   int         `json:"readyReplicas,omitempty"`
-	DesiredReplicas int         `json:"desiredReplicas,omitempty"`
-	Members         []MemberRef `json:"members,omitempty"`
-	Badges          []string    `json:"badges,omitempty"`
-	Provenance      Provenance  `json:"provenance,omitempty"`
-	Exposed         bool        `json:"exposed,omitempty"`
-	SharedBackbone  bool        `json:"sharedBackbone,omitempty"`
-	CallerCount     int         `json:"callerCount,omitempty"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Namespace       string         `json:"namespace,omitempty"`
+	Kind            string         `json:"kind"` // Primary K8s kind for opening the resource drawer
+	Layer           Layer          `json:"layer"`
+	DomainID        string         `json:"domainId,omitempty"`
+	Status          string         `json:"status"` // healthy | degraded | unhealthy | neutral
+	Tech            string         `json:"tech,omitempty"`
+	Reason          string         `json:"reason"`
+	FirstParty      bool           `json:"firstParty,omitempty"`
+	ReadyReplicas   int            `json:"readyReplicas,omitempty"`
+	DesiredReplicas int            `json:"desiredReplicas,omitempty"`
+	Members         []MemberRef    `json:"members,omitempty"`
+	Badges          []string       `json:"badges,omitempty"`
+	Provenance      Provenance     `json:"provenance,omitempty"`
+	Exposed         bool           `json:"exposed,omitempty"`
+	SharedBackbone  bool           `json:"sharedBackbone,omitempty"`
+	CallerCount     int            `json:"callerCount,omitempty"`
+	ExternalHints   []ExternalHint `json:"externalHints,omitempty"`
+	Signals         *NodeSignals   `json:"signals,omitempty"`
+}
+
+// ExternalHint records an inferred cloud/SaaS SDK or credential reference
+// surfaced in the Inspector without cluttering the default Structure graph.
+type ExternalHint struct {
+	Provider string `json:"provider"`
+	Category string `json:"category,omitempty"`
+	EnvName  string `json:"envName"`
+}
+
+// NodeSignals carries opt-in lens signals (Health & Changes, Entry & Policy)
+// attached only when requested by authorized UI callers (never on MCP).
+type NodeSignals struct {
+	ActiveFaultPods int               `json:"activeFaultPods,omitempty"`
+	RecentChange    *RecentChangeInfo `json:"recentChange,omitempty"`
+	NetworkPolicy   *NetPolPosture    `json:"networkPolicy,omitempty"`
+	Privileged      bool              `json:"privileged,omitempty"`
+}
+
+// RecentChangeInfo summarizes the most recent meaningful workload change in the window.
+type RecentChangeInfo struct {
+	Timestamp string `json:"timestamp"`
+	Summary   string `json:"summary"`
+	EventType string `json:"eventType,omitempty"`
+}
+
+// NetPolPosture reports factual Kubernetes NetworkPolicy selection over a workload's pods.
+type NetPolPosture struct {
+	IngressIsolated bool     `json:"ingressIsolated,omitempty"`
+	EgressIsolated  bool     `json:"egressIsolated,omitempty"`
+	MixedReplicas   bool     `json:"mixedReplicas,omitempty"`
+	PolicyNames     []string `json:"policyNames,omitempty"`
 }
 
 // MemberRef points to an underlying Kubernetes object collapsed into a Node.
@@ -185,25 +223,51 @@ type GraphStats struct {
 
 // Snapshot is the pure, cache-free input to Build().
 type Snapshot struct {
-	Workloads     []WorkloadInput
-	OperatorCRs   []OperatorCRInput
-	Services      []ServiceInput
-	Entries       []EntryInput
-	Flows         []FlowInput
-	TrafficSource string
-	ConfigMaps    map[string]map[string]string // "ns/name" -> key -> value
+	Workloads      []WorkloadInput
+	OperatorCRs    []OperatorCRInput
+	Services       []ServiceInput
+	Entries        []EntryInput
+	KEDATriggers   []KEDATriggerInput
+	ServiceEntries []ServiceEntryInput
+	Flows          []FlowInput
+	TrafficSource  string
+	ConfigMaps     map[string]map[string]string // "ns/name" -> key -> value
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
 	// Coverage hints set by the server handler when caches or traffic are partial/unavailable.
-	ServicesUnavailable  bool
-	WorkloadsUnavailable bool
-	TrafficStatus        string // active | none | not_connected | error | truncated
-	TruncatedFlows       bool
-	PartialReasons       []string
+	ServicesUnavailable      bool
+	WorkloadsUnavailable     bool
+	TrafficStatus            string // active | none | not_connected | error | truncated
+	TruncatedFlows           bool
+	PartialReasons           []string
+	NetworkPoliciesComplete  bool
+	CNIPoliciesPresent       bool
+	ChangesSaturated         bool
+	ChangesHistoryIncomplete bool
 	// Overrides allow per-node layer or domain overrides (keyed by "ns/kind/name" or "ns/name").
 	LayerOverrides  map[string]Layer
 	DomainOverrides map[string]string
+}
+
+// KEDATriggerInput describes a KEDA ScaledObject trigger targeting a workload.
+type KEDATriggerInput struct {
+	ScaledObjectName string
+	Namespace        string
+	TargetGroup      string
+	TargetKind       string
+	TargetName       string
+	TriggerType      string
+	Address          string // Allowlisted host/URL from trigger metadata (never credentials)
+}
+
+// ServiceEntryInput captures an Istio ServiceEntry external host declaration.
+type ServiceEntryInput struct {
+	Namespace string
+	Name      string
+	Hosts     []string
+	Ports     []int
+	ExportTo  []string
 }
 
 type WorkloadInput struct {
@@ -234,6 +298,7 @@ type WorkloadInput struct {
 	ExplicitServices       []string // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
 	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
 	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
+	Signals                *NodeSignals
 }
 
 type ContainerInput struct {
@@ -245,6 +310,7 @@ type ContainerInput struct {
 	Env               []EnvInput
 	EnvFromConfigMaps []string
 	EnvFromSecrets    []string
+	Command           []string
 	Args              []string
 }
 

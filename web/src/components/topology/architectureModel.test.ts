@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveArchView, extractEgoSubgraph, selectTopDomainsForMap } from './architectureModel'
+import { computeLensOverlay, deriveArchView, extractEgoSubgraph, selectTopDomainsForMap } from './architectureModel'
 import type { ArchGraph } from './architectureTypes'
 
 const sampleGraph: ArchGraph = {
@@ -216,5 +216,82 @@ describe('deriveArchView', () => {
     })
     expect(focusedView.visibleNodes.map((n) => n.name)).toContain('postgres')
     expect(focusedView.visibleEdges).toHaveLength(1)
+  })
+
+  it('computes Health & Changes, Entry & Policy, and Traffic lenses accurately', () => {
+    const nowMs = Date.parse('2026-12-13T12:00:00Z')
+    const nodes: ArchGraph['nodes'] = [
+      { id: 'entry/shop', name: 'shop.example.com', kind: 'Ingress', layer: 'entry', status: 'healthy', reason: 'Ingress' },
+      {
+        id: 'wl/shop/api',
+        name: 'api',
+        kind: 'Deployment',
+        layer: 'service',
+        status: 'healthy',
+        reason: 'Service',
+        signals: {
+          recentChange: { timestamp: '2026-12-13T11:45:00Z', summary: 'Image updated', eventType: 'update' },
+          networkPolicy: { ingressIsolated: true, policyNames: ['allow-api'] },
+        },
+      },
+      {
+        id: 'wl/shop/db',
+        name: 'postgres',
+        kind: 'StatefulSet',
+        layer: 'data',
+        status: 'unhealthy',
+        reason: 'Data',
+        signals: { activeFaultPods: 1, networkPolicy: { ingressIsolated: false, egressIsolated: false } },
+      },
+      {
+        id: 'wl/shop/worker',
+        name: 'worker',
+        kind: 'Deployment',
+        layer: 'worker',
+        status: 'healthy',
+        reason: 'Worker',
+        signals: {
+          recentChange: { timestamp: '2026-12-13T11:30:00Z', summary: 'Scaled to 3', eventType: 'update' },
+        },
+      },
+    ]
+    const edges: ArchGraph['edges'] = [
+      { id: 'e1', source: 'entry/shop', target: 'wl/shop/api', kind: 'config', protocol: 'HTTP' },
+      {
+        id: 'e2',
+        source: 'wl/shop/api',
+        target: 'wl/shop/db',
+        kind: 'observed',
+        protocol: 'PostgreSQL',
+        observed: { requestRate: 20, errorRate: 2, latencyP95Ms: 320, health: 'error' },
+      },
+      { id: 'e3', source: 'wl/shop/worker', target: 'wl/shop/db', kind: 'inferred', protocol: 'PostgreSQL', directionUnknown: true },
+    ]
+
+    // Default structure lens returns null (zero visual mutation).
+    expect(computeLensOverlay('structure', nodes, edges, undefined, nowMs)).toBeNull()
+
+    // Health & Changes: db is unhealthy -> traces upstream to api + entry/shop; worker is healthy with recentChange (info pill only, NOT dimmed, NOT warning).
+    const health = computeLensOverlay('health', nodes, edges, { servicesComplete: true, workloadsComplete: true, trafficStatus: 'active' }, nowMs)!
+    expect(health.nodes.get('wl/shop/db')?.ring).toBe('error')
+    expect(health.nodes.get('wl/shop/api')?.pill?.label).toBe('Upstream caller')
+    expect(health.nodes.get('entry/shop')?.pill?.label).toBe('Impacted route')
+    expect(health.nodes.get('wl/shop/worker')?.pill?.label).toBe('Changed 30m ago')
+    expect(health.nodes.get('wl/shop/worker')?.ring).toBe('info')
+    expect(health.edges.get('e1')?.strokeWidth).toBeGreaterThan(2)
+
+    // Entry & Policy: traces ONLY config/observed directed edges (entry/shop -> api -> db), NOT worker via inferred/undirected edge.
+    const policy = computeLensOverlay('policy', nodes, edges, { servicesComplete: true, workloadsComplete: true, trafficStatus: 'active', networkPoliciesComplete: true, cniPoliciesPresent: true }, nowMs)!
+    expect(policy.nodes.get('wl/shop/api')?.pill?.label).toBe('K8s NetPol (in)')
+    expect(policy.nodes.get('wl/shop/db')?.pill?.label).toBe('No K8s NetPol')
+    expect(policy.nodes.get('wl/shop/worker')?.dimmed).toBe(true)
+    expect(policy.caveat).toContain('Cilium or Calico')
+
+    // Traffic: observed edge carries RPS + error % + max p95 label; non-observed edges are dimmed.
+    const traffic = computeLensOverlay('traffic', nodes, edges, { servicesComplete: true, workloadsComplete: true, trafficStatus: 'active' }, nowMs)!
+    expect(traffic.edges.get('e2')?.label).toContain('20 rps')
+    expect(traffic.edges.get('e2')?.label).toContain('10.0% err')
+    expect(traffic.edges.get('e2')?.label).toContain('max p95 320ms')
+    expect(traffic.edges.get('e1')?.dimmed).toBe(true)
   })
 })

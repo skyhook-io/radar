@@ -19,6 +19,34 @@ export interface ArchProvenance {
   registry?: string
 }
 
+export type ArchLens = 'structure' | 'health' | 'policy' | 'traffic'
+
+export interface ArchExternalHint {
+  provider: string
+  category?: string
+  envName: string
+}
+
+export interface ArchRecentChange {
+  timestamp: string
+  summary: string
+  eventType?: string
+}
+
+export interface ArchNetPolPosture {
+  ingressIsolated?: boolean
+  egressIsolated?: boolean
+  mixedReplicas?: boolean
+  policyNames?: string[]
+}
+
+export interface ArchNodeSignals {
+  activeFaultPods?: number
+  recentChange?: ArchRecentChange
+  networkPolicy?: ArchNetPolPosture
+  privileged?: boolean
+}
+
 export interface ArchNode {
   id: string
   name: string
@@ -38,6 +66,8 @@ export interface ArchNode {
   exposed?: boolean
   sharedBackbone?: boolean
   callerCount?: number
+  externalHints?: ArchExternalHint[]
+  signals?: ArchNodeSignals
 }
 
 export interface ArchObservedMetrics {
@@ -137,6 +167,10 @@ export interface ArchCoverage {
   trafficStatus: 'active' | 'none' | 'not_connected' | 'error' | 'truncated' | string
   truncatedFlows?: boolean
   partialReasons?: string[]
+  networkPoliciesComplete?: boolean
+  cniPoliciesPresent?: boolean
+  changesSaturated?: boolean
+  changesHistoryIncomplete?: boolean
 }
 
 export interface ArchGraph {

@@ -176,17 +176,45 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				}
 			}
 		}
-		for _, arg := range c.Args {
-			// Scan explicit URLs or --flag=host:port in container args.
-			for _, m := range reSchemeHost.FindAllStringSubmatch(arg, -1) {
-				port, _ := strconv.Atoi(m[3])
-				add(m[2], port, m[1], "arg", arg)
-			}
-			for _, m := range reHostPort.FindAllStringSubmatch(arg, -1) {
-				port, _ := strconv.Atoi(m[2])
-				add(m[1], port, "", "arg", arg)
+		scanTokens := func(tokens []string, label string) {
+			prevBindFlag := false
+			for _, tok := range tokens {
+				lower := strings.ToLower(strings.TrimSpace(tok))
+				if lower == "" {
+					prevBindFlag = false
+					continue
+				}
+				// Skip shell interpolations and server listen/bind flags so scripts or
+				// `--listen 0.0.0.0:8080` never create bogus dependency edges.
+				if strings.ContainsAny(tok, "$`") {
+					prevBindFlag = false
+					continue
+				}
+				if lower == "--listen" || lower == "--bind" || lower == "--bind-address" || lower == "--addr" || lower == "-l" || lower == "-b" {
+					prevBindFlag = true
+					continue
+				}
+				if prevBindFlag ||
+					strings.HasPrefix(lower, "--listen=") ||
+					strings.HasPrefix(lower, "--bind=") ||
+					strings.HasPrefix(lower, "--bind-address=") ||
+					strings.HasPrefix(lower, "--addr=") {
+					prevBindFlag = false
+					continue
+				}
+				prevBindFlag = false
+				for _, m := range reSchemeHost.FindAllStringSubmatch(tok, -1) {
+					port, _ := strconv.Atoi(m[3])
+					add(m[2], port, m[1], label, m[0])
+				}
+				for _, m := range reHostPort.FindAllStringSubmatch(tok, -1) {
+					port, _ := strconv.Atoi(m[2])
+					add(m[1], port, "", label, m[0])
+				}
 			}
 		}
+		scanTokens(c.Command, "command")
+		scanTokens(c.Args, "arg")
 	}
 
 	// Scan known dependency-URI workload annotations (e.g. KServe storage-initializer-sourceuri
@@ -272,6 +300,7 @@ var externalServiceRules = []externalServiceRule{
 	{match: ".cache.amazonaws.com", label: "AWS ElastiCache", tech: "redis", category: "cache"},
 	{match: ".es.amazonaws.com", label: "AWS OpenSearch", tech: "elasticsearch", category: "search"},
 	{match: ".dynamodb.", label: "AWS DynamoDB", tech: "database", category: "database"},
+	{match: "dynamodb.amazonaws.com", label: "AWS DynamoDB", tech: "database", category: "database"},
 	{match: ".mongodb.net", label: "MongoDB Atlas", tech: "mongodb", category: "database"},
 	{match: ".neon.tech", label: "Neon Postgres", tech: "postgres", category: "database"},
 	{match: ".supabase.co", label: "Supabase", tech: "postgres", category: "database"},
@@ -286,10 +315,15 @@ var externalServiceRules = []externalServiceRule{
 	{match: "email-smtp.", label: "AWS SES", tech: "email", category: "email"},
 	{match: "sqs.", label: "AWS SQS", tech: "queue", category: "queue"},
 	{match: "sns.", label: "AWS SNS", tech: "queue", category: "queue"},
+	{match: "kinesis.", label: "AWS Kinesis", tech: "queue", category: "queue"},
 	{match: ".amazonaws.com", label: "AWS API", tech: "cloud", category: "cloud"},
 	{match: "storage.googleapis.com", label: "Google Cloud Storage", tech: "storage", category: "storage"},
+	{match: "pubsub.googleapis.com", label: "GCP Pub/Sub", tech: "queue", category: "queue"},
+	{match: "bigquery.googleapis.com", label: "Google BigQuery", tech: "database", category: "database"},
 	{match: ".googleapis.com", label: "Google Cloud API", tech: "cloud", category: "cloud"},
 	{match: ".blob.core.windows.net", label: "Azure Blob Storage", tech: "storage", category: "storage"},
+	{match: ".queue.core.windows.net", label: "Azure Queue Storage", tech: "queue", category: "queue"},
+	{match: ".servicebus.windows.net", label: "Azure Service Bus", tech: "queue", category: "queue"},
 	{match: ".azure.com", label: "Azure API", tech: "cloud", category: "cloud"},
 	// Auth / Identity
 	{match: ".auth0.com", label: "Auth0", tech: "auth", category: "auth"},
@@ -469,4 +503,182 @@ func protocolForPort(port int, scheme string) string {
 		return "DNS"
 	}
 	return ""
+}
+
+type cloudResourceEnvMatch struct {
+	canonicalHost string
+	provider      string
+	envName       string
+}
+
+// extractExternalEnvHints inspects container env var NAMES (never reading Secret
+// values or copying raw values/secret keys into evidence) to produce:
+//   - cloudLinks: unambiguous managed cloud resource env vars (SQS, SNS, Pub/Sub,
+//     BigQuery, DynamoDB, GCS, and S3 only when no custom S3/MinIO endpoint is set)
+//   - hints: Inspector-only SaaS/SDK credential hints (Stripe, OpenAI, Sentry, etc.)
+func extractExternalEnvHints(w WorkloadInput) (cloudLinks []cloudResourceEnvMatch, hints []ExternalHint) {
+	hasCustomS3Endpoint := false
+	for _, c := range w.Containers {
+		if isSidecarContainer(c) {
+			continue
+		}
+		for _, e := range c.Env {
+			u := strings.ToUpper(strings.TrimSpace(e.Name))
+			if u == "S3_ENDPOINT" || u == "S3_ENDPOINT_URL" || u == "AWS_ENDPOINT_URL" ||
+				u == "AWS_ENDPOINT_URL_S3" || u == "AWS_S3_ENDPOINT" || strings.HasPrefix(u, "MINIO_") {
+				hasCustomS3Endpoint = true
+				break
+			}
+		}
+	}
+
+	seenCloud := map[string]bool{}
+	seenHint := map[string]bool{}
+	addCloud := func(host, provider, envName string) {
+		if seenCloud[host] {
+			return
+		}
+		seenCloud[host] = true
+		cloudLinks = append(cloudLinks, cloudResourceEnvMatch{
+			canonicalHost: host,
+			provider:      provider,
+			envName:       envName,
+		})
+	}
+	addHint := func(provider, category, envName string) {
+		if seenHint[provider] {
+			return
+		}
+		seenHint[provider] = true
+		hints = append(hints, ExternalHint{
+			Provider: provider,
+			Category: category,
+			EnvName:  envName,
+		})
+	}
+
+	for _, c := range w.Containers {
+		if isSidecarContainer(c) {
+			continue
+		}
+		for _, e := range c.Env {
+			u := strings.ToUpper(strings.TrimSpace(e.Name))
+			if u == "" {
+				continue
+			}
+			// High-precision managed cloud resource env vars (never values)
+			switch {
+			case u == "SQS_QUEUE_URL" || u == "SQS_QUEUE_NAME" || u == "AWS_SQS_QUEUE_URL" || u == "AWS_SQS_QUEUE_NAME":
+				addCloud("sqs.amazonaws.com", "AWS SQS", e.Name)
+			case u == "SNS_TOPIC_ARN" || u == "AWS_SNS_TOPIC_ARN":
+				addCloud("sns.amazonaws.com", "AWS SNS", e.Name)
+			case u == "DYNAMODB_TABLE" || u == "DYNAMODB_TABLE_NAME" || u == "AWS_DYNAMODB_TABLE":
+				addCloud("dynamodb.amazonaws.com", "AWS DynamoDB", e.Name)
+			case u == "KINESIS_STREAM_NAME" || u == "AWS_KINESIS_STREAM":
+				addCloud("kinesis.amazonaws.com", "AWS Kinesis", e.Name)
+			case !hasCustomS3Endpoint && (u == "S3_BUCKET" || u == "S3_BUCKET_NAME" || u == "AWS_S3_BUCKET" || u == "AWS_S3_BUCKET_NAME"):
+				addCloud("s3.amazonaws.com", "AWS S3", e.Name)
+			case u == "GCS_BUCKET" || u == "GCS_BUCKET_NAME" || u == "GOOGLE_CLOUD_STORAGE_BUCKET":
+				addCloud("storage.googleapis.com", "Google Cloud Storage", e.Name)
+			case u == "PUBSUB_TOPIC" || u == "PUBSUB_SUBSCRIPTION" || u == "GCP_PUBSUB_TOPIC" || u == "GOOGLE_PUBSUB_TOPIC":
+				addCloud("pubsub.googleapis.com", "GCP Pub/Sub", e.Name)
+			case u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET":
+				addCloud("bigquery.googleapis.com", "Google BigQuery", e.Name)
+			// Inspector-only SaaS credential/SDK hints (exact names, no Structure canvas clutter)
+			case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET":
+				addHint("Stripe", "payment", e.Name)
+			case u == "OPENAI_API_KEY":
+				addHint("OpenAI", "ai", e.Name)
+			case u == "ANTHROPIC_API_KEY":
+				addHint("Anthropic", "ai", e.Name)
+			case u == "GEMINI_API_KEY" || u == "GOOGLE_GENAI_API_KEY":
+				addHint("Google Gemini", "ai", e.Name)
+			case u == "SENTRY_DSN":
+				addHint("Sentry", "monitoring", e.Name)
+			case u == "SENDGRID_API_KEY":
+				addHint("SendGrid", "email", e.Name)
+			case u == "TWILIO_ACCOUNT_SID" || u == "TWILIO_AUTH_TOKEN":
+				addHint("Twilio", "messaging", e.Name)
+			case u == "AUTH0_DOMAIN" || u == "AUTH0_CLIENT_ID":
+				addHint("Auth0", "auth", e.Name)
+			case u == "DATADOG_API_KEY" || u == "DD_API_KEY":
+				addHint("Datadog", "monitoring", e.Name)
+			case u == "SLACK_WEBHOOK_URL" || u == "SLACK_BOT_TOKEN":
+				addHint("Slack", "messaging", e.Name)
+			case u == "POSTHOG_API_KEY" || u == "POSTHOG_KEY":
+				addHint("PostHog", "analytics", e.Name)
+			case u == "PAGERDUTY_ROUTING_KEY" || u == "PAGERDUTY_API_KEY":
+				addHint("PagerDuty", "monitoring", e.Name)
+			}
+		}
+	}
+	return cloudLinks, hints
+}
+
+// matchServiceEntry checks whether a raw external host matches an Istio ServiceEntry
+// visible to srcNS (respecting spec.exportTo).
+func matchServiceEntry(rawHost, srcNS string, entries []ServiceEntryInput) (ServiceEntryInput, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if h == "" || len(entries) == 0 {
+		return ServiceEntryInput{}, false
+	}
+	for _, se := range entries {
+		if !serviceEntryVisibleTo(se, srcNS) {
+			continue
+		}
+		for _, pattern := range se.Hosts {
+			p := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pattern), "."))
+			if p == "" {
+				continue
+			}
+			if p == h {
+				return se, true
+			}
+			if strings.HasPrefix(p, "*.") {
+				suf := p[1:] // ".example.com"
+				if strings.HasSuffix(h, suf) && len(h) > len(suf) {
+					return se, true
+				}
+			}
+		}
+	}
+	return ServiceEntryInput{}, false
+}
+
+func serviceEntryVisibleTo(se ServiceEntryInput, srcNS string) bool {
+	if len(se.ExportTo) == 0 {
+		return true
+	}
+	for _, exp := range se.ExportTo {
+		switch exp {
+		case "*":
+			return true
+		case ".":
+			if se.Namespace == srcNS {
+				return true
+			}
+		default:
+			if exp == srcNS {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloudQueueTriggerTarget(triggerType string) (host, proto string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(triggerType)) {
+	case "aws-sqs-queue":
+		return "sqs.amazonaws.com", "HTTPS", true
+	case "aws-kinesis-stream":
+		return "kinesis.amazonaws.com", "HTTPS", true
+	case "gcp-pubsub":
+		return "pubsub.googleapis.com", "gRPC", true
+	case "azure-queue":
+		return "queue.core.windows.net", "HTTPS", true
+	case "azure-servicebus":
+		return "servicebus.windows.net", "AMQP", true
+	default:
+		return "", "", false
+	}
 }

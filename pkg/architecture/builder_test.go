@@ -718,6 +718,162 @@ func TestBuild_ReviewHardeningRegressions(t *testing.T) {
 	}
 }
 
+func TestBuild_Phase2Enrichment(t *testing.T) {
+	// 1. ExternalName before Entry route resolution + internal DNS alias chain + cycle guard + unknown readiness.
+	extGraph := Build(Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:            "Deployment",
+				Namespace:       "app",
+				Name:            "api",
+				PodLabels:       map[string]string{"app": "api"},
+				ReadyReplicas:   2,
+				DesiredReplicas: 2,
+				Status:          "healthy",
+				Containers: []ContainerInput{{
+					Name:    "api",
+					Image:   "acme/api:v1",
+					Command: []string{"/bin/app", "--listen", "0.0.0.0:8080", "--upstream=http://db-alias:5432", "http://$DYNAMIC_HOST:9000"},
+					Env: []EnvInput{
+						{Name: "SQS_QUEUE_URL", Value: "https://sqs.us-east-1.amazonaws.com/123/orders"},
+						{Name: "S3_BUCKET", Value: "prod-invoices"},
+						{Name: "STRIPE_API_KEY", SecretRef: "app-secrets", SecretKey: "sk_live_secret"},
+						{Name: "PAYMENTS_API_URL", Value: "https://api.stripe.com/v1"},
+					},
+				}},
+				Signals: &NodeSignals{
+					ActiveFaultPods: 1,
+					RecentChange:    &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "Image updated to v1", EventType: "update"},
+					NetworkPolicy:   &NetPolPosture{IngressIsolated: true, PolicyNames: []string{"allow-ingress"}},
+				},
+			},
+			{
+				Kind:            "Deployment",
+				Namespace:       "app",
+				Name:            "minio-uploader",
+				PodLabels:       map[string]string{"app": "minio-uploader"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers: []ContainerInput{{
+					Name:  "up",
+					Image: "acme/up:v1",
+					Env: []EnvInput{
+						{Name: "S3_ENDPOINT", Value: "http://minio.app.svc.cluster.local:9000"},
+						{Name: "S3_BUCKET", Value: "local-bucket"},
+					},
+				}},
+			},
+			{
+				Kind:            "Deployment",
+				Namespace:       "app",
+				Name:            "worker",
+				PodLabels:       map[string]string{"app": "worker"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "w", Image: "acme/worker:v1"}},
+			},
+			{
+				Kind:            "StatefulSet",
+				Namespace:       "app",
+				Name:            "redis",
+				PodLabels:       map[string]string{"app": "redis"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "redis", Image: "redis:7", Ports: []int{6379}}},
+			},
+			{
+				Kind:            "Rollout",
+				Namespace:       "app",
+				Name:            "worker",
+				PodLabels:       map[string]string{"app": "worker-rollout"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "w", Image: "acme/worker:v2"}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "app", Name: "db-alias", Type: "ExternalName", ExternalName: "orders.abc.us-east-1.rds.amazonaws.com", Ports: []ServicePortInput{{Port: 5432}}},
+			{Namespace: "app", Name: "route-alias", Type: "ExternalName", ExternalName: "db-alias.app.svc.cluster.local"},
+			{Namespace: "app", Name: "cycle-a", Type: "ExternalName", ExternalName: "cycle-b.app.svc.cluster.local"},
+			{Namespace: "app", Name: "cycle-b", Type: "ExternalName", ExternalName: "cycle-a.app.svc.cluster.local"},
+			{Namespace: "app", Name: "redis", Selector: map[string]string{"app": "redis"}, Ports: []ServicePortInput{{Port: 6379}}},
+		},
+		Entries: []EntryInput{
+			{Kind: "Ingress", Namespace: "app", Name: "ext-ing", Hosts: []string{"db.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "route-alias", Port: 5432}}},
+		},
+		KEDATriggers: []KEDATriggerInput{
+			// Targets apps/Deployment/app/worker — must NOT match argoproj.io/Rollout/app/worker.
+			{ScaledObjectName: "worker-redis", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "redis", Address: "redis.app.svc.cluster.local:6379"},
+			{ScaledObjectName: "worker-sqs", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "aws-sqs-queue"},
+		},
+		ServiceEntries: []ServiceEntryInput{
+			{Namespace: "app", Name: "stripe-egress", Hosts: []string{"*.stripe.com"}, ExportTo: []string{"."}},
+			{Namespace: "other", Name: "hidden-se", Hosts: []string{"*.stripe.com"}, ExportTo: []string{"."}},
+		},
+		NetworkPoliciesComplete: true,
+	})
+
+	// ExternalName chain resolved BEFORE Entry routing: db.example.com -> AWS RDS (External).
+	ingEdge := findEdge(extGraph, "db.example.com", "AWS RDS")
+	if ingEdge == nil || ingEdge.Kind != EdgeConfig {
+		t.Fatalf("expected Ingress -> ExternalName chain -> AWS RDS EdgeConfig, got %+v", ingEdge)
+	}
+	// ExternalName route readiness stays unknown (neutral), never falsely healthy.
+	for _, n := range extGraph.Nodes {
+		if n.Name == "db.example.com" && n.Status == "healthy" {
+			t.Fatalf("expected ExternalName-only Ingress status to stay neutral (unknown readiness), got healthy")
+		}
+	}
+	// Container Command resolved --upstream=http://db-alias:5432 -> AWS RDS, skipping 0.0.0.0 and $DYNAMIC_HOST.
+	cmdEdge := findEdge(extGraph, "api", "AWS RDS")
+	if cmdEdge == nil || !strings.Contains(strings.Join(cmdEdge.Evidence, ";"), "Container command") {
+		t.Fatalf("expected Container command edge api -> AWS RDS, got %+v", cmdEdge)
+	}
+	// Cloud resource links + MinIO suppression: api -> AWS S3 & AWS SQS, minio-uploader NOT -> AWS S3.
+	if e := findEdge(extGraph, "api", "AWS S3"); e == nil {
+		t.Fatalf("expected api -> AWS S3 from S3_BUCKET")
+	}
+	if e := findEdge(extGraph, "minio-uploader", "AWS S3"); e != nil {
+		t.Fatalf("expected minio-uploader with S3_ENDPOINT NOT to link to AWS S3, got %+v", e)
+	}
+	// Stripe URL edge carries ServiceEntry declaration evidence while remaining EdgeInferred.
+	stripeEdge := findEdge(extGraph, "api", "Stripe")
+	if stripeEdge == nil || stripeEdge.Kind != EdgeInferred || !strings.Contains(strings.Join(stripeEdge.Evidence, ";"), "ServiceEntry app/stripe-egress") {
+		t.Fatalf("expected Stripe EdgeInferred with ServiceEntry declaration evidence, got %+v", stripeEdge)
+	}
+	// Inspector hints present on api without leaking SecretKey.
+	var apiNode *Node
+	for i := range extGraph.Nodes {
+		if extGraph.Nodes[i].Name == "api" {
+			apiNode = &extGraph.Nodes[i]
+			break
+		}
+	}
+	if apiNode == nil || len(apiNode.ExternalHints) == 0 || apiNode.ExternalHints[0].Provider != "Stripe" {
+		t.Fatalf("expected Stripe ExternalHint on api node, got %+v", apiNode)
+	}
+	if apiNode.Signals == nil || apiNode.Signals.ActiveFaultPods != 1 || apiNode.Signals.NetworkPolicy == nil || !apiNode.Signals.NetworkPolicy.IngressIsolated {
+		t.Fatalf("expected NodeSignals propagated to api node, got %+v", apiNode.Signals)
+	}
+	// KEDA ScaledObject wired apps/Deployment/worker -> redis & AWS SQS, NOT argoproj.io/Rollout/worker.
+	kedaRedis := findEdge(extGraph, "worker", "redis")
+	if kedaRedis == nil || kedaRedis.Kind != EdgeInferred || !strings.Contains(kedaRedis.Source, "/Deployment/worker") {
+		t.Fatalf("expected KEDA ScaledObject Deployment/worker -> redis, got %+v", kedaRedis)
+	}
+	if kedaSQS := findEdge(extGraph, "worker", "AWS SQS"); kedaSQS == nil || !strings.Contains(kedaSQS.Source, "/Deployment/worker") {
+		t.Fatalf("expected KEDA ScaledObject Deployment/worker -> AWS SQS, got %+v", kedaSQS)
+	}
+	for _, e := range extGraph.Edges {
+		if strings.Contains(e.Source, "/Rollout/worker") {
+			t.Fatalf("KEDA ScaledObject targeting apps/Deployment must not wire argoproj.io/Rollout: %+v", e)
+		}
+	}
+}
+
 func slicesContains(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {

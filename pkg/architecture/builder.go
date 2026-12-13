@@ -3,6 +3,7 @@ package architecture
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -532,7 +533,9 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
-	// 1d. Create Entry nodes for Ingresses, Gateways, HTTPRoutes, LoadBalancer Services.
+	// 1d. Create Entry nodes for Ingresses, Gateways, HTTPRoutes, LoadBalancer Services,
+	// and index ExternalName Services BEFORE routes so route backends resolve cleanly.
+	const maxEdgeEvidence = 8
 	edgesMap := make(map[string]*edgeAcc)
 	addEdge := func(src, dst string, kind EdgeKind, protocol string, port int, evidence string, obs *ObservedEdgeMetrics) {
 		if src == "" || dst == "" || src == dst {
@@ -567,7 +570,7 @@ func Build(snap Snapshot) *Graph {
 		if acc.edge.Port == 0 && port > 0 {
 			acc.edge.Port = port
 		}
-		if evidence != "" && !acc.ev[evidence] {
+		if evidence != "" && !acc.ev[evidence] && len(acc.edge.Evidence) < maxEdgeEvidence {
 			acc.ev[evidence] = true
 			acc.edge.Evidence = append(acc.edge.Evidence, evidence)
 		}
@@ -614,6 +617,51 @@ func Build(snap Snapshot) *Graph {
 			}
 		}
 		return id
+	}
+
+	// Index ExternalName Services BEFORE Entry route resolution so Ingress/Traefik/Contour
+	// routes targeting an ExternalName alias resolve cleanly, including bounded internal
+	// *.svc(.cluster.local) alias chains (max depth 4, cycle-safe, scope-respecting).
+	externalNameResolvedHost := make(map[string]string) // "ns/svcName" -> final external DNS host
+	for _, svc := range snap.Services {
+		if svc.Type != "ExternalName" || strings.TrimSpace(svc.ExternalName) == "" {
+			continue
+		}
+		startKey := svc.Namespace + "/" + svc.Name
+		cur := svc
+		visited := map[string]bool{startKey: true}
+		for depth := 0; depth < 4; depth++ {
+			targetHost := strings.TrimSuffix(strings.TrimSpace(cur.ExternalName), ".")
+			if targetHost == "" {
+				break
+			}
+			// Check if ExternalName points to an in-cluster Service (internal alias).
+			if aliasSvc, ok := resolveClusterServiceHost(targetHost, cur.Namespace, svcByKey); ok {
+				if len(snap.ScopedNamespaces) > 0 && !snap.ScopedNamespaces[aliasSvc.Namespace] {
+					break
+				}
+				aliasKey := aliasSvc.Namespace + "/" + aliasSvc.Name
+				if visited[aliasKey] {
+					break // Cycle guard
+				}
+				visited[aliasKey] = true
+				if aliasSvc.Type == "ExternalName" && strings.TrimSpace(aliasSvc.ExternalName) != "" {
+					cur = aliasSvc
+					continue
+				}
+				for _, tid := range serviceToNodes[aliasKey] {
+					serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], tid)
+				}
+				break
+			}
+			// External DNS host — only create an External node if it's a valid external host.
+			if isValidExternalHost(targetHost, nil, clusterNS) {
+				extID := ensureExternalNode(targetHost, firstPort(svc.Ports), fmt.Sprintf("Kubernetes ExternalName Service (%s/%s -> %s)", svc.Namespace, svc.Name, targetHost))
+				externalNameResolvedHost[startKey] = targetHost
+				serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], extID)
+			}
+			break
+		}
 	}
 
 	// Track in-cluster Ingress/HTTPRoute host -> target business node IDs so env URLs
@@ -755,8 +803,9 @@ func Build(snap Snapshot) *Graph {
 				if !svcExists {
 					eh.missingServices = appendUnique(eh.missingServices, t.ServiceName)
 				} else if svc.Type == "ExternalName" {
+					// ExternalName readiness cannot be verified from cluster pods; mark resolved
+					// without asserting ready so degraded/unknown state stays honest.
 					eh.resolvedTargets++
-					eh.readyTargets++
 				} else if svc.ReadyEndpoints != nil {
 					// Ground-truth ready pod/endpoint count from covered Pods cache:
 					// handles Argo Rollouts, standalone Pods, StrimziPodSets, and scaled-to-zero Deployments accurately.
@@ -788,7 +837,11 @@ func Build(snap Snapshot) *Graph {
 				if tn := nodesByID[targetID]; tn != nil && tn.Layer == LayerPlatform {
 					continue
 				}
-				addEdge(entryID, targetID, EdgeConfig, proto, t.Port, ev, nil)
+				edgeEv := ev
+				if extHost := externalNameResolvedHost[svcKey]; extHost != "" {
+					edgeEv = fmt.Sprintf("%s %s -> ExternalName Service %s -> %s", entry.Kind, label, t.ServiceName, extHost)
+				}
+				addEdge(entryID, targetID, EdgeConfig, proto, t.Port, edgeEv, nil)
 				for _, h := range entry.Hosts {
 					hl := strings.ToLower(strings.TrimSpace(h))
 					if hl != "" {
@@ -831,15 +884,8 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
-	// Also turn LoadBalancer Services (not already targeted by an Ingress/Gateway) into Entry links,
-	// and ExternalName Services into External targets.
-	externalNameTarget := make(map[string]string) // "ns/svcName" -> externalNodeID
+	// Also turn LoadBalancer Services (not already targeted by an Ingress/Gateway) into Entry links.
 	for _, svc := range snap.Services {
-		if svc.Type == "ExternalName" && svc.ExternalName != "" {
-			extID := ensureExternalNode(svc.ExternalName, firstPort(svc.Ports), fmt.Sprintf("Kubernetes ExternalName Service (%s/%s)", svc.Namespace, svc.Name))
-			externalNameTarget[svc.Namespace+"/"+svc.Name] = extID
-			serviceToNodes[svc.Namespace+"/"+svc.Name] = appendUnique(serviceToNodes[svc.Namespace+"/"+svc.Name], extID)
-		}
 		if svc.Type == "LoadBalancer" && !isPlatformNamespace(svc.Namespace) {
 			targets := serviceToNodes[svc.Namespace+"/"+svc.Name]
 			if len(targets) > 0 {
@@ -957,6 +1003,11 @@ func Build(snap Snapshot) *Graph {
 				acc.edge.DirectionUnknown = false
 			}
 		}
+		if f.DestKind == "External" && f.DestName != "" {
+			if se, matched := matchServiceEntry(f.DestName, f.SourceNamespace, snap.ServiceEntries); matched {
+				addEdge(srcID, dstID, EdgeObserved, proto, f.Port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
+			}
+		}
 	}
 
 	// Stage 3: Static Edge Inference (Env vars, ConfigMaps, DB secret hints, External URLs).
@@ -982,12 +1033,18 @@ func Build(snap Snapshot) *Graph {
 					ev := fmt.Sprintf("Env %s -> Service %s", cand.envName, svc.Name)
 					if cand.envName == "arg" {
 						ev = fmt.Sprintf("Container arg -> Service %s", svc.Name)
+					} else if cand.envName == "command" {
+						ev = fmt.Sprintf("Container command -> Service %s", svc.Name)
 					} else if strings.HasPrefix(cand.envName, "ConfigMap ") {
 						ev = fmt.Sprintf("Mounted %s -> Service %s", cand.envName, svc.Name)
 					} else if strings.HasPrefix(cand.envName, "Annotation ") {
 						ev = fmt.Sprintf("%s -> Service %s", cand.envName, svc.Name)
 					}
-					for _, dstID := range serviceToNodes[svc.Namespace+"/"+svc.Name] {
+					svcKey := svc.Namespace + "/" + svc.Name
+					if extHost := externalNameResolvedHost[svcKey]; extHost != "" {
+						ev += " -> " + extHost
+					}
+					for _, dstID := range serviceToNodes[svcKey] {
 						addEdge(srcID, dstID, EdgeInferred, proto, firstNonZero(cand.port, firstPort(svc.Ports)), ev, nil)
 					}
 					continue
@@ -1013,7 +1070,7 @@ func Build(snap Snapshot) *Graph {
 				// - From mounted ConfigMap files: only recognized external SaaS/DB hosts (avoids license/comment URLs)
 				isMountedCM := strings.HasPrefix(cand.envName, "ConfigMap ")
 				isAnnotation := strings.HasPrefix(cand.envName, "Annotation ")
-				allowExternal := (!isMountedCM && !isAnnotation && cand.envName != "arg" && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
+				allowExternal := (!isMountedCM && !isAnnotation && cand.envName != "arg" && cand.envName != "command" && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
 					(isAnnotation && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
 					(isMountedCM && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
 				if srcNode.Layer != LayerPlatform && allowExternal {
@@ -1029,6 +1086,31 @@ func Build(snap Snapshot) *Graph {
 						ev = fmt.Sprintf("%s -> %s", cand.envName, cand.host)
 					}
 					addEdge(srcID, extID, EdgeInferred, proto, cand.port, ev, nil)
+					// Declaration confirmation via Istio ServiceEntry (keeps EdgeInferred confidence honest).
+					if se, matched := matchServiceEntry(cand.host, w.Namespace, snap.ServiceEntries); matched {
+						addEdge(srcID, extID, EdgeInferred, proto, cand.port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
+					}
+				}
+			}
+
+			// 3a-ii. Cloud managed-resource env names (graph links) + SaaS credential env names (Inspector hints).
+			if srcNode.Layer != LayerPlatform {
+				cloudLinks, hints := extractExternalEnvHints(w)
+				for _, cl := range cloudLinks {
+					extID := ensureExternalNode(cl.canonicalHost, 443, fmt.Sprintf("Inferred from env %s on %s", cl.envName, srcNode.Name))
+					addEdge(srcID, extID, EdgeInferred, "HTTPS", 443, fmt.Sprintf("Env %s -> %s", cl.envName, cl.provider), nil)
+				}
+				for _, h := range hints {
+					exists := false
+					for _, cur := range srcNode.ExternalHints {
+						if cur.Provider == h.Provider {
+							exists = true
+							break
+						}
+					}
+					if !exists && len(srcNode.ExternalHints) < 12 {
+						srcNode.ExternalHints = append(srcNode.ExternalHints, h)
+					}
 				}
 			}
 
@@ -1082,6 +1164,67 @@ func Build(snap Snapshot) *Graph {
 						addEdge(srcID, dn.ID, EdgeInferred, protocolForPort(0, dn.Tech), 0, fmt.Sprintf("Env %s matches sole %s in %s", e.Name, firstNonEmpty(dn.Tech, "datastore"), w.Namespace), nil)
 					}
 				}
+			}
+		}
+	}
+
+	// Merge optional lens Signals from constituent workloads onto each semantic Node,
+	// and build a strict (group, kind, ns, name) lookup for KEDA ScaledObject targets.
+	workloadByGKN := make(map[string]string, len(snap.Workloads))
+	for nid, workloads := range nodeWorkloads {
+		n := nodesByID[nid]
+		if n == nil {
+			continue
+		}
+		for _, w := range workloads {
+			grp := workloadGroupForKind(w.Kind)
+			workloadByGKN[grp+"/"+w.Kind+"/"+w.Namespace+"/"+w.Name] = nid
+			if w.Signals != nil {
+				n.Signals = mergeNodeSignals(n.Signals, w.Signals)
+			}
+		}
+	}
+
+	// Stage 3c: KEDA ScaledObject autoscaling trigger relationships (strict group/kind/ns/name match).
+	for _, kt := range snap.KEDATriggers {
+		targetID := workloadByGKN[kt.TargetGroup+"/"+kt.TargetKind+"/"+kt.Namespace+"/"+kt.TargetName]
+		if targetID == "" {
+			continue
+		}
+		targetNode := nodesByID[targetID]
+		if targetNode == nil || targetNode.Layer == LayerPlatform {
+			continue
+		}
+		ev := fmt.Sprintf("KEDA ScaledObject %s (%s trigger)", kt.ScaledObjectName, kt.TriggerType)
+		wired := false
+		if kt.Address != "" {
+			for _, rawAddr := range strings.Split(kt.Address, ",") {
+				host, port := parseTriggerAddress(rawAddr)
+				if host == "" {
+					continue
+				}
+				if svc, ok := resolveClusterServiceHost(host, kt.Namespace, svcByKey); ok {
+					proto := protocolForPort(firstNonZero(port, firstPort(svc.Ports)), kt.TriggerType)
+					svcKey := svc.Namespace + "/" + svc.Name
+					for _, dstID := range serviceToNodes[svcKey] {
+						addEdge(targetID, dstID, EdgeInferred, proto, firstNonZero(port, firstPort(svc.Ports)), ev+" -> Service "+svc.Name, nil)
+						wired = true
+					}
+				} else if isValidExternalHost(host, selfHosts, clusterNS) {
+					proto := protocolForPort(port, kt.TriggerType)
+					if proto == "" {
+						proto = "HTTPS"
+					}
+					extID := ensureExternalNode(host, port, fmt.Sprintf("Referenced by KEDA ScaledObject %s/%s", kt.Namespace, kt.ScaledObjectName))
+					addEdge(targetID, extID, EdgeInferred, proto, port, ev+" -> "+host, nil)
+					wired = true
+				}
+			}
+		}
+		if !wired {
+			if cloudHost, proto, ok := cloudQueueTriggerTarget(kt.TriggerType); ok {
+				extID := ensureExternalNode(cloudHost, 443, fmt.Sprintf("Referenced by KEDA ScaledObject %s/%s", kt.Namespace, kt.ScaledObjectName))
+				addEdge(targetID, extID, EdgeInferred, proto, 443, ev, nil)
 			}
 		}
 	}
@@ -1190,11 +1333,15 @@ func Build(snap Snapshot) *Graph {
 		TrafficSource:   snap.TrafficSource,
 		TrafficActive:   snap.TrafficSource != "" && len(snap.Flows) > 0,
 		Coverage: &GraphCoverage{
-			ServicesComplete:  !snap.ServicesUnavailable,
-			WorkloadsComplete: !snap.WorkloadsUnavailable,
-			TrafficStatus:     trafficStatus,
-			TruncatedFlows:    snap.TruncatedFlows,
-			PartialReasons:    snap.PartialReasons,
+			ServicesComplete:         !snap.ServicesUnavailable,
+			WorkloadsComplete:        !snap.WorkloadsUnavailable,
+			TrafficStatus:            trafficStatus,
+			TruncatedFlows:           snap.TruncatedFlows,
+			PartialReasons:           snap.PartialReasons,
+			NetworkPoliciesComplete:  snap.NetworkPoliciesComplete,
+			CNIPoliciesPresent:       snap.CNIPoliciesPresent,
+			ChangesSaturated:         snap.ChangesSaturated,
+			ChangesHistoryIncomplete: snap.ChangesHistoryIncomplete,
 		},
 		Stats:       stats,
 		GeneratedAt: now,
@@ -1941,4 +2088,80 @@ func isEnvironmentNamespace(ns string) bool {
 		}
 	}
 	return false
+}
+
+func workloadGroupForKind(kind string) string {
+	switch kind {
+	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet":
+		return "apps"
+	case "Rollout":
+		return "argoproj.io"
+	case "Job", "CronJob":
+		return "batch"
+	default:
+		return ""
+	}
+}
+
+func mergeNodeSignals(dst, src *NodeSignals) *NodeSignals {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		cp := *src
+		if src.RecentChange != nil {
+			rc := *src.RecentChange
+			cp.RecentChange = &rc
+		}
+		if src.NetworkPolicy != nil {
+			np := *src.NetworkPolicy
+			np.PolicyNames = append([]string(nil), src.NetworkPolicy.PolicyNames...)
+			cp.NetworkPolicy = &np
+		}
+		return &cp
+	}
+	dst.ActiveFaultPods += src.ActiveFaultPods
+	dst.Privileged = dst.Privileged || src.Privileged
+	if src.RecentChange != nil && (dst.RecentChange == nil || src.RecentChange.Timestamp > dst.RecentChange.Timestamp) {
+		rc := *src.RecentChange
+		dst.RecentChange = &rc
+	}
+	if src.NetworkPolicy != nil {
+		if dst.NetworkPolicy == nil {
+			np := *src.NetworkPolicy
+			np.PolicyNames = append([]string(nil), src.NetworkPolicy.PolicyNames...)
+			dst.NetworkPolicy = &np
+		} else {
+			if dst.NetworkPolicy.IngressIsolated != src.NetworkPolicy.IngressIsolated ||
+				dst.NetworkPolicy.EgressIsolated != src.NetworkPolicy.EgressIsolated {
+				dst.NetworkPolicy.MixedReplicas = true
+			}
+			dst.NetworkPolicy.IngressIsolated = dst.NetworkPolicy.IngressIsolated || src.NetworkPolicy.IngressIsolated
+			dst.NetworkPolicy.EgressIsolated = dst.NetworkPolicy.EgressIsolated || src.NetworkPolicy.EgressIsolated
+			dst.NetworkPolicy.MixedReplicas = dst.NetworkPolicy.MixedReplicas || src.NetworkPolicy.MixedReplicas
+			for _, name := range src.NetworkPolicy.PolicyNames {
+				dst.NetworkPolicy.PolicyNames = appendUnique(dst.NetworkPolicy.PolicyNames, name)
+			}
+		}
+	}
+	return dst
+}
+
+func parseTriggerAddress(raw string) (host string, port int) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "$` \t\n") {
+		return "", 0
+	}
+	if m := reSchemeHost.FindStringSubmatch(s); len(m) >= 4 {
+		p, _ := strconv.Atoi(m[3])
+		return strings.ToLower(strings.TrimSuffix(m[2], ".")), p
+	}
+	if m := reHostPort.FindStringSubmatch(s); len(m) >= 3 {
+		p, _ := strconv.Atoi(m[2])
+		return strings.ToLower(strings.TrimSuffix(m[1], ".")), p
+	}
+	if !strings.ContainsAny(s, ":/") && len(s) >= 2 {
+		return strings.ToLower(strings.TrimSuffix(s, ".")), 0
+	}
+	return "", 0
 }

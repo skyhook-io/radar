@@ -15,17 +15,23 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/pkg/architecture"
 	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/netpol"
 	"github.com/skyhook-io/radar/pkg/rbac"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -98,12 +104,35 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	if canReadRBAC {
 		rbacIdx = s.buildRBACIndex(r.Context(), cache)
 	}
-	graph, err := BuildArchitectureGraph(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC)
+
+	var sigOpts archSignalOpts
+	if r.URL.Query().Get("signals") == "1" {
+		npClusterWide, npNS := s.dashboardPolicyReadScope(r, namespaces, "networking.k8s.io", "networkpolicies")
+		sigOpts = archSignalOpts{
+			enabled:           true,
+			netPolClusterWide: npClusterWide,
+			netPolNamespaces:  npNS,
+			changeAllow:       s.recentChangeReadFilter(r.Context()),
+			changeViewer:      s.recentChangeViewer(r.Context()),
+			reqCtx:            r.Context(),
+		}
+	}
+
+	graph, err := buildArchitectureGraph(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, sigOpts)
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	s.writeJSON(w, graph)
+}
+
+type archSignalOpts struct {
+	enabled           bool
+	netPolClusterWide bool
+	netPolNamespaces  []string
+	changeAllow       func(issuesapi.RecentChange) bool
+	changeViewer      meaningfulchanges.Viewer
+	reqCtx            context.Context
 }
 
 // BuildArchitectureGraph builds the business-architecture Graph for a connection
@@ -117,6 +146,19 @@ func BuildArchitectureGraph(
 	since time.Duration,
 	rbacIdx *rbac.Index,
 	canReadRBAC bool,
+) (*architecture.Graph, error) {
+	return buildArchitectureGraph(ctx, conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, archSignalOpts{})
+}
+
+func buildArchitectureGraph(
+	ctx context.Context,
+	conn *k8s.Connection,
+	namespaces []string,
+	includeTraffic bool,
+	since time.Duration,
+	rbacIdx *rbac.Index,
+	canReadRBAC bool,
+	sigOpts archSignalOpts,
 ) (*architecture.Graph, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("no cluster connection")
@@ -151,63 +193,75 @@ func BuildArchitectureGraph(
 		}
 	}
 
-	// Short per-connection memoization + singleflight coalescing so concurrent tabs
-	// share one graph build instead of duplicating collection and flow queries.
+	// Short per-connection memoization + singleflight coalescing for default Structure
+	// builds. Caller-authorized lens signal builds (?signals=1) bypass the shared memo so
+	// per-user NetworkPolicy and Timeline permissions can never leak across callers.
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
 	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
-	now := time.Now()
-	archMemoMu.Lock()
-	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
-		archMemoMu.Unlock()
-		return ent.graph, nil
-	}
-	if call, waiting := archInflight[memoKey]; waiting {
-		archMemoMu.Unlock()
-		select {
-		case <-call.done:
-			return call.graph, call.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	var call *archInflightCall
+	if !sigOpts.enabled {
+		now := time.Now()
+		archMemoMu.Lock()
+		if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
+			archMemoMu.Unlock()
+			return ent.graph, nil
 		}
+		if inflight, waiting := archInflight[memoKey]; waiting {
+			archMemoMu.Unlock()
+			select {
+			case <-inflight.done:
+				return inflight.graph, inflight.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		call = &archInflightCall{done: make(chan struct{})}
+		archInflight[memoKey] = call
+		archMemoMu.Unlock()
 	}
-	call := &archInflightCall{done: make(chan struct{})}
-	archInflight[memoKey] = call
-	archMemoMu.Unlock()
 
-	// Detach the shared singleflight build from the leader's request cancellation
-	// so a disconnected first caller cannot leave coalesced waiters with partial CRD
-	// reads or failed traffic enrichment. Each waiter still honors its own ctx.Done().
-	buildCtx, buildCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	// Detach shared singleflight builds from the leader's request cancellation so a
+	// disconnected first caller cannot poison waiters. Caller-scoped signal builds bind
+	// directly to ctx with a 15s cap.
+	var buildCtx context.Context
+	var buildCancel context.CancelFunc
+	if sigOpts.enabled {
+		buildCtx, buildCancel = context.WithTimeout(ctx, 15*time.Second)
+	} else {
+		buildCtx, buildCancel = context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	}
 	defer buildCancel()
 
 	var (
 		builtGraph *architecture.Graph
 		builtErr   error
 	)
-	defer func() {
-		call.graph = builtGraph
-		call.err = builtErr
-		archMemoMu.Lock()
-		delete(archInflight, memoKey)
-		if builtErr == nil && builtGraph != nil &&
-			(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
-			if len(archMemoData) >= archMaxMemoItems {
-				t := time.Now()
-				for k, v := range archMemoData {
-					if t.After(v.expiresAt) {
-						delete(archMemoData, k)
+	if call != nil {
+		defer func() {
+			call.graph = builtGraph
+			call.err = builtErr
+			archMemoMu.Lock()
+			delete(archInflight, memoKey)
+			if builtErr == nil && builtGraph != nil &&
+				(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
+				if len(archMemoData) >= archMaxMemoItems {
+					t := time.Now()
+					for k, v := range archMemoData {
+						if t.After(v.expiresAt) {
+							delete(archMemoData, k)
+						}
+					}
+					if len(archMemoData) >= archMaxMemoItems {
+						archMemoData = map[string]archMemoEntry{}
 					}
 				}
-				if len(archMemoData) >= archMaxMemoItems {
-					archMemoData = map[string]archMemoEntry{}
-				}
+				archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
 			}
-			archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
-		}
-		archMemoMu.Unlock()
-		close(call.done)
-	}()
+			archMemoMu.Unlock()
+			close(call.done)
+		}()
+	}
 
 	if canReadRBAC && rbacIdx == nil {
 		roleLister := cache.Roles()
@@ -480,6 +534,16 @@ func BuildArchitectureGraph(
 	// Collect Argo Rollouts (argoproj.io) so Rollout-backed services appear cleanly
 	// as first-class workloads instead of falling through to unmatched Service targets.
 	collectArgoRollouts(buildCtx, cache, allowedNS, hpaTargets, saOpCheck, &snap)
+
+	// Collect KEDA ScaledObjects (keda.sh) and Istio ServiceEntries (networking.istio.io)
+	// strictly within the caller's authorized namespace scope.
+	collectKEDAScaledObjects(buildCtx, cache, allowedNS, &snap)
+	collectIstioServiceEntries(buildCtx, cache, allowedNS, &snap)
+
+	// Optional lens signals (?signals=1 on UI requests; never run on MCP or default Structure).
+	if sigOpts.enabled {
+		enrichWorkloadSignals(buildCtx, conn, cache, allowedNS, namespaces, podsComplete, sigOpts, &snap)
+	}
 
 	// Resolve ONLY ConfigMaps actually referenced by collected workloads (Secrets are NEVER read).
 	// Avoids iterating thousands of unrelated Helm/operator ConfigMaps on large clusters.
@@ -1196,7 +1260,11 @@ func collectArgoRollouts(
 			podLabels, _, _ = unstructured.NestedStringMap(r.Object, "spec", "selector", "matchLabels")
 		}
 		var containers []architecture.ContainerInput
-		if rawCs, ok, _ := unstructured.NestedSlice(r.Object, "spec", "template", "spec", "containers"); ok {
+		parseRolloutContainers := func(path []string, isInitList bool) {
+			rawCs, ok, _ := unstructured.NestedSlice(r.Object, path...)
+			if !ok {
+				return
+			}
 			for _, rc := range rawCs {
 				cm, ok := rc.(map[string]any)
 				if !ok {
@@ -1204,6 +1272,8 @@ func collectArgoRollouts(
 				}
 				cname, _, _ := unstructured.NestedString(cm, "name")
 				cimg, _, _ := unstructured.NestedString(cm, "image")
+				restartPolicy, _, _ := unstructured.NestedString(cm, "restartPolicy")
+				isNativeSidecar := isInitList && restartPolicy == string(corev1.ContainerRestartPolicyAlways)
 				var ports []int
 				if rawPs, ok, _ := unstructured.NestedSlice(cm, "ports"); ok {
 					for _, rp := range rawPs {
@@ -1214,13 +1284,60 @@ func collectArgoRollouts(
 						}
 					}
 				}
+				var envs []architecture.EnvInput
+				if rawEnvs, ok, _ := unstructured.NestedSlice(cm, "env"); ok {
+					for _, re := range rawEnvs {
+						em, ok := re.(map[string]any)
+						if !ok {
+							continue
+						}
+						ename, _, _ := unstructured.NestedString(em, "name")
+						eval, _, _ := unstructured.NestedString(em, "value")
+						ei := architecture.EnvInput{Name: ename, Value: eval}
+						if cmName, _, _ := unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "name"); cmName != "" {
+							ei.ConfigMapRef = cmName
+							ei.ConfigMapKey, _, _ = unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "key")
+						}
+						if secName, _, _ := unstructured.NestedString(em, "valueFrom", "secretKeyRef", "name"); secName != "" {
+							ei.SecretRef = secName
+							ei.SecretKey, _, _ = unstructured.NestedString(em, "valueFrom", "secretKeyRef", "key")
+						}
+						envs = append(envs, ei)
+					}
+				}
+				var envCMs, envSecs []string
+				if rawEF, ok, _ := unstructured.NestedSlice(cm, "envFrom"); ok {
+					for _, ref := range rawEF {
+						efm, ok := ref.(map[string]any)
+						if !ok {
+							continue
+						}
+						if cmName, _, _ := unstructured.NestedString(efm, "configMapRef", "name"); cmName != "" {
+							envCMs = append(envCMs, cmName)
+						}
+						if secName, _, _ := unstructured.NestedString(efm, "secretRef", "name"); secName != "" {
+							envSecs = append(envSecs, secName)
+						}
+					}
+				}
+				cmd, _, _ := unstructured.NestedStringSlice(cm, "command")
+				args, _, _ := unstructured.NestedStringSlice(cm, "args")
 				containers = append(containers, architecture.ContainerInput{
-					Name:  cname,
-					Image: cimg,
-					Ports: ports,
+					Name:              cname,
+					Image:             cimg,
+					IsSidecar:         isNativeSidecar,
+					IsInit:            isInitList && !isNativeSidecar,
+					Ports:             ports,
+					Env:               envs,
+					EnvFromConfigMaps: envCMs,
+					EnvFromSecrets:    envSecs,
+					Command:           cmd,
+					Args:              args,
 				})
 			}
 		}
+		parseRolloutContainers([]string{"spec", "template", "spec", "initContainers"}, true)
+		parseRolloutContainers([]string{"spec", "template", "spec", "containers"}, false)
 		var explicitServices []string
 		seenExplicit := map[string]bool{}
 		for _, path := range [][]string{
@@ -1591,6 +1708,7 @@ func convertContainer(c corev1.Container, isSidecar bool) architecture.Container
 		Env:               envs,
 		EnvFromConfigMaps: envCMs,
 		EnvFromSecrets:    envSecs,
+		Command:           c.Command,
 		Args:              c.Args,
 	}
 }
@@ -1683,4 +1801,322 @@ func jobHealthStatus(j *batchv1.Job) string {
 		return "healthy"
 	}
 	return "degraded"
+}
+
+// collectKEDAScaledObjects reads KEDA ScaledObjects (keda.sh) strictly within allowedNS
+// and extracts allowlisted non-secret trigger addresses for autoscaling link inference.
+func collectKEDAScaledObjects(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ScaledObject", "", "keda.sh")
+	if err != nil {
+		noteDynamicReadError("ScaledObject", err, snap)
+		return
+	}
+	// Allowlisted non-secret metadata fields by trigger type.
+	addressKeys := []string{"address", "host", "bootstrapServers", "queueURL", "serverAddress"}
+	for _, so := range items {
+		ns := so.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		apiVersion, targetKind, targetName, ok := configrefs.KEDAScaleTarget(so)
+		if !ok {
+			continue
+		}
+		targetGroup := resourceid.GroupFromAPIVersion(apiVersion)
+		triggers, ok, _ := unstructured.NestedSlice(so.Object, "spec", "triggers")
+		if !ok {
+			continue
+		}
+		for _, rawT := range triggers {
+			tm, ok := rawT.(map[string]any)
+			if !ok {
+				continue
+			}
+			tType, _, _ := unstructured.NestedString(tm, "type")
+			if tType == "" {
+				continue
+			}
+			meta, _, _ := unstructured.NestedStringMap(tm, "metadata")
+			var addr string
+			for _, k := range addressKeys {
+				if v := strings.TrimSpace(meta[k]); v != "" {
+					addr = v
+					break
+				}
+			}
+			snap.KEDATriggers = append(snap.KEDATriggers, architecture.KEDATriggerInput{
+				ScaledObjectName: so.GetName(),
+				Namespace:        ns,
+				TargetGroup:      targetGroup,
+				TargetKind:       targetKind,
+				TargetName:       targetName,
+				TriggerType:      tType,
+				Address:          addr,
+			})
+		}
+	}
+}
+
+// collectIstioServiceEntries reads Istio ServiceEntry resources (networking.istio.io)
+// strictly within allowedNS so external links can carry ServiceEntry declaration evidence.
+func collectIstioServiceEntries(
+	ctx context.Context,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	snap *architecture.Snapshot,
+) {
+	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ServiceEntry", "", "networking.istio.io")
+	if err != nil {
+		noteDynamicReadError("ServiceEntry", err, snap)
+		return
+	}
+	for _, se := range items {
+		ns := se.GetNamespace()
+		if !nsAllowed(allowedNS, ns) {
+			continue
+		}
+		hosts, _, _ := unstructured.NestedStringSlice(se.Object, "spec", "hosts")
+		if len(hosts) == 0 {
+			continue
+		}
+		exportTo, _, _ := unstructured.NestedStringSlice(se.Object, "spec", "exportTo")
+		var ports []int
+		if rawPorts, ok, _ := unstructured.NestedSlice(se.Object, "spec", "ports"); ok {
+			for _, rp := range rawPorts {
+				if pm, ok := rp.(map[string]any); ok {
+					if num, ok, _ := unstructured.NestedInt64(pm, "number"); ok && num > 0 {
+						ports = append(ports, int(num))
+					}
+				}
+			}
+		}
+		snap.ServiceEntries = append(snap.ServiceEntries, architecture.ServiceEntryInput{
+			Namespace: ns,
+			Name:      se.GetName(),
+			Hosts:     hosts,
+			Ports:     ports,
+			ExportTo:  exportTo,
+		})
+	}
+}
+
+// enrichWorkloadSignals attaches opt-in, caller-authorized lens signals (active pod
+// health faults, Kubernetes NetworkPolicy pod posture, privileged flags, and recent
+// meaningful changes) to snap.Workloads. Never called on MCP or default Structure builds.
+func enrichWorkloadSignals(
+	ctx context.Context,
+	conn *k8s.Connection,
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	namespaces []string,
+	podsComplete bool,
+	sigOpts archSignalOpts,
+	snap *architecture.Snapshot,
+) {
+	wlIndex := make(map[string]int, len(snap.Workloads))
+	for i, w := range snap.Workloads {
+		wlIndex[w.Namespace+"/"+w.Kind+"/"+w.Name] = i
+	}
+	ensureSig := func(idx int) *architecture.NodeSignals {
+		if snap.Workloads[idx].Signals == nil {
+			snap.Workloads[idx].Signals = &architecture.NodeSignals{}
+		}
+		return snap.Workloads[idx].Signals
+	}
+
+	// 1. Pod-level active health faults, privileged posture, and K8s NetworkPolicy evaluation.
+	if podsComplete && cache.Pods() != nil {
+		// Resolve ReplicaSet -> parent Deployment/Rollout via ownerReferences.
+		rsOwner := map[string]string{}
+		if rsLister := cache.ReplicaSets(); rsLister != nil {
+			if rss, err := rsLister.List(labels.Everything()); err == nil {
+				for _, rs := range rss {
+					if !nsAllowed(allowedNS, rs.Namespace) {
+						continue
+					}
+					for _, ref := range rs.OwnerReferences {
+						if ref.Controller != nil && *ref.Controller {
+							rsOwner[rs.Namespace+"/"+rs.Name] = rs.Namespace + "/" + ref.Kind + "/" + ref.Name
+							break
+						}
+					}
+				}
+			}
+		}
+
+		// Determine authorized & complete Kubernetes NetworkPolicy coverage.
+		var npByNS map[string][]*networkingv1.NetworkPolicy
+		npAuthorized := sigOpts.netPolClusterWide || len(sigOpts.netPolNamespaces) > 0
+		if npAuthorized && cache.NetworkPolicies() != nil && cache.AssessKindRead("networkpolicies", namespaces).Complete {
+			var npAllowed map[string]bool
+			if !sigOpts.netPolClusterWide {
+				npAllowed = make(map[string]bool, len(sigOpts.netPolNamespaces))
+				for _, ns := range sigOpts.netPolNamespaces {
+					npAllowed[ns] = true
+				}
+			}
+			if allNPs, err := cache.NetworkPolicies().List(labels.Everything()); err == nil {
+				npByNS = make(map[string][]*networkingv1.NetworkPolicy)
+				for _, np := range allNPs {
+					if !nsAllowed(allowedNS, np.Namespace) {
+						continue
+					}
+					if npAllowed != nil && !npAllowed[np.Namespace] {
+						continue
+					}
+					npByNS[np.Namespace] = append(npByNS[np.Namespace], np)
+				}
+				// Mark coverage complete only when all requested namespaces are authorized.
+				if sigOpts.netPolClusterWide || (len(namespaces) > 0 && len(sigOpts.netPolNamespaces) == len(namespaces)) {
+					snap.NetworkPoliciesComplete = true
+				}
+			}
+		}
+
+		// Lightweight discovery-only check for CNI policy CRDs (zero watches).
+		if disc := conn.Discovery(); disc != nil {
+			for _, gvk := range [][2]string{
+				{"CiliumNetworkPolicy", "cilium.io"},
+				{"CiliumClusterwideNetworkPolicy", "cilium.io"},
+				{"NetworkPolicy", "crd.projectcalico.org"},
+				{"GlobalNetworkPolicy", "crd.projectcalico.org"},
+			} {
+				if _, ok := disc.GetGVRWithGroup(gvk[0], gvk[1]); ok {
+					snap.CNIPoliciesPresent = true
+					break
+				}
+			}
+		}
+
+		podsByWorkload := map[int][]*corev1.Pod{}
+		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
+			now := time.Now()
+			for _, p := range pods {
+				if !nsAllowed(allowedNS, p.Namespace) || p.DeletionTimestamp != nil {
+					continue
+				}
+				var wKey string
+				for _, ref := range p.OwnerReferences {
+					if ref.Controller == nil || !*ref.Controller {
+						continue
+					}
+					if ref.Kind == "ReplicaSet" {
+						wKey = rsOwner[p.Namespace+"/"+ref.Name]
+					} else {
+						wKey = p.Namespace + "/" + ref.Kind + "/" + ref.Name
+					}
+					break
+				}
+				idx, ok := wlIndex[wKey]
+				if !ok {
+					continue
+				}
+				podsByWorkload[idx] = append(podsByWorkload[idx], p)
+
+				v := health.Pod(p, now)
+				if v.Level == health.LevelUnhealthy || v.Level == health.LevelDegraded {
+					ensureSig(idx).ActiveFaultPods++
+				}
+				if p.Spec.HostNetwork {
+					ensureSig(idx).Privileged = true
+				} else {
+					for _, c := range p.Spec.Containers {
+						if c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged {
+							ensureSig(idx).Privileged = true
+							break
+						}
+					}
+				}
+			}
+		}
+
+		if npByNS != nil {
+			for idx, wPods := range podsByWorkload {
+				if len(wPods) == 0 {
+					continue
+				}
+				ns := snap.Workloads[idx].Namespace
+				if !sigOpts.netPolClusterWide && !slices.Contains(sigOpts.netPolNamespaces, ns) {
+					continue
+				}
+				nsPolicies := npByNS[ns]
+				posture := &architecture.NetPolPosture{}
+				policySet := map[string]bool{}
+				firstIng, firstEg := false, false
+				for pi, p := range wPods {
+					podIng, podEg := false, false
+					for _, np := range nsPolicies {
+						sel, err := netpol.Selects(np, p)
+						if err != nil || !sel {
+							continue
+						}
+						pt := netpol.EffectivePolicyTypes(np)
+						if pt.Ingress {
+							podIng = true
+						}
+						if pt.Egress {
+							podEg = true
+						}
+						policySet[np.Name] = true
+					}
+					if pi == 0 {
+						firstIng, firstEg = podIng, podEg
+					} else if podIng != firstIng || podEg != firstEg {
+						posture.MixedReplicas = true
+					}
+					posture.IngressIsolated = posture.IngressIsolated || podIng
+					posture.EgressIsolated = posture.EgressIsolated || podEg
+				}
+				for name := range policySet {
+					posture.PolicyNames = append(posture.PolicyNames, name)
+				}
+				sort.Strings(posture.PolicyNames)
+				ensureSig(idx).NetworkPolicy = posture
+			}
+		}
+	}
+
+	// 2. Recent meaningful workload changes (strict 500ms budget, caller RBAC filtered).
+	baseCtx := sigOpts.reqCtx
+	if baseCtx == nil {
+		baseCtx = ctx
+	}
+	changeCtx, changeCancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
+	defer changeCancel()
+	if res, err := meaningfulchanges.Recent(changeCtx, meaningfulchanges.Query{
+		Namespaces:  namespaces,
+		Kinds:       []string{"Deployment", "StatefulSet", "DaemonSet", "Rollout", "CronJob"},
+		Since:       24 * time.Hour,
+		Limit:       200,
+		FieldLimit:  1,
+		Allow:       sigOpts.changeAllow,
+		Viewer:      sigOpts.changeViewer,
+		TrackedOnly: true,
+	}); err == nil {
+		snap.ChangesSaturated = res.FetchSaturated
+		snap.ChangesHistoryIncomplete = res.History.Incomplete
+		for _, ch := range res.Changes {
+			idx, ok := wlIndex[ch.Namespace+"/"+ch.Kind+"/"+ch.Name]
+			if !ok {
+				continue
+			}
+			sig := ensureSig(idx)
+			if sig.RecentChange == nil || ch.Timestamp > sig.RecentChange.Timestamp {
+				summary := ch.Summary
+				if summary == "" {
+					summary = ch.ChangeType
+				}
+				sig.RecentChange = &architecture.RecentChangeInfo{
+					Timestamp: ch.Timestamp,
+					Summary:   summary,
+					EventType: ch.ChangeType,
+				}
+			}
+		}
+	}
 }
