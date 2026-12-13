@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -212,9 +213,48 @@ func TestOverlayArchitectureSignals_RBACIsolationHistoricalPodsAndCacheImmutabil
 		},
 	}
 
+	// Stale ReplicaSet + Pod from a PREVIOUS deleted Deployment with the same name ("api")
+	// and a DIFFERENT owner UID — must NOT contaminate the live replacement Deployment!
+	staleRSUID := types.UID("rs-stale-old-dep")
+	staleRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-stale",
+			Namespace: "shop",
+			UID:       staleRSUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+				UID:        "dep-old-deleted-uid",
+				Controller: boolPtr(true),
+			}},
+		},
+	}
+	staleCrashPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-stale-crash",
+			Namespace: "shop",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "api-stale",
+				UID:        staleRSUID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "acme/api:v0"}}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "api",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			}},
+		},
+	}
+
 	useTestResourceCache(t, fake.NewSimpleClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
-		dep, rs, livePod, evictedPod,
+		dep, rs, livePod, evictedPod, staleRS, staleCrashPod,
 		cj, finishedJob, activeJob, oldCJFailedPod, activeCJFailedPod,
 		np,
 	))
@@ -287,5 +327,73 @@ func TestOverlayArchitectureSignals_RBACIsolationHistoricalPodsAndCacheImmutabil
 		if n.Signals != nil && (n.Signals.Privileged || n.Signals.HostNetwork || n.Signals.NetworkPolicy != nil || n.Signals.UnhealthyPods > 0) {
 			t.Fatalf("pod-denied caller leaked pod/policy signals on %s: %+v", n.Name, n.Signals)
 		}
+	}
+
+	// 4. Canceled context must NEVER mark PodsComplete or NetworkPoliciesComplete true.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledGraph := overlayArchitectureSignals(canceledCtx, conn, cache, baseGraph, []string{"shop"}, archSignalOpts{
+		enabled:          true,
+		podsNamespaces:   []string{"shop"},
+		netPolNamespaces: []string{"shop"},
+	})
+	if canceledGraph.Coverage.PodsComplete || canceledGraph.Coverage.NetworkPoliciesComplete {
+		t.Fatalf("canceled signal overlay must clear completeness flags, got %+v", canceledGraph.Coverage)
+	}
+}
+
+func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
+	makeRoute := func(gen int64, parents []any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"metadata": map[string]any{"name": "r", "namespace": "shop", "generation": gen},
+				"status":   map[string]any{"parents": parents},
+			},
+		}
+	}
+
+	// Multi-Gateway: parent A accepts, parent B rejects -> unhealthy status, NOT rejected (still serves!).
+	multi := makeRoute(2, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(2)},
+		}},
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "False", "observedGeneration": int64(2)},
+		}},
+	})
+	if status, rejected := extractGatewayRouteStatusAndRejected(multi); status != "unhealthy" || rejected {
+		t.Fatalf("multi-gateway partial accept: got status=%q rejected=%v, want unhealthy/false", status, rejected)
+	}
+
+	// ResolvedRefs=False while Accepted=True -> unhealthy status, NOT rejected (valid sibling backends still serve!).
+	badRef := makeRoute(2, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(2)},
+			map[string]any{"type": "ResolvedRefs", "status": "False", "observedGeneration": int64(2)},
+		}},
+	})
+	if status, rejected := extractGatewayRouteStatusAndRejected(badRef); status != "unhealthy" || rejected {
+		t.Fatalf("ResolvedRefs=False with Accepted=True: got status=%q rejected=%v, want unhealthy/false", status, rejected)
+	}
+
+	// All parents Accepted=False -> unhealthy AND rejected.
+	allRejected := makeRoute(2, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "False", "observedGeneration": int64(2)},
+		}},
+	})
+	if status, rejected := extractGatewayRouteStatusAndRejected(allRejected); status != "unhealthy" || !rejected {
+		t.Fatalf("all parents rejected: got status=%q rejected=%v, want unhealthy/true", status, rejected)
+	}
+
+	// Stale generation Accepted=False ignored when current generation has Accepted=True.
+	stale := makeRoute(3, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "False", "observedGeneration": int64(2)},
+			map[string]any{"type": "Accepted", "status": "True", "observedGeneration": int64(3)},
+		}},
+	})
+	if status, rejected := extractGatewayRouteStatusAndRejected(stale); status != "healthy" || rejected {
+		t.Fatalf("stale generation condition should be ignored: got status=%q rejected=%v, want healthy/false", status, rejected)
 	}
 }

@@ -1021,7 +1021,7 @@ export function computeLensOverlay(
       summaryParts.push(`${directPrivilegedOrHostCount} privileged/hostNetwork entry backend${directPrivilegedOrHostCount === 1 ? '' : 's'}`)
     }
     if (rejectedEntryEdgeIds.size > 0) {
-      summaryParts.push(`${rejectedEntryEdgeIds.size} rejected route${rejectedEntryEdgeIds.size === 1 ? '' : 's'} excluded`)
+      summaryParts.push(`${rejectedEntryEdgeIds.size} rejected route link${rejectedEntryEdgeIds.size === 1 ? '' : 's'} excluded`)
     }
 
     const caveats: string[] = []
@@ -1039,6 +1039,9 @@ export function computeLensOverlay(
       )
     } else if (coverage?.cniPoliciesPresent) {
       caveats.push('Showing core Kubernetes NetworkPolicies only — Cilium or Calico policy CRDs are detected on this cluster.')
+    }
+    if (opts.hiddenEdgeKinds?.observed) {
+      caveats.push('Live traffic lines are hidden — downstream dependencies discovered via traffic are omitted.')
     }
 
     return {

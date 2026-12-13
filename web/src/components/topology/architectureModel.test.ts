@@ -326,7 +326,7 @@ describe('deriveArchView', () => {
     expect(policy.nodes.get('wl/shop/db')?.pill?.label).toBe('No K8s NetPol')
     expect(policy.summaryParts).toContain('1 entry backend')
     expect(policy.summaryParts).toContain('1 downstream')
-    expect(policy.summaryParts).toContain('1 rejected route excluded')
+    expect(policy.summaryParts).toContain('1 rejected route link excluded')
     expect(policy.summaryParts.join(' ')).not.toContain('privileged/hostNetwork entry backend')
     expect(policy.nodes.get('wl/shop/worker')?.dimmed).toBe(true)
     expect(policy.caveat).toContain('Cilium or Calico')

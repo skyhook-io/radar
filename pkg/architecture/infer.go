@@ -170,14 +170,28 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				}
 			}
 		}
-		for _, cmName := range c.EnvFromConfigMaps {
-			if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
-				prefix := c.EnvFromConfigMapPrefixes[cmName]
-				for k, val := range cm {
-					scanValue(prefix+k, val)
+		forEachEnvFromCM := func(c ContainerInput, fn func(prefix, key, val string)) {
+			if len(c.EnvFromConfigMapEntries) > 0 {
+				for _, entry := range c.EnvFromConfigMapEntries {
+					if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
+						for k, val := range cm {
+							fn(entry.Prefix, k, val)
+						}
+					}
+				}
+				return
+			}
+			for _, cmName := range c.EnvFromConfigMaps {
+				if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
+					for k, val := range cm {
+						fn("", k, val)
+					}
 				}
 			}
 		}
+		forEachEnvFromCM(c, func(prefix, k, val string) {
+			scanValue(prefix+k, val)
+		})
 		// Scan command + args as one continuous argv sequence so a bind flag at the
 		// end of command (e.g. command: ["app", "--bind"], args: ["redis:6379"]) skips
 		// the bound listen address in args.
@@ -587,11 +601,20 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		for _, e := range c.Env {
 			checkOverrideName(e.Name)
 		}
-		for _, cmName := range c.EnvFromConfigMaps {
-			if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
-				prefix := c.EnvFromConfigMapPrefixes[cmName]
-				for k := range cm {
-					checkOverrideName(prefix + k)
+		if len(c.EnvFromConfigMapEntries) > 0 {
+			for _, entry := range c.EnvFromConfigMapEntries {
+				if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
+					for k := range cm {
+						checkOverrideName(entry.Prefix + k)
+					}
+				}
+			}
+		} else {
+			for _, cmName := range c.EnvFromConfigMaps {
+				if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
+					for k := range cm {
+						checkOverrideName(k)
+					}
 				}
 			}
 		}

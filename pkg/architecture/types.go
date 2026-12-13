@@ -312,18 +312,23 @@ type WorkloadInput struct {
 	Signals                *NodeSignals
 }
 
+type EnvFromConfigMapRef struct {
+	Name   string
+	Prefix string
+}
+
 type ContainerInput struct {
-	Name                     string
-	Image                    string
-	IsSidecar                bool
-	IsInit                   bool
-	Ports                    []int
-	Env                      []EnvInput
-	EnvFromConfigMaps        []string
-	EnvFromConfigMapPrefixes map[string]string
-	EnvFromSecrets           []string
-	Command                  []string
-	Args                     []string
+	Name                    string
+	Image                   string
+	IsSidecar               bool
+	IsInit                  bool
+	Ports                   []int
+	Env                     []EnvInput
+	EnvFromConfigMaps       []string
+	EnvFromConfigMapEntries []EnvFromConfigMapRef
+	EnvFromSecrets          []string
+	Command                 []string
+	Args                    []string
 }
 
 type EnvInput struct {

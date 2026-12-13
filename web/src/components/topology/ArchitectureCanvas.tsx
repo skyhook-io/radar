@@ -2151,9 +2151,7 @@ export function ArchitectureCanvas({
 
   const lensNeedsSignals = activeLens === 'health' || activeLens === 'policy'
   const signalsSupported = archSignalsFeature.support !== 'unsupported'
-  const signalsCheckFailed =
-    archSignalsFeature.support === 'unknown' &&
-    Boolean(archSignalsFeature.blockedReason && /couldn't/i.test(archSignalsFeature.blockedReason))
+  const signalsCheckFailed = archSignalsFeature.support === 'unknown' && archSignalsFeature.capabilitiesFailed
   // Updated right after single-source displayMode calculation below so baseQuery never
   // double-polls alongside signalsQuery (even on automatically selected Diagrams).
   const wantsSignalsRef = useRef(false)
@@ -2300,6 +2298,9 @@ export function ArchitectureCanvas({
   }, [topologyPaused, liveGraph, liveGraphExact, snapshotKey, frozenSnapshot?.scopeKey, refetch])
 
   const handleManualRefresh = useCallback(() => {
+    if (archSignalsFeature.capabilitiesFailed) {
+      void archSignalsFeature.refetchCapabilities()
+    }
     const reqScope = snapshotKey
     const reqEpoch = scopeEpochRef.current
     void refetch().then((res) => {
@@ -2314,7 +2315,7 @@ export function ArchitectureCanvas({
         setFrozenSnapshot({ scopeKey: reqScope, graph: res.data })
       }
     })
-  }, [refetch, snapshotKey])
+  }, [refetch, snapshotKey, archSignalsFeature])
 
   const activeFrozen = frozenSnapshot?.scopeKey === snapshotKey ? frozenSnapshot.graph : undefined
   const graph = topologyPaused ? (activeFrozen ?? liveGraph) : liveGraph

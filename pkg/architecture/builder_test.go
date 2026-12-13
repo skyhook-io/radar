@@ -757,10 +757,13 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				DesiredReplicas: 1,
 				Status:          "healthy",
 				Containers: []ContainerInput{{
-					Name:                     "up",
-					Image:                    "acme/up:v1",
-					EnvFromConfigMaps:        []string{"s3-override-cm"},
-					EnvFromConfigMapPrefixes: map[string]string{"s3-override-cm": "AWS_"},
+					Name:              "up",
+					Image:             "acme/up:v1",
+					EnvFromConfigMaps: []string{"s3-override-cm", "s3-override-cm"},
+					EnvFromConfigMapEntries: []EnvFromConfigMapRef{
+						{Name: "s3-override-cm", Prefix: "BACKUP_"},
+						{Name: "s3-override-cm", Prefix: "AWS_"},
+					},
 					Env: []EnvInput{
 						{Name: "S3_BUCKET", Value: "local-bucket"},
 						{Name: "SQS_QUEUE_URL", Value: "http://localstack.app.svc.cluster.local:4566/000/orders"},

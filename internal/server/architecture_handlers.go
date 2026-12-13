@@ -840,7 +840,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				})
 			}
 			if len(targets) > 0 {
-				routeStatus := extractGatewayRouteStatus(u)
+				routeStatus, routeRejected := extractGatewayRouteStatusAndRejected(u)
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
 					Group:     "gateway.networking.k8s.io",
 					Kind:      routeKind,
@@ -849,7 +849,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Hosts:     hosts,
 					Targets:   targets,
 					Status:    routeStatus,
-					Rejected:  routeStatus == "unhealthy",
+					Rejected:  routeRejected,
 					Labels:    u.GetLabels(),
 				})
 			}
@@ -1169,12 +1169,21 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 }
 
-func extractGatewayRouteStatus(route *unstructured.Unstructured) string {
+// extractGatewayRouteStatusAndRejected inspects current-generation Gateway API
+// parent status conditions. Per the Gateway API spec:
+//   - status is "unhealthy" if any parent reports Accepted=False or ResolvedRefs=False.
+//   - rejected is true ONLY when at least one parent reported Accepted and NO parent
+//     reported Accepted=True (so ResolvedRefs=False on one bad ref, or a route accepted
+//     by one Gateway and rejected by another, does not hide live exposed backends).
+func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (status string, rejected bool) {
 	parents, ok, _ := unstructured.NestedSlice(route.Object, "status", "parents")
 	if !ok || len(parents) == 0 {
-		return ""
+		return "", false
 	}
-	sawTrue := false
+	routeGen := route.GetGeneration()
+	sawAcceptedCond := false
+	sawAcceptedTrue := false
+	sawAnyFailure := false
 	for _, rawP := range parents {
 		pm, ok := rawP.(map[string]any)
 		if !ok {
@@ -1189,20 +1198,34 @@ func extractGatewayRouteStatus(route *unstructured.Unstructured) string {
 			if !ok {
 				continue
 			}
+			// Ignore stale conditions left over from an older route spec generation.
+			if routeGen > 0 {
+				if obsGen, ok, _ := unstructured.NestedInt64(cm, "observedGeneration"); ok && obsGen > 0 && obsGen != routeGen {
+					continue
+				}
+			}
 			ctype, _ := cm["type"].(string)
 			cstatus, _ := cm["status"].(string)
-			if (ctype == "Accepted" || ctype == "ResolvedRefs") && cstatus == "False" {
-				return "unhealthy"
-			}
-			if ctype == "Accepted" && cstatus == "True" {
-				sawTrue = true
+			if ctype == "Accepted" {
+				sawAcceptedCond = true
+				if cstatus == "True" {
+					sawAcceptedTrue = true
+				} else if cstatus == "False" {
+					sawAnyFailure = true
+				}
+			} else if ctype == "ResolvedRefs" && cstatus == "False" {
+				sawAnyFailure = true
 			}
 		}
 	}
-	if sawTrue {
-		return "healthy"
+	rejected = sawAcceptedCond && !sawAcceptedTrue
+	if sawAnyFailure {
+		return "unhealthy", rejected
 	}
-	return ""
+	if sawAcceptedTrue {
+		return "healthy", false
+	}
+	return "", rejected
 }
 
 func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
@@ -1747,32 +1770,30 @@ func convertContainer(c corev1.Container, isSidecar bool) architecture.Container
 		envs = append(envs, ei)
 	}
 	var envCMs, envSecs []string
-	var envCMPrefixes map[string]string
+	var envCMEntries []architecture.EnvFromConfigMapRef
 	for _, ef := range c.EnvFrom {
 		if ef.ConfigMapRef != nil && ef.ConfigMapRef.Name != "" {
 			envCMs = append(envCMs, ef.ConfigMapRef.Name)
-			if ef.Prefix != "" {
-				if envCMPrefixes == nil {
-					envCMPrefixes = make(map[string]string)
-				}
-				envCMPrefixes[ef.ConfigMapRef.Name] = ef.Prefix
-			}
+			envCMEntries = append(envCMEntries, architecture.EnvFromConfigMapRef{
+				Name:   ef.ConfigMapRef.Name,
+				Prefix: ef.Prefix,
+			})
 		}
 		if ef.SecretRef != nil && ef.SecretRef.Name != "" {
 			envSecs = append(envSecs, ef.SecretRef.Name)
 		}
 	}
 	return architecture.ContainerInput{
-		Name:                     c.Name,
-		Image:                    c.Image,
-		IsSidecar:                isSidecar,
-		Ports:                    ports,
-		Env:                      envs,
-		EnvFromConfigMaps:        envCMs,
-		EnvFromConfigMapPrefixes: envCMPrefixes,
-		EnvFromSecrets:           envSecs,
-		Command:                  c.Command,
-		Args:                     c.Args,
+		Name:                    c.Name,
+		Image:                   c.Image,
+		IsSidecar:               isSidecar,
+		Ports:                   ports,
+		Env:                     envs,
+		EnvFromConfigMaps:       envCMs,
+		EnvFromConfigMapEntries: envCMEntries,
+		EnvFromSecrets:          envSecs,
+		Command:                 c.Command,
+		Args:                    c.Args,
 	}
 }
 
@@ -2047,8 +2068,54 @@ func overlayArchitectureSignals(
 	// 1. Pod-level active health faults, privileged / hostNetwork posture, and K8s NetworkPolicy evaluation.
 	// Strictly gated on caller Pod read permission (list+get) so cached Pods never leak across RBAC boundaries.
 	if podsAuthorized && cachePodsComplete && ctx.Err() == nil {
-		// Verify controller ownership by UID + API group so recreated/deleted controllers
-		// with the same name never attribute historical pods to a new workload instance.
+		// Index live controller UIDs so recreated workloads with the same name never
+		// inherit faults or posture from an earlier deleted instance's pods/ReplicaSets/Jobs.
+		liveWorkloadUIDs := map[string]string{}
+		if l := cache.Deployments(); l != nil {
+			if items, err := l.List(labels.Everything()); err == nil {
+				for _, d := range items {
+					if nsAllowed(allowedNS, d.Namespace) && d.UID != "" {
+						liveWorkloadUIDs[d.Namespace+"/Deployment/"+d.Name] = string(d.UID)
+					}
+				}
+			}
+		}
+		if l := cache.StatefulSets(); l != nil {
+			if items, err := l.List(labels.Everything()); err == nil {
+				for _, s := range items {
+					if nsAllowed(allowedNS, s.Namespace) && s.UID != "" {
+						liveWorkloadUIDs[s.Namespace+"/StatefulSet/"+s.Name] = string(s.UID)
+					}
+				}
+			}
+		}
+		if l := cache.DaemonSets(); l != nil {
+			if items, err := l.List(labels.Everything()); err == nil {
+				for _, d := range items {
+					if nsAllowed(allowedNS, d.Namespace) && d.UID != "" {
+						liveWorkloadUIDs[d.Namespace+"/DaemonSet/"+d.Name] = string(d.UID)
+					}
+				}
+			}
+		}
+		if l := cache.CronJobs(); l != nil {
+			if items, err := l.List(labels.Everything()); err == nil {
+				for _, cj := range items {
+					if nsAllowed(allowedNS, cj.Namespace) && cj.UID != "" {
+						liveWorkloadUIDs[cj.Namespace+"/CronJob/"+cj.Name] = string(cj.UID)
+					}
+				}
+			}
+		}
+		ownerUIDMatches := func(wKey, refUID string) bool {
+			liveUID := liveWorkloadUIDs[wKey]
+			if liveUID == "" || refUID == "" {
+				return true
+			}
+			return liveUID == refUID
+		}
+
+		// Verify controller ownership by UID + API group all the way up to the live workload.
 		rsOwnerByUID := map[string]string{}
 		if rsLister := cache.ReplicaSets(); rsLister != nil {
 			if rss, err := rsLister.List(labels.Everything()); err == nil {
@@ -2060,7 +2127,10 @@ func overlayArchitectureSignals(
 						if ref.Controller != nil && *ref.Controller {
 							grp := resourceid.GroupFromAPIVersion(ref.APIVersion)
 							if (ref.Kind == "Deployment" && grp == "apps") || (ref.Kind == "Rollout" && grp == "argoproj.io") {
-								rsOwnerByUID[string(rs.UID)] = rs.Namespace + "/" + ref.Kind + "/" + ref.Name
+								wKey := rs.Namespace + "/" + ref.Kind + "/" + ref.Name
+								if ownerUIDMatches(wKey, string(ref.UID)) {
+									rsOwnerByUID[string(rs.UID)] = wKey
+								}
 							}
 							break
 						}
@@ -2077,11 +2147,17 @@ func overlayArchitectureSignals(
 						continue
 					}
 					uid := string(j.UID)
+					if uid != "" {
+						liveWorkloadUIDs[j.Namespace+"/Job/"+j.Name] = uid
+					}
 					jobActiveByUID[uid] = j.Status.Active > 0
 					for _, ref := range j.OwnerReferences {
 						if ref.Controller != nil && *ref.Controller {
 							if ref.Kind == "CronJob" && resourceid.GroupFromAPIVersion(ref.APIVersion) == "batch" {
-								jobOwnerByUID[uid] = j.Namespace + "/CronJob/" + ref.Name
+								wKey := j.Namespace + "/CronJob/" + ref.Name
+								if ownerUIDMatches(wKey, string(ref.UID)) {
+									jobOwnerByUID[uid] = wKey
+								}
 							}
 							break
 						}
@@ -2182,10 +2258,16 @@ func overlayArchitectureSignals(
 						if cj, ok := jobOwnerByUID[string(ref.UID)]; ok {
 							wKey = cj
 						} else {
-							wKey = p.Namespace + "/Job/" + ref.Name
+							cand := p.Namespace + "/Job/" + ref.Name
+							if ownerUIDMatches(cand, string(ref.UID)) {
+								wKey = cand
+							}
 						}
 					case (ref.Kind == "StatefulSet" || ref.Kind == "DaemonSet" || ref.Kind == "Deployment") && grp == "apps":
-						wKey = p.Namespace + "/" + ref.Kind + "/" + ref.Name
+						cand := p.Namespace + "/" + ref.Kind + "/" + ref.Name
+						if ownerUIDMatches(cand, string(ref.UID)) {
+							wKey = cand
+						}
 					case ref.Kind == "Rollout" && grp == "argoproj.io":
 						wKey = p.Namespace + "/Rollout/" + ref.Name
 					}
@@ -2225,7 +2307,11 @@ func overlayArchitectureSignals(
 			}
 		}
 
-		if npByNS != nil && !canceled && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			canceled = true
+		}
+
+		if npByNS != nil && !canceled {
 			evalSteps := 0
 			for wKey, wPods := range liveNetPolPods {
 				if canceled || ctx.Err() != nil {
@@ -2244,14 +2330,14 @@ func overlayArchitectureSignals(
 				policySet := map[string]bool{}
 				firstIng, firstEg := false, false
 				for pi, p := range wPods {
-					if evalSteps&63 == 0 && ctx.Err() != nil {
-						canceled = true
-						break
-					}
-					evalSteps++
 					podLabels := labels.Set(p.Labels)
 					podIng, podEg := false, false
 					for _, np := range nsPolicies {
+						if evalSteps&63 == 0 && ctx.Err() != nil {
+							canceled = true
+							break
+						}
+						evalSteps++
 						if !np.sel.Matches(podLabels) {
 							continue
 						}
@@ -2262,6 +2348,9 @@ func overlayArchitectureSignals(
 							podEg = true
 						}
 						policySet[np.name] = true
+					}
+					if canceled {
+						break
 					}
 					if pi == 0 {
 						firstIng, firstEg = podIng, podEg
@@ -2282,7 +2371,7 @@ func overlayArchitectureSignals(
 			}
 		}
 
-		if canceled {
+		if canceled || ctx.Err() != nil {
 			cov.PodsComplete = false
 			cov.NetworkPoliciesComplete = false
 		}
@@ -2292,6 +2381,9 @@ func overlayArchitectureSignals(
 				out.Nodes[nodeIdx].Signals = architecture.MergeNodeSignals(out.Nodes[nodeIdx].Signals, sig)
 			}
 		}
+	} else if ctx.Err() != nil {
+		cov.PodsComplete = false
+		cov.NetworkPoliciesComplete = false
 	}
 
 	// 2. Recent meaningful workload changes (strict 500ms budget, caller RBAC filtered).
