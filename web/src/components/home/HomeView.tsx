@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useCloudConnectSelf, useDashboard, useDashboardHelm, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
+import { useCloudConnectSelf, useDashboard, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
 import type { ExtendedMainView, SelectedResource } from '../../types'
@@ -78,7 +78,6 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
   // Helm loads after the main dashboard to keep the first paint fast.
-  const { data: helmData } = useDashboardHelm(namespaces)
   const upgradeImpact = checksDisabled ? undefined : onNavigateToUpgradeImpact
 
   if (isLoading) {
@@ -176,7 +175,6 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
             <HomeSections
               data={data}
               namespaces={namespaces}
-              helmData={helmData}
               apiResources={apiResources}
               vulnerabilities={vulnerabilitiesRow}
               onNavigateToView={onNavigateToView}

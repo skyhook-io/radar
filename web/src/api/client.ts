@@ -5,7 +5,7 @@ import { createListRefetchInterval, normalizeResourceList, type ResourceListBody
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
@@ -110,7 +110,8 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
-const HELM_SUMMARY_REFRESH_INTERVAL_MS = 60_000;
+// Home's Helm card reads every release record each time; once a minute is enough for a card.
+const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
 // While Radar is still loading part of the cluster, the answer changes within
@@ -621,36 +622,6 @@ export interface DashboardNodePool {
 
 export interface DashboardTrafficSummary {
   source: string;
-}
-
-export interface DashboardHelmRelease {
-  name: string;
-  namespace: string;
-  chart: string;
-  chartVersion: string;
-  status: string;
-  resourceHealth?: string;
-  // Workloads and Pods whose live status wasn't read.
-  statusUnreadCount?: number;
-}
-
-export interface DashboardHelmSummary {
-  total: number;
-  releases: DashboardHelmRelease[];
-  // True when no Helm records could be read and the caller was refused. A
-  // refusal in only some namespaces leaves it false and fills unreadNamespaces.
-  restricted?: boolean;
-  // error + errorCode populated when the Helm read failed for a non-RBAC
-  // reason (client not initialized, unconfigured, network). Surfaced
-  // via the dashboard widget so empty results aren't mistaken for
-  // "this cluster has zero releases."
-  error?: string;
-  errorCode?: string;
-  // Namespaces whose Helm records weren't read: refused, or the permission
-  // check behind that went unanswered. Their releases are missing from total
-  // and releases. Absent when everything in scope was read, on a restricted or
-  // failed answer, and from an older Radar.
-  unreadNamespaces?: ReadGapSet<string>;
 }
 
 // Re-export shared types from k8s-ui — single source of truth
@@ -1445,18 +1416,6 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, r
     enabled,
     staleTime: 30000,
     refetchInterval: readLive ? false : 60000,
-  });
-}
-
-// Helm summary - loaded lazily after main dashboard (Helm SDK lists K8s secrets, ~2-3s)
-export function useDashboardHelm(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardHelmSummary>({
-    queryKey: ["dashboard-helm", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/helm${params}`),
-    staleTime: 30000,
-    refetchInterval: HELM_SUMMARY_REFRESH_INTERVAL_MS,
   });
 }
 
@@ -7135,15 +7094,11 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
-    // Where Helm's storage is denied, each read also scans the caller's objects
-    // for release stamps, so a summary repeats it only at the Helm summary's
-    // slower pace; the releases it can read still fail and recover meanwhile.
     refetchInterval: (query) => {
       const settling = helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount)
       if (!options?.poll) return settling
-      const steady = query.state.data?.storageDenied ? HELM_SUMMARY_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS
       // While the inventory is still settling, its faster pace wins.
-      return settling === false ? steady : Math.min(settling, steady)
+      return settling === false ? HELM_HOME_REFRESH_INTERVAL_MS : Math.min(settling, HELM_HOME_REFRESH_INTERVAL_MS)
     },
   });
 }

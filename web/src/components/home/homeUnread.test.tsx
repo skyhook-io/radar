@@ -37,7 +37,7 @@ const dashboard = (certificateHealth: DashboardResponse['certificateHealth']) =>
 describe('areas Radar could read nothing of', () => {
   it('names Helm in one line when neither its records nor labelled objects are readable', async () => {
     inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'complete' } }
-    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 0, releases: [], restricted: true }} />)
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).toBe('Not readable here: Helm.')
   })
 
@@ -59,7 +59,7 @@ describe('Helm releases found from labels', () => {
 
   it('lists them, puts an unhealthy one first, and never gives an all-clear', async () => {
     inventory.value = { releases: [], observed: [observed('api'), observed('billing', { resourceHealth: 'degraded', healthIssue: 'CrashLoopBackOff' })], storageDenied: { extent: 'all' } }
-    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 0, releases: [], restricted: true }} />)
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).toContain('1 with unhealthy workloads')
     expect(text.indexOf('billing')).toBeLessThan(text.indexOf('api'))
     expect(text).toContain('CrashLoopBackOff')
@@ -76,7 +76,7 @@ describe('Helm releases found from labels', () => {
       storageDenied: { extent: 'some' },
       objectCoverage: { status: 'complete' },
     }
-    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 1, releases: [] }} />)
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).toContain('1 unhealthy')
     expect(text.indexOf('billing')).toBeLessThan(text.indexOf('web'))
     expect(text).toContain('CrashLoopBackOff')
