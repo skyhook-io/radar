@@ -762,6 +762,23 @@ export interface DashboardCertificateHealth {
   soonest?: { namespace: string; name: string; daysLeft: number }[];
 }
 
+export interface DashboardNamespaceRequests {
+  namespaces: number;
+  pods: number;
+  cpuRequestMillis: number;
+  memoryRequestBytes: number;
+  cpuLimitMillis: number;
+  memoryLimitBytes: number;
+  /** Request neither CPU nor memory. */
+  podsWithoutRequests: number;
+  /** Leave CPU or memory unlimited somewhere, so the limit totals are a floor. */
+  podsWithoutLimits: number;
+  /** Pods in some namespaces weren't read; every figure may be short. */
+  partial?: boolean;
+  /** Absent when ResourceQuotas couldn't be read in every namespace summed. */
+  quota?: { namespaces: number; cpuHardMillis: number; cpuUsedMillis: number; memoryHardBytes: number; memoryUsedBytes: number };
+}
+
 export interface DashboardNetworkPolicyCoverage {
   totalPolicies: number;
   stagedPolicies?: number;
@@ -826,6 +843,8 @@ export interface DashboardResponse {
   } | null;
   // Absent when the caller can't list nodes, or from a Radar that predates it.
   nodePools?: DashboardNodePools;
+  /** What the caller's Pods request; sent only when the caller can't list Nodes. */
+  namespaceRequests?: DashboardNamespaceRequests;
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
   nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent

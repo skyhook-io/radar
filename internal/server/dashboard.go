@@ -51,9 +51,11 @@ type DashboardResponse struct {
 	NetworkPolicyCoverage  *DashboardNetworkPolicyCoverage `json:"networkPolicyCoverage,omitempty"`
 	NodeVersionSkew        *k8s.VersionSkew                `json:"nodeVersionSkew,omitempty"`
 	// NodePools is omitted when the caller can't list nodes or Radar has no node informer.
-	NodePools  *DashboardNodePools    `json:"nodePools,omitempty"`
-	Audit      *DashboardAudit        `json:"audit,omitempty"`
-	Visibility *k8s.VisibilitySummary `json:"visibility,omitempty"`
+	NodePools *DashboardNodePools `json:"nodePools,omitempty"`
+	// NamespaceRequests is sent only when the caller can't list Nodes.
+	NamespaceRequests *DashboardNamespaceRequests `json:"namespaceRequests,omitempty"`
+	Audit             *DashboardAudit             `json:"audit,omitempty"`
+	Visibility        *k8s.VisibilitySummary      `json:"visibility,omitempty"`
 	// GitOpsControllers summarizes Argo CD / Flux controller pod health.
 	// Omitted when no controller was found and every controller namespace
 	// was read; sent with status unknown when some couldn't be read.
@@ -577,6 +579,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		resp.ResourceCounts.Nodes = health.CountNodeFleet(nodeList, now)
 	} else if !nodesLoading && !resp.NodesFailed {
 		resp.ResourceCounts.Restricted = append(resp.ResourceCounts.Restricted, "nodes")
+		if podsReadable {
+			resp.NamespaceRequests = s.getDashboardNamespaceRequests(r, cache, namespaces, podNamespaces)
+		}
 	}
 	namespacesCounted := false
 	if canReadNamespaces {

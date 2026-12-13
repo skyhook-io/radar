@@ -82,10 +82,39 @@ describe('HomeTop when nodes cannot be listed', () => {
   it('says so rather than claiming zero nodes, all ready', () => {
     const c = dashboard().resourceCounts
     const host = render(dashboard({ resourceCounts: { ...c, nodes: { total: 0, ready: 0, notReady: 0, cordoned: 0 }, restricted: ['nodes'] }, metrics: null }))
-    expect(text(host)).toContain('Capacity isn’t shown: Nodes can’t be listed here.')
+    expect(text(host)).toContain('CPU and memory by node pool aren’t shown: you don’t have permission to list Nodes.')
     expect(text(host)).not.toContain('all ready')
     expect(text(host)).not.toContain('CPU requested')
     expect(text(host)).not.toContain('metrics-server')
+  })
+
+  const restricted = (namespaceRequests: DashboardResponse['namespaceRequests']) => {
+    const c = dashboard().resourceCounts
+    return text(render(dashboard({ resourceCounts: { ...c, restricted: ['nodes'] }, metrics: null, namespaceRequests })))
+  }
+  const sums = { namespaces: 2, pods: 23, cpuRequestMillis: 1400, memoryRequestBytes: 16.5 * 2 ** 30, cpuLimitMillis: 22600, memoryLimitBytes: 29.2 * 2 ** 30, podsWithoutRequests: 0, podsWithoutLimits: 0 }
+
+  it('shows what the Pods in the caller’s namespaces request instead', () => {
+    const t = restricted({ ...sums, quota: { namespaces: 0, cpuHardMillis: 0, cpuUsedMillis: 0, memoryHardBytes: 0, memoryUsedBytes: 0 } })
+    expect(t).toContain('1.4 cpu · 17 GiB requested by 23 Pods in your 2 namespaces')
+    expect(t).toContain('limits 23 cpu · 29 GiB')
+    expect(t).toContain('No ResourceQuota caps them')
+    expect(t).not.toContain('request nothing')
+  })
+
+  it('marks floors, Pods without requests and quota use', () => {
+    const t = restricted({ ...sums, partial: true, podsWithoutRequests: 3, podsWithoutLimits: 2, quota: { namespaces: 1, cpuHardMillis: 4000, cpuUsedMillis: 1000, memoryHardBytes: 0, memoryUsedBytes: 0 } })
+    expect(t).toContain('≥1.4 cpu')
+    expect(t).toContain('requested by ≥23 Pods')
+    expect(t).toContain('limits ≥22 cpu')
+    expect(t).toContain('3 Pods request nothing')
+    expect(t).toContain('Quota: 1 of 4 cpu used in 1 of 2 namespaces')
+  })
+
+  it('leaves quota out when it couldn’t be read everywhere', () => {
+    const t = restricted(sums)
+    expect(t).not.toContain('Quota')
+    expect(t).not.toContain('ResourceQuota')
   })
 })
 

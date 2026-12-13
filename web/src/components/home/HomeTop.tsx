@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { useCapacityOverview, type DashboardNodePool, type DashboardResponse } from '../../api/client'
+import { useCapacityOverview, type DashboardNamespaceRequests, type DashboardNodePool, type DashboardResponse } from '../../api/client'
 import { getAcceleratorResourceSummary } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
@@ -555,7 +555,9 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
           )}
         </Panel>
         </div>
-        {nodesRestricted && <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">Capacity isn’t shown: Nodes can’t be listed here.</p>}
+        {nodesRestricted && (data.namespaceRequests
+          ? <NamespaceRequestsLine r={data.namespaceRequests} />
+          : <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">CPU and memory by node pool aren’t shown: you don’t have permission to list Nodes.</p>)}
       </div>
     </div>
   )
@@ -594,6 +596,39 @@ function workloadBarTip(row: WorkloadRow): string | undefined {
   if (row.restricted) return undefined
   const ready = READY_WORD[row.kind]
   return [ready ? `${formatCount(row.ok)} ${ready}` : `${formatCount(row.total)} ${row.label.toLowerCase()}`, row.note].filter(Boolean).join(' · ')
+}
+
+const MIB = 1024 * 1024
+
+/**
+ * For a caller who can't list Nodes: what the Pods they can read ask for, and
+ * the quota that caps them, in place of node pools they can't see.
+ */
+function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
+  const at = r.partial ? '≥' : ''
+  const cpu = (m: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(m, 'cpu', false, floor)}`
+  const mem = (b: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(b / MIB, 'memory', b >= 1024 ** 4, floor)} ${b >= 1024 ** 4 ? 'TiB' : 'GiB'}`
+  const limitsFloor = r.partial || r.podsWithoutLimits > 0
+  const q = r.quota
+  const quotaText = !q ? undefined : q.namespaces === 0
+    ? 'No ResourceQuota caps them'
+    : `Quota: ${[q.cpuHardMillis > 0 && `${cpu(q.cpuUsedMillis)} of ${cpu(q.cpuHardMillis)} cpu`, q.memoryHardBytes > 0 && `${mem(q.memoryUsedBytes)} of ${mem(q.memoryHardBytes)}`].filter(Boolean).join(' · ')} used${q.namespaces < r.namespaces ? ` in ${formatCount(q.namespaces)} of ${formatCount(r.namespaces)} namespaces` : ''}`
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t border-theme-border/60 px-5 py-2.5 text-xs @[1240px]:px-6 @[1600px]:px-8">
+      <Tooltip content={r.partial ? 'Pods in some of these namespaces weren’t read, so the totals may be short.' : 'Summed over the Pods you can read, as the scheduler counts their requests.'}>
+        <span className="text-theme-text-secondary">
+          <span className="font-medium text-theme-text-primary">{at}{cpu(r.cpuRequestMillis)} cpu · {at}{mem(r.memoryRequestBytes)}</span>{' '}
+          requested by {at}{formatCount(r.pods)} Pods in {r.namespaces === 1 ? 'your namespace' : `your ${formatCount(r.namespaces)} namespaces`}
+        </span>
+      </Tooltip>
+      <Tooltip content={r.podsWithoutLimits ? `${formatCount(r.podsWithoutLimits)} Pods leave CPU or memory unlimited, so the limits can reach further.` : undefined}>
+        <span className="text-theme-text-secondary">limits {cpu(r.cpuLimitMillis, limitsFloor)} cpu · {mem(r.memoryLimitBytes, limitsFloor)}</span>
+      </Tooltip>
+      {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} Pods request nothing</span>}
+      {quotaText && <span className="text-theme-text-secondary">{quotaText}</span>}
+      <span className="text-theme-text-tertiary">Node capacity needs permission to list Nodes.</span>
+    </div>
+  )
 }
 
 /** Which cluster this is and how an agent can reach it, on one line; its facts and freshness on the next. */
