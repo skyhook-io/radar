@@ -108,7 +108,7 @@ export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInpu
 }
 
 export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetryInput): TelemetryCell {
-  if (row.requests.length > 0 && !row.requests.some((r) => r.resourceKey.toLowerCase().includes('nvidia.com'))) {
+  if (row.requests.length > 0 && !row.requests.some((r) => isNVIDIAKey(r.resourceKey))) {
     return missing('Not measured', 'Radar reads NVIDIA DCGM Exporter telemetry, which covers NVIDIA GPUs only.')
   }
   if (row.nodeCount === 0) {
@@ -138,6 +138,12 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
     return { state: 'shared', device: entry.sharedDevices, silentPods: silentPods(entry) }
   }
   return missing('No reading', "DCGM Exporter attributes no GPU reading to this workload's Pods.")
+}
+
+// Resource keys ("nvidia.com/gpu") and DRA drivers ("dra:gpu.nvidia.com") name the vendor by domain.
+function isNVIDIAKey(key: string): boolean {
+  const domain = key.replace(/^dra:/, '').split('/')[0].toLowerCase()
+  return domain === 'nvidia.com' || domain.endsWith('.nvidia.com')
 }
 
 function silentPods(entry: { scheduledPods: number; readingPods: number; sharedPods?: number }): number {
