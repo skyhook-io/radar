@@ -115,7 +115,7 @@ export function isGpuCountKey(key: string): boolean {
   return isWholeOrMigGpuKey(key) || key.startsWith('nvidia.com/mig-')
 }
 
-// GPU presence keys for cluster-level detection (e.g. CapacityCard) where
+// GPU presence keys for cluster-level detection (e.g. Home) where
 // shared/vGPU keys (including nvidia.com/mig-*.shared) also indicate GPU
 // hardware without summing into whole GPUs.
 export function isGpuPresenceKey(key: string): boolean {
