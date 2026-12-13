@@ -409,6 +409,15 @@ type gpuDeps struct {
 
 func productionGPUDeps(ctx context.Context, client *Client) gpuDeps {
 	bound, err := client.bindStore(ctx)
+	return gpuDepsOn(client, bound, err)
+}
+
+func productionGPUFleetDeps(ctx context.Context, client *Client) gpuDeps {
+	bound, err := client.bindGPUFleetStore(ctx)
+	return gpuDepsOn(client, bound, err)
+}
+
+func gpuDepsOn(client *Client, bound boundStore, err error) gpuDeps {
 	return gpuDeps{
 		q:          bound,
 		resolve:    BoundResolver(client, bound.conn, ResolverFor(client, client.cache)),

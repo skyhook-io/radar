@@ -345,6 +345,24 @@ func TestGPUAdvisoriesUnavailableReadsCountEveryGPUAsNotJudged(t *testing.T) {
 	}
 }
 
+func TestGPUAdvisoriesUnreachablePrometheusKeepsEarlierDecisions(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newTestServer(t)
+	fleet := gpuAdvisoryFleetFixture()
+	fleet.Status = prometheuspkg.GPUFleetPrometheusUnavailable
+	for name, n := range fleet.Nodes {
+		n.LastError = prometheuspkg.GPUTelemetryPrometheusUnavailable
+		fleet.Nodes[name] = n
+	}
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if resp.Status != "prometheus_unavailable" || resp.ComputeQuietGPUs != 2 || len(resp.Rows) != 2 || resp.Coverage.Judged != 3 ||
+		resp.Coverage.OldestEvaluatedAt == nil || *resp.Coverage.OldestEvaluatedAt != advisoryT2.Unix() {
+		t.Fatalf("response = %s", body)
+	}
+}
+
 func TestGPUAdvisoriesClusterWithoutGPUsNeverStartsTheRead(t *testing.T) {
 	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUsTestCluster(t, []runtime.Object{gpuTestNode("cpu-1", nil, map[string]string{"cpu": "8"}, true)}, nil)

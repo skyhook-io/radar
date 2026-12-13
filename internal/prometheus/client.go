@@ -141,6 +141,10 @@ type Client struct {
 	// Dedicated HTTP client for the MCP path
 	mcpHTTPClient *http.Client
 
+	// gpuFleetHTTPClient outlasts a fleet Node read, so a slow Prometheus
+	// times the read out rather than the request.
+	gpuFleetHTTPClient *http.Client
+
 	// discoverySF coalesces concurrent discovery attempts. A cold start fires
 	// several EnsureConnected calls at once (opencost summary/nodes/trend,
 	// traffic), which would otherwise repeat the same probes and service lookups.
@@ -174,16 +178,17 @@ func discoveryDiagnosticsSuppressed(ctx context.Context) bool {
 func NewClient(client kubernetes.Interface, config *rest.Config, contextName string, forwards *portforward.Manager, inCluster bool, cache *k8s.ResourceCache) *Client {
 	lifetime, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		cache:         cache,
-		lifetime:      lifetime,
-		cancel:        cancel,
-		forwards:      forwards,
-		k8sClient:     client,
-		k8sConfig:     config,
-		contextName:   contextName,
-		inCluster:     inCluster,
-		httpClient:    &http.Client{Timeout: 10 * time.Second},
-		mcpHTTPClient: newMCPHTTPClient(),
+		cache:              cache,
+		lifetime:           lifetime,
+		cancel:             cancel,
+		forwards:           forwards,
+		k8sClient:          client,
+		k8sConfig:          config,
+		contextName:        contextName,
+		inCluster:          inCluster,
+		httpClient:         &http.Client{Timeout: 10 * time.Second},
+		mcpHTTPClient:      newMCPHTTPClient(),
+		gpuFleetHTTPClient: &http.Client{Timeout: gpuQueryTimeout + 5*time.Second},
 	}
 	c.scans = c.newRightsizingScanManager()
 	c.gpuFleet = c.newGPUFleet()
