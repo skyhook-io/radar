@@ -248,6 +248,13 @@ describe('Helm verdict from the inventory alone', () => {
     expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('Couldn')
   })
 
+  it('says the list didn’t refresh even where some namespaces weren’t read', () => {
+    state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'failed', updated: '2026-12-01T00:00:00Z' }]
+    state.storageDenied = { count: 1, names: ['b'] }
+    state.inventoryFailed = true
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('didn’t refresh')
+  })
+
   it('shows nothing for an empty cluster read in full', () => {
     state.inventory = []
     const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)

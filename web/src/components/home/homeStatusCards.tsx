@@ -292,12 +292,13 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const notDeployed = all.filter((r) => r.status !== 'deployed' && r.status !== 'unknown' && !isFailed(r) && !isPending(r))
   const statusUnknown = all.filter((r) => r.status === 'unknown').length
   const healthUnknown = all.filter((r) => r.status === 'deployed' && r.resourceHealth === 'unknown').length
-  const unread = storageUnread
-    ? "some namespaces weren’t read"
-    : all.some((r) => r.statusUnreadCount)
-      ? "some workloads’ live status wasn’t read"
-      : inventoryFailed
-        ? "the release list didn’t refresh"
+  // A refresh that failed comes first: the rows shown may no longer be current.
+  const unread = inventoryFailed
+    ? "the release list didn’t refresh"
+    : storageUnread
+      ? "some namespaces weren’t read"
+      : all.some((r) => r.statusUnreadCount)
+        ? "some workloads’ live status wasn’t read"
         : statusUnknown
           ? `${statusUnknown} ${statusUnknown === 1 ? 'release reports' : 'releases report'} an unknown status`
           : healthUnknown
