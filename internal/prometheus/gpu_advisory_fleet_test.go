@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -699,6 +702,83 @@ func TestGPUFleet_PassEndsEarlyAfterConsecutiveNodeTimeouts(t *testing.T) {
 	}
 }
 
+// rangeThrough answers the pass setup from the fake and sends every Node read
+// to store.
+type rangeThrough struct {
+	*fakeGPUQuerier
+	store gpuQuerier
+}
+
+func (q rangeThrough) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+	return q.store.QueryRangePost(ctx, query, start, end, step)
+}
+
+func TestGPUFleet_SlowPrometheusTimesNodeReadsOutWithoutRediscovery(t *testing.T) {
+	runs := stubRediscovery(t, func(string) error { return nil })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/query_range" {
+			// The server notices the client leaving only once the body is read.
+			io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[0,"1"]}]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(fake.NewClientset(), nil, "test", nil, false, nil)
+	t.Cleanup(func() { c.Close() })
+	c.baseURL = srv.URL
+	// Scaled down: the shared client's 10s gives up before a Node read's 25s.
+	c.httpClient.Timeout = 50 * time.Millisecond
+
+	cache := fleetCluster(t, 8)
+	setup := advisoryQuerier()
+	f := newTestFleet(t, cache, nil, longFleetSettings)
+	f.nodeTimeout = 150 * time.Millisecond
+	f.deps = func(ctx context.Context) gpuDeps {
+		d := c.gpuFleet.deps(ctx)
+		return gpuDeps{q: rangeThrough{setup, d.q}, resolve: singleClusterScopeResolver(), cache: cache, connectErr: d.connectErr}
+	}
+	f.owner, f.failures = f.identity(), 2
+	outcome := f.runPass(context.Background())
+	f.mu.Lock()
+	f.afterPassLocked(outcome)
+	failures := f.failures
+	f.mu.Unlock()
+	attempted := 0
+	for i := 1; i <= 8; i++ {
+		if _, ok := f.node(fmt.Sprintf("n%d", i)); ok {
+			attempted++
+		}
+	}
+	if outcome != gpuFleetPassFailed || failures != 3 || attempted > gpuFleetMaxNodeTimeouts+gpuFleetNodeConcurrency-1 {
+		t.Fatalf("outcome %v, failures %d, %d of 8 Nodes attempted; want failed, 3, the pass ended after %d timeouts", outcome, failures, attempted, gpuFleetMaxNodeTimeouts)
+	}
+	select {
+	case run := <-runs:
+		t.Fatalf("a fleet query asked for rediscovery: %s", run)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestGPUFleet_PassWhoseEveryNodeReadFailedBacksOff(t *testing.T) {
+	cache := fleetCluster(t, 3)
+	q := advisoryQuerier()
+	q.onRange = func(string, time.Time, time.Time, time.Duration) (*prom.QueryResult, error) {
+		return nil, errors.New("bad gateway")
+	}
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.owner, f.failures = f.identity(), 2
+	outcome := f.runPass(context.Background())
+	f.mu.Lock()
+	f.afterPassLocked(outcome)
+	failures := f.failures
+	f.mu.Unlock()
+	if outcome != gpuFleetPassFailed || failures != 3 {
+		t.Fatalf("outcome %v, failures %d; want failed and 3", outcome, failures)
+	}
+}
+
 func TestGPUFleet_OnlyNodesWithExclusiveWholeGPUsAreRead(t *testing.T) {
 	shared := gpuNode("shared", "1", map[string]string{"nvidia.com/gpu.sharing-strategy": "time-slicing", "nvidia.com/gpu.replicas": "4"}, nil, corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")})
 	cache := initGPUCache(t,
@@ -875,6 +955,24 @@ func TestGPUFleet_WaitsForTheNodeCache(t *testing.T) {
 	f.minWait = 20 * time.Millisecond
 	f.snapshot()
 	waitFor(t, "n1 to be read once the Node cache synced", func() bool { _, ok := f.node("n1"); return ok })
+}
+
+func TestGPUFleet_WithoutANodeInformerWaitsAFullRefresh(t *testing.T) {
+	k8s.ResetResourceCache()
+	t.Cleanup(k8s.ResetTestState)
+	client := fake.NewClientset(exclusiveGPUNode("n1"), gpuPod("ml", "train-1", "uid-1", "n1", nil, nil))
+	if err := k8s.InitScopedTestResourceCache(client, map[string]k8score.ResourceScope{string(k8score.Pods): {Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	indexes := countGPUPodIndexes(t)
+	f := newTestFleet(t, k8s.GetResourceCache(), advisoryQuerier(fleetSeries("n1")), longFleetSettings)
+	outcome := f.runPass(context.Background())
+	f.mu.Lock()
+	wait := f.afterPassLocked(outcome)
+	f.mu.Unlock()
+	if outcome != gpuFleetPassDone || wait != longFleetSettings.RefreshInterval || indexes.Load() != 0 {
+		t.Fatalf("outcome %v, wait %s, %d Pod indexes; want done, the refresh interval, none", outcome, wait, indexes.Load())
+	}
 }
 
 func TestGPUFleet_BackendChangeWakesASleepingRefresher(t *testing.T) {
