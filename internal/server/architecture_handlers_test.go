@@ -429,6 +429,21 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 		t.Fatalf("expected ECK health=yellow to yield degraded, got %q", got)
 	}
 
+	// RabbitmqCluster: ClusterAvailable=True + AllReplicasReady=False -> degraded (must not report healthy!).
+	rmqPartial := &unstructured.Unstructured{
+		Object: map[string]any{
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "ClusterAvailable", "status": "True"},
+					map[string]any{"type": "AllReplicasReady", "status": "False"},
+				},
+			},
+		},
+	}
+	if got := readyConditionStatus(rmqPartial); got != "degraded" {
+		t.Fatalf("expected RabbitmqCluster ClusterAvailable=True + AllReplicasReady=False to yield degraded, got %q", got)
+	}
+
 	// RabbitmqCluster: AllReplicasReady=True condition -> healthy.
 	rmq := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -455,6 +470,71 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 	}
 	if got := readyConditionStatus(broker); got != "degraded" {
 		t.Fatalf("expected Broker Ready=False to yield degraded, got %q", got)
+	}
+
+	// extractExternalSecretOutputKeys: honors creationPolicy=None and template Replace vs Merge semantics.
+	esNone := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "noop"},
+			"spec": map[string]any{
+				"target": map[string]any{"creationPolicy": "None"},
+				"data":   []any{map[string]any{"secretKey": "OPENAI_API_KEY"}},
+			},
+		},
+	}
+	if _, _, ok := extractExternalSecretOutputKeys(esNone); ok {
+		t.Fatalf("creationPolicy=None ExternalSecret must be skipped")
+	}
+
+	esReplace := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "templated"},
+			"spec": map[string]any{
+				"target": map[string]any{
+					"name": "app-cfg",
+					"template": map[string]any{
+						"data": map[string]any{"config.json": `{"key":"{{ .OPENAI_API_KEY }}"}`},
+					},
+				},
+				"data": []any{map[string]any{"secretKey": "OPENAI_API_KEY"}},
+			},
+		},
+	}
+	if target, keys, ok := extractExternalSecretOutputKeys(esReplace); !ok || target != "app-cfg" || len(keys) != 1 || keys[0] != "config.json" {
+		t.Fatalf("template Replace should emit only template output keys, got target=%q keys=%v ok=%v", target, keys, ok)
+	}
+
+	esMerge := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "merged"},
+			"spec": map[string]any{
+				"target": map[string]any{
+					"template": map[string]any{
+						"mergePolicy": "Merge",
+						"data":        map[string]any{"EXTRA": "1"},
+					},
+				},
+				"data": []any{map[string]any{"secretKey": "S3_BUCKET"}},
+			},
+		},
+	}
+	if target, keys, ok := extractExternalSecretOutputKeys(esMerge); !ok || target != "merged" || len(keys) != 2 {
+		t.Fatalf("template Merge should emit both template and spec.data keys, got target=%q keys=%v ok=%v", target, keys, ok)
+	}
+
+	// knativeServingRevisionServices extracts active <rev>-private services (never the ExternalName Service).
+	ksvc := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "greeter", "namespace": "events"},
+			"status": map[string]any{
+				"traffic": []any{
+					map[string]any{"revisionName": "greeter-00001"},
+				},
+			},
+		},
+	}
+	if revs := knativeServingRevisionServices(ksvc); len(revs) != 1 || revs[0] != "greeter-00001-private" {
+		t.Fatalf("expected greeter-00001-private, got %v", revs)
 	}
 
 	// convertContainer preserves EnvFrom prefixes for both ConfigMaps and Secrets.

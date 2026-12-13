@@ -707,13 +707,20 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		if isSidecarContainer(c) {
 			continue
 		}
+		explicitEnv := make(map[string]bool, len(c.Env))
 		for i := range c.Env {
 			e := &c.Env[i]
+			explicitEnv[e.Name] = true
 			classifyName(e.Name, e)
 		}
+		// Per Kubernetes Pod env precedence, explicit container.env overrides envFrom.
 		for _, entry := range c.EnvFromSecrets {
 			for _, k := range externalSecretKeys[w.Namespace+"/"+entry.Name] {
-				classifyName(entry.Prefix+k, nil)
+				effName := entry.Prefix + k
+				if explicitEnv[effName] {
+					continue
+				}
+				classifyName(effName, nil)
 			}
 		}
 	}

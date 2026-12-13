@@ -949,9 +949,14 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 					Image: "acme/producer:v1",
 					EnvFromSecrets: []EnvFromRef{
 						{Name: "eso-synced-creds", Prefix: ""},
+						// Explicit env var SQS_QUEUE_URL below MUST shadow this prefix+key!
+						{Name: "eso-sqs-shadow", Prefix: "SQS_"},
 					},
 					Env: []EnvInput{
 						{Name: "AMQP_URL", Value: "amqp://orders-mq-nodes:5672"},
+						{Name: "SEARCH_URL", Value: "http://search-client:9200"},
+						{Name: "DEFAULT_SVC_URL", Value: "http://default:8080"},
+						{Name: "SQS_QUEUE_URL", Value: "http://localstack.events.svc.cluster.local:4566/000/q"},
 					},
 				}},
 			},
@@ -965,21 +970,89 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 				Status:          "healthy",
 				Containers:      []ContainerInput{{Name: "app", Image: "acme/consumer:v1"}},
 			},
+			// Unrelated Deployment sharing an operator-like suffix ("orders-mq-server") must NOT be absorbed.
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "orders-mq-server",
+				PodLabels:       map[string]string{"app": "orders-mq-server"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/orders-ui:v1"}},
+			},
+			// Unrelated Deployment selected by Service/default must NOT be claimed by Broker/default.
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "default-app",
+				PodLabels:       map[string]string{"app": "default-app"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/default-app:v1"}},
+			},
+			// Unrelated Deployment named "ghost" with NO Service/ghost: Trigger referencing missing Service/ghost must NOT guess it.
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "ghost",
+				PodLabels:       map[string]string{"app": "ghost"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/ghost:v1"}},
+			},
+			// Knative Serving revision Deployment selected by greeter-00001-private (while Service/greeter is an ExternalName to kourier-internal).
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "greeter-00001-deployment",
+				PodLabels:       map[string]string{"serving.knative.dev/revision": "greeter-00001"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "user-container", Image: "acme/greeter:v1"}},
+			},
+			// Elasticsearch-owned StatefulSet selected by custom Service "search-client":
+			// must fold into Elasticsearch CR, transfer "search-client" Service, and roll up 2/3 replicas.
+			{
+				Kind:            "StatefulSet",
+				Namespace:       "events",
+				Name:            "logs-es-default",
+				PodLabels:       map[string]string{"elasticsearch.k8s.elastic.co/cluster-name": "logs"},
+				OwnerGroup:      "elasticsearch.k8s.elastic.co",
+				OwnerKind:       "Elasticsearch",
+				OwnerName:       "logs",
+				ReadyReplicas:   2,
+				DesiredReplicas: 3,
+				Status:          "degraded",
+				Containers:      []ContainerInput{{Name: "es", Image: "docker.elastic.co/elasticsearch/elasticsearch:8.12"}},
+			},
 		},
 		OperatorCRs: []OperatorCRInput{
 			{
 				Group: "eventing.knative.dev", Kind: "Broker", Namespace: "events", Name: "default",
-				Tech: "queue", Instances: 1, ReadyInstances: 1, Status: "healthy",
+				Tech: "queue", Status: "healthy",
 			},
 			{
 				Group: "rabbitmq.com", Kind: "RabbitmqCluster", Namespace: "events", Name: "orders-mq",
-				Tech: "rabbitmq", Instances: 3, ReadyInstances: 3, Status: "healthy",
-				AssociatedNames: []string{"orders-mq-server", "orders-mq-nodes"},
+				Tech: "rabbitmq", Status: "healthy",
+				AssociatedServices: []string{"orders-mq-nodes"},
+			},
+			{
+				Group: "elasticsearch.k8s.elastic.co", Kind: "Elasticsearch", Namespace: "events", Name: "logs",
+				Tech: "elasticsearch", Status: "degraded",
+				AssociatedServices: []string{"logs-es-http"},
 			},
 		},
 		Services: []ServiceInput{
 			{Namespace: "events", Name: "consumer", Selector: map[string]string{"app": "consumer"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "events", Name: "greeter", Type: "ExternalName", ExternalName: "kourier-internal.kourier-system.svc.cluster.local"},
+			{Namespace: "events", Name: "greeter-00001-private", Selector: map[string]string{"serving.knative.dev/revision": "greeter-00001"}, Ports: []ServicePortInput{{Port: 80}}},
+			{Namespace: "events", Name: "default", Selector: map[string]string{"app": "default-app"}, Ports: []ServicePortInput{{Port: 8080}}},
 			{Namespace: "events", Name: "orders-mq-nodes", Ports: []ServicePortInput{{Port: 5672}}},
+			{Namespace: "events", Name: "search-client", Selector: map[string]string{"elasticsearch.k8s.elastic.co/cluster-name": "logs"}, Ports: []ServicePortInput{{Port: 9200}}},
 		},
 		KnativeEventLinks: []KnativeEventLinkInput{
 			{
@@ -992,33 +1065,81 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 				SourceGroup: "eventing.knative.dev", SourceKind: "Broker", SourceNamespace: "events", SourceName: "default",
 				TargetGroup: "", TargetKind: "Service", TargetNamespace: "events", TargetName: "consumer",
 			},
+			{
+				Kind: "Trigger", Namespace: "events", Name: "sub-greeter",
+				SourceGroup: "eventing.knative.dev", SourceKind: "Broker", SourceNamespace: "events", SourceName: "default",
+				TargetGroup: "", TargetKind: "Service", TargetNamespace: "events", TargetName: "greeter-00001-private",
+			},
+			// Unrewritten serving.knative.dev/Service ref (e.g. no active revision) must NOT resolve to ExternalName kourier-internal.
+			{
+				Kind: "Trigger", Namespace: "events", Name: "sub-greeter-unrewritten",
+				SourceGroup: "eventing.knative.dev", SourceKind: "Broker", SourceNamespace: "events", SourceName: "default",
+				TargetGroup: "serving.knative.dev", TargetKind: "Service", TargetNamespace: "events", TargetName: "greeter",
+			},
+			// Dangling Trigger targeting non-existent core Service/ghost must be dropped.
+			{
+				Kind: "Trigger", Namespace: "events", Name: "sub-ghost",
+				SourceGroup: "eventing.knative.dev", SourceKind: "Broker", SourceNamespace: "events", SourceName: "default",
+				TargetGroup: "", TargetKind: "Service", TargetNamespace: "events", TargetName: "ghost",
+			},
 		},
 		ExternalSecretKeys: map[string][]string{
 			"events/eso-synced-creds": {"S3_BUCKET", "OPENAI_API_KEY"},
+			"events/eso-sqs-shadow":   {"QUEUE_URL"},
 		},
 	})
 
 	if e := findEdge(g, "producer", "default"); e == nil || e.Kind != EdgeConfig || e.Protocol != "CloudEvents" {
-		t.Fatalf("expected SinkBinding producer -> Knative Broker default EdgeConfig, got %+v", e)
+		t.Fatalf("expected SinkBinding producer -> Knative Broker default EdgeConfig (not HTTP via Service/default), got %+v", e)
+	}
+	if e := findEdge(g, "producer", "default-app"); e == nil {
+		t.Fatalf("expected producer -> default-app via Service/default (Broker/default must not steal Service/default)")
 	}
 	if e := findEdge(g, "default", "consumer"); e == nil || e.Kind != EdgeConfig || e.Protocol != "CloudEvents" {
 		t.Fatalf("expected Trigger Broker default -> consumer EdgeConfig, got %+v", e)
 	}
+	if e := findEdge(g, "default", "greeter-00001-deployment"); e == nil || e.Kind != EdgeConfig || e.Protocol != "CloudEvents" {
+		t.Fatalf("expected Trigger Broker default -> Knative Serving revision greeter-00001-deployment via greeter-00001-private, got %+v", e)
+	}
+	for _, e := range g.Edges {
+		if strings.Contains(e.Target, "kourier") {
+			t.Fatalf("Knative Service Trigger must never wire to ExternalName kourier-internal: %+v", e)
+		}
+	}
+	if e := findEdge(g, "default", "ghost"); e != nil {
+		t.Fatalf("dangling Trigger targeting missing Service/ghost must not guess Deployment/ghost: %+v", e)
+	}
 	if e := findEdge(g, "producer", "orders-mq"); e == nil {
 		t.Fatalf("expected producer -> RabbitmqCluster orders-mq via associated Service orders-mq-nodes")
+	}
+	if e := findEdge(g, "producer", "logs"); e == nil {
+		t.Fatalf("expected producer -> Elasticsearch logs via custom Service search-client transferred on StatefulSet fold")
 	}
 	if e := findEdge(g, "producer", "AWS S3"); e == nil {
 		t.Fatalf("expected producer -> AWS S3 via ExternalSecret declared key S3_BUCKET")
 	}
-	var prod *Node
+	if e := findEdge(g, "producer", "AWS SQS"); e != nil {
+		t.Fatalf("explicit localstack SQS_QUEUE_URL must shadow ExternalSecret prefix+QUEUE_URL, got %+v", e)
+	}
+	var prod, unrelatedServer, esNode *Node
 	for i := range g.Nodes {
-		if g.Nodes[i].Name == "producer" {
+		switch g.Nodes[i].Name {
+		case "producer":
 			prod = &g.Nodes[i]
-			break
+		case "orders-mq-server":
+			unrelatedServer = &g.Nodes[i]
+		case "logs":
+			esNode = &g.Nodes[i]
 		}
 	}
 	if prod == nil || len(prod.ExternalHints) == 0 || prod.ExternalHints[0].Provider != "OpenAI" {
 		t.Fatalf("expected OpenAI ExternalHint via ExternalSecret declared key OPENAI_API_KEY, got %+v", prod)
+	}
+	if unrelatedServer == nil {
+		t.Fatalf("unrelated Deployment/orders-mq-server must remain an independent node and not be absorbed by RabbitmqCluster/orders-mq")
+	}
+	if esNode == nil || esNode.ReadyReplicas != 2 || esNode.DesiredReplicas != 3 {
+		t.Fatalf("expected Elasticsearch CR node to roll up real observed 2/3 replicas from owned StatefulSet, got %+v", esNode)
 	}
 }
 

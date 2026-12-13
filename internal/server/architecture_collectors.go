@@ -509,30 +509,11 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 			}
 			var targets []architecture.EntryTarget
-			seenRev := map[string]bool{}
-			if trafficList, ok, _ := unstructured.NestedSlice(ksvc.Object, "status", "traffic"); ok {
-				for _, item := range trafficList {
-					tm, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					rev, _, _ := unstructured.NestedString(tm, "revisionName")
-					if rev != "" && !seenRev[rev] {
-						seenRev[rev] = true
-						targets = append(targets, architecture.EntryTarget{
-							ServiceNamespace: ns,
-							ServiceName:      rev + "-private",
-						})
-					}
-				}
-			}
-			if len(targets) == 0 {
-				if latest, _, _ := unstructured.NestedString(ksvc.Object, "status", "latestReadyRevisionName"); latest != "" {
-					targets = append(targets, architecture.EntryTarget{
-						ServiceNamespace: ns,
-						ServiceName:      latest + "-private",
-					})
-				}
+			for _, revSvc := range knativeServingRevisionServices(ksvc) {
+				targets = append(targets, architecture.EntryTarget{
+					ServiceNamespace: ns,
+					ServiceName:      revSvc,
+				})
 			}
 			if len(targets) > 0 {
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
@@ -547,6 +528,32 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 		}
 	}
+}
+
+// knativeServingRevisionServices returns the active revision private Kubernetes Service names
+// ("<rev>-private") for a Knative Serving Service, falling back to latestReadyRevisionName.
+func knativeServingRevisionServices(ksvc *unstructured.Unstructured) []string {
+	var svcs []string
+	seenRev := map[string]bool{}
+	if trafficList, ok, _ := unstructured.NestedSlice(ksvc.Object, "status", "traffic"); ok {
+		for _, item := range trafficList {
+			tm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			rev, _, _ := unstructured.NestedString(tm, "revisionName")
+			if rev != "" && !seenRev[rev] {
+				seenRev[rev] = true
+				svcs = append(svcs, rev+"-private")
+			}
+		}
+	}
+	if len(svcs) == 0 {
+		if latest, _, _ := unstructured.NestedString(ksvc.Object, "status", "latestReadyRevisionName"); latest != "" {
+			svcs = append(svcs, latest+"-private")
+		}
+	}
+	return svcs
 }
 
 // extractGatewayRouteStatusAndRejected inspects current-generation Gateway API
@@ -955,46 +962,48 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 
 	// Additional popular Data Store Operator CRs (RabbitMQ, MongoDB, Redis, Elasticsearch, OpenSearch).
 	// ListDynamicReadOnlyWithGroup skips non-installed CRDs in O(1) via discovery cache.
+	// Owned StatefulSets/Deployments fold into these CRs strictly via controller OwnerReference
+	// (including OwnerGroup) in builder.go, which also supplies real observed replica counts when
+	// the CR itself does not expose a direct ready-replica field.
 	type genericDataOp struct {
 		group       string
 		kind        string
 		tech        string
 		replicaPath []string
-		assocSuffix []string
-		assocPrefix []string
+		readyPath   []string
+		svcSuffix   []string
+		svcPrefix   []string
 	}
 	extraOps := []genericDataOp{
 		{
 			group: "rabbitmq.com", kind: "RabbitmqCluster", tech: "rabbitmq",
-			replicaPath: []string{"spec", "replicas"},
-			assocSuffix: []string{"-server", "-nodes"},
+			svcSuffix: []string{"-nodes"},
 		},
 		{
 			group: "mongodbcommunity.mongodb.com", kind: "MongoDBCommunity", tech: "mongodb",
 			replicaPath: []string{"spec", "members"},
-			assocSuffix: []string{"-svc"},
+			readyPath:   []string{"status", "currentMongoDBMembers"},
+			svcSuffix:   []string{"-svc"},
 		},
 		{
 			group: "redis.redis.opstreelabs.in", kind: "Redis", tech: "redis",
-			assocSuffix: []string{"-headless", "-additional"},
+			svcSuffix: []string{"-headless", "-additional"},
 		},
 		{
 			group: "redis.redis.opstreelabs.in", kind: "RedisCluster", tech: "redis",
-			replicaPath: []string{"spec", "clusterSize"},
-			assocSuffix: []string{"-leader", "-follower", "-leader-headless", "-follower-headless"},
+			svcSuffix: []string{"-leader", "-follower", "-leader-headless", "-follower-headless"},
 		},
 		{
 			group: "databases.spotahome.com", kind: "RedisFailover", tech: "redis",
-			replicaPath: []string{"spec", "redis", "replicas"},
-			assocPrefix: []string{"rfr-", "rfs-"},
+			svcPrefix: []string{"rfr-", "rfs-"},
 		},
 		{
 			group: "elasticsearch.k8s.elastic.co", kind: "Elasticsearch", tech: "elasticsearch",
-			assocSuffix: []string{"-es-http", "-es-default", "-es-internal-http"},
+			svcSuffix: []string{"-es-http", "-es-default", "-es-internal-http"},
 		},
 		{
 			group: "opensearch.opster.io", kind: "OpenSearchCluster", tech: "elasticsearch",
-			assocSuffix: []string{"-masters", "-nodes", "-bootstrap"},
+			svcSuffix: []string{"-masters", "-nodes", "-bootstrap"},
 		},
 	}
 	for _, op := range extraOps {
@@ -1008,46 +1017,50 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			if !nsAllowed(allowedNS, ns) {
 				continue
 			}
-			var inst int64
-			if len(op.replicaPath) > 0 {
-				inst, _, _ = unstructured.NestedInt64(item.Object, op.replicaPath...)
+			var inst, readyInst int64
+			// Only populate CR-level replica fractions when BOTH desired and observed ready counts
+			// are actually reported on the CR; otherwise leave at 0 so builder.go rolls up real
+			// observed replicas from owned StatefulSets without fabricating 0/N or N/N.
+			if len(op.replicaPath) > 0 && len(op.readyPath) > 0 {
+				if desiredVal, okD, _ := unstructured.NestedInt64(item.Object, op.replicaPath...); okD && desiredVal > 0 {
+					if readyVal, okR, _ := unstructured.NestedInt64(item.Object, op.readyPath...); okR {
+						inst = desiredVal
+						readyInst = readyVal
+					}
+				}
 			}
 			status := readyConditionStatus(item)
-			readyInst := 0
-			if status == "healthy" && inst > 0 {
-				readyInst = int(inst)
-			}
 			managedBy, mKind, mName := extractManagedBy(item)
 			name := item.GetName()
-			assoc := make([]string, 0, len(op.assocSuffix)+len(op.assocPrefix))
-			for _, suf := range op.assocSuffix {
-				assoc = append(assoc, name+suf)
+			assocSvcs := make([]string, 0, len(op.svcSuffix)+len(op.svcPrefix))
+			for _, suf := range op.svcSuffix {
+				assocSvcs = append(assocSvcs, name+suf)
 			}
-			for _, pref := range op.assocPrefix {
-				assoc = append(assoc, pref+name)
+			for _, pref := range op.svcPrefix {
+				assocSvcs = append(assocSvcs, pref+name)
 			}
 			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
-				Group:           op.group,
-				Kind:            op.kind,
-				Namespace:       ns,
-				Name:            name,
-				Tech:            op.tech,
-				Instances:       int(inst),
-				ReadyInstances:  readyInst,
-				Status:          status,
-				Labels:          item.GetLabels(),
-				Annotations:     item.GetAnnotations(),
-				ManagedBy:       managedBy,
-				ManagedByKind:   mKind,
-				ManagedByName:   mName,
-				AssociatedNames: assoc,
+				Group:              op.group,
+				Kind:               op.kind,
+				Namespace:          ns,
+				Name:               name,
+				Tech:               op.tech,
+				Instances:          int(inst),
+				ReadyInstances:     int(readyInst),
+				Status:             status,
+				Labels:             item.GetLabels(),
+				Annotations:        item.GetAnnotations(),
+				ManagedBy:          managedBy,
+				ManagedByKind:      mKind,
+				ManagedByName:      mName,
+				AssociatedServices: assocSvcs,
 			})
 		}
 	}
 }
 
 func readyConditionStatus(obj *unstructured.Unstructured) string {
-	// Check explicit health before phase (e.g. Elasticsearch can report phase=Ready with health=yellow/red).
+	// Check explicit health before phase/conditions (e.g. Elasticsearch can report phase=Ready with health=yellow/red).
 	if health, _, _ := unstructured.NestedString(obj.Object, "status", "health"); health != "" {
 		switch strings.ToLower(health) {
 		case "green", "healthy":
@@ -1058,6 +1071,42 @@ func readyConditionStatus(obj *unstructured.Unstructured) string {
 			return "unhealthy"
 		}
 	}
+	if conds, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
+		var fullReadyStatus, availStatus string
+		for _, rawC := range conds {
+			cm, ok := rawC.(map[string]any)
+			if !ok {
+				continue
+			}
+			ctype, _ := cm["type"].(string)
+			cstatus, _ := cm["status"].(string)
+			switch ctype {
+			case "Ready", "AllReplicasReady":
+				if cstatus == "False" {
+					fullReadyStatus = "degraded"
+				} else if cstatus == "True" && fullReadyStatus == "" {
+					fullReadyStatus = "healthy"
+				}
+			case "ClusterAvailable":
+				if cstatus == "False" {
+					availStatus = "unhealthy"
+				} else if cstatus == "True" && availStatus == "" {
+					availStatus = "healthy"
+				}
+			}
+		}
+		// Full readiness (Ready / AllReplicasReady) takes precedence over ClusterAvailable
+		// (which only indicates >=1 pod ready in RabbitMQ), while ClusterAvailable=False is unhealthy.
+		if availStatus == "unhealthy" {
+			return "unhealthy"
+		}
+		if fullReadyStatus != "" {
+			return fullReadyStatus
+		}
+		if availStatus != "" {
+			return availStatus
+		}
+	}
 	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase != "" {
 		switch strings.ToLower(phase) {
 		case "running", "ready", "green", "healthy":
@@ -1066,24 +1115,6 @@ func readyConditionStatus(obj *unstructured.Unstructured) string {
 			return "degraded"
 		case "red", "failed", "error":
 			return "unhealthy"
-		}
-	}
-	if conds, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
-		for _, rawC := range conds {
-			cm, ok := rawC.(map[string]any)
-			if !ok {
-				continue
-			}
-			ctype, _ := cm["type"].(string)
-			cstatus, _ := cm["status"].(string)
-			if ctype == "Ready" || ctype == "AllReplicasReady" || ctype == "ClusterAvailable" {
-				if cstatus == "True" {
-					return "healthy"
-				}
-				if cstatus == "False" {
-					return "degraded"
-				}
-			}
 		}
 	}
 	return "neutral"
@@ -1201,6 +1232,41 @@ func collectKnativeEventing(
 	allowedNS map[string]bool,
 	snap *architecture.Snapshot,
 ) {
+	// Index active revision private Services for Knative Serving Services so Triggers and
+	// SinkBindings targeting serving.knative.dev/Service wire directly to the active revision
+	// workload rather than the public ExternalName Service (kourier-internal / knative-local-gateway).
+	ksvcRevs := make(map[string][]string)
+	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err == nil {
+		for _, ksvc := range ksvcs {
+			ns := ksvc.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			if revs := knativeServingRevisionServices(ksvc); len(revs) > 0 {
+				ksvcRevs[ns+"/"+ksvc.GetName()] = revs
+			}
+		}
+	}
+	expandEventRef := func(ref resourceid.Ref) []resourceid.Ref {
+		if ref.Group == "serving.knative.dev" && ref.Kind == "Service" {
+			revs := ksvcRevs[ref.Namespace+"/"+ref.Name]
+			if len(revs) == 0 {
+				return nil
+			}
+			out := make([]resourceid.Ref, 0, len(revs))
+			for _, revSvc := range revs {
+				out = append(out, resourceid.Ref{
+					Group:     "",
+					Kind:      "Service",
+					Namespace: ref.Namespace,
+					Name:      revSvc,
+				})
+			}
+			return out
+		}
+		return []resourceid.Ref{ref}
+	}
+
 	if brokers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Broker", "", configrefs.KnativeEventingGroup); err != nil {
 		noteDynamicReadError("Broker", err, snap)
 	} else {
@@ -1242,19 +1308,21 @@ func collectKnativeEventing(
 				if !nsAllowed(allowedNS, dest.Ref.Namespace) {
 					continue
 				}
-				snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
-					Kind:            "Trigger",
-					Namespace:       ns,
-					Name:            tr.GetName(),
-					SourceGroup:     brokerRef.Ref.Group,
-					SourceKind:      brokerRef.Ref.Kind,
-					SourceNamespace: brokerRef.Ref.Namespace,
-					SourceName:      brokerRef.Ref.Name,
-					TargetGroup:     dest.Ref.Group,
-					TargetKind:      dest.Ref.Kind,
-					TargetNamespace: dest.Ref.Namespace,
-					TargetName:      dest.Ref.Name,
-				})
+				for _, resolvedDest := range expandEventRef(dest.Ref) {
+					snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+						Kind:            "Trigger",
+						Namespace:       ns,
+						Name:            tr.GetName(),
+						SourceGroup:     brokerRef.Ref.Group,
+						SourceKind:      brokerRef.Ref.Kind,
+						SourceNamespace: brokerRef.Ref.Namespace,
+						SourceName:      brokerRef.Ref.Name,
+						TargetGroup:     resolvedDest.Group,
+						TargetKind:      resolvedDest.Kind,
+						TargetNamespace: resolvedDest.Namespace,
+						TargetName:      resolvedDest.Name,
+					})
+				}
 			}
 		}
 	}
@@ -1279,25 +1347,29 @@ func collectKnativeEventing(
 				if !nsAllowed(allowedNS, dest.Ref.Namespace) {
 					continue
 				}
-				snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
-					Kind:            "SinkBinding",
-					Namespace:       ns,
-					Name:            sb.GetName(),
-					SourceGroup:     subjRef.Group,
-					SourceKind:      subjRef.Kind,
-					SourceNamespace: subjRef.Namespace,
-					SourceName:      subjRef.Name,
-					TargetGroup:     dest.Ref.Group,
-					TargetKind:      dest.Ref.Kind,
-					TargetNamespace: dest.Ref.Namespace,
-					TargetName:      dest.Ref.Name,
-				})
+				for _, resolvedSubj := range expandEventRef(subjRef) {
+					for _, resolvedDest := range expandEventRef(dest.Ref) {
+						snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+							Kind:            "SinkBinding",
+							Namespace:       ns,
+							Name:            sb.GetName(),
+							SourceGroup:     resolvedSubj.Group,
+							SourceKind:      resolvedSubj.Kind,
+							SourceNamespace: resolvedSubj.Namespace,
+							SourceName:      resolvedSubj.Name,
+							TargetGroup:     resolvedDest.Group,
+							TargetKind:      resolvedDest.Kind,
+							TargetNamespace: resolvedDest.Namespace,
+							TargetName:      resolvedDest.Name,
+						})
+					}
+				}
 			}
 		}
 	}
 }
 
-// collectExternalSecretKeys reads ONLY declared secretKey names from ExternalSecret CRs
+// collectExternalSecretKeys reads ONLY declared output secret key names from ExternalSecret CRs
 // (external-secrets.io) strictly within allowedNS so workloads mounting synced Secrets via
 // envFrom.secretRef surface cloud resource links & Inspector SDK hints without ever reading Secret values.
 func collectExternalSecretKeys(
@@ -1316,25 +1388,8 @@ func collectExternalSecretKeys(
 		if !nsAllowed(allowedNS, ns) {
 			continue
 		}
-		targetName, _, _ := unstructured.NestedString(es.Object, "spec", "target", "name")
-		if targetName == "" {
-			targetName = es.GetName()
-		}
-		rawData, ok, _ := unstructured.NestedSlice(es.Object, "spec", "data")
-		if !ok || len(rawData) == 0 {
-			continue
-		}
-		var keys []string
-		for _, item := range rawData {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if sk, _ := m["secretKey"].(string); strings.TrimSpace(sk) != "" {
-				keys = append(keys, strings.TrimSpace(sk))
-			}
-		}
-		if len(keys) == 0 {
+		targetName, keys, ok := extractExternalSecretOutputKeys(es)
+		if !ok {
 			continue
 		}
 		if snap.ExternalSecretKeys == nil {
@@ -1343,4 +1398,55 @@ func collectExternalSecretKeys(
 		key := ns + "/" + targetName
 		snap.ExternalSecretKeys[key] = append(snap.ExternalSecretKeys[key], keys...)
 	}
+}
+
+// extractExternalSecretOutputKeys returns the declared output Secret name and key names
+// that an ExternalSecret actually writes to the target Secret, honoring ESO creationPolicy
+// and template mergePolicy (default "Replace", where spec.data[].secretKey are template inputs,
+// not final output Secret keys). Never reads any Secret values.
+func extractExternalSecretOutputKeys(es *unstructured.Unstructured) (targetName string, keys []string, ok bool) {
+	creationPolicy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "creationPolicy")
+	if strings.EqualFold(strings.TrimSpace(creationPolicy), "None") {
+		return "", nil, false
+	}
+	targetName, _, _ = unstructured.NestedString(es.Object, "spec", "target", "name")
+	if targetName == "" {
+		targetName = es.GetName()
+	}
+	tmpl, hasTemplate, _ := unstructured.NestedMap(es.Object, "spec", "target", "template")
+	mergePolicy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "template", "mergePolicy")
+	includeSpecData := !hasTemplate || strings.EqualFold(strings.TrimSpace(mergePolicy), "Merge")
+
+	seen := map[string]bool{}
+	addKey := func(k string) {
+		k = strings.TrimSpace(k)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	if hasTemplate && tmpl != nil {
+		if tmplData, okD, _ := unstructured.NestedMap(es.Object, "spec", "target", "template", "data"); okD {
+			for k := range tmplData {
+				addKey(k)
+			}
+		}
+	}
+	if includeSpecData {
+		if rawData, okD, _ := unstructured.NestedSlice(es.Object, "spec", "data"); okD {
+			for _, item := range rawData {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if sk, _ := m["secretKey"].(string); sk != "" {
+					addKey(sk)
+				}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return "", nil, false
+	}
+	return targetName, keys, true
 }

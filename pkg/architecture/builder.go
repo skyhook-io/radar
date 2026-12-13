@@ -73,12 +73,17 @@ func Build(snap Snapshot) *Graph {
 	// and record which generated workloads/poolers collapse into them.
 	collapsedWorkloadKeys := make(map[string]string) // "ns/wlName" -> operator nodeID
 	crByGKN := make(map[string]string)               // "group/kind/ns/name" -> operator nodeID
+	crHasObservedReplicas := make(map[string]bool)   // operator nodeIDs that already have observed ready/desired counts
 	for _, cr := range snap.OperatorCRs {
 		nodeID := fmt.Sprintf("cr/%s/%s/%s", cr.Namespace, cr.Kind, cr.Name)
+		if nodesByID[nodeID] != nil && cr.Group != "" {
+			nodeID = fmt.Sprintf("cr/%s/%s/%s/%s", cr.Group, cr.Namespace, cr.Kind, cr.Name)
+		}
 		override := matchOverride(snap.LayerOverrides, cr.Namespace, cr.Kind, cr.Name)
 		layer := LayerData
 		reason := fmt.Sprintf("Managed %s cluster (%s)", cr.Tech, cr.Kind)
-		if cr.Kind == "Broker" && cr.Group == "eventing.knative.dev" {
+		isKnativeBroker := cr.Kind == "Broker" && cr.Group == "eventing.knative.dev"
+		if isKnativeBroker {
 			reason = fmt.Sprintf("Knative Eventing Broker (%s)", cr.Name)
 		}
 		if override != "" {
@@ -91,6 +96,7 @@ func Build(snap Snapshot) *Graph {
 		var badges []string
 		if cr.Instances > 0 {
 			badges = append(badges, fmt.Sprintf("%d inst", cr.Instances))
+			crHasObservedReplicas[nodeID] = true
 		}
 		nodesByID[nodeID] = &Node{
 			ID:              nodeID,
@@ -116,26 +122,41 @@ func Build(snap Snapshot) *Graph {
 			},
 		}
 		crByGKN[cr.Group+"/"+cr.Kind+"/"+cr.Namespace+"/"+cr.Name] = nodeID
-		workloadToNode[cr.Namespace+"/"+cr.Name] = nodeID
-		assocSet := make(map[string]bool, len(cr.AssociatedNames))
+		if !isKnativeBroker {
+			workloadToNode[cr.Namespace+"/"+cr.Name] = nodeID
+		}
 		for _, assoc := range cr.AssociatedNames {
-			assocSet[assoc] = true
 			collapsedWorkloadKeys[cr.Namespace+"/"+assoc] = nodeID
 			workloadToNode[cr.Namespace+"/"+assoc] = nodeID
 		}
-		// Match common operator-generated services (e.g. CNPG <name>-rw/-ro/-pooler-*,
-		// Strimzi <name>-kafka-*, RabbitMQ/MongoDB/Redis/Elasticsearch associated names).
+		if isKnativeBroker {
+			// Knative Brokers are resolved strictly via Trigger/SinkBinding Broker refs (crByGKN),
+			// never by claiming unrelated core Services sharing the Broker name (e.g. "default").
+			continue
+		}
+		assocSvcSet := make(map[string]bool, len(cr.AssociatedServices)+len(cr.AssociatedNames))
+		for _, assoc := range cr.AssociatedServices {
+			assocSvcSet[assoc] = true
+		}
+		for _, assoc := range cr.AssociatedNames {
+			assocSvcSet[assoc] = true
+		}
+		// Match operator-generated services scoped to each operator's conventions.
 		for _, svc := range snap.Services {
 			if svc.Namespace != cr.Namespace {
 				continue
 			}
-			if svc.Name == cr.Name ||
-				assocSet[svc.Name] ||
-				svc.Name == cr.Name+"-rw" ||
-				svc.Name == cr.Name+"-ro" ||
-				svc.Name == cr.Name+"-r" ||
-				strings.HasPrefix(svc.Name, cr.Name+"-pooler") ||
-				strings.HasPrefix(svc.Name, cr.Name+"-kafka") {
+			matched := svc.Name == cr.Name || assocSvcSet[svc.Name]
+			if !matched && (cr.Group == "postgresql.cnpg.io" || (cr.Group == "" && cr.Kind == "Cluster")) {
+				matched = svc.Name == cr.Name+"-rw" ||
+					svc.Name == cr.Name+"-ro" ||
+					svc.Name == cr.Name+"-r" ||
+					strings.HasPrefix(svc.Name, cr.Name+"-pooler")
+			}
+			if !matched && (cr.Group == "kafka.strimzi.io" || (cr.Group == "" && cr.Kind == "Kafka")) {
+				matched = strings.HasPrefix(svc.Name, cr.Name+"-kafka")
+			}
+			if matched {
 				serviceToNodes[svc.Namespace+"/"+svc.Name] = appendUnique(serviceToNodes[svc.Namespace+"/"+svc.Name], nodeID)
 			}
 		}
@@ -448,35 +469,44 @@ func Build(snap Snapshot) *Graph {
 		if _, inCH := workloadInCHGroup[wFullKey]; inCH {
 			continue
 		}
-		// Fold workloads owned by an operator CR (or associated pooler) into the CR node.
-		if crNodeID, ok := collapsedWorkloadKeys[w.Namespace+"/"+w.Name]; ok {
-			if crNode := nodesByID[crNodeID]; crNode != nil {
-				crNode.Members = append(crNode.Members, MemberRef{
-					Kind:      w.Kind,
-					Namespace: w.Namespace,
-					Name:      w.Name,
-					Status:    normalizeStatus(w.Status),
-				})
-				if strings.Contains(strings.ToLower(w.Name), "pooler") {
-					crNode.Badges = appendUnique(crNode.Badges, "PgBouncer")
-				}
-				nodeWorkloads[crNodeID] = append(nodeWorkloads[crNodeID], w)
-				collapsedCount++
+		// Fold workloads owned by an operator CR (or associated CNPG pooler / Strimzi workload) into the CR node,
+		// transferring all selector-matched Services so custom Services targeting owned StatefulSets stay wired.
+		foldIntoCR := func(crNodeID string) bool {
+			crNode := nodesByID[crNodeID]
+			if crNode == nil {
+				return false
 			}
+			crNode.Members = append(crNode.Members, MemberRef{
+				Kind:      w.Kind,
+				Namespace: w.Namespace,
+				Name:      w.Name,
+				Status:    normalizeStatus(w.Status),
+			})
+			if strings.Contains(strings.ToLower(w.Name), "pooler") {
+				crNode.Badges = appendUnique(crNode.Badges, "PgBouncer")
+			}
+			workloadToNode[w.Namespace+"/"+w.Name] = crNodeID
+			for _, svc := range workloadServices[wFullKey] {
+				svcKey := svc.Namespace + "/" + svc.Name
+				serviceToNodes[svcKey] = appendUnique(serviceToNodes[svcKey], crNodeID)
+			}
+			if !crHasObservedReplicas[crNodeID] && w.DesiredReplicas > 0 {
+				crNode.ReadyReplicas += w.ReadyReplicas
+				crNode.DesiredReplicas += w.DesiredReplicas
+			}
+			nodeWorkloads[crNodeID] = append(nodeWorkloads[crNodeID], w)
+			collapsedCount++
+			return true
+		}
+		if crNodeID, ok := collapsedWorkloadKeys[w.Namespace+"/"+w.Name]; ok {
+			foldIntoCR(crNodeID)
 			continue
 		}
 		if w.OwnerKind != "" && w.OwnerName != "" {
-			if crNodeID, ok := nodesByID[fmt.Sprintf("cr/%s/%s/%s", w.Namespace, w.OwnerKind, w.OwnerName)]; ok {
-				crNodeID.Members = append(crNodeID.Members, MemberRef{
-					Kind:      w.Kind,
-					Namespace: w.Namespace,
-					Name:      w.Name,
-					Status:    normalizeStatus(w.Status),
-				})
-				workloadToNode[w.Namespace+"/"+w.Name] = crNodeID.ID
-				nodeWorkloads[crNodeID.ID] = append(nodeWorkloads[crNodeID.ID], w)
-				collapsedCount++
-				continue
+			if crNodeID := crByGKN[w.OwnerGroup+"/"+w.OwnerKind+"/"+w.Namespace+"/"+w.OwnerName]; crNodeID != "" {
+				if foldIntoCR(crNodeID) {
+					continue
+				}
 			}
 		}
 
@@ -1309,14 +1339,12 @@ func Build(snap Snapshot) *Graph {
 		if nid := workloadByGKN[group+"/"+kind+"/"+ns+"/"+name]; nid != "" {
 			return []string{nid}
 		}
-		// Core Service or Knative Serving Service (whose K8s Service shares the same name).
-		if kind == "Service" {
+		// Core Services resolve strictly through their selector-matched Service mapping
+		// (Knative Serving Services are rewritten to their active <rev>-private Services in the collector).
+		if group == "" && kind == "Service" {
 			if nids := serviceToNodes[ns+"/"+name]; len(nids) > 0 {
 				return nids
 			}
-		}
-		if nid := workloadToNode[ns+"/"+name]; nid != "" && (group == "serving.knative.dev" || kind == "Service") {
-			return []string{nid}
 		}
 		return nil
 	}

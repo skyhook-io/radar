@@ -358,20 +358,21 @@ type EnvInput struct {
 }
 
 type OperatorCRInput struct {
-	Group           string
-	Kind            string
-	Namespace       string
-	Name            string
-	Tech            string // postgres | kafka | clickhouse | redis | mysql | mongodb
-	Instances       int
-	ReadyInstances  int
-	Status          string
-	Labels          map[string]string
-	Annotations     map[string]string
-	ManagedBy       string
-	ManagedByKind   string
-	ManagedByName   string
-	AssociatedNames []string // e.g. pooler deployment names or service names
+	Group              string
+	Kind               string
+	Namespace          string
+	Name               string
+	Tech               string // postgres | kafka | clickhouse | redis | mysql | mongodb
+	Instances          int
+	ReadyInstances     int
+	Status             string
+	Labels             map[string]string
+	Annotations        map[string]string
+	ManagedBy          string
+	ManagedByKind      string
+	ManagedByName      string
+	AssociatedNames    []string // Workloads folded into this CR (e.g. CNPG pooler deployments, Strimzi workloads)
+	AssociatedServices []string // Service names aliased to this CR (never absorbs unrelated workloads)
 }
 
 type ServiceInput struct {
