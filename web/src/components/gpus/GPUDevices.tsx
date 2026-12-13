@@ -156,7 +156,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
-      width: showTelemetry ? '24%' : '30%',
+      width: showTelemetry ? '22%' : '30%',
       cell: (row) => {
         const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
         const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
@@ -201,7 +201,11 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       },
     },
     {
-      header: 'Allocatable / Advertised',
+      header: (
+        <Tooltip content="Allocatable for Node resources; advertised in the published ResourceSlice for DRA devices.">
+          <span>Allocatable</span>
+        </Tooltip>
+      ),
       width: showTelemetry ? '14%' : '18%',
       cell: (row) => (
         <UnitQuantityCell
@@ -242,7 +246,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           },
           {
             header: 'GPU memory',
-            width: '13%',
+            width: '15%',
             cell: (row: GPUDeviceRow) => <MemoryCell cell={deviceTelemetryCell(row, telemetry)} />,
           },
         ]

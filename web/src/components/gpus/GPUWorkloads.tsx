@@ -244,7 +244,7 @@ function GPUWorkloadsList({
   const columns: TableColumn<GPUWorkloadRow>[] = [
     {
       header: 'Workload',
-      width: showTelemetry ? (singleNamespacePicked ? '32%' : '20%') : singleNamespacePicked ? '34%' : '26%',
+      width: showTelemetry ? (singleNamespacePicked ? '36%' : '25%') : singleNamespacePicked ? '34%' : '26%',
       cell: (row) => (
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -263,7 +263,7 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Namespace',
-            width: showTelemetry ? '12%' : '14%',
+            width: showTelemetry ? '11%' : '14%',
             cell: (row: GPUWorkloadRow) => (
               <TruncatedText
                 text={row.ref.namespace || '—'}
@@ -275,7 +275,7 @@ function GPUWorkloadsList({
       : []),
     {
       header: 'Requested',
-      width: showTelemetry ? '18%' : '24%',
+      width: showTelemetry ? '14%' : '24%',
       cell: (row) => (
         <div className="space-y-0.5">
           {row.requests.map((req) => (
@@ -297,9 +297,9 @@ function GPUWorkloadsList({
     },
     {
       header: 'Pods',
-      width: showTelemetry ? '10%' : '16%',
+      width: showTelemetry ? '13%' : '16%',
       cell: (row) => (
-        <div className="flex items-center gap-1.5 text-xs">
+        <div className="flex items-center gap-1.5 whitespace-nowrap text-xs">
           <StatusDot tone={workloadStatusTone(row.status)} size="sm" />
           <span className="font-mono text-theme-text-primary">
             {row.runningPods}/{row.podCount}
@@ -318,7 +318,7 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Compute',
-            width: '12%',
+            width: '11%',
             cell: (row: GPUWorkloadRow) => <ComputeCell cell={workloadTelemetryCell(row, telemetry)} />,
           },
           {
@@ -330,7 +330,7 @@ function GPUWorkloadsList({
       : []),
     {
       header: 'Nodes',
-      width: showTelemetry ? '14%' : '20%',
+      width: showTelemetry ? '12%' : '20%',
       cell: (row) =>
         row.nodeCount === 0 ? (
           <span className="text-xs text-theme-text-tertiary">Unscheduled</span>
