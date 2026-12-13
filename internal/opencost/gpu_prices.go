@@ -6,10 +6,18 @@ import (
 	"time"
 
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 )
 
-const gpuPriceMemoTTL = time.Minute
+const (
+	gpuPriceMemoTTL = time.Minute
+	// gpuPriceScopeLookback covers both Prometheus's 5m implicit lookback and the
+	// oldest DCGM scrape the efficiency advisory still accepts (MaxSampleAge +
+	// ExpectedSampleInterval), so a conflicting cluster's DCGM series cannot age
+	// out of the joined scope probe while the advisory still fires on it.
+	gpuPriceScopeLookback = max(costImplicitLookback, gpuadvisory.MaxSampleAge+gpuadvisory.ExpectedSampleInterval)
+)
 
 // GPUPrices is this cluster's per-node GPU prices for pricing compute-quiet
 // GPUs. Only the Prometheus cost source is read: on the Kubecost lane every
@@ -71,7 +79,7 @@ func (p PromCost) GPUPrices(ctx context.Context, currency string) pkgopencost.GP
 		return unavailable
 	}
 	cache := p.Client.ResourceCache()
-	req := costScopeRequest("cost_gpu_prices", pkgopencost.GPUPriceMetrics(), costSubject{nodes: prometheuspkg.NodeAnchors(cache)}, costImplicitLookback)
+	req := costScopeRequest("cost_gpu_prices", pkgopencost.GPUPriceMetrics(), costSubject{nodes: prometheuspkg.NodeAnchors(cache)}, gpuPriceScopeLookback)
 	req.Metrics = append(req.Metrics, prometheuspkg.GPUComputeViewMetrics(cache)...)
 	scope, err := prometheuspkg.ResolveChartScope(ctx, p.resolver(), req)
 	if err != nil || !p.storeCurrent() {

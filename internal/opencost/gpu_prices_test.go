@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/pkg/gpuadvisory"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,8 +41,9 @@ func TestGPUPricesJoinPricesAndDCGMInOneScope(t *testing.T) {
 		t.Fatalf("scope checks = %d, want 1", len(resolver.requests))
 	}
 	req := resolver.requests[0]
-	if !req.Joined || req.Span != 5*time.Minute {
-		t.Errorf("request joined=%v span=%v", req.Joined, req.Span)
+	wantSpan := gpuadvisory.MaxSampleAge + gpuadvisory.ExpectedSampleInterval
+	if !req.Joined || req.Span != wantSpan {
+		t.Errorf("request joined=%v span=%v, want joined=true span=%v", req.Joined, req.Span, wantSpan)
 	}
 	var names []string
 	for _, m := range req.Metrics {
@@ -83,14 +85,33 @@ func isPriceQuery(q string) bool {
 	return false
 }
 
-var identityProbeTag = regexp.MustCompile(`"radar_metric", "([^"]+)"`)
+var (
+	identityProbeTag    = regexp.MustCompile(`"radar_metric", "([^"]+)"`)
+	identityProbeWindow = regexp.MustCompile(`\[(\d+)s\]`)
+)
 
 // splitClusterStore holds no configured cluster label. Each metric's series
-// name one cluster: DCGM's dcgmCluster, OpenCost's costCluster.
+// name one cluster: DCGM's dcgmCluster, OpenCost's costCluster. If
+// dcgmMinWindow is set, DCGM series are only visible to probes looking back at
+// least that far (simulating a DCGM scrape between 5m and 6m old).
 type splitClusterStore struct {
 	dcgmCluster, costCluster string
+	dcgmMinWindow            time.Duration
 	mu                       sync.Mutex
 	prices                   []string
+}
+
+func (s *splitClusterStore) probeCovers(q string, minWindow time.Duration) bool {
+	if minWindow == 0 {
+		return true
+	}
+	m := identityProbeWindow.FindStringSubmatch(q)
+	if len(m) < 2 {
+		return false
+	}
+	var sec int
+	_, err := fmt.Sscanf(m[1], "%d", &sec)
+	return err == nil && time.Duration(sec)*time.Second >= minWindow
 }
 
 func (s *splitClusterStore) serve(t *testing.T) *httptest.Server {
@@ -106,6 +127,9 @@ func (s *splitClusterStore) serve(t *testing.T) *httptest.Server {
 			for _, m := range identityProbeTag.FindAllStringSubmatch(q, -1) {
 				cluster := s.costCluster
 				if strings.HasPrefix(m[1], "DCGM_") {
+					if !s.probeCovers(q, s.dcgmMinWindow) {
+						continue
+					}
 					cluster = s.dcgmCluster
 				}
 				rows = append(rows, fmt.Sprintf(`{"metric":{"radar_metric":%q,"cluster":%q},"value":[1700000000,"1"]}`, m[1], cluster))
@@ -124,7 +148,8 @@ func (s *splitClusterStore) serve(t *testing.T) *httptest.Server {
 
 // Prices from one cluster never price GPU readings from another: with DCGM
 // and OpenCost each naming a different cluster, the joined check refuses,
-// though each would pass on its own.
+// though each would pass on its own. That holds even when DCGM's latest scrape
+// is just past 5m old (still inside the advisory's MaxSampleAge + interval).
 func TestGPUPricesRefuseToJoinTwoClusters(t *testing.T) {
 	objects := []runtime.Object{
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "coredns-a", UID: "aaaaaaaa-0000-4000-8000-000000000001"}},
@@ -135,15 +160,17 @@ func TestGPUPricesRefuseToJoinTwoClusters(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestState)
 	for _, tc := range []struct {
-		name       string
-		dcgm, cost string
-		withheld   bool
+		name          string
+		dcgm, cost    string
+		dcgmMinWindow time.Duration
+		withheld      bool
 	}{
-		{"different clusters", "a", "b", true},
-		{"same cluster", "a", "a", false},
+		{"different clusters", "a", "b", 0, true},
+		{"different clusters with DCGM just past 5m", "a", "b", 5*time.Minute + 30*time.Second, true},
+		{"same cluster", "a", "a", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &splitClusterStore{dcgmCluster: tc.dcgm, costCluster: tc.cost}
+			store := &splitClusterStore{dcgmCluster: tc.dcgm, costCluster: tc.cost, dcgmMinWindow: tc.dcgmMinWindow}
 			client := testMetrics(t, store.serve(t).URL)
 			if _, _, err := client.EnsureConnected(context.Background()); err != nil {
 				t.Fatal(err)
