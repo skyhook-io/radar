@@ -16,6 +16,7 @@ import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
 import {
+  isForbiddenError,
   useHelmInventory,
   useOpenCostSummary,
   useRadarFeature,
@@ -252,17 +253,20 @@ function UncheckedCard({ title, art, what, detail, failed, onNavigate }: { title
 export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onNavigate: () => void }) {
   // One read answers the card: releases from Helm's records where they could be
   // read, and from the labels Helm puts on objects where they couldn't.
-  const { data: inventory, isError: inventoryFailed } = useHelmInventory(namespaces, { poll: true })
+  const { data: inventory, isError: inventoryFailed, error: inventoryError } = useHelmInventory(namespaces, { poll: true })
   const all = inventory?.releases ?? []
   const observed = inventory?.observed ?? []
   const storageUnread = inventory?.storageDenied
   const noneFound = !!inventory && all.length === 0 && observed.length === 0
   // Only once every readable object was searched for Helm's labels does "none" mean none here.
-  const denied = noneFound && !!storageUnread && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
+  // An older Radar, with no inventory, answers a denied release read with 403.
+  const denied = (noneFound && !!storageUnread && !inventoryFailed && inventory.objectCoverage?.status === 'complete') || (!inventory && isForbiddenError(inventoryError))
   const inLine = useUnreadArea(denied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here, and no object you can read carries Helm’s release labels.' } : undefined)
   if (inLine) return null
   if (!inventory) return inventoryFailed ? <UncheckedCard failed title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} /> : null
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
+  // An empty answer whose refresh failed may no longer be empty.
+  if (noneFound && inventoryFailed) return <UncheckedCard failed title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
   if (noneFound) return storageUnread ? <UncheckedCard title="Helm" art="helm" what="Helm releases" detail={gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
   if (all.length === 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'

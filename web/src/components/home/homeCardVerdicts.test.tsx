@@ -242,6 +242,12 @@ describe('Helm verdict from the inventory alone', () => {
     expect(html).not.toContain('All deployed')
   })
 
+  it('says it couldn’t check when an empty list then fails to refresh', () => {
+    state.inventory = []
+    state.inventoryFailed = true
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('Couldn')
+  })
+
   it('shows nothing for an empty cluster read in full', () => {
     state.inventory = []
     const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)

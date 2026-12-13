@@ -7078,9 +7078,9 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
-// `poll` makes a summary (Home) refresh at the dashboard's pace: a settled
-// inventory otherwise stops polling, and a release can fail or its workloads
-// break or recover while it's on screen.
+// `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
+// otherwise stops polling, and a release can fail or its workloads break or
+// recover while it's on screen.
 export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();

@@ -4,10 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DashboardResponse } from '../../api/client'
 
-const inventory = vi.hoisted(() => ({ value: undefined as unknown }))
+const inventory = vi.hoisted(() => ({ value: undefined as unknown, error: undefined as unknown }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
-  useHelmInventory: () => ({ data: inventory.value }),
+  useHelmInventory: () => ({ data: inventory.value, isError: !!inventory.error, error: inventory.error }),
 }))
 
 const { CertificatesCard, HelmCard } = await import('./homeStatusCards')
@@ -25,6 +25,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   vi.unstubAllGlobals()
   inventory.value = undefined
+  inventory.error = undefined
 })
 
 async function renderInLine(node: React.ReactNode) {
@@ -37,6 +38,13 @@ const dashboard = (certificateHealth: DashboardResponse['certificateHealth']) =>
 describe('areas Radar could read nothing of', () => {
   it('names Helm in one line when neither its records nor labelled objects are readable', async () => {
     inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'complete' } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).toBe('Not readable here: Helm.')
+  })
+
+  it('names Helm in one line when an older Radar refuses the release list', async () => {
+    const { ApiError } = await import('../../api/client')
+    inventory.error = new ApiError('forbidden', 403)
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).toBe('Not readable here: Helm.')
   })
