@@ -5,7 +5,7 @@ import { useGitOpsActionCapabilities } from '../../api/client'
 
 export function GitOpsPermissionRowActions({ row, items }: { row: GitOpsRow; items: RowActionItem[] }) {
   return (
-    <RowActionMenu items={items} renderOpenItems={(render, open) => (
+    <RowActionMenu portal items={items} renderOpenItems={(render, open) => (
       <PermissionItems row={row} items={items} render={render} open={open} />
     )} />
   )
