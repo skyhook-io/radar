@@ -20,6 +20,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionDeploymentRollback,
 		ActionDeploymentScale,
 		ActionDeploymentSetImages,
+		ActionDeploymentSetPodTemplateLabel,
 		ActionStatefulSetRestart,
 		ActionStatefulSetRollback,
 		ActionStatefulSetScale,
@@ -36,6 +37,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionNodeCordon,
 		ActionNodeUncordon,
 		ActionPodEvict,
+		ActionServiceSetSelectorLabel,
 		ActionFluxHelmReleaseReconcile,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
@@ -60,13 +62,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 48 {
-		t.Fatalf("wantIDs count = %d, want 48", len(wantIDs))
+	if len(wantIDs) != 50 {
+		t.Fatalf("wantIDs count = %d, want 50", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 48 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/48", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 50 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/50", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -128,6 +130,17 @@ func TestValidateParametersAllActions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
+			case ActionDeploymentSetPodTemplateLabel, ActionServiceSetSelectorLabel:
+				for _, raw := range []string{`{"key":"example.com/route","value":"v2"}`, `{"key":"app","value":""}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(raw)); err != nil {
+						t.Error(err)
+					}
+				}
+				for _, raw := range []string{`{}`, `{"key":"app"}`, `{"key":"app","value":null}`, `{"key":"pod-template-hash","value":"a"}`, `{"key":"a","value":"!"}`, `{"key":"a/b/c","value":"b"}`, `{"key":"a","value":"b","extra":1}`, `{"key":"a","key":"b","value":"b"}`} {
+					if ValidateParameters(entry.ID, json.RawMessage(raw)) == nil {
+						t.Errorf("accepted %s", raw)
+					}
+				}
 			case ActionDeploymentScale, ActionStatefulSetScale, ActionRolloutScale:
 				for _, valid := range []string{`{"replicas":0}`, `{"replicas":-0.0}`, `{"replicas":1.0}`, `{"replicas":1e0}`, `{"replicas":1.0e1}`, `{"replicas":1e2}`, `{"replicas":100e-2}`, `{"replicas":10000}`, `{"replicas":1e4}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
@@ -187,7 +200,7 @@ func TestValidateParametersAllActions(t *testing.T) {
 					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2","name":"app"}]}`,
 					`{"updates":[{"type":"container","name":"app","image":"a:1"},{"type":"container","name":"app","image":"a:2"}]}`,
 					`{"updates":[{"type":"container","name":"` + strings.Repeat("a", 64) + `","image":"a:1"}]}`,
-					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 513) + `"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 533) + `"}]}`,
 					`{"updates":[{"type":"container","name":"app","image":"a:1"}]} trailing`,
 				} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {

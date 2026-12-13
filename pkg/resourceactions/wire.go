@@ -363,6 +363,12 @@ type ErrorResponse struct {
 	Dispatch    DispatchState `json:"dispatch"`
 }
 
+// LabelParams sets exactly one label. An explicit empty value is valid.
+type LabelParams struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
 // ScaleParams are the closed parameters for scale actions.
 type ScaleParams struct {
 	Replicas int32 `json:"replicas"`
