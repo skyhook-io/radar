@@ -282,7 +282,15 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // Zero releases with namespaces unread is a partial answer, not an empty cluster.
   // An empty answer whose refresh failed may no longer be empty.
   if (noneFound && inventoryFailed) return <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} />
-  // Some records were read and held none, or the label search hasn't reached everything: a partial answer, kept as a card.
+  // No records readable anywhere, and the label search still running: say both.
+  if (noneFound && unreadEverywhere) {
+    return (
+      <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial="the label search isn’t finished" onNavigate={onNavigate}>
+        <div className="text-xs text-theme-text-secondary">{recordsWhy}. Radar is still searching the objects you can read for Helm’s labels, so this isn’t a health verdict.</div>
+      </HomeCard>
+    )
+  }
+  // Some records were read and held none: a partial answer, kept as a card.
   if (noneFound) return storageUnread ? <UncheckedCard keepCard={!denied} title="Helm" art="helm" what="Helm releases" detail={inventory.storageNotCollected ? recordsWhy : gapSetNamespacesText(storageUnread)} onNavigate={onNavigate} /> : null
   if (all.length === 0) return <ObservedHelmCard releases={observed} onNavigate={onNavigate} />
   const isFailed = (r: { status: string }) => r.status === 'failed'

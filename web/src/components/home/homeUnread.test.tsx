@@ -81,6 +81,8 @@ describe('areas Radar could read nothing of', () => {
     inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial' } }
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).not.toContain('Not readable here')
+    expect(text).toContain('can’t be read here')
+    expect(text).toContain('still searching')
     expect(host.querySelector('button')).not.toBeNull()
   })
 
