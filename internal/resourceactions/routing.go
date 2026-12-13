@@ -77,7 +77,7 @@ func registerRoutingActions(e *Engine) error {
 					inputs["proposed"] = impact.ProposedReadyPods.ready
 					// EndpointSlices can lag. Bind the live Ready Pod UIDs, not the last publication.
 					inputs["spec"] = live.Object["spec"]
-					summary += fmt.Sprintf(" Ready Pods matching the selector change from %d to %d (%d added, %d removed). EndpointSlices currently publish %d ready Pods. Proposed sample includes %s.", impact.CurrentReadyPods.Count, impact.ProposedReadyPods.Count, impact.AddedReadyPods.Count, impact.RemovedReadyPods.Count, impact.PublishedReadyPods.Count, strings.Join(impact.ProposedReadyPods.Names, ", "))
+					summary += fmt.Sprintf(" The number of matching Ready Pods would go from %d to %d (%d added, %d removed). EndpointSlices currently list %d as ready. Proposed matches include %s.", impact.CurrentReadyPods.Count, impact.ProposedReadyPods.Count, impact.AddedReadyPods.Count, impact.RemovedReadyPods.Count, impact.PublishedReadyPods.Count, strings.Join(impact.ProposedReadyPods.Names, ", "))
 				}
 			} else {
 				var impact *DeploymentServiceImpact
@@ -85,9 +85,13 @@ func registerRoutingActions(e *Engine) error {
 				if err == nil {
 					detail = impact
 					inputs["services"] = impact.binding
-					summary += fmt.Sprintf(" %d Service selectors keep matching. %d start matching.", len(impact.ExistingServiceSelectors), len(impact.NewServiceSelectors))
+					summary += fmt.Sprintf(" This keeps all existing Service matches (%d) and adds %d.", len(impact.ExistingServiceSelectors), len(impact.NewServiceSelectors))
 					if n := len(impact.NewServiceSelectors); n > 0 {
-						warnings = append(warnings, pkgactions.Warning{Code: "new_service_matches", Severity: pkgactions.WarningSeverityWarn, Message: fmt.Sprintf("%d additional Services may send traffic to these Pods, including %s.", n, strings.Join(impact.NewServiceSelectors[:min(n, 10)], ", "))})
+						message := fmt.Sprintf("Service %s may start sending traffic to these Pods.", impact.NewServiceSelectors[0])
+						if n > 1 {
+							message = fmt.Sprintf("%d additional Services may send traffic to these Pods, including %s.", n, strings.Join(impact.NewServiceSelectors[:min(n, 10)], ", "))
+						}
+						warnings = append(warnings, pkgactions.Warning{Code: "new_service_matches", Severity: pkgactions.WarningSeverityWarn, Message: message})
 					}
 					inputs["podTemplateHash"], err = hashPodTemplate(live.Object, formatTargetDesc(def.Key.Kind, ns, name), "spec", "template")
 				}
