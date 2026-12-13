@@ -110,8 +110,10 @@ import type { DeploymentMode } from '../types'
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
-// Home's Helm card reads every release record each time; once a minute is enough for a card.
+// Home's Helm card reads every release record each time; once a minute is enough for a card,
+// and a release mid-operation is followed more closely until it settles.
 const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
+const HELM_HOME_PENDING_REFRESH_INTERVAL_MS = 10_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
 // While Radar is still loading part of the cluster, the answer changes within
@@ -7076,6 +7078,15 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
   return updates < HELM_INVENTORY_FAST_POLLS ? 5000 : 60000;
 }
 
+// Home's pace: once a minute, every 10 seconds while a release is mid-operation,
+// and faster still while the inventory itself is settling.
+export function helmSummaryRefetchInterval(inventory: Pick<HelmInventory, "objectCoverage" | "releases"> | undefined, updates: number): number {
+  const settling = helmInventoryRefetchInterval(inventory, updates)
+  const pending = inventory?.releases.some((r) => r.status.startsWith("pending") || r.status === "uninstalling")
+  const steady = pending ? HELM_HOME_PENDING_REFRESH_INTERVAL_MS : HELM_HOME_REFRESH_INTERVAL_MS
+  return settling === false ? steady : Math.min(settling, steady)
+}
+
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
 // `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
@@ -7094,12 +7105,10 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
-    refetchInterval: (query) => {
-      const settling = helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount)
-      if (!options?.poll) return settling
-      // While the inventory is still settling, its faster pace wins.
-      return settling === false ? HELM_HOME_REFRESH_INTERVAL_MS : Math.min(settling, HELM_HOME_REFRESH_INTERVAL_MS)
-    },
+    refetchInterval: (query) =>
+      options?.poll
+        ? helmSummaryRefetchInterval(query.state.data, query.state.dataUpdateCount)
+        : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }
 
