@@ -406,4 +406,14 @@ func TestExtractGatewayRouteStatusAndRejected(t *testing.T) {
 	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(stale); status != "healthy" || !accepted || rejected {
 		t.Fatalf("stale generation condition should be ignored: got status=%q accepted=%v rejected=%v, want healthy/true/false", status, accepted, rejected)
 	}
+
+	// Missing or zero observedGeneration when metadata.generation > 0 cannot prove Accepted or Rejected.
+	missingGen := makeRoute(2, []any{
+		map[string]any{"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True"},
+		}},
+	})
+	if status, accepted, rejected := extractGatewayRouteStatusAndRejected(missingGen); status != "" || accepted || rejected {
+		t.Fatalf("missing observedGeneration should not prove acceptance: got status=%q accepted=%v rejected=%v, want \"\"/false/false", status, accepted, rejected)
+	}
 }

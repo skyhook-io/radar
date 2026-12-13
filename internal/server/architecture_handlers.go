@@ -1201,9 +1201,10 @@ func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (sta
 			if !ok {
 				continue
 			}
-			// Ignore stale conditions left over from an older route spec generation.
+			// When metadata.generation is present, require a matching observedGeneration
+			// so missing/0 or stale conditions never prove current-generation acceptance/rejection.
 			if routeGen > 0 {
-				if obsGen, ok, _ := unstructured.NestedInt64(cm, "observedGeneration"); ok && obsGen > 0 && obsGen != routeGen {
+				if obsGen, ok, _ := unstructured.NestedInt64(cm, "observedGeneration"); !ok || obsGen != routeGen {
 					continue
 				}
 			}
