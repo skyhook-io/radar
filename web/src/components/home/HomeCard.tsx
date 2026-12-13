@@ -231,7 +231,8 @@ const FIT_GAP = 4
  * don't size the card: cards in a row stretch to the tallest one, and the list
  * fills what that leaves, never less than minRows.
  */
-export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRows?: number; more: (hidden: number) => ReactNode }) {
+// extra counts items the list was never given, so the overflow line shows even when every row fits.
+export function FitList({ rows, minRows = 3, more, extra = 0 }: { rows: ReactNode[]; minRows?: number; more: (hidden: number) => ReactNode; extra?: number }) {
   const box = useRef<HTMLDivElement>(null)
   const [rowHeight, setRowHeight] = useState(18)
   const [capacity, setCapacity] = useState(minRows)
@@ -240,7 +241,9 @@ export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRow
     if (!el) return
     const measure = () => {
       const first = el.firstElementChild as HTMLElement | null
-      const h = first ? Math.ceil(first.getBoundingClientRect().height) : rowHeight
+      // A row not laid out yet measures 0; the last known height stands in.
+      const measured = first ? Math.ceil(first.getBoundingClientRect().height) : 0
+      const h = measured > 0 ? measured : rowHeight
       if (h > 0 && h !== rowHeight) setRowHeight(h)
       setCapacity(Math.max(minRows, Math.floor((el.clientHeight + FIT_GAP) / (h + FIT_GAP))))
     }
@@ -249,8 +252,8 @@ export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRow
     observer.observe(el)
     return () => observer.disconnect()
   }, [minRows, rowHeight, rows.length])
-  const overflow = rows.length > capacity
-  const shown = overflow ? rows.slice(0, capacity - 1) : rows
+  const overflow = rows.length > capacity || (extra > 0 && rows.length > 0)
+  const shown = rows.length + 1 > capacity && overflow ? rows.slice(0, capacity - 1) : rows
   return (
     <div className="relative flex-1" style={{ minHeight: Math.min(rows.length, minRows) * (rowHeight + FIT_GAP) - FIT_GAP }}>
       <div ref={box} className="absolute inset-0 space-y-1 overflow-hidden">

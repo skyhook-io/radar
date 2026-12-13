@@ -52,7 +52,8 @@ type DashboardResponse struct {
 	NodeVersionSkew        *k8s.VersionSkew                `json:"nodeVersionSkew,omitempty"`
 	// NodePools is omitted when the caller can't list nodes or Radar has no node informer.
 	NodePools *DashboardNodePools `json:"nodePools,omitempty"`
-	// NamespaceRequests is sent only when the caller can't list Nodes.
+	// NamespaceRequests is sent only when Node figures are missing for lack of
+	// access, the caller's or Radar's own.
 	NamespaceRequests *DashboardNamespaceRequests `json:"namespaceRequests,omitempty"`
 	Audit             *DashboardAudit             `json:"audit,omitempty"`
 	Visibility        *k8s.VisibilitySummary      `json:"visibility,omitempty"`
@@ -67,6 +68,9 @@ type DashboardResponse struct {
 	// retrying. Node figures are left out, as while loading, but this is not
 	// "still loading", so Node is not in PartialData.
 	NodesFailed bool `json:"nodesFailed,omitempty"`
+	// NodesUncollected: the caller may list Nodes, but Radar holds none to
+	// count (its own identity can't list them), so the gap isn't the caller's.
+	NodesUncollected bool `json:"nodesUncollected,omitempty"`
 }
 
 // DashboardCRDsResponse is the response for CRD counts (loaded lazily)
@@ -565,7 +569,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			// Where Secrets weren't read, cert-manager's Certificates still
 			// say when their certificates expire.
 			canList := map[string]bool{}
+			canListAll := s.canRead(r, "cert-manager.io", "certificates", "", "list")
 			canListCerts := func(ns string) bool {
+				if canListAll {
+					return true
+				}
 				ok, seen := canList[ns]
 				if !seen {
 					ok = s.canRead(r, "cert-manager.io", "certificates", ns, "list")
@@ -574,7 +582,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				return ok
 			}
 			added := addCertManagerHealth(ctx, cache, namespaces, readNS, canListCerts, resp.CertificateHealth, time.Now())
-			resp.CertificateHealth.Unread = readNS != nil && len(readNS) == 0 && added == 0
+			// A load that failed is retried, not a lasting refusal.
+			resp.CertificateHealth.Unread = readNS != nil && len(readNS) == 0 && added == 0 && len(secretRead.Failed) == 0 && secretRead.TargetReadiness() != k8s.KindFailed
 		}
 	}
 	if cache.CustomResourcesPendingWith(conn.DynamicResourceCache()) {
@@ -597,6 +606,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		resp.ResourceCounts.Nodes = health.CountNodeFleet(nodeList, now)
 	} else if !nodesLoading && !resp.NodesFailed {
 		resp.ResourceCounts.Restricted = append(resp.ResourceCounts.Restricted, "nodes")
+		resp.NodesUncollected = canReadNodes
 		if podsReadable {
 			resp.NamespaceRequests = s.getDashboardNamespaceRequests(r, cache, namespaces, podNamespaces)
 		}

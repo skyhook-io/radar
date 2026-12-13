@@ -848,6 +848,7 @@ export interface DashboardResponse {
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
   nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent
+  nodesUncollected?: boolean; // The caller may list Nodes, but Radar holds none to count
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)
 }
 

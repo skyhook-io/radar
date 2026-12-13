@@ -143,7 +143,7 @@ func (s *Server) getDashboardGitOpsControllers(r *http.Request, cache *k8s.Resou
 		if !seen {
 			_, ok, _ = s.podReadNamespaces(r, []string{ns})
 			// Radar's own Pod collection must be there and synced, not just configured.
-			ok = ok && cache.Pods() != nil && cache.IsKindReady(k8score.Pods) && cache.KindCoversNamespace(k8score.Pods, ns)
+			ok = ok && cache.Pods() != nil && cache.AssessKindRead(k8score.Pods, []string{ns}).Complete
 			readable[ns] = ok
 		}
 		return ok

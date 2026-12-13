@@ -484,7 +484,7 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
             onWaiting={() => onNavigateToView('capacity')}
             onAll={() => onNavigateToKind('nodes')}
             info={acceleratorNote}
-            notes={[nodesRestricted ? { text: 'CPU and memory need permission to list Nodes' } : nodesFailed || nodesLoading ? undefined : !data.metricsServerAvailable && !m?.usageAvailable ? { text: 'No in-use data from metrics-server', detail: metricsServerHint(data.cluster.platform) } : undefined, !nodesRestricted && !nodesFailed && !nodesLoading && usageMissing > 0 ? { text: missingText(usageMissing) } : undefined, poolRequestsNote(pools.length) ? { text: poolRequestsNote(pools.length)! } : undefined].filter((n): n is DataNote => !!n)}
+            notes={[nodesRestricted ? { text: data.nodesUncollected ? 'Radar doesn’t collect Nodes here' : 'CPU and memory need permission to list Nodes' } : nodesFailed || nodesLoading ? undefined : !data.metricsServerAvailable && !m?.usageAvailable ? { text: 'No in-use data from metrics-server', detail: metricsServerHint(data.cluster.platform) } : undefined, !nodesRestricted && !nodesFailed && !nodesLoading && usageMissing > 0 ? { text: missingText(usageMissing) } : undefined, poolRequestsNote(pools.length) ? { text: poolRequestsNote(pools.length)! } : undefined].filter((n): n is DataNote => !!n)}
           />
         </Panel>}
         <Panel
@@ -554,8 +554,8 @@ export function HomeTop({ data, namespaces, freshness, onNavigateToKind, onNavig
         </Panel>
         </div>
         {nodesRestricted && (data.namespaceRequests
-          ? <NamespaceRequestsLine r={data.namespaceRequests} />
-          : <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">CPU and memory by node pool aren’t shown: you don’t have permission to list Nodes.</p>)}
+          ? <NamespaceRequestsLine r={data.namespaceRequests} nodeGap={nodeGap(data)} />
+          : <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">CPU and memory by node pool aren’t shown: {data.nodesUncollected ? 'Radar doesn’t collect Nodes here.' : 'you don’t have permission to list Nodes.'}</p>)}
       </div>
     </div>
   )
@@ -602,7 +602,12 @@ const MIB = 1024 * 1024
  * For a caller who can't list Nodes: what the Pods they can read ask for, and
  * the quota that caps them, in place of node pools they can't see.
  */
-function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
+// Why node capacity is missing: the caller's access, or Radar's own.
+function nodeGap(data: DashboardResponse) {
+  return data.nodesUncollected ? 'Radar doesn’t collect Nodes here, so node capacity isn’t shown.' : 'Node capacity needs permission to list Nodes.'
+}
+
+function NamespaceRequestsLine({ r, nodeGap }: { r: DashboardNamespaceRequests; nodeGap: string }) {
   const at = r.partial ? '≥' : ''
   const cpu = (m: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(m, 'cpu', false, floor)}`
   const mem = (b: number, floor = false) => `${floor ? '≥' : ''}${formatAmount(b / MIB, 'memory', b >= 1024 ** 4, floor)} ${b >= 1024 ** 4 ? 'TiB' : 'GiB'}`
@@ -610,7 +615,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
   if (r.pods === 0) {
     return (
       <p className="border-t border-theme-border/60 px-5 py-2 text-xs text-theme-text-tertiary @[1240px]:px-6 @[1600px]:px-8">
-        {r.partial ? 'No running Pods in the namespaces Radar could read.' : 'No running Pods in your namespaces.'} Node capacity needs permission to list Nodes.
+        {r.partial ? 'No running Pods in the namespaces Radar could read.' : 'No running Pods in your namespaces.'} {nodeGap}
       </p>
     )
   }
@@ -622,7 +627,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
     <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t border-theme-border/60 px-5 py-2.5 text-xs @[1240px]:px-6 @[1600px]:px-8">
       <Tooltip content={r.partial ? 'Pods in some of these namespaces weren’t read, so the totals may be short.' : 'Summed over the Pods you can read, as the scheduler counts their requests.'}>
         <span className="text-theme-text-secondary">
-          <span className="font-medium text-theme-text-primary">{at}{cpu(r.cpuRequestMillis)} cpu · {at}{mem(r.memoryRequestBytes)}</span>{' '}
+          <span className="font-medium text-theme-text-primary">{cpu(r.cpuRequestMillis, !!r.partial)} cpu · {mem(r.memoryRequestBytes, !!r.partial)}</span>{' '}
           requested by {at}{formatCount(r.pods)} {r.pods === 1 ? 'Pod' : 'Pods'} in {r.namespaces === 1 ? 'your namespace' : `your ${formatCount(r.namespaces)} namespaces`}
         </span>
       </Tooltip>
@@ -639,7 +644,7 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
       </span>
       {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} {r.podsWithoutRequests === 1 ? 'Pod requests' : 'Pods request'} nothing</span>}
       {quotaText && <span className="text-theme-text-secondary">{quotaText}</span>}
-      <span className="text-theme-text-tertiary">Node capacity needs permission to list Nodes.</span>
+      <span className="text-theme-text-tertiary">{nodeGap}</span>
     </div>
   )
 }

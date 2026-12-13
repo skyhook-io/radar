@@ -178,7 +178,7 @@ export function TopologyCard({ data, namespaces, onNavigate }: { data: Dashboard
   // Namespaces Radar can't list make the cluster-wide count a floor.
   const namespaceCount = boundedCountLabel(c.namespaces ?? 0, unread.has('namespaces'))
   const across = namespaces.length === 1 ? `In ${namespaces[0]}.` : namespaces.length > 1 ? `Across the ${namespaces.length} picked namespaces.` : namespaceCount === '–' ? 'Namespaces can’t be listed here.' : `Across ${namespaceCount} namespaces.`
-  const entry = [c.ingresses && `${c.ingresses} ${c.ingresses === 1 ? 'ingress' : 'ingresses'}`, c.gateways && `${c.gateways} ${c.gateways === 1 ? 'gateway' : 'gateways'}`, c.routes && `${c.routes} routes`].filter(Boolean).join(' · ')
+  const entry = [c.ingresses && `${c.ingresses} ${c.ingresses === 1 ? 'ingress' : 'ingresses'}`, c.gateways && `${c.gateways} ${c.gateways === 1 ? 'gateway' : 'gateways'}`, c.routes && `${c.routes} ${c.routes === 1 ? 'route' : 'routes'}`].filter(Boolean).join(' · ')
   return (
     <HomeCard hero title="Topology" art="topology" tone="info" status="How the cluster connects" onNavigate={onNavigate}>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2">

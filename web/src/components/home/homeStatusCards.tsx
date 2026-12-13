@@ -285,6 +285,10 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   const pending = (inventory ? all : summaryReleases).filter(isPending)
   const degraded = (inventory ? all : summaryReleases).filter(isDegraded)
   const rank = (r: HelmRelease) => (isFailed(r) ? 0 : isPending(r) ? 1 : isDegraded(r) ? 2 : 3)
+  // The summary carries only its first few releases, broken first; when every
+  // one it carries is broken, more may be broken among those it left out.
+  const summaryOmitted = inventory ? 0 : Math.max(0, (data?.total ?? 0) - summaryReleases.length)
+  const badFloor = summaryOmitted > 0 && summaryReleases.every((r) => rank(r as HelmRelease) < 3) ? '≥' : ''
   // Broken first, then the most recently changed.
   const shown = [...all].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updated) - Date.parse(a.updated))
   // With Helm's records readable in only some namespaces, releases elsewhere come from labels.
@@ -313,7 +317,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
       title="Helm"
       art="helm"
       tone={failed.length ? 'crit' : pending.length || degraded.length || observedBad.length ? 'warn' : 'ok'}
-      status={failed.length ? `${failed.length} failed` : pending.length ? `${pending.length} pending` : degraded.length + observedBad.length ? `${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(inventory ? all.length : data?.total ?? 0)} releases`}
+      status={failed.length ? `${badFloor}${failed.length} failed` : pending.length ? `${badFloor}${pending.length} pending` : degraded.length + observedBad.length ? `${badFloor}${degraded.length + observedBad.length} unhealthy` : notDeployed.length ? `${notDeployed.length} ${[...new Set(notDeployed.map((r) => r.status))].join(', ')}` : `${formatCount(inventory ? all.length : data?.total ?? 0)} releases`}
       // The summary and the inventory poll apart, so the all-clear rests on the
       // inventory alone: loaded, fresh, not empty, and every namespace's storage read.
       calm={bad === 0 && !!inventory && !inventoryFailed && all.length > 0 && !inventory.storageDenied && observed.length === 0 && notDeployed.length === 0 && statusUnknown === 0 && healthUnknown === 0}
@@ -341,11 +345,13 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
         // The summary still names its releases, broken first, when the full list didn't load.
         <FitList
           rows={[...summaryReleases].sort((a, b) => rank(a as HelmRelease) - rank(b as HelmRelease)).slice(0, 40).map((r) => {
-            const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
-            const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? `resources ${r.resourceHealth}` : r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`
+            const unchecked = r.statusUnreadCount ? `${r.statusUnreadCount} ${r.statusUnreadCount === 1 ? 'object' : 'objects'} not checked` : undefined
+            const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : unchecked ? 'quiet' : 'ok'
+            const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? `resources ${r.resourceHealth}` : unchecked ?? (r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`)
             return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion}, ${r.status}`} />
           })}
-          more={(n) => `+${n} more ${n === 1 ? 'release' : 'releases'}`}
+          more={(n) => { const hidden = n + summaryOmitted; return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
+          extra={summaryOmitted}
         />
       ) : (
         <div className="text-xs text-theme-text-tertiary">{inventoryFailed ? 'The release list didn’t load.' : 'Reading releases…'}</div>
@@ -1039,9 +1045,9 @@ export function RightsizingCard({ data, prometheus }: { data: DashboardResponse;
   // Radar that omits requestsNamespaces for a narrowed read predates nodePools,
   // so nodePools is what makes the omission mean "the whole cluster".
   // Usage must cover every node too: metrics-server can answer for some nodes
-  // only, and the missing ones' requests would read as idle. Every listed pool
-  // has a usage figure only when each of its nodes was sampled; past the pools
-  // Home lists, the cluster-wide usage counts below speak for the rest.
+  // only, and the missing ones' requests would read as idle. A pool has a usage
+  // figure once any of its nodes was sampled, so the cluster-wide counts of
+  // unsampled nodes below are what rule out a partial figure.
   const pools = data.nodePools
   const poolsReported = !!pools && pools.pools.every((p) => p.cpuUsageMillis !== undefined)
   // Unknown requests are zeros on the wire, and usage that left nodes out would overstate the idle figure.

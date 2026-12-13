@@ -146,7 +146,7 @@ func everyContainerLimits(pod *corev1.Pod) bool {
 // answers nil unless that covers every namespace summed.
 func (s *Server) dashboardQuotaUse(r *http.Request, cache *k8s.ResourceCache, namespaces []string) *DashboardQuotaUse {
 	lister := cache.ResourceQuotas()
-	if lister == nil {
+	if lister == nil || (namespaces != nil && len(namespaces) == 0) {
 		return nil
 	}
 	read := cache.AssessKindRead(k8score.ResourceQuotas, namespaces)
@@ -160,9 +160,12 @@ func (s *Server) dashboardQuotaUse(r *http.Request, cache *k8s.ResourceCache, na
 		}
 		quotas, _ = lister.List(labels.Everything())
 	} else {
-		allowed, _ := s.filterNamespacesByCanReadDecision(r, "", "resourcequotas", "list", namespaces)
-		if len(allowed) < len(namespaces) {
-			return nil
+		// One cluster-wide check spares a review per namespace.
+		if !s.canRead(r, "", "resourcequotas", "", "list") {
+			allowed, _ := s.filterNamespacesByCanReadDecision(r, "", "resourcequotas", "list", namespaces)
+			if len(allowed) < len(namespaces) {
+				return nil
+			}
 		}
 		for _, ns := range namespaces {
 			nsQuotas, _ := lister.ResourceQuotas(ns).List(labels.Everything())

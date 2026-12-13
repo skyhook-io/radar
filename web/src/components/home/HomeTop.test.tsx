@@ -739,3 +739,12 @@ describe('the accelerator note', () => {
     expect(acceleratorSummaryNote([], 'exact')).toBeUndefined()
   })
 })
+
+describe('node capacity Radar doesn’t collect', () => {
+  it('says the gap is Radar’s, not the caller’s', () => {
+    const d = dashboard({ resourceCounts: { ...dashboard().resourceCounts, restricted: ['nodes'] }, nodesUncollected: true, namespaceRequests: { namespaces: 1, pods: 2, cpuRequestMillis: 500, memoryRequestBytes: 0, cpuLimitMillis: 0, memoryLimitBytes: 0, podsWithoutRequests: 0, podsWithoutLimits: 0 } } as Partial<DashboardResponse>)
+    const out = render(d).textContent ?? ''
+    expect(out).toContain('Radar doesn’t collect Nodes here')
+    expect(out).not.toContain('permission to list Nodes')
+  })
+})

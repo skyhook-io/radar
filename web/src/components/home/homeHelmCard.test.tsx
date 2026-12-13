@@ -46,6 +46,21 @@ describe('the Home Helm card', () => {
     expect(html).not.toContain('All deployed, and their workloads are healthy.')
   })
 
+  it('counts what the summary left out when only the summary answers', () => {
+    inventory.failed = true
+    const failedRel = (name: string) => ({ name, namespace: 'team-a', chart: 'platform-app', chartVersion: '0.1.0', status: 'failed' })
+    const six = ['a', 'b', 'c', 'd', 'e', 'f'].map(failedRel)
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 25, releases: six }} />)
+    const one = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 3, releases: [failedRel('a'), { ...failedRel('b'), status: 'deployed', resourceHealth: 'healthy', statusUnreadCount: 2 }] }} />)
+    inventory.failed = false
+    // Every release the summary carries is broken, so more may be among the 19 it left out.
+    expect(html).toContain('≥6 failed')
+    expect(html).toMatch(/\+\d+ more releases/)
+    expect(one).toContain('1 failed')
+    expect(one).not.toContain('≥')
+    expect(one).toContain('2 objects not checked')
+  })
+
   it('says how long ago each release changed, compactly', () => {
     inventory.releases = [release({ name: 'billing', resourceHealth: 'healthy', updated: new Date(Date.now() - 3 * 3_600_000).toISOString() })]
     const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 1, releases: [] }} />)
