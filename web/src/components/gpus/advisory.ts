@@ -1,5 +1,6 @@
 import type { GPUAdvisoriesResponse, GPUAdvisoryClassSplit, GPUAdvisoryRow } from '../../api/gpus'
 import { BUILTIN_WORKLOAD_GROUPS } from '@skyhook-io/k8s-ui/utils/extended-resources'
+import { formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { relatedResourcePath } from '../../utils/navigation'
 
 export function advisoryWindowLabel(advisory: Pick<GPUAdvisoriesResponse, 'windowSeconds'>): string {
@@ -90,7 +91,17 @@ export function advisorySetupHints(advisory: GPUAdvisoriesResponse): { podUID: b
  * why it cannot judge (Radar watches some namespaces, no Prometheus) or its
  * findings.
  */
-export type EfficiencyLane = 'hidden' | 'scoped' | 'unconnected' | 'shown'
+export type EfficiencyLane = 'hidden' | 'scoped' | 'unconnected' | 'lastKnown' | 'shown'
+
+/**
+ * With Prometheus unreachable the server keeps each GPU's last decision until
+ * it expires, so the counts it still returns are last known, not current.
+ */
+export function advisoryLastKnownNote(advisory: GPUAdvisoriesResponse, now = Date.now()): string | undefined {
+  if (advisory.status !== 'prometheus_unavailable' || advisory.coverage.judged <= 0) return undefined
+  const at = advisory.coverage.oldestEvaluatedAt
+  return `Last known${at != null ? `, ${formatUpdatedAgo(now - at * 1000)}` : ''} · Prometheus unreachable`
+}
 
 export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): EfficiencyLane {
   if (!advisory) return 'hidden'
@@ -99,13 +110,15 @@ export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): Eff
   // there are any is unknown rather than none.
   const hasGPUs = (advisory.coverage.total ?? 0) > 0 || advisory.classSplit === 'needs_node_access'
   if (advisory.status === 'pod_cache_scoped') return hasGPUs ? 'scoped' : 'hidden'
+  if (advisoryLastKnownNote(advisory)) return 'lastKnown'
   if (advisory.status === 'prometheus_unavailable') return hasGPUs ? 'unconnected' : 'hidden'
   return advisory.rows.length > 0 || hints.podUID || hints.noDCGM || hasGPUs ? 'shown' : 'hidden'
 }
 
 export function formatClassSplit(split: GPUAdvisoryClassSplit): string {
   const p = split.lowerBound ? '≥' : ''
-  return `${p}${split.requested.toLocaleString()} requested: ${p}${split.active.toLocaleString()} active · ${p}${split.computeQuiet.toLocaleString()} compute-quiet · ${p}${split.notJudged.toLocaleString()} not judged`
+  const notJudged = split.notJudged > 0 ? ` · ${p}${split.notJudged.toLocaleString()} not judged` : ''
+  return `${p}${split.requested.toLocaleString()} requested: ${p}${split.active.toLocaleString()} active · ${p}${split.computeQuiet.toLocaleString()} compute-quiet${notJudged}`
 }
 
 /** The not-judged reasons as one short clause, e.g. "3 under 24h of readings, 1 inference server". */

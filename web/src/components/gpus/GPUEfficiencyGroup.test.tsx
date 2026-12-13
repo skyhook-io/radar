@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import type { GPUAdvisoriesResponse, GPUAdvisoryRow } from '../../api/gpus'
 import { ADVISORY_CLASS as CLASS, advisoryFixture, firingGPU, trainerRow } from './advisory.fixture'
 import { GPUEfficiencyGroup } from './GPUEfficiencyGroup'
-import { advisoryRowPath, efficiencyLane, formatClassSplit } from './advisory'
+import { advisoryLastKnownNote, advisoryRowPath, efficiencyLane, formatClassSplit } from './advisory'
 
 function render(advisory: GPUAdvisoriesResponse | undefined): string {
   return renderToStaticMarkup(
@@ -109,6 +109,24 @@ describe('GPUEfficiencyGroup', () => {
     expect(t).not.toContain('not compute-quiet')
   })
 
+  it('separates the facts on a row', () => {
+    const row: GPUAdvisoryRow = {
+      ...trainerRow,
+      gpus: [firingGPU('trainer-0', 'GPU-a'), { ...firingGPU('trainer-1', 'GPU-b'), fire: false, reason: 'activity_above_threshold' }],
+    }
+    expect(text(render(advisoryFixture({ rows: [row] })))).toContain('p95 up to 1.2%· 1 active')
+  })
+
+  it('shows decisions held while Prometheus is unreachable as last known, with their age', () => {
+    const t = text(render(advisoryFixture({
+      status: 'prometheus_unavailable',
+      coverage: { judged: 3, total: 7, oldestEvaluatedAt: Math.floor(Date.now() / 1000) - 12 * 60 },
+    })))
+    expect(t).toContain('Last known, 12m ago · Prometheus unreachable')
+    expect(t).toContain('trainer')
+    expect(t).not.toContain('GPU activity is not judged')
+  })
+
   it('says how many workloads the server left out', () => {
     const t = text(render(advisoryFixture({ rowsTotal: 250 })))
     expect(t).toContain('249 more workloads not listed')
@@ -152,7 +170,8 @@ describe('efficiencyLane', () => {
   it('names each state', () => {
     expect(efficiencyLane(advisoryFixture())).toBe('shown')
     expect(efficiencyLane(advisoryFixture({ status: 'pod_cache_scoped', rows: [] }))).toBe('scoped')
-    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [] }))).toBe('unconnected')
+    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], coverage: { judged: 0, total: 7 } }))).toBe('unconnected')
+    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable' }))).toBe('lastKnown')
     // No Node access: no denominator, but firing rows still show.
     expect(efficiencyLane(advisoryFixture({ classSplit: 'needs_node_access', classes: [], coverage: { judged: 2, total: null } }))).toBe('shown')
   })
@@ -164,6 +183,16 @@ describe('advisory helpers', () => {
     expect(split.active + split.computeQuiet + split.notJudged).toBe(split.requested)
     expect(formatClassSplit(split)).toBe('7 requested: 1 active · 2 compute-quiet · 4 not judged')
     expect(formatClassSplit({ ...split, lowerBound: true })).toBe('≥7 requested: ≥1 active · ≥2 compute-quiet · ≥4 not judged')
+    expect(formatClassSplit({ ...split, active: 5, notJudged: 0 })).toBe('7 requested: 5 active · 2 compute-quiet')
+  })
+
+  it('labels counts kept while Prometheus is unreachable as last known', () => {
+    const now = 1_800_000_000_000
+    const held = { status: 'prometheus_unavailable', coverage: { judged: 3, total: 7, oldestEvaluatedAt: now / 1000 - 12 * 60 } }
+    expect(advisoryLastKnownNote(advisoryFixture(held), now)).toBe('Last known, 12m ago · Prometheus unreachable')
+    expect(advisoryLastKnownNote(advisoryFixture({ ...held, coverage: { judged: 3, total: 7 } }), now)).toBe('Last known · Prometheus unreachable')
+    expect(advisoryLastKnownNote(advisoryFixture({ ...held, coverage: { judged: 0, total: 7 } }), now)).toBeUndefined()
+    expect(advisoryLastKnownNote(advisoryFixture(), now)).toBeUndefined()
   })
 
   it("links a workload to its Metrics tab and a workload without a page to its Pod's", () => {

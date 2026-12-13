@@ -564,6 +564,13 @@ export interface GPUAdvisoriesResponse {
   forcedNamespace?: string
 }
 
+export function useGPUAdvisoriesOn(): boolean {
+  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const { data: capabilities } = useCapabilities()
+  const { support } = useRadarFeature('gpuAdvisoryFleet')
+  return !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
+}
+
 // The fleet advisory: read only while this Radar's operator turned the
 // advisory on and the Radar serves the fleet route. It is read across every
 // namespace the caller can see, like Needs attention and the class ledger.
@@ -571,11 +578,9 @@ export interface GPUAdvisoriesResponse {
 // disabled (React Query keeps its last data): the server expires old
 // decisions, and a kept answer would show them past that.
 export function useGPUAdvisories(options?: { enabled?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
-  const { data: capabilities } = useCapabilities()
-  const { support, guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
+  const { guard, gatedKey } = useRadarFeature('gpuAdvisoryFleet')
   const base = getApiBase()
-  const on = !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
+  const on = useGPUAdvisoriesOn()
   const enabled = on && (options?.enabled ?? true)
   const query = useQuery<GPUAdvisoriesResponse>({
     queryKey: ['gpus', 'advisories', base, ...gatedKey],
