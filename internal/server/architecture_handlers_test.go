@@ -1,0 +1,291 @@
+package server
+
+import (
+	"context"
+	"net/http/httptest"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+)
+
+func TestArchPodReadScope_RequiresBothListAndGet(t *testing.T) {
+	env := newAuthTestServer(t)
+
+	// User with ONLY list pods (no get pods) must be denied pod-derived signals.
+	listOnly := &auth.UserPermissions{AllowedNamespaces: []string{"app"}}
+	listOnly.SetCanI("list", "", "pods", "app", true)
+	listOnly.SetCanI("get", "", "pods", "app", false)
+	env.srv.seedUserPerms("list-only", nil, listOnly)
+
+	req := httptest.NewRequest("GET", "/api/architecture?namespaces=app&signals=1", nil)
+	req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "list-only"}))
+	cw, readable := env.srv.archPodReadScope(req, []string{"app"})
+	if cw || len(readable) != 0 {
+		t.Fatalf("list-only user must not pass archPodReadScope: clusterWide=%v readable=%v", cw, readable)
+	}
+
+	// User with both list + get pods in ns "a" only (denied in "b").
+	partial := &auth.UserPermissions{AllowedNamespaces: []string{"a", "b"}}
+	partial.SetCanI("list", "", "pods", "a", true)
+	partial.SetCanI("get", "", "pods", "a", true)
+	partial.SetCanI("list", "", "pods", "b", true)
+	partial.SetCanI("get", "", "pods", "b", false)
+	env.srv.seedUserPerms("partial", nil, partial)
+
+	req2 := httptest.NewRequest("GET", "/api/architecture?namespaces=a,b&signals=1", nil)
+	req2 = req2.WithContext(auth.ContextWithUser(req2.Context(), &auth.User{Username: "partial"}))
+	cw2, readable2 := env.srv.archPodReadScope(req2, []string{"a", "b"})
+	if cw2 || len(readable2) != 1 || readable2[0] != "a" {
+		t.Fatalf("expected only namespace 'a' authorized, got clusterWide=%v readable=%v", cw2, readable2)
+	}
+}
+
+func TestOverlayArchitectureSignals_RBACIsolationHistoricalPodsAndCacheImmutability(t *testing.T) {
+	rsUID := types.UID("rs-api-uid-1")
+	finishedJobUID := types.UID("job-cj-finished-uid")
+	activeJobUID := types.UID("job-cj-active-uid")
+
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop", UID: "dep-api-uid"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(1),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "api", Image: "acme/api:v1"}},
+				},
+			},
+		},
+		Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-abc",
+			Namespace: "shop",
+			UID:       rsUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+				UID:        dep.UID,
+				Controller: boolPtr(true),
+			}},
+		},
+	}
+	// Live privileged running pod for api.
+	livePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-live",
+			Namespace: "shop",
+			Labels:    map[string]string{"app": "api"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "api-abc",
+				UID:        rsUID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{
+				Name:            "init-priv",
+				Image:           "busybox",
+				SecurityContext: &corev1.SecurityContext{Privileged: boolPtr(true)},
+			}},
+			Containers: []corev1.Container{{Name: "api", Image: "acme/api:v1"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{
+				Type:   corev1.PodReady,
+				Status: corev1.ConditionTrue,
+			}},
+		},
+	}
+	// Evicted / historical Failed pod on the SAME healthy Deployment — MUST NOT count as unhealthy!
+	evictedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-evicted",
+			Namespace: "shop",
+			Labels:    map[string]string{"app": "api"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "api-abc",
+				UID:        rsUID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "acme/api:v1"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"},
+	}
+
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly-sync", Namespace: "shop", UID: "cj-uid"},
+		Spec: batchv1.CronJobSpec{
+			Schedule: "0 * * * *",
+			JobTemplate: batchv1.JobTemplateSpec{
+				Spec: batchv1.JobSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "sync", Image: "acme/sync:v1"}}},
+					},
+				},
+			},
+		},
+	}
+	finishedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly-sync-old",
+			Namespace: "shop",
+			UID:       finishedJobUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "CronJob",
+				Name:       "nightly-sync",
+				UID:        cj.UID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Status: batchv1.JobStatus{Active: 0, Failed: 1},
+	}
+	activeJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly-sync-now",
+			Namespace: "shop",
+			UID:       activeJobUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "CronJob",
+				Name:       "nightly-sync",
+				UID:        cj.UID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Status: batchv1.JobStatus{Active: 1, Failed: 1},
+	}
+	oldCJFailedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly-sync-old-pod",
+			Namespace: "shop",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       finishedJob.Name,
+				UID:        finishedJobUID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "sync", Image: "acme/sync:v1"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	activeCJFailedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly-sync-now-pod",
+			Namespace: "shop",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       activeJob.Name,
+				UID:        activeJobUID,
+				Controller: boolPtr(true),
+			}},
+		},
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "sync", Image: "acme/sync:v1"}}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+
+	np := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "allow-api", Namespace: "shop"},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		},
+	}
+
+	useTestResourceCache(t, fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		dep, rs, livePod, evictedPod,
+		cj, finishedJob, activeJob, oldCJFailedPod, activeCJFailedPod,
+		np,
+	))
+	conn := k8s.Current()
+	cache := conn.ResourceCache()
+
+	// 1. MCP / base Structure build MUST NOT attach Signals or SignalsIncluded.
+	baseGraph, err := BuildArchitectureGraph(context.Background(), conn, []string{"shop"}, false, 0, nil, false)
+	if err != nil {
+		t.Fatalf("BuildArchitectureGraph failed: %v", err)
+	}
+	if baseGraph.Coverage != nil && baseGraph.Coverage.SignalsIncluded {
+		t.Fatalf("base/MCP graph must never have SignalsIncluded=true")
+	}
+	for _, n := range baseGraph.Nodes {
+		if n.Signals != nil {
+			t.Fatalf("base/MCP graph must never carry Signals on node %s: %+v", n.Name, n.Signals)
+		}
+	}
+
+	// 2. Authorized user receives Signals on a shallow copy WITHOUT mutating baseGraph.
+	authGraph := overlayArchitectureSignals(context.Background(), conn, cache, baseGraph, []string{"shop"}, archSignalOpts{
+		enabled:          true,
+		podsNamespaces:   []string{"shop"},
+		netPolNamespaces: []string{"shop"},
+	})
+	if authGraph.Coverage == nil || !authGraph.Coverage.SignalsIncluded || !authGraph.Coverage.PodsComplete || !authGraph.Coverage.NetworkPoliciesComplete {
+		t.Fatalf("expected complete signals coverage for authorized caller, got %+v", authGraph.Coverage)
+	}
+	var sawAPI, sawCJ bool
+	for _, n := range authGraph.Nodes {
+		switch n.Name {
+		case "api":
+			sawAPI = true
+			if n.Signals == nil || !n.Signals.Privileged || n.Signals.UnhealthyPods != 0 {
+				t.Fatalf("expected api Privileged=true (via initContainer) and UnhealthyPods=0 (evicted skipped), got %+v", n.Signals)
+			}
+			if n.Signals.NetworkPolicy == nil || !n.Signals.NetworkPolicy.IngressIsolated || len(n.Signals.NetworkPolicy.PolicyNames) != 1 || n.Signals.NetworkPolicy.PolicyNames[0] != "allow-api" {
+				t.Fatalf("expected api selected by allow-api NetworkPolicy, got %+v", n.Signals.NetworkPolicy)
+			}
+		case "nightly-sync":
+			sawCJ = true
+			// Only the activeJob's failed pod counts (1), NOT the finished historical Job's failed pod!
+			if n.Signals == nil || n.Signals.UnhealthyPods != 1 {
+				t.Fatalf("expected nightly-sync UnhealthyPods=1 (active job only, historical finished skipped), got %+v", n.Signals)
+			}
+		}
+	}
+	if !sawAPI || !sawCJ {
+		t.Fatalf("expected both api and nightly-sync nodes in graph, sawAPI=%v sawCJ=%v", sawAPI, sawCJ)
+	}
+
+	// Confirm baseGraph was NEVER mutated by authGraph overlay!
+	for _, n := range baseGraph.Nodes {
+		if n.Signals != nil {
+			t.Fatalf("cached baseGraph node %s was mutated by overlay: %+v", n.Name, n.Signals)
+		}
+	}
+
+	// 3. Subsequent caller DENIED pod reads (even if granted NetworkPolicy reads) gets ZERO pod/policy signals.
+	deniedGraph := overlayArchitectureSignals(context.Background(), conn, cache, baseGraph, []string{"shop"}, archSignalOpts{
+		enabled:          true,
+		podsNamespaces:   nil,
+		netPolNamespaces: []string{"shop"},
+	})
+	if deniedGraph.Coverage == nil || !deniedGraph.Coverage.SignalsIncluded || deniedGraph.Coverage.PodsComplete || deniedGraph.Coverage.NetworkPoliciesComplete {
+		t.Fatalf("expected PodsComplete=false and NetworkPoliciesComplete=false for pod-denied caller, got %+v", deniedGraph.Coverage)
+	}
+	for _, n := range deniedGraph.Nodes {
+		if n.Signals != nil && (n.Signals.Privileged || n.Signals.HostNetwork || n.Signals.NetworkPolicy != nil || n.Signals.UnhealthyPods > 0) {
+			t.Fatalf("pod-denied caller leaked pod/policy signals on %s: %+v", n.Name, n.Signals)
+		}
+	}
+}

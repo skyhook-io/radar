@@ -9,10 +9,11 @@ import (
 )
 
 type edgeAcc struct {
-	edge          Edge
-	ev            map[string]bool
-	obsEvCount    int
-	staticEvCount int
+	edge            Edge
+	ev              map[string]bool
+	obsEvCount      int
+	staticEvCount   int
+	hasAcceptedEdge bool
 }
 
 // Build runs the 4-stage heuristic pipeline on a cluster Snapshot and returns
@@ -855,7 +856,20 @@ func Build(snap Snapshot) *Graph {
 				if extHost := externalNameResolvedHost[svcKey]; extHost != "" {
 					edgeEv = fmt.Sprintf("%s %s -> ExternalName Service %s -> %s", entry.Kind, label, t.ServiceName, extHost)
 				}
+				if entry.Rejected {
+					edgeEv += " (route rejected)"
+				}
 				addEdge(entryID, targetID, EdgeConfig, proto, t.Port, edgeEv, nil)
+				if acc := edgesMap[entryID+"->"+targetID]; acc != nil {
+					if entry.Rejected {
+						if !acc.hasAcceptedEdge {
+							acc.edge.RouteRejected = true
+						}
+					} else {
+						acc.hasAcceptedEdge = true
+						acc.edge.RouteRejected = false
+					}
+				}
 				for _, h := range entry.Hosts {
 					hl := strings.ToLower(strings.TrimSpace(h))
 					if hl != "" {
@@ -1018,8 +1032,12 @@ func Build(snap Snapshot) *Graph {
 			}
 		}
 		if f.DestKind == "External" && f.DestName != "" {
-			if se, matched := matchServiceEntry(f.DestName, f.Port, f.SourceNamespace, snap.ServiceEntries); matched {
-				addEdge(srcID, dstID, EdgeObserved, proto, f.Port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
+			if se, matched, portConfirmed := matchServiceEntry(f.DestName, f.Port, f.SourceNamespace, snap.ServiceEntries); matched {
+				seEv := fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name)
+				if !portConfirmed {
+					seEv += " (host match)"
+				}
+				addEdge(srcID, dstID, EdgeObserved, proto, f.Port, seEv, nil)
 			}
 		}
 	}
@@ -1110,8 +1128,12 @@ func Build(snap Snapshot) *Graph {
 							sePort = 80
 						}
 					}
-					if se, matched := matchServiceEntry(cand.host, sePort, w.Namespace, snap.ServiceEntries); matched {
-						addEdge(srcID, extID, EdgeInferred, proto, cand.port, fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name), nil)
+					if se, matched, portConfirmed := matchServiceEntry(cand.host, sePort, w.Namespace, snap.ServiceEntries); matched {
+						seEv := fmt.Sprintf("Declared by Istio ServiceEntry %s/%s", se.Namespace, se.Name)
+						if !portConfirmed {
+							seEv += " (host match)"
+						}
+						addEdge(srcID, extID, EdgeInferred, proto, cand.port, seEv, nil)
 					}
 				}
 			}
@@ -1248,7 +1270,9 @@ func Build(snap Snapshot) *Graph {
 				}
 			}
 		}
-		if !wired {
+		// Only fall back to the managed cloud endpoint when no explicit Address was
+		// declared on the trigger — never replace an unresolvable local/emulator endpoint.
+		if !wired && strings.TrimSpace(kt.Address) == "" {
 			if cloudHost, proto, ok := cloudQueueTriggerTarget(kt.TriggerType); ok {
 				extID := ensureExternalNode(cloudHost, 443, fmt.Sprintf("Referenced by KEDA ScaledObject %s/%s", kt.Namespace, kt.ScaledObjectName))
 				addEdge(targetID, extID, EdgeInferred, proto, 443, ev, nil)

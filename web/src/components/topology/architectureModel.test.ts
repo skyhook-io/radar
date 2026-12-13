@@ -286,45 +286,61 @@ describe('deriveArchView', () => {
     // Default structure lens returns null (zero visual mutation).
     expect(computeLensOverlay('structure', nodes, edges, undefined, { nowMs })).toBeNull()
 
-    // Loading & older-Radar availability states never emit false "All healthy" or "restricted" claims.
+    // Loading, capabilities-failed, and older-Radar availability states never emit false claims.
     const loadingHealth = computeLensOverlay('health', nodes, edges, { servicesComplete: true, workloadsComplete: true, trafficStatus: 'none' }, { nowMs, signalsLoading: true })!
     expect(loadingHealth.summaryParts[0]).toContain('Loading')
     expect(loadingHealth.summaryParts.join(' ')).not.toContain('healthy')
+    const failedCaps = computeLensOverlay('health', nodes, edges, undefined, { nowMs, signalsCheckFailed: true })!
+    expect(failedCaps.summaryParts[0]).toContain("Couldn't verify")
     const unsupportedPolicy = computeLensOverlay('policy', nodes, edges, undefined, { nowMs, signalsSupported: false })!
     expect(unsupportedPolicy.summaryParts[0]).toContain('newer Radar')
+    const missingSignals = computeLensOverlay('policy', nodes, edges, { servicesComplete: true, workloadsComplete: true, trafficStatus: 'none' }, { nowMs })!
+    expect(missingSignals.summaryParts[0]).toContain('unavailable')
 
-    // Health & Changes: db is unhealthy -> traces across observed/config ONLY (api = 1-hop Upstream caller,
-    // entry/shop = 2-hop Transitive route); worker via inferred edge stays healthy with Changed 30m ago info pill.
+    // Health & Changes: db is unhealthy -> traces across observed/config ONLY (api = 1-hop Upstream caller
+    // preserving its recentChange suffix, entry/shop = 2-hop Transitive route); worker via inferred edge stays healthy.
     const health = computeLensOverlay('health', nodes, edges, fullCov, { nowMs })!
     expect(health.nodes.get('wl/shop/db')?.ring).toBe('error')
     expect(health.nodes.get('wl/shop/db')?.pill?.label).toBe('1 unhealthy pod')
-    expect(health.nodes.get('wl/shop/api')?.pill?.label).toBe('Upstream caller')
+    expect(health.nodes.get('wl/shop/api')?.pill?.label).toBe('Upstream caller · Changed 15m ago')
     expect(health.nodes.get('entry/shop')?.pill?.label).toBe('Transitive route')
     expect(health.nodes.get('wl/shop/worker')?.pill?.label).toBe('Changed 30m ago')
     expect(health.nodes.get('wl/shop/worker')?.ring).toBe('info')
     expect(health.edges.get('e3')?.dimmed).toBe(true)
 
-    // Partial pod visibility never prints an unqualified "All components healthy".
+    // Partial pod visibility never prints an unqualified healthy summary.
     const healthyNodes = nodes.map((n) => ({ ...n, status: 'healthy' as const, signals: undefined }))
     const partialHealth = computeLensOverlay('health', healthyNodes, edges, { ...fullCov, podsComplete: false }, { nowMs })!
     expect(partialHealth.summaryParts[0]).toContain('partial visibility')
     expect(partialHealth.caveat).toContain('Pod health visibility is restricted')
 
     // Entry & Policy: 1-hop direct entry backend (api) gets neutral K8s NetPol pill;
-    // 2-hop downstream privileged postgres is NOT labeled "Entry backend · Privileged" or counted in entry exposure!
-    const policy = computeLensOverlay('policy', nodes, edges, fullCov, { nowMs })!
+    // 2-hop downstream privileged postgres is NOT counted in entry exposure; rejected Gateway routes are excluded!
+    const edgesWithRejected: ArchGraph['edges'] = [
+      ...edges,
+      { id: 'e-rej', source: 'entry/shop', target: 'wl/shop/db', kind: 'config', protocol: 'HTTP', routeRejected: true },
+    ]
+    const policy = computeLensOverlay('policy', nodes, edgesWithRejected, fullCov, { nowMs })!
     expect(policy.nodes.get('wl/shop/api')?.pill?.label).toBe('K8s NetPol (in)')
     expect(policy.nodes.get('wl/shop/api')?.pill?.tone).toBe('neutral')
     expect(policy.nodes.get('wl/shop/db')?.pill?.label).toBe('No K8s NetPol')
     expect(policy.summaryParts).toContain('1 entry backend')
     expect(policy.summaryParts).toContain('1 downstream')
+    expect(policy.summaryParts).toContain('1 rejected route excluded')
     expect(policy.summaryParts.join(' ')).not.toContain('privileged/hostNetwork entry backend')
     expect(policy.nodes.get('wl/shop/worker')?.dimmed).toBe(true)
     expect(policy.caveat).toContain('Cilium or Calico')
 
-    // Withheld pod visibility in Entry & Policy explains withheld posture instead of claiming restricted NetPols.
-    const restrictedPolicy = computeLensOverlay('policy', nodes, edges, { ...fullCov, podsComplete: false, networkPoliciesComplete: false }, { nowMs })!
+    // Withheld pod visibility in Entry & Policy explains withheld posture cleanly.
+    const nodesNoSignals = nodes.map((n) => ({ ...n, signals: undefined }))
+    const restrictedPolicy = computeLensOverlay('policy', nodesNoSignals, edges, { ...fullCov, podsComplete: false, networkPoliciesComplete: false }, { nowMs })!
     expect(restrictedPolicy.caveat).toContain('Pod visibility is restricted')
+
+    // Line filter awareness in Traffic and Policy lenses.
+    const hiddenTraffic = computeLensOverlay('traffic', nodes, edges, fullCov, { nowMs, hiddenEdgeKinds: { observed: true } })!
+    expect(hiddenTraffic.summaryParts[0]).toContain('hidden by line filter')
+    const hiddenPolicy = computeLensOverlay('policy', nodes, edges, fullCov, { nowMs, hiddenEdgeKinds: { config: true } })!
+    expect(hiddenPolicy.summaryParts[0]).toContain('hidden by line filter')
 
     // Traffic: observed edge carries RPS + error % + max p95 label; non-observed edges are dimmed.
     const traffic = computeLensOverlay('traffic', nodes, edges, fullCov, { nowMs })!

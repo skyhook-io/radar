@@ -757,9 +757,10 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 				DesiredReplicas: 1,
 				Status:          "healthy",
 				Containers: []ContainerInput{{
-					Name:              "up",
-					Image:             "acme/up:v1",
-					EnvFromConfigMaps: []string{"s3-override-cm"},
+					Name:                     "up",
+					Image:                    "acme/up:v1",
+					EnvFromConfigMaps:        []string{"s3-override-cm"},
+					EnvFromConfigMapPrefixes: map[string]string{"s3-override-cm": "AWS_"},
 					Env: []EnvInput{
 						{Name: "S3_BUCKET", Value: "local-bucket"},
 						{Name: "SQS_QUEUE_URL", Value: "http://localstack.app.svc.cluster.local:4566/000/orders"},
@@ -800,11 +801,12 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 			},
 		},
 		ConfigMaps: map[string]map[string]string{
-			"app/s3-override-cm": {"AWS_ENDPOINT_URL_S3": "http://minio.app.svc.cluster.local:9000"},
+			"app/s3-override-cm": {"ENDPOINT_URL_S3": "http://minio.app.svc.cluster.local:9000"},
 		},
 		Services: []ServiceInput{
 			{Namespace: "app", Name: "db-alias", Type: "ExternalName", ExternalName: "orders.abc.us-east-1.rds.amazonaws.com", Ports: []ServicePortInput{{Port: 5432}}},
 			{Namespace: "app", Name: "corp-alias", Type: "ExternalName", ExternalName: "db.corp.internal", Ports: []ServicePortInput{{Port: 5432}}},
+			{Namespace: "app", Name: "auth-alias", Type: "ExternalName", ExternalName: "auth.corp.internal", Ports: []ServicePortInput{{Port: 443}}},
 			{Namespace: "app", Name: "route-alias", Type: "ExternalName", ExternalName: "db-alias.app.svc.cluster.local"},
 			{Namespace: "app", Name: "cycle-a", Type: "ExternalName", ExternalName: "cycle-b.app.svc.cluster.local"},
 			{Namespace: "app", Name: "cycle-b", Type: "ExternalName", ExternalName: "cycle-a.app.svc.cluster.local"},
@@ -813,11 +815,14 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 		Entries: []EntryInput{
 			{Kind: "Ingress", Namespace: "app", Name: "ext-ing", Hosts: []string{"db.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "route-alias", Port: 5432}}},
 			{Kind: "Ingress", Namespace: "app", Name: "corp-ing", Hosts: []string{"corp.example.com"}, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "corp-alias", Port: 5432}}},
+			{Kind: "HTTPRoute", Namespace: "app", Name: "rejected-route", Hosts: []string{"rejected.example.com"}, Status: "unhealthy", Rejected: true, Targets: []EntryTarget{{ServiceNamespace: "app", ServiceName: "auth-alias", Port: 443}}},
 		},
 		KEDATriggers: []KEDATriggerInput{
 			// Targets apps/Deployment/app/worker — must NOT match argoproj.io/Rollout/app/worker.
 			{ScaledObjectName: "worker-redis", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "redis", Address: "redis.app.svc.cluster.local:6379"},
 			{ScaledObjectName: "worker-sqs", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "aws-sqs-queue"},
+			// Explicit unresolvable local emulator address MUST NOT fall back to managed GCP Pub/Sub.
+			{ScaledObjectName: "worker-emu-pubsub", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "gcp-pubsub", Address: "pubsub-emu.other:8085"},
 			// Metrics scalers like prometheus MUST NOT create workload dependency edges.
 			{ScaledObjectName: "worker-prom", Namespace: "app", TargetGroup: "apps", TargetKind: "Deployment", TargetName: "worker", TriggerType: "prometheus", Address: "prom.monitoring.example.net:9090"},
 		},
@@ -836,10 +841,14 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	if ingEdge == nil || ingEdge.Kind != EdgeConfig {
 		t.Fatalf("expected Ingress -> ExternalName chain -> AWS RDS EdgeConfig, got %+v", ingEdge)
 	}
-	// Explicit private DNS ExternalName target (db.corp.internal) is preserved.
-	corpEdge := findEdge(extGraph, "corp.example.com", "corp.internal")
-	if corpEdge == nil || corpEdge.Kind != EdgeConfig {
-		t.Fatalf("expected Ingress -> ExternalName private DNS db.corp.internal EdgeConfig, got %+v", corpEdge)
+	// Explicit private DNS ExternalName targets (db.corp.internal, auth.corp.internal) stay distinct.
+	corpEdge := findEdge(extGraph, "corp.example.com", "db.corp.internal")
+	if corpEdge == nil || corpEdge.Kind != EdgeConfig || corpEdge.RouteRejected {
+		t.Fatalf("expected Ingress -> distinct ExternalName private DNS db.corp.internal EdgeConfig, got %+v", corpEdge)
+	}
+	rejectedEdge := findEdge(extGraph, "rejected.example.com", "auth.corp.internal")
+	if rejectedEdge == nil || !rejectedEdge.RouteRejected {
+		t.Fatalf("expected rejected HTTPRoute edge preserved in Structure with RouteRejected=true, got %+v", rejectedEdge)
 	}
 	// ExternalName route readiness stays unknown (neutral), never falsely healthy.
 	for _, n := range extGraph.Nodes {
@@ -901,16 +910,20 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	if kedaProm := findEdge(extGraph, "worker", "example.net"); kedaProm != nil {
 		t.Fatalf("KEDA prometheus metrics scaler must not create workload dependency edge: %+v", kedaProm)
 	}
+	if kedaEmu := findEdge(extGraph, "worker", "GCP Pub/Sub"); kedaEmu != nil {
+		t.Fatalf("KEDA trigger with explicit unresolvable address must not fall back to managed GCP Pub/Sub: %+v", kedaEmu)
+	}
 	for _, e := range extGraph.Edges {
 		if strings.Contains(e.Source, "/Rollout/worker") {
 			t.Fatalf("KEDA ScaledObject targeting apps/Deployment must not wire argoproj.io/Rollout: %+v", e)
 		}
 	}
 
-	// MergeNodeSignals parses RFC3339 timestamps cleanly even with different timezone offsets.
+	// MergeNodeSignals parses RFC3339 timestamps where lexical order disagrees with instant order:
+	// "09:30:00-02:00" == 11:30Z > "10:00:00Z" (lexical comparison would wrongly pick 10:00Z).
 	merged := MergeNodeSignals(
 		&NodeSignals{RecentChange: &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "older"}},
-		&NodeSignals{RecentChange: &RecentChangeInfo{Timestamp: "2026-12-13T12:30:00+02:00", Summary: "newer"}},
+		&NodeSignals{RecentChange: &RecentChangeInfo{Timestamp: "2026-12-13T09:30:00-02:00", Summary: "newer"}},
 	)
 	if merged.RecentChange.Summary != "newer" {
 		t.Fatalf("expected RFC3339 timestamp comparison to pick newer change, got %+v", merged.RecentChange)

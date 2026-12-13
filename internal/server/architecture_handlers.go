@@ -840,6 +840,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				})
 			}
 			if len(targets) > 0 {
+				routeStatus := extractGatewayRouteStatus(u)
 				snap.Entries = append(snap.Entries, architecture.EntryInput{
 					Group:     "gateway.networking.k8s.io",
 					Kind:      routeKind,
@@ -847,7 +848,8 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      u.GetName(),
 					Hosts:     hosts,
 					Targets:   targets,
-					Status:    extractGatewayRouteStatus(u),
+					Status:    routeStatus,
+					Rejected:  routeStatus == "unhealthy",
 					Labels:    u.GetLabels(),
 				})
 			}
@@ -1745,24 +1747,32 @@ func convertContainer(c corev1.Container, isSidecar bool) architecture.Container
 		envs = append(envs, ei)
 	}
 	var envCMs, envSecs []string
+	var envCMPrefixes map[string]string
 	for _, ef := range c.EnvFrom {
 		if ef.ConfigMapRef != nil && ef.ConfigMapRef.Name != "" {
 			envCMs = append(envCMs, ef.ConfigMapRef.Name)
+			if ef.Prefix != "" {
+				if envCMPrefixes == nil {
+					envCMPrefixes = make(map[string]string)
+				}
+				envCMPrefixes[ef.ConfigMapRef.Name] = ef.Prefix
+			}
 		}
 		if ef.SecretRef != nil && ef.SecretRef.Name != "" {
 			envSecs = append(envSecs, ef.SecretRef.Name)
 		}
 	}
 	return architecture.ContainerInput{
-		Name:              c.Name,
-		Image:             c.Image,
-		IsSidecar:         isSidecar,
-		Ports:             ports,
-		Env:               envs,
-		EnvFromConfigMaps: envCMs,
-		EnvFromSecrets:    envSecs,
-		Command:           c.Command,
-		Args:              c.Args,
+		Name:                     c.Name,
+		Image:                    c.Image,
+		IsSidecar:                isSidecar,
+		Ports:                    ports,
+		Env:                      envs,
+		EnvFromConfigMaps:        envCMs,
+		EnvFromConfigMapPrefixes: envCMPrefixes,
+		EnvFromSecrets:           envSecs,
+		Command:                  c.Command,
+		Args:                     c.Args,
 	}
 }
 
@@ -2037,8 +2047,9 @@ func overlayArchitectureSignals(
 	// 1. Pod-level active health faults, privileged / hostNetwork posture, and K8s NetworkPolicy evaluation.
 	// Strictly gated on caller Pod read permission (list+get) so cached Pods never leak across RBAC boundaries.
 	if podsAuthorized && cachePodsComplete && ctx.Err() == nil {
-		// Resolve ReplicaSet -> Deployment/Rollout and Job -> CronJob via controller ownerReferences.
-		rsOwner := map[string]string{}
+		// Verify controller ownership by UID + API group so recreated/deleted controllers
+		// with the same name never attribute historical pods to a new workload instance.
+		rsOwnerByUID := map[string]string{}
 		if rsLister := cache.ReplicaSets(); rsLister != nil {
 			if rss, err := rsLister.List(labels.Everything()); err == nil {
 				for _, rs := range rss {
@@ -2047,26 +2058,31 @@ func overlayArchitectureSignals(
 					}
 					for _, ref := range rs.OwnerReferences {
 						if ref.Controller != nil && *ref.Controller {
-							rsOwner[rs.Namespace+"/"+rs.Name] = rs.Namespace + "/" + ref.Kind + "/" + ref.Name
+							grp := resourceid.GroupFromAPIVersion(ref.APIVersion)
+							if (ref.Kind == "Deployment" && grp == "apps") || (ref.Kind == "Rollout" && grp == "argoproj.io") {
+								rsOwnerByUID[string(rs.UID)] = rs.Namespace + "/" + ref.Kind + "/" + ref.Name
+							}
 							break
 						}
 					}
 				}
 			}
 		}
-		jobOwner := map[string]string{}
-		jobActive := map[string]bool{}
+		jobOwnerByUID := map[string]string{}
+		jobActiveByUID := map[string]bool{}
 		if jobLister := cache.Jobs(); jobLister != nil {
 			if jobs, err := jobLister.List(labels.Everything()); err == nil {
 				for _, j := range jobs {
 					if !nsAllowed(allowedNS, j.Namespace) {
 						continue
 					}
-					jKey := j.Namespace + "/" + j.Name
-					jobActive[jKey] = j.Status.Active > 0
+					uid := string(j.UID)
+					jobActiveByUID[uid] = j.Status.Active > 0
 					for _, ref := range j.OwnerReferences {
 						if ref.Controller != nil && *ref.Controller {
-							jobOwner[jKey] = j.Namespace + "/" + ref.Kind + "/" + ref.Name
+							if ref.Kind == "CronJob" && resourceid.GroupFromAPIVersion(ref.APIVersion) == "batch" {
+								jobOwnerByUID[uid] = j.Namespace + "/CronJob/" + ref.Name
+							}
 							break
 						}
 					}
@@ -2131,11 +2147,13 @@ func overlayArchitectureSignals(
 			return s
 		}
 		liveNetPolPods := make(map[string][]*corev1.Pod)
+		canceled := false
 
 		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
 			now := time.Now()
 			for i, p := range pods {
 				if i&255 == 0 && ctx.Err() != nil {
+					canceled = true
 					break
 				}
 				if !nsAllowed(allowedNS, p.Namespace) || p.DeletionTimestamp != nil {
@@ -2148,25 +2166,28 @@ func overlayArchitectureSignals(
 					continue
 				}
 				var wKey string
-				isStandaloneJob := false
-				jobKey := ""
+				isJobOwner := false
+				jobIsActive := false
 				for _, ref := range p.OwnerReferences {
 					if ref.Controller == nil || !*ref.Controller {
 						continue
 					}
-					switch ref.Kind {
-					case "ReplicaSet":
-						wKey = rsOwner[p.Namespace+"/"+ref.Name]
-					case "Job":
-						jobKey = p.Namespace + "/" + ref.Name
-						if cj, ok := jobOwner[jobKey]; ok {
+					grp := resourceid.GroupFromAPIVersion(ref.APIVersion)
+					switch {
+					case ref.Kind == "ReplicaSet" && grp == "apps":
+						wKey = rsOwnerByUID[string(ref.UID)]
+					case ref.Kind == "Job" && grp == "batch":
+						isJobOwner = true
+						jobIsActive = jobActiveByUID[string(ref.UID)]
+						if cj, ok := jobOwnerByUID[string(ref.UID)]; ok {
 							wKey = cj
 						} else {
 							wKey = p.Namespace + "/Job/" + ref.Name
-							isStandaloneJob = true
 						}
-					default:
+					case (ref.Kind == "StatefulSet" || ref.Kind == "DaemonSet" || ref.Kind == "Deployment") && grp == "apps":
 						wKey = p.Namespace + "/" + ref.Kind + "/" + ref.Name
+					case ref.Kind == "Rollout" && grp == "argoproj.io":
+						wKey = p.Namespace + "/Rollout/" + ref.Name
 					}
 					break
 				}
@@ -2174,10 +2195,11 @@ func overlayArchitectureSignals(
 					continue
 				}
 
-				// Active pod health faults: skip historical failed pods of finished standalone Jobs
-				// (whose Job status already reflects failure) so old GC-retained pods don't inflate fault counts.
-				skipHistoricalJobFault := isStandaloneJob && p.Status.Phase == corev1.PodFailed && !jobActive[jobKey]
-				if !skipHistoricalJobFault {
+				// Active pod health faults: skip GC-retained historical Failed pods for all
+				// non-Job controllers (e.g. evicted/OOM pods on healthy Deployments) and for
+				// finished Jobs (including past CronJob runs). Active retrying Jobs still count.
+				skipHistoricalFailed := p.Status.Phase == corev1.PodFailed && (!isJobOwner || !jobIsActive)
+				if !skipHistoricalFailed {
 					v := health.Pod(p, now)
 					switch v.Level {
 					case health.LevelUnhealthy:
@@ -2203,9 +2225,11 @@ func overlayArchitectureSignals(
 			}
 		}
 
-		if npByNS != nil && ctx.Err() == nil {
+		if npByNS != nil && !canceled && ctx.Err() == nil {
+			evalSteps := 0
 			for wKey, wPods := range liveNetPolPods {
-				if ctx.Err() != nil {
+				if canceled || ctx.Err() != nil {
+					canceled = true
 					break
 				}
 				if len(wPods) == 0 {
@@ -2220,6 +2244,11 @@ func overlayArchitectureSignals(
 				policySet := map[string]bool{}
 				firstIng, firstEg := false, false
 				for pi, p := range wPods {
+					if evalSteps&63 == 0 && ctx.Err() != nil {
+						canceled = true
+						break
+					}
+					evalSteps++
 					podLabels := labels.Set(p.Labels)
 					podIng, podEg := false, false
 					for _, np := range nsPolicies {
@@ -2242,12 +2271,20 @@ func overlayArchitectureSignals(
 					posture.IngressIsolated = posture.IngressIsolated || podIng
 					posture.EgressIsolated = posture.EgressIsolated || podEg
 				}
+				if canceled {
+					break
+				}
 				for name := range policySet {
 					posture.PolicyNames = append(posture.PolicyNames, name)
 				}
 				sort.Strings(posture.PolicyNames)
 				ensureWLSig(wKey).NetworkPolicy = posture
 			}
+		}
+
+		if canceled {
+			cov.PodsComplete = false
+			cov.NetworkPoliciesComplete = false
 		}
 
 		for wKey, sig := range wlSignals {

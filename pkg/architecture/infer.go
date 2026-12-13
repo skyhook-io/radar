@@ -172,8 +172,9 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		}
 		for _, cmName := range c.EnvFromConfigMaps {
 			if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
+				prefix := c.EnvFromConfigMapPrefixes[cmName]
 				for k, val := range cm {
-					scanValue(k, val)
+					scanValue(prefix+k, val)
 				}
 			}
 		}
@@ -453,10 +454,17 @@ func classifyExternalEndpoint(host string, port int) (id, displayName, tech stri
 		}
 		return "external/ip-" + h, h, "external"
 	}
-	// Registrable domain (e.g. api.foo.com -> foo.com) for clean grouping
+	// Registrable domain (e.g. api.foo.com -> foo.com) for clean public grouping.
+	// Keep full private/internal hostnames distinct so db.corp.internal and
+	// auth.corp.internal do not collapse into a single "corp.internal" node.
 	parts := strings.Split(h, ".")
 	domain := h
-	if len(parts) >= 3 {
+	isPrivateDomain := strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".local") ||
+		strings.HasSuffix(h, ".corp") ||
+		strings.HasSuffix(h, ".lan") ||
+		strings.HasSuffix(h, ".home")
+	if !isPrivateDomain && len(parts) >= 3 {
 		// Keep last 2 labels unless co.uk / com.au style
 		last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
 		if len(parts[len(parts)-2]) <= 3 && len(parts[len(parts)-1]) == 2 && len(parts) >= 3 {
@@ -581,8 +589,9 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		}
 		for _, cmName := range c.EnvFromConfigMaps {
 			if cm := configMaps[w.Namespace+"/"+cmName]; cm != nil {
+				prefix := c.EnvFromConfigMapPrefixes[cmName]
 				for k := range cm {
-					checkOverrideName(k)
+					checkOverrideName(prefix + k)
 				}
 			}
 		}
@@ -696,10 +705,12 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 
 // matchServiceEntry checks whether a raw external host (and port, when declared)
 // matches an Istio ServiceEntry visible to srcNS (respecting spec.exportTo).
-func matchServiceEntry(rawHost string, port int, srcNS string, entries []ServiceEntryInput) (ServiceEntryInput, bool) {
+// portConfirmed is true when the ServiceEntry has no port filter or the candidate's
+// known port explicitly matched one of se.Ports.
+func matchServiceEntry(rawHost string, port int, srcNS string, entries []ServiceEntryInput) (se ServiceEntryInput, matched bool, portConfirmed bool) {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
 	if h == "" || len(entries) == 0 {
-		return ServiceEntryInput{}, false
+		return ServiceEntryInput{}, false, false
 	}
 	for _, se := range entries {
 		if !serviceEntryVisibleTo(se, srcNS) {
@@ -713,18 +724,17 @@ func matchServiceEntry(rawHost string, port int, srcNS string, entries []Service
 			if p == "" {
 				continue
 			}
-			if p == h {
-				return se, true
-			}
-			if strings.HasPrefix(p, "*.") {
+			hostHit := p == h
+			if !hostHit && strings.HasPrefix(p, "*.") {
 				suf := p[1:] // ".example.com"
-				if strings.HasSuffix(h, suf) && len(h) > len(suf) {
-					return se, true
-				}
+				hostHit = strings.HasSuffix(h, suf) && len(h) > len(suf)
+			}
+			if hostHit {
+				return se, true, len(se.Ports) == 0 || port > 0
 			}
 		}
 	}
-	return ServiceEntryInput{}, false
+	return ServiceEntryInput{}, false, false
 }
 
 // IsAllowedKEDAConsumerTrigger returns true only for KEDA scaler types where the

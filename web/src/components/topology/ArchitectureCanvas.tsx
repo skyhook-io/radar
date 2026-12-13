@@ -2111,13 +2111,52 @@ export function ArchitectureCanvas({
       ? archViewParam
       : null
 
+  const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
+    clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },
+  )
+  useEffect(() => {
+    if (!clusterKey) return
+    setOverrides(loadArchOverrides(clusterKey))
+  }, [clusterKey])
+
+  const updateOverrides = useCallback(
+    (updater: (prev: ArchUserOverrides) => ArchUserOverrides) => {
+      if (!clusterKey) return
+      setOverrides((prev) => {
+        const next = updater(prev)
+        saveArchOverrides(clusterKey, next)
+        return next
+      })
+    },
+    [clusterKey],
+  )
+
+  const [showPlatformDrawer, setShowPlatformDrawer] = useState(false)
+  const [showLegend, setShowLegend] = useState(false)
+  const [showPlatformOnCanvas, setShowPlatformOnCanvas] = useState(false)
+  const [collapseBackbones, setCollapseBackbones] = useState(true)
+  const [hoveredBackboneId, setHoveredBackboneId] = useState<string | null>(null)
+  const [egoFocalId, setEgoFocalId] = useState<string | null>(null)
+  const [egoHops, setEgoHops] = useState<number>(1)
+  const [forceExpandAll, setForceExpandAll] = useState(false)
+  const [enabledEdgeKinds, setEnabledEdgeKinds] = useState<Record<ArchEdgeKind, boolean>>({
+    observed: true,
+    config: true,
+    inferred: true,
+  })
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+  const [domainSearch, setDomainSearch] = useState('')
+  const preserveSelectionOnDomainSwitchRef = useRef(false)
+
   const lensNeedsSignals = activeLens === 'health' || activeLens === 'policy'
   const signalsSupported = archSignalsFeature.support !== 'unsupported'
-  // Avoid double-polling: pause base polling whenever the signals query is active in Diagram mode.
-  const canPollSignals =
-    lensNeedsSignals &&
-    signalsSupported &&
-    (Boolean(focusedDomainId) || displayModeOverride === 'graph')
+  const signalsCheckFailed =
+    archSignalsFeature.support === 'unknown' &&
+    Boolean(archSignalsFeature.blockedReason && /couldn't/i.test(archSignalsFeature.blockedReason))
+  // Updated right after single-source displayMode calculation below so baseQuery never
+  // double-polls alongside signalsQuery (even on automatically selected Diagrams).
+  const wantsSignalsRef = useRef(false)
 
   const {
     data: baseGraphRaw,
@@ -2136,34 +2175,58 @@ export function ArchitectureCanvas({
       }),
     enabled: isClusterReady && archFeature.support !== 'unsupported',
     staleTime: 15_000,
-    refetchInterval: topologyPaused || canPollSignals ? false : 30_000,
+    refetchInterval: () => (topologyPaused || wantsSignalsRef.current ? false : 30_000),
     refetchOnWindowFocus: false,
     retry: shouldRetryRadarQuery,
   })
 
-  // Compute display mode cleanly from base graph so a remembered ?lens= NEVER hijacks
-  // large-cluster autoDisplayMode (Overview / Groups) or triggers ?signals=1 outside Diagram.
-  const baseDomainCount = baseGraphRaw?.domains?.length ?? 0
-  const baseBusinessNodeCount = baseGraphRaw?.stats?.businessNodes ?? baseGraphRaw?.nodes?.length ?? 0
-  const baseHasDomainEdges = (baseGraphRaw?.domainEdges?.length ?? 0) > 0
-  const baseAutoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
-    if (!baseGraphRaw) return 'graph'
-    if (focusedDomainId || namespaces.length === 1 || baseDomainCount <= 1) return 'graph'
-    if (baseDomainCount > 12 || baseBusinessNodeCount > 65) {
-      return baseHasDomainEdges && baseDomainCount <= 36 ? 'domainMap' : 'overview'
+  // Single source of truth for displayMode derived from the edited base graph
+  // (signals never change node/edge/domain topology, so baseDerived == rendered displayMode).
+  const baseDerived = useMemo(() => {
+    if (!baseGraphRaw) return null
+    return deriveArchView(baseGraphRaw, overrides, {
+      focusedDomainId,
+      enabledEdgeKinds,
+      showPlatformNodes: showPlatformOnCanvas,
+    })
+  }, [baseGraphRaw, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
+
+  const baseHasDomainEdges = (baseDerived?.domainEdges?.length ?? 0) > 0
+  const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
+    if (!baseDerived) return 'graph'
+    if (focusedDomainId || namespaces.length === 1 || baseDerived.domains.length <= 1) return 'graph'
+    if (baseDerived.domains.length > 12 || baseDerived.visibleNodes.length > 65) {
+      return baseHasDomainEdges && baseDerived.domains.length <= 36 ? 'domainMap' : 'overview'
     }
     return 'graph'
-  }, [baseGraphRaw, focusedDomainId, namespaces.length, baseDomainCount, baseBusinessNodeCount, baseHasDomainEdges])
+  }, [baseDerived, focusedDomainId, namespaces.length, baseHasDomainEdges])
 
-  const provisionalDisplayMode = focusedDomainId
+  // Validate saved URL archView against current graph capabilities (e.g. if Overview
+  // has no cross-group links after edits or namespace narrowing, fall back cleanly).
+  // Never let a remembered ?lens= hijack large-cluster Overview / Groups autoDisplayMode.
+  const validatedDisplayModeOverride =
+    displayModeOverride === 'domainMap' && !baseHasDomainEdges ? null : displayModeOverride
+  const displayMode = focusedDomainId
     ? 'graph'
-    : (displayModeOverride === 'domainMap' && !baseHasDomainEdges ? null : displayModeOverride) ?? baseAutoDisplayMode
+    : (validatedDisplayModeOverride ?? autoDisplayMode)
 
   const wantsSignals =
     lensNeedsSignals &&
     signalsSupported &&
-    Boolean(baseGraphRaw) &&
-    provisionalDisplayMode === 'graph'
+    !signalsCheckFailed &&
+    Boolean(baseDerived) &&
+    displayMode === 'graph'
+  wantsSignalsRef.current = wantsSignals
+
+  // Refresh the base graph when exiting a signals-backed lens (since base polling was paused
+  // while signals polled) so returning to Structure never displays a stale snapshot.
+  const prevWantsSignalsRef = useRef(wantsSignals)
+  useEffect(() => {
+    if (prevWantsSignalsRef.current && !wantsSignals && !topologyPaused && isClusterReady) {
+      void refetchBase()
+    }
+    prevWantsSignalsRef.current = wantsSignals
+  }, [wantsSignals, topologyPaused, isClusterReady, refetchBase])
 
   const {
     data: signalsGraphRaw,
@@ -2256,26 +2319,6 @@ export function ArchitectureCanvas({
   const activeFrozen = frozenSnapshot?.scopeKey === snapshotKey ? frozenSnapshot.graph : undefined
   const graph = topologyPaused ? (activeFrozen ?? liveGraph) : liveGraph
 
-  const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
-    clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },
-  )
-  useEffect(() => {
-    if (!clusterKey) return
-    setOverrides(loadArchOverrides(clusterKey))
-  }, [clusterKey])
-
-  const updateOverrides = useCallback(
-    (updater: (prev: ArchUserOverrides) => ArchUserOverrides) => {
-      if (!clusterKey) return
-      setOverrides((prev) => {
-        const next = updater(prev)
-        saveArchOverrides(clusterKey, next)
-        return next
-      })
-    },
-    [clusterKey],
-  )
-
   const setFocusedDomainId = useCallback(
     (id: string | null, opts?: { replace?: boolean }) => {
       setSearchParams(
@@ -2305,24 +2348,6 @@ export function ArchitectureCanvas({
     },
     [setSearchParams],
   )
-
-  const [showPlatformDrawer, setShowPlatformDrawer] = useState(false)
-  const [showLegend, setShowLegend] = useState(false)
-  const [showPlatformOnCanvas, setShowPlatformOnCanvas] = useState(false)
-  const [collapseBackbones, setCollapseBackbones] = useState(true)
-  const [hoveredBackboneId, setHoveredBackboneId] = useState<string | null>(null)
-  const [egoFocalId, setEgoFocalId] = useState<string | null>(null)
-  const [egoHops, setEgoHops] = useState<number>(1)
-  const [forceExpandAll, setForceExpandAll] = useState(false)
-  const [enabledEdgeKinds, setEnabledEdgeKinds] = useState<Record<ArchEdgeKind, boolean>>({
-    observed: true,
-    config: true,
-    inferred: true,
-  })
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
-  const [domainSearch, setDomainSearch] = useState('')
-  const preserveSelectionOnDomainSwitchRef = useRef(false)
 
   // Reset domain focus & ego state ONLY when namespace filter or confirmed cluster actually changes
   // (never on initial undefined -> real clusterKey load, so shared deep links ?domain=&archView= survive!).
@@ -2368,12 +2393,13 @@ export function ArchitectureCanvas({
 
   const derived = useMemo(() => {
     if (!graph) return null
+    if (graph === baseGraphRaw && baseDerived) return baseDerived
     return deriveArchView(graph, overrides, {
       focusedDomainId,
       enabledEdgeKinds,
       showPlatformNodes: showPlatformOnCanvas,
     })
-  }, [graph, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
+  }, [graph, baseGraphRaw, baseDerived, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
 
   const selectedNode = useMemo<ArchNode | null>(() => {
     if (!selectedNodeId) return null
@@ -2404,25 +2430,6 @@ export function ArchitectureCanvas({
 
   const effectiveDomainEdges = derived?.domainEdges ?? []
   const hasDomainEdges = effectiveDomainEdges.length > 0
-
-  const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
-    if (!derived) return 'graph'
-    if (focusedDomainId || namespaces.length === 1 || derived.domains.length <= 1) return 'graph'
-    if (derived.domains.length > 12 || derived.visibleNodes.length > 65) {
-      return hasDomainEdges && derived.domains.length <= 36 ? 'domainMap' : 'overview'
-    }
-    return 'graph'
-  }, [derived, focusedDomainId, namespaces.length, hasDomainEdges])
-
-  // Validate saved URL archView against current graph capabilities (e.g. if Overview
-  // has no cross-group links after edits or namespace narrowing, fall back cleanly).
-  const validatedDisplayModeOverride =
-    displayModeOverride === 'domainMap' && !hasDomainEdges ? null : displayModeOverride
-  // Never let a remembered ?lens= hijack large-cluster Overview / Groups autoDisplayMode;
-  // users can pick any lens from Overview or Groups to navigate explicitly into Diagram.
-  const displayMode = focusedDomainId
-    ? 'graph'
-    : (validatedDisplayModeOverride ?? autoDisplayMode)
 
   const overviewMapSelection = useMemo(() => {
     if (!derived) {
@@ -2528,7 +2535,7 @@ export function ArchitectureCanvas({
     () => [
       {
         value: 'structure',
-        label: 'Lens: Structure',
+        label: 'Structure',
         description: 'Default map of routes and links',
       },
       {
@@ -2559,10 +2566,20 @@ export function ArchitectureCanvas({
             signalsLoading:
               wantsSignals &&
               !graph.coverage?.signalsIncluded &&
-              (signalsFetching || archSignalsFeature.support === 'unknown' || !signalsError),
+              !signalsCheckFailed &&
+              (signalsFetching ||
+                (archSignalsFeature.support === 'unknown' && !signalsCheckFailed) ||
+                (archSignalsFeature.support === 'supported' && !signalsGraphRaw && !signalsError)),
             signalsSupported,
+            signalsCheckFailed,
             signalsError: Boolean(wantsSignals && signalsError && !graph.coverage?.signalsIncluded),
             scopeFiltered: graphView.egoActive || Boolean(focusedDomainId),
+            trafficActive: graph.trafficActive,
+            hiddenEdgeKinds: {
+              observed: !enabledEdgeKinds.observed,
+              config: !enabledEdgeKinds.config,
+              inferred: !enabledEdgeKinds.inferred,
+            },
           })
         : null,
     [
@@ -2575,9 +2592,14 @@ export function ArchitectureCanvas({
       focusedDomainId,
       wantsSignals,
       signalsFetching,
+      signalsGraphRaw,
       archSignalsFeature.support,
       signalsSupported,
+      signalsCheckFailed,
       signalsError,
+      enabledEdgeKinds.observed,
+      enabledEdgeKinds.config,
+      enabledEdgeKinds.inferred,
     ],
   )
 
@@ -3664,58 +3686,64 @@ export function ArchitectureCanvas({
                         <div className="text-[11px] text-theme-text-tertiary">
                           Upgrade Radar on this cluster to inspect Kubernetes NetworkPolicy coverage.
                         </div>
+                      ) : signalsCheckFailed ? (
+                        <div className="text-[11px] text-theme-text-tertiary">
+                          Couldn&apos;t verify Radar signal support. Refresh to try again.
+                        </div>
                       ) : !graph?.coverage?.signalsIncluded ? (
                         <div className="text-[11px] text-theme-text-tertiary">
                           {signalsFetching ? 'Loading NetworkPolicy signals…' : 'NetworkPolicy signals unavailable.'}
                         </div>
+                      ) : selectedNode.signals?.networkPolicy ? (
+                        (selectedNode.signals.networkPolicy.policyNames?.length ?? 0) > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] text-theme-text-secondary">
+                              {selectedNode.signals.networkPolicy.ingressIsolated &&
+                              selectedNode.signals.networkPolicy.egressIsolated
+                                ? 'Selected by core NetworkPolicy (Ingress and Egress policyTypes)'
+                                : selectedNode.signals.networkPolicy.ingressIsolated
+                                  ? 'Selected by core NetworkPolicy (Ingress policyType)'
+                                  : 'Selected by core NetworkPolicy (Egress policyType)'}
+                              {selectedNode.signals.networkPolicy.mixedReplicas
+                                ? ' — selection differs across replicas'
+                                : ''}
+                            </div>
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {selectedNode.signals.networkPolicy.policyNames!.map((npName) => (
+                                <button
+                                  key={npName}
+                                  type="button"
+                                  onClick={() =>
+                                    openResourceDrawer('NetworkPolicy', selectedNode.namespace, npName, 'networking.k8s.io')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-theme-surface border border-theme-border hover:border-skyhook-500/60 text-[10px] font-mono text-theme-text-primary transition-colors"
+                                >
+                                  {npName}
+                                  <ExternalLink className="w-2.5 h-2.5 text-theme-text-tertiary" />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
+                            No matching core Kubernetes NetworkPolicy on live pods.
+                          </div>
+                        )
+                      ) : selectedNode.signals?.hostNetwork ? (
+                        <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
+                          Uses hostNetwork — core Kubernetes NetworkPolicies do not apply to host-networked pods.
+                        </div>
                       ) : !graph?.coverage?.podsComplete ? (
                         <div className="text-[11px] text-theme-text-tertiary">
-                          Pod visibility is restricted or incomplete — NetworkPolicy and container posture signals are withheld.
+                          Pod visibility is restricted or incomplete — NetworkPolicy evaluation is unavailable for this workload.
                         </div>
                       ) : !graph?.coverage?.networkPoliciesComplete ? (
                         <div className="text-[11px] text-theme-text-tertiary">
                           NetworkPolicy visibility is restricted or still syncing for this scope.
                         </div>
-                      ) : selectedNode.signals?.hostNetwork && !selectedNode.signals?.networkPolicy ? (
-                        <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
-                          Uses hostNetwork — core Kubernetes NetworkPolicies do not apply to host-networked pods.
-                        </div>
-                      ) : !selectedNode.signals?.networkPolicy ? (
+                      ) : (
                         <div className="text-[11px] text-theme-text-tertiary">
                           No live non-hostNetwork pods to evaluate core NetworkPolicy selectors against.
-                        </div>
-                      ) : (selectedNode.signals.networkPolicy.policyNames?.length ?? 0) > 0 ? (
-                        <div className="space-y-1">
-                          <div className="text-[11px] text-theme-text-secondary">
-                            {selectedNode.signals.networkPolicy.ingressIsolated &&
-                            selectedNode.signals.networkPolicy.egressIsolated
-                              ? 'Selected by core NetworkPolicy (Ingress and Egress policyTypes)'
-                              : selectedNode.signals.networkPolicy.ingressIsolated
-                                ? 'Selected by core NetworkPolicy (Ingress policyType)'
-                                : 'Selected by core NetworkPolicy (Egress policyType)'}
-                            {selectedNode.signals.networkPolicy.mixedReplicas
-                              ? ' — selection differs across replicas'
-                              : ''}
-                          </div>
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {selectedNode.signals.networkPolicy.policyNames!.map((npName) => (
-                              <button
-                                key={npName}
-                                type="button"
-                                onClick={() =>
-                                  openResourceDrawer('NetworkPolicy', selectedNode.namespace, npName, 'networking.k8s.io')
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-theme-surface border border-theme-border hover:border-skyhook-500/60 text-[10px] font-mono text-theme-text-primary transition-colors"
-                              >
-                                {npName}
-                                <ExternalLink className="w-2.5 h-2.5 text-theme-text-tertiary" />
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className={clsx('text-[11px]', toneTextClass('degraded'))}>
-                          No matching core Kubernetes NetworkPolicy on live pods.
                         </div>
                       )}
                       {graph?.coverage?.cniPoliciesPresent && (
@@ -4056,7 +4084,11 @@ export function ArchitectureCanvas({
                     </div>
                   ) : activeLens === 'traffic' ? (
                     <div className="rounded-lg bg-theme-well border border-theme-border p-2.5 text-[11px] text-theme-text-tertiary">
-                      Not observed in this live traffic window (known from cluster config or inference).
+                      {graph?.coverage?.trafficStatus === 'not_connected'
+                        ? 'No live traffic source is connected (known from cluster config or inference).'
+                        : graph?.coverage?.trafficStatus === 'error'
+                          ? 'Live traffic query failed — retry to inspect flow metrics for this link.'
+                          : 'Not observed in this live traffic window (known from cluster config or inference).'}
                     </div>
                   ) : null}
                   {selectedEdge.via && selectedEdge.via.length > 0 && (

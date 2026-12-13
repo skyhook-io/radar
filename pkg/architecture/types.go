@@ -161,6 +161,7 @@ type Edge struct {
 	Via              []string             `json:"via,omitempty"`
 	Contracted       bool                 `json:"contracted,omitempty"`
 	DirectionUnknown bool                 `json:"directionUnknown,omitempty"`
+	RouteRejected    bool                 `json:"routeRejected,omitempty"`
 	Observed         *ObservedEdgeMetrics `json:"observed,omitempty"`
 }
 
@@ -312,16 +313,17 @@ type WorkloadInput struct {
 }
 
 type ContainerInput struct {
-	Name              string
-	Image             string
-	IsSidecar         bool
-	IsInit            bool
-	Ports             []int
-	Env               []EnvInput
-	EnvFromConfigMaps []string
-	EnvFromSecrets    []string
-	Command           []string
-	Args              []string
+	Name                     string
+	Image                    string
+	IsSidecar                bool
+	IsInit                   bool
+	Ports                    []int
+	Env                      []EnvInput
+	EnvFromConfigMaps        []string
+	EnvFromConfigMapPrefixes map[string]string
+	EnvFromSecrets           []string
+	Command                  []string
+	Args                     []string
 }
 
 type EnvInput struct {
@@ -378,6 +380,7 @@ type EntryInput struct {
 	Hosts     []string
 	Targets   []EntryTarget
 	Status    string
+	Rejected  bool // True when gateway/route controller reported Accepted=False or ResolvedRefs=False
 	Labels    map[string]string
 }
 

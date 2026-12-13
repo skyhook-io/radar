@@ -94,6 +94,7 @@ export interface ArchEdge {
   via?: string[]
   contracted?: boolean
   directionUnknown?: boolean
+  routeRejected?: boolean
   observed?: ArchObservedMetrics
 }
 
