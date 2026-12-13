@@ -200,7 +200,7 @@ func TestValidateParametersAllActions(t *testing.T) {
 					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2","name":"app"}]}`,
 					`{"updates":[{"type":"container","name":"app","image":"a:1"},{"type":"container","name":"app","image":"a:2"}]}`,
 					`{"updates":[{"type":"container","name":"` + strings.Repeat("a", 64) + `","image":"a:1"}]}`,
-					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 533) + `"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 513) + `"}]}`,
 					`{"updates":[{"type":"container","name":"app","image":"a:1"}]} trailing`,
 				} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
