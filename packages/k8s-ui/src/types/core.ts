@@ -1470,9 +1470,6 @@ export interface HelmInventory {
   // turned off, not because the caller was refused; storageDenied is then
   // every namespace. Older Radars never send it.
   storageNotCollected?: boolean
-  // True when no namespace's Helm storage was read, though storageDenied can
-  // still name the namespaces. Older Radars never send it.
-  storageReadNowhere?: boolean
   objectCoverage?: SearchCoverage
 }
 

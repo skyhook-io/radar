@@ -7082,16 +7082,21 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 // `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
 // otherwise stops polling, and a release can fail or its workloads break or
 // recover while it's on screen.
+// HelmInventory as the k8s-ui peer floor declares it, plus what newer Radars send.
+// storageReadNowhere: no namespace's Helm storage was read, though storageDenied
+// can still name the namespaces.
+export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
+
 export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
   const hasInventory = support === "supported";
-  return useQuery<HelmInventory>({
+  return useQuery<HelmInventoryResponse>({
     queryKey: ["helm-releases", namespaces, hasInventory],
     queryFn: async () =>
       hasInventory
-        ? fetchJSON<HelmInventory>(`/helm/inventory${params}`)
+        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds

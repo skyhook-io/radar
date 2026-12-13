@@ -90,6 +90,14 @@ describe('areas Radar could read nothing of', () => {
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(text).not.toContain('still searching')
     expect(text).toContain('couldn’t search every object')
+    expect(text).toContain('Radar may not list it')
+  })
+
+  it('names a failed object read instead of saying the search is running', async () => {
+    inventory.value = { releases: [], observed: [], storageDenied: { extent: 'all' }, objectCoverage: { status: 'partial', gaps: [{ code: 'user_permission_check_failed', action: 'retry' }] } }
+    const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
+    expect(text).not.toContain('still searching')
+    expect(text).toContain('your access couldn')
     expect(host.querySelector('button')).not.toBeNull()
   })
 

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { isProblematicEvent } from '../../utils/resource-hierarchy'
@@ -265,8 +266,10 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   // namespaces all named among the refused. A partial gap keeps its names.
   const unreadEverywhere = !!inventory?.storageReadNowhere || storageUnread?.extent === 'all' || (namespaces.length > 0 && namespaces.every((ns) => storageUnread?.names?.includes(ns)))
   const denied = noneFound && unreadEverywhere && !inventoryFailed && inventory.objectCoverage?.status === 'complete'
-  // A gap that a retry or a wait can close means the search is still running; any other gap stays until something changes.
-  const searching = !!inventory?.objectCoverage?.gaps?.some((gap) => gap.action === 'retry' || gap.action === 'wait')
+  // Still running only while a kind is loading or Radar is connecting; any other gap is a reason to name.
+  const gaps = inventory?.objectCoverage?.gaps ?? []
+  const searching = gaps.some((gap) => gap.code === 'kind_sync_pending' || gap.code === 'cluster_connecting')
+  const searchGaps = [...new Set(gaps.map((gap) => gapReasonText(gap.code)))].join('; ')
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
   // An older Radar, with no inventory, answers a denied release read with this
@@ -288,7 +291,7 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   if (noneFound && unreadEverywhere) {
     return (
       <HomeCard title="Helm" art="helm" tone="quiet" status="Couldn't check" partial={searching ? 'the label search isn’t finished' : 'some objects weren’t searched'} onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : 'Radar couldn’t search every object you can read for Helm’s labels'}, so this isn’t a health verdict.</div>
+        <div className="text-xs text-theme-text-secondary">{recordsWhy}. {searching ? 'Radar is still searching the objects you can read for Helm’s labels' : `Radar couldn’t search every object you can read for Helm’s labels${searchGaps ? ` (${searchGaps})` : ''}`}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
