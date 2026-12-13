@@ -522,19 +522,40 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 		t.Fatalf("template Merge should emit both template and spec.data keys, got target=%q keys=%v ok=%v", target, keys, ok)
 	}
 
-	// knativeServingRevisionServices extracts active <rev>-private services (never the ExternalName Service).
+	esMetaOnly := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "labeled"},
+			"spec": map[string]any{
+				"target": map[string]any{
+					"template": map[string]any{
+						"type": "Opaque",
+						"metadata": map[string]any{
+							"labels": map[string]any{"app": "api"},
+						},
+					},
+				},
+				"data": []any{map[string]any{"secretKey": "OPENAI_API_KEY"}},
+			},
+		},
+	}
+	if target, keys, ok := extractExternalSecretOutputKeys(esMetaOnly); !ok || target != "labeled" || len(keys) != 1 || keys[0] != "OPENAI_API_KEY" {
+		t.Fatalf("metadata-only template must preserve spec.data keys, got target=%q keys=%v ok=%v", target, keys, ok)
+	}
+
+	// knativeServingRevisionServices extracts active <rev>-private services and skips 0%-traffic candidates.
 	ksvc := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": map[string]any{"name": "greeter", "namespace": "events"},
 			"status": map[string]any{
 				"traffic": []any{
-					map[string]any{"revisionName": "greeter-00001"},
+					map[string]any{"revisionName": "greeter-00001", "percent": int64(100)},
+					map[string]any{"revisionName": "greeter-00002", "percent": int64(0)},
 				},
 			},
 		},
 	}
 	if revs := knativeServingRevisionServices(ksvc); len(revs) != 1 || revs[0] != "greeter-00001-private" {
-		t.Fatalf("expected greeter-00001-private, got %v", revs)
+		t.Fatalf("expected only 100%%-traffic greeter-00001-private (skipping 0%% candidate), got %v", revs)
 	}
 
 	// convertContainer preserves EnvFrom prefixes for both ConfigMaps and Secrets.

@@ -1029,11 +1029,42 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 				Status:          "degraded",
 				Containers:      []ContainerInput{{Name: "es", Image: "docker.elastic.co/elasticsearch/elasticsearch:8.12"}},
 			},
+			// Owned helper Deployment under the Elasticsearch CR must NOT inflate StatefulSet replica counts.
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "logs-helper",
+				OwnerGroup:      "elasticsearch.k8s.elastic.co",
+				OwnerKind:       "Elasticsearch",
+				OwnerName:       "logs",
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "helper", Image: "acme/helper:v1"}},
+			},
+			// Unrelated Deployment owned by another controller sharing a Strimzi-style name must NOT be absorbed.
+			{
+				Kind:            "Deployment",
+				Namespace:       "events",
+				Name:            "stream-kafka",
+				OwnerGroup:      "apps.acme.io",
+				OwnerKind:       "CustomApp",
+				OwnerName:       "my-app",
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/kafka-bridge:v1"}},
+			},
 		},
 		OperatorCRs: []OperatorCRInput{
 			{
 				Group: "eventing.knative.dev", Kind: "Broker", Namespace: "events", Name: "default",
 				Tech: "queue", Status: "healthy",
+			},
+			{
+				Group: "kafka.strimzi.io", Kind: "Kafka", Namespace: "events", Name: "stream",
+				Tech: "kafka", Status: "healthy",
+				AssociatedNames: []string{"stream-kafka"},
 			},
 			{
 				Group: "rabbitmq.com", Kind: "RabbitmqCluster", Namespace: "events", Name: "orders-mq",
@@ -1121,13 +1152,15 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 	if e := findEdge(g, "producer", "AWS SQS"); e != nil {
 		t.Fatalf("explicit localstack SQS_QUEUE_URL must shadow ExternalSecret prefix+QUEUE_URL, got %+v", e)
 	}
-	var prod, unrelatedServer, esNode *Node
+	var prod, unrelatedServer, unrelatedKafkaBridge, esNode *Node
 	for i := range g.Nodes {
 		switch g.Nodes[i].Name {
 		case "producer":
 			prod = &g.Nodes[i]
 		case "orders-mq-server":
 			unrelatedServer = &g.Nodes[i]
+		case "stream-kafka":
+			unrelatedKafkaBridge = &g.Nodes[i]
 		case "logs":
 			esNode = &g.Nodes[i]
 		}
@@ -1138,8 +1171,11 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 	if unrelatedServer == nil {
 		t.Fatalf("unrelated Deployment/orders-mq-server must remain an independent node and not be absorbed by RabbitmqCluster/orders-mq")
 	}
+	if unrelatedKafkaBridge == nil {
+		t.Fatalf("unrelated Deployment/stream-kafka owned by CustomApp must not be absorbed by Strimzi Kafka/stream")
+	}
 	if esNode == nil || esNode.ReadyReplicas != 2 || esNode.DesiredReplicas != 3 {
-		t.Fatalf("expected Elasticsearch CR node to roll up real observed 2/3 replicas from owned StatefulSet, got %+v", esNode)
+		t.Fatalf("expected Elasticsearch CR node to roll up ONLY StatefulSet 2/3 replicas (not helper Deployment), got %+v", esNode)
 	}
 }
 

@@ -471,7 +471,7 @@ func Build(snap Snapshot) *Graph {
 		}
 		// Fold workloads owned by an operator CR (or associated CNPG pooler / Strimzi workload) into the CR node,
 		// transferring all selector-matched Services so custom Services targeting owned StatefulSets stay wired.
-		foldIntoCR := func(crNodeID string) bool {
+		foldIntoCR := func(crNodeID string, rollupStatefulReplicas bool) bool {
 			crNode := nodesByID[crNodeID]
 			if crNode == nil {
 				return false
@@ -490,7 +490,9 @@ func Build(snap Snapshot) *Graph {
 				svcKey := svc.Namespace + "/" + svc.Name
 				serviceToNodes[svcKey] = appendUnique(serviceToNodes[svcKey], crNodeID)
 			}
-			if !crHasObservedReplicas[crNodeID] && w.DesiredReplicas > 0 {
+			// Only roll up observed replicas from owned StatefulSets (not helper Deployments like
+			// Strimzi entity-operator, RedisFailover sentinel rfs-*, or CNPG PgBouncer poolers).
+			if rollupStatefulReplicas && !crHasObservedReplicas[crNodeID] && w.Kind == "StatefulSet" && w.DesiredReplicas > 0 {
 				crNode.ReadyReplicas += w.ReadyReplicas
 				crNode.DesiredReplicas += w.DesiredReplicas
 			}
@@ -498,15 +500,23 @@ func Build(snap Snapshot) *Graph {
 			collapsedCount++
 			return true
 		}
-		if crNodeID, ok := collapsedWorkloadKeys[w.Namespace+"/"+w.Name]; ok {
-			foldIntoCR(crNodeID)
-			continue
-		}
+		// 1. Check exact controller OwnerReference (group + kind + ns + name) FIRST.
 		if w.OwnerKind != "" && w.OwnerName != "" {
 			if crNodeID := crByGKN[w.OwnerGroup+"/"+w.OwnerKind+"/"+w.Namespace+"/"+w.OwnerName]; crNodeID != "" {
-				if foldIntoCR(crNodeID) {
+				if foldIntoCR(crNodeID, true) {
 					continue
 				}
+			}
+		}
+		// 2. Fallback to operator AssociatedNames (CNPG Pooler / Strimzi) ONLY when the workload
+		// is not owned by an unrelated controller (allow unowned or CNPG Pooler / Strimzi owners).
+		if crNodeID, ok := collapsedWorkloadKeys[w.Namespace+"/"+w.Name]; ok {
+			ownedByUnrelated := w.OwnerKind != "" &&
+				w.OwnerKind != "Pooler" &&
+				w.OwnerGroup != "postgresql.cnpg.io" &&
+				w.OwnerGroup != "kafka.strimzi.io"
+			if !ownedByUnrelated && foldIntoCR(crNodeID, false) {
+				continue
 			}
 		}
 

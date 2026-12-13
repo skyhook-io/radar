@@ -542,6 +542,9 @@ func knativeServingRevisionServices(ksvc *unstructured.Unstructured) []string {
 				continue
 			}
 			rev, _, _ := unstructured.NestedString(tm, "revisionName")
+			if pct, hasPct, _ := unstructured.NestedInt64(tm, "percent"); hasPct && pct <= 0 {
+				continue
+			}
 			if rev != "" && !seenRev[rev] {
 				seenRev[rev] = true
 				svcs = append(svcs, rev+"-private")
@@ -915,7 +918,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			}
 			replicas, _, _ := unstructured.NestedInt64(k.Object, "spec", "kafka", "replicas")
 			status := "neutral"
-			readyInst := 0
+			var inst, readyInst int
 			if conds, ok, _ := unstructured.NestedSlice(k.Object, "status", "conditions"); ok {
 				for _, rawC := range conds {
 					cm, ok := rawC.(map[string]any)
@@ -927,7 +930,10 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 					if ctype == "Ready" {
 						if cstatus == "True" {
 							status = "healthy"
-							readyInst = int(replicas)
+							if replicas > 0 {
+								inst = int(replicas)
+								readyInst = int(replicas)
+							}
 						} else if cstatus == "False" {
 							status = "degraded"
 						}
@@ -943,7 +949,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Namespace:      k.GetNamespace(),
 				Name:           k.GetName(),
 				Tech:           "kafka",
-				Instances:      int(replicas),
+				Instances:      inst,
 				ReadyInstances: readyInst,
 				Status:         status,
 				Labels:         k.GetLabels(),
@@ -966,13 +972,11 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 	// (including OwnerGroup) in builder.go, which also supplies real observed replica counts when
 	// the CR itself does not expose a direct ready-replica field.
 	type genericDataOp struct {
-		group       string
-		kind        string
-		tech        string
-		replicaPath []string
-		readyPath   []string
-		svcSuffix   []string
-		svcPrefix   []string
+		group     string
+		kind      string
+		tech      string
+		svcSuffix []string
+		svcPrefix []string
 	}
 	extraOps := []genericDataOp{
 		{
@@ -981,9 +985,9 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 		},
 		{
 			group: "mongodbcommunity.mongodb.com", kind: "MongoDBCommunity", tech: "mongodb",
-			replicaPath: []string{"spec", "members"},
-			readyPath:   []string{"status", "currentMongoDBMembers"},
-			svcSuffix:   []string{"-svc"},
+			// currentMongoDBMembers is a membership count, not pod readiness; leave CR counts at 0
+			// so builder.go rolls up real ReadyReplicas/DesiredReplicas from the owned StatefulSet.
+			svcSuffix: []string{"-svc"},
 		},
 		{
 			group: "redis.redis.opstreelabs.in", kind: "Redis", tech: "redis",
@@ -1017,18 +1021,8 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			if !nsAllowed(allowedNS, ns) {
 				continue
 			}
-			var inst, readyInst int64
-			// Only populate CR-level replica fractions when BOTH desired and observed ready counts
-			// are actually reported on the CR; otherwise leave at 0 so builder.go rolls up real
-			// observed replicas from owned StatefulSets without fabricating 0/N or N/N.
-			if len(op.replicaPath) > 0 && len(op.readyPath) > 0 {
-				if desiredVal, okD, _ := unstructured.NestedInt64(item.Object, op.replicaPath...); okD && desiredVal > 0 {
-					if readyVal, okR, _ := unstructured.NestedInt64(item.Object, op.readyPath...); okR {
-						inst = desiredVal
-						readyInst = readyVal
-					}
-				}
-			}
+			// Real observed ready/desired counts are rolled up from owned StatefulSets in builder.go
+			// rather than guessing from CR spec fields or boolean conditions.
 			status := readyConditionStatus(item)
 			managedBy, mKind, mName := extractManagedBy(item)
 			name := item.GetName()
@@ -1045,8 +1039,6 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Namespace:          ns,
 				Name:               name,
 				Tech:               op.tech,
-				Instances:          int(inst),
-				ReadyInstances:     int(readyInst),
 				Status:             status,
 				Labels:             item.GetLabels(),
 				Annotations:        item.GetAnnotations(),
@@ -1236,7 +1228,9 @@ func collectKnativeEventing(
 	// SinkBindings targeting serving.knative.dev/Service wire directly to the active revision
 	// workload rather than the public ExternalName Service (kourier-internal / knative-local-gateway).
 	ksvcRevs := make(map[string][]string)
-	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err == nil {
+	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err != nil {
+		noteDynamicReadError("Service", err, snap)
+	} else {
 		for _, ksvc := range ksvcs {
 			ns := ksvc.GetNamespace()
 			if !nsAllowed(allowedNS, ns) {
@@ -1415,7 +1409,20 @@ func extractExternalSecretOutputKeys(es *unstructured.Unstructured) (targetName 
 	}
 	tmpl, hasTemplate, _ := unstructured.NestedMap(es.Object, "spec", "target", "template")
 	mergePolicy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "template", "mergePolicy")
-	includeSpecData := !hasTemplate || strings.EqualFold(strings.TrimSpace(mergePolicy), "Merge")
+	var tmplData map[string]any
+	var hasTmplData, hasTmplFrom bool
+	if hasTemplate && tmpl != nil {
+		if td, okD, _ := unstructured.NestedMap(es.Object, "spec", "target", "template", "data"); okD && len(td) > 0 {
+			tmplData = td
+			hasTmplData = true
+		}
+		if tf, okF, _ := unstructured.NestedSlice(es.Object, "spec", "target", "template", "templateFrom"); okF && len(tf) > 0 {
+			hasTmplFrom = true
+		}
+	}
+	// Per ESO controller semantics, when a template only sets metadata/type (both template.data
+	// and templateFrom are empty), spec.data[].secretKey are preserved even under Replace.
+	includeSpecData := !hasTemplate || (!hasTmplData && !hasTmplFrom) || strings.EqualFold(strings.TrimSpace(mergePolicy), "Merge")
 
 	seen := map[string]bool{}
 	addKey := func(k string) {
@@ -1425,12 +1432,8 @@ func extractExternalSecretOutputKeys(es *unstructured.Unstructured) (targetName 
 			keys = append(keys, k)
 		}
 	}
-	if hasTemplate && tmpl != nil {
-		if tmplData, okD, _ := unstructured.NestedMap(es.Object, "spec", "target", "template", "data"); okD {
-			for k := range tmplData {
-				addKey(k)
-			}
-		}
+	for k := range tmplData {
+		addKey(k)
 	}
 	if includeSpecData {
 		if rawData, okD, _ := unstructured.NestedSlice(es.Object, "spec", "data"); okD {
