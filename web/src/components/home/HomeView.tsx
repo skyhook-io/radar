@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useCloudConnectSelf, useDashboard, useHelmInventory, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
+import { useCloudConnectSelf, useDashboard, useIssues, usePrefetchHelmInventory, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
 import type { ExtendedMainView, SelectedResource } from '../../types'
@@ -77,9 +77,9 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
     && !!versionInfo?.updateAvailable
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
-  // Started beside the dashboard rather than when the Helm card mounts after it;
-  // the card reads the same query.
-  useHelmInventory(namespaces, { poll: true })
+  // One read started beside the dashboard rather than when the Helm card mounts
+  // after it; the card reads and polls the same query, and nothing polls without it.
+  usePrefetchHelmInventory(namespaces)
   const upgradeImpact = checksDisabled ? undefined : onNavigateToUpgradeImpact
 
   if (isLoading) {

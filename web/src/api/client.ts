@@ -7087,24 +7087,43 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 // can still name the namespaces.
 export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
 
-export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
+function helmInventoryQuery(namespaces: string[], hasInventory: boolean) {
   const params = helmNamespaceParams(namespaces);
-  const { isPending: capabilitiesPending } = useCapabilities();
-  const { support } = useRadarFeature("helmInventory");
-  const hasInventory = support === "supported";
-  return useQuery<HelmInventoryResponse>({
+  return {
     queryKey: ["helm-releases", namespaces, hasInventory],
-    queryFn: async () =>
+    queryFn: async (): Promise<HelmInventoryResponse> =>
       hasInventory
         ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
-    enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
+  };
+}
+
+export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
+  const { isPending: capabilitiesPending } = useCapabilities();
+  const { support } = useRadarFeature("helmInventory");
+  return useQuery<HelmInventoryResponse>({
+    ...helmInventoryQuery(namespaces, support === "supported"),
+    enabled: !capabilitiesPending,
     refetchInterval: (query) =>
       options?.poll
         ? HELM_HOME_REFRESH_INTERVAL_MS
         : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
+}
+
+// Starts one inventory read without observing it, so a page can begin the read
+// before the view that shows it mounts; that view's own observer polls.
+export function usePrefetchHelmInventory(namespaces: string[]) {
+  const queryClient = useQueryClient();
+  const { isPending: capabilitiesPending } = useCapabilities();
+  const { support } = useRadarFeature("helmInventory");
+  const hasInventory = support === "supported";
+  const key = JSON.stringify(namespaces);
+  useEffect(() => {
+    if (capabilitiesPending) return;
+    void queryClient.prefetchQuery(helmInventoryQuery(JSON.parse(key) as string[], hasInventory));
+  }, [queryClient, capabilitiesPending, hasInventory, key]);
 }
 
 // Kubernetes refused the caller's own read of Helm's storage. Other 403s on the
