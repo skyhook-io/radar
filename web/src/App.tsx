@@ -2552,7 +2552,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <TimelineView
             namespaces={namespaces}
             onResourceClick={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
@@ -2680,7 +2680,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'workload' && (
           <WorkloadViewRoute
             onNavigateToResource={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
           />
         )}
