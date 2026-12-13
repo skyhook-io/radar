@@ -42,11 +42,13 @@ describe('areas Radar could read nothing of', () => {
     expect(text).toBe('Not readable here: Helm.')
   })
 
-  it('names Helm in one line when an older Radar refuses the release list', async () => {
+  it('keeps a card with the reason when an older Radar refuses the release list', async () => {
     const { ApiError } = await import('../../api/client')
     inventory.error = new ApiError('insufficient permissions to list Helm releases', 403)
     const text = await renderInLine(<HelmCard namespaces={[]} onNavigate={() => {}} />)
-    expect(text).toBe('Not readable here: Helm.')
+    // An older Radar sends this for its own refusals too, so it isn't folded away.
+    expect(text).not.toContain('Not readable here')
+    expect(text).toContain('insufficient permissions to list Helm releases')
   })
 
   it('treats any other 403, such as a refused sign-in, as a failed read with its reason', async () => {

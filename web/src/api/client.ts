@@ -7107,6 +7107,9 @@ export function useHelmInventory(namespaces: string[] = [], options?: { poll?: b
   return useQuery<HelmInventoryResponse>({
     ...helmInventoryQuery(namespaces, support === "supported"),
     enabled: !capabilitiesPending,
+    // Home's card mounts after an early read of the same query; if that read
+    // already failed, the card waits for its next poll rather than reading again.
+    retryOnMount: !options?.poll,
     refetchInterval: (query) =>
       options?.poll
         ? HELM_HOME_REFRESH_INTERVAL_MS

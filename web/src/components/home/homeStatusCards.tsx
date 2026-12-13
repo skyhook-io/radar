@@ -17,7 +17,6 @@ import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
 import {
-  isForbiddenError,
   useHelmInventory,
   useOpenCostSummary,
   useRadarFeature,
@@ -274,15 +273,9 @@ export function HelmCard({ namespaces, onNavigate }: { namespaces: string[]; onN
   const searchGaps = [...new Set(gaps.filter((gap) => !loading(gap.code)).map((gap) => gapReasonText(gap.code)))].join('; ')
   // Radar's own Secret collection is off: no one's access is at fault.
   const recordsWhy = inventory?.storageNotCollected ? 'Radar doesn’t collect Secrets here, so Helm’s release records aren’t read' : 'Helm keeps its release records in Secrets, which can’t be read here'
-  // An older Radar, with no inventory, answers a denied release read with this
-  // 403 and searches no objects. Any other 403, such as a refused sign-in, is a
-  // failed read with its reason.
-  const legacyDenied = !inventory && isForbiddenError(inventoryError) && inventoryError?.message === 'insufficient permissions to list Helm releases'
-  const inLine = useUnreadArea(
-    denied ? { title: 'Helm', why: `${recordsWhy}, and no object Radar searched carries Helm’s release labels.` }
-      : legacyDenied ? { title: 'Helm', why: 'Helm keeps its release records in Secrets, which can’t be read here.' }
-        : undefined,
-  )
+  // Any failed read, including an older Radar's 403, which can't tell the
+  // caller's refusal from Radar's own, keeps a card with its reason.
+  const inLine = useUnreadArea(denied ? { title: 'Helm', why: `${recordsWhy}, and no object Radar searched carries Helm’s release labels.` } : undefined)
   if (inLine) return null
   const reason = inventoryError instanceof Error ? inventoryError.message : undefined
   if (!inventory) return inventoryFailed ? <UncheckedCard failed reason={reason} title="Helm" art="helm" what="Helm releases" onNavigate={onNavigate} /> : null

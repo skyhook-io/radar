@@ -154,4 +154,32 @@ describe('usePrefetchHelmInventory', () => {
     await act(async () => { root!.render(<QueryClientProvider client={client}><Probe namespaces={['team-b']} /></QueryClientProvider>) })
     await vi.waitFor(() => expect(signals['team-a']?.aborted).toBe(true))
   })
+
+  it('leaves a failed early read for Home’s card to retry at its next poll, not on mount', async () => {
+    const paths: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://radar.test').pathname
+      paths.push(path)
+      if (path.endsWith('/capabilities')) return json(200, { features: { helmInventory: true } })
+      return json(500, { error: 'boom' })
+    }))
+    const seen: { failed?: boolean } = {}
+    function Early() {
+      usePrefetchHelmInventory([])
+      return null
+    }
+    function Card() {
+      seen.failed = useHelmInventory([], { poll: true }).isError
+      return null
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    root = createRoot(document.createElement('div'))
+    const inventoryReads = () => paths.filter((p) => p.endsWith('/helm/inventory')).length
+    await act(async () => { root!.render(<QueryClientProvider client={client}><Early /></QueryClientProvider>) })
+    await vi.waitFor(() => expect(client.getQueryState(['helm-releases', [], true])?.status).toBe('error'))
+    await act(async () => { root!.render(<QueryClientProvider client={client}><Early /><Card /></QueryClientProvider>) })
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    expect(seen.failed).toBe(true)
+    expect(inventoryReads()).toBe(1)
+  })
 })
