@@ -61,16 +61,21 @@ func registerRoutingActions(e *Engine) error {
 				return nil, ErrActionNotApplicable("A nonempty selector or Pod template label set is required", err)
 			}
 			inputs := map[string]any{"before": before}
+			old, exists := before[params.Key]
+			noop := exists && old == params.Value
+			var warnings []pkgactions.Warning
 			var detail any
 			summary := fmt.Sprintf("Set %s=%q on %s %s/%s.", params.Key, params.Value, def.Key.Kind, ns, name)
-			if service {
+			if noop {
+				summary = "The label already has the requested value."
+			} else if service {
 				var impact *ServiceRoutingImpact
 				impact, err = previewServiceRouting(ctx, call.Client, live, params.Key, params.Value)
 				if err == nil {
 					detail = impact
-					inputs["current"] = impact.CurrentReadyPods.members
-					inputs["proposed"] = impact.ProposedReadyPods.members
-					inputs["published"] = impact.PublishedReadyPods.members
+					inputs["current"] = impact.CurrentReadyPods.ready
+					inputs["proposed"] = impact.ProposedReadyPods.ready
+					// EndpointSlices can lag. Bind the live Ready Pod UIDs, not the last publication.
 					inputs["spec"] = live.Object["spec"]
 					summary += fmt.Sprintf(" Ready Pods matching the selector change from %d to %d (%d added, %d removed). EndpointSlices currently publish %d ready Pods. Proposed sample includes %s.", impact.CurrentReadyPods.Count, impact.ProposedReadyPods.Count, impact.AddedReadyPods.Count, impact.RemovedReadyPods.Count, impact.PublishedReadyPods.Count, strings.Join(impact.ProposedReadyPods.Names, ", "))
 				}
@@ -82,7 +87,7 @@ func registerRoutingActions(e *Engine) error {
 					inputs["services"] = impact.binding
 					summary += fmt.Sprintf(" %d Service selectors keep matching. %d start matching.", len(impact.ExistingServiceSelectors), len(impact.NewServiceSelectors))
 					if n := len(impact.NewServiceSelectors); n > 0 {
-						summary += " Newly matched Services include " + strings.Join(impact.NewServiceSelectors[:min(n, 10)], ", ") + "."
+						warnings = append(warnings, pkgactions.Warning{Code: "new_service_matches", Severity: pkgactions.WarningSeverityWarn, Message: fmt.Sprintf("%d additional Services may send traffic to these Pods, including %s.", n, strings.Join(impact.NewServiceSelectors[:min(n, 10)], ", "))})
 					}
 					inputs["podTemplateHash"], err = hashPodTemplate(live.Object, formatTargetDesc(def.Key.Kind, ns, name), "spec", "template")
 				}
@@ -96,8 +101,7 @@ func registerRoutingActions(e *Engine) error {
 			}
 			target := pkgactions.ResolvedTarget{Namespace: ns, Name: name, UID: uid, APIVersion: api}
 			ref := targetObjectRef(api, def.Key.Kind, ns, name, uid)
-			old, exists := before[params.Key]
-			noop := exists && old == params.Value
+
 			var previous any
 			if exists {
 				previous = old
@@ -109,11 +113,8 @@ func registerRoutingActions(e *Engine) error {
 			}
 			after := maps.Clone(before)
 			after[params.Key] = params.Value
-			var warnings []pkgactions.Warning
-			if noop {
-				summary = "The label already has the requested value."
-			} else {
-				warnings = []pkgactions.Warning{{Code: "routing_change", Severity: pkgactions.WarningSeverityWarn, Message: warning}}
+			if !noop {
+				warnings = append(warnings, pkgactions.Warning{Code: "routing_change", Severity: pkgactions.WarningSeverityWarn, Message: warning})
 			}
 			return &PreparedAction{
 				Target: target, Summary: summary,
@@ -166,10 +167,9 @@ const (
 // which Ready Pods match the old and new selectors. Endpoints can lag behind
 // Pod readiness, and numeric equality does not mean every port has a backend.
 type RoutingPodSample struct {
-	Count   int      `json:"count"`
-	Names   []string `json:"names"`
-	members []string
-	ready   map[string]string
+	Count int      `json:"count"`
+	Names []string `json:"names"`
+	ready map[string]string
 }
 
 // ServiceRoutingImpact holds the pre-write routing evidence returned for
@@ -287,25 +287,19 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, obj *u
 		return nil, err
 	}
 	ready := map[string]string{}
-	var published []string
+	published := 0
 	for i := range list.Items {
 		var es discoveryv1.EndpointSlice
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &es); err != nil {
 			return nil, err
 		}
-		if len(published)+len(es.Endpoints) > routingEvidenceLimit {
+		published += len(es.Endpoints)
+		if published > routingEvidenceLimit {
 			return nil, fmt.Errorf("%w: more than %d published endpoints", errRoutingIncomplete, routingEvidenceLimit)
 		}
 		for _, endpoint := range es.Endpoints {
 			ref := endpoint.TargetRef
 			isReady := (endpoint.Conditions.Ready == nil || *endpoint.Conditions.Ready) && (endpoint.Conditions.Terminating == nil || !*endpoint.Conditions.Terminating)
-			target := ""
-			if ref != nil {
-				target = fmt.Sprintf("%s/%s/%s/%s", ref.Kind, ref.Namespace, ref.Name, ref.UID)
-			}
-			addresses := slices.Clone(endpoint.Addresses)
-			sort.Strings(addresses)
-			published = append(published, fmt.Sprintf("%s:%t:%s", target, isReady, strings.Join(addresses, ",")))
 			if ref == nil || ref.Kind != "Pod" || (ref.Namespace != "" && ref.Namespace != ns) || ref.Name == "" || !isReady {
 				impact.PublishedOtherEndpointEntries++
 				continue
@@ -317,7 +311,7 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, obj *u
 			ready[identity] = ref.Name
 		}
 	}
-	impact.PublishedReadyPods = sampleRoutingPods(ready, published)
+	impact.PublishedReadyPods = sampleRoutingPods(ready)
 	return impact, nil
 }
 
@@ -327,7 +321,6 @@ func routingReadyPods(ctx context.Context, client dynamic.Interface, namespace s
 		return RoutingPodSample{}, err
 	}
 	ready := map[string]string{}
-	var members []string
 
 	for i := range list.Items {
 		var pod corev1.Pod
@@ -338,9 +331,6 @@ func routingReadyPods(ctx context.Context, client dynamic.Interface, namespace s
 			return RoutingPodSample{}, fmt.Errorf("%w: Pod %s has no UID", errRoutingIncomplete, pod.Name)
 		}
 		isReady := pod.DeletionTimestamp == nil && pod.Status.Phase == corev1.PodRunning && pod.Status.PodIP != "" && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue })
-		if isReady {
-			members = append(members, fmt.Sprintf("%s/%s:%t:%s", pod.Name, pod.UID, isReady, pod.Status.PodIP))
-		}
 		if !isReady {
 			continue
 		}
@@ -351,7 +341,7 @@ func routingReadyPods(ctx context.Context, client dynamic.Interface, namespace s
 			}
 		}
 	}
-	return sampleRoutingPods(ready, members), nil
+	return sampleRoutingPods(ready), nil
 }
 
 func listRoutingEvidence(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, ns string, selector labels.Set) (*unstructured.UnstructuredList, error) {
@@ -369,14 +359,14 @@ func listRoutingEvidence(ctx context.Context, client dynamic.Interface, gvr sche
 	return list, nil
 }
 
-func sampleRoutingPods(pods map[string]string, members []string) RoutingPodSample {
+func sampleRoutingPods(pods map[string]string) RoutingPodSample {
 	names := make([]string, 0, len(pods))
 	for _, name := range pods {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	sort.Strings(members)
-	return RoutingPodSample{Count: len(names), Names: names[:min(len(names), 10)], members: members, ready: pods}
+
+	return RoutingPodSample{Count: len(names), Names: names[:min(len(names), 10)], ready: pods}
 }
 
 func changedReadyPods(from, without RoutingPodSample) RoutingPodSample {
@@ -386,7 +376,7 @@ func changedReadyPods(from, without RoutingPodSample) RoutingPodSample {
 			diff[uid] = name
 		}
 	}
-	return sampleRoutingPods(diff, nil)
+	return sampleRoutingPods(diff)
 }
 
 // Match both template label sets against live Service selectors. An approved

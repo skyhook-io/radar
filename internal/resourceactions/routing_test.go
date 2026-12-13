@@ -21,7 +21,7 @@ func TestRoutingReview(t *testing.T) {
 		service bool
 		problem string
 	}{
-		{"selector", true, ""}, {"template", false, ""}, {"new pod UID", true, "drift"}, {"new service", false, "drift"},
+		{"selector", true, ""}, {"no-op with no Ready Pods", true, "noop"}, {"template", false, ""}, {"new pod UID", true, "drift"}, {"new service", false, "drift"},
 		{"no ready pods", true, "no Ready Pods"}, {"unready published", true, "unready Pods"},
 		{"missing named port", true, "named target port"}, {"lost service", false, "remove its Pods"},
 		{"selector mismatch", false, "Deployment selector"}, {"paused", false, "resume"},
@@ -41,7 +41,7 @@ func TestRoutingReview(t *testing.T) {
 				selector[label] = "green"
 			}
 			switch tc.problem {
-			case "no Ready Pods":
+			case "no Ready Pods", "noop":
 				delete(pod.Object, "status")
 			case "unready Pods":
 				svc.Object["spec"].(map[string]any)["publishNotReadyAddresses"] = true
@@ -68,8 +68,17 @@ func TestRoutingReview(t *testing.T) {
 			}
 			call := ActionCall{Client: cli, Caller: pkgactions.CallerIdentity{User: "alice"}}
 			params := json.RawMessage(`{"key":"test.io/color","value":"green"}`)
+			if tc.problem == "noop" {
+				params = json.RawMessage(`{"key":"test.io/color","value":"blue"}`)
+			}
 			target := pkgactions.TargetRef{Namespace: "shop", Name: "web"}
 			preview, err := engine.Preview(ctx, def, call, pkgactions.PreviewRequest{Target: target, Parameters: params})
+			if tc.problem == "noop" {
+				if err != nil || len(preview.Changes) != 0 || len(preview.Warnings) != 0 {
+					t.Fatalf("unexpected no-op %+v %v", preview, err)
+				}
+				return
+			}
 			if tc.problem != "" && tc.problem != "drift" {
 				if err == nil || !strings.Contains(err.Error(), tc.problem) {
 					t.Fatalf("expected %q, got %v", tc.problem, err)
@@ -79,7 +88,7 @@ func TestRoutingReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(preview.Changes) != 1 || !strings.HasSuffix(preview.Changes[0].Deltas[0].Path, "/test.io~1color") || len(preview.Warnings) != 1 {
+			if len(preview.Changes) != 1 || !strings.HasSuffix(preview.Changes[0].Deltas[0].Path, "/test.io~1color") || len(preview.Warnings) == 0 || (!tc.service && preview.Warnings[0].Code != "new_service_matches") {
 				t.Fatalf("bad preview %+v", preview)
 			}
 			if tc.problem == "drift" {
