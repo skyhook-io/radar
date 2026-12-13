@@ -1,4 +1,4 @@
-import { Badge, Tooltip } from '@skyhook-io/k8s-ui'
+import { Tooltip } from '@skyhook-io/k8s-ui'
 import { formatMemoryBytes } from '@skyhook-io/k8s-ui/utils/format'
 import type {
   GPUDeviceRow,
@@ -50,6 +50,8 @@ function fleetState(input: FleetTelemetryInput): TelemetryCell | null {
       return missing('No Prometheus', data.reason || 'Prometheus is not connected, so Radar has no live GPU readings.')
     case 'no_dcgm_series':
       return missing('No DCGM', 'Prometheus has no NVIDIA DCGM Exporter metrics, so Radar has no live GPU readings.')
+    case 'access_denied':
+      return missing('Withheld', data.reason || 'Live GPU readings need permission to list Nodes or Pods.')
     case 'scope_unprovable':
       return missing('Withheld', data.reason || 'Radar could not prove these GPU metrics belong to this cluster.')
     case 'no_series_for_target':
@@ -106,6 +108,9 @@ export function deviceTelemetryCell(row: GPUDeviceRow, input: FleetTelemetryInpu
 }
 
 export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetryInput): TelemetryCell {
+  if (row.requests.length > 0 && !row.requests.some((r) => r.resourceKey.toLowerCase().includes('nvidia.com'))) {
+    return missing('Not measured', 'Radar reads NVIDIA DCGM Exporter telemetry, which covers NVIDIA GPUs only.')
+  }
   if (row.nodeCount === 0) {
     return missing('Not scheduled', 'No Pod of this workload is on a Node yet.')
   }
@@ -152,6 +157,15 @@ function formatPercent(value: number): string {
   return value > 0 && value < 10 ? `${value.toFixed(1)}%` : `${Math.round(value)}%`
 }
 
+// "489.6 / 640 GiB": one unit when both sides share it, so the pair fits one line.
+function memoryPair(used: number, total: number): [string, string] {
+  const trim = (s: string) => s.replace(/\.0+ /, ' ')
+  const u = trim(formatMemoryBytes(used))
+  const t = trim(formatMemoryBytes(total))
+  const unit = t.slice(t.indexOf(' '))
+  return [u.endsWith(unit) ? u.slice(0, -unit.length) : u, t]
+}
+
 function unitNoun(unit: GPUMeasurementUnit, n: number): string {
   const noun = unit === 'physical_gpu' ? 'GPU' : 'MIG slice'
   return n === 1 ? noun : `${noun}s`
@@ -178,16 +192,14 @@ function SharedValue({ device, silentPods }: { device?: GPUReadingSummary; silen
   return (
     <div>
       <Tooltip content={detail}>
-        <span>
-          <Badge tone="note" size="sm">Shared GPU</Badge>
-        </span>
+        <span className="text-xs text-theme-text-secondary underline decoration-dotted underline-offset-2">Shared GPU</span>
       </Tooltip>
       {silentPods ? <Sub>{`${silentPods} ${silentPods === 1 ? 'Pod' : 'Pods'} without a reading`}</Sub> : null}
     </div>
   )
 }
 
-function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporting: number): string {
+function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporting: number, otherFamily = 0): string {
   const total = Math.max(cell.summary.devices, cell.expected ?? 0)
   const count = cell.scope === 'workload'
     ? reporting < total
@@ -202,12 +214,13 @@ function readingNote(cell: Extract<TelemetryCell, { state: 'reading' }>, reporti
   if (cell.otherUnitDevices) {
     parts.push(`+${cell.otherUnitDevices} ${cell.unit === 'physical_gpu' ? 'MIG' : 'other'} ${cell.otherUnitDevices === 1 ? 'device' : 'devices'} not included`)
   }
+  if (otherFamily) parts.push(`${otherFamily} ${unitNoun(cell.unit, otherFamily)} on another compute metric not included`)
   if (cell.silentPods) parts.push(`${cell.silentPods} ${cell.silentPods === 1 ? 'Pod' : 'Pods'} without a reading`)
   return parts.join(' · ')
 }
 
-function ReadingNote({ cell, reporting }: { cell: Extract<TelemetryCell, { state: 'reading' }>; reporting: number }) {
-  const note = readingNote(cell, reporting)
+function ReadingNote({ cell, reporting, otherFamily }: { cell: Extract<TelemetryCell, { state: 'reading' }>; reporting: number; otherFamily?: number }) {
+  const note = readingNote(cell, reporting, otherFamily)
   if (!cell.nameMatched) return <Sub>{note}</Sub>
   return (
     <Tooltip content="Matched to the Pod by name: dcgm-exporter does not report Pod UIDs here, so a recreated Pod with the same name cannot be told apart.">
@@ -229,14 +242,14 @@ function NonReading({ cell }: { cell: Exclude<TelemetryCell, { state: 'reading' 
 
 export function ComputeCell({ cell }: { cell: TelemetryCell }) {
   if (cell.state !== 'reading') return <NonReading cell={cell} />
-  const { computeMeanPercent, computeDevices } = cell.summary
+  const { computeMeanPercent, computeDevices, computeOtherFamilyDevices = 0 } = cell.summary
   if (computeMeanPercent == null) {
     return <MissingValue label="No reading" reason="DCGM Exporter returned no fresh compute reading." />
   }
   return (
     <div>
       <span className="font-mono text-xs tabular-nums text-theme-text-primary">{formatPercent(computeMeanPercent)}</span>
-      <ReadingNote cell={cell} reporting={computeDevices} />
+      <ReadingNote cell={cell} reporting={computeDevices + computeOtherFamilyDevices} otherFamily={computeOtherFamilyDevices} />
     </div>
   )
 }
@@ -247,11 +260,12 @@ export function MemoryCell({ cell }: { cell: TelemetryCell }) {
   if (fbUsedBytes == null || fbTotalBytes == null) {
     return <MissingValue label="No reading" reason="DCGM Exporter returned no fresh framebuffer used and free readings." />
   }
+  const [used, total] = memoryPair(fbUsedBytes, fbTotalBytes)
   return (
     <div>
-      <span className="font-mono text-xs tabular-nums text-theme-text-primary">
-        {formatMemoryBytes(fbUsedBytes)}
-        <span className="text-theme-text-tertiary"> / {formatMemoryBytes(fbTotalBytes)}</span>
+      <span className="whitespace-nowrap font-mono text-xs tabular-nums text-theme-text-primary">
+        {used}
+        <span className="text-theme-text-tertiary"> / {total}</span>
       </span>
       {(memoryDevices < Math.max(devices, cell.expected ?? 0) || cell.nameMatched || cell.sharedPods || cell.silentPods || cell.otherUnitDevices) ? (
         <ReadingNote cell={cell} reporting={memoryDevices} />

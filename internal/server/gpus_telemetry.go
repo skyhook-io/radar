@@ -73,7 +73,9 @@ var gpuFleetTelemetryRead = func(ctx context.Context) (prometheuspkg.GPUTelemetr
 // handleGPUsTelemetry serves GET /api/gpus/telemetry?namespaces=: live
 // Compute and GPU memory for the Devices and Workloads tabs, from one instant
 // cluster read under Radar's identity (memoized per connection) projected
-// for the caller. Nodes appear only for callers who can list Nodes. Workloads
+// for the caller. Nodes appear only for callers who can list Nodes; a caller
+// who can list neither Nodes nor Pods in any namespace gets access_denied
+// without the read. Workloads
 // come from the caller's /gpus Pods within the Namespace Picker, grouped by
 // the same roots as /api/gpus/workloads; a Pod on a shared GPU gets no
 // number of its own.
@@ -93,6 +95,21 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 	nodesOnly := r.URL.Query().Get("view") == "nodes"
 	snap.nodes, snap.nodesState, _ = s.readGPUNodes(r, snap.cache)
+	if snap.nodesState == gpus.SourceDenied {
+		// Not even whether GPU metrics exist is told to a caller who could see
+		// none of them.
+		if _, _, _, anyPods := s.listScopeWithCandidates(r, snap.clusterScope, "", "pods", gpuKnownNamespaces(snap.cache)); !anyPods {
+			s.writeJSON(w, GPUFleetTelemetryResponse{
+				Status:             prometheuspkg.GPUTelemetryAccessDenied,
+				Reason:             "Live GPU readings need permission to list Nodes or Pods.",
+				NodesWithheld:      true,
+				Nodes:              []prometheuspkg.GPUFleetNodeTelemetry{},
+				Workloads:          []GPUWorkloadTelemetry{},
+				SelectedNamespaces: nonNilStrings(selected),
+			})
+			return
+		}
+	}
 	var roots map[string]GPUWorkloadRef
 	if !nodesOnly {
 		snap.pods, snap.podsState, _ = s.readGPUPods(r, snap.cache, snap.clusterScope)

@@ -48,6 +48,10 @@ type GPUReadingSummary struct {
 	// ComputeDevices counts the devices behind ComputeMeanPercent.
 	ComputeDevices     int      `json:"computeDevices"`
 	ComputeMeanPercent *float64 `json:"computeMeanPercent,omitempty"`
+	// ComputeOtherFamilyDevices counts fresh devices whose compute comes from
+	// a less preferred DCGM metric family than the best one present. They are
+	// left out of ComputeMeanPercent, so a mean never blends two metrics.
+	ComputeOtherFamilyDevices int `json:"computeOtherFamilyDevices,omitempty"`
 	// MemoryDevices counts the devices with both framebuffer used and total,
 	// the ones behind FBUsedBytes and FBTotalBytes.
 	MemoryDevices int    `json:"memoryDevices"`
@@ -59,14 +63,24 @@ func summarizeGPUReadings(devices []GPUDeviceTelemetry) GPUReadingSummary {
 	var s GPUReadingSummary
 	var computeSum float64
 	var used, total int64
+	best := len(dcgmMetrics)
+	for _, d := range devices {
+		if d.Fresh && d.ComputePercent != nil {
+			best = min(best, computeFamilyRank(d.ComputeMetricFamily))
+		}
+	}
 	for _, d := range devices {
 		s.Devices++
 		if !d.Fresh {
 			continue
 		}
 		if d.ComputePercent != nil {
-			s.ComputeDevices++
-			computeSum += *d.ComputePercent
+			if computeFamilyRank(d.ComputeMetricFamily) == best {
+				s.ComputeDevices++
+				computeSum += *d.ComputePercent
+			} else {
+				s.ComputeOtherFamilyDevices++
+			}
 		}
 		if d.FBUsedBytes != nil && d.FBTotalBytes != nil {
 			s.MemoryDevices++
@@ -82,6 +96,17 @@ func summarizeGPUReadings(devices []GPUDeviceTelemetry) GPUReadingSummary {
 		s.FBUsedBytes, s.FBTotalBytes = &used, &total
 	}
 	return s
+}
+
+// computeFamilyRank orders compute families as dcgmMetrics prefers them; an
+// unrecorded family ranks last.
+func computeFamilyRank(f GPUMetricFamily) int {
+	for i, spec := range dcgmMetrics {
+		if spec.kind == dcgmKindCompute && spec.family == f {
+			return i
+		}
+	}
+	return len(dcgmMetrics)
 }
 
 // GPUFleetNodeTelemetry is one Node's readings of one unit, for callers who

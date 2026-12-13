@@ -192,6 +192,34 @@ func TestGPUsTelemetryNamespaceUserWithoutNodeAccess(t *testing.T) {
 	}
 }
 
+func TestGPUsTelemetryWithheldWithoutNodeOrPodAccess(t *testing.T) {
+	seedGPUTelemetryCluster(t)
+	reads := 0
+	prev := gpuFleetTelemetryRead
+	gpuFleetTelemetryRead = func(context.Context) (prometheuspkg.GPUTelemetryResponse, error) {
+		reads++
+		return prometheuspkg.GPUTelemetryResponse{Status: prometheuspkg.GPUTelemetryNoDCGMSeries}, nil
+	}
+	t.Cleanup(func() { gpuFleetTelemetryRead = prev })
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	perms := &auth.UserPermissions{}
+	perms.SetCanI("list", "", "nodes", "", false)
+	perms.SetCanI("list", "", "pods", "", false)
+	perms.SetCanI("list", "", "pods", "ml", false)
+	perms.SetCanI("list", "", "pods", "research", false)
+	s.seedUserPerms("mallory", nil, perms)
+
+	for _, path := range []string{"/api/gpus/telemetry", "/api/gpus/telemetry?view=nodes"} {
+		resp, body := getGPUsJSONRaw[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, requestWithUser(http.MethodGet, path, &auth.User{Username: "mallory"}))
+		if resp.Status != prometheuspkg.GPUTelemetryAccessDenied || !resp.NodesWithheld || len(resp.Nodes) != 0 || len(resp.Workloads) != 0 {
+			t.Errorf("%s: want access_denied with nothing in it, got %s", path, body)
+		}
+	}
+	if reads != 0 {
+		t.Errorf("want no fleet read for a caller who can list neither Nodes nor Pods, got %d", reads)
+	}
+}
+
 func TestGPUsTelemetryMissingStatesNeverReadAsZero(t *testing.T) {
 	fleet := seedGPUTelemetryCluster(t)
 	s := newTestServer(t)

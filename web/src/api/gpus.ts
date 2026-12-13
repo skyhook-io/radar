@@ -440,6 +440,7 @@ export type GPUFleetTelemetryStatus =
   | 'available'
   | 'prometheus_unavailable'
   | 'query_failed'
+  | 'access_denied'
   | 'scope_unprovable'
   | 'no_dcgm_series'
   | 'no_series_for_target'
@@ -449,6 +450,8 @@ export interface GPUReadingSummary {
   devices: number
   computeDevices: number
   computeMeanPercent?: number
+  /** Devices whose compute comes from a less preferred DCGM metric, left out of the mean. */
+  computeOtherFamilyDevices?: number
   memoryDevices: number
   fbUsedBytes?: number
   fbTotalBytes?: number

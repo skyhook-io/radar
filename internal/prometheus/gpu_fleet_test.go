@@ -203,6 +203,25 @@ func TestSummarizeGPUReadingsSkipsStaleAndMissing(t *testing.T) {
 	}
 }
 
+func TestSummarizeGPUReadingsAveragesOnlyThePreferredComputeFamily(t *testing.T) {
+	pct := func(v float64) *float64 { return &v }
+	devices := []GPUDeviceTelemetry{
+		{Node: "a", UUID: "GPU-A", Fresh: true, ComputePercent: pct(30), ComputeMetricFamily: GPUMetricGREngineActive, Provenance: GPUProvenanceUIDVerified},
+		{Node: "b", UUID: "GPU-B", Fresh: true, ComputePercent: pct(100), ComputeMetricFamily: GPUMetricDevGPUUtil, Provenance: GPUProvenanceUIDVerified},
+	}
+	r := SummarizeGPUWorkloadReadings(devices)
+	if r.ComputeDevices != 1 || *r.ComputeMeanPercent != 30 || r.ComputeOtherFamilyDevices != 1 || r.Devices != 2 {
+		t.Errorf("want only the graphics-engine reading averaged and the other counted apart, got %+v", r.GPUReadingSummary)
+	}
+	same := summarizeGPUReadings([]GPUDeviceTelemetry{
+		{Fresh: true, ComputePercent: pct(20), ComputeMetricFamily: GPUMetricDevGPUUtil},
+		{Fresh: true, ComputePercent: pct(40), ComputeMetricFamily: GPUMetricDevGPUUtil},
+	})
+	if same.ComputeDevices != 2 || *same.ComputeMeanPercent != 30 || same.ComputeOtherFamilyDevices != 0 {
+		t.Errorf("one family: want both averaged, got %+v", same)
+	}
+}
+
 func TestGPUFleetMemoSharesOneCollection(t *testing.T) {
 	var m gpuFleetMemo
 	key := gpuFleetKey{generation: 1}
