@@ -547,7 +547,16 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			(certNamespaces != nil && slices.ContainsFunc(requested, func(ns string) bool { return !slices.Contains(certNamespaces, ns) })) ||
 			len(certNamespaces) < len(namespaces) ||
 			!secretRead.Complete
-		resp.CertificateHealth = s.getDashboardCertificateHealth(cache, certNamespaces)
+		// The namespaces whose TLS Secrets were read now; nil is all of them.
+		readNS := secretRead.Read
+		if readNS == nil && secretRead.Readiness != k8s.KindReady {
+			readNS = []string{}
+		} else if readNS == nil {
+			readNS = certNamespaces
+		}
+		if readNS == nil || len(readNS) > 0 {
+			resp.CertificateHealth = s.getDashboardCertificateHealth(cache, readNS)
+		}
 		if certPartial {
 			if resp.CertificateHealth == nil {
 				resp.CertificateHealth = &DashboardCertificateHealth{}
@@ -564,8 +573,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				}
 				return ok
 			}
-			added := addCertManagerHealth(ctx, cache, namespaces, collectedAmong(certNamespaces, cache.KindNamespaces(k8score.Secrets)), canListCerts, resp.CertificateHealth, time.Now())
-			resp.CertificateHealth.Unread = certNamespaces != nil && len(certNamespaces) == 0 && added == 0
+			added := addCertManagerHealth(ctx, cache, namespaces, readNS, canListCerts, resp.CertificateHealth, time.Now())
+			resp.CertificateHealth.Unread = readNS != nil && len(readNS) == 0 && added == 0
 		}
 	}
 	if cache.CustomResourcesPendingWith(conn.DynamicResourceCache()) {

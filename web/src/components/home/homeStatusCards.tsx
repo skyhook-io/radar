@@ -21,6 +21,7 @@ import {
   useRadarFeature,
   useResources,
   type DashboardHelmSummary,
+  type DashboardNetworkPolicyCoverage,
   type DashboardResponse,
 } from '../../api/client'
 import type { APIResource, HelmRelease, ObservedHelmRelease } from '../../types'
@@ -293,7 +294,7 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
   const notDeployed = all.filter((r) => r.status !== 'deployed' && r.status !== 'unknown' && !isFailed(r) && !isPending(r))
   const statusUnknown = all.filter((r) => r.status === 'unknown').length
   const healthUnknown = all.filter((r) => r.status === 'deployed' && r.resourceHealth === 'unknown').length
-  if (all.length === 0 && !inventoryHasReleases && !summaryReleases.length && (data?.unreadNamespaces || inventory?.storageDenied)) {
+  if (all.length === 0 && !inventoryHasReleases && (!!inventory || !summaryReleases.length) && (data?.unreadNamespaces || inventory?.storageDenied)) {
     return <UncheckedCard title="Helm" art="helm" what="Helm releases" detail={gapSetNamespacesText(data?.unreadNamespaces)} onNavigate={onNavigate} />
   }
   const unread = data?.unreadNamespaces || inventory?.storageDenied
@@ -335,6 +336,16 @@ export function HelmCard({ data, namespaces, onNavigate }: { data?: DashboardHel
             return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} age={ago(r.updated)} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion} · revision ${r.revision}, ${r.status}${Number.isNaN(Date.parse(r.updated)) ? '' : ` ${new Date(r.updated).toLocaleDateString(undefined, { dateStyle: 'medium' })}`}`} />
           })}
           more={(n) => { const hidden = n + Math.max(0, shown.length + observed.length - 40); return `+${hidden} more ${hidden === 1 ? 'release' : 'releases'}` }}
+        />
+      ) : inventoryFailed && summaryReleases.length ? (
+        // The summary still names its releases, broken first, when the full list didn't load.
+        <FitList
+          rows={[...summaryReleases].sort((a, b) => rank(a as HelmRelease) - rank(b as HelmRelease)).slice(0, 40).map((r) => {
+            const tone: CardTone = isFailed(r) ? 'crit' : isPending(r) || isDegraded(r) ? 'warn' : 'ok'
+            const why = isFailed(r) || isPending(r) ? r.status : isDegraded(r) ? `resources ${r.resourceHealth}` : r.chart === r.name ? r.chartVersion : `${r.chart} ${r.chartVersion}`
+            return <AttentionLine key={`${r.namespace}/${r.name}`} tone={tone} name={r.name} reason={why} keepReason={tone === 'ok' && r.chart === r.name} tip={`Namespace ${r.namespace} · chart ${r.chart} ${r.chartVersion}, ${r.status}`} />
+          })}
+          more={(n) => `+${n} more ${n === 1 ? 'release' : 'releases'}`}
         />
       ) : (
         <div className="text-xs text-theme-text-tertiary">{inventoryFailed ? 'The release list didn’t load.' : 'Reading releases…'}</div>
@@ -496,7 +507,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
       {/* Empty but not a complete read: the rest may be where Radar couldn't look. */}
       {rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'} in what Radar could read here.</div>}
       {rows.length > 0 && <div className="space-y-2">
-        {argo && (
+        {argo && argoRows.length > 0 && (
           <BarRow label="Sync" value={`${synced}/${argoRows.length}`} parts={[{ value: synced, tone: 'ok' }, { value: outOfSync, tone: 'warn' }, { value: argoRows.length - synced - outOfSync, tone: 'quiet' }]} />
         )}
         <BarRow label="Health" value={`${healthy}/${rows.length}`} parts={[{ value: healthy, tone: 'ok' }, { value: degraded, tone: 'warn' }, { value: unhealthy, tone: 'crit' }, { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' }]} />
@@ -605,7 +616,7 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
       title="Postgres"
       art="cnpg"
       tone={attention.some((r) => r.problems.some((p) => p.severity === 'critical')) ? 'crit' : attention.length ? 'warn' : 'ok'}
-      status={attention.length ? needAttention(fleet.attentionCount) : `${fleet.rows.length} clusters`}
+      status={attention.length ? needAttention(fleet.attentionCount) : `${fleet.rows.length} ${fleet.rows.length === 1 ? 'cluster' : 'clusters'}`}
       calm={attention.length === 0 && notReady.length === 0}
       // Cached clusters whose latest refresh failed can't certify the present.
       partial={query.isError ? 'Postgres didn’t refresh' : incomplete}
@@ -619,7 +630,7 @@ export function PostgresCard({ namespaces, apiResources }: { namespaces: string[
           return (
             <div key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-xs">
               <span className="truncate font-medium text-theme-text-primary">{r.name}</span>
-              <span className={clsx('text-[11px] tabular-nums', !r.hibernated && short(r) ? 'text-red-600 dark:text-red-400' : 'text-theme-text-tertiary')}>
+              <span className={clsx('text-[11px] tabular-nums', !r.hibernated && r.instances.ready !== null && short(r) ? 'text-red-600 dark:text-red-400' : 'text-theme-text-tertiary')}>
                 {r.hibernated ? 'hibernated' : r.instances.ready === null ? 'readiness not reported' : `${shown.text} instances ready`}
               </span>
                       <span className={clsx('col-span-2 truncate text-[11px]', r.problems.some((p) => p.severity === 'critical') ? 'text-red-600 dark:text-red-400' : r.attention ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-tertiary')}>
@@ -857,6 +868,16 @@ export function CostCard({ namespaces, onNavigate }: { namespaces: string[]; onN
 
 // ── Checks, vulnerabilities, certificates ───────────────────────────────────────
 
+
+// Workloads the coverage figure leaves out, so "all covered" isn't read as every workload.
+function npNotCounted(np: DashboardNetworkPolicyCoverage) {
+  const parts = [
+    np.ignoredNamespaceWorkloads && `${formatCount(np.ignoredNamespaceWorkloads)} in namespaces ignored in Checks settings`,
+    np.hostNetworkWorkloads && `${formatCount(np.hostNetworkWorkloads)} on the host network, where network policies may not apply`,
+  ].filter(Boolean)
+  return parts.length ? ` Not counted: ${parts.join('; ')}.` : ''
+}
+
 export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
   const a = data.audit
   if (!a) return null
@@ -884,12 +905,12 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
           </div>
         ))}
         {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
-        {np && np.totalWorkloads > 0 && (
+        {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (
           <div className="flex justify-between gap-3 text-xs">
             <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
-            <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}`} wrapperClassName="min-w-0">
+            <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}.${npNotCounted(np)}`} wrapperClassName="min-w-0">
               <span className="truncate tabular-nums text-theme-text-tertiary">
-                {formatCompactCount(np.coveredWorkloads, 1000)} of {formatCompactCount(np.totalWorkloads, 1000)} covered
+                {np.totalWorkloads === 0 ? 'no workloads assessed' : `${formatCompactCount(np.coveredWorkloads, 1000)} of ${formatCompactCount(np.totalWorkloads, 1000)} covered`}
                 {/* Staged changes can take protection away; the projected figure stays visible when it differs. */}
                 {np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads && ` · ${formatCompactCount(np.coveredWorkloadsIfStaged, 1000)} after staged`}
               </span>

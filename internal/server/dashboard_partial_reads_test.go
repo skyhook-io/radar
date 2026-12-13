@@ -829,27 +829,6 @@ func TestDashboardFluxKindControllerScaledToZero(t *testing.T) {
 	}
 }
 
-func TestCollectedAmong(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		allowed, collected []string
-		want               []string
-	}{
-		{"both everywhere", nil, nil, nil},
-		{"Radar collects everywhere", []string{"a"}, nil, []string{"a"}},
-		{"caller reads everywhere", nil, []string{"a"}, []string{"a"}},
-		{"only where both", []string{"a", "b"}, []string{"b", "c"}, []string{"b"}},
-		{"none in common", []string{"a"}, []string{"b"}, []string{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := collectedAmong(tc.allowed, tc.collected)
-			if (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
-				t.Fatalf("collectedAmong(%v, %v) = %#v, want %#v", tc.allowed, tc.collected, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestNoteSoonestKeepsTheFiveThatExpireFirst(t *testing.T) {
 	h := &DashboardCertificateHealth{}
 	for i, d := range []int{40, -2, 12, 90, 3, 12, 60, 7} {

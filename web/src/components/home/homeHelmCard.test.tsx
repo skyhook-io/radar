@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { HelmRelease } from '../../types'
 
-const inventory = vi.hoisted(() => ({ releases: [] as unknown[] }))
+const inventory = vi.hoisted(() => ({ releases: [] as unknown[], failed: false }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
-  useHelmInventory: () => ({ data: { releases: inventory.releases } }),
+  useHelmInventory: () => (inventory.failed ? { data: undefined, isError: true } : { data: { releases: inventory.releases }, isError: false }),
 }))
 
 const { HelmCard } = await import('./homeStatusCards')
@@ -23,6 +23,16 @@ const release = (r: Partial<HelmRelease>): HelmRelease => ({
 })
 
 describe('the Home Helm card', () => {
+  it('names the summary’s failed release when the release list didn’t load', () => {
+    inventory.failed = true
+    const summary = { name: 'payments', namespace: 'team-a', chart: 'platform-app', chartVersion: '0.1.0', status: 'failed' }
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 1, releases: [summary] }} />)
+    inventory.failed = false
+    expect(html).toContain('1 failed')
+    expect(html).toContain('payments')
+    expect(html).toContain('the release list didn’t load')
+  })
+
   it('marks only the release whose health left objects out, and is not calm', () => {
     inventory.releases = [
       release({ name: 'payments', resourceHealth: 'unknown', statusUnreadCount: 1 }),

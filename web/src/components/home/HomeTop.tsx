@@ -631,9 +631,12 @@ function NamespaceRequestsLine({ r }: { r: DashboardNamespaceRequests }) {
       <span className="text-theme-text-secondary">
         limits {cpu(r.cpuLimitMillis, limitsFloor)} cpu · {mem(r.memoryLimitBytes, limitsFloor)}
         {r.podsWithoutLimits > 0 && (
-          <Tooltip content="Without a limit a container may use whatever its node has free, so the limits above don’t cap these Pods.">
-            <span> · {formatCount(r.podsWithoutLimits)} {r.podsWithoutLimits === 1 ? 'Pod has' : 'Pods have'} no limit</span>
-          </Tooltip>
+          <>
+            {' · '}
+            <Tooltip content="Without a limit a container may use whatever its node has free, so the limits above don’t cap these Pods.">
+              <span>{formatCount(r.podsWithoutLimits)} {r.podsWithoutLimits === 1 ? 'Pod has' : 'Pods have'} no limit</span>
+            </Tooltip>
+          </>
         )}
       </span>
       {r.podsWithoutRequests > 0 && <span className="text-amber-600 dark:text-amber-400">{formatCount(r.podsWithoutRequests)} {r.podsWithoutRequests === 1 ? 'Pod requests' : 'Pods request'} nothing</span>}

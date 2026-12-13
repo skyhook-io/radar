@@ -63,6 +63,10 @@ func (s *Server) getDashboardNamespaceRequests(r *http.Request, cache *k8s.Resou
 	if read.Readiness == k8s.KindUnavailable || read.TargetReadiness() == k8s.KindPending {
 		return nil
 	}
+	// Nothing read is no figure at all, not an empty one.
+	if (read.Read == nil && read.Readiness != k8s.KindReady) || (read.Read != nil && len(read.Read) == 0) {
+		return nil
+	}
 	target := podNamespaces
 	if read.Read != nil {
 		target = read.Read
@@ -84,7 +88,7 @@ func (s *Server) getDashboardNamespaceRequests(r *http.Request, cache *k8s.Resou
 		// are summed over those same namespaces.
 		target = withPods
 	}
-	out.Partial = podsPartialRead(cache, namespaces, podNamespaces) || len(read.Failed) > 0
+	out.Partial = podsPartialRead(cache, namespaces, podNamespaces) || !read.Complete
 	out.Quota = s.dashboardQuotaUse(r, cache, target)
 	return out
 }

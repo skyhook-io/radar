@@ -424,25 +424,6 @@ func (h *DashboardCertificateHealth) noteSoonest(c DashboardCertificate) {
 	}
 }
 
-// collectedAmong narrows the namespaces a caller may read Secrets in (nil:
-// all) to those Radar collects them in (nil: all), the ones a TLS Secret read
-// actually covered.
-func collectedAmong(allowed, collected []string) []string {
-	switch {
-	case collected == nil:
-		return allowed
-	case allowed == nil:
-		return collected
-	}
-	out := []string{}
-	for _, ns := range allowed {
-		if slices.Contains(collected, ns) {
-			out = append(out, ns)
-		}
-	}
-	return out
-}
-
 // addCertManagerHealth counts, by expiry, the cert-manager Certificates in
 // namespaces (nil: all) that lie outside secretNamespaces (nil: all), where
 // the TLS Secret read didn't reach. A Certificate not yet issued has no
