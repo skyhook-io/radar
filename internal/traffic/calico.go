@@ -398,7 +398,7 @@ func calicoConnectError(directErr, forwardErr error) string {
 
 // dialLocked opens a gRPC connection and keeps it only if Goldmane answers.
 func (c *CalicoSource) dialLocked(ctx context.Context, addr string, creds credentials.TransportCredentials) error {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	conn, err := dialRelay(addr, creds)
 	if err != nil {
 		return err
 	}
