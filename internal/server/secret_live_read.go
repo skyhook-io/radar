@@ -34,6 +34,27 @@ func liveSecretRead(r *http.Request, kind, group string) bool {
 	return informerKeyForKind(kind) == k8score.Secrets && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) && k8s.LiveSecretReadAvailable(auth.UserFromContext(r.Context()))
 }
 
+// secretListItem keeps the names used by the Keys column. List responses
+// never need the values. Leave informer objects and the live certificate
+// reader's input alone.
+func secretListItem(secret *corev1.Secret) *corev1.Secret {
+	row := *secret
+	row.StringData = nil
+	row.Data = make(map[string][]byte, len(secret.Data))
+	for key := range secret.Data {
+		row.Data[key] = nil
+	}
+	return &row
+}
+
+func secretListItems(items []*corev1.Secret) []*corev1.Secret {
+	rows := make([]*corev1.Secret, len(items))
+	for i, item := range items {
+		rows[i] = secretListItem(item)
+	}
+	return rows
+}
+
 // writeLiveSecretList answers a Secrets list read live as the caller. namespaces
 // are the ones the caller may list Secrets in (nil: the whole cluster).
 func (s *Server) writeLiveSecretList(w http.ResponseWriter, r *http.Request, conn *k8s.Connection, cache *k8s.ResourceCache, includeSummary bool, target listTarget, namespaces []string, limit int) {
@@ -46,14 +67,12 @@ func (s *Server) writeLiveSecretList(w http.ResponseWriter, r *http.Request, con
 		s.writeReadFailure(w, "secrets", errReadHandlesChanged, &target)
 		return
 	}
-	var result any = list.items
+	var result any = secretListItems(list.items)
 	if includeSummary {
 		result = applySummaryStrip(result)
 	}
 	// Core Secrets have no printer columns, so a table-mode list is the same
-	// response. The rows are streamed, not buffered like writeJSON's responses: their
-	// memory is counted against the read's budget, their encoding isn't, and
-	// it is a third larger again. Encoding these types can't fail partway.
+	// response. Stream the rows to avoid buffering the entire encoded list.
 	resp := resourceTableResponse{Items: normalizeNilSlice(result), Coverage: target.coverage(list.read, list.gaps), Kind: "secrets"}
 	w.Header().Set("Content-Type", "application/json")
 	if err := jsonv2.MarshalWrite(w, resp, json.DefaultOptionsV1()); err != nil {

@@ -2662,7 +2662,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		partialRows = make([]any, 0, len(objs))
 		for _, obj := range objs {
 			if secret, ok := obj.(*corev1.Secret); ok {
-				obj = k8score.WithoutHelmReleaseValues(secret)
+				obj = secretListItem(secret)
 			}
 			partialRows = append(partialRows, obj)
 		}
@@ -2807,11 +2807,11 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		result, err = listPerNs(
 			func() (any, error) {
 				items, err := lister.List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 			func(ns string) (any, error) {
 				items, err := lister.Secrets(ns).List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 		)
 	case "events":

@@ -96,13 +96,10 @@ type secretRow struct {
 	Data map[string]*string `json:"data"`
 }
 
-// The cache holds a digest in place of each Helm release value; the list
-// must serve the key with no value, for one namespace and for all of them
-// (the default view).
-func TestSecretsList_HelmReleaseServedWithoutValues(t *testing.T) {
+func TestSecretsList_ServesKeysWithoutValues(t *testing.T) {
 	useHelmReleaseSecretCluster(t, "H4sIpayload")
 
-	for _, path := range []string{"/api/resources/secrets?namespaces=default", "/api/resources/secrets"} {
+	for _, path := range []string{"/api/resources/secrets?namespaces=default", "/api/resources/secrets", "/api/resources/secret?include=raw", "/api/resources/secrets?include=summary&table=1"} {
 		resp := get(t, path)
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
@@ -133,9 +130,15 @@ func TestSecretsList_HelmReleaseServedWithoutValues(t *testing.T) {
 		if value != nil {
 			t.Fatalf("%s: the list served a value for a Helm release Secret: %q", path, *value)
 		}
-		if v := seen["app-config"].Data["password"]; v == nil || *v == "" {
-			t.Fatalf("%s: an ordinary Secret lost its value: %v", path, seen["app-config"].Data)
+		if v, ok := seen["app-config"].Data["password"]; !ok || v != nil {
+			t.Fatalf("%s: ordinary Secret should retain only the password key", path)
 		}
+	}
+
+	// Listing must not mutate the informer object used by detail reads.
+	cached, err := k8s.GetResourceCache().Secrets().Secrets("default").Get("app-config")
+	if err != nil || string(cached.Data["password"]) != "hunter2" {
+		t.Fatalf("list changed the cached password, get error %v", err)
 	}
 }
 
@@ -252,7 +255,10 @@ func TestSecretGet_HelmReleaseLiveReadOfAnotherObjectIsRetryable(t *testing.T) {
 // that have synced, and a Helm release Secret read that way is served as from
 // a fully synced cache: no values in the list, the live payload on a get.
 func TestSecretReads_HelmReleaseWhileAnotherNamespaceLoads(t *testing.T) {
-	client := fake.NewClientset(helmReleaseSecretFixture("H4sIpayload"))
+	client := fake.NewClientset(helmReleaseSecretFixture("H4sIpayload"), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-config", Namespace: "default"},
+		Data:       map[string][]byte{"password": []byte("hunter2")},
+	})
 	client.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.GetNamespace() == "gamma" {
 			return true, nil, errors.New("gamma does not answer")
@@ -292,11 +298,14 @@ func TestSecretReads_HelmReleaseWhileAnotherNamespaceLoads(t *testing.T) {
 	}
 	err := json.NewDecoder(resp.Body).Decode(&list)
 	resp.Body.Close()
-	if err != nil || resp.StatusCode != http.StatusOK || len(list.Items) != 1 || list.Coverage.Status != resourceapi.CoveragePartial {
+	if err != nil || resp.StatusCode != http.StatusOK || len(list.Items) != 2 || list.Coverage.Status != resourceapi.CoveragePartial {
 		t.Fatalf("list: status %d, %+v, %v", resp.StatusCode, list, err)
 	}
-	if value, hasKey := list.Items[0].Data["release"]; !hasKey || value != nil {
-		t.Fatalf("the list served a value for a Helm release Secret: %v", list.Items[0].Data)
+	for _, item := range list.Items {
+		key := map[string]string{helmSecretTestName: "release", "app-config": "password"}[item.Metadata.Name]
+		if value, ok := item.Data[key]; !ok || value != nil {
+			t.Fatalf("partial list should retain only key %q for %s", key, item.Metadata.Name)
+		}
 	}
 
 	resp = get(t, "/api/resources/secrets/default/"+helmSecretTestName)
