@@ -67,7 +67,15 @@ func (s *Server) writeLiveSecretList(w http.ResponseWriter, r *http.Request, con
 		s.writeReadFailure(w, "secrets", errReadHandlesChanged, &target)
 		return
 	}
-	var result any = secretListItems(list.items)
+	// Live rows belong to this request. Clear them in place to keep the
+	// additional memory within the live reader's budget, even for many keys.
+	for _, row := range list.items {
+		row.StringData = nil
+		for key := range row.Data {
+			row.Data[key] = nil
+		}
+	}
+	var result any = list.items
 	if includeSummary {
 		result = applySummaryStrip(result)
 	}
