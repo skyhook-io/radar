@@ -792,7 +792,7 @@ func TestConnectFailureKeepsEachAttemptsReason(t *testing.T) {
 	if info.Connected {
 		t.Fatal("an endpoint that never answers must not count as a Relay")
 	}
-	for _, want := range []string{"plaintext gRPC: rpc error: code = DeadlineExceeded", "TLS gRPC: "} {
+	for _, want := range []string{"plaintext gRPC: rpc error: code = DeadlineExceeded", "TLS gRPC: rpc error: code = Unavailable"} {
 		if !strings.Contains(info.Error, want) {
 			t.Errorf("error %q missing %q", info.Error, want)
 		}
