@@ -14,10 +14,9 @@ import (
 )
 
 var (
-	// Matches scheme://authority (stopping at whitespace, double quotes, angle brackets, or path/query/fragment).
-	// Intentionally allows single quotes and commas inside userinfo so passwords containing '\'' or ','
-	// are consumed up to the last '@' by parseSchemeAuthority rather than leaking password fragments.
-	reSchemeAuthority = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://([^\s"<>/?#]+)`)
+	// Matches the scheme:// prefix; scanSchemeURLs extracts full authorities safely
+	// without backtracking or merging adjacent single-quoted URLs.
+	reSchemePrefix = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://`)
 	// Strict DNS hostname validator (rejects '@', commas, whitespace, leading/trailing hyphens).
 	reStrictDNSName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	// Matches bare host:port like "redis-cart:6379" or "productcatalogservice:3550".
@@ -161,6 +160,66 @@ const (
 	maxHostCandidatesPerWorkload = 32
 )
 
+type schemeURLMatch struct {
+	scheme string
+	auth   string
+	raw    string
+}
+
+// scanSchemeURLs finds every scheme://authority span in text and returns both the
+// authority matches and text with all matched spans replaced by spaces so secondary
+// host:port / host= / *.svc scanners never inspect credentials inside URLs.
+// It stops an authority at whitespace, '"', '<', '>', '/', '?', '#', or a closing
+// single quote (followed by EOF, whitespace, ',', ']', ')', ';', or '}'), allowing
+// apostrophes and commas inside URL userinfo without merging adjacent quoted URLs.
+func scanSchemeURLs(text string) ([]schemeURLMatch, string) {
+	locs := reSchemePrefix.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return nil, text
+	}
+	var matches []schemeURLMatch
+	var stripped strings.Builder
+	stripped.Grow(len(text))
+	cursor := 0
+	for _, loc := range locs {
+		start, authStart := loc[0], loc[1]
+		if start < cursor {
+			continue
+		}
+		end := authStart
+		for end < len(text) {
+			c := text[end]
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+				c == '"' || c == '<' || c == '>' || c == '/' || c == '?' || c == '#' {
+				break
+			}
+			if c == '\'' {
+				if end+1 == len(text) {
+					break
+				}
+				nx := text[end+1]
+				if nx == ' ' || nx == '\t' || nx == '\n' || nx == '\r' ||
+					nx == ',' || nx == ']' || nx == ')' || nx == ';' || nx == '}' {
+					break
+				}
+			}
+			end++
+		}
+		if end > authStart {
+			matches = append(matches, schemeURLMatch{
+				scheme: text[loc[2]:loc[3]],
+				auth:   text[authStart:end],
+				raw:    text[start:end],
+			})
+		}
+		stripped.WriteString(text[cursor:start])
+		stripped.WriteByte(' ')
+		cursor = end
+	}
+	stripped.WriteString(text[cursor:])
+	return matches, stripped.String()
+}
+
 // parseSchemeAuthority extracts a validated DNS host and optional port from a URL authority
 // (the substring between "://" and the first '/', '?', '#', or delimiter). It strips userinfo
 // through the LAST '@' without regex backtracking so passwords containing '@' never leak into
@@ -241,12 +300,14 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 			return
 		}
 		matchedAny := false
-		for _, m := range reSchemeAuthority.FindAllStringSubmatch(v, -1) {
+		if schemeMatches, _ := scanSchemeURLs(v); len(schemeMatches) > 0 {
 			// Any scheme:// authority disables the bare host:port fallback so unresolved
 			// URLs like amqp://u:p@ss.net@$(HOST):5672 never get re-scanned into credentials.
 			matchedAny = true
-			if host, port, ok := parseSchemeAuthority(m[2]); ok {
-				add(host, port, m[1], envName, v)
+			for _, m := range schemeMatches {
+				if host, port, ok := parseSchemeAuthority(m.auth); ok {
+					add(host, port, m.scheme, envName, v)
+				}
 			}
 		}
 		if !matchedAny {
@@ -336,20 +397,20 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 					continue
 				}
 				prevBindFlag = false
-				for _, m := range reSchemeAuthority.FindAllStringSubmatch(tok, -1) {
-					if host, port, ok := parseSchemeAuthority(m[2]); ok {
-						add(host, port, m[1], label, m[0])
+				schemeMatches, tokNoScheme := scanSchemeURLs(tok)
+				for _, m := range schemeMatches {
+					if host, port, ok := parseSchemeAuthority(m.auth); ok {
+						add(host, port, m.scheme, label, m.raw)
 					}
 				}
-				tokNoScheme := reSchemeAuthority.ReplaceAllString(tok, " ")
 				for _, m := range reHostPort.FindAllStringSubmatch(tokNoScheme, -1) {
 					port, _ := strconv.Atoi(m[2])
 					add(m[1], port, "", label, m[0])
 				}
-				for _, m := range reCLILongHostFlag.FindAllStringSubmatch(tok, -1) {
+				for _, m := range reCLILongHostFlag.FindAllStringSubmatch(tokNoScheme, -1) {
 					add(m[1], 0, "", label, m[0])
 				}
-				for _, m := range reCLIDBShortHostFlag.FindAllStringSubmatch(tok, -1) {
+				for _, m := range reCLIDBShortHostFlag.FindAllStringSubmatch(tokNoScheme, -1) {
 					add(m[1], 0, "", label, m[0])
 				}
 			}
@@ -388,20 +449,20 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				continue
 			}
 			srcLabel := "ConfigMap " + cmName + "/" + fileKey
-			for _, m := range reSchemeAuthority.FindAllStringSubmatch(body, -1) {
-				if host, port, ok := parseSchemeAuthority(m[2]); ok {
-					add(host, port, m[1], srcLabel, m[0])
+			schemeMatches, bodyNoScheme := scanSchemeURLs(body)
+			for _, m := range schemeMatches {
+				if host, port, ok := parseSchemeAuthority(m.auth); ok {
+					add(host, port, m.scheme, srcLabel, m.raw)
 				}
 			}
-			bodyNoScheme := reSchemeAuthority.ReplaceAllString(body, " ")
 			for _, m := range reHostPort.FindAllStringSubmatch(bodyNoScheme, -1) {
 				port, _ := strconv.Atoi(m[2])
 				add(m[1], port, "", srcLabel, m[0])
 			}
-			for _, m := range reClusterSvcDNS.FindAllStringSubmatch(body, -1) {
+			for _, m := range reClusterSvcDNS.FindAllStringSubmatch(bodyNoScheme, -1) {
 				add(m[1], 0, "", srcLabel, m[0])
 			}
-			for _, m := range reConfigHostField.FindAllStringSubmatch(body, -1) {
+			for _, m := range reConfigHostField.FindAllStringSubmatch(bodyNoScheme, -1) {
 				host := m[1]
 				if host == "" {
 					host = m[2]

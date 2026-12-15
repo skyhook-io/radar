@@ -82,8 +82,8 @@ func parseTriggerAddress(raw string) (host string, port int) {
 	if s == "" || strings.ContainsAny(s, "$` \t\n") {
 		return "", 0
 	}
-	if m := reSchemeAuthority.FindStringSubmatch(s); len(m) >= 3 {
-		if h, p, ok := parseSchemeAuthority(m[2]); ok {
+	if matches, _ := scanSchemeURLs(s); len(matches) > 0 {
+		if h, p, ok := parseSchemeAuthority(matches[0].auth); ok {
 			return h, p
 		}
 		return "", 0

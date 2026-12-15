@@ -1074,8 +1074,9 @@ func Build(snap Snapshot) *Graph {
 			if nid := lookupWorkloadNode(ns, workloadKind, workload); nid != "" {
 				return nid
 			}
-			// Reject ambiguous kindless workload matches rather than falling through to a same-named Service.
-			if workloadKind == "" && ambiguousWorkloadNames[ns+"/"+workload] {
+			// Reject ambiguous kindless workload matches rather than falling through to a same-named Service
+			// (explicit Service endpoints still resolve via serviceToNodes below).
+			if kind != "Service" && workloadKind == "" && ambiguousWorkloadNames[ns+"/"+workload] {
 				return ""
 			}
 		}

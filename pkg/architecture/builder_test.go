@@ -1403,13 +1403,14 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 	snap := Snapshot{
 		Workloads: []WorkloadInput{
 			{
-				Kind:            "Deployment",
-				Namespace:       "payments-system",
-				Name:            "checkout",
-				PodLabels:       map[string]string{"app": "checkout"},
-				ReadyReplicas:   1,
-				DesiredReplicas: 1,
-				Status:          "healthy",
+				Kind:              "Deployment",
+				Namespace:         "payments-system",
+				Name:              "checkout",
+				PodLabels:         map[string]string{"app": "checkout"},
+				ReadyReplicas:     1,
+				DesiredReplicas:   1,
+				Status:            "healthy",
+				MountedConfigMaps: []string{"app-cfg"},
 				Containers: []ContainerInput{{
 					Name:  "app",
 					Image: "acme/checkout:v1",
@@ -1478,6 +1479,11 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 				Type:      "ClusterIP",
 				Selector:  map[string]string{"app": "checkout", "role": ""},
 				Ports:     []ServicePortInput{{Port: 8080}},
+			},
+		},
+		ConfigMaps: map[string]map[string]string{
+			"payments-system/app-cfg": {
+				"app.yaml": "urls: ['https://rabbit:5672','amqp://user:p,part.s3.net:5672,tail@rabbit:5672/vhost']\nurl: amqp://user:p,host=part.s3.net,tail@rabbit:5672/vhost\n",
 			},
 		},
 		KEDATriggers: []KEDATriggerInput{
@@ -1621,10 +1627,11 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 		Flows: []FlowInput{
 			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", SourceWorkloadKind: "Deployment", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "db", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 5432},
 			{SourceKind: "Pod", SourceNamespace: "shop", SourceName: "api", SourceWorkload: "api", DestKind: "Pod", DestNamespace: "shop", DestName: "cache", DestWorkload: "cache", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 6379},
+			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "cache", SourceWorkloadKind: "StatefulSet", DestKind: "Service", DestNamespace: "shop", DestName: "api", DestWorkload: "api", Connections: 5, Protocol: "http", Port: 8080},
 		},
 	}
 	kindGraph := Build(kindSnap)
-	var gotDeployDB, gotCronDB, gotAnyCache bool
+	var gotDeployDB, gotCronDB, gotAnyCache, gotServiceAPI bool
 	for _, e := range kindGraph.Edges {
 		if e.Source == "wl/shop/Deployment/api" && e.Target == "wl/shop/StatefulSet/db" {
 			gotDeployDB = true
@@ -1632,12 +1639,15 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 		if e.Source == "wl/shop/CronJob/api" && e.Target == "wl/shop/StatefulSet/db" {
 			gotCronDB = true
 		}
-		if e.Target == "wl/shop/StatefulSet/cache" {
+		if e.Source == "wl/shop/Deployment/api" && e.Target == "wl/shop/StatefulSet/cache" || e.Source == "wl/shop/CronJob/api" && e.Target == "wl/shop/StatefulSet/cache" {
 			gotAnyCache = true
 		}
+		if e.Source == "wl/shop/StatefulSet/cache" && e.Target == "wl/shop/Deployment/api" {
+			gotServiceAPI = true
+		}
 	}
-	if !gotDeployDB || gotCronDB || gotAnyCache {
-		t.Fatalf("unexpected kind resolution: deploy->db=%v cron->db=%v ambiguous->cache=%v (edges=%+v)", gotDeployDB, gotCronDB, gotAnyCache, kindGraph.Edges)
+	if !gotDeployDB || gotCronDB || gotAnyCache || !gotServiceAPI {
+		t.Fatalf("unexpected kind resolution: deploy->db=%v cron->db=%v ambiguous->cache=%v svc->api=%v (edges=%+v)", gotDeployDB, gotCronDB, gotAnyCache, gotServiceAPI, kindGraph.Edges)
 	}
 
 	// 5. Equally sized Helm domains sharing the same display name in different namespaces sort deterministically by ID.
