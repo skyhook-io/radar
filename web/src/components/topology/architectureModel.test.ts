@@ -648,4 +648,84 @@ describe('deriveArchView', () => {
     expect(Array.from(focusedInfraView.visiblePlatformIds)).toEqual(['inf-conn'])
     expect(focusedInfraView.hiddenPlatformNodes.map((n) => n.id)).toEqual(['inf-other'])
   })
+
+  it('filters standalone (0-edge) components cleanly when hideStandalone is enabled', () => {
+    const graphWithStandalone: ArchGraph = {
+      ...sampleGraph,
+      nodes: [
+        ...sampleGraph.nodes,
+        {
+          id: 'wl/cron/CronJob/nightly-cleanup',
+          name: 'nightly-cleanup',
+          namespace: 'cron',
+          kind: 'CronJob',
+          layer: 'worker',
+          domainId: 'dom:cron',
+          status: 'healthy',
+          reason: 'Worker',
+        },
+        {
+          id: 'wl/ops/Deployment/solo-agent',
+          name: 'solo-agent',
+          namespace: 'ops',
+          kind: 'Deployment',
+          layer: 'platform',
+          status: 'healthy',
+          reason: 'Platform',
+        },
+      ],
+      domains: [
+        ...sampleGraph.domains,
+        {
+          ...sampleGraph.domains[0],
+          id: 'dom:cron',
+          name: 'cron',
+          source: 'namespace',
+          namespaces: ['cron'],
+          status: 'healthy',
+          nodeIds: ['wl/cron/CronJob/nightly-cleanup'],
+          counts: { entry: 0, service: 0, worker: 1, data: 0, external: 0, platform: 0 },
+        },
+      ],
+    }
+
+    // With hideStandalone: false, standaloneCount reports the 1 visible standalone worker (platform still hidden).
+    const shown = deriveArchView(
+      graphWithStandalone,
+      { layers: {}, hiddenIds: [] },
+      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true }, hideStandalone: false },
+    )
+    expect(shown.standaloneCount).toBe(1)
+    expect(shown.hiddenStandaloneIds.size).toBe(0)
+    expect(shown.visibleNodes.some((n) => n.id === 'wl/cron/CronJob/nightly-cleanup')).toBe(true)
+
+    // With hideStandalone: true, standalone worker and its standalone-only domain are removed; connected nodes stay.
+    const hidden = deriveArchView(
+      graphWithStandalone,
+      { layers: {}, hiddenIds: [] },
+      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true }, hideStandalone: true },
+    )
+    expect(hidden.standaloneCount).toBe(1)
+    expect(Array.from(hidden.hiddenStandaloneIds)).toEqual(['wl/cron/CronJob/nightly-cleanup'])
+    expect(hidden.visibleNodes.some((n) => n.id === 'wl/cron/CronJob/nightly-cleanup')).toBe(false)
+    expect(hidden.visibleNodes.map((n) => n.name).sort()).toEqual(['Auth0', 'api', 'postgres', 'shop.acme.io', 'web'])
+    expect(hidden.domains.some((d) => d.id === 'dom:cron')).toBe(false)
+
+    // When a standalone platform component is revealed AND hideStandalone is on,
+    // visiblePlatformIds excludes it truthfully so counts stay consistent.
+    const hiddenWithInfra = deriveArchView(
+      graphWithStandalone,
+      { layers: {}, hiddenIds: [] },
+      {
+        focusedDomainId: null,
+        enabledEdgeKinds: { observed: true, config: true, inferred: true },
+        infraVisibility: { showAll: false, revealedGroups: ['ops'], revealedIds: [] },
+        hideStandalone: true,
+      },
+    )
+    expect(hiddenWithInfra.standaloneCount).toBe(2)
+    expect(hiddenWithInfra.hiddenStandaloneIds.has('wl/ops/Deployment/solo-agent')).toBe(true)
+    expect(hiddenWithInfra.visiblePlatformIds.has('wl/ops/Deployment/solo-agent')).toBe(false)
+    expect(hiddenWithInfra.domains.some((d) => d.id === 'dom:infra:ops')).toBe(false)
+  })
 })

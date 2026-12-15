@@ -1,6 +1,9 @@
 package architecture
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -313,4 +316,96 @@ func TestScale_1000WorkloadMultiNamespaceWithPathologicalConfigMap(t *testing.T)
 		t.Fatalf("pathological ConfigMap spawned %d external nodes (want 1..%d)", extCount, maxHostCandidatesPerWorkload)
 	}
 	t.Logf("1,020 workloads / 60 domains / %d edges (%d externals) built in %v", len(g.Edges), extCount, elapsed)
+}
+
+func TestScale_5000WorkloadEnterpriseCluster(t *testing.T) {
+	// 250 namespaces x 20 workloads = 5,000 workloads, 5,000 Services, ~9,250 flows
+	// (including cross-namespace calls + static env references).
+	const (
+		numNamespaces       = 250
+		workloadsPerNS      = 20
+		maxAllowedBuildTime = 1500 * time.Millisecond
+	)
+	wls := make([]WorkloadInput, 0, numNamespaces*workloadsPerNS)
+	svcs := make([]ServiceInput, 0, numNamespaces*workloadsPerNS)
+	flows := make([]FlowInput, 0, numNamespaces*workloadsPerNS*2)
+
+	for nsIdx := 0; nsIdx < numNamespaces; nsIdx++ {
+		ns := fmt.Sprintf("biz-%03d", nsIdx)
+		for i := 0; i < workloadsPerNS; i++ {
+			name := fmt.Sprintf("svc-%02d", i)
+			img := "123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/" + name + ":v1"
+			var envs []EnvInput
+			if i == workloadsPerNS-1 {
+				name = "primary-db"
+				img = "postgres:16"
+			} else if i == 0 {
+				envs = []EnvInput{
+					{Name: "DATABASE_URL", Value: fmt.Sprintf("postgres://primary-db.%s.svc.cluster.local:5432/app", ns)},
+				}
+			}
+			wls = append(wls, WorkloadInput{
+				Kind: "Deployment", Namespace: ns, Name: name,
+				PodLabels: map[string]string{"app": name},
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "app",
+					Image: img,
+					Env:   envs,
+				}},
+			})
+			svcs = append(svcs, ServiceInput{
+				Namespace: ns, Name: name,
+				Selector: map[string]string{"app": name},
+				Ports:    []ServicePortInput{{Port: 8080}},
+			})
+			if i > 0 && i < workloadsPerNS-1 {
+				flows = append(flows,
+					FlowInput{SourceKind: "Workload", SourceNamespace: ns, SourceWorkload: "svc-00", DestKind: "Workload", DestNamespace: ns, DestWorkload: name, Protocol: "http", Port: 8080, Connections: 25},
+					FlowInput{SourceKind: "Workload", SourceNamespace: ns, SourceWorkload: name, DestKind: "Workload", DestNamespace: ns, DestWorkload: "primary-db", Protocol: "tcp", Port: 5432, Connections: 40},
+				)
+			}
+		}
+		if nsIdx > 0 {
+			prevNS := fmt.Sprintf("biz-%03d", nsIdx-1)
+			flows = append(flows, FlowInput{
+				SourceKind: "Workload", SourceNamespace: prevNS, SourceWorkload: "svc-01",
+				DestKind: "Workload", DestNamespace: ns, DestWorkload: "svc-00",
+				Protocol: "http", Port: 8080, Connections: 12,
+			})
+		}
+	}
+
+	start := time.Now()
+	g := Build(Snapshot{
+		Workloads:     wls,
+		Services:      svcs,
+		Flows:         flows,
+		TrafficSource: "hubble",
+	})
+	elapsed := time.Since(start)
+
+	if len(g.Nodes) != numNamespaces*workloadsPerNS {
+		t.Fatalf("expected %d nodes, got %d", numNamespaces*workloadsPerNS, len(g.Nodes))
+	}
+	if len(g.Domains) != numNamespaces {
+		t.Fatalf("expected %d domains, got %d", numNamespaces, len(g.Domains))
+	}
+
+	raw, err := json.Marshal(g)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var gzBuf bytes.Buffer
+	gw, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed)
+	_, _ = gw.Write(raw)
+	_ = gw.Close()
+
+	t.Logf("5,000 workloads / %d domains / %d edges / %d domainEdges built in %v (raw JSON %.2f MB, gzip-1 %.1f KB)",
+		len(g.Domains), len(g.Edges), len(g.DomainEdges), elapsed,
+		float64(len(raw))/(1024*1024), float64(gzBuf.Len())/1024)
+
+	if elapsed > maxAllowedBuildTime {
+		t.Fatalf("5,000-workload cluster took %v (want < %v)", elapsed, maxAllowedBuildTime)
+	}
 }

@@ -75,6 +75,10 @@ export interface DerivedArchView {
   revealedPlatformIds: Set<string>
   /** Nodes explicitly hidden by the user (disjoint from platformNodes). */
   hiddenUserNodes: ArchNode[]
+  /** Number of unlinked (0-edge) non-external components in the active view. */
+  standaloneCount: number
+  /** IDs of standalone components currently hidden by the Hide standalone toggle. */
+  hiddenStandaloneIds: Set<string>
   /** Post-override node lookup including folded/hidden nodes. */
   effectiveById: Map<string, ArchNode>
   /** True when an infrastructure-only scope automatically revealed its infrastructure. */
@@ -108,6 +112,7 @@ export function deriveArchView(
     focusedDomainId: string | null
     enabledEdgeKinds: Record<ArchEdgeKind, boolean>
     infraVisibility?: InfraVisibility
+    hideStandalone?: boolean
   },
 ): DerivedArchView {
   const hiddenSet = new Set(overrides.hiddenIds)
@@ -416,15 +421,6 @@ export function deriveArchView(
   }
 
   const finalVisibleNodeIds = new Set(visibleNodes.map((n) => n.id))
-  // Compute actually-rendered platform visibility AFTER domain scoping so focused views
-  // never over-report unrendered infra as shown or drop hidden-infra Health warnings.
-  const visiblePlatformIds = new Set<string>()
-  const hiddenPlatformNodes: ArchNode[] = []
-  for (const n of platformNodes) {
-    if (finalVisibleNodeIds.has(n.id)) visiblePlatformIds.add(n.id)
-    else hiddenPlatformNodes.push(n)
-  }
-
   retainServerContracted(finalVisibleNodeIds, activeEdgeMap)
   let visibleEdges = Array.from(activeEdgeMap.values())
 
@@ -448,6 +444,43 @@ export function deriveArchView(
   }
   visibleNodes = visibleNodes.filter((n) => n.layer !== 'external' || connected.has(n.id))
 
+  // Identify standalone (0-link) components in the active view and optionally hide them
+  // so users on large/messy clusters can focus purely on the connected call graph.
+  const standaloneNodes = visibleNodes.filter((n) => n.layer !== 'external' && !connected.has(n.id))
+  const standaloneCount = standaloneNodes.length
+  const hiddenStandaloneIds = new Set<string>()
+  if (options.hideStandalone && standaloneNodes.length > 0) {
+    for (const n of standaloneNodes) hiddenStandaloneIds.add(n.id)
+    visibleNodes = visibleNodes.filter((n) => !hiddenStandaloneIds.has(n.id))
+  }
+
+  // Compute actually-rendered platform visibility AFTER domain scoping and standalone filter
+  // so focused/filtered views never over-report unrendered infra or drop Health warnings.
+  const renderedNodeIds = new Set(visibleNodes.map((n) => n.id))
+  const visiblePlatformIds = new Set<string>()
+  const hiddenPlatformNodes: ArchNode[] = []
+  for (const n of platformNodes) {
+    if (renderedNodeIds.has(n.id)) visiblePlatformIds.add(n.id)
+    else hiddenPlatformNodes.push(n)
+  }
+
+  // Track cluster-wide connectivity (under active edge-kind filters) so domain list stays
+  // accurate when hideStandalone is enabled even outside a focused domain.
+  const allConnectedIds = new Set<string>()
+  if (options.hideStandalone) {
+    const fullEdgesMap = new Map(edgeMap)
+    const allUnsuppressedIds = new Set<string>()
+    for (const n of allNodes) {
+      if (!isNodeSuppressed(n)) allUnsuppressedIds.add(n.id)
+    }
+    retainServerContracted(allUnsuppressedIds, fullEdgesMap)
+    for (const e of fullEdgesMap.values()) {
+      if (!options.enabledEdgeKinds[e.kind]) continue
+      allConnectedIds.add(e.source)
+      allConnectedIds.add(e.target)
+    }
+  }
+
   // Recompute domain counts and worst health status reflecting current local overrides
   // and revealed infrastructure groups (giving shown infra first-class domain boxes!).
   const domainsById = new Map<string, ArchDomain>()
@@ -461,6 +494,7 @@ export function deriveArchView(
   }
   for (const n of allNodes) {
     if (isNodeSuppressed(n) || n.layer === 'external' || !n.domainId) continue
+    if (options.hideStandalone && !allConnectedIds.has(n.id)) continue
     let d = domainsById.get(n.domainId)
     if (!d) {
       const ns = infraGroupKeyForNode(n)
@@ -580,6 +614,8 @@ export function deriveArchView(
     visiblePlatformIds,
     revealedPlatformIds,
     hiddenUserNodes,
+    standaloneCount,
+    hiddenStandaloneIds,
     effectiveById: byId,
     autoShownInfra,
     domains,

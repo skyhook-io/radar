@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/architecture"
 )
 
 func TestArchPodReadScope_RequiresBothListAndGet(t *testing.T) {
@@ -579,5 +583,75 @@ func TestReadyConditionStatusAndConvertContainerEnvFrom(t *testing.T) {
 	}
 	if len(ci.EnvFromSecrets) != 1 || ci.EnvFromSecrets[0].Name != "eso-creds" || ci.EnvFromSecrets[0].Prefix != "EXT_" {
 		t.Fatalf("unexpected EnvFromSecrets: %+v", ci.EnvFromSecrets)
+	}
+}
+
+func TestWriteArchitectureJSON_ETagAnd304(t *testing.T) {
+	srv := &Server{}
+	g1 := &architecture.Graph{
+		Nodes: []architecture.Node{
+			{ID: "wl/shop/Deployment/api", Name: "api", Namespace: "shop", Kind: "Deployment", Layer: architecture.LayerService, Status: "healthy"},
+		},
+		GeneratedAt: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
+	}
+
+	// 1. Initial 200 OK sets ETag, private Cache-Control, and connection/auth Vary.
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodGet, "/api/architecture", nil)
+	srv.writeArchitectureJSON(rec1, req1, g1, "", nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec1.Code)
+	}
+	etag1 := rec1.Header().Get("ETag")
+	if !strings.HasPrefix(etag1, `W/"arch-`) {
+		t.Fatalf("expected weak arch ETag, got %q", etag1)
+	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("expected Cache-Control private, no-cache, got %q", cc)
+	}
+	if vary := rec1.Header().Get("Vary"); !strings.Contains(vary, "X-Radar-Connection") {
+		t.Fatalf("expected Vary to include X-Radar-Connection, got %q", vary)
+	}
+	if rec1.Body.Len() == 0 {
+		t.Fatalf("expected JSON body on 200 OK")
+	}
+
+	// 2. Identical snapshot with a later GeneratedAt produces the exact same ETag and 304 Not Modified.
+	g2 := *g1
+	g2.GeneratedAt = g1.GeneratedAt.Add(30 * time.Second)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/api/architecture", nil)
+	req2.Header.Set("If-None-Match", etag1)
+	srv.writeArchitectureJSON(rec2, req2, &g2, "", nil)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified for unchanged graph, got %d", rec2.Code)
+	}
+	if rec2.Body.Len() != 0 {
+		t.Fatalf("expected empty body on 304 Not Modified, got %d bytes", rec2.Body.Len())
+	}
+
+	// Strong-quoted tag form in If-None-Match also matches under RFC 9110 weak comparison.
+	recWeak := httptest.NewRecorder()
+	reqWeak := httptest.NewRequest(http.MethodGet, "/api/architecture", nil)
+	reqWeak.Header.Set("If-None-Match", `"other", `+strings.TrimPrefix(etag1, "W/"))
+	srv.writeArchitectureJSON(recWeak, reqWeak, &g2, "", nil)
+	if recWeak.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified for weak-equivalent If-None-Match, got %d", recWeak.Code)
+	}
+
+	// 3. Topology change yields a fresh ETag and 200 OK even when old If-None-Match is sent.
+	g3 := *g1
+	g3.Nodes = append(append([]architecture.Node(nil), g1.Nodes...), architecture.Node{
+		ID: "wl/shop/Deployment/db", Name: "db", Namespace: "shop", Kind: "Deployment", Layer: architecture.LayerData, Status: "healthy",
+	})
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodGet, "/api/architecture", nil)
+	req3.Header.Set("If-None-Match", etag1)
+	srv.writeArchitectureJSON(rec3, req3, &g3, "", nil)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK when graph changed, got %d", rec3.Code)
+	}
+	if etag3 := rec3.Header().Get("ETag"); etag3 == "" || etag3 == etag1 {
+		t.Fatalf("expected new ETag on topology change, got %q (prev %q)", etag3, etag1)
 	}
 }

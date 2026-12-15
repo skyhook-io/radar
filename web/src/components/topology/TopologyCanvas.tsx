@@ -105,6 +105,15 @@ export function TopologyCanvas({
         showFleetMode={showFleetMode}
         onNavigateToTraffic={onNavigateToTraffic}
         onOpenResource={onNodeClick}
+        onViewInResources={(target) => {
+          const ns = target.namespace ?? ''
+          const nodeId = `${target.kind.toLowerCase()}/${ns}/${target.name}`
+          if (ns && (namespaces.length === 0 || !namespaces.includes(ns))) {
+            onSelectNamespace(ns)
+          }
+          setTopologyFocus((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
+          onTopologyModeChange('resources')
+        }}
         onDownloadBlob={onDownloadBlob}
         connectionState={connectionState}
         topologyPaused={topologyPaused}
@@ -148,6 +157,9 @@ export function TopologyCanvas({
           namespacesKey={namespaces.join(',')}
           focusNodeId={topologyFocus?.id}
           focusNonce={topologyFocus?.nonce}
+          onFocusConsumed={(nonce) =>
+            setTopologyFocus((prev) => (prev && prev.nonce === nonce ? null : prev))
+          }
         >
           {/* Overlay row: left column (namespace breadcrumb over search)
               + controls. items-start pins the controls to the top even

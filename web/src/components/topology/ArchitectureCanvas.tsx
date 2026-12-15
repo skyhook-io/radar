@@ -87,6 +87,7 @@ export interface ArchitectureCanvasProps {
   showFleetMode: boolean
   onNavigateToTraffic?: () => void
   onOpenResource: (node: TopologyNode) => void
+  onViewInResources?: (target: { kind: string; namespace?: string; name: string }) => void
   onDownloadBlob?: (blob: Blob, filename: string) => void
   connectionState?: FreshnessConnection
   topologyPaused: boolean
@@ -104,6 +105,7 @@ export function ArchitectureCanvas({
   showFleetMode,
   onNavigateToTraffic,
   onOpenResource,
+  onViewInResources,
   onDownloadBlob,
   connectionState,
   topologyPaused,
@@ -175,6 +177,7 @@ export function ArchitectureCanvas({
 
   const [showPlatformDrawer, setShowPlatformDrawer] = useState(false)
   const [showLegend, setShowLegend] = useState(false)
+  const [hideStandalone, setHideStandalone] = useState(false)
   // If loaded directly via an infrastructure domain deep link (?domain=dom:infra:<ns>),
   // auto-reveal that infra group for this visit so reload preserves focus cleanly.
   const [infraVisibility, setInfraVisibility] = useState<InfraVisibility>(() => {
@@ -253,29 +256,32 @@ export function ArchitectureCanvas({
     })
   }, [baseGraphRaw, overrides, focusedDomainId, enabledEdgeKinds])
 
-  const hasInfraVisibilityFilter =
+  const hasViewFilter =
+    hideStandalone ||
     infraVisibility.showAll ||
     infraVisibility.revealedGroups.length > 0 ||
     infraVisibility.revealedIds.length > 0
 
-  // Effective base derivation (including currently revealed infra) validates explicit
-  // user view switches such as Overview when revealed infra supplies cross-group edges.
+  // Effective base derivation (including currently revealed infra & standalone filter) validates
+  // explicit user view switches such as Overview when revealed infra supplies cross-group edges.
   const effectiveBaseDerived = useMemo(() => {
     if (!baseGraphRaw) return null
-    if (!hasInfraVisibilityFilter && baseDerived) return baseDerived
+    if (!hasViewFilter && baseDerived) return baseDerived
     return deriveArchView(baseGraphRaw, overrides, {
       focusedDomainId,
       enabledEdgeKinds,
       infraVisibility,
+      hideStandalone,
     })
   }, [
     baseGraphRaw,
-    hasInfraVisibilityFilter,
+    hasViewFilter,
     baseDerived,
     overrides,
     focusedDomainId,
     enabledEdgeKinds,
     infraVisibility,
+    hideStandalone,
   ])
 
   const baseHasDomainEdges = (baseDerived?.domainEdges?.length ?? 0) > 0
@@ -473,6 +479,7 @@ export function ArchitectureCanvas({
       setEgoFocalId(null)
       setForceExpandAll(false)
       setInfraVisibility(EMPTY_INFRA_VISIBILITY)
+      setHideStandalone(false)
       setShowPlatformDrawer(false)
     }
   }, [nsKey, clusterKey, setSearchParams])
@@ -498,6 +505,7 @@ export function ArchitectureCanvas({
       focusedDomainId,
       enabledEdgeKinds,
       infraVisibility,
+      hideStandalone,
     })
   }, [
     graph,
@@ -507,6 +515,7 @@ export function ArchitectureCanvas({
     focusedDomainId,
     enabledEdgeKinds,
     infraVisibility,
+    hideStandalone,
   ])
 
   const selectedNode = useMemo<ArchNode | null>(() => {
@@ -812,11 +821,13 @@ export function ArchitectureCanvas({
       derived &&
       derived.platformNodes.length === 0 &&
       derived.hiddenUserNodes.length === 0 &&
+      derived.standaloneCount === 0 &&
+      !hideStandalone &&
       savedEditsCount === 0
     ) {
       setShowPlatformDrawer(false)
     }
-  }, [showPlatformDrawer, derived, savedEditsCount])
+  }, [showPlatformDrawer, derived, hideStandalone, savedEditsCount])
 
   const handleFocusTargetConsumed = useCallback((nonce: number) => {
     setFocusTarget((prev) => (prev && prev.nonce === nonce ? null : prev))
@@ -989,6 +1000,13 @@ export function ArchitectureCanvas({
     },
     [updateOverrides, setSelectedNode],
   )
+
+  const handleToggleHideStandalone = useCallback(() => {
+    setHideStandalone((prev) => !prev)
+    if (displayMode === 'graph') {
+      setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
+    }
+  }, [displayMode])
 
   const handleToggleShowAllInfra = useCallback(() => {
     const currentlyAllEnabled =
@@ -1246,31 +1264,48 @@ export function ArchitectureCanvas({
     )
   }, [derived, domainSearch])
 
-  // Compute domain-level tech hints and effective edge counts for Overview cards
+  // Compute domain-level tech hints and effective edge counts for Overview cards in O(N + E)
+  // (critical for large 1,000-5,000 service clusters with hundreds of domains).
   const domainMeta = useMemo(() => {
     if (!derived) return new Map<string, { techs: string[]; edgeCount: number }>()
     const nodeById = new Map(derived.visibleNodes.map((n) => [n.id, n]))
-    const map = new Map<string, { techs: string[]; edgeCount: number }>()
+    const domainByNodeId = new Map<string, string>()
+    const techsByDomain = new Map<string, Set<string>>()
+    const edgeCountByDomain = new Map<string, number>()
+
     for (const d of derived.domains) {
       const techs = new Set<string>()
-      const idSet = new Set(d.nodeIds)
       for (const id of d.nodeIds) {
+        domainByNodeId.set(id, d.id)
         const n = nodeById.get(id)
         if (n?.tech && n.tech !== 'ingress') techs.add(n.tech)
       }
-      let edgeCount = 0
-      for (const e of derived.visibleEdges) {
-        if (idSet.has(e.source) || idSet.has(e.target)) {
-          edgeCount++
-        }
+      techsByDomain.set(d.id, techs)
+      edgeCountByDomain.set(d.id, 0)
+    }
+
+    for (const e of derived.visibleEdges) {
+      const srcDom = domainByNodeId.get(e.source)
+      const dstDom = domainByNodeId.get(e.target)
+      if (srcDom) edgeCountByDomain.set(srcDom, (edgeCountByDomain.get(srcDom) ?? 0) + 1)
+      if (dstDom && dstDom !== srcDom) {
+        edgeCountByDomain.set(dstDom, (edgeCountByDomain.get(dstDom) ?? 0) + 1)
       }
-      map.set(d.id, { techs: Array.from(techs).slice(0, 4), edgeCount })
+    }
+
+    const map = new Map<string, { techs: string[]; edgeCount: number }>()
+    for (const d of derived.domains) {
+      map.set(d.id, {
+        techs: Array.from(techsByDomain.get(d.id) ?? []).slice(0, 4),
+        edgeCount: edgeCountByDomain.get(d.id) ?? 0,
+      })
     }
     return map
   }, [derived])
 
-  // Universal `/` search across ALL components in scope — including folded Infrastructure
-  // and user-hidden items — keeping data.namespace pure so `namespace/name` queries match!
+  // Universal `/` search across ALL components in scope — including folded Infrastructure,
+  // hidden standalone components, and user-hidden items — keeping data.namespace pure so
+  // `namespace/name` queries match!
   const searchVisibleNodes = useMemo<TopologyNode[]>(() => {
     if (!derived) return []
     const hiddenSet = new Set(overrides.hiddenIds)
@@ -1278,11 +1313,14 @@ export function ArchitectureCanvas({
     for (const n of derived.effectiveById.values()) {
       const isUserHidden = hiddenSet.has(n.id)
       const isFoldedInfra = !isUserHidden && n.layer === 'platform' && !derived.visiblePlatformIds.has(n.id)
+      const isHiddenStandalone = !isUserHidden && derived.hiddenStandaloneIds.has(n.id)
       const visibilityBadge = isUserHidden
         ? 'Hidden by you'
-        : isFoldedInfra
-          ? 'Infrastructure (hidden)'
-          : undefined
+        : isHiddenStandalone
+          ? 'Standalone (hidden)'
+          : isFoldedInfra
+            ? 'Infrastructure (hidden)'
+            : undefined
       out.push({
         id: n.id,
         kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
@@ -1313,6 +1351,9 @@ export function ArchitectureCanvas({
           hiddenIds: prev.hiddenIds.filter((id) => id !== eff.id),
         }))
       }
+      if (hideStandalone && derived?.hiddenStandaloneIds.has(eff.id)) {
+        setHideStandalone(false)
+      }
       if (eff.layer === 'platform' && derived && !derived.revealedPlatformIds.has(eff.id)) {
         setInfraVisibility((prev) => ({
           ...prev,
@@ -1321,7 +1362,7 @@ export function ArchitectureCanvas({
       }
       navigateToNode(eff)
     },
-    [derived, archNodeById, overrides.hiddenIds, updateOverrides, navigateToNode],
+    [derived, archNodeById, overrides.hiddenIds, hideStandalone, updateOverrides, navigateToNode],
   )
 
   return (
@@ -1895,18 +1936,30 @@ export function ArchitectureCanvas({
               <p className="text-sm font-medium text-theme-text-primary">
                 {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
                   ? 'No accessible namespaces'
-                  : derived && derived.hiddenUserNodes.length > 0
-                    ? `All ${derived.hiddenUserNodes.length} components in this scope are hidden`
-                    : 'No workloads in current scope'}
+                  : hideStandalone && derived && derived.standaloneCount > 0
+                    ? `All ${derived.standaloneCount} components in this scope are standalone`
+                    : derived && derived.hiddenUserNodes.length > 0
+                      ? `All ${derived.hiddenUserNodes.length} components in this scope are hidden`
+                      : 'No workloads in current scope'}
               </p>
               <p className="text-xs text-theme-text-secondary">
                 {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
                   ? 'Your current account does not have read access to any namespaces in this scope.'
-                  : derived && derived.hiddenUserNodes.length > 0
-                    ? 'You hid every component in this view. Restore them to bring the architecture diagram back.'
-                    : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
+                  : hideStandalone && derived && derived.standaloneCount > 0
+                    ? 'None of the components in this scope have detected links yet. Show standalone components to inspect them.'
+                    : derived && derived.hiddenUserNodes.length > 0
+                      ? 'You hid every component in this view. Restore them to bring the architecture diagram back.'
+                      : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
               </p>
-              {derived && derived.hiddenUserNodes.length > 0 && (
+              {hideStandalone && derived && derived.standaloneCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleToggleHideStandalone}
+                  className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs mt-2"
+                >
+                  Show standalone ({derived.standaloneCount})
+                </button>
+              ) : derived && derived.hiddenUserNodes.length > 0 ? (
                 <button
                   type="button"
                   onClick={handleRestoreAllUserHidden}
@@ -1915,7 +1968,7 @@ export function ArchitectureCanvas({
                   <RotateCcw className="w-3.5 h-3.5" />
                   Restore all hidden ({derived.hiddenUserNodes.length})
                 </button>
-              )}
+              ) : null}
             </div>
           </div>
         ) : displayMode === 'domainMap' && graph ? (
@@ -2101,6 +2154,7 @@ export function ArchitectureCanvas({
           onCloseNode={() => setSelectedNode(null)}
           onCloseEdge={() => setSelectedEdge(null)}
           onOpenResourceDrawer={openResourceDrawer}
+          onViewInResources={onViewInResources}
           onSetNodeLayer={setNodeLayer}
           onRestoreDetectedLayer={restoreDetectedLayer}
           onFoldBackInfraNode={handleFoldBackInfraNode}
@@ -2116,6 +2170,8 @@ export function ArchitectureCanvas({
             showAllInfra={infraVisibility.showAll}
             autoShownInfra={derived.autoShownInfra}
             focusedDomainName={focusedDomain?.name ?? null}
+            hideStandalone={hideStandalone}
+            standaloneCount={derived.standaloneCount}
             platformNodes={derived.platformNodes}
             visiblePlatformIds={derived.visiblePlatformIds}
             revealedPlatformIds={derived.revealedPlatformIds}
@@ -2124,6 +2180,7 @@ export function ArchitectureCanvas({
             savedEditsCount={savedEditsCount}
             onSetShowLegend={setShowLegend}
             onSetShowPlatformDrawer={setShowPlatformDrawer}
+            onToggleHideStandalone={handleToggleHideStandalone}
             onToggleShowAllInfra={handleToggleShowAllInfra}
             onToggleInfraGroup={handleToggleInfraGroup}
             onToggleInfraNode={handleToggleInfraNode}

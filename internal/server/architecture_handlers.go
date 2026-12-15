@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/http"
 	"slices"
@@ -24,16 +27,21 @@ import (
 )
 
 // archGraphMemo caches recently built graphs for 5s keyed by connection + scope
-// + authorization posture so N open browser tabs don't each trigger N flow queries.
+// + authorization posture so N open browser tabs don't each trigger N flow queries
+// or re-marshal large cluster payloads.
 type archMemoEntry struct {
 	graph     *architecture.Graph
+	etag      string
+	jsonBytes []byte
 	expiresAt time.Time
 }
 
 type archInflightCall struct {
-	done  chan struct{}
-	graph *architecture.Graph
-	err   error
+	done      chan struct{}
+	graph     *architecture.Graph
+	etag      string
+	jsonBytes []byte
+	err       error
 }
 
 var (
@@ -112,9 +120,65 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	graph, err := buildArchitectureGraph(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, sigOpts)
+	graph, etag, jsonBytes, err := buildArchitectureGraphEncoded(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, sigOpts)
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	s.writeArchitectureJSON(w, r, graph, etag, jsonBytes)
+}
+
+// computeArchitectureETag hashes the architecture graph ignoring GeneratedAt so
+// identical cluster snapshots across 30s polls produce the same weak ETag and
+// return 304 Not Modified (0 wire bytes) when nothing changed.
+func computeArchitectureETag(graph *architecture.Graph) string {
+	if graph == nil {
+		return ""
+	}
+	hashable := *graph
+	hashable.GeneratedAt = time.Time{}
+	h := sha256.New()
+	if err := jsonv2.MarshalWrite(h, &hashable, json.DefaultOptionsV1()); err != nil {
+		return ""
+	}
+	return fmt.Sprintf(`W/"arch-%x"`, h.Sum(nil)[:12])
+}
+
+// etagMatches implements RFC 9110 Section 13.1.2 / 8.8.3.2 weak comparison for
+// If-None-Match headers (supports "*", comma-separated lists, and W/ prefixes).
+func etagMatches(ifNoneMatch, etag string) bool {
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, raw := range strings.Split(ifNoneMatch, ",") {
+		cand := strings.TrimSpace(raw)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) writeArchitectureJSON(w http.ResponseWriter, r *http.Request, graph *architecture.Graph, etag string, cachedJSON []byte) {
+	if etag == "" {
+		etag = computeArchitectureETag(graph)
+	}
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "X-Radar-Connection, Authorization, Cookie")
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	if len(cachedJSON) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(cachedJSON)
 		return
 	}
 	s.writeJSON(w, graph)
@@ -179,12 +243,26 @@ func buildArchitectureGraph(
 	canReadRBAC bool,
 	sigOpts archSignalOpts,
 ) (*architecture.Graph, error) {
+	g, _, _, err := buildArchitectureGraphEncoded(ctx, conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, sigOpts)
+	return g, err
+}
+
+func buildArchitectureGraphEncoded(
+	ctx context.Context,
+	conn *k8s.Connection,
+	namespaces []string,
+	includeTraffic bool,
+	since time.Duration,
+	rbacIdx *rbac.Index,
+	canReadRBAC bool,
+	sigOpts archSignalOpts,
+) (*architecture.Graph, string, []byte, error) {
 	if conn == nil {
-		return nil, fmt.Errorf("no cluster connection")
+		return nil, "", nil, fmt.Errorf("no cluster connection")
 	}
 	cache := conn.ResourceCache()
 	if cache == nil {
-		return nil, fmt.Errorf("resource cache not ready")
+		return nil, "", nil, fmt.Errorf("resource cache not ready")
 	}
 	if since <= 0 {
 		since = 15 * time.Minute
@@ -197,7 +275,7 @@ func buildArchitectureGraph(
 	if blockedReason != "" {
 		return architecture.Build(architecture.Snapshot{
 			PartialReasons: []string{blockedReason},
-		}), nil
+		}), "", nil, nil
 	}
 	namespaces = effectiveNS
 
@@ -205,11 +283,11 @@ func buildArchitectureGraph(
 	// memo + singleflight cache so concurrent tabs and ?signals=1 polls never repeat
 	// CRD lists or Hubble/Prometheus flow queries. Per-user lens signals are overlaid
 	// onto a shallow copy of the cached graph after return, preserving strict RBAC isolation.
-	baseGraph, err := buildBaseArchitectureGraph(ctx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC)
+	baseGraph, baseETag, baseJSON, err := buildBaseArchitectureGraph(ctx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC)
 	if err != nil || baseGraph == nil || !sigOpts.enabled {
-		return baseGraph, err
+		return baseGraph, baseETag, baseJSON, err
 	}
-	return overlayArchitectureSignals(ctx, conn, cache, baseGraph, namespaces, sigOpts), nil
+	return overlayArchitectureSignals(ctx, conn, cache, baseGraph, namespaces, sigOpts), "", nil, nil
 }
 
 func buildBaseArchitectureGraph(
@@ -221,7 +299,7 @@ func buildBaseArchitectureGraph(
 	since time.Duration,
 	rbacIdx *rbac.Index,
 	canReadRBAC bool,
-) (*architecture.Graph, error) {
+) (*architecture.Graph, string, []byte, error) {
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
 	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
@@ -229,15 +307,15 @@ func buildBaseArchitectureGraph(
 	archMemoMu.Lock()
 	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
 		archMemoMu.Unlock()
-		return ent.graph, nil
+		return ent.graph, ent.etag, ent.jsonBytes, nil
 	}
 	if inflight, waiting := archInflight[memoKey]; waiting {
 		archMemoMu.Unlock()
 		select {
 		case <-inflight.done:
-			return inflight.graph, inflight.err
+			return inflight.graph, inflight.etag, inflight.jsonBytes, inflight.err
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, "", nil, ctx.Err()
 		}
 	}
 	call := &archInflightCall{done: make(chan struct{})}
@@ -251,10 +329,14 @@ func buildBaseArchitectureGraph(
 
 	var (
 		builtGraph *architecture.Graph
+		builtETag  string
+		builtJSON  []byte
 		builtErr   error
 	)
 	defer func() {
 		call.graph = builtGraph
+		call.etag = builtETag
+		call.jsonBytes = builtJSON
 		call.err = builtErr
 		archMemoMu.Lock()
 		delete(archInflight, memoKey)
@@ -271,7 +353,12 @@ func buildBaseArchitectureGraph(
 					archMemoData = map[string]archMemoEntry{}
 				}
 			}
-			archMemoData[memoKey] = archMemoEntry{graph: builtGraph, expiresAt: time.Now().Add(archMemoTTL)}
+			archMemoData[memoKey] = archMemoEntry{
+				graph:     builtGraph,
+				etag:      builtETag,
+				jsonBytes: builtJSON,
+				expiresAt: time.Now().Add(archMemoTTL),
+			}
 		}
 		archMemoMu.Unlock()
 		close(call.done)
@@ -598,7 +685,13 @@ func buildBaseArchitectureGraph(
 	}
 
 	builtGraph = architecture.Build(snap)
-	return builtGraph, nil
+	if builtGraph != nil {
+		builtETag = computeArchitectureETag(builtGraph)
+		if raw, merr := jsonv2.Marshal(builtGraph, json.DefaultOptionsV1()); merr == nil {
+			builtJSON = raw
+		}
+	}
+	return builtGraph, builtETag, builtJSON, nil
 }
 
 func buildWorkloadInput(

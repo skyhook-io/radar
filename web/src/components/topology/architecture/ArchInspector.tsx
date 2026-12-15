@@ -64,6 +64,7 @@ export function ArchInspectorPanel({
   onCloseNode,
   onCloseEdge,
   onOpenResourceDrawer,
+  onViewInResources,
   onSetNodeLayer,
   onRestoreDetectedLayer,
   onFoldBackInfraNode,
@@ -86,6 +87,7 @@ export function ArchInspectorPanel({
   onCloseNode: () => void
   onCloseEdge: () => void
   onOpenResourceDrawer: (kind: string, namespace: string | undefined, name: string, group?: string) => void
+  onViewInResources?: (target: { kind: string; namespace?: string; name: string }) => void
   onSetNodeLayer: (nodeId: string, layer: ArchLayer) => void
   onRestoreDetectedLayer: (nodeId: string) => void
   onFoldBackInfraNode?: (nodeId: string) => void
@@ -303,35 +305,66 @@ export function ArchInspectorPanel({
               </div>
             )}
 
-            {/* Grouped / underlying K8s resources */}
-            {selectedNode.members && selectedNode.members.length > 0 && (
+            {/* Grouped / underlying K8s resources + View in Resources deep-link */}
+            {((selectedNode.members && selectedNode.members.length > 0) ||
+              (onViewInResources && selectedNode.layer !== 'external' && selectedNode.kind !== 'External')) && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-theme-text-secondary">
-                  {selectedNode.members.length > 1
-                    ? `Combined resources (${selectedNode.members.length})`
-                    : 'Open in Kubernetes'}
-                </div>
-                <div className="space-y-1">
-                  {selectedNode.members.map((m) => (
+                {selectedNode.members && selectedNode.members.length > 0 && (
+                  <>
+                    <div className="text-[11px] font-medium text-theme-text-secondary">
+                      {selectedNode.members.length > 1
+                        ? `Combined resources (${selectedNode.members.length})`
+                        : 'Open in Kubernetes'}
+                    </div>
+                    <div className="space-y-1">
+                      {selectedNode.members.map((m) => (
+                        <button
+                          key={`${m.group ?? ''}/${m.kind}/${m.namespace ?? ''}/${m.name}`}
+                          type="button"
+                          onClick={() => onOpenResourceDrawer(m.kind, m.namespace, m.name, m.group)}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-theme-well hover:bg-theme-hover text-left transition-colors"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-medium text-theme-text-primary truncate">
+                              {m.name}
+                            </div>
+                            <div className="text-[10px] text-theme-text-tertiary">
+                              {m.kind}
+                              {m.version ? ` · ${m.version}` : ''}
+                            </div>
+                          </div>
+                          <ExternalLink className="w-3 h-3 text-theme-text-tertiary shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {onViewInResources && selectedNode.layer !== 'external' && selectedNode.kind !== 'External' && (
+                  <Tooltip
+                    content="Switch to Resources view centered on this workload's Services, ReplicaSets, Pods, and ConfigMaps"
+                    position="top"
+                    wrapperClassName="w-full block"
+                  >
                     <button
-                      key={`${m.group ?? ''}/${m.kind}/${m.namespace ?? ''}/${m.name}`}
                       type="button"
-                      onClick={() => onOpenResourceDrawer(m.kind, m.namespace, m.name, m.group)}
-                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-theme-well hover:bg-theme-hover text-left transition-colors"
+                      onClick={() => {
+                        const primary = selectedNode.members?.[0]
+                        onViewInResources({
+                          kind: primary?.kind ?? selectedNode.kind,
+                          namespace: primary?.namespace ?? selectedNode.namespace,
+                          name: primary?.name ?? selectedNode.name,
+                        })
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:border-skyhook-500/60 hover:bg-theme-hover text-[11px] font-medium text-accent-text transition-colors"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[11px] font-medium text-theme-text-primary truncate">
-                          {m.name}
-                        </div>
-                        <div className="text-[10px] text-theme-text-tertiary">
-                          {m.kind}
-                          {m.version ? ` · ${m.version}` : ''}
-                        </div>
-                      </div>
-                      <ExternalLink className="w-3 h-3 text-theme-text-tertiary shrink-0" />
+                      <span className="inline-flex items-center gap-1.5">
+                        <Network className="w-3.5 h-3.5 shrink-0" />
+                        View in Resources
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
-                  ))}
-                </div>
+                  </Tooltip>
+                )}
               </div>
             )}
 
@@ -686,6 +719,8 @@ export function ArchBottomOverlays({
   showAllInfra,
   autoShownInfra,
   focusedDomainName,
+  hideStandalone,
+  standaloneCount,
   platformNodes,
   visiblePlatformIds,
   revealedPlatformIds,
@@ -694,6 +729,7 @@ export function ArchBottomOverlays({
   savedEditsCount,
   onSetShowLegend,
   onSetShowPlatformDrawer,
+  onToggleHideStandalone,
   onToggleShowAllInfra,
   onToggleInfraGroup,
   onToggleInfraNode,
@@ -707,6 +743,8 @@ export function ArchBottomOverlays({
   showAllInfra: boolean
   autoShownInfra: boolean
   focusedDomainName?: string | null
+  hideStandalone: boolean
+  standaloneCount: number
   platformNodes: ArchNode[]
   visiblePlatformIds: Set<string>
   revealedPlatformIds: Set<string>
@@ -715,6 +753,7 @@ export function ArchBottomOverlays({
   savedEditsCount: number
   onSetShowLegend: (v: boolean | ((prev: boolean) => boolean)) => void
   onSetShowPlatformDrawer: (v: boolean | ((prev: boolean) => boolean)) => void
+  onToggleHideStandalone: () => void
   onToggleShowAllInfra: () => void
   onToggleInfraGroup: (groupName: string, show: boolean) => void
   onToggleInfraNode: (nodeId: string, show: boolean) => void
@@ -785,7 +824,12 @@ export function ArchBottomOverlays({
     return worst
   }, [platformNodes, visiblePlatformIds])
 
-  const hasPanelItems = platformNodes.length > 0 || hiddenUserNodes.length > 0 || savedEditsCount > 0
+  const hasPanelItems =
+    platformNodes.length > 0 ||
+    hiddenUserNodes.length > 0 ||
+    savedEditsCount > 0 ||
+    standaloneCount > 0 ||
+    hideStandalone
   const defaultExpanded = q.length > 0 || platformGroups.length <= 3
 
   return (
@@ -900,6 +944,37 @@ export function ArchBottomOverlays({
           )}
 
           <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+            {/* Section 0: Standalone (unlinked) components filter */}
+            {(standaloneCount > 0 || hideStandalone) && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-theme-border-subtle bg-theme-well/60">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-theme-text-primary">
+                    Standalone components
+                  </div>
+                  <div className="text-[10px] text-theme-text-tertiary">
+                    {standaloneCount === 0
+                      ? 'No unlinked components in view'
+                      : hideStandalone
+                        ? `${standaloneCount} unlinked ${standaloneCount === 1 ? 'component' : 'components'} hidden`
+                        : `${standaloneCount} with no detected links`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={hideStandalone}
+                  onClick={onToggleHideStandalone}
+                  className={clsx(
+                    'px-2.5 py-1 rounded-md text-[11px] font-medium border shrink-0 transition-colors',
+                    hideStandalone
+                      ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                      : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                  )}
+                >
+                  {hideStandalone ? 'Show' : 'Hide'}
+                </button>
+              </div>
+            )}
+
             {/* Section 1: Infrastructure (pure ephemeral visibility — never reclassifies roles!) */}
             {platformNodes.length > 0 && (
               <div className="space-y-2">
@@ -1141,9 +1216,13 @@ export function ArchBottomOverlays({
               <span className="font-medium text-theme-text-primary">
                 {platformNodes.length > 0
                   ? 'Infrastructure'
-                  : hiddenUserNodes.length > 0
-                    ? 'Hidden'
-                    : 'Edits'}
+                  : hideStandalone && standaloneCount > 0
+                    ? 'Visibility'
+                    : hiddenUserNodes.length > 0
+                      ? 'Hidden'
+                      : savedEditsCount > 0
+                        ? 'Edits'
+                        : 'Visibility'}
               </span>
               {hiddenInfraFaultStatus && (
                 <span
@@ -1164,17 +1243,22 @@ export function ArchBottomOverlays({
                       : `${hiddenInfraCount} hidden`}
                 </Badge>
               )}
+              {hideStandalone && standaloneCount > 0 && (
+                <Badge tone="accent1" size="sm">
+                  {standaloneCount} standalone hidden
+                </Badge>
+              )}
               {hiddenUserNodes.length > 0 && (
                 <Badge tone="note" size="sm">
                   {hiddenUserNodes.length} hidden by you
                 </Badge>
               )}
-              {platformNodes.length === 0 && hiddenUserNodes.length === 0 && savedEditsCount > 0 && (
+              {platformNodes.length === 0 && hiddenUserNodes.length === 0 && !(hideStandalone && standaloneCount > 0) && savedEditsCount > 0 && (
                 <Badge tone="structural" size="sm">
                   {savedEditsCount}
                 </Badge>
               )}
-              {platformNodes.length > 0 && shownInfraCount === 0 && (
+              {platformNodes.length > 0 && shownInfraCount === 0 && !(hideStandalone && standaloneCount > 0) && (
                 <span className="text-[11px] text-theme-text-tertiary hidden sm:inline truncate max-w-[200px]">
                   {platformGroups
                     .slice(0, 3)

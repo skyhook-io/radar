@@ -1,5 +1,7 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react'
+import { assetUrl } from '@skyhook-io/k8s-ui'
 import type { ELK, ElkNode } from 'elkjs/lib/elk.bundled.js'
+import elkWorkerAlgorithm from 'elkjs/lib/elk-worker.min.js?url'
 import type { ArchDomain, ArchDomainEdge, ArchEdge, ArchNode } from '../architectureTypes'
 import {
   DOMAIN_CARD_H,
@@ -17,14 +19,54 @@ import {
 import type { DomainBoxGeometry } from './semanticZoom'
 
 let elkPromise: Promise<ELK> | null = null
+let elkUsingWorker = false
+let workerDisabled = false
+
+async function loadBundledElk(): Promise<ELK> {
+  const { default: ELKImpl } = await import('elkjs/lib/elk.bundled.js')
+  elkUsingWorker = false
+  return new ELKImpl()
+}
+
 export function loadElk(): Promise<ELK> {
-  elkPromise ??= import('elkjs/lib/elk.bundled.js')
-    .then(({ default: ELKImpl }) => new ELKImpl())
-    .catch((err) => {
-      elkPromise = null
-      throw err
-    })
+  elkPromise ??= (async () => {
+    // Run ELK off the main thread in a dedicated Web Worker in browsers so large
+    // cluster layouts never freeze pan/zoom or typing. Falls back cleanly to the
+    // bundled engine in Vitest/SSR or environments that block Workers.
+    if (!workerDisabled && typeof Worker !== 'undefined') {
+      try {
+        const { default: ELKApi } = await import('elkjs/lib/elk-api.js')
+        const workerUrl = assetUrl(elkWorkerAlgorithm)
+        const instance = new ELKApi({ workerUrl }) as unknown as ELK
+        elkUsingWorker = true
+        return instance
+      } catch {
+        workerDisabled = true
+      }
+    }
+    return loadBundledElk()
+  })().catch((err) => {
+    elkPromise = null
+    throw err
+  })
   return elkPromise
+}
+
+async function runElkLayout(graph: ElkNode): Promise<ElkNode> {
+  const elk = await loadElk()
+  try {
+    return await elk.layout(graph)
+  } catch (err) {
+    // If the Worker failed to boot (e.g. strict CSP or offline chunk error),
+    // transparently retry once on the bundled main-thread engine.
+    if (elkUsingWorker && !workerDisabled) {
+      workerDisabled = true
+      elkPromise = loadBundledElk()
+      const fallback = await elkPromise
+      return fallback.layout(graph)
+    }
+    throw err
+  }
 }
 
 export async function layoutSingleGraph(
@@ -61,8 +103,6 @@ export async function layoutSingleGraph(
     }
     return positions
   }
-
-  const elk = await loadElk()
 
   // Pin only Entry (left), Data (right), and External (far right), letting ELK
   // place intermediate Services and Workers naturally by call depth!
@@ -114,7 +154,7 @@ export async function layoutSingleGraph(
     })),
   }
 
-  const laid = await elk.layout(elkGraph)
+  const laid = await runElkLayout(elkGraph)
   const positions = new Map<string, { x: number; y: number }>()
   for (const child of laid.children ?? []) {
     positions.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 })
@@ -159,59 +199,73 @@ export async function computeGroupedLayout(
       })
     }
   } else {
-    // Two-phase layout: lay out each domain internally, then pack domain containers
-    // in a tidy 2-column grid with external/unassigned nodes on the right rail.
+    // Two-phase layout: pre-index internal edges per domain in O(N + E), lay out
+    // domains concurrently (pipelined to the ELK Web Worker, with edge-free domains
+    // taking the synchronous grid fast-path), then pack domain containers.
     const assignedIds = new Set<string>()
-    const domainBoxes: Array<{
-      domain: ArchDomain
-      nodes: ArchNode[]
-      relPos: Map<string, { x: number; y: number }>
-      width: number
-      height: number
-    }> = []
-
+    const activeDomains: Array<{ domain: ArchDomain; nodes: ArchNode[] }> = []
     for (const d of domains) {
       const dNodes = d.nodeIds.map((id) => byId.get(id)).filter((n): n is ArchNode => !!n)
       if (dNodes.length === 0) continue
-      const dSet = new Set(dNodes.map((n) => n.id))
-      for (const id of dSet) assignedIds.add(id)
-      const dEdges = visibleEdges.filter((e) => dSet.has(e.source) && dSet.has(e.target))
-
-      const relPos = await layoutSingleGraph(dNodes, dEdges)
-      let minX = Infinity
-      let minY = Infinity
-      let maxX = -Infinity
-      let maxY = -Infinity
       for (const n of dNodes) {
-        const p = relPos.get(n.id) ?? { x: 0, y: 0 }
-        minX = Math.min(minX, p.x)
-        minY = Math.min(minY, p.y)
-        maxX = Math.max(maxX, p.x + nodeWidth(n))
-        maxY = Math.max(maxY, p.y + NODE_H)
+        assignedIds.add(n.id)
+        nodeToDomainId.set(n.id, d.id)
       }
-      if (!Number.isFinite(minX)) {
-        minX = 0
-        minY = 0
-        maxX = NODE_W
-        maxY = NODE_H
-      }
-      // Normalize relative coords inside box padding
-      const norm = new Map<string, { x: number; y: number }>()
-      for (const n of dNodes) {
-        const p = relPos.get(n.id) ?? { x: 0, y: 0 }
-        norm.set(n.id, {
-          x: p.x - minX + DOMAIN_PAD_X,
-          y: p.y - minY + DOMAIN_PAD_TOP,
-        })
-      }
-      domainBoxes.push({
-        domain: d,
-        nodes: dNodes,
-        relPos: norm,
-        width: Math.max(MIN_DOMAIN_W, maxX - minX + DOMAIN_PAD_X * 2),
-        height: maxY - minY + DOMAIN_PAD_TOP + DOMAIN_PAD_BOTTOM,
-      })
+      activeDomains.push({ domain: d, nodes: dNodes })
     }
+
+    const internalEdgesByDomain = new Map<string, ArchEdge[]>()
+    for (const e of visibleEdges) {
+      const sDom = nodeToDomainId.get(e.source)
+      if (sDom && sDom === nodeToDomainId.get(e.target)) {
+        let list = internalEdgesByDomain.get(sDom)
+        if (!list) {
+          list = []
+          internalEdgesByDomain.set(sDom, list)
+        }
+        list.push(e)
+      }
+    }
+
+    const domainBoxes = await Promise.all(
+      activeDomains.map(async ({ domain: d, nodes: dNodes }) => {
+        const dEdges = internalEdgesByDomain.get(d.id) ?? []
+        const relPos = await layoutSingleGraph(dNodes, dEdges)
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (const n of dNodes) {
+          const p = relPos.get(n.id) ?? { x: 0, y: 0 }
+          minX = Math.min(minX, p.x)
+          minY = Math.min(minY, p.y)
+          maxX = Math.max(maxX, p.x + nodeWidth(n))
+          maxY = Math.max(maxY, p.y + NODE_H)
+        }
+        if (!Number.isFinite(minX)) {
+          minX = 0
+          minY = 0
+          maxX = NODE_W
+          maxY = NODE_H
+        }
+        // Normalize relative coords inside box padding
+        const norm = new Map<string, { x: number; y: number }>()
+        for (const n of dNodes) {
+          const p = relPos.get(n.id) ?? { x: 0, y: 0 }
+          norm.set(n.id, {
+            x: p.x - minX + DOMAIN_PAD_X,
+            y: p.y - minY + DOMAIN_PAD_TOP,
+          })
+        }
+        return {
+          domain: d,
+          nodes: dNodes,
+          relPos: norm,
+          width: Math.max(MIN_DOMAIN_W, maxX - minX + DOMAIN_PAD_X * 2),
+          height: maxY - minY + DOMAIN_PAD_TOP + DOMAIN_PAD_BOTTOM,
+        }
+      }),
+    )
 
     // General Left-to-Right macro layout across domain containers & External nodes:
     // Because every card flows Left -> Right (incoming handle left, outgoing handle right),
@@ -220,9 +274,6 @@ export async function computeGroupedLayout(
     // and vertically aligned to the average Y of those callers.
     const extras = visibleNodes.filter((n) => !assignedIds.has(n.id))
     const extraIdSet = new Set(extras.map((n) => n.id))
-    for (const box of domainBoxes) {
-      for (const n of box.nodes) nodeToDomainId.set(n.id, box.domain.id)
-    }
 
     // Count directed macro edges between domains (and domain -> extras).
     const domPairWeight = new Map<string, number>()
@@ -568,7 +619,6 @@ export async function computeSystemMapLayout(
   domainTechs: Map<string, string[]>,
   onFocusDomain: (id: string) => void,
 ): Promise<{ rfNodes: Node[]; rfEdges: Edge[] }> {
-  const elk = await loadElk()
   const rfNodes: Node[] = []
   const elkNodes: ElkNode[] = []
   const presentIds = new Set<string>()
@@ -602,7 +652,7 @@ export async function computeSystemMapLayout(
   }
 
   const validEdges = domainEdges.filter((e) => presentIds.has(e.source) && presentIds.has(e.target))
-  const laid = await elk.layout({
+  const laid = await runElkLayout({
     id: 'sys-root',
     layoutOptions: {
       'elk.algorithm': 'layered',
