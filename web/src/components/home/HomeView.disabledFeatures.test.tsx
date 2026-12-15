@@ -53,7 +53,6 @@ const dashboardQuery = vi.hoisted(() => ({ state: { data: true, error: null as E
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useDashboard: () => ({ data: dashboardQuery.state.data ? dashboardData : undefined, isLoading: false, error: dashboardQuery.state.error, isRefetchError: dashboardQuery.state.isRefetchError, dataUpdatedAt: 1, refetch: vi.fn() }),
-  useDashboardHelm: () => ({ data: { total: 0, releases: [] } }),
   useIssues: () => ({ data: { issues: [], total: 0, total_matched: 0 }, isLoading: false, isFetching: false, error: null, refetch: vi.fn() }),
   useVersionCheck: () => ({ data: undefined }),
   useCloudConnectSelf: () => ({ data: undefined, isLoading: false }),

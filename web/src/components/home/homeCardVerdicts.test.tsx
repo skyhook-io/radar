@@ -6,12 +6,13 @@ import type { DashboardResponse } from '../../api/client'
 const state = vi.hoisted(() => ({
   inventory: [] as unknown[] | undefined,
   inventoryFailed: false,
+  storageDenied: undefined as { count: number; names?: string[] } | undefined,
   helmPoll: undefined as boolean | undefined,
   lists: {} as Record<string, { data?: unknown[]; coverage?: { status: string } }>,
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
-  useHelmInventory: (_ns: string[], options?: { poll?: boolean }) => { state.helmPoll = options?.poll; return { data: state.inventory ? { releases: state.inventory } : undefined, isError: state.inventoryFailed } },
+  useHelmInventory: (_ns: string[], options?: { poll?: boolean }) => { state.helmPoll = options?.poll; return { data: state.inventory ? { releases: state.inventory, observed: [], storageDenied: state.storageDenied } : undefined, isError: state.inventoryFailed } },
   useResources: (kind: string) => state.lists[kind] ?? { data: undefined },
 }))
 vi.mock('react-router-dom', async (importOriginal) => ({
@@ -25,6 +26,7 @@ const { CertificatesCard, ChecksCard, GitOpsCard, HelmCard, RightsizingCard, Rol
 afterEach(() => {
   state.inventory = []
   state.inventoryFailed = false
+  state.storageDenied = undefined
   state.lists = {}
   vi.unstubAllGlobals()
 })
@@ -171,20 +173,18 @@ describe('GitOps coverage', () => {
 })
 
 describe('Helm all-clear', () => {
-  const summary = { total: 1, releases: [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'deployed' }] }
-
   it('waits for the inventory, and says when it failed', () => {
     state.inventory = undefined
-    expect(renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)).not.toContain('All deployed')
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).not.toContain('All deployed')
     state.inventoryFailed = true
-    const html = renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).not.toContain('All deployed')
-    expect(html).toContain('the release list didn’t load')
+    expect(html).toContain('Couldn')
   })
 
   it('counts an uninstalling release as mid-operation', () => {
     state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'uninstalling', updated: '2026-12-01T00:00:00Z' }]
-    const html = renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).toContain('1 pending')
     expect(html).not.toContain('All deployed')
   })
@@ -192,10 +192,10 @@ describe('Helm all-clear', () => {
   it('gives no all-clear when a refresh failed or a release is only kept in history', () => {
     state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'deployed', updated: '2026-12-01T00:00:00Z' }]
     state.inventoryFailed = true
-    expect(renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)).toContain('didn’t refresh')
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('didn’t refresh')
     state.inventoryFailed = false
     state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'uninstalled', updated: '2026-12-01T00:00:00Z' }]
-    const html = renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).not.toContain('All deployed')
     expect(html).toContain('1 uninstalled')
     expect(html).not.toContain('Partly checked')
@@ -203,14 +203,14 @@ describe('Helm all-clear', () => {
 
   it('gives no all-clear when a release’s workload health is unknown', () => {
     state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'deployed', resourceHealth: 'unknown', updated: '2026-12-01T00:00:00Z' }]
-    const html = renderToStaticMarkup(<HelmCard data={summary} namespaces={[]} onNavigate={() => {}} />)
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).not.toContain('All deployed')
     expect(html).toContain('workload health unknown for 1 release')
   })
 
-  it('reads unread workload status from the summary too', () => {
-    state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'deployed', updated: '2026-12-01T00:00:00Z' }]
-    const html = renderToStaticMarkup(<HelmCard data={{ ...summary, releases: [{ ...summary.releases[0], statusUnreadCount: 1 }] }} namespaces={[]} onNavigate={() => {}} />)
+  it('says when a release’s workload status wasn’t read', () => {
+    state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'deployed', statusUnreadCount: 1, updated: '2026-12-01T00:00:00Z' }]
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).toContain('live status wasn’t read')
   })
 })
@@ -236,21 +236,35 @@ describe('Helm overflow line', () => {
 describe('Helm verdict from the inventory alone', () => {
   it('says partly checked when no release is visible and some namespaces weren’t read', () => {
     state.inventory = []
-    const html = renderToStaticMarkup(<HelmCard data={{ total: 0, releases: [], unreadNamespaces: { count: 1, names: ['team-b'] } } as never} namespaces={[]} onNavigate={() => {}} />)
+    state.storageDenied = { count: 2, names: ['a', 'b'] }
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).toContain('Partly checked')
     expect(html).not.toContain('All deployed')
   })
 
-  it('gives no all-clear from a positive summary when the inventory is empty', () => {
+  it('says it couldn’t check when an empty list then fails to refresh', () => {
     state.inventory = []
-    const html = renderToStaticMarkup(<HelmCard data={{ total: 3, releases: [] }} namespaces={[]} onNavigate={() => {}} />)
+    state.inventoryFailed = true
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('Couldn')
+  })
+
+  it('says the list didn’t refresh even where some namespaces weren’t read', () => {
+    state.inventory = [{ name: 'web', namespace: 'a', chart: 'web', chartVersion: '1.0.0', status: 'failed', updated: '2026-12-01T00:00:00Z' }]
+    state.storageDenied = { count: 1, names: ['b'] }
+    state.inventoryFailed = true
+    expect(renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)).toContain('didn’t refresh')
+  })
+
+  it('shows nothing for an empty cluster read in full', () => {
+    state.inventory = []
+    const html = renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(html).not.toContain('All deployed')
   })
 })
 
 describe('Helm card freshness', () => {
   it('keeps the inventory polling while Home shows it', () => {
-    renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} data={{ total: 0, releases: [] }} />)
+    renderToStaticMarkup(<HelmCard namespaces={[]} onNavigate={() => {}} />)
     expect(state.helmPoll).toBe(true)
   })
 })

@@ -39,6 +39,10 @@ type ReleaseInventory struct {
 	// Secret collection is turned off, not because the caller was refused.
 	// StorageDenied is then every namespace.
 	StorageNotCollected bool `json:"storageNotCollected,omitempty"`
+	// StorageReadNowhere means no namespace's Helm storage was read, though
+	// StorageDenied can still name the namespaces, as it does for a caller
+	// confined to a few. An empty Releases list then says nothing.
+	StorageReadNowhere bool `json:"storageReadNowhere,omitempty"`
 	// ObjectCoverage says what the object read reached. Present exactly when
 	// that read ran.
 	ObjectCoverage *resourceapi.SearchCoverage `json:"objectCoverage,omitempty"`
@@ -115,6 +119,7 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 	if inventory.StorageDenied == nil {
 		return inventory, nil
 	}
+	inventory.StorageReadNowhere = len(read) == 0
 	if req.Scope == nil {
 		return nil, ErrObjectsUnavailable
 	}
