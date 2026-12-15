@@ -64,4 +64,5 @@ export {
   resourceActionLockKey,
   supportsReviewedAction,
 } from './resource-actions'
+export * from './access-reason'
 export { manualScaleBlockedReason, replicaScalers } from './replica-scalers'

@@ -8,11 +8,13 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
@@ -32,6 +34,9 @@ type RolloutCapabilities struct {
 	Strategy string `json:"strategy"`
 	// Terminating suppresses every action; the Rollout is being deleted.
 	Terminating bool `json:"terminating"`
+	// Reasons names, per false action, a refusal by constrained
+	// impersonation rather than by the caller's own permissions.
+	Reasons map[string]k8s.AccessReason `json:"reasons,omitempty"`
 }
 
 // Rollback is served by /workloads/rollouts/... instead — same operation shape as
@@ -144,7 +149,7 @@ func (s *Server) handleRolloutCapabilities(w http.ResponseWriter, r *http.Reques
 		s.canRead(r, imageGroup, imageResource, namespace, "patch") &&
 		(!imageNeedsGet || s.canRead(r, imageGroup, imageResource, namespace, "get"))
 
-	s.writeJSON(w, RolloutCapabilities{
+	caps := RolloutCapabilities{
 		Abort:       statusVerb,
 		Retry:       statusVerb,
 		Promote:     statusVerb,
@@ -155,7 +160,41 @@ func (s *Server) handleRolloutCapabilities(w http.ResponseWriter, r *http.Reques
 		SetImage:    setImageVerb,
 		Strategy:    string(strategy),
 		Terminating: terminating,
-	})
+	}
+	if user := auth.UserFromContext(r.Context()); user != nil && !terminating {
+		refused := func(group, resource, subresource string) k8s.AccessReason {
+			ok, reason := ceilingVerdict(r.Context(), user, authv1.ResourceAttributes{Group: group, Resource: resource, Subresource: subresource, Namespace: namespace, Verb: "patch"})
+			if ok || reason == k8s.ReasonCheckFailed {
+				return ""
+			}
+			return reason
+		}
+		reasons := map[string]k8s.AccessReason{}
+		if reason := refused(group, "rollouts", "status"); reason != "" {
+			for key, allowed := range map[string]bool{"abort": caps.Abort, "retry": caps.Retry, "promote": caps.Promote, "promoteFull": caps.PromoteFull, "skipStep": caps.SkipStep} {
+				if !allowed && (key != "skipStep" || strategy == rollouts.StrategyCanary) {
+					reasons[key] = reason
+				}
+			}
+		}
+		if reason := refused(group, "rollouts", ""); reason != "" && !caps.Restart {
+			reasons["restart"] = reason
+		}
+		if rbSupported && !caps.Rollback {
+			if reason := refused(rbGroup, rbResource, ""); reason != "" {
+				reasons["rollback"] = reason
+			}
+		}
+		if imageSupported && !caps.SetImage {
+			if reason := refused(imageGroup, imageResource, ""); reason != "" {
+				reasons["setImage"] = reason
+			}
+		}
+		if len(reasons) > 0 {
+			caps.Reasons = reasons
+		}
+	}
+	s.writeJSON(w, caps)
 }
 
 // handleRolloutAnalysisRuns returns the Rollout's full AnalysisRun history —

@@ -1,6 +1,10 @@
 package resourceactions
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/skyhook-io/radar/pkg/auth"
+)
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -105,6 +109,11 @@ type AccessRequest struct {
 // AccessResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessResponse struct {
 	Access AccessVerdict `json:"access"`
+	// ReasonCode says why a denied verdict is denied when Radar's
+	// constrained impersonation refused it: radar_ceiling,
+	// identity_unsupported or impersonation_unavailable. Empty for the
+	// caller's own permissions.
+	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
 // ChangeType classifies one planned mutation in preview.changes.
@@ -361,6 +370,14 @@ type ErrorResponse struct {
 	Retry       RetryPolicy   `json:"retry"`
 	ExecutionID string        `json:"executionId,omitempty"`
 	Dispatch    DispatchState `json:"dispatch"`
+	// ReasonCode says why the action was refused when Radar's constrained
+	// impersonation refused it, with AccessResponse's values. Empty
+	// otherwise.
+	ReasonCode string `json:"reasonCode,omitempty"`
+	// Ceiling names what the operator would grant for Radar's ceiling to
+	// allow the action, when ReasonCode is radar_ceiling and Radar could
+	// name it.
+	Ceiling *auth.CeilingNeed `json:"ceiling,omitempty"`
 }
 
 // ScaleParams are the closed parameters for scale actions.

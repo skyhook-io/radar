@@ -3,6 +3,7 @@ import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
+import type { AccessReason, DeleteAccess } from '@skyhook-io/k8s-ui/types'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
@@ -10,7 +11,7 @@ import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
-import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
+import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
 import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
@@ -2911,8 +2912,13 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  // An operator switch or Radar's ceiling decides before the person's own RBAC.
+  const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
+  if (!canHelmWrite && radarReason) {
+    return { allowed: false, reason: radarReason };
+  }
   // Without a namespace answer (still loading, or the check failed) the global
   // value only says the user can create Secrets somewhere, which would enable
   // actions the server then refuses.
@@ -5227,6 +5233,28 @@ export function useCascadeDeletePreview(
   });
 }
 
+// The caller's delete (and force delete) permission for one object, so the
+// Delete control can be disabled with a reason instead of failing on click.
+// An older Radar lacks the route: nothing is fetched and Delete stays shown.
+export function useDeleteAccess(
+  kind: string,
+  namespace: string,
+  name: string,
+  group: string | undefined,
+  enabled = true,
+) {
+  const { support } = useRadarFeature("resourceDeleteAccess");
+  return useQuery<DeleteAccess>({
+    queryKey: ["delete-access", kind, group, namespace, name],
+    queryFn: () =>
+      fetchJSON<DeleteAccess>(
+        `/resources/${resourcePathSegments(kind, namespace, name)}/delete-access${group ? `?group=${encodeURIComponent(group)}` : ""}`,
+      ),
+    enabled: enabled && support === "supported" && Boolean(kind && name),
+    staleTime: 60000,
+  });
+}
+
 // Delete a resource
 interface DeleteResourceResult {
   deletionTimestamp?: string;
@@ -6466,6 +6494,8 @@ export interface RolloutCapabilities {
   setImage?: boolean;
   strategy: string;
   terminating: boolean;
+  /** Why a false verb is false, when the reason is Radar's (constrained impersonation). */
+  reasons?: Partial<Record<"abort" | "retry" | "promote" | "promoteFull" | "skipStep" | "rollback" | "restart" | "setImage", AccessReason>>;
 }
 
 export function useRolloutCapabilities(
@@ -8028,7 +8058,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
     data,
     permissions,
     permissionCheckUnavailable,
-    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported) : {},
+    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported, queryClient.getQueryData<Capabilities>(["capabilities"])?.impersonation) : {},
   };
 }
 

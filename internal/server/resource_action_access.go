@@ -109,40 +109,43 @@ func resolveAuxiliaryPermissionResource(group, resource string, disc *k8s.Resour
 // the Rollout under the caller-bound client and checks get on the named
 // spec.workloadRef target when one is configured (inline Rollouts keep
 // target-only permissions).
-func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, disc *k8s.ResourceDiscovery, def resourceactions.ActionDefinition, ns, name string) pkgactions.AccessVerdict {
+//
+// The returned reason is set when constrained impersonation, not the
+// caller's own permissions, decided a denial.
+func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, disc *k8s.ResourceDiscovery, def resourceactions.ActionDefinition, ns, name string) (pkgactions.AccessVerdict, k8s.AccessReason) {
 	if client == nil {
-		return pkgactions.AccessUnknown
+		return pkgactions.AccessUnknown, ""
 	}
 	checks, ok := resourceActionAccessChecks(def, disc, ns, name)
 	if !ok {
-		return pkgactions.AccessUnknown
+		return pkgactions.AccessUnknown, ""
 	}
 
-	verdict := evaluateAccessChecks(ctx, client, checks)
+	verdict, reason := evaluateAccessChecks(ctx, client, checks)
 	if verdict == pkgactions.AccessAllowed && def.ID == pkgactions.ActionNodeDrain {
 		return checkNodeDrainEvictionAccess(ctx, client, name)
 	}
 	if verdict != pkgactions.AccessAllowed || def.ID != pkgactions.ActionRolloutRestart {
-		return verdict
+		return verdict, reason
 	}
 
 	targetGVR, _, err := def.ResolveTargetGVR(discoveryGVRResolver(disc))
 	if err != nil {
-		return pkgactions.AccessUnknown
+		return pkgactions.AccessUnknown, ""
 	}
 	ro, err := client.Resource(targetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsForbidden(err) {
-			return pkgactions.AccessDenied
+			return pkgactions.AccessDenied, impersonationReason(k8s.AccessReasonForError(err))
 		}
-		return pkgactions.AccessUnknown
+		return pkgactions.AccessUnknown, ""
 	}
 	ref, err := resourceactions.ResolveRolloutWorkloadRef(ro)
 	if err != nil {
-		return pkgactions.AccessUnknown
+		return pkgactions.AccessUnknown, ""
 	}
 	if ref == nil {
-		return pkgactions.AccessAllowed
+		return pkgactions.AccessAllowed, ""
 	}
 	return evaluateAccessChecks(ctx, client, []authv1.ResourceAttributes{{
 		Group:     ref.Target.GVR.Group,
@@ -154,13 +157,23 @@ func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, di
 	}})
 }
 
-func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks []authv1.ResourceAttributes) pkgactions.AccessVerdict {
+// impersonationReason keeps only the reasons constrained impersonation
+// gives; anything else is the caller's own permissions or a failed check.
+func impersonationReason(reason k8s.AccessReason) k8s.AccessReason {
+	switch reason {
+	case k8s.ReasonRadarCeiling, k8s.ReasonIdentityUnsupported, k8s.ReasonImpersonationUnavailable:
+		return reason
+	}
+	return ""
+}
+
+func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks []authv1.ResourceAttributes) (pkgactions.AccessVerdict, k8s.AccessReason) {
 	verdict := pkgactions.AccessAllowed
 	reviews := client.Resource(authv1.SchemeGroupVersion.WithResource("selfsubjectaccessreviews"))
 	for _, attr := range checks {
 		attributes, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&attr)
 		if err != nil {
-			return pkgactions.AccessUnknown
+			return pkgactions.AccessUnknown, ""
 		}
 		request := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": authv1.SchemeGroupVersion.String(),
@@ -168,6 +181,9 @@ func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks 
 			"spec":       map[string]any{"resourceAttributes": attributes},
 		}}
 		result, err := reviews.Create(ctx, request, metav1.CreateOptions{})
+		if reason := impersonationReason(k8s.AccessReasonForError(err)); reason == k8s.ReasonIdentityUnsupported || reason == k8s.ReasonImpersonationUnavailable {
+			return pkgactions.AccessDenied, reason
+		}
 		if err != nil || result == nil || result.GetAPIVersion() != authv1.SchemeGroupVersion.String() || result.GetKind() != "SelfSubjectAccessReview" {
 			verdict = pkgactions.AccessUnknown
 			continue
@@ -180,31 +196,39 @@ func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks 
 			continue
 		}
 		if !allowed {
-			return pkgactions.AccessDenied
+			reason, _, _ := unstructured.NestedString(result.Object, "status", "reason")
+			if reason == string(k8s.ReasonRadarCeiling) {
+				return pkgactions.AccessDenied, k8s.ReasonRadarCeiling
+			}
+			return pkgactions.AccessDenied, ""
 		}
 	}
-	return verdict
+	return verdict, ""
 }
 
 // checkNodeDrainEvictionAccess checks create pods/eviction in each namespace
 // holding a pod the drain could evict, rather than across all namespaces.
-func checkNodeDrainEvictionAccess(ctx context.Context, client dynamic.Interface, nodeName string) pkgactions.AccessVerdict {
+// The reason follows checkResourceActionAccess.
+func checkNodeDrainEvictionAccess(ctx context.Context, client dynamic.Interface, nodeName string) (pkgactions.AccessVerdict, k8s.AccessReason) {
 	list, err := client.Resource(corev1.SchemeGroupVersion.WithResource("pods")).List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + nodeName})
 	if err != nil {
-		if apierrors.IsForbidden(err) {
-			return pkgactions.AccessDenied
+		if reason := impersonationReason(k8s.AccessReasonForError(err)); reason != "" {
+			return pkgactions.AccessDenied, reason
 		}
-		return pkgactions.AccessUnknown
+		if apierrors.IsForbidden(err) {
+			return pkgactions.AccessDenied, ""
+		}
+		return pkgactions.AccessUnknown, ""
 	}
 	pods := make([]corev1.Pod, len(list.Items))
 	for i := range list.Items {
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &pods[i]); err != nil {
-			return pkgactions.AccessUnknown
+			return pkgactions.AccessUnknown, ""
 		}
 	}
 	namespaces := resourceactions.NodeDrainEvictionNamespaces(pods)
 	if len(namespaces) == 0 {
-		return pkgactions.AccessAllowed
+		return pkgactions.AccessAllowed, ""
 	}
 	checks := make([]authv1.ResourceAttributes, 0, len(namespaces))
 	for _, ns := range namespaces {

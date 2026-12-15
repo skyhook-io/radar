@@ -45,6 +45,8 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { ImpersonationNoticeBanner } from './components/ImpersonationNoticeBanner'
+import { IdentityRefusalView, identityRefusalMessage } from './components/IdentityRefusalView'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
@@ -461,7 +463,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navRailEffectivePinned = navRailPinned && !railForcedSlim
 
   // Auth check — detect if auth is enabled but user is not authenticated
-  const { data: authMe, isPending: authMePending } = useAuthMe()
+  const { data: authMe, isPending: authMePending, error: authMeError } = useAuthMe()
+  const identityRefusal = identityRefusalMessage(authMeError)
 
   // Restore navigation path after session-expiry re-auth redirect.
   // The stored value is basename-relative, but strip defensively anyway:
@@ -1140,7 +1143,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // switching splash, pushing the centered loading logo off-center and showing an
   // empty drawer over a not-yet-loaded view. Gating both on the SAME readiness so
   // a drawer only ever sits over a real content surface.
-  const contentReady = !isSwitching && !authMePending &&
+  const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
 
   // The last context that was connected, so a screen about a cluster that
@@ -1165,7 +1168,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // publishes per-kind sync progress, render the app instead of the splash.
   // Resource views serve kinds as they become ready; everything else shows
   // the sync progress panel until 'connected'.
-  const shellDuringSync = !isSwitching && !authMePending &&
+  const shellDuringSync = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) &&
     connection.state === 'connecting' && !!connection.syncStatus?.kinds?.length
   const viewsSyncGated = shellDuringSync && mainView !== 'resources'
@@ -2282,8 +2285,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <AuthBarrier authMode="oidc" />
       )}
 
+      {identityRefusal && <IdentityRefusalView message={identityRefusal} />}
+
       {/* Connection error view - show when disconnected */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
         <DisconnectedView
           connection={connection}
           onRetry={retryConnection}
@@ -2293,14 +2298,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {/* A refused switch preserves whatever connection state the source was in. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
         <FailedSwitchView currentContext={connection.context} />
       )}
 
       {/* Connecting view — shown during initial connection or retry.
           Icon is pane-anchored so its screen position matches the
           host hub splash across cross-document transitions. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
         <PaneLoader
           label="Connecting to cluster"
           className="flex-1 min-h-0 bg-theme-base"
@@ -2363,6 +2368,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && <ImpersonationNoticeBanner />}
       {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
