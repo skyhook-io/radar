@@ -70,6 +70,7 @@ import {
 import { NodeIcon } from './architecture/ArchNodes'
 import { ArchitectureGraphSurface, SystemMapSurface } from './architecture/ArchSurfaces'
 import { ArchBottomOverlays, ArchInspectorPanel } from './architecture/ArchInspector'
+import { MAX_SEMANTIC_MAP_DOMAINS, MAX_SEMANTIC_MAP_NODES } from './architecture/semanticZoom'
 
 export interface ArchitectureCanvasProps {
   namespaces: string[]
@@ -224,10 +225,15 @@ export function ArchitectureCanvas({
   const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
     if (!baseDerived) return 'graph'
     if (focusedDomainId || namespaces.length === 1 || baseDerived.domains.length <= 1) return 'graph'
-    if (baseDerived.domains.length > 12 || baseDerived.visibleNodes.length > 65) {
-      return baseHasDomainEdges && baseDerived.domains.length <= 36 ? 'domainMap' : 'overview'
+    // Spatial semantic zoom handles multi-domain clusters up to 600 nodes / 120 groups directly
+    // on the interactive map (collapsed districts mount zero child nodes until zoomed in).
+    if (
+      baseDerived.domains.length <= MAX_SEMANTIC_MAP_DOMAINS &&
+      baseDerived.visibleNodes.length <= MAX_SEMANTIC_MAP_NODES
+    ) {
+      return 'graph'
     }
-    return 'graph'
+    return baseHasDomainEdges && baseDerived.domains.length <= 36 ? 'domainMap' : 'overview'
   }, [baseDerived, focusedDomainId, namespaces.length, baseHasDomainEdges])
 
   // Validate saved URL archView against current graph capabilities (e.g. if Overview
@@ -525,8 +531,10 @@ export function ArchitectureCanvas({
       edges = edges.filter((e) => !bbSet.has(e.source) && !bbSet.has(e.target))
     }
     const totalBeforeEgo = nodes.length
-    const canExpandAll = totalBeforeEgo <= MAX_EXPAND_ALL_NODES
-    if ((!forceExpandAll || !canExpandAll) && nodes.length > MAX_GRAPH_NODES) {
+    const isMultiDomainSemantic = !focusedDomainId && derived.domains.length > 1 && derived.domains.length <= MAX_SEMANTIC_MAP_DOMAINS
+    const effectiveMaxNodes = isMultiDomainSemantic ? MAX_SEMANTIC_MAP_NODES : MAX_GRAPH_NODES
+    const canExpandAll = totalBeforeEgo <= Math.max(MAX_EXPAND_ALL_NODES, effectiveMaxNodes)
+    if ((!forceExpandAll || !canExpandAll) && nodes.length > effectiveMaxNodes) {
       // Pick focal node: user-chosen, or highest-degree Entry/Service workload
       // (avoid centering on an External service or shared DB with dozens of callers,
       // which creates a 1-hop star instead of a meaningful service architecture slice).

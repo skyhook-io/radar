@@ -13,7 +13,7 @@ import {
   type Viewport,
 } from '@xyflow/react'
 import { clsx } from 'clsx'
-import { ChevronRight, Pause, Play } from 'lucide-react'
+import { ChevronRight, Maximize2, Pause, Play, ZoomIn } from 'lucide-react'
 import { GraphExportButton, PaneLoader, Tooltip } from '@skyhook-io/k8s-ui'
 import type { ArchLensOverlay } from '../architectureModel'
 import type { ArchDomain, ArchDomainEdge, ArchEdge, ArchNode } from '../architectureTypes'
@@ -27,9 +27,24 @@ import {
   NODE_TYPES,
   describeArchNode,
   type ArchFlowNodeData,
+  type DomainContainerData,
   type SystemDomainNodeData,
 } from './ArchNodes'
 import { computeGroupedLayout, computeSystemMapLayout } from './archLayout'
+import {
+  computeDomainLensRollup,
+  computeExpandedDomains,
+  projectSemanticEdges,
+  type DomainBoxGeometry,
+} from './semanticZoom'
+
+function setsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const v of a) {
+    if (!b.has(v)) return false
+  }
+  return true
+}
 
 export function SystemMapSurface({
   domains,
@@ -387,7 +402,15 @@ export function ArchitectureGraphSurface({
   const [layingOut, setLayingOut] = useState(false)
   const [layoutError, setLayoutError] = useState<string | null>(null)
   const [layoutRetry, setLayoutRetry] = useState(0)
-  const { fitView } = useReactFlow()
+  const [autoZoomEnabled, setAutoZoomEnabled] = useState(true)
+  const [expandedDomainIds, setExpandedDomainIds] = useState<Set<string>>(() => new Set())
+  const [budgetCappedIds, setBudgetCappedIds] = useState<Set<string>>(() => new Set())
+  const [zoomHudPct, setZoomHudPct] = useState<number>(100)
+  const [domainGeoBase, setDomainGeoBase] = useState<DomainBoxGeometry[]>([])
+  const [nodeToDomainId, setNodeToDomainId] = useState<Map<string, string>>(() => new Map())
+
+  const { fitView, fitBounds, getViewport } = useReactFlow()
+  const containerRef = useRef<HTMLDivElement>(null)
   // Semantic Level-of-Detail (LOD): only re-renders on crossing the zoom threshold.
   // Below 0.56x, secondary micro-badges & edge labels fade out cleanly with zero layout jump.
   const isMacroZoom = useStore((s) => s.transform[2] < MACRO_LOD_ZOOM)
@@ -397,6 +420,82 @@ export function ArchitectureGraphSurface({
   const onFocusDomainRef = useRef(onFocusDomain)
   onFocusDomainRef.current = onFocusDomain
   const stableFocusDomain = useCallback((id: string) => onFocusDomainRef.current(id), [])
+  const expandedIdsRef = useRef<Set<string>>(expandedDomainIds)
+  expandedIdsRef.current = expandedDomainIds
+  const budgetCappedRef = useRef<Set<string>>(budgetCappedIds)
+  budgetCappedRef.current = budgetCappedIds
+  const autoZoomRef = useRef(autoZoomEnabled)
+  autoZoomRef.current = autoZoomEnabled
+
+  // Keep domain geometry coordinates synced with any user drag of DomainContainerNodes.
+  const liveDomainGeometries = useMemo<DomainBoxGeometry[]>(() => {
+    if (domainGeoBase.length === 0) return []
+    const posById = new Map<string, { x: number; y: number }>()
+    for (const n of nodes) {
+      if (n.type === 'domainBox') posById.set(n.id, n.position)
+    }
+    return domainGeoBase.map((g) => {
+      const p = posById.get(`box:${g.domainId}`)
+      return p ? { ...g, x: p.x, y: p.y } : g
+    })
+  }, [domainGeoBase, nodes])
+  const liveDomainGeoRef = useRef<DomainBoxGeometry[]>(liveDomainGeometries)
+  liveDomainGeoRef.current = liveDomainGeometries
+
+  const useSemanticZoom = liveDomainGeometries.length > 1
+
+  const evaluateViewport = useCallback((vp: Viewport) => {
+    // 60fps CSS-only zoom compensation for collapsed district labels (zero React re-renders).
+    const inv = Math.min(6, Math.max(1, 1 / Math.max(vp.zoom, 0.12)))
+    containerRef.current?.style.setProperty('--arch-inv-zoom', inv.toFixed(3))
+
+    const quantizedPct = Math.max(5, Math.round(vp.zoom * 20) * 5)
+    setZoomHudPct((prev) => (prev === quantizedPct ? prev : quantizedPct))
+
+    const geos = liveDomainGeoRef.current
+    if (geos.length <= 1) return
+
+    const rect = containerRef.current?.getBoundingClientRect()
+    const res = computeExpandedDomains(
+      geos,
+      {
+        x: vp.x,
+        y: vp.y,
+        zoom: vp.zoom,
+        width: rect?.width ?? 0,
+        height: rect?.height ?? 0,
+      },
+      expandedIdsRef.current,
+      { autoZoomEnabled: autoZoomRef.current },
+    )
+    if (!setsEqual(res.expandedIds, expandedIdsRef.current)) {
+      expandedIdsRef.current = res.expandedIds
+      setExpandedDomainIds(res.expandedIds)
+    }
+    if (!setsEqual(res.budgetCappedIds, budgetCappedRef.current)) {
+      budgetCappedRef.current = res.budgetCappedIds
+      setBudgetCappedIds(res.budgetCappedIds)
+    }
+  }, [])
+
+  const zoomToDomain = useCallback(
+    (domainId: string) => {
+      const box = liveDomainGeoRef.current.find((g) => g.domainId === domainId)
+      if (!box) {
+        onFocusDomainRef.current(domainId)
+        return
+      }
+      const pad = box.width < 520 ? 0.36 : 0.16
+      fitBounds(
+        { x: box.x, y: box.y, width: box.width, height: box.height },
+        { padding: pad, duration: 380 },
+      )
+    },
+    [fitBounds],
+  )
+  const zoomToDomainRef = useRef(zoomToDomain)
+  zoomToDomainRef.current = zoomToDomain
+  const stableZoomToDomain = useCallback((id: string) => zoomToDomainRef.current(id), [])
 
   // Structural fingerprint: only re-run ELK when nodes/edges/domains actually change,
   // not on parent re-renders, hover, selection, or RPS ticks.
@@ -413,8 +512,15 @@ export function ArchitectureGraphSurface({
       // Structure unchanged: refresh node AND edge data (status/replicas/metrics/labels) in place
       // without flashing or re-running ELK.
       const byId = new Map(visibleNodes.map((n) => [n.id, n]))
+      const domById = new Map(domains.map((d) => [d.id, d]))
       setNodes((prev) =>
         prev.map((n) => {
+          if (n.type === 'domainBox') {
+            const cur = n.data as DomainContainerData
+            const freshDom = domById.get(cur.domain.id)
+            if (!freshDom || cur.domain === freshDom) return n
+            return { ...n, data: { ...cur, domain: freshDom } }
+          }
           if (n.type !== 'archComponent') return n
           const fresh = byId.get(n.id)
           if (!fresh) return n
@@ -464,9 +570,12 @@ export function ArchitectureGraphSurface({
     setLayoutError(null)
 
     computeGroupedLayout(visibleNodes, visibleEdges, domains, focusedDomainId, stableFocusDomain)
-      .then(({ rfNodes, rfEdges }) => {
+      .then(({ rfNodes, rfEdges, domainGeometries, nodeToDomainId: n2d }) => {
         if (cancelled || runId !== layoutRunRef.current) return
         lastLayoutKeyRef.current = layoutKey
+        setDomainGeoBase(domainGeometries)
+        liveDomainGeoRef.current = domainGeometries
+        setNodeToDomainId(n2d)
         setNodes(rfNodes)
         setEdges(rfEdges)
         setLayingOut(false)
@@ -476,8 +585,11 @@ export function ArchitectureGraphSurface({
         if (lastFitScopeRef.current !== fitScope) {
           lastFitScopeRef.current = fitScope
           requestAnimationFrame(() => {
-            fitView({ padding: 0.16, duration: 220, maxZoom: 1.15 })
+            fitView({ padding: 0.12, duration: 220, maxZoom: 1.15 })
+            requestAnimationFrame(() => evaluateViewport(getViewport()))
           })
+        } else {
+          requestAnimationFrame(() => evaluateViewport(getViewport()))
         }
       })
       .catch((err) => {
@@ -492,7 +604,17 @@ export function ArchitectureGraphSurface({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, layoutRetry, visibleNodes, visibleEdges, stableFocusDomain, setNodes, setEdges, fitView])
+  }, [layoutKey, layoutRetry, visibleNodes, visibleEdges, domains, stableFocusDomain, setNodes, setEdges, fitView, getViewport, evaluateViewport])
+
+  // Re-evaluate semantic expansion whenever Auto-zoom is toggled.
+  useEffect(() => {
+    evaluateViewport(getViewport())
+  }, [autoZoomEnabled, evaluateViewport, getViewport])
+
+  const projectedEdges = useMemo(
+    () => projectSemanticEdges(edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom),
+    [edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom],
+  )
 
   // Highlight connected neighborhood on hover, selection, or backbone rail hover
   const activeFocusId = hoveredId ?? selectedNodeId
@@ -502,16 +624,53 @@ export function ArchitectureGraphSurface({
     }
     if (!activeFocusId) return null
     const set = new Set<string>([activeFocusId])
+    if (activeFocusId.startsWith('box:')) {
+      for (const e of projectedEdges) {
+        if (e.source === activeFocusId) set.add(e.target)
+        if (e.target === activeFocusId) set.add(e.source)
+      }
+      return set
+    }
     for (const e of visibleEdges) {
       if (e.source === activeFocusId) set.add(e.target)
       if (e.target === activeFocusId) set.add(e.source)
     }
     return set
-  }, [activeFocusId, visibleEdges, externalHighlightedIds])
+  }, [activeFocusId, visibleEdges, projectedEdges, externalHighlightedIds])
 
+  // Semantic-zoom node projection: collapsed domains mount ZERO child DOM nodes and
+  // render their crisp zoom-compensated District Card with rolled-up Lens badges.
   const styledNodes = useMemo(() => {
-    return nodes.map((n) => {
-      if (n.type !== 'archComponent') return n
+    const out: Node[] = []
+    for (const n of nodes) {
+      if (n.type === 'domainBox') {
+        const d = n.data as DomainContainerData
+        const collapsed = useSemanticZoom && !expandedDomainIds.has(d.domain.id)
+        const budgetCapped = collapsed && budgetCappedIds.has(d.domain.id)
+        const lensRollup = collapsed ? computeDomainLensRollup(d.domain, lensOverlay) : undefined
+        out.push({
+          ...n,
+          draggable: !collapsed,
+          data: {
+            ...d,
+            collapsed,
+            budgetCapped,
+            lensRollup,
+            onZoomToDomain: stableZoomToDomain,
+          },
+        })
+        continue
+      }
+      if (useSemanticZoom && n.parentId && n.parentId.startsWith('box:')) {
+        const parentDomId = n.parentId.slice(4)
+        if (!expandedDomainIds.has(parentDomId)) {
+          continue
+        }
+      }
+      if (n.type !== 'archComponent') {
+        out.push(n)
+        continue
+      }
       const d = n.data as ArchFlowNodeData
       const lensDeco = lensOverlay?.nodes.get(n.id)
       const dimmed = neighborhood ? !neighborhood.has(n.id) : Boolean(lensDeco?.dimmed)
@@ -523,25 +682,39 @@ export function ArchitectureGraphSurface({
         d.selected === selected &&
         d.lensDeco === lensDeco
       ) {
-        return n
+        out.push(n)
+      } else {
+        out.push({
+          ...n,
+          data: { ...d, dimmed, highlighted, selected, lensDeco },
+        })
       }
-      return {
-        ...n,
-        data: { ...d, dimmed, highlighted, selected, lensDeco },
-      }
-    })
-  }, [nodes, neighborhood, activeFocusId, selectedNodeId, lensOverlay])
+    }
+    return out
+  }, [
+    nodes,
+    useSemanticZoom,
+    expandedDomainIds,
+    budgetCappedIds,
+    neighborhood,
+    activeFocusId,
+    selectedNodeId,
+    lensOverlay,
+    stableZoomToDomain,
+  ])
 
   const styledEdges = useMemo(() => {
     if (!activeFocusId) {
       if (!lensOverlay) {
-        if (!isMacroZoom) return edges
-        return edges.map((e) => (e.label ? { ...e, label: undefined } : e))
+        if (!isMacroZoom) return projectedEdges
+        return projectedEdges.map((e) =>
+          e.label && !e.id.startsWith('agg:') ? { ...e, label: undefined } : e,
+        )
       }
-      return edges.map((e) => {
+      return projectedEdges.map((e) => {
         const deco = lensOverlay.edges.get(e.id)
         if (!deco) {
-          return isMacroZoom && e.label ? { ...e, label: undefined } : e
+          return isMacroZoom && e.label && !e.id.startsWith('agg:') ? { ...e, label: undefined } : e
         }
         const stroke = deco.stroke ?? (e.style?.stroke as string | undefined)
         return {
@@ -560,7 +733,7 @@ export function ArchitectureGraphSurface({
         }
       })
     }
-    return edges.map((e) => {
+    return projectedEdges.map((e) => {
       const touches = e.source === activeFocusId || e.target === activeFocusId
       const fullLabel = (e.data as { fullLabel?: string } | undefined)?.fullLabel
       const deco = lensOverlay?.edges.get(e.id)
@@ -580,23 +753,42 @@ export function ArchitectureGraphSurface({
         },
       }
     })
-  }, [edges, activeFocusId, isMacroZoom, lensOverlay])
+  }, [projectedEdges, activeFocusId, isMacroZoom, lensOverlay])
 
   // Pan & zoom smoothly to a node chosen via TopologySearch — consumed ONCE per search
   // selection so later background refreshes never hijack the user's viewport.
   const consumedFocusNonceRef = useRef<number>(0)
   useEffect(() => {
     if (!focusTarget || focusTarget.nonce === consumedFocusNonceRef.current) return
-    const targetExists = nodes.some((n) => n.id === focusTarget.id)
-    if (!targetExists) return
+    const targetNode = nodes.find((n) => n.id === focusTarget.id)
+    if (!targetNode) return
     consumedFocusNonceRef.current = focusTarget.nonce
+    // If the searched node lives inside a currently collapsed district, expand that district
+    // and smoothly fly the camera directly onto it!
+    const parentDomId = targetNode.parentId?.startsWith('box:') ? targetNode.parentId.slice(4) : null
+    if (parentDomId && !expandedIdsRef.current.has(parentDomId)) {
+      const next = new Set(expandedIdsRef.current)
+      next.add(parentDomId)
+      expandedIdsRef.current = next
+      setExpandedDomainIds(next)
+      const box = liveDomainGeoRef.current.find((g) => g.domainId === parentDomId)
+      if (box) {
+        requestAnimationFrame(() => {
+          fitBounds({ x: box.x, y: box.y, width: box.width, height: box.height }, { padding: 0.2, duration: 380 })
+        })
+        return
+      }
+    }
     requestAnimationFrame(() => {
       fitView({ nodes: [{ id: focusTarget.id }], padding: 0.65, maxZoom: 1.15, duration: 350 })
     })
-  }, [focusTarget, nodes, fitView])
+  }, [focusTarget, nodes, fitView, fitBounds])
+
+  const expandedCount = useSemanticZoom ? expandedDomainIds.size : 0
+  const totalDomainBoxes = liveDomainGeometries.length
 
   return (
-    <div className={clsx('relative flex-1 w-full h-full', isMacroZoom && 'arch-macro-lod')}>
+    <div ref={containerRef} className={clsx('relative flex-1 w-full h-full', isMacroZoom && 'arch-macro-lod')}>
       {layingOut && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-theme-base/60 backdrop-blur-[1px]">
           <PaneLoader label="Laying out architecture…" />
@@ -620,14 +812,72 @@ export function ArchitectureGraphSurface({
           </div>
         </div>
       )}
+      {useSemanticZoom && !layingOut && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full border border-theme-border bg-theme-surface/95 backdrop-blur shadow-theme-md text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-theme-text-primary tabular-nums">
+            <ZoomIn className="w-3.5 h-3.5 text-skyhook-500 shrink-0" />
+            {!autoZoomEnabled
+              ? `All expanded · ${zoomHudPct}%`
+              : expandedCount === 0
+                ? `Cluster map · ${zoomHudPct}%`
+                : expandedCount === totalDomainBoxes
+                  ? `Detail view · ${zoomHudPct}%`
+                  : `Exploring · ${zoomHudPct}% · ${expandedCount}/${totalDomainBoxes} groups`}
+          </span>
+          {autoZoomEnabled && expandedCount === 0 && (
+            <span className="text-theme-text-tertiary hidden sm:inline">
+              Scroll or click a group to zoom in
+            </span>
+          )}
+          {expandedCount > 0 && (
+            <Tooltip content="Zoom out to fit the whole cluster map" position="top">
+              <button
+                type="button"
+                onClick={() => fitView({ padding: 0.12, duration: 380, maxZoom: 1.15 })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-theme-border bg-theme-well hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+              >
+                <Maximize2 className="w-3 h-3" />
+                Fit map
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip
+            content={
+              autoZoomEnabled
+                ? 'Switch to static mode with all groups expanded'
+                : 'Re-enable Google Maps style auto-expand on zoom'
+            }
+            position="top"
+          >
+            <button
+              type="button"
+              onClick={() => setAutoZoomEnabled((v) => !v)}
+              className={clsx(
+                'px-2 py-0.5 rounded-full border transition-colors font-medium',
+                autoZoomEnabled
+                  ? 'border-skyhook-500/45 bg-skyhook-500/12 text-accent-text hover:bg-skyhook-500/20'
+                  : 'border-theme-border bg-theme-well text-theme-text-secondary hover:bg-theme-hover',
+              )}
+            >
+              {autoZoomEnabled ? 'Auto-zoom: On' : 'Auto-zoom: Off'}
+            </button>
+          </Tooltip>
+        </div>
+      )}
       <ReactFlow
         nodes={styledNodes}
         edges={styledEdges}
         nodeTypes={NODE_TYPES}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onMove={(_, vp) => evaluateViewport(vp)}
+        onMoveEnd={(_, vp) => evaluateViewport(vp)}
         onNodeMouseEnter={(_, node) => {
-          if (node.type === 'archComponent') setHoveredId(node.id)
+          if (node.type === 'archComponent') {
+            setHoveredId(node.id)
+          } else if (node.type === 'domainBox' && (node.data as DomainContainerData).collapsed) {
+            setHoveredId(node.id)
+          }
         }}
         onNodeMouseLeave={() => setHoveredId(null)}
         onNodeClick={(_, node) => {
@@ -644,7 +894,7 @@ export function ArchitectureGraphSurface({
           onSelectNode(null)
           onSelectEdge(null)
         }}
-        minZoom={0.15}
+        minZoom={0.06}
         maxZoom={1.8}
         proOptions={{ hideAttribution: true }}
         className="bg-theme-base"

@@ -14,6 +14,7 @@ import {
   formatEdgeLabel,
   nodeWidth,
 } from './constants'
+import type { DomainBoxGeometry } from './semanticZoom'
 
 let elkPromise: Promise<ELK> | null = null
 export function loadElk(): Promise<ELK> {
@@ -30,9 +31,38 @@ export async function layoutSingleGraph(
   nodes: ArchNode[],
   edges: ArchEdge[],
 ): Promise<Map<string, { x: number; y: number }>> {
-  const elk = await loadElk()
   const nodeIds = new Set(nodes.map((n) => n.id))
   const validEdges = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
+
+  // Instant O(N) fast-path for edge-free domains (common for small/standalone namespaces):
+  // avoids spawning dozens of ELK passes on 50+ namespace clusters while keeping tidy grids.
+  if (validEdges.length === 0) {
+    const layerOrder: Record<string, number> = { entry: 0, service: 1, worker: 2, data: 3, external: 4, platform: 5 }
+    const sorted = [...nodes].sort(
+      (a, b) => (layerOrder[a.layer] ?? 9) - (layerOrder[b.layer] ?? 9) || a.name.localeCompare(b.name),
+    )
+    const positions = new Map<string, { x: number; y: number }>()
+    const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(sorted.length))))
+    const colWidths = Array.from({ length: cols }, () => NODE_W)
+    for (let i = 0; i < sorted.length; i++) {
+      const c = i % cols
+      colWidths[c] = Math.max(colWidths[c], nodeWidth(sorted[i]))
+    }
+    const colX: number[] = []
+    let cx = 0
+    for (let c = 0; c < cols; c++) {
+      colX.push(cx)
+      cx += colWidths[c] + 36
+    }
+    for (let i = 0; i < sorted.length; i++) {
+      const r = Math.floor(i / cols)
+      const c = i % cols
+      positions.set(sorted[i].id, { x: colX[c], y: r * (NODE_H + 32) })
+    }
+    return positions
+  }
+
+  const elk = await loadElk()
 
   // Pin only Entry (left), Data (right), and External (far right), letting ELK
   // place intermediate Services and Workers naturally by call depth!
@@ -101,6 +131,8 @@ export async function computeGroupedLayout(
 ): Promise<{
   rfNodes: Node[]
   rfEdges: Edge[]
+  domainGeometries: DomainBoxGeometry[]
+  nodeToDomainId: Map<string, string>
 }> {
   const byId = new Map(visibleNodes.map((n) => [n.id, n]))
   // Only use domain container boxes when multiple domains exist AND they aren't mostly
@@ -112,6 +144,8 @@ export async function computeGroupedLayout(
     visibleNodes.length / activeDomainCount >= 1.8
 
   const rfNodes: Node[] = []
+  const domainGeometries: DomainBoxGeometry[] = []
+  const nodeToDomainId = new Map<string, string>()
 
   if (!useDomainBoxes) {
     const pos = await layoutSingleGraph(visibleNodes, visibleEdges)
@@ -186,7 +220,6 @@ export async function computeGroupedLayout(
     // and vertically aligned to the average Y of those callers.
     const extras = visibleNodes.filter((n) => !assignedIds.has(n.id))
     const extraIdSet = new Set(extras.map((n) => n.id))
-    const nodeToDomainId = new Map<string, string>()
     for (const box of domainBoxes) {
       for (const n of box.nodes) nodeToDomainId.set(n.id, box.domain.id)
     }
@@ -400,6 +433,17 @@ export async function computeGroupedLayout(
         if (item.kind === 'domain') {
           const box = item.box
           const boxNodeId = `box:${box.domain.id}`
+          const techs = Array.from(
+            new Set(box.nodes.map((n) => n.tech).filter((t): t is string => Boolean(t && t !== 'external'))),
+          ).slice(0, 3)
+          domainGeometries.push({
+            domainId: box.domain.id,
+            x: curX,
+            y,
+            width: box.width,
+            height: box.height,
+            nodeCount: box.nodes.length,
+          })
           rfNodes.push({
             id: boxNodeId,
             type: 'domainBox',
@@ -412,6 +456,8 @@ export async function computeGroupedLayout(
               domain: box.domain,
               width: box.width,
               height: box.height,
+              techs,
+              collapsed: false,
               onFocusDomain,
             },
           })
@@ -511,7 +557,7 @@ export async function computeGroupedLayout(
     }
   })
 
-  return { rfNodes, rfEdges }
+  return { rfNodes, rfEdges, domainGeometries, nodeToDomainId }
 }
 
 export async function computeSystemMapLayout(
