@@ -725,6 +725,8 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				nodeStatus = StatusDegraded
 			case "Degraded", "Missing":
 				nodeStatus = StatusUnhealthy
+			case "Suspended":
+				nodeStatus = StatusNeutral
 			default:
 				nodeStatus = StatusUnknown
 			}
@@ -797,7 +799,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			status, _, _ := unstructured.NestedMap(ks.Object, "status")
 
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(ks)
 
 			// Get inventory count
 			resourceCount := 0
@@ -835,6 +837,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, ks)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 
 			// Store for second pass edge creation
 			kustomizationResources = append(kustomizationResources, ks)
@@ -863,11 +868,8 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 
 			repoID := fmt.Sprintf("gitrepository/%s/%s", ns, name)
 
-			// Extract status fields
-			status, _, _ := unstructured.NestedMap(repo.Object, "status")
-
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(repo)
 
 			// Get branch from spec
 			branch := ""
@@ -903,6 +905,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, repo)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 		}
 	}
 
@@ -938,7 +943,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			status, _, _ := unstructured.NestedMap(hr.Object, "status")
 
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(hr)
 
 			// Get last release revision
 			revision := 0
@@ -981,6 +986,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, hr)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 		}
 	}
 
@@ -6516,6 +6524,18 @@ func cronWorkflowScheduleString(cwf *unstructured.Unstructured) string {
 }
 func getPVCStatus(pvc *corev1.PersistentVolumeClaim) HealthStatus {
 	return healthLevelToStatus(health.Workload(pvc, time.Now()).Level)
+}
+
+// fluxNodeStatus grades a Flux object. A suspended object is paused on
+// purpose and its Ready condition still describes the last reconcile, so it
+// reads neutral rather than that old verdict.
+func fluxNodeStatus(obj *unstructured.Unstructured) (string, HealthStatus, bool) {
+	status, _, _ := unstructured.NestedMap(obj.Object, "status")
+	ready, nodeStatus := getFluxReadyStatus(status)
+	if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
+		return ready, StatusNeutral, true
+	}
+	return ready, nodeStatus, false
 }
 
 // getFluxReadyStatus extracts the Ready condition status from a FluxCD resource's status map.

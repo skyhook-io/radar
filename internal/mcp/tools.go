@@ -2220,6 +2220,8 @@ func describeNode(n *topology.Node) string {
 		desc += " (unhealthy)"
 	} else if n.Status == topology.StatusDegraded {
 		desc += " (degraded)"
+	} else if suspended, _ := n.Data["suspended"].(bool); suspended || (n.Kind == topology.KindApplication && n.Data["healthStatus"] == "Suspended") {
+		desc += " (suspended)"
 	}
 
 	// Add useful data annotations

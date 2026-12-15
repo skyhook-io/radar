@@ -31,6 +31,9 @@ func nodeFromTopology(n topology.Node, ref ResourceRef, role NodeRole, tool Tool
 	info := infoFromTopology(n)
 	if health == "" {
 		health = healthFromTopology(n.Status)
+		if suspendedInTopology(n) {
+			health = "Suspended"
+		}
 		source = HealthSourceRadar
 	}
 	status := string(n.Status)
@@ -286,6 +289,16 @@ func healthToTopology(health string) string {
 	}
 }
 
+// suspendedInTopology reports a topology node for a suspended Flux object or
+// an Application Argo CD reports as Suspended. Neutral alone also covers other
+// states, such as a completed Job.
+func suspendedInTopology(n topology.Node) bool {
+	if suspended, _ := n.Data["suspended"].(bool); suspended {
+		return true
+	}
+	return n.Kind == topology.KindApplication && n.Data["healthStatus"] == "Suspended"
+}
+
 func healthFromTopology(status topology.HealthStatus) string {
 	switch status {
 	case topology.StatusHealthy:
@@ -379,6 +392,30 @@ func Summarize(nodes []Node) Summary {
 		}
 	}
 	return s
+}
+
+// ownHealth is a nested GitOps object's own controller verdict: an Argo CD
+// Application's status.health, or a Flux reconciler's, source's or artifact
+// generator's conditions and pause. Empty for anything else.
+func ownHealth(obj *unstructured.Unstructured) string {
+	if obj == nil {
+		return ""
+	}
+	switch apiGroup(obj) + "/" + obj.GetKind() {
+	case "argoproj.io/Application":
+		return rootStatus(obj, ToolArgoCD).Health
+	case "kustomize.toolkit.fluxcd.io/Kustomization", "helm.toolkit.fluxcd.io/HelmRelease",
+		"source.toolkit.fluxcd.io/GitRepository", "source.toolkit.fluxcd.io/OCIRepository",
+		"source.toolkit.fluxcd.io/HelmRepository", "source.toolkit.fluxcd.io/Bucket",
+		"source.toolkit.fluxcd.io/HelmChart", "source.toolkit.fluxcd.io/ExternalArtifact":
+		return gitops.FluxStatus(obj).Health
+	case "source.extensions.fluxcd.io/ArtifactGenerator":
+		if gitops.ArtifactGeneratorPaused(obj) {
+			return "Suspended"
+		}
+		return gitops.FluxStatus(obj).Health
+	}
+	return ""
 }
 
 // classifyGitOpsKind returns (tool, kind) when the object is itself a
