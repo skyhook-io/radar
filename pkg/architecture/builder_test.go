@@ -1483,7 +1483,7 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 		},
 		ConfigMaps: map[string]map[string]string{
 			"payments-system/app-cfg": {
-				"app.yaml": "urls: ['https://rabbit:5672','amqp://user:p,part.s3.net:5672,tail@rabbit:5672/vhost']\nurl: amqp://user:p,host=part.s3.net,tail@rabbit:5672/vhost\n",
+				"app.yaml": "urls: ['https://rabbit:5672','amqp://user:p,part.s3.net:5672,tail@rabbit:5672/vhost']\nurl: amqp://user:p,host=part.s3.net,tail@rabbit:5672/vhost\nurl2: amqp://user:p',part.s3.net:5672,tail@rabbit:5672/vhost\n",
 			},
 		},
 		KEDATriggers: []KEDATriggerInput{

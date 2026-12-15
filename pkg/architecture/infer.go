@@ -186,6 +186,7 @@ func scanSchemeURLs(text string) ([]schemeURLMatch, string) {
 		if start < cursor {
 			continue
 		}
+		singleQuoted := start > 0 && text[start-1] == '\''
 		end := authStart
 		for end < len(text) {
 			c := text[end]
@@ -193,15 +194,8 @@ func scanSchemeURLs(text string) ([]schemeURLMatch, string) {
 				c == '"' || c == '<' || c == '>' || c == '/' || c == '?' || c == '#' {
 				break
 			}
-			if c == '\'' {
-				if end+1 == len(text) {
-					break
-				}
-				nx := text[end+1]
-				if nx == ' ' || nx == '\t' || nx == '\n' || nx == '\r' ||
-					nx == ',' || nx == ']' || nx == ')' || nx == ';' || nx == '}' {
-					break
-				}
+			if singleQuoted && c == '\'' {
+				break
 			}
 			end++
 		}
