@@ -1263,11 +1263,13 @@ export function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const dependencies = counted.length - nodes.length
   const total = nodes.length
   if (counted.length === 0) return null
+  // A resource confirmed gone reads "Not found in cluster" whatever health
+  // the controller still reports, so it counts as degraded and nowhere else.
   const isDegraded = (n: GitOpsTreeNode) => {
     const h = (n.health || '').toLowerCase()
-    return h === 'degraded' || h === 'missing' || h === 'unhealthy'
+    return !!n.missing || h === 'degraded' || h === 'missing' || h === 'unhealthy'
   }
-  const withHealth = (health: string) => nodes.filter((n) => (n.health || '').toLowerCase() === health).length
+  const withHealth = (health: string) => nodes.filter((n) => !n.missing && (n.health || '').toLowerCase() === health).length
   const healthy = withHealth('healthy')
   // Named so the counts add up to the total. Empty health (no verdict at all,
   // e.g. a ConfigMap Argo has no check for) is not Unknown.

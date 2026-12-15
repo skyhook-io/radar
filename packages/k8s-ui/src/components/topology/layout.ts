@@ -831,7 +831,7 @@ export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, Top
 
 // Compute workload cards for a card-grid group by finding connected subgraphs.
 // Each connected component becomes one card, named after its highest-priority resource.
-function computeWorkloadCards(
+export function computeWorkloadCards(
   memberIds: string[],
   edges: Array<{ id: string; source: string; target: string; type: string }>,
   nodeMap: Map<string, TopologyNode>
@@ -916,7 +916,11 @@ function computeWorkloadCards(
       const sync = d.syncStatus as string
       const health = d.healthStatus as string
       subtitle = [sync, health].filter(Boolean).join(' · ')
-    } else if (primary.kind === 'KnativeService' || primary.kind === 'Kustomization' || primary.kind === 'HelmRelease') {
+    } else if (primary.kind === 'Kustomization' || primary.kind === 'HelmRelease' || primary.kind === 'GitRepository') {
+      // Flux's Ready is "True", "False" or "Unknown", and a suspended object's
+      // Ready describes its last reconcile.
+      subtitle = d.suspended ? 'Suspended' : d.ready === 'True' ? 'Ready' : 'Not Ready'
+    } else if (primary.kind === 'KnativeService') {
       subtitle = d.ready ? 'Ready' : 'Not Ready'
     }
 

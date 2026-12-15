@@ -282,7 +282,7 @@ function formatFluxDuration(duration: string): string {
 // "did everything come up?" summary. All-healthy reads green and explicit
 // ("4/4 resources healthy"); mixed states list the unhealthy buckets so
 // the user sees at a glance what didn't make it.
-export function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; tone: string } | null {
+function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; tone: string } | null {
   // Dependencies are consumed, not deployed, so they don't count toward
   // "did everything come up"; a failing one has its own Issue.
   const changes = allChanges.filter((c) => !c.dependency)
@@ -291,22 +291,16 @@ export function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; 
   let degraded = 0
   let missing = 0
   let outOfSync = 0
-  let progressing = 0
-  let suspended = 0
   let other = 0
   for (const c of changes) {
     // Count HEALTH, not sync — a Synced resource can still be Degraded, so check
     // degraded/missing FIRST and never let a Synced sync-state mask it. A Synced
-    // resource with no assessed health (ConfigMaps etc.) still reads as fine;
-    // one whose health is Unknown or Suspended does not.
+    // resource with no assessed health (ConfigMaps etc.) still reads as fine.
     if (c.missing) missing++
     else if (c.health === 'Degraded' || c.category === 'Degraded') degraded++
     else if (c.health === 'Missing' || c.category === 'Missing') missing++
-    else if (c.health === 'Healthy' || (!c.health && c.category === 'Synced')) healthy++
-    // A paused or in-flight resource can still have drifted.
-    else if (c.category === 'OutOfSync' || c.sync === 'OutOfSync') outOfSync++
-    else if (c.health === 'Progressing') progressing++
-    else if (c.health === 'Suspended') suspended++
+    else if (c.health === 'Healthy' || c.category === 'Synced') healthy++
+    else if (c.category === 'OutOfSync') outOfSync++
     else other++
   }
   const total = changes.length
@@ -318,12 +312,8 @@ export function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; 
   if (missing > 0) parts.push(`${missing} Missing`)
   if (outOfSync > 0) parts.push(`${outOfSync} OutOfSync`)
   if (healthy > 0) parts.push(`${healthy} healthy`)
-  if (progressing > 0) parts.push(`${progressing} Progressing`)
-  if (suspended > 0) parts.push(`${suspended} Suspended`)
   if (other > 0) parts.push(`${other} other`)
-  // A paused or in-flight resource needs no action: amber only for those that do.
-  const needsAttention = degraded + missing + outOfSync > 0
-  return { text: parts.join(' · '), tone: needsAttention ? 'text-amber-500' : 'text-theme-text-secondary' }
+  return { text: parts.join(' · '), tone: 'text-amber-500' }
 }
 
 // TerminatingStatusStrip swaps the regular metadata for deletion-relevant
