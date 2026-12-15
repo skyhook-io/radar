@@ -20,7 +20,6 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionDeploymentRollback,
 		ActionDeploymentScale,
 		ActionDeploymentSetImages,
-		ActionDeploymentSetPodTemplateLabel,
 		ActionStatefulSetRestart,
 		ActionStatefulSetRollback,
 		ActionStatefulSetScale,
@@ -62,13 +61,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 50 {
-		t.Fatalf("wantIDs count = %d, want 50", len(wantIDs))
+	if len(wantIDs) != 49 {
+		t.Fatalf("wantIDs count = %d, want 49", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 50 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/50", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 49 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/49", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -130,13 +129,13 @@ func TestValidateParametersAllActions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
-			case ActionDeploymentSetPodTemplateLabel, ActionServiceSetSelectorLabel:
-				for _, raw := range []string{`{"key":"example.com/route","value":"v2"}`, `{"key":"app","value":""}`} {
+			case ActionServiceSetSelectorLabel:
+				for _, raw := range []string{`{"deployment":"web","key":"example.com/route","value":"v2"}`, `{"deployment":"web","key":"app","value":""}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(raw)); err != nil {
 						t.Error(err)
 					}
 				}
-				for _, raw := range []string{`{}`, `{"key":"app"}`, `{"key":"app","value":null}`, `{"key":"pod-template-hash","value":"a"}`, `{"key":"a","value":"!"}`, `{"key":"a/b/c","value":"b"}`, `{"key":"a","value":"b","extra":1}`, `{"key":"a","key":"b","value":"b"}`} {
+				for _, raw := range []string{`{}`, `{"key":"app","value":"v2"}`, `{"deployment":"../foo","key":"app","value":"v2"}`, `{"deployment":"web","key":"app"}`, `{"deployment":"web","key":"app","value":null}`, `{"deployment":"web","key":"pod-template-hash","value":"a"}`, `{"deployment":"web","key":"a","value":"!"}`, `{"deployment":"web","key":"a/b/c","value":"b"}`, `{"deployment":"web","key":"a","value":"b","extra":1}`, `{"deployment":"web","key":"a","key":"b","value":"b"}`} {
 					if ValidateParameters(entry.ID, json.RawMessage(raw)) == nil {
 						t.Errorf("accepted %s", raw)
 					}
