@@ -509,10 +509,10 @@
         "observe": false
       },
       {
-        "id": "core/Service/set-selector-label",
+        "id": "core/Service/route-to-deployment",
         "actionVersion": 1,
         "family": "routing",
-        "verb": "set-selector-label",
+        "verb": "route-to-deployment",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -527,6 +527,20 @@
               "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
               "maxLength": 317,
               "minLength": 1,
+              "not": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pod-template-hash",
+                      "rollouts-pod-template-hash"
+                    ]
+                  },
+                  {
+                    "pattern": "^[^/]{254,}/"
+                  }
+                ]
+              },
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-zA-Z0-9]([-a-zA-Z0-9_.]{0,61}[a-zA-Z0-9])?$",
               "type": "string"
             },
             "value": {

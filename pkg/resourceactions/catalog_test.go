@@ -36,7 +36,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionNodeCordon,
 		ActionNodeUncordon,
 		ActionPodEvict,
-		ActionServiceSetSelectorLabel,
+		ActionServiceRouteToDeployment,
 		ActionFluxHelmReleaseReconcile,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
@@ -129,13 +129,13 @@ func TestValidateParametersAllActions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
-			case ActionServiceSetSelectorLabel:
+			case ActionServiceRouteToDeployment:
 				for _, raw := range []string{`{"deployment":"web","key":"example.com/route","value":"v2"}`, `{"deployment":"web","key":"app","value":""}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(raw)); err != nil {
 						t.Error(err)
 					}
 				}
-				for _, raw := range []string{`{}`, `{"key":"app","value":"v2"}`, `{"deployment":"../foo","key":"app","value":"v2"}`, `{"deployment":"web","key":"app"}`, `{"deployment":"web","key":"app","value":null}`, `{"deployment":"web","key":"pod-template-hash","value":"a"}`, `{"deployment":"web","key":"a","value":"!"}`, `{"deployment":"web","key":"a/b/c","value":"b"}`, `{"deployment":"web","key":"a","value":"b","extra":1}`, `{"deployment":"web","key":"a","key":"b","value":"b"}`} {
+				for _, raw := range []string{`{}`, `{"key":"app","value":"v2"}`, `{"deployment":"../foo","key":"app","value":"v2"}`, `{"deployment":"web","key":"app"}`, `{"deployment":"web","key":"app","value":null}`, `{"deployment":"web","key":"pod-template-hash","value":"a"}`, `{"deployment":"web","key":"rollouts-pod-template-hash","value":"a"}`, `{"deployment":"web","key":"a","value":"!"}`, `{"deployment":"web","key":"a/b/c","value":"b"}`, `{"deployment":"web","key":"a","value":"b","extra":1}`, `{"deployment":"web","key":"a","key":"b","value":"b"}`} {
 					if ValidateParameters(entry.ID, json.RawMessage(raw)) == nil {
 						t.Errorf("accepted %s", raw)
 					}
