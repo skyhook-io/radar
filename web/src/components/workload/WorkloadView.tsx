@@ -63,6 +63,7 @@ import {
   kindToPlural,
   kindToPluralWithGroup,
   apiVersionToGroup,
+  withCrossViewParams,
   pluralToKind,
   relatedResourcePath,
   buildWorkloadPath,
@@ -1112,8 +1113,8 @@ export function WorkloadView({
     [navigateRouter, searchParams],
   )
   const handleNavigateGitOpsPath = useCallback(
-    (path: string) => navigateRouter(path),
-    [navigateRouter],
+    (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
+    [navigateRouter, searchParams],
   )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something

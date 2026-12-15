@@ -1619,7 +1619,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
-      navigate(gitOpsPath)
+      navigateToPath(gitOpsPath)
       return
     }
 
@@ -1629,7 +1629,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigate, navigateToResource])
+  }, [navigateToPath, navigateToResource])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')
@@ -2558,7 +2558,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <TimelineView
             namespaces={namespaces}
             onResourceClick={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
@@ -2686,7 +2686,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'workload' && (
           <WorkloadViewRoute
             onNavigateToResource={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
           />
         )}

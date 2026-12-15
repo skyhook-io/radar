@@ -16,6 +16,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { AlertTriangle, ChevronRight, Clock3, Hand, Loader2, Maximize, Pause, Search, X, XCircle } from 'lucide-react'
+import { RolloutPromoteButton } from '../../shared/RolloutPromote'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { Input } from '../../ui/Input'
 import { clsx } from 'clsx'
@@ -808,6 +809,13 @@ function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity:
       <span className="flex min-w-0 items-center gap-1">
         <Hand className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
         <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span></span>
+        {/* A remote tree's node lives on another cluster; this cluster's API
+            would promote a different, same-named Rollout. */}
+        {activity.gate && !node.remote && node.ref.namespace && (
+          <span className="ml-auto pl-1">
+            <RolloutPromoteButton target={{ namespace: node.ref.namespace, name: node.ref.name, gate: activity.gate, label: activity.label, detail: activity.note }} />
+          </span>
+        )}
       </span>
     )
   }

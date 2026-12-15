@@ -1307,6 +1307,13 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   )
 }
 
+// The row menu stays at the table's right edge while the other columns scroll
+// under it, so it needs its own opaque background. A sticky cell is a stacking
+// context, and the cells of the rows below would paint over a menu opened
+// inside one, so the menu is portaled out of the table. A host's own menu
+// rendered inside the cell is raised above those rows instead.
+const ROW_ACTIONS_STICKY = 'sticky right-0 bg-theme-base'
+
 function GitOpsTable({
   rows,
   sort,
@@ -1338,7 +1345,7 @@ function GitOpsTable({
 }) {
   const showActions = !!onRowAction
   return (
-    <table className="w-full min-w-[1040px] table-fixed border-separate border-spacing-0 text-sm">
+    <table className={clsx('w-full table-fixed border-separate border-spacing-0 text-sm', showDestination ? 'min-w-[1040px]' : 'min-w-[880px]')}>
       <thead className="sticky top-0 z-10 bg-theme-base">
         <tr>
           <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={showActions ? 'w-[16%]' : 'w-[22%]'} />
@@ -1349,7 +1356,7 @@ function GitOpsTable({
           {showDestination && <th className={clsx(TH_CLASS, 'w-[14%]')}>Destination</th>}
           <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[10%]" />
           {showActions && (
-            <th className={clsx(TH_CLASS, 'w-[6%] text-right')}>
+            <th className={clsx(TH_CLASS, ROW_ACTIONS_STICKY, 'w-[6%] text-right')}>
               <span className="sr-only">Actions</span>
             </th>
           )}
@@ -1363,7 +1370,7 @@ function GitOpsTable({
               key={row.id}
               onClick={href ? undefined : () => onOpen(row)}
               className={clsx(
-                'border-b border-theme-border bg-theme-base hover:bg-theme-hover',
+                'group/row border-b border-theme-border bg-theme-base hover:bg-theme-hover',
                 !href && 'cursor-pointer',
                 row.terminating && 'opacity-70',
               )}
@@ -1438,10 +1445,10 @@ function GitOpsTable({
               </TableCell>
               {showActions && onRowAction && (
                 <td
-                  className="overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle"
+                  className={clsx(ROW_ACTIONS_STICKY, 'overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle group-hover/row:bg-theme-hover has-[[role=menu]]:z-20')}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {renderRowActions ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)) : <RowActionMenu items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />}
+                  {renderRowActions ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)) : <RowActionMenu portal items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />}
                 </td>
               )}
             </tr>

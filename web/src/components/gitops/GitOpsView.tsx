@@ -1,6 +1,7 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
@@ -101,6 +102,7 @@ import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
 
 const GITOPS_HEALTH_DOCS_URL = 'https://radarhq.io/docs/features/gitops#per-resource-health'
 import type { GitOpsHistoryItem } from '@skyhook-io/k8s-ui'
+import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
 
 
 type ArgoSyncDialogTarget =
@@ -146,7 +148,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 }
 
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
@@ -385,7 +387,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
-          navigate({ pathname: gitOpsDetailPath(row.kindName, ns, row.name), search: params.toString() })
+          navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
@@ -433,7 +435,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 
 function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const { showError, showSuccess, showToast } = useToast()
   const parts = location.pathname.split('/').filter(Boolean)
@@ -648,7 +650,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       if (fromKind && name) {
         params.set('from', `${fromKind}|${namespace || ''}|${name}`)
       }
-      navigate({ pathname: gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name), search: params.toString() })
+      navigate(`${gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name)}?${params}`)
       return
     }
     onOpenResource({
@@ -904,10 +906,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       onNavigateParent={parent ? () => {
         const params = new URLSearchParams()
         if (parent.group) params.set('apiGroup', parent.group)
-        navigate({
-          pathname: gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name),
-          search: params.toString(),
-        })
+        navigate(`${gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name)}?${params}`)
       } : undefined}
       manageDocumentTitle={false /* title handled centrally in App's radarPageTitle */}
       renderTabBarCounts={({ tab }) => (
@@ -994,6 +993,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               onToggleRole={(value) => toggleSet(graphRoles, setGraphRoles, value)}
             />
             <div className="min-h-0 min-w-0 border-l border-theme-border max-lg:border-l-0 max-lg:border-t">
+              <RolloutPromoteHost>
               <GitOpsTreeGraph
                 tree={tree}
                 loading={treeQ.isLoading}
@@ -1007,6 +1007,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 showToolbar={false}
                 issues={insightsQ.data?.issues}
               />
+              </RolloutPromoteHost>
             </div>
           </div>
         )

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { allShellSafe, isShellSafeAWSProfile, isShellSafeValue } from './shell-safe'
+import { allShellSafe, isShellSafeAWSProfile, isShellSafeContextName, isShellSafeValue } from './shell-safe'
 
 describe('isShellSafeValue', () => {
   it('accepts the values real provider context names produce', () => {
@@ -75,5 +75,18 @@ describe('isShellSafeAWSProfile', () => {
     expect(isShellSafeAWSProfile('')).toBe(false)
     expect(isShellSafeAWSProfile(null)).toBe(false)
     expect(isShellSafeAWSProfile(undefined)).toBe(false)
+  })
+})
+
+describe('isShellSafeContextName', () => {
+  it('accepts OpenShift context names, which contain slashes', () => {
+    expect(isShellSafeContextName('default/api-cluster:6443/kube:admin')).toBe(true)
+    expect(isShellSafeValue('default/api-cluster:6443/kube:admin')).toBe(false)
+  })
+
+  it('rejects shell metacharacters and a leading slash or dash', () => {
+    for (const value of ['a b', 'a;b', 'a|b', 'a&b', 'a$(id)', 'a`id`', "a'b", 'a"b', 'a\nb', '/etc', '-x', '~root']) {
+      expect(isShellSafeContextName(value)).toBe(false)
+    }
   })
 })

@@ -1123,7 +1123,7 @@ export function KpiTile({
           </Badge>
         )}
       </div>
-      <div className="mt-1 font-mono text-2xl font-medium tabular-nums text-theme-text-primary">
+      <div className="num mt-1 font-mono text-2xl font-medium tabular-nums text-theme-text-primary">
         {value}
       </div>
       {sub && (
@@ -1141,7 +1141,7 @@ export function KpiTile({
 export function MiniCount({ label, value }: { label: string; value: number }) {
   return (
     <div className="rounded-lg border border-theme-border bg-theme-well/50 px-2.5 py-2">
-      <div className="font-mono text-base font-semibold tabular-nums text-theme-text-primary">
+      <div className="num font-mono text-base font-semibold tabular-nums text-theme-text-primary">
         {value}
       </div>
       <div className="text-[11px] text-theme-text-tertiary">{label}</div>
