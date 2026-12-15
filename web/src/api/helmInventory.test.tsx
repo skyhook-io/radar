@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, helmInventoryRefetchInterval, observedHelmReleaseRefetchInterval, useHelmInventory, usePrefetchHelmInventory } from './client'
+import { ApiError, helmInventoryRefetchInterval, observedHelmReleaseRefetchInterval, useHelmInventory } from './client'
 import type { HelmInventory, ObservedHelmReleaseDetail } from '../types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -104,82 +104,5 @@ describe('observedHelmReleaseRefetchInterval', () => {
   it('retries a retryable error and stops on a stable one', () => {
     expect(observedHelmReleaseRefetchInterval(undefined, 0, new ApiError('busy', 503))).toBe(15000)
     expect(observedHelmReleaseRefetchInterval(undefined, 0, new ApiError('gone', 404))).toBe(false)
-  })
-})
-
-describe('usePrefetchHelmInventory', () => {
-  it('reads the inventory once and never polls it on its own', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      const paths: string[] = []
-      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-        const path = new URL(String(input), 'http://radar.test').pathname
-        paths.push(path)
-        if (path.endsWith('/capabilities')) return json(200, { features: { helmInventory: true } })
-        return json(200, { releases: [], observed: [] })
-      }))
-      function Probe() {
-        usePrefetchHelmInventory([])
-        return null
-      }
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      root = createRoot(document.createElement('div'))
-      await act(async () => {
-        root!.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
-      })
-      await vi.waitFor(() => expect(paths.filter((p) => p.endsWith('/helm/inventory'))).toHaveLength(1))
-      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
-      expect(paths.filter((p) => p.endsWith('/helm/inventory'))).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('cancels a read whose scope the picker replaced', async () => {
-    const signals: Record<string, AbortSignal | undefined> = {}
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), 'http://radar.test')
-      if (url.pathname.endsWith('/capabilities')) return json(200, { features: { helmInventory: true } })
-      signals[url.searchParams.get('namespaces') ?? ''] = init?.signal ?? undefined
-      return new Promise<Response>(() => {})
-    }))
-    function Probe({ namespaces }: { namespaces: string[] }) {
-      usePrefetchHelmInventory(namespaces)
-      return null
-    }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    root = createRoot(document.createElement('div'))
-    await act(async () => { root!.render(<QueryClientProvider client={client}><Probe namespaces={['team-a']} /></QueryClientProvider>) })
-    await vi.waitFor(() => expect(signals['team-a']).toBeDefined())
-    await act(async () => { root!.render(<QueryClientProvider client={client}><Probe namespaces={['team-b']} /></QueryClientProvider>) })
-    await vi.waitFor(() => expect(signals['team-a']?.aborted).toBe(true))
-  })
-
-  it('leaves a failed early read for Home’s card to retry at its next poll, not on mount', async () => {
-    const paths: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(String(input), 'http://radar.test').pathname
-      paths.push(path)
-      if (path.endsWith('/capabilities')) return json(200, { features: { helmInventory: true } })
-      return json(500, { error: 'boom' })
-    }))
-    const seen: { failed?: boolean } = {}
-    function Early() {
-      usePrefetchHelmInventory([])
-      return null
-    }
-    function Card() {
-      seen.failed = useHelmInventory([], { poll: true }).isError
-      return null
-    }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    root = createRoot(document.createElement('div'))
-    const inventoryReads = () => paths.filter((p) => p.endsWith('/helm/inventory')).length
-    await act(async () => { root!.render(<QueryClientProvider client={client}><Early /></QueryClientProvider>) })
-    await vi.waitFor(() => expect(client.getQueryState(['helm-releases', [], true])?.status).toBe('error'))
-    await act(async () => { root!.render(<QueryClientProvider client={client}><Early /><Card /></QueryClientProvider>) })
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
-    expect(seen.failed).toBe(true)
-    expect(inventoryReads()).toBe(1)
   })
 })

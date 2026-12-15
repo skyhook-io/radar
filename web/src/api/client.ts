@@ -7087,48 +7087,23 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 // can still name the namespaces.
 export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
 
-function helmInventoryQuery(namespaces: string[], hasInventory: boolean) {
-  const params = helmNamespaceParams(namespaces);
-  return {
-    queryKey: ["helm-releases", namespaces, hasInventory],
-    // The signal lets a read nobody watches any more, such as one for a scope the
-    // picker replaced, stop instead of finishing a full scan.
-    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<HelmInventoryResponse> =>
-      hasInventory
-        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`, signal)
-        : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`, signal), observed: [] },
-    staleTime: 30000, // 30 seconds
-  };
-}
-
 export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
+  const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
+  const hasInventory = support === "supported";
   return useQuery<HelmInventoryResponse>({
-    ...helmInventoryQuery(namespaces, support === "supported"),
+    queryKey: ["helm-releases", namespaces, hasInventory],
+    queryFn: async () =>
+      hasInventory
+        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
+        : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
-    // Home's card mounts after an early read of the same query; if that read
-    // already failed, the card waits for its next poll rather than reading again.
-    retryOnMount: !options?.poll,
+    staleTime: 30000, // 30 seconds
     refetchInterval: (query) =>
       options?.poll
         ? HELM_HOME_REFRESH_INTERVAL_MS
         : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
-  });
-}
-
-// Starts the inventory read before the view that shows it mounts. It reads once
-// and never polls; the view's own observer polls. Watching the read, rather than
-// prefetching it, cancels it when the scope changes or the page goes away.
-export function usePrefetchHelmInventory(namespaces: string[]) {
-  const { isPending: capabilitiesPending } = useCapabilities();
-  const { support } = useRadarFeature("helmInventory");
-  useQuery<HelmInventoryResponse>({
-    ...helmInventoryQuery(namespaces, support === "supported"),
-    enabled: !capabilitiesPending,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
   });
 }
 
