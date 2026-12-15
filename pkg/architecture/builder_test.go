@@ -1417,6 +1417,7 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 						{Name: "POSTGRES_PASSWORD", Value: "correct.horse.battery.staple"},
 						{Name: "OPENAI_API_KEY", Value: "sk.secret.leak.example.com"},
 						{Name: "AMQP_URL", Value: "amqp://user:p@ss.secret.net@rabbit:5672/vhost"},
+						{Name: "APOSTROPHE_AMQP_URL", Value: "amqp://user:p@ss.secret.net'word@rabbit:5672/vhost"},
 						{Name: "TEMPLATE_AMQP_URL", Value: "amqp://user:p@ss.secret.net@$(RABBIT_HOST):5672/vhost"},
 						{Name: "IPV6_AUTH_URL", Value: "http://user:p@ss.secret.net@[::1]:8080/api"},
 						{Name: "PUBLIC_URL", Value: "http://redis:6379"},
@@ -1477,6 +1478,17 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 				Type:      "ClusterIP",
 				Selector:  map[string]string{"app": "checkout", "role": ""},
 				Ports:     []ServicePortInput{{Port: 8080}},
+			},
+		},
+		KEDATriggers: []KEDATriggerInput{
+			{
+				Namespace:        "payments-system",
+				TargetGroup:      "apps",
+				TargetKind:       "Deployment",
+				TargetName:       "checkout",
+				ScaledObjectName: "checkout-q",
+				TriggerType:      "rabbitmq",
+				Address:          "amqp://user:p,part.secret.net,tail@rabbit:5672/vhost",
 			},
 		},
 	}
@@ -1608,7 +1620,7 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 		},
 		Flows: []FlowInput{
 			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", SourceWorkloadKind: "Deployment", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "db", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 5432},
-			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "cache", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 6379},
+			{SourceKind: "Pod", SourceNamespace: "shop", SourceName: "api", SourceWorkload: "api", DestKind: "Pod", DestNamespace: "shop", DestName: "cache", DestWorkload: "cache", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 6379},
 		},
 	}
 	kindGraph := Build(kindSnap)

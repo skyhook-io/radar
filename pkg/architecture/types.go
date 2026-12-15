@@ -435,16 +435,16 @@ type FlowInput struct {
 	DestWorkload       string
 	DestWorkloadKind   string
 	DestIP             string
-	Protocol         string
-	L7Protocol       string
-	Port             int
-	Connections      int64
-	FlowCount        int64
-	BytesSent        int64
-	BytesRecv        int64
-	RequestRate      float64
-	ErrorRate        float64
-	LatencyP95Ms     float64
-	DirectionUnknown bool
-	LikelyOverlay    bool
+	Protocol           string
+	L7Protocol         string
+	Port               int
+	Connections        int64
+	FlowCount          int64
+	BytesSent          int64
+	BytesRecv          int64
+	RequestRate        float64
+	ErrorRate          float64
+	LatencyP95Ms       float64
+	DirectionUnknown   bool
+	LikelyOverlay      bool
 }

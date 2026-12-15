@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	// Matches scheme://authority (stopping at whitespace, quotes, angle brackets, or path/query/fragment).
-	// Parsed by parseSchemeAuthority so userinfo containing '@' (e.g. passwords) or unresolved templates
-	// like $(HOST) can never backtrack and leak credential fragments as external hostnames.
-	reSchemeAuthority = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://([^\s"'<>/?#]+)`)
+	// Matches scheme://authority (stopping at whitespace, double quotes, angle brackets, or path/query/fragment).
+	// Intentionally allows single quotes and commas inside userinfo so passwords containing '\'' or ','
+	// are consumed up to the last '@' by parseSchemeAuthority rather than leaking password fragments.
+	reSchemeAuthority = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://([^\s"<>/?#]+)`)
 	// Strict DNS hostname validator (rejects '@', commas, whitespace, leading/trailing hyphens).
 	reStrictDNSName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	// Matches bare host:port like "redis-cart:6379" or "productcatalogservice:3550".
@@ -166,7 +166,7 @@ const (
 // through the LAST '@' without regex backtracking so passwords containing '@' never leak into
 // external hostnames, and rejects IPv6 literals, template expressions ($(VAR)), or invalid DNS names.
 func parseSchemeAuthority(auth string) (string, int, bool) {
-	auth = strings.TrimRight(auth, ",;.)]}")
+	auth = strings.TrimRight(auth, ",;.)]}'")
 	if idx := strings.LastIndexByte(auth, '@'); idx >= 0 {
 		auth = auth[idx+1:]
 	}

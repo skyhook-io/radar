@@ -1074,10 +1074,17 @@ func Build(snap Snapshot) *Graph {
 			if nid := lookupWorkloadNode(ns, workloadKind, workload); nid != "" {
 				return nid
 			}
+			// Reject ambiguous kindless workload matches rather than falling through to a same-named Service.
+			if workloadKind == "" && ambiguousWorkloadNames[ns+"/"+workload] {
+				return ""
+			}
 		}
 		if name != "" {
 			if nid := lookupWorkloadNode(ns, workloadKind, name); nid != "" {
 				return nid
+			}
+			if kind != "Service" && workloadKind == "" && ambiguousWorkloadNames[ns+"/"+name] {
+				return ""
 			}
 			if nids := serviceToNodes[ns+"/"+name]; len(nids) == 1 {
 				return nids[0]
@@ -1391,7 +1398,13 @@ func Build(snap Snapshot) *Graph {
 		ev := fmt.Sprintf("KEDA ScaledObject %s (%s trigger)", kt.ScaledObjectName, kt.TriggerType)
 		wired := false
 		if kt.Address != "" {
-			for _, rawAddr := range strings.Split(kt.Address, ",") {
+			// Do not split URLs on commas (passwords in userinfo may contain ',');
+			// only split comma-separated broker/host lists when no scheme is present.
+			rawAddrs := []string{kt.Address}
+			if !strings.Contains(kt.Address, "://") {
+				rawAddrs = strings.Split(kt.Address, ",")
+			}
+			for _, rawAddr := range rawAddrs {
 				host, port := parseTriggerAddress(rawAddr)
 				if host == "" {
 					continue
