@@ -18,25 +18,25 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 	// truncated body continues only on a new line, so prose naming the
 	// header survives. Certificates are public and stay.
 	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`),
-	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                                 // Anthropic API keys
-	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                              // OpenAI project/service/admin keys
-	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                                         // OpenAI API keys
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                                         // GitHub personal access tokens
-	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                                         // GitHub OAuth tokens
-	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                                         // GitHub App installation tokens
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                                // GitHub fine-grained PATs
-	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                                   // AWS access key IDs
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                                      // Bearer tokens
-	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                             // Slack tokens
-	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                                    // Slack app-level tokens
-	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                              // Slack incoming webhooks
-	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                                  // Stripe secret/restricted keys
-	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                 // Stripe webhook secrets
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),             // JWTs
-	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40})`), // AWS secret access keys
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)(\S+)`),                         // password= values on the same line, any length
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:]\s*)(\S{8,})`),                         // password: then a value on a later line
-	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                   // htpasswd/crypt hashes (basicAuth users)
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                                    // Anthropic API keys
+	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                                 // OpenAI project/service/admin keys
+	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                                            // OpenAI API keys
+	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                                            // GitHub personal access tokens
+	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                                            // GitHub OAuth tokens
+	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                                            // GitHub App installation tokens
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                                   // GitHub fine-grained PATs
+	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                                      // AWS access key IDs
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                                         // Bearer tokens
+	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                                // Slack tokens
+	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                                       // Slack app-level tokens
+	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                                 // Slack incoming webhooks
+	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                                     // Stripe secret/restricted keys
+	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                    // Stripe webhook secrets
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),                // JWTs
+	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`), // AWS secret access keys
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)`),        // password= values on the same line, any length
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:]\s*)(\S{8,})`),                            // password: then a value on a later line
+	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                      // htpasswd/crypt hashes (basicAuth users)
 }
 
 // envSecretAssignmentPattern matches env-style assignments (DB_PASS=…,
@@ -44,7 +44,7 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 // `secret:` / `token:` in specs usually name a Secret the reader needs.
 // Bare PASS and PWD need a prefix: test runners print "PASS:" and shells
 // set PWD.
-var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)(\S+)`)
+var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("[^"\n]*"|'[^'\n]*'|\S+)`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
