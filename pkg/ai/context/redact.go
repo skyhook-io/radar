@@ -9,7 +9,7 @@ import (
 // tokens, AWS key IDs, bearer headers, keyed password values). They have a low
 // false-positive rate, so they're safe to run over arbitrary CRD string values.
 // A pattern with capture groups redacts only its last group (the value),
-// keeping the key and any quotes so serialized JSON stays valid.
+// keeping the key.
 var highConfidenceSecretPatterns = []*regexp.Regexp{
 	// PEM private keys through their END line, or, when truncated, through
 	// the base64 lines that follow. First, so no token rule marks up a key
@@ -34,7 +34,8 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                 // Stripe webhook secrets
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),             // JWTs
 	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40})`), // AWS secret access keys
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)\\?["']?[ \t]*[=:]\s*)` + keyedValue),      // password=, password: values
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)(\S+)`),                         // password= values on the same line, any length
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:]\s*)(\S{8,})`),                         // password: then a value on a later line
 	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                   // htpasswd/crypt hashes (basicAuth users)
 }
 
@@ -43,28 +44,7 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 // `secret:` / `token:` in specs usually name a Secret the reader needs.
 // Bare PASS and PWD need a prefix: test runners print "PASS:" and shells
 // set PWD.
-var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))\\?["']?[ \t]*[=:][ \t]*)` + keyedValue)
-
-// keyedValue is the value after a secret-named key: a flat array of quoted
-// strings, a bracketed value with no quotes or nested brackets inside (the
-// redaction marker, a number array), a quoted string, a JSON-escaped quoted
-// string with its doubled escapes, or a bare token. A quoted value must hold
-// more than separators: `DB_PASS=","next"` is a key at the end of one JSON
-// string, not a value. A bare token ends at , ; } ] or a quote only when one
-// is followed by whitespace, a quote, a backslash, another of them or the
-// end, so it stops at the end of a JSON or flow-YAML value but keeps
-// punctuation inside a password, and an unclosed quote still redacts.
-// Escapes other than \n, \r and \t stay inside a bare token so an escaped
-// quote can't end it early.
-const keyedValue = `(` +
-	`\[(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)+\s*\]` +
-	`|\[[^\[\]\n"]*\][^\s"'\\,;}\]]*` +
-	`|"(?:[^"\\\n]|\\.)*(?:[^"\\\n\s,}\]]|\\.)(?:[^"\\\n]|\\.)*"` +
-	`|'(?:[^'\\\n]|\\.)*(?:[^'\\\n\s,}\]]|\\.)(?:[^'\\\n]|\\.)*'` +
-	`|\\"(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*(?:[^"\\\n\s,}\]]|\\\\(?:\\"|\\\\|[^\\"\n]))(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*\\"` +
-	`|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s]|[,;}\]"'](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))` +
-	`(?:[^\s"'\\,;}\]]|\\[^nrt\s]|[,;}\]"'](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))*` +
-	`)`
+var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)(\S+)`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -141,40 +121,16 @@ func applyPatterns(text string, patterns []*regexp.Regexp) string {
 			}
 			if n := pattern.NumSubexp(); n > 0 {
 				loc := pattern.FindStringSubmatchIndex(match)
-				prefix := match[:loc[2*n]]
-				return prefix + redactValue(prefix, match[loc[2*n]:loc[2*n+1]]) + match[loc[2*n+1]:]
+				// Booleans are settings (allowEmptyPassword=false), not values.
+				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+					return match
+				}
+				return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n+1]:]
 			}
 			return "[REDACTED]"
 		})
 	}
 	return result
-}
-
-// redactValue redacts a keyed value, keeping its quotes so serialized JSON
-// stays valid. A bare JSON value (a number) gets quoted for the same reason.
-// Booleans are left alone: they are settings like allowEmptyPassword=false.
-func redactValue(prefix, value string) string {
-	quote := ""
-	for _, q := range []string{`\"`, `"`, `'`} {
-		if len(value) >= 2*len(q) && strings.HasPrefix(value, q) && strings.HasSuffix(value, q) {
-			quote, value = q, value[len(q):len(value)-len(q)]
-			break
-		}
-	}
-	if value == "[REDACTED]" || strings.EqualFold(value, "true") || strings.EqualFold(value, "false") {
-		return quote + value + quote
-	}
-	if quote == "" {
-		if key, ok := strings.CutSuffix(strings.TrimRight(prefix, " \t\r\n"), ":"); ok {
-			key = strings.TrimRight(key, " \t")
-			if strings.HasSuffix(key, `\"`) {
-				quote = `\"`
-			} else if strings.HasSuffix(key, `"`) {
-				quote = `"`
-			}
-		}
-	}
-	return quote + "[REDACTED]" + quote
 }
 
 // RedactSecrets replaces common secret patterns in text with [REDACTED].
