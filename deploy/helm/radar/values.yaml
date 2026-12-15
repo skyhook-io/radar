@@ -498,11 +498,19 @@ auth:
     #            Velero backup details and Agent Substrate's API. Code runs in
     #            those namespaces as any ServiceAccount there
     #   edit     operate, plus YAML apply, edit and delete on built-in workload
-    #            types and the CRD groups of the rbac.crdGroups collections on
+    #            types and the CRD groups of the rbac.crdGroups collections on,
+    #            except the kinds secrets covers
     #   shell    pod terminals and debug containers
     #   secrets  Secret values: the Secret page and YAML, pod environment
-    #            values, Helm values, status and history. Off unless granted.
-    #            Helm actions need edit and secrets in the same namespace
+    #            values, Helm values, status and history. Also reading the
+    #            custom resources that can hold credentials inline: MetalLB
+    #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
+    #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
+    #            Webhooks, Logging operator outputs, ClickHouse installations,
+    #            templates and operator configurations, and Trivy
+    #            ExposedSecretReports. Off unless granted.
+    #            Helm actions, and changing those custom resources, need edit
+    #            and secrets in the same namespace
     #   nodes    cordon, uncordon and drain. Cluster-wide: list no namespaces
     #   node-debug  node debug pods (created in default), root on the node.
     #            Cluster-wide: list no namespaces

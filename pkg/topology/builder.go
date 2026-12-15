@@ -7238,15 +7238,28 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // plaintext passwords. Topology frames are authorized per namespace, so these
 // kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
-		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
-			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
-		gvr.Group == "generators.external-secrets.io" && (gvr.Resource == "fakes" || gvr.Resource == "generatorstates" ||
-			gvr.Resource == "clustergenerators" || gvr.Resource == "webhooks") ||
-		gvr.Group == "logging.banzaicloud.io" && (gvr.Resource == "outputs" || gvr.Resource == "clusteroutputs" ||
-			gvr.Resource == "syslogngoutputs" || gvr.Resource == "syslogngclusteroutputs") ||
-		gvr.Group == "clickhouse.altinity.com" && (gvr.Resource == "clickhouseinstallations" ||
-			gvr.Resource == "clickhouseinstallationtemplates" || gvr.Resource == "clickhouseoperatorconfigurations")
+	return gvr.Group == "aquasecurity.github.io" || slices.Contains(exactAccessCRDResources[gvr.Group], gvr.Resource)
+}
+
+// exactAccessCRDResources lists, by API group, the resources ExactAccessCRD
+// reports besides every kind of Trivy's group.
+var exactAccessCRDResources = map[string][]string{
+	"metallb.io":                     {"bgppeers"},
+	"api.kagent.dev":                 {"remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"},
+	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
+	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},
+	"clickhouse.altinity.com":        {"clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"},
+}
+
+// ExactAccessCRDResources returns, by API group, the resources ExactAccessCRD
+// reports besides every kind of Trivy's group, for callers that must cover
+// each one.
+func ExactAccessCRDResources() map[string][]string {
+	out := make(map[string][]string, len(exactAccessCRDResources))
+	for group, resources := range exactAccessCRDResources {
+		out[group] = slices.Clone(resources)
+	}
+	return out
 }
 
 type exactCRDProvider interface {

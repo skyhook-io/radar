@@ -96,11 +96,26 @@ capability, and the bindings the grants ask for.
 {{- $operate := include "radar.ceilingRules" (dict "root" . "rules" $caps.operate "write" true) | fromJsonArray -}}
 {{- $editVerbs := list "get" "list" "watch" "create" "update" "patch" "delete" -}}
 {{- $edit := concat $operate (include "radar.ceilingTypeRules" (dict "types" $data.catalogue "verbs" $editVerbs) | fromJsonArray) -}}
+{{- /* A group with kinds that can hold credentials (credentialKinds) gets no
+       "*": edit names its other kinds, secrets reads the credential kinds,
+       and helm, bound where edit and secrets meet, writes them. */ -}}
 {{- $groups := list -}}
+{{- $credentialGroups := list -}}
 {{- range $collection, $collectionGroups := $data.collections -}}
 {{- if eq (toString (index $.Values.rbac.crdGroups $collection)) "true" -}}
-{{- range $collectionGroups }}{{ if not (has . $data.builtinGroups) }}{{ $groups = append $groups . }}{{ end }}{{ end -}}
+{{- range $collectionGroups -}}
+{{- if hasKey $data.credentialKinds . }}{{ $credentialGroups = append $credentialGroups . -}}
+{{- else if not (has . $data.builtinGroups) }}{{ $groups = append $groups . }}{{ end -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $secrets := include "radar.ceilingRules" (dict "root" . "rules" $caps.secrets) | fromJsonArray -}}
+{{- $helm := include "radar.ceilingRules" (dict "root" . "rules" $caps.helm "write" true) | fromJsonArray -}}
+{{- range $group := $credentialGroups | uniq | sortAlpha -}}
+{{- $kinds := index $data.credentialKinds $group -}}
+{{- $edit = append $edit (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.other "verbs" $editVerbs) | fromJson) -}}
+{{- $secrets = append $secrets (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "get" "list")) | fromJson) -}}
+{{- $helm = append $helm (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "create" "update" "patch" "delete") "write" true) | fromJson) -}}
 {{- end -}}
 {{- with $groups | uniq | sortAlpha -}}
 {{- $edit = append $edit (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $editVerbs) | fromJson) -}}
@@ -110,8 +125,8 @@ capability, and the bindings the grants ask for.
   "operate" $operate
   "edit" $edit
   "shell" (include "radar.ceilingRules" (dict "root" . "rules" $caps.shell "write" true) | fromJsonArray)
-  "secrets" (include "radar.ceilingRules" (dict "root" . "rules" $caps.secrets) | fromJsonArray)
-  "helm" (include "radar.ceilingRules" (dict "root" . "rules" $caps.helm "write" true) | fromJsonArray)
+  "secrets" $secrets
+  "helm" $helm
   "nodes" (include "radar.ceilingRules" (dict "root" . "rules" $caps.nodes "write" true) | fromJsonArray)
   "node-debug" (include "radar.ceilingRules" (dict "root" . "rules" $caps.nodeDebug "write" true) | fromJsonArray) -}}
 
