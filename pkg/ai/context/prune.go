@@ -250,7 +250,9 @@ func sanitizeEnvEntries(envList []any, compact bool) any {
 				delete(env, "valueFrom")
 			}
 			sanitizeEnvLists(env, compact)
-			if len(env) > 0 {
+			// Detail keeps even an empty entry so list indexes match the
+			// object's, which the dry-run preview and search rely on.
+			if len(env) > 0 || !compact {
 				out = append(out, env)
 			}
 			continue
