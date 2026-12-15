@@ -1098,7 +1098,7 @@ func Build(snap Snapshot) *Graph {
 	// Index Data nodes per namespace for clean Secret/DB-env matching.
 	dataNodesByNS := make(map[string][]*Node)
 	for _, n := range nodesByID {
-		if n.Layer == LayerData {
+		if n.Layer == LayerData || (n.Layer == LayerPlatform && isDatastoreTech(n.Tech)) {
 			dataNodesByNS[n.Namespace] = append(dataNodesByNS[n.Namespace], n)
 		}
 	}
@@ -1113,6 +1113,11 @@ func Build(snap Snapshot) *Graph {
 			candidates := extractHostCandidates(w, snap.ConfigMaps)
 			for _, cand := range candidates {
 				if svc, ok := resolveClusterServiceHost(cand.host, w.Namespace, svcByKey); ok {
+					// Ignore cluster DNS resolver references (e.g. nginx `resolver kube-dns.kube-system.svc.cluster.local`),
+					// matching observed-traffic DNS filtering.
+					if svc.Namespace == "kube-system" && (svc.Name == "kube-dns" || svc.Name == "coredns") {
+						continue
+					}
 					proto := protocolForPort(firstNonZero(cand.port, firstPort(svc.Ports)), cand.scheme)
 					ev := fmt.Sprintf("Env %s -> Service %s", cand.envName, svc.Name)
 					if cand.envName == "arg" {
@@ -1151,12 +1156,14 @@ func Build(snap Snapshot) *Graph {
 				// External URL dependency:
 				// - From env vars: dependency-named env vars with any valid external host
 				// - From known URI annotations (e.g. KServe model storage URI): any valid external host
-				// - From mounted ConfigMap files: only recognized external SaaS/DB hosts (avoids license/comment URLs)
+				// - From mounted ConfigMap files or container command/args: only recognized external
+				//   cloud/SaaS hosts (avoids license/comment/download URLs like github.com)
 				isMountedCM := strings.HasPrefix(cand.envName, "ConfigMap ")
 				isAnnotation := strings.HasPrefix(cand.envName, "Annotation ")
-				allowExternal := (!isMountedCM && !isAnnotation && cand.envName != "arg" && cand.envName != "command" && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
+				isCmdOrArg := cand.envName == "arg" || cand.envName == "command"
+				allowExternal := (!isMountedCM && !isAnnotation && !isCmdOrArg && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
 					(isAnnotation && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
-					(isMountedCM && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
+					((isMountedCM || isCmdOrArg) && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
 				if srcNode.Layer != LayerPlatform && allowExternal {
 					extID := ensureExternalNode(cand.host, cand.port, fmt.Sprintf("Referenced by %s (%s)", srcNode.Name, cand.envName))
 					proto := protocolForPort(cand.port, cand.scheme)
@@ -1168,6 +1175,10 @@ func Build(snap Snapshot) *Graph {
 						ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
 					} else if isAnnotation {
 						ev = fmt.Sprintf("%s -> %s", cand.envName, cand.host)
+					} else if cand.envName == "arg" {
+						ev = fmt.Sprintf("Container arg -> %s", cand.host)
+					} else if cand.envName == "command" {
+						ev = fmt.Sprintf("Container command -> %s", cand.host)
 					}
 					addEdge(srcID, extID, EdgeInferred, proto, cand.port, ev, nil)
 					// Declaration confirmation via Istio ServiceEntry (keeps EdgeInferred confidence honest).
@@ -1216,11 +1227,11 @@ func Build(snap Snapshot) *Graph {
 			// Skip when the source is itself a Data node (e.g. a PgBouncer pooler's PGHOST points
 			// to its own database, never to a sibling database in the same namespace).
 			nsData := dataNodesByNS[w.Namespace]
-			if len(nsData) == 0 || srcNode.Layer == LayerData {
+			if len(nsData) == 0 || srcNode.Layer == LayerData || (srcNode.Layer == LayerPlatform && isDatastoreTech(srcNode.Tech)) {
 				continue
 			}
 			for _, c := range w.Containers {
-				if isSidecarContainer(c) {
+				if isInfraProxySidecar(c) {
 					continue
 				}
 				// Check secret names (e.g. CNPG "<cluster>-app" secret or "<db-name>" secret).

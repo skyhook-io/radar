@@ -15,6 +15,16 @@ var (
 	reSchemeHost = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://(?:[^@/\s]+@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::(\d{1,5}))?`)
 	// Matches bare host:port like "redis-cart:6379" or "productcatalogservice:3550".
 	reHostPort = regexp.MustCompile(`(?i)(?:^|[\s,;="'])([a-z0-9][a-z0-9.-]*[a-z0-9]):(\d{2,5})(?:$|[\s,;/?"'])`)
+	// Matches explicit cluster DNS names without scheme/port in mounted ConfigMaps (e.g. foo.ns.svc or pod-0.svc.ns.svc.cluster.local).
+	reClusterSvcDNS = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.svc(?:\.cluster\.local)?)\b`)
+	// Matches XML <host>...</host> and YAML/INI host:/server:/endpoint:/upstream:/broker: fields in mounted ConfigMaps.
+	reConfigHostField = regexp.MustCompile(`(?i)(?:<host>\s*([a-z0-9][a-z0-9.-]*[a-z0-9])\s*</host>|\b(?:host|hostname|server|endpoint|upstream|broker|db_host|redis_host|postgres_host|clickhouse_host)\s*[:=]\s*["']?([a-z0-9][a-z0-9.-]*[a-z0-9])["']?)`)
+	// Matches explicit long host flags in container command/args/shell scripts (e.g. --host clickhouse-timeline, --db-host=pg).
+	reCLILongHostFlag = regexp.MustCompile(`(?i)(?:^|[\s;|&(])(?:--host|--db-host|--redis-host|--postgres-host|--clickhouse-host|--server)(?:=|\s+)["']?([a-z0-9][a-z0-9.-]*[a-z0-9])["']?`)
+	// Matches `-h <host>` only when preceded by a known DB/network client command (never du -h / grep -h).
+	reCLIDBShortHostFlag = regexp.MustCompile(`(?i)\b(?:pg_isready|psql|pg_dump|mysql|mysqldump|redis-cli|clickhouse-client|mongo|mongosh)\b[^\n;|&]*?\s-h\s+["']?([a-z0-9][a-z0-9.-]*[a-z0-9])["']?`)
+	// Matches StatefulSet pod ordinal suffix (e.g. signoz-zookeeper-0).
+	rePodOrdinal = regexp.MustCompile(`-\d+$`)
 )
 
 // envNameSignalsDependency returns true if the env var name looks like a runtime
@@ -156,7 +166,7 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 	}
 
 	for _, c := range w.Containers {
-		if isSidecarContainer(c) {
+		if isInfraProxySidecar(c) {
 			continue
 		}
 		for _, e := range c.Env {
@@ -179,31 +189,46 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		}
 		// Scan command + args as one continuous argv sequence so a bind flag at the
 		// end of command (e.g. command: ["app", "--bind"], args: ["redis:6379"]) skips
-		// the bound listen address in args.
+		// the bound listen address in args, while explicit --host/-h flags and URLs
+		// inside shell scripts (e.g. CronJob backups, wait-for-db initContainers) are preserved.
 		prevBindFlag := false
+		prevHostFlag := false
 		scanTokens := func(tokens []string, label string) {
 			for _, tok := range tokens {
-				lower := strings.ToLower(strings.TrimSpace(tok))
+				trimmed := strings.TrimSpace(tok)
+				lower := strings.ToLower(trimmed)
 				if lower == "" {
 					prevBindFlag = false
+					prevHostFlag = false
 					continue
 				}
-				// Skip shell interpolations and server listen/bind flags so scripts or
-				// `--listen 0.0.0.0:8080` never create bogus dependency edges.
-				if strings.ContainsAny(tok, "$`") {
-					prevBindFlag = false
-					continue
-				}
-				if lower == "--listen" || lower == "--bind" || lower == "--bind-address" || lower == "--addr" || lower == "-l" || lower == "-b" {
+				if lower == "--listen" || lower == "--bind" || lower == "--bind-address" ||
+					lower == "--addr" || lower == "--allowed-hosts" || lower == "-l" || lower == "-b" {
 					prevBindFlag = true
+					prevHostFlag = false
 					continue
 				}
 				if prevBindFlag ||
 					strings.HasPrefix(lower, "--listen=") ||
 					strings.HasPrefix(lower, "--bind=") ||
 					strings.HasPrefix(lower, "--bind-address=") ||
-					strings.HasPrefix(lower, "--addr=") {
+					strings.HasPrefix(lower, "--addr=") ||
+					strings.HasPrefix(lower, "--allowed-hosts=") {
 					prevBindFlag = false
+					prevHostFlag = false
+					continue
+				}
+				if prevHostFlag {
+					prevHostFlag = false
+					if !strings.HasPrefix(trimmed, "-") && !strings.ContainsAny(trimmed, "$`/ \t\n") {
+						if !strings.Contains(trimmed, ":") {
+							add(trimmed, 0, "", label, trimmed)
+						}
+					}
+				}
+				if lower == "--host" || lower == "--db-host" || lower == "--redis-host" ||
+					lower == "--postgres-host" || lower == "--clickhouse-host" || lower == "--server" {
+					prevHostFlag = true
 					continue
 				}
 				prevBindFlag = false
@@ -214,6 +239,12 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				for _, m := range reHostPort.FindAllStringSubmatch(tok, -1) {
 					port, _ := strconv.Atoi(m[2])
 					add(m[1], port, "", label, m[0])
+				}
+				for _, m := range reCLILongHostFlag.FindAllStringSubmatch(tok, -1) {
+					add(m[1], 0, "", label, m[0])
+				}
+				for _, m := range reCLIDBShortHostFlag.FindAllStringSubmatch(tok, -1) {
+					add(m[1], 0, "", label, m[0])
 				}
 			}
 		}
@@ -227,8 +258,9 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		scanValue("Annotation storage-initializer-sourceuri", srcURI)
 	}
 
-	// Scan volume-mounted ConfigMaps (e.g. application.yaml, config.json, nginx.conf)
-	// for explicit URLs, host:port pairs, and *.svc(.cluster.local) cluster DNS names.
+	// Scan volume-mounted ConfigMaps (e.g. application.yaml, config.json, nginx.conf, XML)
+	// for explicit URLs, host:port pairs, *.svc(.cluster.local) cluster DNS names, and
+	// XML/YAML host fields pointing at in-cluster Services.
 	for _, cmName := range w.MountedConfigMaps {
 		cm := configMaps[w.Namespace+"/"+cmName]
 		if len(cm) == 0 {
@@ -252,13 +284,26 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				port, _ := strconv.Atoi(m[2])
 				add(m[1], port, "", srcLabel, m[0])
 			}
+			for _, m := range reClusterSvcDNS.FindAllStringSubmatch(body, -1) {
+				add(m[1], 0, "", srcLabel, m[0])
+			}
+			for _, m := range reConfigHostField.FindAllStringSubmatch(body, -1) {
+				host := m[1]
+				if host == "" {
+					host = m[2]
+				}
+				if host != "" {
+					add(host, 0, "", srcLabel, m[0])
+				}
+			}
 		}
 	}
 	return out
 }
 
 // resolveClusterServiceHost checks whether a host refers to a Kubernetes Service
-// in the cluster (same-ns short name, svc.ns, svc.ns.svc, svc.ns.svc.cluster.local).
+// in the cluster (same-ns short name, svc.ns, svc.ns.svc, svc.ns.svc.cluster.local,
+// or StatefulSet pod DNS pod-0.headless-svc[.ns][.svc[.cluster.local]]).
 func resolveClusterServiceHost(host, sourceNS string, svcIndex map[string]ServiceInput) (ServiceInput, bool) {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
@@ -271,20 +316,31 @@ func resolveClusterServiceHost(host, sourceNS string, svcIndex map[string]Servic
 			break
 		}
 	}
-	// Try <svc>.<ns>
-	if dot := strings.Index(h, "."); dot > 0 {
-		svcName := h[:dot]
-		ns := h[dot+1:]
-		if !strings.Contains(ns, ".") {
-			if svc, ok := svcIndex[ns+"/"+svcName]; ok {
+	parts := strings.Split(h, ".")
+	switch len(parts) {
+	case 1:
+		// Same-namespace short name
+		if svc, ok := svcIndex[sourceNS+"/"+parts[0]]; ok {
+			return svc, true
+		}
+	case 2:
+		// Try <svc>.<ns> first
+		if svc, ok := svcIndex[parts[1]+"/"+parts[0]]; ok {
+			return svc, true
+		}
+		// Try same-namespace StatefulSet pod DNS: <pod>-<ordinal>.<headless-svc>
+		if rePodOrdinal.MatchString(parts[0]) {
+			if svc, ok := svcIndex[sourceNS+"/"+parts[1]]; ok {
 				return svc, true
 			}
 		}
-		return ServiceInput{}, false
-	}
-	// Same-namespace short name
-	if svc, ok := svcIndex[sourceNS+"/"+h]; ok {
-		return svc, true
+	case 3:
+		// Cross-namespace StatefulSet pod DNS: <pod>-<ordinal>.<headless-svc>.<ns>
+		if rePodOrdinal.MatchString(parts[0]) {
+			if svc, ok := svcIndex[parts[2]+"/"+parts[1]]; ok {
+				return svc, true
+			}
+		}
 	}
 	return ServiceInput{}, false
 }
@@ -324,6 +380,7 @@ var externalServiceRules = []externalServiceRule{
 	{match: "storage.googleapis.com", label: "Google Cloud Storage", tech: "storage", category: "storage"},
 	{match: "pubsub.googleapis.com", label: "GCP Pub/Sub", tech: "queue", category: "queue"},
 	{match: "bigquery.googleapis.com", label: "Google BigQuery", tech: "database", category: "database"},
+	{match: "sqladmin.googleapis.com", label: "Google Cloud SQL", tech: "postgres", category: "database"},
 	{match: ".googleapis.com", label: "Google Cloud API", tech: "cloud", category: "cloud"},
 	{match: ".blob.core.windows.net", label: "Azure Blob Storage", tech: "storage", category: "storage"},
 	{match: ".queue.core.windows.net", label: "Azure Queue Storage", tech: "queue", category: "queue"},
@@ -581,7 +638,7 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		}
 	}
 	for _, c := range w.Containers {
-		if isSidecarContainer(c) {
+		if isInfraProxySidecar(c) {
 			continue
 		}
 		for _, e := range c.Env {
@@ -676,7 +733,7 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 		case !hasBigQueryEmulator && (u == "BIGQUERY_DATASET" || u == "BQ_DATASET" || u == "GOOGLE_BIGQUERY_DATASET"):
 			addCloud("bigquery.googleapis.com", "Google BigQuery", rawName)
 		// Inspector-only SaaS credential/SDK hints (exact names, no Structure canvas clutter)
-		case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET":
+		case u == "STRIPE_API_KEY" || u == "STRIPE_SECRET_KEY" || u == "STRIPE_WEBHOOK_SECRET" || u == "STRIPE_PUBLISHABLE_KEY" || strings.HasPrefix(u, "STRIPE_PRICE_"):
 			addHint("Stripe", "payment", rawName)
 		case u == "OPENAI_API_KEY":
 			addHint("OpenAI", "ai", rawName)
@@ -688,24 +745,41 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 			addHint("Sentry", "monitoring", rawName)
 		case u == "SENDGRID_API_KEY":
 			addHint("SendGrid", "email", rawName)
+		case u == "RESEND_API_KEY":
+			addHint("Resend", "email", rawName)
 		case u == "TWILIO_ACCOUNT_SID" || u == "TWILIO_AUTH_TOKEN":
 			addHint("Twilio", "messaging", rawName)
 		case u == "AUTH0_DOMAIN" || u == "AUTH0_CLIENT_ID":
 			addHint("Auth0", "auth", rawName)
+		case u == "WORKOS_API_KEY" || u == "WORKOS_CLIENT_ID" || u == "WORKOS_AUTHKIT_DOMAIN":
+			addHint("WorkOS", "auth", rawName)
+		case u == "CLERK_SECRET_KEY" || u == "CLERK_PUBLISHABLE_KEY" || u == "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY":
+			addHint("Clerk", "auth", rawName)
 		case u == "DATADOG_API_KEY" || u == "DD_API_KEY":
 			addHint("Datadog", "monitoring", rawName)
-		case u == "SLACK_WEBHOOK_URL" || u == "SLACK_BOT_TOKEN":
+		case u == "SLACK_WEBHOOK_URL" || u == "SLACK_BOT_TOKEN" || u == "SLACK_CLIENT_ID" || u == "SLACK_SIGNING_SECRET":
 			addHint("Slack", "messaging", rawName)
 		case u == "POSTHOG_API_KEY" || u == "POSTHOG_KEY":
 			addHint("PostHog", "analytics", rawName)
 		case u == "PAGERDUTY_ROUTING_KEY" || u == "PAGERDUTY_API_KEY":
 			addHint("PagerDuty", "monitoring", rawName)
+		case u == "LINEAR_API_KEY":
+			addHint("Linear", "pm", rawName)
+		case u == "HUBSPOT_API_KEY" || u == "HUBSPOT_ACCESS_TOKEN":
+			addHint("HubSpot", "crm", rawName)
+		case u == "CLOUDFLARE_API_TOKEN" || u == "CF_API_TOKEN":
+			addHint("Cloudflare", "cdn", rawName)
 		}
 	}
 
 	for _, c := range w.Containers {
-		if isSidecarContainer(c) {
+		if isInfraProxySidecar(c) {
 			continue
+		}
+		// Detect Google Cloud SQL Auth Proxy sidecar -> direct Cloud SQL link.
+		imgLower := strings.ToLower(c.Image)
+		if strings.Contains(imgLower, "cloud-sql-proxy") || strings.Contains(imgLower, "cloudsql-proxy") {
+			addCloud("sqladmin.googleapis.com", "Google Cloud SQL", "sidecar "+c.Name)
 		}
 		explicitEnv := make(map[string]bool, len(c.Env))
 		for i := range c.Env {
@@ -714,6 +788,17 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 			classifyName(e.Name, e)
 		}
 		// Per Kubernetes Pod env precedence, explicit container.env overrides envFrom.
+		for _, entry := range c.EnvFromConfigMaps {
+			if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
+				for k := range cm {
+					effName := entry.Prefix + k
+					if explicitEnv[effName] {
+						continue
+					}
+					classifyName(effName, nil)
+				}
+			}
+		}
 		for _, entry := range c.EnvFromSecrets {
 			for _, k := range externalSecretKeys[w.Namespace+"/"+entry.Name] {
 				effName := entry.Prefix + k

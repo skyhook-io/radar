@@ -1179,6 +1179,222 @@ func TestBuild_KnativeEventingExternalSecretsAndDataOperators(t *testing.T) {
 	}
 }
 
+func TestBuild_RealClusterConnectionWins(t *testing.T) {
+	snap := Snapshot{
+		Services: []ServiceInput{
+			// 1. Mounted ConfigMap bare *.svc DNS + StatefulSet headless pod DNS + kube-dns negative check
+			{Namespace: "signoz", Name: "signoz-zookeeper-headless", Type: "ClusterIP", Selector: map[string]string{"app": "zk"}, Ports: []ServicePortInput{{Port: 2181}}},
+			{Namespace: "kube-system", Name: "kube-dns", Type: "ClusterIP", Selector: map[string]string{"k8s-app": "kube-dns"}, Ports: []ServicePortInput{{Port: 53}}},
+			{Namespace: "ate-system", Name: "api", Type: "ClusterIP", Selector: map[string]string{"app": "ate-api"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "ate-system", Name: "rustfs", Type: "ClusterIP", Selector: map[string]string{"app": "rustfs"}, Ports: []ServicePortInput{{Port: 9000}}},
+			// 2. Shell script CronJob + initContainer DB flags
+			{Namespace: "clickhouse", Name: "clickhouse-timeline", Type: "ClusterIP", Selector: map[string]string{"app": "chi-timeline"}, Ports: []ServicePortInput{{Port: 9000}}},
+			{Namespace: "app", Name: "app-postgres", Type: "ClusterIP", Selector: map[string]string{"app": "app-postgres"}, Ports: []ServicePortInput{{Port: 5432}}},
+		},
+		ConfigMaps: map[string]map[string]string{
+			"signoz/chi-zk-conf": {
+				"chop-generated-zookeeper.xml": "<yandex><zookeeper><node><host>signoz-zookeeper-0.signoz-zookeeper-headless</host><port>2181</port></node></zookeeper></yandex>",
+			},
+			"ate-system/router-conf": {
+				"config.yaml": "resolver kube-dns.kube-system.svc.cluster.local;\nbackend:\n  host: api.ate-system.svc\n",
+			},
+			"prod/radar-hub-vars": {
+				"POSTHOG_KEY":           "phc_test",
+				"WORKOS_CLIENT_ID":      "client_123",
+				"SLACK_CLIENT_ID":       "4883972.1133",
+				"STRIPE_PRICE_BUSINESS": "price_123",
+			},
+		},
+		Workloads: []WorkloadInput{
+			// 1. SigNoz ClickHouse -> ZooKeeper via XML pod-ordinal headless DNS (and github.com download ignored)
+			{
+				Kind: "StatefulSet", Namespace: "signoz", Name: "chi-signoz-clickhouse",
+				Status: "healthy", MountedConfigMaps: []string{"chi-zk-conf"},
+				Containers: []ContainerInput{
+					{Name: "udf-init", Image: "alpine:3.18", IsInit: true, Command: []string{"sh", "-c", `wget "https://github.com/SigNoz/signoz/releases/download/v1/bin.tar.gz"`}},
+					{Name: "clickhouse", Image: "clickhouse/clickhouse-server:24.1"},
+				},
+			},
+			{
+				Kind: "StatefulSet", Namespace: "signoz", Name: "signoz-zookeeper",
+				PodLabels: map[string]string{"app": "zk"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "zookeeper", Image: "bitnami/zookeeper:3.9"}},
+			},
+			{
+				Kind: "Deployment", Namespace: "kube-system", Name: "coredns",
+				PodLabels: map[string]string{"k8s-app": "kube-dns"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "coredns", Image: "registry.k8s.io/coredns/coredns:v1.11.1"}},
+			},
+			// 2. ArgoCD platform namespace Secret matching -> argocd-redis
+			{
+				Kind: "Deployment", Namespace: "argocd", Name: "argocd-server", Status: "healthy",
+				Containers: []ContainerInput{{
+					Name: "argocd-server", Image: "quay.io/argoproj/argocd:v2.13",
+					Env: []EnvInput{{Name: "REDIS_PASSWORD", SecretRef: "argocd-redis"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "argocd", Name: "argocd-redis", Status: "healthy",
+				Containers: []ContainerInput{{Name: "redis", Image: "redis:7.2-alpine"}},
+			},
+			// 3. ClickHouse backup CronJob with shell variables + `--host` + S3 URL
+			{
+				Kind: "StatefulSet", Namespace: "clickhouse", Name: "chi-timeline",
+				PodLabels: map[string]string{"app": "chi-timeline"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "clickhouse", Image: "clickhouse/clickhouse-server:25.3"}},
+			},
+			{
+				Kind: "CronJob", Namespace: "clickhouse", Name: "clickhouse-backup-daily", Status: "healthy",
+				Containers: []ContainerInput{{
+					Name: "backup", Image: "clickhouse/clickhouse-server:25.3",
+					Command: []string{"/bin/bash", "-ec"},
+					Args: []string{
+						`STAMP=$(date -u +%Y-%m-%d)
+ch() { clickhouse-client --host clickhouse-timeline --user "$CH_USER" "$@"; }
+ch -q "BACKUP ALL TO S3('https://skh-prod-backups.s3.us-east-1.amazonaws.com/daily/${STAMP}/')"`,
+					},
+				}},
+			},
+			// 4. Native sidecar + mounted ConfigMap bare .svc + Cloud SQL proxy sidecar + initContainer pg_isready -h
+			{
+				Kind: "Deployment", Namespace: "ate-system", Name: "atenet-router",
+				Status: "healthy", MountedConfigMaps: []string{"router-conf"},
+				Containers: []ContainerInput{{Name: "router", Image: "cr.agentgateway.dev/agentgateway:v1.7"}},
+			},
+			{
+				Kind: "Deployment", Namespace: "ate-system", Name: "ate-api-server",
+				PodLabels: map[string]string{"app": "ate-api"}, Status: "healthy",
+				Containers: []ContainerInput{
+					{
+						Name: "objectstore-plugin", Image: "ghcr.io/kagent-dev/substrate/objectstore-plugin:v1",
+						IsSidecar: true,
+						Env:       []EnvInput{{Name: "AWS_ENDPOINT_URL", Value: "http://rustfs.ate-system.svc:9000"}},
+					},
+					{
+						Name: "istio-proxy", Image: "istio/proxyv2:1.22",
+						IsSidecar: true,
+						Env:       []EnvInput{{Name: "SOME_URL", Value: "http://app-postgres.app.svc:5432"}},
+					},
+					{Name: "api", Image: "ghcr.io/kagent-dev/substrate/api:v1"},
+				},
+			},
+			{
+				Kind: "StatefulSet", Namespace: "ate-system", Name: "rustfs",
+				PodLabels: map[string]string{"app": "rustfs"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "rustfs", Image: "rustfs/rustfs:latest"}},
+			},
+			{
+				Kind: "Deployment", Namespace: "app", Name: "billing-api", Status: "healthy",
+				Containers: []ContainerInput{
+					{
+						Name: "wait-for-db", Image: "postgres:17-alpine", IsInit: true,
+						Command: []string{"sh", "-c", "until pg_isready -h app-postgres -p 5432; do sleep 2; done"},
+					},
+					{
+						Name: "cloud-sql-proxy", Image: "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14",
+						IsSidecar: true,
+						Args:      []string{"my-proj:us-east1:billing-db"},
+					},
+					{Name: "billing", Image: "acme/billing:v1", Ports: []int{8080}},
+				},
+			},
+			{
+				Kind: "Deployment", Namespace: "app", Name: "disk-checker", Status: "healthy",
+				Containers: []ContainerInput{{
+					Name: "check", Image: "busybox:1.36",
+					Command: []string{"sh", "-c", "du -h app-postgres"},
+				}},
+			},
+			{
+				Kind: "StatefulSet", Namespace: "app", Name: "app-postgres",
+				PodLabels: map[string]string{"app": "app-postgres"}, Status: "healthy",
+				Containers: []ContainerInput{{Name: "postgres", Image: "postgres:17"}},
+			},
+			// 5. envFrom ConfigMap SaaS hints
+			{
+				Kind: "Deployment", Namespace: "prod", Name: "radar-hub", Status: "healthy",
+				Containers: []ContainerInput{{
+					Name:              "hub",
+					Image:             "acme/radar-hub:v1",
+					EnvFromConfigMaps: []EnvFromRef{{Name: "radar-hub-vars"}},
+				}},
+			},
+		},
+	}
+
+	g := Build(snap)
+
+	// 1. Mounted CM XML pod-ordinal headless DNS + bare .svc + kube-dns ignored
+	if e := findEdge(g, "chi-signoz-clickhouse", "signoz-zookeeper"); e == nil {
+		t.Fatalf("expected chi-signoz-clickhouse -> signoz-zookeeper via XML pod-ordinal headless DNS")
+	}
+	if e := findEdge(g, "chi-signoz-clickhouse", "github.com"); e != nil {
+		t.Fatalf("expected wget github.com download in initContainer NOT to emit External edge, got %+v", e)
+	}
+	if e := findEdge(g, "atenet-router", "ate-api-server"); e == nil {
+		t.Fatalf("expected atenet-router -> ate-api-server via mounted ConfigMap bare .svc DNS")
+	}
+	if e := findEdge(g, "atenet-router", "coredns"); e != nil {
+		t.Fatalf("expected nginx resolver kube-dns.kube-system.svc.cluster.local to be ignored, got %+v", e)
+	}
+
+	// 2. ArgoCD platform-namespace datastore Secret matching
+	if e := findEdge(g, "argocd-server", "argocd-redis"); e == nil {
+		t.Fatalf("expected argocd-server -> argocd-redis via Secret argocd-redis in platform namespace")
+	}
+
+	// 3. Shell script CronJob --host + S3 URL + initContainer pg_isready -h (and du -h ignored)
+	if e := findEdge(g, "clickhouse-backup-daily", "chi-timeline"); e == nil {
+		t.Fatalf("expected clickhouse-backup-daily -> chi-timeline via shell script --host clickhouse-timeline")
+	}
+	if e := findEdge(g, "clickhouse-backup-daily", "AWS S3"); e == nil {
+		t.Fatalf("expected clickhouse-backup-daily -> AWS S3 via shell script S3 URL")
+	}
+	if e := findEdge(g, "billing-api", "app-postgres"); e == nil {
+		t.Fatalf("expected billing-api -> app-postgres via initContainer pg_isready -h")
+	}
+	if e := findEdge(g, "disk-checker", "app-postgres"); e != nil {
+		t.Fatalf("expected `du -h app-postgres` NOT to emit false host edge, got %+v", e)
+	}
+
+	// 4. Native sidecar & Cloud SQL proxy extracted; istio-proxy still skipped
+	if e := findEdge(g, "ate-api-server", "rustfs"); e == nil {
+		t.Fatalf("expected ate-api-server -> rustfs via native sidecar objectstore-plugin")
+	}
+	if e := findEdge(g, "ate-api-server", "app-postgres"); e != nil {
+		t.Fatalf("expected istio-proxy sidecar env to remain ignored, got %+v", e)
+	}
+	if e := findEdge(g, "billing-api", "Google Cloud SQL"); e == nil {
+		t.Fatalf("expected billing-api -> Google Cloud SQL via cloud-sql-proxy sidecar")
+	}
+
+	// 5. envFrom ConfigMap SaaS hints on radar-hub
+	var hubNode, billingNode *Node
+	for i := range g.Nodes {
+		switch g.Nodes[i].Name {
+		case "radar-hub":
+			hubNode = &g.Nodes[i]
+		case "billing-api":
+			billingNode = &g.Nodes[i]
+		}
+	}
+	if billingNode == nil || billingNode.Layer == LayerPlatform || billingNode.Provenance.Image != "acme/billing:v1" {
+		t.Fatalf("expected billing-api with cloud-sql-proxy sidecar to keep primary app container classification, got %+v", billingNode)
+	}
+	if hubNode == nil {
+		t.Fatalf("expected radar-hub node")
+	}
+	gotProviders := map[string]bool{}
+	for _, h := range hubNode.ExternalHints {
+		gotProviders[h.Provider] = true
+	}
+	for _, want := range []string{"PostHog", "WorkOS", "Slack", "Stripe"} {
+		if !gotProviders[want] {
+			t.Fatalf("expected radar-hub ExternalHints to include %s via envFrom ConfigMap, got %+v", want, hubNode.ExternalHints)
+		}
+	}
+}
+
 func slicesContains(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {

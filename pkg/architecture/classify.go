@@ -194,6 +194,55 @@ var dataTechRules = []dataTechRule{
 	{tech: "neo4j", tokens: []string{"neo4j"}, ports: []int{7687}, category: "database"},
 }
 
+// infraProxySidecarImageHints identify infrastructure mesh, logging, and reloader
+// sidecars whose env/args should be ignored during dependency extraction. App-level
+// native sidecars (e.g. cloud-sql-proxy, thanos-sidecar, storage plugins) are excluded
+// here so their real upstream dependencies are still discovered.
+var infraProxySidecarImageHints = []string{
+	"istio/proxyv2",
+	"envoyproxy/envoy",
+	"linkerd/proxy",
+	"aws-xray-daemon",
+	"datadog/agent",
+	"fluent-bit",
+	"promtail",
+	"config-reloader",
+	"configmap-reload",
+	"kube-rbac-proxy",
+}
+
+// isDatastoreTech reports whether tech is a recognized database/cache/queue/storage
+// technology (used so datastores in platform namespaces like argocd-redis still
+// participate in Secret-name and DB-env matching).
+func isDatastoreTech(tech string) bool {
+	if tech == "" {
+		return false
+	}
+	for _, r := range dataTechRules {
+		if r.tech == tech {
+			return true
+		}
+	}
+	return false
+}
+
+// isInfraProxySidecar returns true only for mesh/logging/reloader sidecars that
+// should be skipped during connection and hint extraction.
+func isInfraProxySidecar(c ContainerInput) bool {
+	img := strings.ToLower(c.Image)
+	name := strings.ToLower(c.Name)
+	if name == "istio-proxy" || name == "envoy" || name == "linkerd-proxy" ||
+		name == "kube-rbac-proxy" || strings.HasSuffix(name, "-reloader") {
+		return true
+	}
+	for _, hint := range infraProxySidecarImageHints {
+		if strings.Contains(img, hint) {
+			return true
+		}
+	}
+	return false
+}
+
 // isSidecarContainer returns true if a container is explicitly marked sidecar or
 // runs a well-known sidecar proxy/reloader image.
 func isSidecarContainer(c ContainerInput) bool {
