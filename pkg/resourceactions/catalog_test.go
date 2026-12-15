@@ -37,6 +37,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionNodeDrain,
 		ActionNodeUncordon,
 		ActionPodEvict,
+		ActionServiceRouteToDeployment,
 		ActionFluxHelmReleaseReconcile,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
@@ -63,13 +64,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 51 {
-		t.Fatalf("wantIDs count = %d, want 51", len(wantIDs))
+	if len(wantIDs) != 52 {
+		t.Fatalf("wantIDs count = %d, want 52", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 51 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/51", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 52 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/52", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -131,6 +132,17 @@ func TestValidateParametersAllActions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
+			case ActionServiceRouteToDeployment:
+				for _, raw := range []string{`{"deployment":"web","key":"example.com/route","value":"v2"}`, `{"deployment":"web","key":"app","value":""}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(raw)); err != nil {
+						t.Error(err)
+					}
+				}
+				for _, raw := range []string{`{}`, `{"key":"app","value":"v2"}`, `{"deployment":"../foo","key":"app","value":"v2"}`, `{"deployment":"web","key":"app"}`, `{"deployment":"web","key":"app","value":null}`, `{"deployment":"web","key":"pod-template-hash","value":"a"}`, `{"deployment":"web","key":"rollouts-pod-template-hash","value":"a"}`, `{"deployment":"web","key":"a","value":"!"}`, `{"deployment":"web","key":"a/b/c","value":"b"}`, `{"deployment":"web","key":"a","value":"b","extra":1}`, `{"deployment":"web","key":"a","key":"b","value":"b"}`} {
+					if ValidateParameters(entry.ID, json.RawMessage(raw)) == nil {
+						t.Errorf("accepted %s", raw)
+					}
+				}
 			case ActionDeploymentScale, ActionStatefulSetScale, ActionRolloutScale:
 				for _, valid := range []string{`{"replicas":0}`, `{"replicas":-0.0}`, `{"replicas":1.0}`, `{"replicas":1e0}`, `{"replicas":1.0e1}`, `{"replicas":1e2}`, `{"replicas":100e-2}`, `{"replicas":10000}`, `{"replicas":1e4}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {

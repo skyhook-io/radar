@@ -422,6 +422,13 @@ const (
 	RemainingNotAttempted RemainingState = "not_attempted"
 )
 
+// ServiceSelectorParams replaces one existing selector value and names the intended backend.
+type ServiceSelectorParams struct {
+	Deployment string `json:"deployment"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+}
+
 // ScaleParams are the closed parameters for scale actions.
 type ScaleParams struct {
 	Replicas int32 `json:"replicas"`

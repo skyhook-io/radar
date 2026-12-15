@@ -529,6 +529,56 @@
         "observe": false
       },
       {
+        "id": "core/Service/route-to-deployment",
+        "actionVersion": 1,
+        "family": "routing",
+        "verb": "route-to-deployment",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deployment": {
+              "description": "Intended destination Deployment in the Service namespace.",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "type": "string"
+            },
+            "key": {
+              "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
+              "maxLength": 317,
+              "minLength": 1,
+              "not": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pod-template-hash",
+                      "rollouts-pod-template-hash"
+                    ]
+                  },
+                  {
+                    "pattern": "^[^/]{254,}/"
+                  }
+                ]
+              },
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-zA-Z0-9]([-a-zA-Z0-9_.]{0,61}[a-zA-Z0-9])?$",
+              "type": "string"
+            },
+            "value": {
+              "maxLength": 63,
+              "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value",
+            "deployment"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "helm.toolkit.fluxcd.io/HelmRelease/reconcile",
         "actionVersion": 1,
         "family": "fluxcd",
