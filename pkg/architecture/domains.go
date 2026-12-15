@@ -462,7 +462,10 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		if len(domains[i].NodeIDs) != len(domains[j].NodeIDs) {
 			return len(domains[i].NodeIDs) > len(domains[j].NodeIDs)
 		}
-		return domains[i].Name < domains[j].Name
+		if domains[i].Name != domains[j].Name {
+			return domains[i].Name < domains[j].Name
+		}
+		return domains[i].ID < domains[j].ID
 	})
 	return domains
 }

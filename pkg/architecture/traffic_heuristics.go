@@ -403,7 +403,10 @@ func splitFlatNamespacesByTraffic(
 		if len(out[i].NodeIDs) != len(out[j].NodeIDs) {
 			return len(out[i].NodeIDs) > len(out[j].NodeIDs)
 		}
-		return out[i].Name < out[j].Name
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
 	})
 	return out
 }

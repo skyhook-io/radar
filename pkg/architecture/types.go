@@ -423,16 +423,18 @@ type EntryTarget struct {
 }
 
 type FlowInput struct {
-	SourceKind       string // Workload | Pod | Service | External | Host | Unknown
-	SourceNamespace  string
-	SourceName       string
-	SourceWorkload   string
-	SourceIP         string
-	DestKind         string
-	DestNamespace    string
-	DestName         string
-	DestWorkload     string
-	DestIP           string
+	SourceKind         string // Workload | Pod | Service | External | Host | Unknown
+	SourceNamespace    string
+	SourceName         string
+	SourceWorkload     string
+	SourceWorkloadKind string // Deployment | StatefulSet | DaemonSet | CronJob | Job | Rollout | ...
+	SourceIP           string
+	DestKind           string
+	DestNamespace      string
+	DestName           string
+	DestWorkload       string
+	DestWorkloadKind   string
+	DestIP             string
 	Protocol         string
 	L7Protocol       string
 	Port             int

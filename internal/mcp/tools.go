@@ -157,16 +157,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_topology",
-		Description: "Use to map a multi-service incident or dependency graph, preferably " +
-			"scoped to a namespace. " +
-			"Supports three views: resources (default) for Kubernetes ownership/deployment hierarchy " +
-			"(Services, workloads, Pods, Ingresses, ConfigMaps, Secrets, owners); " +
-			"architecture for a grouped business-architecture view that folds cluster infrastructure, " +
-			"fuses routes, static config inference, and best-effort 15m live traffic (omits per-user lens signals; " +
-			"caps graph output at 300 non-platform nodes and summary connection samples at 60); " +
-			"and traffic (legacy) for spec-derived Ingress->Service->Pod routing without observed flows. " +
-			"Always specify namespace unless you specifically need a cross-namespace graph. " +
-			"If you already know the suspicious root, use get_neighborhood for a smaller focused graph.",
+		Description: "Map a multi-service incident or dependency graph (scope to a namespace when possible). " +
+			"Views: resources (default) for K8s ownership hierarchy; " +
+			"architecture for grouped business services folding platform infra with routes, static inference, and best-effort 15m traffic (no lens signals; capped at 300 nodes / 60 summary links); " +
+			"traffic (legacy) for spec-derived Ingress->Service->Pod routing. " +
+			"Use get_neighborhood when you already know the suspicious root.",
 		Annotations: readOnly,
 	}, logToolCall("get_topology", handleGetTopology))
 
@@ -787,9 +782,9 @@ type getResourceInput struct {
 }
 
 type topologyInput struct {
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for a multi-service incident map; recommended unless you need cross-namespace topology"`
-	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default), architecture (grouped business view with routes, inferred links, and best-effort 15m live traffic), or traffic (spec-derived routing)"`
-	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default) or summary (text resource chains for resources/traffic, or domain/connection aggregates JSON for architecture)"`
+	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace (recommended unless you need cross-namespace topology)"`
+	View      string `json:"view,omitempty" jsonschema:"resources (default), architecture (grouped services + routes/inferred/15m traffic), or traffic (legacy spec routing)"`
+	Format    string `json:"format,omitempty" jsonschema:"graph (default) or summary (text chains, or domain/connection JSON for architecture)"`
 }
 
 type eventsInput struct {
@@ -1937,9 +1932,36 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 					cappedEdges = append(cappedEdges, e)
 				}
 			}
+			cappedDomains := make([]architecture.Domain, 0, len(filtered.Domains))
+			keptDomains := make(map[string]bool, len(filtered.Domains))
+			for _, d := range filtered.Domains {
+				var keptIDs []string
+				for _, nid := range d.NodeIDs {
+					if kept[nid] {
+						keptIDs = append(keptIDs, nid)
+					}
+				}
+				if len(keptIDs) == 0 {
+					continue
+				}
+				dc := d
+				dc.NodeIDs = keptIDs
+				cappedDomains = append(cappedDomains, dc)
+				keptDomains[dc.ID] = true
+			}
+			cappedDomainEdges := make([]architecture.DomainEdge, 0, len(filtered.DomainEdges))
+			for _, de := range filtered.DomainEdges {
+				srcOK := keptDomains[de.Source] || kept[de.Source]
+				dstOK := keptDomains[de.Target] || kept[de.Target]
+				if srcOK && dstOK {
+					cappedDomainEdges = append(cappedDomainEdges, de)
+				}
+			}
 			capped := *filtered
 			capped.Nodes = cappedNodes
 			capped.Edges = cappedEdges
+			capped.Domains = cappedDomains
+			capped.DomainEdges = cappedDomainEdges
 			filtered = &capped
 			warning = fmt.Sprintf("Architecture graph truncated to %d of %d non-platform nodes. Narrow namespace=\"<ns>\" or use format=\"summary\" for domain-level aggregates.", maxMCPArchNodes, totalNonPlatformNodes)
 		}

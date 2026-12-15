@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	// Matches http(s)://host[:port], postgres://..., redis://..., tcp://..., grpc://..., ws(s)://..., etc.
-	// Greedy userinfo `(?:[^/\s]*@)?` consumes up to the last '@' in the authority so passwords containing '@'
-	// never leak password fragments as the extracted hostname.
-	reSchemeHost = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://(?:[^/\s]*@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::(\d{1,5}))?`)
+	// Matches scheme://authority (stopping at whitespace, quotes, angle brackets, or path/query/fragment).
+	// Parsed by parseSchemeAuthority so userinfo containing '@' (e.g. passwords) or unresolved templates
+	// like $(HOST) can never backtrack and leak credential fragments as external hostnames.
+	reSchemeAuthority = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://([^\s"'<>/?#]+)`)
 	// Strict DNS hostname validator (rejects '@', commas, whitespace, leading/trailing hyphens).
 	reStrictDNSName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	// Matches bare host:port like "redis-cart:6379" or "productcatalogservice:3550".
@@ -161,6 +161,42 @@ const (
 	maxHostCandidatesPerWorkload = 32
 )
 
+// parseSchemeAuthority extracts a validated DNS host and optional port from a URL authority
+// (the substring between "://" and the first '/', '?', '#', or delimiter). It strips userinfo
+// through the LAST '@' without regex backtracking so passwords containing '@' never leak into
+// external hostnames, and rejects IPv6 literals, template expressions ($(VAR)), or invalid DNS names.
+func parseSchemeAuthority(auth string) (string, int, bool) {
+	auth = strings.TrimRight(auth, ",;.)]}")
+	if idx := strings.LastIndexByte(auth, '@'); idx >= 0 {
+		auth = auth[idx+1:]
+	}
+	if auth == "" || strings.HasPrefix(auth, "[") {
+		return "", 0, false
+	}
+	host := auth
+	port := 0
+	if colon := strings.LastIndexByte(auth, ':'); colon >= 0 {
+		// Multiple colons without brackets (e.g. unbracketed IPv6) -> reject.
+		if strings.IndexByte(auth, ':') != colon {
+			return "", 0, false
+		}
+		pStr := auth[colon+1:]
+		if pStr != "" {
+			p, err := strconv.Atoi(pStr)
+			if err != nil || p <= 0 || p > 65535 {
+				return "", 0, false
+			}
+			port = p
+		}
+		host = auth[:colon]
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if len(host) < 2 || !reStrictDNSName.MatchString(host) {
+		return "", 0, false
+	}
+	return host, port, true
+}
+
 // extractHostCandidates parses URLs, host:port pairs, and bare service hostnames
 // from a workload's non-secret environment variables, referenced ConfigMaps, and args.
 func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]string) []hostCandidate {
@@ -205,10 +241,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 			return
 		}
 		matchedAny := false
-		for _, m := range reSchemeHost.FindAllStringSubmatch(v, -1) {
-			port, _ := strconv.Atoi(m[3])
-			add(m[2], port, m[1], envName, v)
+		for _, m := range reSchemeAuthority.FindAllStringSubmatch(v, -1) {
+			// Any scheme:// authority disables the bare host:port fallback so unresolved
+			// URLs like amqp://u:p@ss.net@$(HOST):5672 never get re-scanned into credentials.
 			matchedAny = true
+			if host, port, ok := parseSchemeAuthority(m[2]); ok {
+				add(host, port, m[1], envName, v)
+			}
 		}
 		if !matchedAny {
 			for _, m := range reHostPort.FindAllStringSubmatch(v, -1) {
@@ -297,11 +336,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 					continue
 				}
 				prevBindFlag = false
-				for _, m := range reSchemeHost.FindAllStringSubmatch(tok, -1) {
-					port, _ := strconv.Atoi(m[3])
-					add(m[2], port, m[1], label, m[0])
+				for _, m := range reSchemeAuthority.FindAllStringSubmatch(tok, -1) {
+					if host, port, ok := parseSchemeAuthority(m[2]); ok {
+						add(host, port, m[1], label, m[0])
+					}
 				}
-				for _, m := range reHostPort.FindAllStringSubmatch(tok, -1) {
+				tokNoScheme := reSchemeAuthority.ReplaceAllString(tok, " ")
+				for _, m := range reHostPort.FindAllStringSubmatch(tokNoScheme, -1) {
 					port, _ := strconv.Atoi(m[2])
 					add(m[1], port, "", label, m[0])
 				}
@@ -347,11 +388,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				continue
 			}
 			srcLabel := "ConfigMap " + cmName + "/" + fileKey
-			for _, m := range reSchemeHost.FindAllStringSubmatch(body, -1) {
-				port, _ := strconv.Atoi(m[3])
-				add(m[2], port, m[1], srcLabel, m[0])
+			for _, m := range reSchemeAuthority.FindAllStringSubmatch(body, -1) {
+				if host, port, ok := parseSchemeAuthority(m[2]); ok {
+					add(host, port, m[1], srcLabel, m[0])
+				}
 			}
-			for _, m := range reHostPort.FindAllStringSubmatch(body, -1) {
+			bodyNoScheme := reSchemeAuthority.ReplaceAllString(body, " ")
+			for _, m := range reHostPort.FindAllStringSubmatch(bodyNoScheme, -1) {
 				port, _ := strconv.Atoi(m[2])
 				add(m[1], port, "", srcLabel, m[0])
 			}

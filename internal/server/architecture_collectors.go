@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -102,8 +103,22 @@ func enrichSnapshotWithTraffic(
 		localFlows[i] = f
 	}
 	graphFlows := traffic.GraphFlows(localFlows)
-	agg := traffic.AggregateFlows(graphFlows)
-	authorizedRawFlows := int64(0)
+	// Partition by (Source.WorkloadKind, Destination.WorkloadKind) before aggregation so
+	// same-named workloads of different kinds (e.g. Deployment/api vs CronJob/api) never merge.
+	flowsByKindPair := make(map[string][]traffic.Flow)
+	kindPairKeys := make([]string, 0, 4)
+	for _, gf := range graphFlows {
+		kp := gf.Source.WorkloadKind + "|" + gf.Destination.WorkloadKind
+		if _, seen := flowsByKindPair[kp]; !seen {
+			kindPairKeys = append(kindPairKeys, kp)
+		}
+		flowsByKindPair[kp] = append(flowsByKindPair[kp], gf)
+	}
+	sort.Strings(kindPairKeys)
+	var agg []traffic.AggregatedFlow
+	for _, kp := range kindPairKeys {
+		agg = append(agg, traffic.AggregateFlows(flowsByKindPair[kp])...)
+	}
 	for _, a := range agg {
 		if allowedNS != nil {
 			// Strict RBAC scope: never include flows whose in-cluster endpoint sits
@@ -118,7 +133,6 @@ func enrichSnapshotWithTraffic(
 				continue
 			}
 		}
-		authorizedRawFlows += a.FlowCount
 		srcName := a.Source.Name
 		if a.Source.DNSName != "" {
 			srcName = a.Source.DNSName
@@ -128,37 +142,37 @@ func enrichSnapshotWithTraffic(
 			dstName = a.Destination.DNSName
 		}
 		snap.Flows = append(snap.Flows, architecture.FlowInput{
-			SourceKind:       a.Source.Kind,
-			SourceNamespace:  a.Source.Namespace,
-			SourceName:       srcName,
-			SourceWorkload:   a.Source.Workload,
-			SourceIP:         a.Source.IP,
-			DestKind:         a.Destination.Kind,
-			DestNamespace:    a.Destination.Namespace,
-			DestName:         dstName,
-			DestWorkload:     a.Destination.Workload,
-			DestIP:           a.Destination.IP,
-			Protocol:         a.Protocol,
-			L7Protocol:       a.L7Protocol,
-			Port:             a.Port,
-			Connections:      a.Connections,
-			FlowCount:        a.FlowCount,
-			BytesSent:        a.BytesSent,
-			BytesRecv:        a.BytesRecv,
-			RequestRate:      a.RequestRate,
-			ErrorRate:        a.ErrorRate,
-			LatencyP95Ms:     a.LatencyP95Ms,
-			DirectionUnknown: a.DirectionUnknown,
-			LikelyOverlay:    a.LikelyOverlay,
+			SourceKind:         a.Source.Kind,
+			SourceNamespace:    a.Source.Namespace,
+			SourceName:         srcName,
+			SourceWorkload:     a.Source.Workload,
+			SourceWorkloadKind: a.Source.WorkloadKind,
+			SourceIP:           a.Source.IP,
+			DestKind:           a.Destination.Kind,
+			DestNamespace:      a.Destination.Namespace,
+			DestName:           dstName,
+			DestWorkload:       a.Destination.Workload,
+			DestWorkloadKind:   a.Destination.WorkloadKind,
+			DestIP:             a.Destination.IP,
+			Protocol:           a.Protocol,
+			L7Protocol:         a.L7Protocol,
+			Port:               a.Port,
+			Connections:        a.Connections,
+			FlowCount:          a.FlowCount,
+			BytesSent:          a.BytesSent,
+			BytesRecv:          a.BytesRecv,
+			RequestRate:        a.RequestRate,
+			ErrorRate:          a.ErrorRate,
+			LatencyP95Ms:       a.LatencyP95Ms,
+			DirectionUnknown:   a.DirectionUnknown,
+			LikelyOverlay:      a.LikelyOverlay,
 		})
 	}
-	// Derive traffic status and truncation strictly from authorized scope so
-	// namespace-restricted callers never see cluster-wide activity/volume side channels.
+	// Derive traffic status and truncation from source-reported coverage metadata
+	// (CoveredSince / FlowLimit, e.g. Hubble per-node flow caps) rather than an arbitrary
+	// total-flow count heuristic, and only when authorized flows are present.
 	if len(snap.Flows) > 0 {
-		if allowedNS == nil && len(resp.Flows) >= opts.Limit {
-			snap.TruncatedFlows = true
-			snap.TrafficStatus = "truncated"
-		} else if allowedNS != nil && authorizedRawFlows >= int64(opts.Limit) {
+		if resp.CoveredSince != nil || resp.FlowLimit > 0 {
 			snap.TruncatedFlows = true
 			snap.TrafficStatus = "truncated"
 		} else {

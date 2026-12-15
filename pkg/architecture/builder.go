@@ -64,8 +64,25 @@ func Build(snap Snapshot) *Graph {
 
 	// Stage 1: Collapse Operator CRs and versioned workloads behind the same Service.
 	nodesByID := make(map[string]*Node)
-	// workloadKey ("ns/name") -> nodeID (for resolving flows, services, and static refs)
+	// workloadKindToNode ("ns/kind/name") -> nodeID (exact kind-qualified match)
+	workloadKindToNode := make(map[string]string)
+	// workloadToNode ("ns/name") -> nodeID (name-only fallback when unambiguous)
 	workloadToNode := make(map[string]string)
+	ambiguousWorkloadNames := make(map[string]bool)
+	registerWorkload := func(ns, kind, name, nodeID string) {
+		if ns == "" || name == "" || nodeID == "" {
+			return
+		}
+		if kind != "" {
+			workloadKindToNode[ns+"/"+strings.ToLower(kind)+"/"+name] = nodeID
+		}
+		nk := ns + "/" + name
+		if prev, exists := workloadToNode[nk]; exists && prev != nodeID {
+			ambiguousWorkloadNames[nk] = true
+		} else {
+			workloadToNode[nk] = nodeID
+		}
+	}
 	// serviceKey ("ns/svcName") -> []nodeID
 	serviceToNodes := make(map[string][]string)
 
@@ -123,11 +140,11 @@ func Build(snap Snapshot) *Graph {
 		}
 		crByGKN[cr.Group+"/"+cr.Kind+"/"+cr.Namespace+"/"+cr.Name] = nodeID
 		if !isKnativeBroker {
-			workloadToNode[cr.Namespace+"/"+cr.Name] = nodeID
+			registerWorkload(cr.Namespace, cr.Kind, cr.Name, nodeID)
 		}
 		for _, assoc := range cr.AssociatedNames {
 			collapsedWorkloadKeys[cr.Namespace+"/"+assoc] = nodeID
-			workloadToNode[cr.Namespace+"/"+assoc] = nodeID
+			registerWorkload(cr.Namespace, "", assoc, nodeID)
 		}
 		if isKnativeBroker {
 			// Knative Brokers are resolved strictly via Trigger/SinkBinding Broker refs (crByGKN),
@@ -336,7 +353,7 @@ func Build(snap Snapshot) *Graph {
 			ready += m.ReadyReplicas
 			desired += m.DesiredReplicas
 			worstStatus = combineWorstStatus(worstStatus, normalizeStatus(m.Status))
-			workloadToNode[m.Namespace+"/"+m.Name] = nodeID
+			registerWorkload(m.Namespace, m.Kind, m.Name, nodeID)
 			for _, s := range workloadServices[m.Namespace+"/"+m.Kind+"/"+m.Name] {
 				serviceToNodes[s.Namespace+"/"+s.Name] = appendUnique(serviceToNodes[s.Namespace+"/"+s.Name], nodeID)
 			}
@@ -423,7 +440,7 @@ func Build(snap Snapshot) *Graph {
 			ready += m.ReadyReplicas
 			desired += m.DesiredReplicas
 			worstStatus = combineWorstStatus(worstStatus, normalizeStatus(m.Status))
-			workloadToNode[m.Namespace+"/"+m.Name] = nodeID
+			registerWorkload(m.Namespace, m.Kind, m.Name, nodeID)
 			for _, s := range workloadServices[m.Namespace+"/"+m.Kind+"/"+m.Name] {
 				serviceToNodes[s.Namespace+"/"+s.Name] = appendUnique(serviceToNodes[s.Namespace+"/"+s.Name], nodeID)
 			}
@@ -487,7 +504,7 @@ func Build(snap Snapshot) *Graph {
 			if strings.Contains(strings.ToLower(w.Name), "pooler") {
 				crNode.Badges = appendUnique(crNode.Badges, "PgBouncer")
 			}
-			workloadToNode[w.Namespace+"/"+w.Name] = crNodeID
+			registerWorkload(w.Namespace, w.Kind, w.Name, crNodeID)
 			for _, svc := range workloadServices[wFullKey] {
 				svcKey := svc.Namespace + "/" + svc.Name
 				serviceToNodes[svcKey] = appendUnique(serviceToNodes[svcKey], crNodeID)
@@ -571,7 +588,7 @@ func Build(snap Snapshot) *Graph {
 				Registry:  reg,
 			},
 		}
-		workloadToNode[w.Namespace+"/"+w.Name] = nodeID
+		registerWorkload(w.Namespace, w.Kind, w.Name, nodeID)
 		nodeWorkloads[nodeID] = []WorkloadInput{w}
 		for _, s := range svcs {
 			serviceToNodes[s.Namespace+"/"+s.Name] = appendUnique(serviceToNodes[s.Namespace+"/"+s.Name], nodeID)
@@ -1022,7 +1039,22 @@ func Build(snap Snapshot) *Graph {
 	}
 
 	// Stage 2: Fuse Observed Live Traffic Edges.
-	resolveFlowEndpoint := func(kind, ns, name, workload, ip string, port int, isDest bool) string {
+	lookupWorkloadNode := func(ns, wlKind, name string) string {
+		if ns == "" || name == "" {
+			return ""
+		}
+		if wlKind != "" {
+			if nid, ok := workloadKindToNode[ns+"/"+strings.ToLower(wlKind)+"/"+name]; ok {
+				return nid
+			}
+		}
+		nk := ns + "/" + name
+		if ambiguousWorkloadNames[nk] {
+			return ""
+		}
+		return workloadToNode[nk]
+	}
+	resolveFlowEndpoint := func(kind, ns, name, workload, workloadKind, ip string, port int, isDest bool) string {
 		if kind == "Host" {
 			return ""
 		}
@@ -1037,14 +1069,14 @@ func Build(snap Snapshot) *Graph {
 			}
 			return ensureExternalNode(host, port, "Observed external network traffic")
 		}
-		// Prefer resolved workload name, then service name, then endpoint name.
+		// Prefer kind-qualified workload match, then unambiguous workload/name, then single-target Service.
 		if workload != "" {
-			if nid, ok := workloadToNode[ns+"/"+workload]; ok {
+			if nid := lookupWorkloadNode(ns, workloadKind, workload); nid != "" {
 				return nid
 			}
 		}
 		if name != "" {
-			if nid, ok := workloadToNode[ns+"/"+name]; ok {
+			if nid := lookupWorkloadNode(ns, workloadKind, name); nid != "" {
 				return nid
 			}
 			if nids := serviceToNodes[ns+"/"+name]; len(nids) == 1 {
@@ -1062,8 +1094,8 @@ func Build(snap Snapshot) *Graph {
 		if f.Port == 53 || strings.EqualFold(f.L7Protocol, "DNS") {
 			continue
 		}
-		srcID := resolveFlowEndpoint(f.SourceKind, f.SourceNamespace, f.SourceName, f.SourceWorkload, f.SourceIP, f.Port, false)
-		dstID := resolveFlowEndpoint(f.DestKind, f.DestNamespace, f.DestName, f.DestWorkload, f.DestIP, f.Port, true)
+		srcID := resolveFlowEndpoint(f.SourceKind, f.SourceNamespace, f.SourceName, f.SourceWorkload, f.SourceWorkloadKind, f.SourceIP, f.Port, false)
+		dstID := resolveFlowEndpoint(f.DestKind, f.DestNamespace, f.DestName, f.DestWorkload, f.DestWorkloadKind, f.DestIP, f.Port, true)
 		if srcID == "" || dstID == "" || srcID == dstID {
 			continue
 		}

@@ -1505,7 +1505,7 @@ export function ArchitectureCanvas({
                     ? `${cov!.partialReasons!.join(' · ')}`
                     : graph.trafficActive
                       ? truncated
-                        ? `Showing sampled live traffic from ${graph.trafficSource} (capped at 2,000 flows) combined with routes and inferred links.`
+                        ? `Showing sampled live traffic from ${graph.trafficSource} (partial window) combined with routes and inferred links.`
                         : `Showing live network traffic from ${graph.trafficSource} combined with routes and inferred links.`
                       : notConn
                         ? `${graph.trafficSource ?? 'Traffic source'} is installed but not connected — open Live Traffic to connect. Currently showing routes and inferred links.`

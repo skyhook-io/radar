@@ -82,9 +82,11 @@ func parseTriggerAddress(raw string) (host string, port int) {
 	if s == "" || strings.ContainsAny(s, "$` \t\n") {
 		return "", 0
 	}
-	if m := reSchemeHost.FindStringSubmatch(s); len(m) >= 4 {
-		p, _ := strconv.Atoi(m[3])
-		return strings.ToLower(strings.TrimSuffix(m[2], ".")), p
+	if m := reSchemeAuthority.FindStringSubmatch(s); len(m) >= 3 {
+		if h, p, ok := parseSchemeAuthority(m[2]); ok {
+			return h, p
+		}
+		return "", 0
 	}
 	if m := reHostPort.FindStringSubmatch(s); len(m) >= 3 {
 		p, _ := strconv.Atoi(m[2])

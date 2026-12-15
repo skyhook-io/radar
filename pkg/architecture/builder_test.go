@@ -1417,6 +1417,8 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 						{Name: "POSTGRES_PASSWORD", Value: "correct.horse.battery.staple"},
 						{Name: "OPENAI_API_KEY", Value: "sk.secret.leak.example.com"},
 						{Name: "AMQP_URL", Value: "amqp://user:p@ss.secret.net@rabbit:5672/vhost"},
+						{Name: "TEMPLATE_AMQP_URL", Value: "amqp://user:p@ss.secret.net@$(RABBIT_HOST):5672/vhost"},
+						{Name: "IPV6_AUTH_URL", Value: "http://user:p@ss.secret.net@[::1]:8080/api"},
 						{Name: "PUBLIC_URL", Value: "http://redis:6379"},
 					},
 				}},
@@ -1588,6 +1590,63 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 	hopEdge := findEdge(hopGraph, "web", "api")
 	if hopEdge == nil || !hopEdge.Contracted || len(hopEdge.Via) != 2 || hopEdge.Via[0] != "z-proxy" || hopEdge.Via[1] != "a-proxy" {
 		t.Fatalf("expected contracted Via order [z-proxy a-proxy], got %+v", hopEdge)
+	}
+
+	// 4. Same-named Deployment and CronJob in the same namespace: kind-qualified traffic attaches
+	//    only to the Deployment, while ambiguous kindless traffic is dropped rather than misattributed.
+	kindSnap := Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "shop", Name: "api", PodLabels: map[string]string{"app": "api"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "a", Image: "acme/api:v1"}}},
+			{Kind: "CronJob", Namespace: "shop", Name: "api", Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "acme/api-cron:v1"}}},
+			{Kind: "StatefulSet", Namespace: "shop", Name: "db", PodLabels: map[string]string{"app": "db"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "db", Image: "postgres:16"}}},
+			{Kind: "StatefulSet", Namespace: "shop", Name: "cache", PodLabels: map[string]string{"app": "cache"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "r", Image: "redis:7"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "api", Selector: map[string]string{"app": "api"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "shop", Name: "db", Selector: map[string]string{"app": "db"}, Ports: []ServicePortInput{{Port: 5432}}},
+			{Namespace: "shop", Name: "cache", Selector: map[string]string{"app": "cache"}, Ports: []ServicePortInput{{Port: 6379}}},
+		},
+		Flows: []FlowInput{
+			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", SourceWorkloadKind: "Deployment", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "db", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 5432},
+			{SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", DestKind: "Workload", DestNamespace: "shop", DestWorkload: "cache", DestWorkloadKind: "StatefulSet", Connections: 5, Protocol: "tcp", Port: 6379},
+		},
+	}
+	kindGraph := Build(kindSnap)
+	var gotDeployDB, gotCronDB, gotAnyCache bool
+	for _, e := range kindGraph.Edges {
+		if e.Source == "wl/shop/Deployment/api" && e.Target == "wl/shop/StatefulSet/db" {
+			gotDeployDB = true
+		}
+		if e.Source == "wl/shop/CronJob/api" && e.Target == "wl/shop/StatefulSet/db" {
+			gotCronDB = true
+		}
+		if e.Target == "wl/shop/StatefulSet/cache" {
+			gotAnyCache = true
+		}
+	}
+	if !gotDeployDB || gotCronDB || gotAnyCache {
+		t.Fatalf("unexpected kind resolution: deploy->db=%v cron->db=%v ambiguous->cache=%v (edges=%+v)", gotDeployDB, gotCronDB, gotAnyCache, kindGraph.Edges)
+	}
+
+	// 5. Equally sized Helm domains sharing the same display name in different namespaces sort deterministically by ID.
+	tieSnap := Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "ns-a", Name: "svc-a", Labels: map[string]string{"app.kubernetes.io/instance": "backend"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "acme/a:v1"}}},
+			{Kind: "Deployment", Namespace: "ns-b", Name: "svc-b", Labels: map[string]string{"app.kubernetes.io/instance": "backend"}, Status: "healthy", Containers: []ContainerInput{{Name: "b", Image: "acme/b:v1"}}},
+		},
+	}
+	var firstOrder []string
+	for iter := 0; iter < 25; iter++ {
+		tg := Build(tieSnap)
+		order := make([]string, len(tg.Domains))
+		for i, d := range tg.Domains {
+			order[i] = d.ID
+		}
+		if iter == 0 {
+			firstOrder = order
+		} else if strings.Join(order, ",") != strings.Join(firstOrder, ",") {
+			t.Fatalf("non-deterministic domain sort order: got %v want %v", order, firstOrder)
+		}
 	}
 }
 
