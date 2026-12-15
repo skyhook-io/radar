@@ -652,7 +652,6 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/dashboard", s.handleDashboard)
 			r.Get("/vitals", s.handleVitals)
 			r.Get("/dashboard/crds", s.handleDashboardCRDs)
-			r.Get("/dashboard/helm", s.handleDashboardHelm)
 			r.Get("/cluster-info", s.handleClusterInfo)
 			r.Get("/capabilities", s.handleCapabilities)
 			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
@@ -1934,7 +1933,7 @@ func (s *Server) parseNamespacesForUserWithStatus(r *http.Request) ([]string, bo
 }
 
 // resolveHelmNamespaces decides which namespaces a Helm list (releases, upgrade
-// checks, dashboard summary) should query for this request. Helm releases are
+// checks, the inventory) should query for this request. Helm releases are
 // always namespaced (stored as Secrets/ConfigMaps in a namespace), so unlike
 // cluster-scoped kinds it is always safe to narrow an "all namespaces" request
 // to the identity's accessible namespaces — which is what lets a
