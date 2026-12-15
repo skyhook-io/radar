@@ -53,7 +53,7 @@ Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "mess
 
 Actions with `preview.detail` include the following.
 
-- **`core/Service/route-to-deployment`** returns `deployment`, `currentReadyPods`, `proposedReadyPods` and `unreadyProposedPods` (other active matches without a Ready address) for changes. Each Pod sample gives a `count` and up to ten sorted `names`. Counts reflect selector matches, not published endpoints or successful requests.
+- **`core/Service/route-to-deployment`** returns `deployment`, `currentSelector`, `proposedSelector`, `currentReadyCount`, `currentBackends` (up to ten immediate controller or Pod names), `proposedReadyPods` and `unreadyProposedPods` (other active matches without a Ready address) for changes. The proposed Pod sample gives a `count` and up to ten sorted `names`. Counts reflect selector matches, not published endpoints or successful requests.
 
 - **`apps/Deployment/rollback`**:
   - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string).
@@ -292,7 +292,7 @@ Response objects are additive-only and response enums on the wire (including err
 
 | Action ID | Object and Write | Guard | Evidence and Observe | No-op and Outcome |
 | --- | --- | --- | --- | --- |
-| `core/Service/route-to-deployment` | Merge patch one existing `spec.selector` key on an internal ClusterIP Service | UID and RV. Refresh the preview if Service spec, destination Deployment UID or generation, destination Pod ownership or either Ready Pod set changes. | No observe. Recheck the Deployment, ReplicaSet ownership and declared ports as the caller before dispatch. | Same value yields `noop`. `applied` confirms only the stored selector. |
+| `core/Service/route-to-deployment` | Merge patch one existing `spec.selector` key on an internal ClusterIP Service | UID and RV. Refresh the preview if Service spec, destination Deployment UID or generation, destination Pod identities or readiness, or current Ready counts per controller change. | No observe. Recheck the Deployment, ReplicaSet ownership and declared ports as the caller before dispatch. | Same value yields `noop`. `applied` confirms only the stored selector. |
 | `apps/Deployment/scale` | PATCH Deployment `spec.replicas` | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop` (no write). Verified stored count -> `200 applied`. |
 | `apps/StatefulSet/scale` | PATCH StatefulSet `spec.replicas` | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |
 | `argoproj.io/Rollout/scale` | PATCH Rollout `spec.replicas` (discovered served Rollout GVR; missing CRD returns `409 api_version_unavailable`) | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |
@@ -330,7 +330,7 @@ Response objects are additive-only and response enums on the wire (including err
 
 Review requires a single-stack internal ClusterIP Service with cluster-wide routing and no controller owner or revision pin. The Deployment template and every active proposed Pod must declare **all** target ports with matching protocols, including numeric ports that Kubernetes allows applications to omit. A Ready Pod needs an address in the Service family. The caller needs `get` and `patch` on the Service, `list` on Pods and `get` on the destination Deployment and ReplicaSets. Review refuses incomplete results, more than 500 combined matching Pods, more than 10 destination ReplicaSets, or more than 64 Service ports.
 
-Readiness and declarations cannot establish application identity or reachability. Check the intended destination and its capacity, and verify requests afterward. The Service write is conditional. Workloads can still change between the last read and that write.
+Review binds all active destination Pods and ReplicaSets, including Pods that may become Ready later. A source Pod replacement with the same controller and Ready count does not invalidate approval. Check the `gitops` preview fact and change managed Services in their source of truth. Readiness and declarations cannot establish application identity or reachability. Check the intended destination and its capacity, and verify requests afterward. The Service write is conditional. Workloads can still change between the last read and that write.
 
 ### Rollback History Selection and Trust Boundary
 

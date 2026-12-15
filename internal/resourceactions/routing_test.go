@@ -26,7 +26,7 @@ func TestRoutingReview(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, problem string }{
 		{"selector", ""}, {"no change", "noop"}, {"numeric", ""}, {"empty value", ""},
-		{"new generation", "drift"}, {"new unready Pod", "drift"}, {"capacity drop", ""}, {"sidecar", ""},
+		{"new generation", "drift"}, {"new unready Pod", "drift"}, {"capacity drop", ""}, {"same source owner", ""}, {"sidecar", ""},
 		{"wrong address", "no Ready Pods"}, {"secondary address", ""},
 		{"new Pod UID", "drift"}, {"new current match", "drift"}, {"changed spec", "drift"},
 		{"no ready pods", "no Ready Pods"}, {"missing named port", "lacks a declared target"},
@@ -69,6 +69,13 @@ func TestRoutingReview(t *testing.T) {
 				if tc.name == "secondary address" {
 					pod.Object["status"].(map[string]any)["podIPs"] = []any{map[string]any{"ip": "10.0.0.1"}, map[string]any{"ip": "fd00::2"}}
 				}
+			case "same source owner":
+				old := pod.DeepCopy()
+				old.SetLabels(map[string]string{"app": "web", label: "blue"})
+				old.SetName("old")
+				old.SetUID("old")
+				old.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(rs, rs.GroupVersionKind())})
+				objects = append(objects, old)
 			case "capacity drop":
 				for _, name := range []string{"old-a", "old-b", "pending"} {
 					other := pod.DeepCopy()
@@ -77,6 +84,7 @@ func TestRoutingReview(t *testing.T) {
 					if name == "pending" {
 						delete(other.Object, "status")
 					} else {
+						other.SetOwnerReferences(nil)
 						other.SetLabels(map[string]string{"app": "web", label: "blue"})
 					}
 					objects = append(objects, other)
@@ -148,6 +156,12 @@ func TestRoutingReview(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := "from 0 to 1"
+			if tc.name == "same source owner" {
+				expected = "from 1 to 1"
+				if !strings.Contains(preview.Summary, "ReplicaSet/web-v2") {
+					t.Fatal(preview.Summary)
+				}
+			}
 			if tc.name == "capacity drop" {
 				expected = "from 2 to 1"
 				if len(preview.Warnings) == 0 || !strings.Contains(preview.Warnings[0].Message, "Fewer Ready Pods") || !strings.Contains(preview.Summary, "old-a") || !strings.Contains(preview.Summary, "without a Ready address: 1") {
@@ -167,6 +181,15 @@ func TestRoutingReview(t *testing.T) {
 			}
 			pods := cli.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace("shop")
 			switch tc.name {
+			case "same source owner":
+				old, err := pods.Get(ctx, "old", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				old.SetUID("new-source-id")
+				if _, err := pods.Update(ctx, old, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
 			case "new generation":
 				dep.SetGeneration(2)
 				if _, err := cli.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace("shop").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
@@ -189,6 +212,7 @@ func TestRoutingReview(t *testing.T) {
 				other := pod.DeepCopy()
 				other.SetName("other")
 				other.SetUID("other")
+				other.SetOwnerReferences(nil)
 				other.SetLabels(map[string]string{"app": "web", label: "blue"})
 				if _, err := pods.Create(ctx, other, metav1.CreateOptions{}); err != nil {
 					t.Fatal(err)

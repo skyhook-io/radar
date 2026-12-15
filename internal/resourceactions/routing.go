@@ -91,7 +91,7 @@ func registerRoutingActions(e *Engine) error {
 			if err != nil {
 				return nil, err
 			}
-			inputs["current"] = impact.CurrentReadyPods.ready
+			inputs["current"] = impact.currentByOwner
 			inputs["proposed"] = impact.ProposedReadyPods.ready
 			inputs["deploymentUID"] = impact.deploymentUID
 			inputs["deploymentGeneration"] = impact.generation
@@ -99,7 +99,7 @@ func registerRoutingActions(e *Engine) error {
 			prepared.Detail = impact
 			prepared.Summary = impact.summary()
 			warning := "This redirects traffic. Verify the destination and test requests after applying. Changes to the workload or matching Pods may require another review."
-			if impact.ProposedReadyPods.Count < impact.CurrentReadyPods.Count {
+			if impact.ProposedReadyPods.Count < impact.CurrentReadyCount {
 				warning = "Fewer Ready Pods would receive traffic. Check capacity before applying. " + warning
 			}
 			prepared.Warnings = []pkgactions.Warning{{Code: "routing_change", Severity: pkgactions.WarningSeverityWarn, Message: warning}}
@@ -135,8 +135,7 @@ func registerRoutingActions(e *Engine) error {
 	return e.Register(def)
 }
 
-// RoutingPodSample counts matches and caps the public sample. All Ready identities
-// are bound to approval, even when the count stays the same.
+// RoutingPodSample caps the public names without truncating the identities bound to approval.
 type RoutingPodSample struct {
 	Count int      `json:"count"`
 	Names []string `json:"names"`
@@ -144,8 +143,12 @@ type RoutingPodSample struct {
 }
 
 type ServiceRoutingImpact struct {
-	Deployment          string           `json:"deployment"`
-	CurrentReadyPods    RoutingPodSample `json:"currentReadyPods"`
+	Deployment          string            `json:"deployment"`
+	CurrentSelector     map[string]string `json:"currentSelector"`
+	ProposedSelector    map[string]string `json:"proposedSelector"`
+	CurrentReadyCount   int               `json:"currentReadyCount"`
+	CurrentBackends     []string          `json:"currentBackends"`
+	currentByOwner      map[string]int
 	ProposedReadyPods   RoutingPodSample `json:"proposedReadyPods"`
 	UnreadyProposedPods int              `json:"unreadyProposedPods"`
 	deploymentUID       string
@@ -154,10 +157,10 @@ type ServiceRoutingImpact struct {
 }
 
 func (i *ServiceRoutingImpact) summary() string {
-	before, after := i.CurrentReadyPods, i.ProposedReadyPods
-	s := fmt.Sprintf("Matching Ready Pods would change from %d to %d. ", before.Count, after.Count)
-	if before.Count > 0 {
-		s += fmt.Sprintf("Current matches include %s. ", strings.Join(before.Names[:min(2, before.Count)], ", "))
+	before, after := i.CurrentReadyCount, i.ProposedReadyPods
+	s := fmt.Sprintf("Matching Ready Pods would change from %d to %d. ", before, after.Count)
+	if before > 0 {
+		s += fmt.Sprintf("Current matches include %s. ", strings.Join(i.CurrentBackends[:min(2, len(i.CurrentBackends))], ", "))
 	}
 	s += fmt.Sprintf("Proposed matches for Deployment %s include %s", i.Deployment, strings.Join(after.Names[:min(2, after.Count)], ", "))
 	if after.Count > 2 {
@@ -207,7 +210,10 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *c
 	if err != nil {
 		return nil, ErrActionNotApplicable("Cannot determine the Service address family", err)
 	}
-	current, proposed := map[string]string{}, map[string]string{}
+	currentByOwner := map[string]int{}
+	currentNames := map[string]string{}
+	currentCount := 0
+	proposed := map[string]string{}
 	controllers := map[string]string{}
 	replicaSets := map[string]types.UID{}
 	reader := client.Resource(apps.WithResource("replicasets")).Namespace(svc.Namespace)
@@ -219,21 +225,35 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *c
 		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		ready := current
-		if pod.Labels[params.Key] == params.Value {
-			// A Pending or unready Pod can start receiving traffic after approval.
-			owner := metav1.GetControllerOf(&pod)
-			if err := verifyRoutingOwner(ctx, pod.Name, owner, &deployment, reader, replicaSets); err != nil {
-				return nil, err
+		owner := metav1.GetControllerOf(&pod)
+		if pod.Labels[params.Key] != params.Value {
+			// Replacing one source Pod under the same controller does not change
+			// the cutover. A capacity or owner change does require another review.
+			if readyForService(&pod, address) {
+				id, name := string(pod.UID), "Pod/"+pod.Name
+				if owner != nil && owner.UID != "" && len(validation.IsDNS1123Subdomain(owner.Name)) == 0 {
+					switch owner.Kind {
+					case "ReplicaSet", "StatefulSet", "DaemonSet", "Job", "ReplicationController":
+						id, name = string(owner.UID), owner.Kind+"/"+owner.Name
+					}
+				}
+				currentByOwner[id]++
+				currentNames[id] = name
+				currentCount++
 			}
-			controllers[string(pod.UID)] = string(owner.UID)
-			if err := checkRoutingPorts(svc, &pod, "Pod "+pod.Name); err != nil {
-				return nil, err
-			}
-			ready = proposed
+			continue
+		}
+
+		// A Pending or unready Pod can start receiving traffic after approval.
+		if err := verifyRoutingOwner(ctx, pod.Name, owner, &deployment, reader, replicaSets); err != nil {
+			return nil, err
+		}
+		controllers[string(pod.UID)] = string(owner.UID)
+		if err := checkRoutingPorts(svc, &pod, "Pod "+pod.Name); err != nil {
+			return nil, err
 		}
 		if readyForService(&pod, address) {
-			ready[string(pod.UID)] = pod.Name
+			proposed[string(pod.UID)] = pod.Name
 		}
 	}
 	if len(proposed) == 0 {
@@ -241,7 +261,9 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *c
 	}
 	return &ServiceRoutingImpact{
 		Deployment: deployment.Name, deploymentUID: string(deployment.UID), generation: deployment.Generation,
-		CurrentReadyPods: sampleRoutingPods(current), ProposedReadyPods: sampleRoutingPods(proposed),
+		CurrentSelector: svc.Spec.Selector, ProposedSelector: after,
+		CurrentReadyCount: currentCount, CurrentBackends: sampleRoutingPods(currentNames).Names, currentByOwner: currentByOwner,
+		ProposedReadyPods:   sampleRoutingPods(proposed),
 		UnreadyProposedPods: len(controllers) - len(proposed), controllers: controllers,
 	}, nil
 }
