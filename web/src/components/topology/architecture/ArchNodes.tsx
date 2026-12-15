@@ -332,8 +332,8 @@ export function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
               <TruncatedText text={arch.name} className="text-xs [.arch-macro-lod_&]:text-[13px] font-semibold text-theme-text-primary transition-[font-size]" />
               <div className="text-[10px] text-theme-text-tertiary truncate [.arch-macro-lod_&]:opacity-0 transition-opacity duration-150">
                 {arch.tech
-                  ? `${arch.tech}${arch.namespace ? ` · ${arch.namespace}` : ''}`
-                  : arch.namespace || arch.kind}
+                  ? `${arch.tech}${arch.kind ? ` · ${arch.kind}` : ''}`
+                  : arch.kind || arch.namespace}
               </div>
             </div>
           </div>
