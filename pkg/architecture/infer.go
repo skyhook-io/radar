@@ -187,14 +187,27 @@ func scanSchemeURLs(text string) ([]schemeURLMatch, string) {
 			continue
 		}
 		singleQuoted := start > 0 && text[start-1] == '\''
+		doubleQuoted := start > 0 && text[start-1] == '"'
 		end := authStart
 		for end < len(text) {
 			c := text[end]
 			if c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
-				c == '"' || c == '<' || c == '>' || c == '/' || c == '?' || c == '#' {
+				c == '<' || c == '>' || c == '/' || c == '?' || c == '#' {
 				break
 			}
+			if c == '"' {
+				break
+			}
+			if doubleQuoted && c == '\\' && end+1 < len(text) && (text[end+1] == '"' || text[end+1] == '\\') {
+				end += 2
+				continue
+			}
 			if singleQuoted && c == '\'' {
+				if end+1 < len(text) && text[end+1] == '\'' {
+					// YAML escaped apostrophe ('') inside a single-quoted scalar.
+					end += 2
+					continue
+				}
 				break
 			}
 			end++
