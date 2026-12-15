@@ -216,9 +216,9 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
-		// Deployment pause/resume (2).
-		catalogEntry(FamilyRouting, deployTarget, "set-pod-template-label"),
 		catalogEntry(FamilyRouting, svcTarget, "set-selector-label"),
+
+		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
 

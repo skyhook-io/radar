@@ -226,30 +226,6 @@
         "observe": false
       },
       {
-        "id": "apps/Deployment/set-pod-template-label",
-        "actionVersion": 1,
-        "family": "routing",
-        "verb": "set-pod-template-label",
-        "scope": "namespaced",
-        "parametersSchema": {
-          "additionalProperties": false,
-          "properties": {
-            "key": {
-              "type": "string"
-            },
-            "value": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "key",
-            "value"
-          ],
-          "type": "object"
-        },
-        "observe": false
-      },
-      {
         "id": "apps/StatefulSet/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -561,16 +537,28 @@
         "parametersSchema": {
           "additionalProperties": false,
           "properties": {
+            "deployment": {
+              "description": "Intended destination Deployment in the Service namespace.",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "type": "string"
+            },
             "key": {
+              "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
+              "maxLength": 317,
+              "minLength": 1,
               "type": "string"
             },
             "value": {
+              "maxLength": 63,
+              "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$",
               "type": "string"
             }
           },
           "required": [
             "key",
-            "value"
+            "value",
+            "deployment"
           ],
           "type": "object"
         },

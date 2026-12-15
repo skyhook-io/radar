@@ -35,10 +35,11 @@ Radar exposes one generic, reviewed Resource Actions API alongside its frozen le
 
 ### Preview Warnings and Detail Schemas
 
-Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and ten warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, and four emitted by workload `set-images` and rollback actions):
+Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and eleven warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, four emitted by workload `set-images` and rollback actions, and one by Service routing):
 
 | Warning `code` | Meaning |
 | --- | --- |
+| `routing_change` | Changing a Service selector redirects traffic. Matching Ready Pods and declared ports alone cannot prove reachability. |
 | `pdb_may_block` | A matching `PodDisruptionBudget` may block eviction (multiple matching PDBs, unreconciled `observedGeneration < generation`, or `disruptionsAllowed <= 0`). |
 | `pdb_unchecked` | Namespace `PodDisruptionBudgets` could not be listed as the caller (when `bypassesPdb` is false). Kubernetes still enforces PDBs at eviction time. |
 | `pods_left_on_node` | `core/Node/drain`: with the chosen options the drain would leave Pods that block completion (unmanaged without `force`, or `emptyDir` without `deleteEmptyDirData`), so it would end incomplete. |
@@ -50,7 +51,9 @@ Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "mess
 | `on_delete_strategy` | The target `StatefulSet` or `DaemonSet` uses the `OnDelete` update strategy; existing pods will not update until manually deleted. |
 | `partitioned_rollout` | The target `StatefulSet` rolling update partition is positive; only pods with ordinal `>= partition` will be updated. |
 
-Nine v1 actions populate `preview.detail` (all other v1 actions omit `detail`):
+Actions with `preview.detail` include the following.
+
+- **`core/Service/set-selector-label`** returns `deployment`, `currentReadyPods` and `proposedReadyPods` for changes. Each Pod sample gives a `count` and up to ten sorted `names`. Counts reflect selector matches, not published endpoints or successful requests.
 
 - **`apps/Deployment/rollback`**:
   - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string).
@@ -121,7 +124,7 @@ Keys are emitted only for applicable action IDs and omitted otherwise:
 | Fact key | Emitted on | Omitted on |
 | --- | --- | --- |
 | `autoscaler` | Scale actions (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`) | All other actions |
-| `gitops` | In-place workload mutations (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`, `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart`, `apps/Deployment/pause`, `apps/Deployment/resume`, `apps/Deployment/rollback`, `apps/StatefulSet/rollback`, `apps/DaemonSet/rollback`, `argoproj.io/Rollout/rollback`, `apps/Deployment/set-images`, `apps/StatefulSet/set-images`, `apps/DaemonSet/set-images`, `batch/CronJob/suspend`, `batch/CronJob/resume`) | Non-mutating, status-only, separate-object, cluster-scoped, Workflow-run, or GitOps control-plane actions (e.g. `argoproj.io/Workflow/stop`, `argoproj.io/Rollout/abort`, `argoproj.io/Rollout/retry`, `batch/CronJob/trigger`, `core/Pod/evict`, `core/Node/cordon`, `core/Node/uncordon`, `core/Node/drain`, Flux suspend/resume/reconcile, and Kueue Workload stop/resume actions return `"facts": {}`) |
+| `gitops` | `core/Service/set-selector-label` and in-place workload mutations (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`, `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart`, `apps/Deployment/pause`, `apps/Deployment/resume`, `apps/Deployment/rollback`, `apps/StatefulSet/rollback`, `apps/DaemonSet/rollback`, `argoproj.io/Rollout/rollback`, `apps/Deployment/set-images`, `apps/StatefulSet/set-images`, `apps/DaemonSet/set-images`, `batch/CronJob/suspend`, `batch/CronJob/resume`) | Non-mutating, status-only, separate-object, cluster-scoped, Workflow-run, or GitOps control-plane actions (e.g. `argoproj.io/Workflow/stop`, `argoproj.io/Rollout/abort`, `argoproj.io/Rollout/retry`, `batch/CronJob/trigger`, `core/Pod/evict`, `core/Node/cordon`, `core/Node/uncordon`, `core/Node/drain`, Flux suspend/resume/reconcile, and Kueue Workload stop/resume actions return `"facts": {}`) |
 
 ### Wire Shape
 
@@ -289,6 +292,7 @@ Response objects are additive-only and response enums on the wire (including err
 
 | Action ID | Object and Write | Guard | Evidence and Observe | No-op and Outcome |
 | --- | --- | --- | --- | --- |
+| `core/Service/set-selector-label` | Merge patch one existing `spec.selector` key on an internal ClusterIP Service | UID and RV. Refresh the preview if Service spec, destination Deployment UID or either Ready Pod set changes. | No observe. Recheck the Deployment, ReplicaSet ownership and declared ports as the caller before dispatch. | Same value yields `noop`. `applied` confirms only the stored selector. |
 | `apps/Deployment/scale` | PATCH Deployment `spec.replicas` | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop` (no write). Verified stored count -> `200 applied`. |
 | `apps/StatefulSet/scale` | PATCH StatefulSet `spec.replicas` | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |
 | `argoproj.io/Rollout/scale` | PATCH Rollout `spec.replicas` (discovered served Rollout GVR; missing CRD returns `409 api_version_unavailable`) | Fresh UID + RV merge patch; at most one guarded retry per the 409 rule above. | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |

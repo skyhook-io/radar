@@ -21,66 +21,65 @@ const (
 
 // Stable v1 reviewable resource-action identifiers.
 const (
-	ActionDaemonSetRestart              ActionID = "apps/DaemonSet/restart"
-	ActionDaemonSetRollback             ActionID = "apps/DaemonSet/rollback"
-	ActionDaemonSetSetImages            ActionID = "apps/DaemonSet/set-images"
-	ActionDeploymentPause               ActionID = "apps/Deployment/pause"
-	ActionDeploymentRestart             ActionID = "apps/Deployment/restart"
-	ActionDeploymentResume              ActionID = "apps/Deployment/resume"
-	ActionDeploymentRollback            ActionID = "apps/Deployment/rollback"
-	ActionDeploymentScale               ActionID = "apps/Deployment/scale"
-	ActionDeploymentSetImages           ActionID = "apps/Deployment/set-images"
-	ActionDeploymentSetPodTemplateLabel ActionID = "apps/Deployment/set-pod-template-label"
-	ActionStatefulSetRestart            ActionID = "apps/StatefulSet/restart"
-	ActionStatefulSetRollback           ActionID = "apps/StatefulSet/rollback"
-	ActionStatefulSetScale              ActionID = "apps/StatefulSet/scale"
-	ActionStatefulSetSetImages          ActionID = "apps/StatefulSet/set-images"
-	ActionRolloutAbort                  ActionID = "argoproj.io/Rollout/abort"
-	ActionRolloutRestart                ActionID = "argoproj.io/Rollout/restart"
-	ActionRolloutRetry                  ActionID = "argoproj.io/Rollout/retry"
-	ActionRolloutRollback               ActionID = "argoproj.io/Rollout/rollback"
-	ActionRolloutScale                  ActionID = "argoproj.io/Rollout/scale"
-	ActionWorkflowStop                  ActionID = "argoproj.io/Workflow/stop"
-	ActionCronJobResume                 ActionID = "batch/CronJob/resume"
-	ActionCronJobSuspend                ActionID = "batch/CronJob/suspend"
-	ActionCronJobTrigger                ActionID = "batch/CronJob/trigger"
-	ActionNodeCordon                    ActionID = "core/Node/cordon"
-	ActionNodeDrain                     ActionID = "core/Node/drain"
-	ActionNodeUncordon                  ActionID = "core/Node/uncordon"
-	ActionPodEvict                      ActionID = "core/Pod/evict"
-	ActionServiceSetSelectorLabel       ActionID = "core/Service/set-selector-label"
-	ActionFluxHelmReleaseReconcile      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
-	ActionFluxHelmReleaseResume         ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
-	ActionFluxHelmReleaseSuspend        ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
-	ActionKueueWorkloadResume           ActionID = "kueue.x-k8s.io/Workload/resume"
-	ActionKueueWorkloadStop             ActionID = "kueue.x-k8s.io/Workload/stop"
-	ActionFluxKustomizationReconcile    ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
-	ActionFluxKustomizationResume       ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/resume"
-	ActionFluxKustomizationSuspend      ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/suspend"
-	ActionFluxAlertResume               ActionID = "notification.toolkit.fluxcd.io/Alert/resume"
-	ActionFluxAlertSuspend              ActionID = "notification.toolkit.fluxcd.io/Alert/suspend"
-	ActionFluxBucketReconcile           ActionID = "source.toolkit.fluxcd.io/Bucket/reconcile"
-	ActionFluxBucketResume              ActionID = "source.toolkit.fluxcd.io/Bucket/resume"
-	ActionFluxBucketSuspend             ActionID = "source.toolkit.fluxcd.io/Bucket/suspend"
-	ActionFluxGitRepositoryReconcile    ActionID = "source.toolkit.fluxcd.io/GitRepository/reconcile"
-	ActionFluxGitRepositoryResume       ActionID = "source.toolkit.fluxcd.io/GitRepository/resume"
-	ActionFluxGitRepositorySuspend      ActionID = "source.toolkit.fluxcd.io/GitRepository/suspend"
-	ActionFluxHelmChartReconcile        ActionID = "source.toolkit.fluxcd.io/HelmChart/reconcile"
-	ActionFluxHelmChartResume           ActionID = "source.toolkit.fluxcd.io/HelmChart/resume"
-	ActionFluxHelmChartSuspend          ActionID = "source.toolkit.fluxcd.io/HelmChart/suspend"
-	ActionFluxHelmRepositoryReconcile   ActionID = "source.toolkit.fluxcd.io/HelmRepository/reconcile"
-	ActionFluxHelmRepositoryResume      ActionID = "source.toolkit.fluxcd.io/HelmRepository/resume"
-	ActionFluxHelmRepositorySuspend     ActionID = "source.toolkit.fluxcd.io/HelmRepository/suspend"
-	ActionFluxOCIRepositoryReconcile    ActionID = "source.toolkit.fluxcd.io/OCIRepository/reconcile"
-	ActionFluxOCIRepositoryResume       ActionID = "source.toolkit.fluxcd.io/OCIRepository/resume"
-	ActionFluxOCIRepositorySuspend      ActionID = "source.toolkit.fluxcd.io/OCIRepository/suspend"
+	ActionDaemonSetRestart            ActionID = "apps/DaemonSet/restart"
+	ActionDaemonSetRollback           ActionID = "apps/DaemonSet/rollback"
+	ActionDaemonSetSetImages          ActionID = "apps/DaemonSet/set-images"
+	ActionDeploymentPause             ActionID = "apps/Deployment/pause"
+	ActionDeploymentRestart           ActionID = "apps/Deployment/restart"
+	ActionDeploymentResume            ActionID = "apps/Deployment/resume"
+	ActionDeploymentRollback          ActionID = "apps/Deployment/rollback"
+	ActionDeploymentScale             ActionID = "apps/Deployment/scale"
+	ActionDeploymentSetImages         ActionID = "apps/Deployment/set-images"
+	ActionStatefulSetRestart          ActionID = "apps/StatefulSet/restart"
+	ActionStatefulSetRollback         ActionID = "apps/StatefulSet/rollback"
+	ActionStatefulSetScale            ActionID = "apps/StatefulSet/scale"
+	ActionStatefulSetSetImages        ActionID = "apps/StatefulSet/set-images"
+	ActionRolloutAbort                ActionID = "argoproj.io/Rollout/abort"
+	ActionRolloutRestart              ActionID = "argoproj.io/Rollout/restart"
+	ActionRolloutRetry                ActionID = "argoproj.io/Rollout/retry"
+	ActionRolloutRollback             ActionID = "argoproj.io/Rollout/rollback"
+	ActionRolloutScale                ActionID = "argoproj.io/Rollout/scale"
+	ActionWorkflowStop                ActionID = "argoproj.io/Workflow/stop"
+	ActionCronJobResume               ActionID = "batch/CronJob/resume"
+	ActionCronJobSuspend              ActionID = "batch/CronJob/suspend"
+	ActionCronJobTrigger              ActionID = "batch/CronJob/trigger"
+	ActionNodeCordon                  ActionID = "core/Node/cordon"
+	ActionNodeDrain                   ActionID = "core/Node/drain"
+	ActionNodeUncordon                ActionID = "core/Node/uncordon"
+	ActionPodEvict                    ActionID = "core/Pod/evict"
+	ActionServiceSetSelectorLabel     ActionID = "core/Service/set-selector-label"
+	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
+	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
+	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionKueueWorkloadResume         ActionID = "kueue.x-k8s.io/Workload/resume"
+	ActionKueueWorkloadStop           ActionID = "kueue.x-k8s.io/Workload/stop"
+	ActionFluxKustomizationReconcile  ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
+	ActionFluxKustomizationResume     ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/resume"
+	ActionFluxKustomizationSuspend    ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/suspend"
+	ActionFluxAlertResume             ActionID = "notification.toolkit.fluxcd.io/Alert/resume"
+	ActionFluxAlertSuspend            ActionID = "notification.toolkit.fluxcd.io/Alert/suspend"
+	ActionFluxBucketReconcile         ActionID = "source.toolkit.fluxcd.io/Bucket/reconcile"
+	ActionFluxBucketResume            ActionID = "source.toolkit.fluxcd.io/Bucket/resume"
+	ActionFluxBucketSuspend           ActionID = "source.toolkit.fluxcd.io/Bucket/suspend"
+	ActionFluxGitRepositoryReconcile  ActionID = "source.toolkit.fluxcd.io/GitRepository/reconcile"
+	ActionFluxGitRepositoryResume     ActionID = "source.toolkit.fluxcd.io/GitRepository/resume"
+	ActionFluxGitRepositorySuspend    ActionID = "source.toolkit.fluxcd.io/GitRepository/suspend"
+	ActionFluxHelmChartReconcile      ActionID = "source.toolkit.fluxcd.io/HelmChart/reconcile"
+	ActionFluxHelmChartResume         ActionID = "source.toolkit.fluxcd.io/HelmChart/resume"
+	ActionFluxHelmChartSuspend        ActionID = "source.toolkit.fluxcd.io/HelmChart/suspend"
+	ActionFluxHelmRepositoryReconcile ActionID = "source.toolkit.fluxcd.io/HelmRepository/reconcile"
+	ActionFluxHelmRepositoryResume    ActionID = "source.toolkit.fluxcd.io/HelmRepository/resume"
+	ActionFluxHelmRepositorySuspend   ActionID = "source.toolkit.fluxcd.io/HelmRepository/suspend"
+	ActionFluxOCIRepositoryReconcile  ActionID = "source.toolkit.fluxcd.io/OCIRepository/reconcile"
+	ActionFluxOCIRepositoryResume     ActionID = "source.toolkit.fluxcd.io/OCIRepository/resume"
+	ActionFluxOCIRepositorySuspend    ActionID = "source.toolkit.fluxcd.io/OCIRepository/suspend"
 )
 
 type parameterSchemaKind uint8
 
 const (
 	paramSchemaEmpty parameterSchemaKind = iota
-	paramSchemaLabel
+	paramSchemaServiceSelector
 	paramSchemaScale
 	paramSchemaRollback
 	paramSchemaSetImages
@@ -119,7 +118,6 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionDeploymentRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionDeploymentSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
-	{id: ActionDeploymentSetPodTemplateLabel, actionVersion: 1, family: FamilyRouting, scope: ScopeNamespaced, schema: paramSchemaLabel, observe: false},
 	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionStatefulSetRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
@@ -137,7 +135,7 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionNodeDrain, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaDrain, observe: false},
 	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionServiceSetSelectorLabel, actionVersion: 1, family: FamilyRouting, scope: ScopeNamespaced, schema: paramSchemaLabel, observe: false},
+	{id: ActionServiceSetSelectorLabel, actionVersion: 1, family: FamilyRouting, scope: ScopeNamespaced, schema: paramSchemaServiceSelector, observe: false},
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -209,10 +207,15 @@ func LookupCatalogEntry(id ActionID) (CatalogEntry, bool) {
 
 func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 	switch kind {
-	case paramSchemaLabel:
+	case paramSchemaServiceSelector:
 		return map[string]any{
-			"type": "object", "properties": map[string]any{"key": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}},
-			"required": []string{"key", "value"}, "additionalProperties": false,
+			"type": "object", "additionalProperties": false,
+			"required": []string{"key", "value", "deployment"},
+			"properties": map[string]any{
+				"key":        map[string]any{"type": "string", "minLength": 1, "maxLength": 317, "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported."},
+				"value":      map[string]any{"type": "string", "maxLength": 63, "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$"},
+				"deployment": map[string]any{"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "description": "Intended destination Deployment in the Service namespace."},
+			},
 		}
 	case paramSchemaScale:
 		return map[string]any{

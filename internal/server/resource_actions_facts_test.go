@@ -620,13 +620,12 @@ func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
 
 func TestRoutingPreviewReadsGitOpsOwnership(t *testing.T) {
 	engine := resourceactions.NewDefaultEngine()
-	for _, id := range []pkgactions.ActionID{pkgactions.ActionDeploymentSetPodTemplateLabel, pkgactions.ActionServiceSetSelectorLabel} {
-		def, ok := engine.Lookup(id)
-		if !ok {
-			t.Fatal(id)
-		}
-		if scope := previewFactsScope(def); !scope.GitOps || scope.Autoscaler {
-			t.Errorf("%s has incorrect ownership scope %+v", id, scope)
-		}
+	id := pkgactions.ActionServiceSetSelectorLabel
+	def, ok := engine.Lookup(id)
+	if !ok {
+		t.Fatal(id)
+	}
+	if scope := previewFactsScope(def); !scope.GitOps || scope.Autoscaler {
+		t.Errorf("%s has incorrect ownership scope %+v", id, scope)
 	}
 }

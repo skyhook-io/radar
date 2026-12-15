@@ -29,7 +29,6 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		pkgactions.ActionRolloutScale:
 		return facts.Scope{Autoscaler: true, GitOps: true}
 	case pkgactions.ActionServiceSetSelectorLabel,
-		pkgactions.ActionDeploymentSetPodTemplateLabel,
 		pkgactions.ActionDeploymentRestart,
 		pkgactions.ActionStatefulSetRestart,
 		pkgactions.ActionDaemonSetRestart,
