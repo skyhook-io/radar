@@ -1,4 +1,5 @@
 export { TopologyGraph } from './TopologyGraph'
+export { HorizontalWheelPan, resolveHorizontalWheelDelta } from './HorizontalWheelPan'
 export { K8sResourceNode, NODE_DIMENSIONS, DEFAULT_NODE_DIMENSIONS } from './K8sResourceNode'
 export { GroupNode } from './GroupNode'
 export { TopologySearch } from './TopologySearch'

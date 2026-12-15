@@ -25,6 +25,7 @@ import { AlertTriangle, ChevronsDownUp, ChevronsUpDown, Info, Layers, LayoutGrid
 import { PaneLoader } from '../ui/PaneLoader'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TopologyOverlayBar } from './TopologyOverlayBar'
+import { HorizontalWheelPan } from './HorizontalWheelPan'
 import { Tooltip } from '../ui/Tooltip'
 import { GraphExportButton } from './GraphExportButton'
 import { describeTopologyNode } from './topology-export'
@@ -1324,6 +1325,7 @@ export function TopologyGraph({
         proOptions={{ hideAttribution: true }}
         onlyRenderVisibleElements={!isExporting}
       >
+        <HorizontalWheelPan />
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#334155" />
         {/* Bottom-left controls. Two distinct pills with a gap rather than one
             long strip: a viewport group (zoom/fit/export/pause) and, only when

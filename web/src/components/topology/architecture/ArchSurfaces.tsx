@@ -14,7 +14,7 @@ import {
 } from '@xyflow/react'
 import { clsx } from 'clsx'
 import { ChevronRight, Maximize2, Pause, Play, ZoomIn } from 'lucide-react'
-import { GraphExportButton, PaneLoader, Tooltip } from '@skyhook-io/k8s-ui'
+import { GraphExportButton, HorizontalWheelPan, PaneLoader, Tooltip } from '@skyhook-io/k8s-ui'
 import type { ArchLensOverlay } from '../architectureModel'
 import type { ArchDomain, ArchDomainEdge, ArchEdge, ArchNode } from '../architectureTypes'
 import {
@@ -339,6 +339,7 @@ export function SystemMapSurface({
         proOptions={{ hideAttribution: true }}
         className="bg-theme-base"
       >
+        <HorizontalWheelPan />
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
@@ -899,6 +900,7 @@ export function ArchitectureGraphSurface({
         proOptions={{ hideAttribution: true }}
         className="bg-theme-base"
       >
+        <HorizontalWheelPan />
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
