@@ -34,7 +34,7 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                 // Stripe webhook secrets
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),             // JWTs
 	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40})`), // AWS secret access keys
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)\\?["']?[ \t]*[=:][ \t]*)` + keyedValue),   // password=, password: values
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)\\?["']?[ \t]*[=:]\s*)` + keyedValue),      // password=, password: values
 	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                   // htpasswd/crypt hashes (basicAuth users)
 }
 
@@ -50,19 +50,20 @@ var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PAS
 // redaction marker, a number array), a quoted string, a JSON-escaped quoted
 // string with its doubled escapes, or a bare token. A quoted value must hold
 // more than separators: `DB_PASS=","next"` is a key at the end of one JSON
-// string, not a value. A bare token ends at , ; } ] only when one is followed
-// by whitespace, a quote, a backslash, another of them or the end, so it
-// stops at the end of a JSON or flow-YAML value but keeps punctuation inside
-// a password. Escapes other than \n, \r and \t stay inside a bare token so
-// an escaped quote can't end it early.
+// string, not a value. A bare token ends at , ; } ] or a quote only when one
+// is followed by whitespace, a quote, a backslash, another of them or the
+// end, so it stops at the end of a JSON or flow-YAML value but keeps
+// punctuation inside a password, and an unclosed quote still redacts.
+// Escapes other than \n, \r and \t stay inside a bare token so an escaped
+// quote can't end it early.
 const keyedValue = `(` +
 	`\[(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)+\s*\]` +
 	`|\[[^\[\]\n"]*\][^\s"'\\,;}\]]*` +
 	`|"(?:[^"\\\n]|\\.)*(?:[^"\\\n\s,}\]]|\\.)(?:[^"\\\n]|\\.)*"` +
 	`|'(?:[^'\\\n]|\\.)*(?:[^'\\\n\s,}\]]|\\.)(?:[^'\\\n]|\\.)*'` +
 	`|\\"(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*(?:[^"\\\n\s,}\]]|\\\\(?:\\"|\\\\|[^\\"\n]))(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*\\"` +
-	`|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s]|[,;}\]](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))` +
-	`(?:[^\s"'\\,;}\]]|\\[^nrt\s]|[,;}\]](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))*` +
+	`|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s]|[,;}\]"'](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))` +
+	`(?:[^\s"'\\,;}\]]|\\[^nrt\s]|[,;}\]"'](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))*` +
 	`)`
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
@@ -164,7 +165,7 @@ func redactValue(prefix, value string) string {
 		return quote + value + quote
 	}
 	if quote == "" {
-		if key, ok := strings.CutSuffix(strings.TrimRight(prefix, " \t"), ":"); ok {
+		if key, ok := strings.CutSuffix(strings.TrimRight(prefix, " \t\r\n"), ":"); ok {
 			key = strings.TrimRight(key, " \t")
 			if strings.HasSuffix(key, `\"`) {
 				quote = `\"`

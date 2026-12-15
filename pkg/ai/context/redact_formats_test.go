@@ -43,6 +43,9 @@ func TestRedactSecretsFormats(t *testing.T) {
 		{"password with a comma", "password=p@ss,word123", "word123", "password="},
 		{"password with a brace", "password=abc}defghi", "defghi", "password="},
 		{"env pass with a semicolon", "DB_PASS=hun;ter2 ok", "ter2", " ok"},
+		{"unclosed quote", `ERROR password="supersecret123`, "supersecret123", "ERROR password="},
+		{"quote inside password", "password=super'secret123 ok", "secret123", " ok"},
+		{"password on the next line", "password:\n  supersecret123", "supersecret123", "password:"},
 		{"pem header then long word", "The header -----BEGIN RSA PRIVATE KEY----- describesTheLongTechnicalWord here", "BEGIN RSA", "describesTheLongTechnicalWord here"},
 		{"pem body with token-like line", "-----BEGIN PRIVATE KEY-----\nAKIAIOSFODNN7EXAMPLEABCDEFGHIJKL\nshortTailLine==\n-----END PRIVATE KEY-----\nnext", "shortTailLine", "next"},
 	} {
@@ -109,6 +112,8 @@ func TestRedactSecretsKeepsJSONValid(t *testing.T) {
 		`{"log":"password=","next":"ok"}`,
 		`{"log":"password=", "next":"ok"}`,
 		`{"a":{"password":1234},"next":"ok"}`,
+		`{"log":"password=abc\"hunter2","next":"ok"}`,
+		"{\n  \"password\":\n    \"hunter2\",\n  \"next\": \"ok\"\n}",
 		`{"password":[[1234,5],6],"next":"ok"}`,
 		`{"log":"{\"password\":\"a\\\"hunter2\"}","next":"ok"}`,
 	} {
