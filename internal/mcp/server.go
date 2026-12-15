@@ -38,6 +38,7 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	)
 
 	server.AddReceivingMiddleware(recoverMiddleware)
+	server.AddReceivingMiddleware(impersonationErrorCodes)
 
 	// Repair recognisable argument-name mistakes before schema validation, and
 	// report the accepted argument names when validation still fails. Every tool

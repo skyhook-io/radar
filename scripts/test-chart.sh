@@ -546,6 +546,93 @@ render "string false must not enable integration write collections" $CLOUD --set
 assert_not_contains 'name: radar-owner-access-argocd$'                 "disabled collections have no write grant"
 echo
 
+# Constrained impersonation: no template may render the plain impersonate
+# verb, which Kubernetes falls back to and which bypasses the ceiling.
+CONSTRAINED_ALL=(--set auth.impersonation.mode=constrained
+  --set 'auth.impersonation.grants.all.allow={operate,edit,shell,secrets}' --set 'auth.impersonation.grants.all.namespaces={shop}'
+  --set 'auth.impersonation.grants.platform.allow={nodes,node-debug}')
+render "constrained, every capability, sign-in" -n radar --set auth.mode=oidc "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+assert_contains 'impersonate:user-info'                                "identity rule rendered"
+echo
+
+render "constrained, every capability, cloud with rbac.namespaces" -n radar $CLOUD --set cloud.defaultRbac.nodeOps=false --set 'rbac.namespaces={shop,argocd,default}' "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+echo
+
+echo "  Case: constrained guards also hold when schema validation is skipped"
+if OUT=$(helm template radar "$CHART_DIR" --skip-schema-validation --set auth.mode=proxy \
+    --set auth.impersonation.mode=constrained --set 'auth.impersonation.grants.x.allow={everything}' \
+    --set 'auth.impersonation.grants.x.namespaces={shop}' 2>&1); then
+  fail "unknown capability rendered"
+else
+  assert_contains 'unknown capability "everything"'                    "unknown capability refused"
+fi
+if OUT=$(helm template radar "$CHART_DIR" --skip-schema-validation --set auth.mode=proxy \
+    --set auth.impersonation.mode=constrained --set 'auth.impersonation.grants={operate}' 2>&1); then
+  fail "grants as a list rendered"
+else
+  assert_contains 'grants must be a map of named grants'               "grants as a list refused"
+fi
+echo
+
+# Edit's CRD groups come from files/impersonation-ceiling.yaml's collections
+# table, written by hand beside templates/clusterrole.yaml. A collection added
+# to Radar's role but not to the table leaves edit unable to change its kinds.
+# Read-only groups Radar reads but nobody edits through Radar are listed here.
+echo "  Case: constrained edit covers every CRD group Radar reads"
+CRD_KEYS=()
+while IFS= read -r key; do
+  [[ "$key" == "all" ]] || CRD_KEYS+=("$key")
+done < <(yq '.rbac.crdGroups | keys | .[]' "$CHART_DIR/values.yaml")
+BUILTIN=$(yq '.builtinGroups[]' "$CHART_DIR/files/impersonation-ceiling.yaml")
+READ_ONLY_GROUPS="metrics.k8s.io visibility.kueue.x-k8s.io operator.victoriametrics.com"
+# Compares the CRD groups of Radar's role and of edit, for a constrained
+# render with the given --set flags. "missing" prints the groups in Radar's
+# role that edit lacks, "extra" the groups in edit that Radar's role lacks.
+edit_group_gaps() {
+  local mode=$1 out role_groups edit_groups from into group
+  shift
+  out=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "$@")
+  role_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  edit_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  if [[ "$mode" == "missing" ]]; then from=$role_groups into=$edit_groups; else from=$edit_groups into=$role_groups; fi
+  while IFS= read -r group; do
+    [[ -z "$group" || "$group" == "*" ]] && continue
+    grep -qxF -- "$group" <<< "$BUILTIN" && continue
+    [[ " $READ_ONLY_GROUPS " == *" $group "* ]] && continue
+    grep -qxF -- "$group" <<< "$into" || printf ' %s' "$group"
+  done <<< "$from"
+}
+CRD_ON=()
+CRD_OFF=()
+for key in "${CRD_KEYS[@]}"; do
+  CRD_ON+=(--set "rbac.crdGroups.$key=true")
+  CRD_OFF+=(--set "rbac.crdGroups.$key=false")
+done
+MISSING=$(edit_group_gaps missing "${CRD_ON[@]}")
+if [[ -z "$MISSING" ]]; then pass "every CRD group in Radar's role is in edit"
+else fail "add to collections in files/impersonation-ceiling.yaml (or READ_ONLY_GROUPS):$MISSING"; fi
+echo
+
+# With every collection on, a group listed under the wrong collection still
+# reaches edit. With one collection on, edit must hold that collection's
+# groups and no group Radar's role doesn't read.
+echo "  Case: each collection on alone puts its CRD groups, and no others, in edit"
+MISSING=""
+EXTRA=""
+for key in "${CRD_KEYS[@]}"; do
+  GAPS=$(edit_group_gaps missing "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
+  [[ -z "$GAPS" ]] || MISSING+=" $key:$GAPS"
+  GAPS=$(edit_group_gaps extra "${CRD_OFF[@]}" --set "rbac.crdGroups.$key=true")
+  [[ -z "$GAPS" ]] || EXTRA+=" $key:$GAPS"
+done
+if [[ -z "$MISSING" ]]; then pass "each collection's CRD groups are in edit when it is the only one on"
+else fail "list under the right collection in files/impersonation-ceiling.yaml:$MISSING"; fi
+if [[ -z "$EXTRA" ]]; then pass "edit holds no other collection's CRD groups when one collection is on"
+else fail "remove from the wrong collection in files/impersonation-ceiling.yaml:$EXTRA"; fi
+echo
+
 if [[ $FAIL -eq 0 ]]; then
   echo "All chart template tests passed."
   exit 0

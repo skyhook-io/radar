@@ -480,6 +480,12 @@ spec:
               value: "/tmp/helm/config"
             - name: HELM_DATA_HOME
               value: "/tmp/helm/data"
+            {{- if include "radar.constrainedImpersonation" . | eq "true" }}
+            {{- /* An env var, not a flag: older images exit on an unknown flag.
+                   Unset means legacy, so legacy installs render as before. */}}
+            - name: RADAR_IMPERSONATION_MODE
+              value: "constrained"
+            {{- end }}
             {{- if .Values.cloud.enabled }}
             # Signals cloud-mode to the Radar binary: forces --auth-mode=proxy,
             # accepts forwarded identity headers from the tunnel, disables

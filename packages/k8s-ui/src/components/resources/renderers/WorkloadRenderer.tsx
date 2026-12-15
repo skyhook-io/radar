@@ -44,6 +44,8 @@ interface WorkloadRendererProps {
   onViewPods?: () => void
   onScale?: (replicas: number) => Promise<void>
   isScalePending?: boolean
+  /** Why Scale is disabled when Radar itself may not scale this workload (constrained impersonation). */
+  scaleDeniedReason?: string
   resourceActionAdapter?: ResourceActionClientAdapter
   scaleBlockedBy?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -139,7 +141,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, scaleDeniedReason, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -158,9 +160,9 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
-    : scaleUnknown
+    : scaleDeniedReason ?? (scaleUnknown
       ? (resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…")
-      : undefined
+      : undefined)
   const isScalable = isScalableKind && hasScaleAction && !scaleDisabledReason
 
   // Scale dialog state
@@ -382,7 +384,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
                 <button
                   type="button"
                   disabled
-                  aria-label={scaleDisabledReason}
+                  aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded-md cursor-not-allowed"
                 >
                   <Scale className="w-3 h-3" />
