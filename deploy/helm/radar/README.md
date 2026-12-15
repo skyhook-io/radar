@@ -781,13 +781,27 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 |---|---|---|
 | read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
 | `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, Kueue Workload stop and resume, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces as any ServiceAccount there (pod template patches, Jobs, Workflows). Network-trace probes go through the service and pod proxy and can reach any HTTP endpoint in the namespace. In Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
-| `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on | Creating objects, including Pods with any ServiceAccount there |
+| `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on, except the [kinds that can hold credentials](#kinds-that-can-hold-credentials) | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
-| `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Off unless granted | Reads every Secret the person can read there |
+| `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. Also reading the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
 | `nodes` | Cordon, uncordon and drain. Cluster-wide: list no namespaces | Can disrupt the cluster |
 | `node-debug` | Node debug pods, which Radar creates in `default`. Cluster-wide: list no namespaces | Root on every node |
 
 Helm install, upgrade, rollback and uninstall need `edit` and `secrets` in the same namespace: Helm stores releases in Secrets, so the chart adds create, update and delete on Secrets (`<release>-ceiling-helm`) where both meet. That can create Secrets of any type, including ServiceAccount token Secrets, which gives no more than `edit` already does. Charts that create ServiceAccounts or RBAC are refused: neither is in the catalogue. Destroying a CloudNativePG instance deletes or detaches its PVCs, so it needs `edit`. Port-forward stays off in constrained mode.
+
+<a id="kinds-that-can-hold-credentials"></a>
+Some custom resources can hold a password, token or key in their own spec, so the ceiling treats them like Secrets. Reading one needs `secrets`. Creating, changing or deleting one needs `edit` and `secrets` in the same namespace, through the same `<release>-ceiling-helm` role. `edit` alone reaches none of them. Each is covered only while its `rbac.crdGroups` collection is on:
+
+| Collection | Kinds that need `secrets` | Kinds `edit` covers in the same API group |
+|---|---|---|
+| `metallb` | `bgppeers` (`metallb.io`) | `ipaddresspools`, `l2advertisements`, `bgpadvertisements`, `configurationstates` |
+| `kagent` | `remotemcpservers`, `modelconfigs`, `harnesses`, `sandboxtemplates` (`api.kagent.dev`) | `agents`, `agenttemplates`, `modelproviderconfigs`, `egresspolicies` |
+| `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
+| `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
+| `clickhouse` | `clickhouseinstallations`, `clickhouseinstallationtemplates`, `clickhouseoperatorconfigurations` (`clickhouse.altinity.com`) | `clickhousebackups`, `clickhousebackupschedules`, `clickhouserestores` |
+| `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
+
+In these API groups `edit` covers only the kinds in the last column, not every kind in the group: Kubernetes RBAC can't allow a whole group and leave one kind out. A kind in neither column, such as a MetalLB `Community`, can't be changed through Radar in constrained mode unless you add it with `extraRules`, which apply in every namespace. Their subresources, such as `/status`, are left out too. `clustergenerators` is cluster-scoped, so a grant in a namespace doesn't reach it. The other API groups of these collections, such as `external-secrets.io`, are covered by `edit` as a whole.
 
 The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `replicationcontrollers`, `services`; `deployments`, `daemonsets`, `replicasets`, `statefulsets` (apps); `horizontalpodautoscalers` (autoscaling); `jobs`, `cronjobs` (batch); `poddisruptionbudgets` (policy); `ingresses`, `networkpolicies` (networking.k8s.io). RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy access are never in it, and neither are built-in groups a collection names (`resource.k8s.io`, `apiregistration.k8s.io`).
 
@@ -805,6 +819,7 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | Terminals, pod debug | `shell` | Same |
 | Cordon, drain | `nodes` | Same |
 | Node debug | `node-debug` | Same |
+| YAML edit, apply, delete of a [kind that can hold credentials](#kinds-that-can-hold-credentials) | `edit` + `secrets` | Refused, naming what is missing |
 | Secret detail page and YAML | `secrets` | Values hidden, with the reason |
 | Pod environment values from Secrets | `secrets` | Secret and key shown, not the value |
 | Helm values, status, history | `secrets` | The Helm list comes from object labels, as [without access to Secrets](../../../docs/helm.md#without-access-to-secrets) |
@@ -852,7 +867,7 @@ subjects:
     namespace: radar            # Radar's namespace
 ```
 
-A Kyverno generate rule or your namespace provisioning can create it. `-edit` already includes everything in `-operate`; for Helm bind `-edit`, `-secrets` and `-helm`.
+A Kyverno generate rule or your namespace provisioning can create it. `-edit` already includes everything in `-operate`; for Helm, or to change the kinds that can hold credentials, bind `-edit`, `-secrets` and `-helm`.
 
 #### What the chart renders
 
@@ -861,6 +876,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`). The rule data, with the code each entry comes from, is in [`files/impersonation-ceiling.yaml`](files/impersonation-ceiling.yaml).
 - One ClusterRole per capability: `-operate`, `-edit`, `-shell`, `-secrets`, `-helm`, `-nodes` and `-node-debug`.
 - One RoleBinding per namespace and capability, however many grants list it. A namespace with `edit` gets no `-operate` binding; one with `edit` and `secrets` also gets `-helm`.
+- `-secrets` also holds get and list on the [kinds that can hold credentials](#kinds-that-can-hold-credentials), and `-helm` their writes.
 - `nodes`: a ClusterRoleBinding to `-nodes`.
 - `node-debug`: a RoleBinding to `-node-debug` in `default`, where Radar creates node debug pods.
 - Every write rule also allows `get` on the same types: Radar reads an object before it changes or deletes it.

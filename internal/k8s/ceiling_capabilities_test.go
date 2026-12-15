@@ -4,10 +4,15 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	authv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 type chartCeilingRule struct {
@@ -23,9 +28,27 @@ type chartCeiling struct {
 		Cluster    []chartCeilingRule `json:"cluster"`
 		Namespaced []chartCeilingRule `json:"namespaced"`
 	} `json:"read"`
-	Capabilities  map[string][]chartCeilingRule `json:"capabilities"`
-	Catalogue     []string                      `json:"catalogue"`
-	BuiltinGroups []string                      `json:"builtinGroups"`
+	Capabilities    map[string][]chartCeilingRule `json:"capabilities"`
+	Catalogue       []string                      `json:"catalogue"`
+	Collections     map[string][]string           `json:"collections"`
+	CredentialKinds map[string]struct {
+		Credential []string `json:"credential"`
+		Other      []string `json:"other"`
+	} `json:"credentialKinds"`
+	BuiltinGroups []string `json:"builtinGroups"`
+}
+
+func readChartCeiling(t *testing.T) chartCeiling {
+	t.Helper()
+	raw, err := os.ReadFile("../../deploy/helm/radar/files/impersonation-ceiling.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chart chartCeiling
+	if err := yaml.Unmarshal(raw, &chart); err != nil {
+		t.Fatal(err)
+	}
+	return chart
 }
 
 type ceilingTuple struct {
@@ -46,14 +69,7 @@ func ceilingTuples(capability Capability, groups, resources, verbs []string, int
 // The Go table names the capability a refused request needs; the chart
 // grants it. When they drift, Radar names the wrong fix.
 func TestCeilingCapabilitiesMatchChart(t *testing.T) {
-	raw, err := os.ReadFile("../../deploy/helm/radar/files/impersonation-ceiling.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var chart chartCeiling
-	if err := yaml.Unmarshal(raw, &chart); err != nil {
-		t.Fatal(err)
-	}
+	chart := readChartCeiling(t)
 	sections := map[string]Capability{"operate": CapabilityOperate, "shell": CapabilityShell, "secrets": CapabilitySecrets, "helm": capabilityHelm, "nodes": CapabilityNodes, "nodeDebug": CapabilityNodeDebug}
 	want := map[ceilingTuple]bool{}
 	for _, rules := range [][]chartCeilingRule{chart.Always, chart.Read.Cluster, chart.Read.Namespaced} {
@@ -95,6 +111,78 @@ func TestCeilingCapabilitiesMatchChart(t *testing.T) {
 	}
 }
 
+// The chart reads a kind that can hold credentials only with secrets, and
+// Radar's own list says which kinds those are. A kind in one and not the
+// other is either readable with edit alone or refused under the wrong name.
+func TestCeilingCredentialKindsMatchRadarList(t *testing.T) {
+	chart := readChartCeiling(t)
+	radar := topology.ExactAccessCRDResources()
+	radar[aicontext.TrivyGroup] = trivyCredentialResources
+	credential := func(group, resource string) bool {
+		return IsCredentialBearingDynamicGVR(schema.GroupVersionResource{Group: group, Resource: resource})
+	}
+	sorted := func(in []string) []string {
+		out := slices.Clone(in)
+		slices.Sort(out)
+		return out
+	}
+
+	for group, resources := range radar {
+		for _, r := range resources {
+			if !credential(group, r) {
+				t.Errorf("%s.%s is listed as holding credentials, but IsCredentialBearingDynamicGVR says it doesn't", r, group)
+			}
+		}
+		if !slices.Equal(sorted(resources), sorted(chart.CredentialKinds[group].Credential)) {
+			t.Errorf("%s: Radar's credential kinds are %v, the chart's credentialKinds has %v", group, sorted(resources), sorted(chart.CredentialKinds[group].Credential))
+		}
+	}
+	collected := map[string]bool{}
+	for _, groups := range chart.Collections {
+		for _, g := range groups {
+			collected[g] = true
+		}
+	}
+	for group, kinds := range chart.CredentialKinds {
+		if _, ok := radar[group]; !ok {
+			t.Errorf("the chart's credentialKinds has %s, which holds no kind in Radar's list", group)
+		}
+		if !collected[group] {
+			t.Errorf("the chart's credentialKinds has %s, which no collection lists, so its rules never render", group)
+		}
+		for _, r := range kinds.Other {
+			if credential(group, r) {
+				t.Errorf("the chart lets edit reach %s.%s, which can hold credentials", r, group)
+			}
+		}
+		if !slices.Equal(kinds.Other, ceilingCredentialGroupKinds[group]) {
+			t.Errorf("%s other kinds drifted:\nchart %v\nGo    %v", group, kinds.Other, ceilingCredentialGroupKinds[group])
+		}
+	}
+	for group := range ceilingCredentialGroupKinds {
+		if _, ok := chart.CredentialKinds[group]; !ok {
+			t.Errorf("ceilingCredentialGroupKinds has %s, which the chart's credentialKinds doesn't", group)
+		}
+	}
+
+	// Nothing else may reach them: no read or capability rule names one or
+	// covers its group with a wildcard.
+	rules := slices.Concat(chart.Always, chart.Read.Cluster, chart.Read.Namespaced)
+	for _, capability := range chart.Capabilities {
+		rules = append(rules, capability...)
+	}
+	for _, rule := range rules {
+		for _, group := range rule.Groups {
+			for _, r := range rule.Resources {
+				base, _, _ := strings.Cut(r, "/")
+				if _, credentialGroup := radar[group]; credential(group, base) || (credentialGroup || group == "*") && base == "*" {
+					t.Errorf("chart rule %v %v reaches a kind that can hold credentials; only credentialKinds may", rule.Groups, rule.Resources)
+				}
+			}
+		}
+	}
+}
+
 func TestCeilingNeedFor(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -129,6 +217,18 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"rbac write", authv1.ResourceAttributes{Verb: "create", Group: "rbac.authorization.k8s.io", Resource: "rolebindings", Namespace: "shop"}, "", false},
 		{"service account", authv1.ResourceAttributes{Verb: "create", Resource: "serviceaccounts", Namespace: "shop"}, "", false},
 		{"helm release secret patch", authv1.ResourceAttributes{Verb: "patch", Resource: "secrets", Namespace: "shop"}, "edit and secrets in shop", true},
+		{"BGP peer read", authv1.ResourceAttributes{Verb: "get", Group: "metallb.io", Resource: "bgppeers", Namespace: "metallb-system"}, "secrets in metallb-system", true},
+		{"BGP peer list", authv1.ResourceAttributes{Verb: "list", Group: "metallb.io", Resource: "bgppeers", Namespace: "metallb-system"}, "secrets in metallb-system", true},
+		{"BGP peer yaml apply", authv1.ResourceAttributes{Verb: "patch", Group: "metallb.io", Resource: "bgppeers", Namespace: "metallb-system"}, "edit and secrets in metallb-system", true},
+		{"BGP peer delete", authv1.ResourceAttributes{Verb: "delete", Group: "metallb.io", Resource: "bgppeers", Namespace: "metallb-system"}, "edit and secrets in metallb-system", true},
+		{"BGP peer status", authv1.ResourceAttributes{Verb: "patch", Group: "metallb.io", Resource: "bgppeers", Subresource: "status", Namespace: "metallb-system"}, "", false},
+		{"kagent model config read", authv1.ResourceAttributes{Verb: "get", Group: "api.kagent.dev", Resource: "modelconfigs", Namespace: "kagent"}, "secrets in kagent", true},
+		{"logging output yaml apply", authv1.ResourceAttributes{Verb: "update", Group: "logging.banzaicloud.io", Resource: "outputs", Namespace: "logging"}, "edit and secrets in logging", true},
+		{"exposed secret report read", authv1.ResourceAttributes{Verb: "get", Group: "aquasecurity.github.io", Resource: "exposedsecretreports", Namespace: "shop"}, "secrets in shop", true},
+		{"cluster-scoped credential kind write", authv1.ResourceAttributes{Verb: "patch", Group: "generators.external-secrets.io", Resource: "clustergenerators"}, "", false},
+		{"address pool yaml apply", authv1.ResourceAttributes{Verb: "patch", Group: "metallb.io", Resource: "ipaddresspools", Namespace: "metallb-system"}, "edit in metallb-system", true},
+		{"vulnerability report delete", authv1.ResourceAttributes{Verb: "delete", Group: "aquasecurity.github.io", Resource: "vulnerabilityreports", Namespace: "shop"}, "edit in shop", true},
+		{"kind edit doesn't name in a credential group", authv1.ResourceAttributes{Verb: "patch", Group: "metallb.io", Resource: "communities", Namespace: "metallb-system"}, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

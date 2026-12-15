@@ -362,7 +362,7 @@ tests:
       - documentIndex: 5
         contains:
           path: rules[-1:].apiGroups
-          content: api.kagent.dev
+          content: cert-manager.io
       - documentIndex: 5
         equal:
           path: rules[-1:].resources
@@ -390,6 +390,152 @@ tests:
           path: rules[-1:].apiGroups
           content: kustomize.toolkit.fluxcd.io
 
+  # Kinds that can hold credentials inline follow Secrets: secrets reads them,
+  # and only edit together with secrets writes them.
+  - it: edit names the other kinds of a group that has credential kinds, never "*" or the credential kinds
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 5
+        contains:
+          path: rules
+          content:
+            apiGroups: ["metallb.io"]
+            resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
+      - documentIndex: 5
+        contains:
+          path: rules
+          content:
+            apiGroups: ["api.kagent.dev"]
+            resources: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[-1:].apiGroups[*]
+          pattern: "^(metallb\\.io|api\\.kagent\\.dev|aquasecurity\\.github\\.io|clickhouse\\.altinity\\.com|generators\\.external-secrets\\.io|logging\\.banzaicloud\\.io)$"
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+
+  - it: no role but secrets and helm names a kind that can hold credentials
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes, node-debug]}
+    asserts:
+      - documentIndex: 0
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 4
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 6
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 9
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+      - documentIndex: 10
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+
+  - it: with edit alone, a namespace is bound to no role that reads BGPPeers or kagent ModelConfigs
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [edit], namespaces: [shop]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-edit, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: shop, any: true}
+        not: true
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: shop, any: true}
+        not: true
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(bgppeers|modelconfigs)$"
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[?(@.resources[0] == "*")].apiGroups[*]
+          pattern: "^(metallb\\.io|api\\.kagent\\.dev)$"
+
+  - it: with edit and secrets, a namespace can read and write BGPPeers and kagent ModelConfigs
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [edit, secrets], namespaces: [shop]}
+    asserts:
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: shop, any: true}
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-helm, namespace: shop, any: true}
+      - documentIndex: 7
+        contains:
+          path: rules
+          content: {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+      - documentIndex: 7
+        contains:
+          path: rules
+          content: {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+      - documentIndex: 8
+        contains:
+          path: rules
+          content: {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+
+  - it: with secrets alone, a namespace can read BGPPeers but is bound to no role that writes them
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.grants.a: {allow: [secrets], namespaces: [shop]}
+    asserts:
+      - hasDocuments:
+          count: 12
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, name: radar-ceiling-secrets, namespace: shop, any: true}
+      - documentIndex: 7
+        notMatchRegex:
+          path: rules[*].verbs[*]
+          pattern: ":(create|update|patch|delete|watch)$"
+
+  - it: leaves a credential group out of edit, secrets and helm when its collection is off
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.metallb: false
+    asserts:
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "^metallb\\.io$"
+      - documentIndex: 5
+        matchRegex:
+          path: rules[-6].apiGroups[0]
+          pattern: "^api\\.kagent\\.dev$"
+      - documentIndex: 7
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "^metallb\\.io$"
+      - documentIndex: 7
+        matchRegex:
+          path: rules[1].apiGroups[0]
+          pattern: "^api\\.kagent\\.dev$"
+      - documentIndex: 8
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "^metallb\\.io$"
+      - documentIndex: 8
+        matchRegex:
+          path: rules[1].apiGroups[0]
+          pattern: "^api\\.kagent\\.dev$"
+
   - it: shell, secrets, helm, nodes and node-debug hold only their own rules
     template: templates/clusterrole-impersonation.yaml
     asserts:
@@ -404,11 +550,23 @@ tests:
           path: rules
           value:
             - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
       - documentIndex: 8
         equal:
           path: rules
           value:
             - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
       - documentIndex: 9
         equal:
           path: rules

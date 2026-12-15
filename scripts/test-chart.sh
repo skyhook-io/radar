@@ -615,6 +615,42 @@ if [[ -z "$MISSING" ]]; then pass "every CRD group in Radar's role is in edit"
 else fail "add to collections in files/impersonation-ceiling.yaml (or READ_ONLY_GROUPS):$MISSING"; fi
 echo
 
+# In a group with kinds that can hold credentials (credentialKinds in
+# files/impersonation-ceiling.yaml) edit can't use "*": it names the other
+# kinds, and secrets and helm name the credential kinds. Every kind Radar's
+# role reads there must be in exactly one of the two, or edit either reaches
+# a credential kind or can't change a kind Radar shows. Where Radar's role
+# reads "*" itself (Trivy) there is no list to compare with.
+echo "  Case: constrained edit and secrets split the kinds of each credential group"
+OUT=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "${CRD_ON[@]}")
+kinds_of() {
+  yq "select(.kind == \"ClusterRole\" and .metadata.name == \"$1\") | .rules[] | select(.apiGroups != null and (.apiGroups | contains([\"$2\"]))) | .resources[]" <<< "$OUT" | sort -u
+}
+SPLIT_FAIL=""
+CREDENTIAL_GROUPS=$(yq '.credentialKinds | keys | .[]' "$CHART_DIR/files/impersonation-ceiling.yaml")
+[[ -n "$CREDENTIAL_GROUPS" ]] || SPLIT_FAIL+=" no-credentialKinds"
+while IFS= read -r group; do
+  [[ -z "$group" ]] && continue
+  ROLE_KINDS=$(kinds_of radar "$group")
+  EDIT_KINDS=$(kinds_of radar-ceiling-edit "$group")
+  SECRETS_KINDS=$(kinds_of radar-ceiling-secrets "$group")
+  HELM_KINDS=$(kinds_of radar-ceiling-helm "$group")
+  [[ -n "$EDIT_KINDS" && -n "$SECRETS_KINDS" ]] || SPLIT_FAIL+=" $group:not-rendered"
+  grep -qxF -- '*' <<< "$EDIT_KINDS" && SPLIT_FAIL+=" $group:edit-has-wildcard"
+  grep -qxF -- '*' <<< "$SECRETS_KINDS" && SPLIT_FAIL+=" $group:secrets-has-wildcard"
+  BOTH=$(comm -12 <(echo "$EDIT_KINDS") <(echo "$SECRETS_KINDS") | tr '\n' ',')
+  [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
+  [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
+  if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
+    UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | sort -u)
+    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$UNION") | tr -d '\t' | tr '\n' ',')
+    [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
+  fi
+done <<< "$CREDENTIAL_GROUPS"
+if [[ -z "$SPLIT_FAIL" ]]; then pass "each kind Radar reads in a credential group is in edit or in secrets, never both"
+else fail "fix credentialKinds in files/impersonation-ceiling.yaml:$SPLIT_FAIL"; fi
+echo
+
 # With every collection on, a group listed under the wrong collection still
 # reaches edit. With one collection on, edit must hold that collection's
 # groups and no group Radar's role doesn't read.

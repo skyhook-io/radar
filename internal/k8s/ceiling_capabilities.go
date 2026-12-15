@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	authv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
@@ -114,12 +115,26 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 }
 
 // ceilingCatalogue and ceilingBuiltinGroups mirror the chart's catalogue and
-// builtinGroups: edit writes the catalogue and every CRD group.
+// builtinGroups: edit writes the catalogue and every CRD group, except the
+// kinds that can hold credentials.
 var (
 	ceilingCatalogue = []string{"configmaps", "endpoints", "persistentvolumeclaims", "pods", "replicationcontrollers", "services", "deployments.apps", "daemonsets.apps", "replicasets.apps", "statefulsets.apps", "horizontalpodautoscalers.autoscaling", "jobs.batch", "cronjobs.batch", "poddisruptionbudgets.policy", "ingresses.networking.k8s.io", "networkpolicies.networking.k8s.io"}
 
 	ceilingBuiltinGroups = []string{"", "core", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "apps", "authentication.k8s.io", "authorization.k8s.io", "autoscaling", "batch", "certificates.k8s.io", "coordination.k8s.io", "discovery.k8s.io", "events.k8s.io", "extensions", "flowcontrol.apiserver.k8s.io", "internal.apiserver.k8s.io", "networking.k8s.io", "node.k8s.io", "policy", "rbac.authorization.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "storage.k8s.io", "storagemigration.k8s.io"}
 )
+
+// ceilingCredentialGroupKinds mirrors the `other` lists of the chart's
+// credentialKinds: in an API group with kinds that can hold credentials
+// (IsCredentialBearingDynamicGVR), the kinds edit writes. Any other kind of
+// those groups is outside the ceiling.
+var ceilingCredentialGroupKinds = map[string][]string{
+	"api.kagent.dev":                 {"agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"},
+	"aquasecurity.github.io":         {"vulnerabilityreports", "clustervulnerabilityreports", "configauditreports", "clusterconfigauditreports", "rbacassessmentreports", "clusterrbacassessmentreports", "infraassessmentreports", "clusterinfraassessmentreports", "sbomreports", "clustersbomreports", "clustercompliancereports"},
+	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
+	"generators.external-secrets.io": {"acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"},
+	"logging.banzaicloud.io":         {"loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"},
+	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"},
+}
 
 var ceilingWriteVerbs = []string{"create", "update", "patch", "delete"}
 
@@ -140,11 +155,24 @@ func need(namespace string, capabilities ...Capability) CeilingNeed {
 // (always on, so refused only outside rbac.namespaces or for a kind the read
 // list leaves out), a cluster-scoped write (auth.impersonation.clusterScoped
 // or extraRules), or a type no capability covers (RBAC, ServiceAccounts,
-// webhooks, CRDs).
+// webhooks, CRDs, and in an API group with kinds that can hold credentials,
+// a kind the chart doesn't name).
 func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 	resource := a.Resource
 	if a.Subresource != "" {
 		resource += "/" + a.Subresource
+	}
+	// A custom resource that can hold credentials follows Secrets: secrets
+	// reads it, and a write needs edit as well.
+	if IsCredentialBearingDynamicGVR(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource}) {
+		switch {
+		case a.Subresource != "":
+		case a.Verb == "get" || a.Verb == "list":
+			return need(a.Namespace, CapabilitySecrets), true
+		case a.Namespace != "" && slices.Contains(ceilingWriteVerbs, a.Verb):
+			return need(a.Namespace, CapabilityEdit, CapabilitySecrets), true
+		}
+		return CeilingNeed{}, false
 	}
 	for _, rule := range ceilingCapabilityRules {
 		if !slices.Contains(rule.groups, a.Group) || !slices.Contains(rule.resources, resource) || !slices.Contains(rule.verbs, a.Verb) {
@@ -175,6 +203,12 @@ func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 	typeName := a.Resource
 	if a.Group != "" {
 		typeName += "." + a.Group
+	}
+	if others, ok := ceilingCredentialGroupKinds[a.Group]; ok {
+		if a.Subresource == "" && slices.Contains(others, a.Resource) {
+			return need(a.Namespace, CapabilityEdit), true
+		}
+		return CeilingNeed{}, false
 	}
 	if (a.Subresource == "" && slices.Contains(ceilingCatalogue, typeName)) || !slices.Contains(ceilingBuiltinGroups, a.Group) {
 		return need(a.Namespace, CapabilityEdit), true
