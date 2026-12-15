@@ -11,27 +11,28 @@ import (
 // A pattern with capture groups redacts only its last group (the value),
 // keeping the key and any quotes so serialized JSON stays valid.
 var highConfidenceSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                     // Anthropic API keys
-	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                  // OpenAI project/service/admin keys
-	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                             // OpenAI API keys
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                             // GitHub personal access tokens
-	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                             // GitHub OAuth tokens
-	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                             // GitHub App installation tokens
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                    // GitHub fine-grained PATs
-	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                       // AWS access key IDs
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                          // Bearer tokens
-	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                 // Slack tokens
-	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                        // Slack app-level tokens
-	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                  // Slack incoming webhooks
-	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                      // Stripe secret/restricted keys
-	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                     // Stripe webhook secrets
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWTs
 	// PEM private keys through their END line, or, when truncated, through
-	// the base64 lines that follow. The body class excludes quotes so a key
-	// inside a JSON string never swallows the next field, and a truncated
-	// body stops at the first word, so prose naming the header survives.
-	// Certificates are public and stay.
-	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`),
+	// the base64 lines that follow. First, so no token rule marks up a key
+	// body before it is matched whole. The body class excludes quotes so a
+	// key inside a JSON string never swallows the next field, and a
+	// truncated body continues only on a new line, so prose naming the
+	// header survives. Certificates are public and stay.
+	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`),
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                                 // Anthropic API keys
+	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                              // OpenAI project/service/admin keys
+	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                                         // OpenAI API keys
+	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                                         // GitHub personal access tokens
+	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                                         // GitHub OAuth tokens
+	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                                         // GitHub App installation tokens
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                                // GitHub fine-grained PATs
+	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                                   // AWS access key IDs
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                                      // Bearer tokens
+	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                             // Slack tokens
+	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                                    // Slack app-level tokens
+	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                              // Slack incoming webhooks
+	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                                  // Stripe secret/restricted keys
+	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                 // Stripe webhook secrets
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),             // JWTs
 	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40})`), // AWS secret access keys
 	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)\\?["']?[ \t]*[=:][ \t]*)` + keyedValue),   // password=, password: values
 	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                   // htpasswd/crypt hashes (basicAuth users)
@@ -44,11 +45,13 @@ var highConfidenceSecretPatterns = []*regexp.Regexp{
 // set PWD.
 var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))\\?["']?[ \t]*[=:][ \t]*)` + keyedValue)
 
-// keyedValue is the value after a secret-named key: a bracketed value with
-// no quotes inside (the redaction marker, a number array), a quoted string with its escapes, a
-// JSON-escaped quoted string, or a bare token. Escapes other than \n, \r
-// and \t stay inside a bare token so an escaped quote can't end it early.
-const keyedValue = `(\[[^\]\n"]*\][^\s"'\\,;}\]]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\"[^"\n]*?\\"|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s])(?:[^\s"'\\,;}\]]|\\[^nrt\s])*)`
+// keyedValue is the value after a secret-named key: a flat array of quoted
+// strings, a bracketed value with no quotes or nested brackets inside (the
+// redaction marker, a number array), a quoted string with its escapes, a
+// JSON-escaped quoted string with its doubled escapes, or a bare token.
+// Escapes other than \n, \r and \t stay inside a bare token so an escaped
+// quote can't end it early.
+const keyedValue = `(\[(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)+\s*\]|\[[^\[\]\n"]*\][^\s"'\\,;}\]]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\"(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*\\"|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s])(?:[^\s"'\\,;}\]]|\\[^nrt\s])*)`
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 

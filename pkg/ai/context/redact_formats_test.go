@@ -38,6 +38,8 @@ func TestRedactSecretsFormats(t *testing.T) {
 		{"pem header in prose", "The header -----BEGIN RSA PRIVATE KEY----- appears in the config, so rotate it", "BEGIN RSA", "appears in the config, so rotate it"},
 		{"marker then secret", "password=[REDACTED]hunter2", "hunter2", "password="},
 		{"marker-prefixed password", "password=[REDACTED_hunter2]", "hunter2", "password="},
+		{"pem header then long word", "The header -----BEGIN RSA PRIVATE KEY----- describesTheLongTechnicalWord here", "BEGIN RSA", "describesTheLongTechnicalWord here"},
+		{"pem body with token-like line", "-----BEGIN PRIVATE KEY-----\nAKIAIOSFODNN7EXAMPLEABCDEFGHIJKL\nshortTailLine==\n-----END PRIVATE KEY-----\nnext", "shortTailLine", "next"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := RedactSecrets(tc.in)
@@ -96,6 +98,9 @@ func TestRedactSecretsKeepsJSONValid(t *testing.T) {
 		`{"password":["a","b"],"next":"ok"}`,
 		`{"password":[["a"],"b"],"next":"ok"}`,
 		`{"log":"{\"password\":1234}","next":"ok"}`,
+		`{"password":["hunter2","x"],"next":"ok"}`,
+		`{"password":[[1234,5],6],"next":"ok"}`,
+		`{"log":"{\"password\":\"a\\\"hunter2\"}","next":"ok"}`,
 	} {
 		got := RedactSecrets(in)
 		if !json.Valid([]byte(got)) {
