@@ -9,21 +9,25 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestRoutingReview(t *testing.T) {
 	engine := NewDefaultEngine()
-	id := pkgactions.ActionServiceSetSelectorLabel
+	id := pkgactions.ActionServiceRouteToDeployment
 	def, ok := engine.Lookup(id)
 	if !ok {
 		t.Fatal(id)
 	}
 	for _, tc := range []struct{ name, problem string }{
 		{"selector", ""}, {"no change", "noop"}, {"numeric", ""}, {"empty value", ""},
+		{"new generation", "drift"}, {"new unready Pod", "drift"}, {"capacity drop", ""}, {"sidecar", ""},
+		{"wrong address", "no Ready Pods"}, {"secondary address", ""},
 		{"new Pod UID", "drift"}, {"new current match", "drift"}, {"changed spec", "drift"},
 		{"no ready pods", "no Ready Pods"}, {"missing named port", "lacks a declared target"},
 		{"numeric mismatch", "lacks a declared target"}, {"wrong protocol", "lacks a declared target"},
@@ -57,6 +61,26 @@ func TestRoutingReview(t *testing.T) {
 			pod.Object["status"] = map[string]any{"phase": "Running", "podIP": "10.0.0.1", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 			objects := []runtime.Object{dep, rs, svc, pod}
 			switch tc.name {
+			case "sidecar":
+				podSpec["initContainers"] = []any{map[string]any{"name": "proxy", "restartPolicy": "Always", "ports": []any{map[string]any{"name": "http", "containerPort": int64(8080)}}}}
+				podSpec["containers"] = []any{map[string]any{"name": "web"}}
+			case "wrong address", "secondary address":
+				spec["clusterIP"] = "fd00::1"
+				if tc.name == "secondary address" {
+					pod.Object["status"].(map[string]any)["podIPs"] = []any{map[string]any{"ip": "10.0.0.1"}, map[string]any{"ip": "fd00::2"}}
+				}
+			case "capacity drop":
+				for _, name := range []string{"old-a", "old-b", "pending"} {
+					other := pod.DeepCopy()
+					other.SetName(name)
+					other.SetUID(types.UID(name))
+					if name == "pending" {
+						delete(other.Object, "status")
+					} else {
+						other.SetLabels(map[string]string{"app": "web", label: "blue"})
+					}
+					objects = append(objects, other)
+				}
 			case "no ready pods", "no change":
 				delete(pod.Object, "status")
 			case "missing named port":
@@ -123,11 +147,39 @@ func TestRoutingReview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(preview.Changes) != 1 || !strings.HasSuffix(preview.Changes[0].Deltas[0].Path, "/test.io~1color") || len(preview.Warnings) != 1 || preview.Warnings[0].Code != "routing_change" || !strings.Contains(preview.Summary, "Deployment web") || !strings.Contains(preview.Summary, "from 0 to 1") {
+			expected := "from 0 to 1"
+			if tc.name == "capacity drop" {
+				expected = "from 2 to 1"
+				if len(preview.Warnings) == 0 || !strings.Contains(preview.Warnings[0].Message, "Fewer Ready Pods") || !strings.Contains(preview.Summary, "old-a") || !strings.Contains(preview.Summary, "without a Ready address: 1") {
+					t.Fatalf("incomplete risk summary %+v", preview)
+				}
+			}
+			for _, action := range cli.Actions() {
+				if act, ok := action.(clienttesting.ListAction); ok && act.GetResource().Resource == "pods" {
+					sel := act.GetListRestrictions().Labels
+					if !sel.Matches(labels.Set{"app": "web", label: "blue"}) || !sel.Matches(labels.Set{"app": "web", label: value}) || sel.Matches(labels.Set{"app": "other", label: value}) || sel.Matches(labels.Set{"app": "web", label: "red"}) || sel.Matches(labels.Set{"app": "web"}) {
+						t.Fatalf("incorrect combined selector %s", sel)
+					}
+				}
+			}
+			if len(preview.Changes) != 1 || !strings.HasSuffix(preview.Changes[0].Deltas[0].Path, "/test.io~1color") || len(preview.Warnings) != 1 || preview.Warnings[0].Code != "routing_change" || !strings.Contains(preview.Summary, "Deployment web") || !strings.Contains(preview.Summary, expected) {
 				t.Fatalf("bad preview %+v", preview)
 			}
 			pods := cli.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace("shop")
 			switch tc.name {
+			case "new generation":
+				dep.SetGeneration(2)
+				if _, err := cli.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace("shop").Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "new unready Pod":
+				other := pod.DeepCopy()
+				other.SetName("pending")
+				other.SetUID("pending")
+				delete(other.Object, "status")
+				if _, err := pods.Create(ctx, other, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
 			case "new Pod UID":
 				pod.SetUID("replacement")
 				if _, err := pods.Update(ctx, pod, metav1.UpdateOptions{}); err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -29,7 +30,7 @@ import (
 func init() { registerEngineActions(registerRoutingActions) }
 
 func registerRoutingActions(e *Engine) error {
-	def, err := e.newAction(pkgactions.ActionServiceSetSelectorLabel)
+	def, err := e.newAction(pkgactions.ActionServiceRouteToDeployment)
 	if err != nil {
 		return err
 	}
@@ -57,7 +58,9 @@ func registerRoutingActions(e *Engine) error {
 		if svc.DeletionTimestamp != nil || metav1.GetControllerOf(&svc) != nil {
 			return nil, ErrActionNotApplicable("Cannot redirect a terminating or controller-owned Service", nil)
 		}
-		if spec.Type != corev1.ServiceTypeClusterIP || spec.ClusterIP == "" || spec.ClusterIP == corev1.ClusterIPNone || len(spec.ExternalIPs) > 0 || len(spec.IPFamilies) > 1 || len(spec.ClusterIPs) > 1 || spec.PublishNotReadyAddresses || (spec.InternalTrafficPolicy != nil && *spec.InternalTrafficPolicy == corev1.ServiceInternalTrafficPolicyLocal) {
+		local := spec.InternalTrafficPolicy != nil && *spec.InternalTrafficPolicy == corev1.ServiceInternalTrafficPolicyLocal
+		if spec.Type != corev1.ServiceTypeClusterIP || spec.ClusterIP == "" || spec.ClusterIP == corev1.ClusterIPNone ||
+			len(spec.ExternalIPs) > 0 || len(spec.IPFamilies) > 1 || len(spec.ClusterIPs) > 1 || spec.PublishNotReadyAddresses || local {
 			return nil, ErrActionNotApplicable("Review requires a single-stack internal ClusterIP Service with cluster-wide routing to Ready Pods", nil)
 		}
 		if len(spec.Ports) == 0 || len(spec.Ports) > 64 {
@@ -91,9 +94,15 @@ func registerRoutingActions(e *Engine) error {
 			inputs["current"] = impact.CurrentReadyPods.ready
 			inputs["proposed"] = impact.ProposedReadyPods.ready
 			inputs["deploymentUID"] = impact.deploymentUID
+			inputs["deploymentGeneration"] = impact.generation
+			inputs["podControllers"] = impact.controllers
 			prepared.Detail = impact
-			prepared.Summary = fmt.Sprintf("Route Service %s to Deployment %s. Matching Ready Pods would change from %d to %d. Proposed Pods include %s.", svc.Name, params.Deployment, impact.CurrentReadyPods.Count, impact.ProposedReadyPods.Count, strings.Join(impact.ProposedReadyPods.Names[:min(3, impact.ProposedReadyPods.Count)], ", "))
-			prepared.Warnings = []pkgactions.Warning{{Code: "routing_change", Severity: pkgactions.WarningSeverityWarn, Message: "This redirects traffic. Radar checked Pod ownership, readiness and declared ports. Verify the destination and test requests after applying."}}
+			prepared.Summary = impact.summary()
+			warning := "This redirects traffic. Verify the destination and test requests after applying. Changes to the workload or matching Pods may require another review."
+			if impact.ProposedReadyPods.Count < impact.CurrentReadyPods.Count {
+				warning = "Fewer Ready Pods would receive traffic. Check capacity before applying. " + warning
+			}
+			prepared.Warnings = []pkgactions.Warning{{Code: "routing_change", Severity: pkgactions.WarningSeverityWarn, Message: warning}}
 			delta := pkgactions.Delta{Path: k8score.JSONPointer("spec", "selector", params.Key), Before: old, After: params.Value}
 			prepared.Changes = []pkgactions.Change{{Object: ref, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{delta}}}
 		}
@@ -135,10 +144,30 @@ type RoutingPodSample struct {
 }
 
 type ServiceRoutingImpact struct {
-	Deployment        string           `json:"deployment"`
-	CurrentReadyPods  RoutingPodSample `json:"currentReadyPods"`
-	ProposedReadyPods RoutingPodSample `json:"proposedReadyPods"`
-	deploymentUID     string
+	Deployment          string           `json:"deployment"`
+	CurrentReadyPods    RoutingPodSample `json:"currentReadyPods"`
+	ProposedReadyPods   RoutingPodSample `json:"proposedReadyPods"`
+	UnreadyProposedPods int              `json:"unreadyProposedPods"`
+	deploymentUID       string
+	generation          int64
+	controllers         map[string]string // All active proposed Pod UIDs to verified ReplicaSet UIDs.
+}
+
+func (i *ServiceRoutingImpact) summary() string {
+	before, after := i.CurrentReadyPods, i.ProposedReadyPods
+	s := fmt.Sprintf("Matching Ready Pods would change from %d to %d. ", before.Count, after.Count)
+	if before.Count > 0 {
+		s += fmt.Sprintf("Current matches include %s. ", strings.Join(before.Names[:min(2, before.Count)], ", "))
+	}
+	s += fmt.Sprintf("Proposed matches for Deployment %s include %s", i.Deployment, strings.Join(after.Names[:min(2, after.Count)], ", "))
+	if after.Count > 2 {
+		s += fmt.Sprintf(" and %d more", after.Count-2)
+	}
+	s += "."
+	if i.UnreadyProposedPods > 0 {
+		s += fmt.Sprintf(" Other matching Pods without a Ready address: %d.", i.UnreadyProposedPods)
+	}
+	return s
 }
 
 func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *corev1.Service, params pkgactions.ServiceSelectorParams, after map[string]string) (*ServiceRoutingImpact, error) {
@@ -174,8 +203,14 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *c
 	if list.GetContinue() != "" || len(list.Items) > limit {
 		return nil, ErrActionNotApplicable("Routing review is limited to 500 matching Pods", nil)
 	}
+	address, err := netip.ParseAddr(svc.Spec.ClusterIP)
+	if err != nil {
+		return nil, ErrActionNotApplicable("Cannot determine the Service address family", err)
+	}
 	current, proposed := map[string]string{}, map[string]string{}
+	controllers := map[string]string{}
 	replicaSets := map[string]types.UID{}
+	reader := client.Resource(apps.WithResource("replicasets")).Namespace(svc.Namespace)
 	for i := range list.Items {
 		var pod corev1.Pod
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &pod); err != nil || pod.UID == "" {
@@ -188,39 +223,61 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, svc *c
 		if pod.Labels[params.Key] == params.Value {
 			// A Pending or unready Pod can start receiving traffic after approval.
 			owner := metav1.GetControllerOf(&pod)
-			if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != "apps/v1" || owner.UID == "" || len(validation.IsDNS1123Subdomain(owner.Name)) != 0 {
-				return nil, ErrActionNotApplicable("Proposed Pod "+pod.Name+" has no verifiable ReplicaSet controller", nil)
+			if err := verifyRoutingOwner(ctx, pod.Name, owner, &deployment, reader, replicaSets); err != nil {
+				return nil, err
 			}
-			if _, ok := replicaSets[owner.Name]; !ok {
-				if len(replicaSets) >= 10 {
-					return nil, ErrActionNotApplicable("Routing review is limited to 10 destination ReplicaSets", nil)
-				}
-				rs, err := client.Resource(apps.WithResource("replicasets")).Namespace(svc.Namespace).Get(ctx, owner.Name, metav1.GetOptions{})
-				if err != nil {
-					return nil, ClassifyReadError(err, "destination ReplicaSet")
-				}
-				controller := metav1.GetControllerOf(rs)
-				if rs.GetDeletionTimestamp() != nil || controller == nil || controller.Kind != "Deployment" || controller.APIVersion != "apps/v1" || controller.Name != deployment.Name || controller.UID != deployment.UID {
-					return nil, ErrActionNotApplicable(fmt.Sprintf("Proposed Pod %s does not belong to Deployment %s", pod.Name, params.Deployment), nil)
-				}
-				replicaSets[owner.Name] = rs.GetUID()
-			}
-			if owner.UID != replicaSets[owner.Name] {
-				return nil, ErrActionNotApplicable("Proposed Pod "+pod.Name+" refers to a replaced ReplicaSet", nil)
-			}
+			controllers[string(pod.UID)] = string(owner.UID)
 			if err := checkRoutingPorts(svc, &pod, "Pod "+pod.Name); err != nil {
 				return nil, err
 			}
 			ready = proposed
 		}
-		if pod.Status.Phase == corev1.PodRunning && pod.Status.PodIP != "" && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
+		if readyForService(&pod, address) {
 			ready[string(pod.UID)] = pod.Name
 		}
 	}
 	if len(proposed) == 0 {
-		return nil, ErrActionNotApplicable("The proposed selector matches no Ready Pods", nil)
+		return nil, ErrActionNotApplicable("The proposed selector matches no Ready Pods with a usable Service address", nil)
 	}
-	return &ServiceRoutingImpact{Deployment: deployment.Name, deploymentUID: string(deployment.UID), CurrentReadyPods: sampleRoutingPods(current), ProposedReadyPods: sampleRoutingPods(proposed)}, nil
+	return &ServiceRoutingImpact{
+		Deployment: deployment.Name, deploymentUID: string(deployment.UID), generation: deployment.Generation,
+		CurrentReadyPods: sampleRoutingPods(current), ProposedReadyPods: sampleRoutingPods(proposed),
+		UnreadyProposedPods: len(controllers) - len(proposed), controllers: controllers,
+	}, nil
+}
+
+func readyForService(pod *corev1.Pod, address netip.Addr) bool {
+	if pod.Status.Phase != corev1.PodRunning || !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
+		return false
+	}
+	// A single-stack Service can select a Pod on a dual-stack cluster.
+	matches := func(ip string) bool { a, err := netip.ParseAddr(ip); return err == nil && a.Is4() == address.Is4() }
+	return matches(pod.Status.PodIP) || slices.ContainsFunc(pod.Status.PodIPs, func(ip corev1.PodIP) bool { return matches(ip.IP) })
+}
+
+func verifyRoutingOwner(ctx context.Context, podName string, owner *metav1.OwnerReference, deployment *appsv1.Deployment, reader dynamic.ResourceInterface, replicaSets map[string]types.UID) error {
+
+	if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != "apps/v1" || owner.UID == "" || len(validation.IsDNS1123Subdomain(owner.Name)) != 0 {
+		return ErrActionNotApplicable("Proposed Pod "+podName+" has no verifiable ReplicaSet controller", nil)
+	}
+	if _, ok := replicaSets[owner.Name]; !ok {
+		if len(replicaSets) >= 10 {
+			return ErrActionNotApplicable("Routing review is limited to 10 destination ReplicaSets", nil)
+		}
+		rs, err := reader.Get(ctx, owner.Name, metav1.GetOptions{})
+		if err != nil {
+			return ClassifyReadError(err, "destination ReplicaSet")
+		}
+		controller := metav1.GetControllerOf(rs)
+		if rs.GetDeletionTimestamp() != nil || controller == nil || controller.Kind != "Deployment" || controller.APIVersion != "apps/v1" || controller.Name != deployment.Name || controller.UID != deployment.UID {
+			return ErrActionNotApplicable(fmt.Sprintf("Proposed Pod %s does not belong to Deployment %s", podName, deployment.Name), nil)
+		}
+		replicaSets[owner.Name] = rs.GetUID()
+	}
+	if owner.UID != replicaSets[owner.Name] {
+		return ErrActionNotApplicable("Proposed Pod "+podName+" refers to a replaced ReplicaSet", nil)
+	}
+	return nil
 }
 
 func checkRoutingPorts(svc *corev1.Service, pod *corev1.Pod, source string) error {

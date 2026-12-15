@@ -620,7 +620,7 @@ func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
 
 func TestRoutingPreviewReadsGitOpsOwnership(t *testing.T) {
 	engine := resourceactions.NewDefaultEngine()
-	id := pkgactions.ActionServiceSetSelectorLabel
+	id := pkgactions.ActionServiceRouteToDeployment
 	def, ok := engine.Lookup(id)
 	if !ok {
 		t.Fatal(id)
