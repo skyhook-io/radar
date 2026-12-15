@@ -108,11 +108,12 @@ metadata:
 		})
 	}
 
-	// The list and detail say how many objects dev-a's health left
+	// The lists and detail say how many objects dev-a's health left
 	// out; admin's say nothing.
 	for _, path := range []string{
 		"/api/helm/releases/default/payments",
 		"/api/helm/releases?namespace=default",
+		"/api/helm/inventory?namespace=default",
 	} {
 		if body := get(t, path, "dev-a"); !strings.Contains(body, `"statusUnreadCount":1`) {
 			t.Fatalf("%s as dev-a has no not-checked count: %s", path, body)

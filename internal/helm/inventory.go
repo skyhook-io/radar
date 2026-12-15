@@ -242,7 +242,7 @@ func unreadStorage(conn *k8s.Connection, req InventoryRequest, read, denied []st
 		// Without a user the storage scope is what Radar's own identity
 		// reaches, so only a denial or a namespace it skipped is unread.
 		if req.User == nil || req.Scope == nil {
-			return namesOrNil(UnreadStorageNamespaces(req.StorageSkipped, denied))
+			return namesOrNil(unreadStorageNamespaces(req.StorageSkipped, denied))
 		}
 		wanted = conn.AllNamespaceNames()
 		if len(wanted) == 0 {
@@ -258,9 +258,9 @@ func unreadStorage(conn *k8s.Connection, req InventoryRequest, read, denied []st
 	return namesOrNil(unread)
 }
 
-// UnreadStorageNamespaces joins namespaces a storage scope left out with ones
+// unreadStorageNamespaces joins namespaces a storage scope left out with ones
 // whose read was refused, ignoring the cluster-wide scope (""), sorted.
-func UnreadStorageNamespaces(left, refused []string) []string {
+func unreadStorageNamespaces(left, refused []string) []string {
 	out := slices.Clone(left)
 	for _, ns := range refused {
 		if ns != "" {
