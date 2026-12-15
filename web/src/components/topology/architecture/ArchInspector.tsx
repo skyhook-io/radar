@@ -1,8 +1,11 @@
+import { useEffect, useMemo, useState } from 'react'
 import { clsx } from 'clsx'
 import {
   Activity,
   ArrowLeftRight,
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   Clock,
   ExternalLink,
   Eye,
@@ -11,6 +14,8 @@ import {
   Info,
   Layers,
   Network,
+  RotateCcw,
+  Search,
   Shield,
   X,
 } from 'lucide-react'
@@ -28,7 +33,7 @@ import type {
   ArchLens,
   ArchNode,
 } from '../architectureTypes'
-import { edgeKindDisplay, roleDisplayName } from './constants'
+import { edgeKindDisplay, roleDisplayName, statusDotClass } from './constants'
 import { NodeIcon } from './ArchNodes'
 
 export interface ArchConnectionEntry {
@@ -45,6 +50,8 @@ export interface ArchSelectedConnections {
 export function ArchInspectorPanel({
   selectedNode,
   selectedEdge,
+  detectedLayer,
+  canFoldBackInfra,
   visibleNodes,
   selectedConnections,
   activeLens,
@@ -58,11 +65,15 @@ export function ArchInspectorPanel({
   onCloseEdge,
   onOpenResourceDrawer,
   onSetNodeLayer,
+  onRestoreDetectedLayer,
+  onFoldBackInfraNode,
   onSetEgoFocalId,
   onToggleHideNode,
 }: {
   selectedNode: ArchNode | null
   selectedEdge: ArchEdge | null
+  detectedLayer?: ArchLayer
+  canFoldBackInfra?: boolean
   visibleNodes: ArchNode[]
   selectedConnections: ArchSelectedConnections
   activeLens: ArchLens
@@ -76,6 +87,8 @@ export function ArchInspectorPanel({
   onCloseEdge: () => void
   onOpenResourceDrawer: (kind: string, namespace: string | undefined, name: string, group?: string) => void
   onSetNodeLayer: (nodeId: string, layer: ArchLayer) => void
+  onRestoreDetectedLayer: (nodeId: string) => void
+  onFoldBackInfraNode?: (nodeId: string) => void
   onSetEgoFocalId: (nodeId: string) => void
   onToggleHideNode: (nodeId: string, hide: boolean) => void
 }) {
@@ -432,42 +445,57 @@ export function ArchInspectorPanel({
               </div>
             )}
 
-            {/* One-click customize role & hide */}
-            <div className="pt-2 border-t border-theme-border space-y-2">
-              <div>
-                <div className="text-[11px] font-medium text-theme-text-secondary">
-                  Change role
+            {/* Role classification & Visibility controls (cleanly decoupled) */}
+            <div className="pt-2 border-t border-theme-border space-y-2.5">
+              {selectedNode.layer !== 'entry' && selectedNode.layer !== 'external' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-medium text-theme-text-secondary">
+                        Role
+                      </div>
+                      <div className="text-[10px] text-theme-text-tertiary">
+                        Correct if auto-detection got this wrong (saved locally)
+                      </div>
+                    </div>
+                    {detectedLayer && detectedLayer !== selectedNode.layer && (
+                      <button
+                        type="button"
+                        onClick={() => onRestoreDetectedLayer(selectedNode.id)}
+                        className="text-[10px] font-medium text-accent-text hover:underline shrink-0"
+                      >
+                        Use detected
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { layer: 'service', label: 'App Service', tip: 'Classify as a request-serving service' },
+                        { layer: 'worker', label: 'Worker', tip: 'Classify as an async worker or scheduled job' },
+                        { layer: 'data', label: 'Data Store', tip: 'Classify as a database, cache, or queue' },
+                        { layer: 'platform', label: 'Infrastructure', tip: 'Classify as cluster add-on or platform tooling (folded by default)' },
+                      ] as { layer: ArchLayer; label: string; tip: string }[]
+                    ).map(({ layer: l, label, tip }) => (
+                      <Tooltip key={l} content={tip} position="top" wrapperClassName="block w-full">
+                        <button
+                          type="button"
+                          onClick={() => onSetNodeLayer(selectedNode.id, l)}
+                          disabled={selectedNode.layer === l}
+                          className={clsx(
+                            'w-full px-2 py-1 rounded-md text-[11px] border transition-colors text-center',
+                            selectedNode.layer === l
+                              ? 'bg-skyhook-600/15 border-skyhook-500/40 text-accent-text font-medium cursor-default'
+                              : 'bg-theme-surface border-theme-border text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
+                          )}
+                        >
+                          {label}
+                        </button>
+                      </Tooltip>
+                    ))}
+                  </div>
                 </div>
-                <div className="text-[10px] text-theme-text-tertiary">
-                  Adjust if auto-detection got this wrong (saved locally)
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { layer: 'service', label: 'App Service', tip: 'Show as a standard request-serving service' },
-                    { layer: 'worker', label: 'Worker', tip: 'Show as an async worker or scheduled job' },
-                    { layer: 'data', label: 'Data Store', tip: 'Show as a database, cache, or queue' },
-                    { layer: 'platform', label: 'Hide as Infra', tip: 'Move out of the diagram into the Infrastructure drawer below' },
-                  ] as { layer: ArchLayer; label: string; tip: string }[]
-                ).map(({ layer: l, label, tip }) => (
-                  <Tooltip key={l} content={tip} position="top" wrapperClassName="block w-full">
-                    <button
-                      type="button"
-                      onClick={() => onSetNodeLayer(selectedNode.id, l)}
-                      disabled={selectedNode.layer === l}
-                      className={clsx(
-                        'w-full px-2 py-1 rounded-md text-[11px] border transition-colors text-center',
-                        selectedNode.layer === l
-                          ? 'bg-skyhook-600/15 border-skyhook-500/40 text-accent-text font-medium cursor-default'
-                          : 'bg-theme-surface border-theme-border text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
-                      )}
-                    >
-                      {label}
-                    </button>
-                  </Tooltip>
-                ))}
-              </div>
+              )}
 
               {egoActive && selectedNode.id !== activeFocalId && (
                 <button
@@ -480,25 +508,42 @@ export function ArchInspectorPanel({
                 </button>
               )}
 
-              <Tooltip
-                content="Removes this card from the diagram and draws a direct arrow between anything calling it and anything it calls"
-                position="top"
-                wrapperClassName="block w-full"
-              >
-                <button
-                  type="button"
-                  onClick={() => onToggleHideNode(selectedNode.id, true)}
-                  className="w-full flex flex-col items-center justify-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+              {canFoldBackInfra && onFoldBackInfraNode ? (
+                <Tooltip
+                  content="Folds this infrastructure component back into the Infrastructure panel without adding a permanent hide"
+                  position="top"
+                  wrapperClassName="block w-full"
                 >
-                  <span className="flex items-center gap-1.5 text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => onFoldBackInfraNode(selectedNode.id)}
+                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:bg-theme-hover text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+                  >
                     <EyeOff className="w-3.5 h-3.5" />
-                    Hide from diagram
-                  </span>
-                  <span className="text-[10px] text-theme-text-tertiary">
-                    Keeps upstream → downstream arrows connected
-                  </span>
-                </button>
-              </Tooltip>
+                    Fold back into Infrastructure
+                  </button>
+                </Tooltip>
+              ) : (
+                <Tooltip
+                  content="Hides this component from the diagram (saved locally; restore anytime from the Visibility panel)"
+                  position="top"
+                  wrapperClassName="block w-full"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onToggleHideNode(selectedNode.id, true)}
+                    className="w-full flex flex-col items-center justify-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+                  >
+                    <span className="flex items-center gap-1.5 text-[11px] font-medium">
+                      <EyeOff className="w-3.5 h-3.5" />
+                      Hide from diagram
+                    </span>
+                    <span className="text-[10px] text-theme-text-tertiary">
+                      Direct paths through it are kept where possible
+                    </span>
+                  </button>
+                </Tooltip>
+              )}
             </div>
           </div>
         </>
@@ -638,28 +683,111 @@ export function ArchInspectorPanel({
 export function ArchBottomOverlays({
   showLegend,
   showPlatformDrawer,
-  showPlatformOnCanvas,
+  showAllInfra,
+  autoShownInfra,
+  focusedDomainName,
   platformNodes,
+  visiblePlatformIds,
+  revealedPlatformIds,
   hiddenUserNodes,
   platformGroups,
+  savedEditsCount,
   onSetShowLegend,
   onSetShowPlatformDrawer,
-  onToggleShowPlatformOnCanvas,
-  onToggleHideNode,
-  onSetNodeLayer,
+  onToggleShowAllInfra,
+  onToggleInfraGroup,
+  onToggleInfraNode,
+  onFocusInfraNode,
+  onRestoreUserHiddenNode,
+  onRestoreAllUserHidden,
+  onResetSavedEdits,
 }: {
   showLegend: boolean
   showPlatformDrawer: boolean
-  showPlatformOnCanvas: boolean
+  showAllInfra: boolean
+  autoShownInfra: boolean
+  focusedDomainName?: string | null
   platformNodes: ArchNode[]
+  visiblePlatformIds: Set<string>
+  revealedPlatformIds: Set<string>
   hiddenUserNodes: ArchNode[]
-  platformGroups: Array<{ name: string; nodes: ArchNode[] }>
+  platformGroups: Array<{ name: string; nodes: ArchNode[]; status: ArchNode['status'] }>
+  savedEditsCount: number
   onSetShowLegend: (v: boolean | ((prev: boolean) => boolean)) => void
   onSetShowPlatformDrawer: (v: boolean | ((prev: boolean) => boolean)) => void
-  onToggleShowPlatformOnCanvas: () => void
-  onToggleHideNode: (nodeId: string, hide: boolean) => void
-  onSetNodeLayer: (nodeId: string, layer: ArchLayer) => void
+  onToggleShowAllInfra: () => void
+  onToggleInfraGroup: (groupName: string, show: boolean) => void
+  onToggleInfraNode: (nodeId: string, show: boolean) => void
+  onFocusInfraNode: (node: ArchNode) => void
+  onRestoreUserHiddenNode: (nodeId: string) => void
+  onRestoreAllUserHidden: () => void
+  onResetSavedEdits: () => void
 }) {
+  const [drawerQuery, setDrawerQuery] = useState('')
+  const [groupExpansionOverrides, setGroupExpansionOverrides] = useState<Record<string, boolean>>({})
+
+  // Reset filter & manual collapse overrides when closing the drawer so reopening starts fresh.
+  useEffect(() => {
+    if (!showPlatformDrawer) {
+      setDrawerQuery('')
+      setGroupExpansionOverrides({})
+    }
+  }, [showPlatformDrawer])
+
+  // Close open popovers on Escape only when no higher-priority overlay (e.g. `/` search) handled it.
+  useEffect(() => {
+    if (!showPlatformDrawer && !showLegend) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onSetShowPlatformDrawer(false)
+        onSetShowLegend(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showPlatformDrawer, showLegend, onSetShowPlatformDrawer, onSetShowLegend])
+
+  const q = drawerQuery.trim().toLowerCase()
+  const filteredPlatformGroups = useMemo(() => {
+    if (!q) {
+      return platformGroups.map((g) => ({ ...g, totalNodes: g.nodes }))
+    }
+    return platformGroups
+      .map((g) => {
+        if (g.name.toLowerCase().includes(q)) return { ...g, totalNodes: g.nodes }
+        const matching = g.nodes.filter(
+          (n) => n.name.toLowerCase().includes(q) || n.reason.toLowerCase().includes(q),
+        )
+        return matching.length > 0 ? { ...g, nodes: matching, totalNodes: g.nodes } : null
+      })
+      .filter((g): g is NonNullable<typeof g> => g !== null)
+  }, [platformGroups, q])
+
+  const filteredHiddenUser = useMemo(() => {
+    if (!q) return hiddenUserNodes
+    return hiddenUserNodes.filter(
+      (n) =>
+        n.name.toLowerCase().includes(q) ||
+        (n.namespace ?? '').toLowerCase().includes(q),
+    )
+  }, [hiddenUserNodes, q])
+
+  const shownInfraCount = visiblePlatformIds.size
+  const enabledInfraCount = revealedPlatformIds.size
+  const hiddenInfraCount = Math.max(0, platformNodes.length - shownInfraCount)
+  const hiddenInfraFaultStatus: ArchNode['status'] | null = useMemo(() => {
+    let worst: ArchNode['status'] | null = null
+    for (const n of platformNodes) {
+      if (visiblePlatformIds.has(n.id)) continue
+      if (n.status === 'unhealthy') return 'unhealthy'
+      if (n.status === 'degraded') worst = 'degraded'
+    }
+    return worst
+  }, [platformNodes, visiblePlatformIds])
+
+  const hasPanelItems = platformNodes.length > 0 || hiddenUserNodes.length > 0 || savedEditsCount > 0
+  const defaultExpanded = q.length > 0 || platformGroups.length <= 3
+
   return (
     <div className="absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2 max-w-[calc(100%-120px)]">
       {showLegend && (
@@ -700,6 +828,11 @@ export function ArchBottomOverlays({
               <span className="text-theme-text-primary font-medium w-24 shrink-0">External</span>
               <span className="text-theme-text-tertiary">Third-party / outside cluster</span>
             </div>
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-4 rounded border border-dashed border-slate-400 border-l-[3px] border-l-slate-400 bg-theme-well shrink-0" />
+              <span className="text-theme-text-primary font-medium w-24 shrink-0">Infrastructure</span>
+              <span className="text-theme-text-tertiary">Cluster add-on / controller</span>
+            </div>
           </div>
           <div className="pt-2 border-t border-theme-border space-y-1 text-[11px] text-theme-text-secondary">
             <div className="flex items-center gap-2">
@@ -711,46 +844,227 @@ export function ArchBottomOverlays({
               <span>Dashed line — detected from app config</span>
             </div>
             <div className="text-[10px] text-theme-text-tertiary pt-1">
-              Tip: Drag any group header to rearrange boxes. Click a card to inspect or change its role.
+              Tip: Side-scroll or drag to pan. Click a card to inspect or change its role.
             </div>
           </div>
         </div>
       )}
 
-      {showPlatformDrawer && (platformNodes.length > 0 || hiddenUserNodes.length > 0) && (
-        <div className="w-[400px] max-w-[90vw] max-h-[55vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
+      {showPlatformDrawer && hasPanelItems && (
+        <div className="w-[410px] max-w-[92vw] max-h-[60vh] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg flex flex-col overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-theme-border">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-theme-text-secondary" />
-              <span className="text-xs font-semibold text-theme-text-primary">
-                Hidden Infrastructure ({platformNodes.length + hiddenUserNodes.length})
+            <div className="flex items-center gap-2 min-w-0">
+              <Layers className="w-4 h-4 text-theme-text-secondary shrink-0" />
+              <span className="text-xs font-semibold text-theme-text-primary truncate">
+                {platformNodes.length > 0 ? 'Infrastructure & Visibility' : 'Hidden Components'}
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onToggleShowPlatformOnCanvas}
-                className="px-2 py-0.5 rounded-md text-[11px] border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-secondary"
-              >
-                {showPlatformOnCanvas ? 'Hide again' : 'Show all on diagram'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetShowPlatformDrawer(false)}
-                className="p-1 rounded-md text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onSetShowPlatformDrawer(false)}
+              className="p-1 rounded-md text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
 
+          {(platformNodes.length > 4 || hiddenUserNodes.length > 4 || drawerQuery.length > 0) && (
+            <div className="px-3 py-2 border-b border-theme-border-subtle">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-theme-text-tertiary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={drawerQuery}
+                  onChange={(e) => {
+                    setDrawerQuery(e.target.value)
+                    setGroupExpansionOverrides({})
+                  }}
+                  placeholder="Filter by component or namespace…"
+                  className="w-full pl-8 pr-7 py-1 text-[11px] rounded-lg bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                />
+                {drawerQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear filter"
+                    onClick={() => {
+                      setDrawerQuery('')
+                      setGroupExpansionOverrides({})
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-theme-text-tertiary hover:text-theme-text-primary"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-            {hiddenUserNodes.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-theme-text-secondary">
-                  Hidden by you ({hiddenUserNodes.length})
+            {/* Section 1: Infrastructure (pure ephemeral visibility — never reclassifies roles!) */}
+            {platformNodes.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold text-theme-text-secondary">
+                    Infrastructure{' '}
+                    <span className="font-normal text-theme-text-tertiary">
+                      {focusedDomainName && enabledInfraCount > shownInfraCount
+                        ? `(${shownInfraCount} in ${focusedDomainName} · ${enabledInfraCount}/${platformNodes.length} enabled)`
+                        : `(${shownInfraCount}/${platformNodes.length} shown)`}
+                    </span>
+                  </div>
+                  {autoShownInfra ? (
+                    <Badge tone="structural" size="sm">Auto-shown</Badge>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onToggleShowAllInfra}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-primary transition-colors"
+                    >
+                      {showAllInfra || enabledInfraCount === platformNodes.length ? 'Hide all' : 'Show all'}
+                    </button>
+                  )}
                 </div>
-                {hiddenUserNodes.map((n) => (
+
+                {filteredPlatformGroups.length === 0 ? (
+                  <div className="text-[11px] text-theme-text-tertiary py-1">
+                    No matching infrastructure components.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {filteredPlatformGroups.map((g) => {
+                      const enabledInGroup = g.totalNodes.filter((n) => revealedPlatformIds.has(n.id)).length
+                      const shownInGroup = g.totalNodes.filter((n) => visiblePlatformIds.has(n.id)).length
+                      const allGroupEnabled = enabledInGroup === g.totalNodes.length
+                      const isFilteredSubset = g.nodes.length < g.totalNodes.length
+                      const isExpanded =
+                        g.name in groupExpansionOverrides
+                          ? groupExpansionOverrides[g.name]
+                          : defaultExpanded
+                      return (
+                        <div key={g.name} className="rounded-lg border border-theme-border-subtle bg-theme-well/60 overflow-hidden">
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => {
+                                setGroupExpansionOverrides((prev) => ({
+                                  ...prev,
+                                  [g.name]: !isExpanded,
+                                }))
+                              }}
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+                              )}
+                              <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(g.status))} />
+                              <span className="text-[11px] font-semibold text-theme-text-primary truncate">
+                                {g.name}
+                              </span>
+                              <span className="text-[10px] text-theme-text-tertiary whitespace-nowrap shrink-0">
+                                {isFilteredSubset
+                                  ? `${g.nodes.length}/${g.totalNodes.length} matched`
+                                  : shownInGroup > 0
+                                    ? `${shownInGroup}/${g.totalNodes.length} shown`
+                                    : enabledInGroup > 0
+                                      ? `${enabledInGroup}/${g.totalNodes.length} enabled`
+                                      : `${g.totalNodes.length}`}
+                              </span>
+                            </button>
+                            {!autoShownInfra && (
+                              <button
+                                type="button"
+                                aria-label={
+                                  allGroupEnabled
+                                    ? `Hide all ${g.totalNodes.length} components in ${g.name}`
+                                    : `Show all ${g.totalNodes.length} components in ${g.name}`
+                                }
+                                onClick={() => onToggleInfraGroup(g.name, !allGroupEnabled)}
+                                className={clsx(
+                                  'px-2 py-0.5 rounded-md text-[11px] border shrink-0 transition-colors',
+                                  allGroupEnabled
+                                    ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                                    : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                                )}
+                              >
+                                {allGroupEnabled ? 'Hide' : 'Show'}
+                              </button>
+                            )}
+                          </div>
+
+                          {isExpanded && (
+                            <div className="px-2 pb-2 pt-0.5 space-y-1 border-t border-theme-border-subtle/70">
+                              {g.nodes.map((n) => {
+                                const isEnabled = revealedPlatformIds.has(n.id)
+                                return (
+                                  <div
+                                    key={n.id}
+                                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-theme-surface/80 hover:bg-theme-hover/60 transition-colors"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onFocusInfraNode(n)}
+                                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                                    >
+                                      <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass(n.status))} />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[11px] font-medium text-theme-text-primary truncate">
+                                          {n.name}
+                                        </div>
+                                        <TruncatedText
+                                          text={n.reason}
+                                          className="text-[10px] text-theme-text-tertiary"
+                                        />
+                                      </div>
+                                    </button>
+                                    {!autoShownInfra && (
+                                      <button
+                                        type="button"
+                                        aria-label={isEnabled ? `Hide ${n.name}` : `Show ${n.name}`}
+                                        onClick={() => onToggleInfraNode(n.id, !isEnabled)}
+                                        className={clsx(
+                                          'px-2 py-0.5 rounded-md text-[10px] border shrink-0 transition-colors',
+                                          isEnabled
+                                            ? 'border-skyhook-500/40 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                                            : 'border-theme-border bg-theme-surface hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary',
+                                        )}
+                                      >
+                                        {isEnabled ? 'Hide' : 'Show'}
+                                      </button>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Section 2: Explicitly hidden by user (disjoint from Infrastructure) */}
+            {filteredHiddenUser.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold text-theme-text-secondary">
+                    Hidden by you ({hiddenUserNodes.length})
+                  </div>
+                  {hiddenUserNodes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={onRestoreAllUserHidden}
+                      className="text-[11px] font-medium text-accent-text hover:underline"
+                    >
+                      Restore all
+                    </button>
+                  )}
+                </div>
+                {filteredHiddenUser.map((n) => (
                   <div
                     key={n.id}
                     className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-theme-well"
@@ -760,65 +1074,54 @@ export function ArchBottomOverlays({
                         {n.name}
                       </div>
                       <div className="text-[10px] text-theme-text-tertiary truncate">
-                        {n.namespace}
+                        {n.namespace ? `${n.namespace} · ` : ''}{roleDisplayName(n.layer)}
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => onToggleHideNode(n.id, false)}
+                      onClick={() => onRestoreUserHiddenNode(n.id)}
                       className="flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-theme-surface border border-theme-border hover:bg-theme-hover text-theme-text-primary shrink-0"
                     >
                       <Eye className="w-3 h-3" />
-                      Show
+                      Restore
                     </button>
                   </div>
                 ))}
               </div>
             )}
-
-            {platformGroups.map((g) => (
-              <div key={g.name} className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-theme-text-secondary">
-                  <span>{g.name}</span>
-                  <span className="text-theme-text-tertiary font-normal">{g.nodes.length}</span>
-                </div>
-                <div className="space-y-1">
-                  {g.nodes.map((n) => (
-                    <div
-                      key={n.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-theme-well"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[11px] font-medium text-theme-text-primary truncate">
-                          {n.name}
-                        </div>
-                        <TruncatedText
-                          text={n.reason}
-                          className="text-[10px] text-theme-text-tertiary"
-                        />
-                      </div>
-                      <Tooltip content="Show this component as an App Service on the diagram" position="left">
-                        <button
-                          type="button"
-                          onClick={() => onSetNodeLayer(n.id, 'service')}
-                          className="px-2 py-0.5 rounded-md text-[11px] bg-theme-surface border border-theme-border hover:border-skyhook-500 hover:text-accent-text text-theme-text-secondary shrink-0 transition-colors"
-                        >
-                          Show in diagram
-                        </button>
-                      </Tooltip>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
           </div>
+
+          {savedEditsCount > 0 && (
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-theme-border bg-theme-well/60 text-[11px]">
+              <span className="text-theme-text-tertiary">
+                {savedEditsCount} saved {savedEditsCount === 1 ? 'edit' : 'edits'} for this cluster
+              </span>
+              <button
+                type="button"
+                onClick={onResetSavedEdits}
+                className="inline-flex items-center gap-1 font-medium text-theme-text-secondary hover:text-theme-text-primary transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset edits
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       <div className="flex items-center gap-2 flex-wrap">
-        {(platformNodes.length > 0 || hiddenUserNodes.length > 0) && (
+        {hasPanelItems && (
           <Tooltip
-            content="Cluster add-ons and system controllers hidden to keep your app architecture clean"
+            disabled={showPlatformDrawer}
+            content={
+              platformNodes.length > 0
+                ? hiddenInfraFaultStatus
+                  ? `Show or hide cluster add-ons and controllers (${hiddenInfraFaultStatus} items currently hidden)`
+                  : 'Show or hide cluster add-ons, controllers, and user-hidden items'
+                : hiddenUserNodes.length > 0
+                  ? 'Restore components you hid from this diagram'
+                  : 'Manage or reset your saved role overrides for this cluster'
+            }
             position="top"
           >
             <button
@@ -827,27 +1130,64 @@ export function ArchBottomOverlays({
                 onSetShowLegend(false)
                 onSetShowPlatformDrawer((v) => !v)
               }}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-theme-border bg-theme-surface/95 backdrop-blur shadow-theme-sm hover:bg-theme-hover transition-colors text-xs"
+              className={clsx(
+                'flex items-center gap-2 px-3 py-1.5 rounded-xl border backdrop-blur shadow-theme-sm transition-colors text-xs',
+                showPlatformDrawer
+                  ? 'border-skyhook-500 bg-skyhook-600/12 text-theme-text-primary'
+                  : 'border-theme-border bg-theme-surface/95 hover:bg-theme-hover',
+              )}
             >
               <Layers className="w-3.5 h-3.5 text-theme-text-secondary shrink-0" />
               <span className="font-medium text-theme-text-primary">
-                Infrastructure
+                {platformNodes.length > 0
+                  ? 'Infrastructure'
+                  : hiddenUserNodes.length > 0
+                    ? 'Hidden'
+                    : 'Edits'}
               </span>
-              <Badge tone="structural" size="sm">
-                {platformNodes.length + hiddenUserNodes.length} hidden
-              </Badge>
-              <span className="text-[11px] text-theme-text-tertiary hidden sm:inline truncate max-w-[220px]">
-                {platformGroups
-                  .slice(0, 3)
-                  .map((g) => g.name)
-                  .join(', ')}
-                {platformGroups.length > 3 ? ` +${platformGroups.length - 3}` : ''}
-              </span>
+              {hiddenInfraFaultStatus && (
+                <span
+                  role="img"
+                  className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(hiddenInfraFaultStatus))}
+                  aria-label={`Hidden infrastructure has ${hiddenInfraFaultStatus} components`}
+                />
+              )}
+              {platformNodes.length > 0 && (
+                <Badge
+                  tone={shownInfraCount > 0 ? 'accent1' : 'structural'}
+                  size="sm"
+                >
+                  {hiddenInfraCount === 0
+                    ? `${shownInfraCount} shown`
+                    : shownInfraCount > 0
+                      ? `${shownInfraCount}/${platformNodes.length} shown`
+                      : `${hiddenInfraCount} hidden`}
+                </Badge>
+              )}
+              {hiddenUserNodes.length > 0 && (
+                <Badge tone="note" size="sm">
+                  {hiddenUserNodes.length} hidden by you
+                </Badge>
+              )}
+              {platformNodes.length === 0 && hiddenUserNodes.length === 0 && savedEditsCount > 0 && (
+                <Badge tone="structural" size="sm">
+                  {savedEditsCount}
+                </Badge>
+              )}
+              {platformNodes.length > 0 && shownInfraCount === 0 && (
+                <span className="text-[11px] text-theme-text-tertiary hidden sm:inline truncate max-w-[200px]">
+                  {platformGroups
+                    .slice(0, 3)
+                    .map((g) => g.name)
+                    .join(', ')}
+                  {platformGroups.length > 3 ? ` +${platformGroups.length - 3}` : ''}
+                </span>
+              )}
             </button>
           </Tooltip>
         )}
 
-        <Tooltip content="See what each shape and line style means" position="top">
+        <Tooltip disabled={showLegend} content="See what each shape and line style means" position="top">
           <button
             type="button"
             onClick={() => {

@@ -240,6 +240,7 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
                 const Icon = getNodeIcon(node.kind)
                 const isSelected = index === selectedIndex
                 const namespace = node.data.namespace as string || ''
+                const visibilityBadge = node.data.visibilityBadge as string | undefined
 
                 return (
                   <button
@@ -262,11 +263,16 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
                       <div className="flex items-center gap-2">
                         <span className="font-medium text-theme-text-primary truncate">{node.name}</span>
                         <span className={clsx(
-                          'px-1.5 py-0.5 text-xs rounded',
+                          'px-1.5 py-0.5 text-xs rounded shrink-0',
                           'bg-theme-elevated text-theme-text-secondary'
                         )}>
                           {node.kind}
                         </span>
+                        {visibilityBadge && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
+                            {visibilityBadge}
+                          </span>
+                        )}
                       </div>
                       {namespace && (
                         <div className="text-xs text-theme-text-tertiary truncate">

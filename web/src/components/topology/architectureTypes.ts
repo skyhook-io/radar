@@ -118,6 +118,7 @@ export interface ArchDomain {
     | 'namespace-prefix'
     | 'traffic-community'
     | 'namespace'
+    | 'infrastructure'
   reason: string
   namespaces?: string[]
   nodeIds: string[]

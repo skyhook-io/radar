@@ -174,7 +174,12 @@ export function computeDomainLensRollup(
 
   for (const nid of domain.nodeIds) {
     const deco = lensOverlay.nodes.get(nid)
-    if (!deco) continue
+    // In lenses like Traffic, active nodes have no nodeDeco entry (only inactive nodes
+    // are dimmed), so an absent entry means the member IS active!
+    if (!deco) {
+      anyActive = true
+      continue
+    }
     if (!deco.dimmed) anyActive = true
     if (deco.ring) {
       const p = RING_PRIORITY[deco.ring]

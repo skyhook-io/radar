@@ -336,6 +336,7 @@ export function SystemMapSurface({
         onPaneClick={() => onSelectNode(null)}
         minZoom={0.15}
         maxZoom={2.1}
+        deleteKeyCode={null}
         proOptions={{ hideAttribution: true }}
         className="bg-theme-base"
       >
@@ -378,6 +379,7 @@ export function ArchitectureGraphSurface({
   externalHighlightedIds,
   lensOverlay,
   focusTarget,
+  onFocusTargetConsumed,
   onDownloadBlob,
   paused,
   onTogglePause,
@@ -392,7 +394,8 @@ export function ArchitectureGraphSurface({
   onSelectEdge: (edge: ArchEdge | null) => void
   externalHighlightedIds?: Set<string> | null
   lensOverlay?: ArchLensOverlay | null
-  focusTarget?: { id: string; nonce: number } | null
+  focusTarget?: { id?: string; domainId?: string; fitAll?: boolean; nonce: number } | null
+  onFocusTargetConsumed?: (nonce: number) => void
   onDownloadBlob?: (blob: Blob, filename: string) => void
   paused: boolean
   onTogglePause: () => void
@@ -403,6 +406,7 @@ export function ArchitectureGraphSurface({
   const [layingOut, setLayingOut] = useState(false)
   const [layoutError, setLayoutError] = useState<string | null>(null)
   const [layoutRetry, setLayoutRetry] = useState(0)
+  const [committedLayoutKey, setCommittedLayoutKey] = useState<string>('')
   const [autoZoomEnabled, setAutoZoomEnabled] = useState(true)
   const [expandedDomainIds, setExpandedDomainIds] = useState<Set<string>>(() => new Set())
   const [budgetCappedIds, setBudgetCappedIds] = useState<Set<string>>(() => new Set())
@@ -579,6 +583,7 @@ export function ArchitectureGraphSurface({
         setNodeToDomainId(n2d)
         setNodes(rfNodes)
         setEdges(rfEdges)
+        setCommittedLayoutKey(layoutKey)
         setLayingOut(false)
         // Fit viewport on initial render or when focused domain switches, but preserve
         // user pan/zoom across live background refreshes of the same scope.
@@ -756,34 +761,62 @@ export function ArchitectureGraphSurface({
     })
   }, [projectedEdges, activeFocusId, isMacroZoom, lensOverlay])
 
-  // Pan & zoom smoothly to a node chosen via TopologySearch — consumed ONCE per search
-  // selection so later background refreshes never hijack the user's viewport.
+  // Pan & zoom smoothly to a node, domain, or full map chosen via Search or Visibility drawer —
+  // waits until the matching layoutKey has committed so fitAll/fitBounds never run against
+  // stale geometry, and notifies the parent once consumed so remounts never replay old targets.
   const consumedFocusNonceRef = useRef<number>(0)
   useEffect(() => {
     if (!focusTarget || focusTarget.nonce === consumedFocusNonceRef.current) return
+    if (committedLayoutKey !== layoutKey) return
+    if (focusTarget.fitAll) {
+      consumedFocusNonceRef.current = focusTarget.nonce
+      onFocusTargetConsumed?.(focusTarget.nonce)
+      if (nodes.length === 0) return
+      requestAnimationFrame(() => {
+        fitView({ padding: 0.12, duration: 360, maxZoom: 1.15 })
+        requestAnimationFrame(() => evaluateViewport(getViewport()))
+      })
+      return
+    }
+    if (focusTarget.domainId) {
+      const box = liveDomainGeoRef.current.find((g) => g.domainId === focusTarget.domainId)
+      consumedFocusNonceRef.current = focusTarget.nonce
+      onFocusTargetConsumed?.(focusTarget.nonce)
+      if (!box) return
+      const pad = box.width < 520 ? 0.36 : 0.16
+      requestAnimationFrame(() => {
+        fitBounds({ x: box.x, y: box.y, width: box.width, height: box.height }, { padding: pad, duration: 380 })
+        requestAnimationFrame(() => evaluateViewport(getViewport()))
+      })
+      return
+    }
+    if (!focusTarget.id) {
+      consumedFocusNonceRef.current = focusTarget.nonce
+      onFocusTargetConsumed?.(focusTarget.nonce)
+      return
+    }
     const targetNode = nodes.find((n) => n.id === focusTarget.id)
-    if (!targetNode) return
     consumedFocusNonceRef.current = focusTarget.nonce
-    // If the searched node lives inside a currently collapsed district, expand that district
-    // and smoothly fly the camera directly onto it!
+    onFocusTargetConsumed?.(focusTarget.nonce)
+    if (!targetNode) return
     const parentDomId = targetNode.parentId?.startsWith('box:') ? targetNode.parentId.slice(4) : null
     if (parentDomId && !expandedIdsRef.current.has(parentDomId)) {
       const next = new Set(expandedIdsRef.current)
       next.add(parentDomId)
       expandedIdsRef.current = next
       setExpandedDomainIds(next)
-      const box = liveDomainGeoRef.current.find((g) => g.domainId === parentDomId)
-      if (box) {
+      // Wait a frame for the newly expanded child node to mount, then center on the node itself.
+      requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          fitBounds({ x: box.x, y: box.y, width: box.width, height: box.height }, { padding: 0.2, duration: 380 })
+          fitView({ nodes: [{ id: focusTarget.id! }], padding: 0.65, maxZoom: 1.15, duration: 380 })
         })
-        return
-      }
+      })
+      return
     }
     requestAnimationFrame(() => {
-      fitView({ nodes: [{ id: focusTarget.id }], padding: 0.65, maxZoom: 1.15, duration: 350 })
+      fitView({ nodes: [{ id: focusTarget.id! }], padding: 0.65, maxZoom: 1.15, duration: 350 })
     })
-  }, [focusTarget, nodes, fitView, fitBounds])
+  }, [focusTarget, committedLayoutKey, layoutKey, nodes, fitView, fitBounds, evaluateViewport, getViewport, onFocusTargetConsumed])
 
   const expandedCount = useSemanticZoom ? expandedDomainIds.size : 0
   const totalDomainBoxes = liveDomainGeometries.length
@@ -897,6 +930,7 @@ export function ArchitectureGraphSurface({
         }}
         minZoom={0.06}
         maxZoom={1.8}
+        deleteKeyCode={null}
         proOptions={{ hideAttribution: true }}
         className="bg-theme-base"
       >

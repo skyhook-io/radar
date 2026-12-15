@@ -11,6 +11,7 @@ import {
   Boxes,
   ChevronRight,
   ExternalLink,
+  Layers,
   LayoutGrid,
   Network,
   RefreshCw,
@@ -39,13 +40,17 @@ import {
 import { COMMUNITY_SLACK_URL } from '../community'
 import { openExternal } from '../../utils/navigation'
 import {
+  EMPTY_INFRA_VISIBILITY,
   computeLensOverlay,
   deriveArchView,
   extractEgoSubgraph,
+  infraDomainIdForGroup,
+  infraGroupKeyForNode,
   layerLabel,
   loadArchOverrides,
   saveArchOverrides,
   selectTopDomainsForMap,
+  type InfraVisibility,
 } from './architectureModel'
 import type {
   ArchDomain,
@@ -106,7 +111,12 @@ export function ArchitectureCanvas({
   clusterKey,
 }: ArchitectureCanvasProps) {
   const [paneContainer, setPaneContainer] = useState<HTMLDivElement | null>(null)
-  const [focusTarget, setFocusTarget] = useState<{ id: string; nonce: number } | null>(null)
+  const [focusTarget, setFocusTarget] = useState<{
+    id?: string
+    domainId?: string
+    fitAll?: boolean
+    nonce: number
+  } | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const rawLens = searchParams.get('lens')
   const activeLens: ArchLens =
@@ -165,7 +175,29 @@ export function ArchitectureCanvas({
 
   const [showPlatformDrawer, setShowPlatformDrawer] = useState(false)
   const [showLegend, setShowLegend] = useState(false)
-  const [showPlatformOnCanvas, setShowPlatformOnCanvas] = useState(false)
+  // If loaded directly via an infrastructure domain deep link (?domain=dom:infra:<ns>),
+  // auto-reveal that infra group for this visit so reload preserves focus cleanly.
+  const [infraVisibility, setInfraVisibility] = useState<InfraVisibility>(() => {
+    const initialDomain = searchParams.get('domain')
+    if (initialDomain?.startsWith('dom:infra:')) {
+      const groupName = initialDomain.slice('dom:infra:'.length)
+      if (groupName) {
+        return { showAll: false, revealedGroups: [groupName], revealedIds: [] }
+      }
+    }
+    return EMPTY_INFRA_VISIBILITY
+  })
+
+  // Also reveal target infra group when browser Back/Forward navigates to ?domain=dom:infra:<ns>.
+  useEffect(() => {
+    if (!focusedDomainId?.startsWith('dom:infra:')) return
+    const groupName = focusedDomainId.slice('dom:infra:'.length)
+    if (!groupName) return
+    setInfraVisibility((prev) => {
+      if (prev.showAll || prev.revealedGroups.includes(groupName)) return prev
+      return { ...prev, revealedGroups: [...prev.revealedGroups, groupName] }
+    })
+  }, [focusedDomainId])
   const [collapseBackbones, setCollapseBackbones] = useState(true)
   const [hoveredBackboneId, setHoveredBackboneId] = useState<string | null>(null)
   const [egoFocalId, setEgoFocalId] = useState<string | null>(null)
@@ -210,18 +242,44 @@ export function ArchitectureCanvas({
     retry: shouldRetryRadarQuery,
   })
 
-  // Single source of truth for displayMode derived from the edited base graph
-  // (signals never change node/edge/domain topology, so baseDerived == rendered displayMode).
+  // Business-only base derivation drives autoDisplayMode so toggling Infrastructure
+  // visibility never silently kicks the user out of Diagram into Overview/Groups.
   const baseDerived = useMemo(() => {
     if (!baseGraphRaw) return null
     return deriveArchView(baseGraphRaw, overrides, {
       focusedDomainId,
       enabledEdgeKinds,
-      showPlatformNodes: showPlatformOnCanvas,
+      infraVisibility: EMPTY_INFRA_VISIBILITY,
     })
-  }, [baseGraphRaw, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
+  }, [baseGraphRaw, overrides, focusedDomainId, enabledEdgeKinds])
+
+  const hasInfraVisibilityFilter =
+    infraVisibility.showAll ||
+    infraVisibility.revealedGroups.length > 0 ||
+    infraVisibility.revealedIds.length > 0
+
+  // Effective base derivation (including currently revealed infra) validates explicit
+  // user view switches such as Overview when revealed infra supplies cross-group edges.
+  const effectiveBaseDerived = useMemo(() => {
+    if (!baseGraphRaw) return null
+    if (!hasInfraVisibilityFilter && baseDerived) return baseDerived
+    return deriveArchView(baseGraphRaw, overrides, {
+      focusedDomainId,
+      enabledEdgeKinds,
+      infraVisibility,
+    })
+  }, [
+    baseGraphRaw,
+    hasInfraVisibilityFilter,
+    baseDerived,
+    overrides,
+    focusedDomainId,
+    enabledEdgeKinds,
+    infraVisibility,
+  ])
 
   const baseHasDomainEdges = (baseDerived?.domainEdges?.length ?? 0) > 0
+  const effectiveHasDomainEdges = (effectiveBaseDerived?.domainEdges?.length ?? 0) > 0
   const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
     if (!baseDerived) return 'graph'
     if (focusedDomainId || namespaces.length === 1 || baseDerived.domains.length <= 1) return 'graph'
@@ -236,11 +294,9 @@ export function ArchitectureCanvas({
     return baseHasDomainEdges && baseDerived.domains.length <= 36 ? 'domainMap' : 'overview'
   }, [baseDerived, focusedDomainId, namespaces.length, baseHasDomainEdges])
 
-  // Validate saved URL archView against current graph capabilities (e.g. if Overview
-  // has no cross-group links after edits or namespace narrowing, fall back cleanly).
-  // Never let a remembered ?lens= hijack large-cluster Overview / Groups autoDisplayMode.
+  // Validate saved URL archView against effective graph capabilities (including revealed infra).
   const validatedDisplayModeOverride =
-    displayModeOverride === 'domainMap' && !baseHasDomainEdges ? null : displayModeOverride
+    displayModeOverride === 'domainMap' && !effectiveHasDomainEdges ? null : displayModeOverride
   const displayMode = focusedDomainId
     ? 'graph'
     : (validatedDisplayModeOverride ?? autoDisplayMode)
@@ -374,6 +430,9 @@ export function ArchitectureCanvas({
 
   const setDisplayModeOverride = useCallback(
     (mode: 'domainMap' | 'overview' | 'graph' | null, opts?: { replace?: boolean }) => {
+      if (mode && mode !== 'graph') {
+        setFocusTarget(null)
+      }
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev)
@@ -413,11 +472,13 @@ export function ArchitectureCanvas({
       setSelectedEdgeId(null)
       setEgoFocalId(null)
       setForceExpandAll(false)
+      setInfraVisibility(EMPTY_INFRA_VISIBILITY)
+      setShowPlatformDrawer(false)
     }
   }, [nsKey, clusterKey, setSearchParams])
 
-  // Reset ego & selection when switching focused domain (unless triggered by `/` search,
-  // which explicitly sets target selection + ego focal for the destination domain).
+  // Reset ego & selection when switching focused domain (unless triggered by `/` search
+  // or panel focus, which explicitly sets target selection + ego focal for the destination).
   useEffect(() => {
     if (preserveSelectionOnDomainSwitchRef.current) {
       preserveSelectionOnDomainSwitchRef.current = false
@@ -427,36 +488,48 @@ export function ArchitectureCanvas({
     setForceExpandAll(false)
     setSelectedNodeId(null)
     setSelectedEdgeId(null)
+    setFocusTarget(null)
   }, [focusedDomainId])
 
   const derived = useMemo(() => {
     if (!graph) return null
-    if (graph === baseGraphRaw && baseDerived) return baseDerived
+    if (graph === baseGraphRaw && effectiveBaseDerived) return effectiveBaseDerived
     return deriveArchView(graph, overrides, {
       focusedDomainId,
       enabledEdgeKinds,
-      showPlatformNodes: showPlatformOnCanvas,
+      infraVisibility,
     })
-  }, [graph, baseGraphRaw, baseDerived, overrides, focusedDomainId, enabledEdgeKinds, showPlatformOnCanvas])
+  }, [
+    graph,
+    baseGraphRaw,
+    effectiveBaseDerived,
+    overrides,
+    focusedDomainId,
+    enabledEdgeKinds,
+    infraVisibility,
+  ])
 
   const selectedNode = useMemo<ArchNode | null>(() => {
-    if (!selectedNodeId) return null
-    return (
-      derived?.visibleNodes.find((n) => n.id === selectedNodeId) ??
-      derived?.platformNodes.find((n) => n.id === selectedNodeId) ??
-      graph?.nodes?.find((n) => n.id === selectedNodeId) ??
-      null
-    )
-  }, [selectedNodeId, derived, graph])
+    if (!selectedNodeId || !derived) return null
+    return derived.visibleNodes.find((n) => n.id === selectedNodeId) ?? null
+  }, [selectedNodeId, derived])
 
   const selectedEdge = useMemo<ArchEdge | null>(() => {
-    if (!selectedEdgeId) return null
-    return (
-      derived?.visibleEdges.find((e) => e.id === selectedEdgeId) ??
-      graph?.edges?.find((e) => e.id === selectedEdgeId) ??
-      null
-    )
-  }, [selectedEdgeId, derived, graph])
+    if (!selectedEdgeId || !derived) return null
+    return derived.visibleEdges.find((e) => e.id === selectedEdgeId) ?? null
+  }, [selectedEdgeId, derived])
+
+  // Clear stale selection IDs if the selected item is no longer visible (e.g. hidden,
+  // folded back into Infrastructure, or removed on live refresh).
+  useEffect(() => {
+    if (preserveSelectionOnDomainSwitchRef.current || !derived) return
+    if (selectedNodeId && !derived.visibleNodes.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(null)
+    }
+    if (selectedEdgeId && !derived.visibleEdges.some((e) => e.id === selectedEdgeId)) {
+      setSelectedEdgeId(null)
+    }
+  }, [derived, selectedNodeId, selectedEdgeId])
 
   const setSelectedNode = useCallback((node: ArchNode | null) => {
     setSelectedNodeId(node?.id ?? null)
@@ -599,6 +672,17 @@ export function ArchitectureCanvas({
     [graph?.trafficActive],
   )
 
+  const hiddenInfraFaultCount = useMemo(() => {
+    if (!derived) return 0
+    return derived.hiddenPlatformNodes.filter(
+      (n) =>
+        n.status === 'unhealthy' ||
+        n.status === 'degraded' ||
+        (n.signals?.unhealthyPods ?? 0) > 0 ||
+        (n.signals?.degradedPods ?? 0) > 0,
+    ).length
+  }, [derived])
+
   const lensOverlay = useMemo(
     () =>
       displayMode === 'graph' && graph
@@ -615,6 +699,7 @@ export function ArchitectureCanvas({
             signalsError: Boolean(wantsSignals && signalsError && !graph.coverage?.signalsIncluded),
             scopeFiltered: graphView.egoActive || Boolean(focusedDomainId),
             trafficActive: graph.trafficActive,
+            hiddenInfraFaultCount,
             hiddenEdgeKinds: {
               observed: !enabledEdgeKinds.observed,
               config: !enabledEdgeKinds.config,
@@ -637,6 +722,7 @@ export function ArchitectureCanvas({
       signalsSupported,
       signalsCheckFailed,
       signalsError,
+      hiddenInfraFaultCount,
       enabledEdgeKinds.observed,
       enabledEdgeKinds.config,
       enabledEdgeKinds.inferred,
@@ -680,21 +766,213 @@ export function ArchitectureCanvas({
     }
   }, [derived, focusedDomainId, setFocusedDomainId])
 
-  const hasOverrides =
-    Object.keys(overrides.layers).length > 0 || overrides.hiddenIds.length > 0
+  const savedEditsCount =
+    Object.keys(overrides.layers).length + overrides.hiddenIds.length
+
+  // Adapt Architecture nodes for TopologySearch (`/` shortcut + jump-to-node across all zoom levels)
+  const archNodeById = useMemo(() => {
+    const m = new Map<string, ArchNode>()
+    if (!graph) return m
+    for (const n of graph.nodes) m.set(n.id, n)
+    return m
+  }, [graph])
+
+  // Group non-user-hidden platform nodes by namespace for the Visibility panel
+  const platformGroups = useMemo(() => {
+    if (!derived) return []
+    const severity: Record<ArchNode['status'], number> = {
+      unhealthy: 3,
+      degraded: 2,
+      healthy: 1,
+      neutral: 0,
+    }
+    const groups = new Map<string, { nodes: ArchNode[]; status: ArchNode['status'] }>()
+    for (const n of derived.platformNodes) {
+      const k = infraGroupKeyForNode(n)
+      const entry = groups.get(k) ?? { nodes: [], status: 'neutral' as ArchNode['status'] }
+      entry.nodes.push(n)
+      if ((severity[n.status] ?? 0) > (severity[entry.status] ?? 0)) {
+        entry.status = n.status
+      }
+      groups.set(k, entry)
+    }
+    return Array.from(groups.entries())
+      .map(([name, { nodes, status }]) => ({
+        name,
+        status,
+        nodes: [...nodes].sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => b.nodes.length - a.nodes.length || a.name.localeCompare(b.name))
+  }, [derived])
+
+  // Close drawer cleanly if nothing remains to manage inside it
+  useEffect(() => {
+    if (
+      showPlatformDrawer &&
+      derived &&
+      derived.platformNodes.length === 0 &&
+      derived.hiddenUserNodes.length === 0 &&
+      savedEditsCount === 0
+    ) {
+      setShowPlatformDrawer(false)
+    }
+  }, [showPlatformDrawer, derived, savedEditsCount])
+
+  const handleFocusTargetConsumed = useCallback((nonce: number) => {
+    setFocusTarget((prev) => (prev && prev.nonce === nonce ? null : prev))
+  }, [])
+
+  // Helper: check if any candidate node IDs connect directly to the currently focused domain.
+  const connectsToFocusedDomain = useCallback(
+    (candidateIds: Set<string>): boolean => {
+      if (!focusedDomainId || !graph || !derived) return false
+      const inFocused = new Set<string>()
+      for (const n of derived.effectiveById.values()) {
+        if (n.domainId === focusedDomainId) inFocused.add(n.id)
+      }
+      for (const id of candidateIds) {
+        if (inFocused.has(id)) return true
+      }
+      for (const e of graph.edges) {
+        if (e.contracted) continue
+        if (inFocused.has(e.source) && candidateIds.has(e.target)) return true
+        if (inFocused.has(e.target) && candidateIds.has(e.source)) return true
+      }
+      return false
+    },
+    [focusedDomainId, graph, derived],
+  )
+
+  // Shared navigation helper used by BOTH universal `/` search and Visibility panel focus.
+  const navigateToNode = useCallback(
+    (eff: ArchNode) => {
+      const targetDomainId = eff.domainId
+      const staysInFocused =
+        Boolean(focusedDomainId) &&
+        (targetDomainId === focusedDomainId ||
+          Boolean(derived?.visibleNodes.some((n) => n.id === eff.id)) ||
+          connectsToFocusedDomain(new Set([eff.id])))
+
+      if (!staysInFocused) {
+        const shouldFocusTargetDomain =
+          Boolean(targetDomainId) &&
+          (Boolean(focusedDomainId) ||
+            (displayMode !== 'graph' && Boolean(derived) && derived!.visibleNodes.length > MAX_GRAPH_NODES))
+
+        if (shouldFocusTargetDomain && targetDomainId) {
+          preserveSelectionOnDomainSwitchRef.current = true
+          setEgoFocalId(eff.id)
+          setForceExpandAll(false)
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev)
+              next.set('domain', targetDomainId)
+              next.set('archView', 'graph')
+              return next
+            },
+            { replace: false },
+          )
+        } else if (focusedDomainId || displayMode !== 'graph') {
+          preserveSelectionOnDomainSwitchRef.current = true
+          setEgoFocalId(eff.id)
+          setForceExpandAll(false)
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev)
+              next.delete('domain')
+              next.set('archView', 'graph')
+              return next
+            },
+            { replace: false },
+          )
+        } else if (graphView.egoActive && !graphView.nodes.some((n) => n.id === eff.id)) {
+          setEgoFocalId(eff.id)
+        }
+      } else if (graphView.egoActive && !graphView.nodes.some((n) => n.id === eff.id)) {
+        setEgoFocalId(eff.id)
+      }
+
+      setSelectedEdgeId(null)
+      setSelectedNodeId(eff.id)
+      setFocusTarget((prev) => ({ id: eff.id, nonce: (prev?.nonce ?? 0) + 1 }))
+    },
+    [focusedDomainId, derived, connectsToFocusedDomain, displayMode, graphView, setSearchParams],
+  )
 
   const setNodeLayer = useCallback(
     (nodeId: string, layer: ArchLayer) => {
-      updateOverrides((prev) => ({
-        ...prev,
-        layers: { ...prev.layers, [nodeId]: layer },
-        hiddenIds: prev.hiddenIds.filter((id) => id !== nodeId),
-      }))
+      const rawNode = archNodeById.get(nodeId)
+      const detected = rawNode?.layer
+      const prevEff = derived?.effectiveById.get(nodeId)
+      const wasAutoShown = Boolean(derived?.autoShownInfra)
+
+      updateOverrides((prev) => {
+        const nextLayers = { ...prev.layers }
+        if (detected && layer === detected) {
+          delete nextLayers[nodeId]
+        } else {
+          nextLayers[nodeId] = layer
+        }
+        return {
+          ...prev,
+          layers: nextLayers,
+          hiddenIds: prev.hiddenIds.filter((id) => id !== nodeId),
+        }
+      })
+
+      // Decouple Role from Visibility:
+      // 1) Reclassifying a visible card to Infrastructure keeps it ephemerally revealed
+      //    so it never vanishes out from under the Inspector.
       if (layer === 'platform') {
-        setSelectedNode(null)
+        setInfraVisibility((prev) => {
+          if (prev.showAll || prev.revealedIds.includes(nodeId)) return prev
+          return { ...prev, revealedIds: [...prev.revealedIds, nodeId] }
+        })
+      }
+      // 2) Promoting a card out of Infrastructure inside an auto-shown infra scope preserves
+      //    the remaining visible infrastructure instead of collapsing the rest of the screen.
+      if (layer !== 'platform' && wasAutoShown) {
+        setInfraVisibility((prev) =>
+          prev.showAll ? prev : { showAll: true, revealedGroups: [], revealedIds: [] },
+        )
+      }
+      // 3) Promoting a card while isolated on its dom:infra:<ns> group moves it out of that
+      //    infra domain — preserve selection by switching to Diagram so the Inspector stays open.
+      if (
+        layer !== 'platform' &&
+        prevEff?.layer === 'platform' &&
+        focusedDomainId?.startsWith('dom:infra:')
+      ) {
+        preserveSelectionOnDomainSwitchRef.current = true
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev)
+            next.delete('domain')
+            next.set('archView', 'graph')
+            return next
+          },
+          { replace: true },
+        )
       }
     },
-    [updateOverrides],
+    [archNodeById, derived, focusedDomainId, updateOverrides, setSearchParams],
+  )
+
+  const restoreDetectedLayer = useCallback(
+    (nodeId: string) => {
+      const detected = archNodeById.get(nodeId)?.layer
+      if (detected) {
+        setNodeLayer(nodeId, detected)
+        return
+      }
+      updateOverrides((prev) => {
+        if (!(nodeId in prev.layers)) return prev
+        const nextLayers = { ...prev.layers }
+        delete nextLayers[nodeId]
+        return { ...prev, layers: nextLayers }
+      })
+    },
+    [archNodeById, setNodeLayer, updateOverrides],
   )
 
   const toggleHideNode = useCallback(
@@ -705,10 +983,224 @@ export function ArchitectureCanvas({
           ? Array.from(new Set([...prev.hiddenIds, nodeId]))
           : prev.hiddenIds.filter((id) => id !== nodeId),
       }))
-      if (hide) setSelectedNode(null)
+      if (hide) {
+        setSelectedNode(null)
+      }
     },
-    [updateOverrides],
+    [updateOverrides, setSelectedNode],
   )
+
+  const handleToggleShowAllInfra = useCallback(() => {
+    const currentlyAllEnabled =
+      infraVisibility.showAll ||
+      (derived !== null &&
+        derived.platformNodes.length > 0 &&
+        derived.revealedPlatformIds.size === derived.platformNodes.length)
+    if (currentlyAllEnabled) {
+      setInfraVisibility(EMPTY_INFRA_VISIBILITY)
+      if (displayMode === 'graph') {
+        setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
+      }
+    } else {
+      setInfraVisibility({ showAll: true, revealedGroups: [], revealedIds: [] })
+      if (displayMode === 'graph' && !focusedDomainId) {
+        setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
+      }
+    }
+  }, [infraVisibility.showAll, derived, displayMode, focusedDomainId])
+
+  const handleToggleInfraGroup = useCallback(
+    (groupName: string, show: boolean) => {
+      const targetDomainId = infraDomainIdForGroup(groupName)
+      const allGroupNames = platformGroups.map((g) => g.name)
+      const groupNodeIds = new Set(
+        (platformGroups.find((g) => g.name === groupName)?.nodes ?? []).map((n) => n.id),
+      )
+
+      setInfraVisibility((prev) => {
+        if (show) {
+          const nextGroups = Array.from(new Set([...prev.revealedGroups, groupName]))
+          const nextIds = prev.revealedIds.filter((id) => !groupNodeIds.has(id))
+          return { showAll: false, revealedGroups: nextGroups, revealedIds: nextIds }
+        }
+        if (prev.showAll) {
+          return {
+            showAll: false,
+            revealedGroups: allGroupNames.filter((g) => g !== groupName),
+            revealedIds: [],
+          }
+        }
+        return {
+          showAll: false,
+          revealedGroups: prev.revealedGroups.filter((g) => g !== groupName),
+          revealedIds: prev.revealedIds.filter((id) => !groupNodeIds.has(id)),
+        }
+      })
+
+      if (show) {
+        const connectedToCurrent = connectsToFocusedDomain(groupNodeIds)
+        if (focusedDomainId && focusedDomainId !== targetDomainId && !connectedToCurrent) {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev)
+              next.delete('domain')
+              next.set('archView', 'graph')
+              return next
+            },
+            { replace: false },
+          )
+        }
+        if (displayMode === 'graph' && (!focusedDomainId || !connectedToCurrent)) {
+          setFocusTarget((prev) => ({ domainId: targetDomainId, nonce: (prev?.nonce ?? 0) + 1 }))
+        }
+      } else if (displayMode === 'graph') {
+        setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
+      }
+    },
+    [platformGroups, focusedDomainId, connectsToFocusedDomain, setSearchParams, displayMode],
+  )
+
+  const handleToggleInfraNode = useCallback(
+    (nodeId: string, show: boolean) => {
+      const node = derived?.platformNodes.find((n) => n.id === nodeId)
+      const groupName = node ? infraGroupKeyForNode(node) : null
+      const allGroupNames = platformGroups.map((g) => g.name)
+      const groupNodes = groupName
+        ? (platformGroups.find((g) => g.name === groupName)?.nodes ?? [])
+        : []
+
+      setInfraVisibility((prev) => {
+        if (show) {
+          if (prev.showAll || (groupName && prev.revealedGroups.includes(groupName))) {
+            return prev
+          }
+          return {
+            ...prev,
+            revealedIds: Array.from(new Set([...prev.revealedIds, nodeId])),
+          }
+        }
+        if (prev.showAll) {
+          const otherGroups = groupName
+            ? allGroupNames.filter((g) => g !== groupName)
+            : allGroupNames
+          const siblingIds = groupNodes.filter((n) => n.id !== nodeId).map((n) => n.id)
+          return {
+            showAll: false,
+            revealedGroups: otherGroups,
+            revealedIds: siblingIds,
+          }
+        }
+        if (groupName && prev.revealedGroups.includes(groupName)) {
+          const siblingIds = groupNodes.filter((n) => n.id !== nodeId).map((n) => n.id)
+          return {
+            showAll: false,
+            revealedGroups: prev.revealedGroups.filter((g) => g !== groupName),
+            revealedIds: Array.from(new Set([...prev.revealedIds, ...siblingIds])).filter(
+              (id) => id !== nodeId,
+            ),
+          }
+        }
+        return {
+          ...prev,
+          revealedIds: prev.revealedIds.filter((id) => id !== nodeId),
+        }
+      })
+
+      if (show) {
+        const connectedToCurrent = connectsToFocusedDomain(new Set([nodeId]))
+        if (focusedDomainId && node?.domainId && node.domainId !== focusedDomainId && !connectedToCurrent) {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev)
+              next.delete('domain')
+              next.set('archView', 'graph')
+              return next
+            },
+            { replace: false },
+          )
+        }
+        if (displayMode === 'graph') {
+          setFocusTarget((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
+        }
+      }
+    },
+    [derived, platformGroups, focusedDomainId, connectsToFocusedDomain, setSearchParams, displayMode],
+  )
+
+  const handleFocusInfraNode = useCallback(
+    (node: ArchNode) => {
+      if (derived && !derived.revealedPlatformIds.has(node.id)) {
+        setInfraVisibility((prev) => ({
+          ...prev,
+          revealedIds: Array.from(new Set([...prev.revealedIds, node.id])),
+        }))
+      }
+      navigateToNode(node)
+    },
+    [derived, navigateToNode],
+  )
+
+  const handleFoldBackInfraNode = useCallback(
+    (nodeId: string) => {
+      handleToggleInfraNode(nodeId, false)
+      setSelectedNode(null)
+      if (displayMode === 'graph') {
+        setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
+      }
+    },
+    [handleToggleInfraNode, setSelectedNode, displayMode],
+  )
+
+  const handleRestoreUserHiddenNode = useCallback(
+    (nodeId: string) => {
+      const eff = derived?.effectiveById.get(nodeId)
+      updateOverrides((prev) => ({
+        ...prev,
+        hiddenIds: prev.hiddenIds.filter((id) => id !== nodeId),
+      }))
+      if (eff?.layer === 'platform') {
+        setInfraVisibility((prev) => ({
+          ...prev,
+          revealedIds: Array.from(new Set([...prev.revealedIds, nodeId])),
+        }))
+      }
+      if (eff) {
+        const visibleInCurrentFocus =
+          !focusedDomainId ||
+          eff.domainId === focusedDomainId ||
+          connectsToFocusedDomain(new Set([nodeId]))
+        if (displayMode === 'graph' && visibleInCurrentFocus) {
+          setFocusTarget((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
+        }
+      }
+    },
+    [derived, updateOverrides, focusedDomainId, connectsToFocusedDomain, displayMode],
+  )
+
+  const handleRestoreAllUserHidden = useCallback(() => {
+    const scopeHiddenIds = new Set((derived?.hiddenUserNodes ?? []).map((n) => n.id))
+    if (scopeHiddenIds.size === 0) return
+    const platformRestoredIds = (derived?.hiddenUserNodes ?? [])
+      .filter((n) => n.layer === 'platform')
+      .map((n) => n.id)
+    // Only restore components hidden in the CURRENT scope so filtering to namespace A
+    // never silently wipes saved hides in namespace B.
+    updateOverrides((prev) => ({
+      ...prev,
+      hiddenIds: prev.hiddenIds.filter((id) => !scopeHiddenIds.has(id)),
+    }))
+    if (platformRestoredIds.length > 0) {
+      setInfraVisibility((prev) => ({
+        ...prev,
+        revealedIds: Array.from(new Set([...prev.revealedIds, ...platformRestoredIds])),
+      }))
+    }
+  }, [derived, updateOverrides])
+
+  const handleResetSavedEdits = useCallback(() => {
+    updateOverrides(() => ({ layers: {}, hiddenIds: [] }))
+    setSelectedNode(null)
+  }, [updateOverrides, setSelectedNode])
 
   const openResourceDrawer = useCallback(
     (kind: string, namespace: string | undefined, name: string, group?: string) => {
@@ -777,91 +1269,59 @@ export function ArchitectureCanvas({
     return map
   }, [derived])
 
-  // Group folded platform nodes for the drawer
-  const platformGroups = useMemo(() => {
-    if (!derived) return []
-    const groups = new Map<string, ArchNode[]>()
-    for (const n of derived.platformNodes) {
-      const k = n.namespace || 'cluster'
-      const list = groups.get(k) ?? []
-      list.push(n)
-      groups.set(k, list)
-    }
-    return Array.from(groups.entries())
-      .map(([name, nodes]) => ({ name, nodes }))
-      .sort((a, b) => b.nodes.length - a.nodes.length || a.name.localeCompare(b.name))
-  }, [derived])
-
-  // Adapt Architecture nodes for TopologySearch (`/` shortcut + jump-to-node across all zoom levels)
-  const archNodeById = useMemo(() => {
-    const m = new Map<string, ArchNode>()
-    if (!graph) return m
-    for (const n of graph.nodes) m.set(n.id, n)
-    return m
-  }, [graph])
-
-  // Search across ALL authorized business components (not limited to the currently
-  // focused group) so `/` always finds and jumps cleanly across groups and Ego views.
+  // Universal `/` search across ALL components in scope — including folded Infrastructure
+  // and user-hidden items — keeping data.namespace pure so `namespace/name` queries match!
   const searchVisibleNodes = useMemo<TopologyNode[]>(() => {
-    if (!graph) return []
+    if (!derived) return []
     const hiddenSet = new Set(overrides.hiddenIds)
-    const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
-    return rawNodes
-      .filter((n) => {
-        if (hiddenSet.has(n.id)) return false
-        const effLayer = overrides.layers[n.id] ?? n.layer
-        return showPlatformOnCanvas || effLayer !== 'platform'
-      })
-      .map((n) => ({
+    const out: TopologyNode[] = []
+    for (const n of derived.effectiveById.values()) {
+      const isUserHidden = hiddenSet.has(n.id)
+      const isFoldedInfra = !isUserHidden && n.layer === 'platform' && !derived.visiblePlatformIds.has(n.id)
+      const visibilityBadge = isUserHidden
+        ? 'Hidden by you'
+        : isFoldedInfra
+          ? 'Infrastructure (hidden)'
+          : undefined
+      out.push({
         id: n.id,
         kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
         name: n.name,
         status: (n.status === 'healthy' || n.status === 'degraded' || n.status === 'unhealthy'
           ? n.status
           : 'unknown') as TopologyNode['status'],
-        data: { namespace: n.namespace || roleDisplayName(overrides.layers[n.id] ?? n.layer) },
-      }))
-  }, [graph, overrides, showPlatformOnCanvas])
+        data: {
+          namespace: n.namespace || roleDisplayName(n.layer),
+          ...(visibilityBadge ? { visibilityBadge } : {}),
+        },
+      })
+    }
+    return out
+  }, [derived, overrides.hiddenIds])
 
-  const searchAllNodes = useMemo<TopologyNode[]>(() => {
-    if (!graph) return []
-    return graph.nodes.map((n) => ({
-      id: n.id,
-      kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
-      name: n.name,
-      status: (n.status === 'healthy' || n.status === 'degraded' || n.status === 'unhealthy'
-        ? n.status
-        : 'unknown') as TopologyNode['status'],
-      data: { namespace: n.namespace || roleDisplayName(n.layer) },
-    }))
-  }, [graph])
+  const searchAllNodes = searchVisibleNodes
 
   const handleSearchSelect = useCallback(
     (node: TopologyNode) => {
-      const arch = archNodeById.get(node.id)
-      if (!arch) return
-      // If searching from Overview/Groups, or from a DIFFERENT focused group, navigate
-      // cleanly into the node's group (or Full Diagram) while preserving selection + Ego focal.
-      const needsDomainSwitch =
-        (focusedDomainId && arch.domainId && arch.domainId !== focusedDomainId) ||
-        (displayMode !== 'graph' && arch.domainId && derived && derived.visibleNodes.length > MAX_GRAPH_NODES)
+      const eff = derived?.effectiveById.get(node.id) ?? archNodeById.get(node.id)
+      if (!eff) return
 
-      if (needsDomainSwitch && arch.domainId) {
-        preserveSelectionOnDomainSwitchRef.current = true
-        setEgoFocalId(arch.id)
-        setForceExpandAll(false)
-        setFocusedDomainId(arch.domainId)
-      } else if (displayMode !== 'graph') {
-        setEgoFocalId(arch.id)
-        setDisplayModeOverride('graph')
-      } else if (graphView.egoActive && !graphView.nodes.some((n) => n.id === arch.id)) {
-        setEgoFocalId(arch.id)
+      const isUserHidden = overrides.hiddenIds.includes(eff.id)
+      if (isUserHidden) {
+        updateOverrides((prev) => ({
+          ...prev,
+          hiddenIds: prev.hiddenIds.filter((id) => id !== eff.id),
+        }))
       }
-      setSelectedEdgeId(null)
-      setSelectedNodeId(arch.id)
-      setFocusTarget((prev) => ({ id: arch.id, nonce: (prev?.nonce ?? 0) + 1 }))
+      if (eff.layer === 'platform' && derived && !derived.revealedPlatformIds.has(eff.id)) {
+        setInfraVisibility((prev) => ({
+          ...prev,
+          revealedIds: Array.from(new Set([...prev.revealedIds, eff.id])),
+        }))
+      }
+      navigateToNode(eff)
     },
-    [archNodeById, focusedDomainId, displayMode, derived, graphView, setFocusedDomainId, setDisplayModeOverride],
+    [derived, archNodeById, overrides.hiddenIds, updateOverrides, navigateToNode],
   )
 
   return (
@@ -1150,29 +1610,10 @@ export function ArchitectureCanvas({
               </>
             )
           })()}
-
-          {hasOverrides && (
-            <>
-              <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
-              <Tooltip content="Reset your custom role changes and hidden items for this cluster" position="bottom">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateOverrides(() => ({ layers: {}, hiddenIds: [] }))
-                    setSelectedNode(null)
-                  }}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Reset edits
-                </button>
-              </Tooltip>
-            </>
-          )}
         </div>
 
         <div className="flex items-center gap-2">
-          {derived && derived.visibleNodes.length > 0 && (
+          {derived && searchVisibleNodes.length > 0 && (
             <TopologySearch
               nodes={searchVisibleNodes}
               allNodes={searchAllNodes}
@@ -1367,6 +1808,20 @@ export function ArchitectureCanvas({
         </div>
       )}
 
+      {/* Slim info strip when an infrastructure-only namespace filter auto-reveals its workloads */}
+      {derived && derived.autoShownInfra && (
+        <div className="z-10 flex items-center gap-2 px-4 py-1.5 border-b border-theme-border bg-theme-well/70 text-[11px] text-theme-text-secondary">
+          <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+          <span>
+            Showing infrastructure in{' '}
+            <strong className="font-medium text-theme-text-primary">
+              {namespaces.length === 1 ? namespaces[0] : 'current scope'}
+            </strong>
+            {' '}— no application workloads in this scope.
+          </span>
+        </div>
+      )}
+
       {/* Stale-data notice when a background refresh fails (keeps the last good graph visible!) */}
       {error && graph && !isRadarFeatureUnsupported(error, 'architecture') && (
         <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-amber-500/30 bg-amber-500/10 text-xs">
@@ -1440,22 +1895,25 @@ export function ArchitectureCanvas({
               <p className="text-sm font-medium text-theme-text-primary">
                 {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
                   ? 'No accessible namespaces'
-                  : 'No business workloads in current scope'}
+                  : derived && derived.hiddenUserNodes.length > 0
+                    ? `All ${derived.hiddenUserNodes.length} components in this scope are hidden`
+                    : 'No workloads in current scope'}
               </p>
               <p className="text-xs text-theme-text-secondary">
                 {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
                   ? 'Your current account does not have read access to any namespaces in this scope.'
-                  : derived && derived.platformNodes.length > 0
-                    ? `${derived.platformNodes.length} platform/add-on workloads were folded away. Inspect them below or switch to a business namespace.`
+                  : derived && derived.hiddenUserNodes.length > 0
+                    ? 'You hid every component in this view. Restore them to bring the architecture diagram back.'
                     : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
               </p>
-              {derived && derived.platformNodes.length > 0 && (
+              {derived && derived.hiddenUserNodes.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setShowPlatformDrawer(true)}
-                  className="btn-brand-muted px-3 py-1.5 text-xs mt-2"
+                  onClick={handleRestoreAllUserHidden}
+                  className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs mt-2"
                 >
-                  Inspect {derived.platformNodes.length} Platform Workloads
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Restore all hidden ({derived.hiddenUserNodes.length})
                 </button>
               )}
             </div>
@@ -1504,12 +1962,18 @@ export function ArchitectureCanvas({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
                 {filteredOverviewDomains.map((d) => {
                   const meta = domainMeta.get(d.id)
+                  const isInfraGroup = d.source === 'infrastructure'
                   return (
                     <button
                       key={d.id}
                       type="button"
                       onClick={() => setFocusedDomainId(d.id)}
-                      className="group text-left rounded-xl border border-theme-border bg-theme-surface hover:border-skyhook-500/60 hover:shadow-theme-md p-4 transition-all flex flex-col justify-between gap-3"
+                      className={clsx(
+                        'group text-left rounded-xl border p-4 transition-all flex flex-col justify-between gap-3 hover:border-skyhook-500/60 hover:shadow-theme-md',
+                        isInfraGroup
+                          ? 'border-dashed border-theme-border bg-theme-well/60'
+                          : 'border-theme-border bg-theme-surface',
+                      )}
                     >
                       <div className="space-y-2">
                         <div className="flex items-start justify-between gap-2">
@@ -1520,6 +1984,9 @@ export function ArchitectureCanvas({
                                 statusDotClass(d.status),
                               )}
                             />
+                            {isInfraGroup && (
+                              <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+                            )}
                             <span className="text-sm font-semibold text-theme-text-primary truncate group-hover:text-accent-text transition-colors">
                               {d.name}
                             </span>
@@ -1550,6 +2017,11 @@ export function ArchitectureCanvas({
                           {d.counts.data > 0 && (
                             <Badge tone="accent3" size="sm">
                               {d.counts.data} data
+                            </Badge>
+                          )}
+                          {d.counts.platform > 0 && (
+                            <Badge tone="structural" size="sm">
+                              {d.counts.platform} infra
                             </Badge>
                           )}
                         </div>
@@ -1601,6 +2073,7 @@ export function ArchitectureCanvas({
               externalHighlightedIds={backboneHighlightSet}
               lensOverlay={lensOverlay}
               focusTarget={focusTarget}
+              onFocusTargetConsumed={handleFocusTargetConsumed}
               onDownloadBlob={onDownloadBlob}
               paused={topologyPaused}
               onTogglePause={onTogglePause}
@@ -1612,6 +2085,10 @@ export function ArchitectureCanvas({
         <ArchInspectorPanel
           selectedNode={selectedNode}
           selectedEdge={selectedEdge}
+          detectedLayer={selectedNode ? archNodeById.get(selectedNode.id)?.layer : undefined}
+          canFoldBackInfra={Boolean(
+            selectedNode && selectedNode.layer === 'platform' && !derived?.autoShownInfra,
+          )}
           visibleNodes={derived?.visibleNodes ?? []}
           selectedConnections={selectedConnections}
           activeLens={activeLens}
@@ -1625,24 +2102,35 @@ export function ArchitectureCanvas({
           onCloseEdge={() => setSelectedEdge(null)}
           onOpenResourceDrawer={openResourceDrawer}
           onSetNodeLayer={setNodeLayer}
+          onRestoreDetectedLayer={restoreDetectedLayer}
+          onFoldBackInfraNode={handleFoldBackInfraNode}
           onSetEgoFocalId={setEgoFocalId}
           onToggleHideNode={toggleHideNode}
         />
 
-        {/* Bottom-Left Infrastructure Drawer + Visual Legend */}
+        {/* Bottom-Left Infrastructure & Visibility Panel + Diagram Key */}
         {derived && (
           <ArchBottomOverlays
             showLegend={showLegend}
             showPlatformDrawer={showPlatformDrawer}
-            showPlatformOnCanvas={showPlatformOnCanvas}
+            showAllInfra={infraVisibility.showAll}
+            autoShownInfra={derived.autoShownInfra}
+            focusedDomainName={focusedDomain?.name ?? null}
             platformNodes={derived.platformNodes}
+            visiblePlatformIds={derived.visiblePlatformIds}
+            revealedPlatformIds={derived.revealedPlatformIds}
             hiddenUserNodes={derived.hiddenUserNodes}
             platformGroups={platformGroups}
+            savedEditsCount={savedEditsCount}
             onSetShowLegend={setShowLegend}
             onSetShowPlatformDrawer={setShowPlatformDrawer}
-            onToggleShowPlatformOnCanvas={() => setShowPlatformOnCanvas((v) => !v)}
-            onToggleHideNode={toggleHideNode}
-            onSetNodeLayer={setNodeLayer}
+            onToggleShowAllInfra={handleToggleShowAllInfra}
+            onToggleInfraGroup={handleToggleInfraGroup}
+            onToggleInfraNode={handleToggleInfraNode}
+            onFocusInfraNode={handleFocusInfraNode}
+            onRestoreUserHiddenNode={handleRestoreUserHiddenNode}
+            onRestoreAllUserHidden={handleRestoreAllUserHidden}
+            onResetSavedEdits={handleResetSavedEdits}
           />
         )}
       </div>

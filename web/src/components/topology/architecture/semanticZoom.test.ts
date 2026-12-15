@@ -178,4 +178,37 @@ describe('semanticZoom', () => {
     expect(rollup?.pill?.label).toBe('CrashLoop')
     expect(rollup?.dimmed).toBe(false)
   })
+
+  it('does not dim collapsed domains when active Traffic lens members are omitted from overlay.nodes', () => {
+    const domain: ArchDomain = {
+      id: 'dom:shop',
+      name: 'shop',
+      source: 'namespace',
+      reason: 'Namespace shop',
+      status: 'healthy',
+      nodeIds: ['active-svc', 'idle-svc'],
+      counts: { entry: 0, service: 2, worker: 0, data: 0, external: 0, platform: 0 },
+    }
+    // Traffic lens only populates dimmed entries for idle nodes; active nodes are absent from overlay.nodes.
+    const trafficOverlay: ArchLensOverlay = {
+      lens: 'traffic',
+      nodes: new Map([['idle-svc', { dimmed: true }]]),
+      edges: new Map(),
+      summaryParts: ['1 live link'],
+    }
+    const rollup = computeDomainLensRollup(domain, trafficOverlay)
+    expect(rollup?.dimmed).toBe(false)
+
+    // When ALL nodes in the domain are explicitly dimmed, the collapsed domain IS dimmed.
+    const allDimmedOverlay: ArchLensOverlay = {
+      lens: 'traffic',
+      nodes: new Map([
+        ['active-svc', { dimmed: true }],
+        ['idle-svc', { dimmed: true }],
+      ]),
+      edges: new Map(),
+      summaryParts: ['0 live links'],
+    }
+    expect(computeDomainLensRollup(domain, allDimmedOverlay)?.dimmed).toBe(true)
+  })
 })

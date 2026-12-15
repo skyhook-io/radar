@@ -288,48 +288,75 @@ export function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
           </Tooltip>
         </div>
         {(replicas || extraBadges.length > 0 || lensPill) && (
-          <div className="mt-1.5 flex items-center gap-1 flex-wrap [.arch-macro-lod_&]:opacity-0 transition-opacity duration-150">
+          <div className="mt-1.5 flex items-center gap-1 flex-nowrap overflow-hidden [.arch-macro-lod_&]:opacity-0 transition-opacity duration-150">
             {lensPill && <LensPillBadge pill={lensPill} />}
             {replicas && (
               <Badge tone="structural" size="sm">
                 {replicas}
               </Badge>
             )}
-            {extraBadges.map((b) => (
-              <Badge key={b} tone="note" size="sm">
-                {b}
-              </Badge>
-            ))}
+            {!lensPill &&
+              extraBadges.slice(0, 2).map((b) => (
+                <Badge key={b} tone="note" size="sm">
+                  {b}
+                </Badge>
+              ))}
           </div>
         )}
       </div>
     )
   }
 
-  // 5. PLATFORM (when explicitly shown on canvas) -> Muted flat dashed slate card
+  // 5. PLATFORM (when revealed on canvas) -> Quiet dashed slate card with full diagnostic fidelity
   if (arch.layer === 'platform') {
     return (
       <div
         className={clsx(
-          'arch-bloom-in w-[244px] min-h-[70px] rounded-lg border border-dashed border-theme-border-light bg-theme-well px-3 py-2 transition-all cursor-pointer select-none opacity-85',
+          'arch-bloom-in w-[244px] min-h-[72px] rounded-lg border border-dashed border-slate-400/70 dark:border-slate-500/65 border-l-[3px] border-l-slate-400 dark:border-l-slate-500 bg-theme-well/95 px-3 py-2 transition-all cursor-pointer select-none',
+          selected && 'border-skyhook-500',
           stateRing,
           dimmed && 'opacity-25',
         )}
       >
-        <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-theme-border !border-theme-surface" />
-        <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-theme-border !border-theme-surface" />
+        <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-slate-400 !border-theme-surface" />
+        <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-slate-400 !border-theme-surface" />
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Layers className="w-4 h-4 text-theme-text-tertiary shrink-0" />
+            <div className="w-7 h-7 rounded-md bg-slate-500/12 dark:bg-slate-400/15 flex items-center justify-center shrink-0">
+              <Layers className="w-4 h-4 text-theme-text-secondary" />
+            </div>
             <div className="min-w-0 flex-1">
               <div className="text-[9px] font-semibold uppercase tracking-wider text-theme-text-tertiary">
                 Infrastructure
               </div>
-              <TruncatedText text={arch.name} className="text-xs font-medium text-theme-text-secondary" />
+              <TruncatedText text={arch.name} className="text-xs [.arch-macro-lod_&]:text-[13px] font-semibold text-theme-text-primary transition-[font-size]" />
+              <div className="text-[10px] text-theme-text-tertiary truncate [.arch-macro-lod_&]:opacity-0 transition-opacity duration-150">
+                {arch.tech
+                  ? `${arch.tech}${arch.namespace ? ` · ${arch.namespace}` : ''}`
+                  : arch.namespace || arch.kind}
+              </div>
             </div>
           </div>
-          <span className={clsx('mt-1 h-2 w-2 rounded-full shrink-0', statusDotClass(arch.status))} />
+          <Tooltip content={`Status: ${arch.status}`}>
+            <span className={clsx('mt-1 block h-2 w-2 rounded-full shrink-0', statusDotClass(arch.status))} />
+          </Tooltip>
         </div>
+        {(replicas || extraBadges.length > 0 || lensPill) && (
+          <div className="mt-1.5 flex items-center gap-1 flex-nowrap overflow-hidden [.arch-macro-lod_&]:opacity-0 transition-opacity duration-150">
+            {lensPill && <LensPillBadge pill={lensPill} />}
+            {replicas && (
+              <Badge tone="structural" size="sm">
+                {replicas}
+              </Badge>
+            )}
+            {!lensPill &&
+              extraBadges.slice(0, 2).map((b) => (
+                <Badge key={b} tone="note" size="sm">
+                  {b}
+                </Badge>
+              ))}
+          </div>
+        )}
       </div>
     )
   }
@@ -421,6 +448,7 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
     onZoomToDomain,
   } = data
   const sourceBadge = domainSourceLabel(domain.source)
+  const isInfraGroup = domain.source === 'infrastructure'
   // Compact single-line face for small 1-2 node districts so their name gets ~2x larger typography at macro zoom.
   const isCompactDistrict = height < 240 || domain.nodeIds.length <= 2
   // Cap zoom-compensated scale so the district summary never overflows its real bounding box.
@@ -440,22 +468,27 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
           else onFocusDomain(domain.id)
         }}
         className={clsx(
-          'relative rounded-2xl border-2 border-l-[6px] bg-theme-surface/95 hover:bg-theme-surface shadow-theme-sm hover:shadow-theme-md transition-all duration-200 cursor-pointer select-none flex items-center justify-center overflow-hidden pointer-events-auto',
+          'relative rounded-2xl border-2 border-l-[6px] shadow-theme-sm hover:shadow-theme-md transition-all duration-200 cursor-pointer select-none flex items-center justify-center overflow-hidden pointer-events-auto',
+          isInfraGroup
+            ? 'border-dashed bg-theme-well/95 hover:bg-theme-surface'
+            : 'bg-theme-surface/95 hover:bg-theme-surface',
           lensRollup?.ring
             ? clsx('border-theme-border', lensRingClass(lensRollup.ring))
-            : 'border-slate-300/95 dark:border-slate-600/85 border-l-skyhook-500 hover:border-skyhook-500/80',
+            : isInfraGroup
+              ? 'border-slate-400/75 dark:border-slate-500/70 border-l-slate-400 dark:border-l-slate-500 hover:border-slate-500'
+              : 'border-slate-300/95 dark:border-slate-600/85 border-l-skyhook-500 hover:border-skyhook-500/80',
           lensRollup?.dimmed && 'opacity-30',
         )}
       >
         <Handle
           type="target"
           position={Position.Left}
-          className="!w-3 !h-3 !bg-skyhook-500 !border-2 !border-theme-surface"
+          className={clsx('!w-3 !h-3 !border-2 !border-theme-surface', isInfraGroup ? '!bg-slate-400' : '!bg-skyhook-500')}
         />
         <Handle
           type="source"
           position={Position.Right}
-          className="!w-3 !h-3 !bg-skyhook-500 !border-2 !border-theme-surface"
+          className={clsx('!w-3 !h-3 !border-2 !border-theme-surface', isInfraGroup ? '!bg-slate-400' : '!bg-skyhook-500')}
         />
         {/* Zoom-compensated Google Maps District face: uses full box width + 2-line wrap so names don't clip */}
         {isCompactDistrict ? (
@@ -467,6 +500,7 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
             className="flex flex-col items-center gap-1 px-2.5 py-1.5 origin-center transition-transform duration-75"
           >
             <div className="flex items-center gap-1.5 max-w-full">
+              {isInfraGroup && <Layers className="w-3 h-3 text-theme-text-tertiary shrink-0" />}
               <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
               <span className="text-[12px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
                 {domain.name}
@@ -492,6 +526,7 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
           >
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                {isInfraGroup && <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />}
                 <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
                 <span className="text-[13px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
                   {domain.name}
@@ -511,6 +546,7 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
               {domain.counts.service > 0 && <Badge tone="accent1" size="sm">{domain.counts.service} svc</Badge>}
               {domain.counts.worker > 0 && <Badge tone="note" size="sm">{domain.counts.worker} wrk</Badge>}
               {domain.counts.data > 0 && <Badge tone="accent3" size="sm">{domain.counts.data} data</Badge>}
+              {domain.counts.platform > 0 && <Badge tone="structural" size="sm">{domain.counts.platform} infra</Badge>}
               {techs.slice(0, 2).map((t) => (
                 <Badge key={t} tone="structural" size="sm">{t}</Badge>
               ))}
@@ -528,7 +564,12 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
   return (
     <div
       style={{ width, height }}
-      className="relative rounded-2xl border-[1.5px] border-slate-300/95 dark:border-slate-600/80 bg-theme-surface/65 dark:bg-theme-surface/40 shadow-theme-sm transition-colors duration-200 pointer-events-auto"
+      className={clsx(
+        'relative rounded-2xl border-[1.5px] shadow-theme-sm transition-colors duration-200 pointer-events-auto',
+        isInfraGroup
+          ? 'border-dashed border-slate-400/75 dark:border-slate-500/70 bg-theme-well/65 dark:bg-theme-well/40'
+          : 'border-slate-300/95 dark:border-slate-600/80 bg-theme-surface/65 dark:bg-theme-surface/40',
+      )}
     >
       <Handle
         type="target"
@@ -540,11 +581,19 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
         position={Position.Right}
         className="!opacity-0 !pointer-events-none !w-2 !h-2"
       />
-      <div className="domain-drag-handle flex items-center justify-between gap-2 px-3 py-2 rounded-t-[15px] bg-theme-elevated/95 dark:bg-theme-elevated/90 border-b border-slate-300/85 dark:border-slate-600/75 cursor-grab active:cursor-grabbing">
+      <div
+        className={clsx(
+          'domain-drag-handle flex items-center justify-between gap-2 px-3 py-2 rounded-t-[15px] border-b cursor-grab active:cursor-grabbing',
+          isInfraGroup
+            ? 'bg-theme-well/95 border-slate-400/60 dark:border-slate-500/60'
+            : 'bg-theme-elevated/95 dark:bg-theme-elevated/90 border-slate-300/85 dark:border-slate-600/75',
+        )}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <Tooltip content="Drag header to move this group">
             <GripVertical className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
           </Tooltip>
+          {isInfraGroup && <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />}
           <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(domain.status))} />
           <TruncatedText text={domain.name} className="text-xs font-semibold text-theme-text-primary" />
           {sourceBadge && width >= 360 && (
@@ -611,6 +660,7 @@ export function SystemDomainNode({ data }: NodeProps<Node<SystemDomainNodeData>>
         {domain.counts.service > 0 && <Badge tone="accent1" size="sm">{domain.counts.service} svc</Badge>}
         {domain.counts.worker > 0 && <Badge tone="note" size="sm">{domain.counts.worker} wrk</Badge>}
         {domain.counts.data > 0 && <Badge tone="accent3" size="sm">{domain.counts.data} data</Badge>}
+        {domain.counts.platform > 0 && <Badge tone="structural" size="sm">{domain.counts.platform} infra</Badge>}
         {techs.slice(0, 2).map((t) => (
           <Badge key={t} tone="structural" size="sm">{t}</Badge>
         ))}

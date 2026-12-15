@@ -75,6 +75,8 @@ export function domainSourceLabel(source: string): string | null {
       return 'Grouped'
     case 'declaration':
       return 'Custom'
+    case 'infrastructure':
+      return 'Infra'
     default:
       return source
   }
