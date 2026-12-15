@@ -622,55 +622,6 @@ type InstallProgress struct {
 	Detail  string `json:"detail,omitempty"` // Additional detail (e.g., command output)
 }
 
-// StatusPriority returns a sort priority for Helm release statuses.
-// Lower values sort first — failed and unhealthy releases are surfaced first.
-func StatusPriority(status, resourceHealth string) int {
-	if status == "failed" {
-		return 0
-	}
-	if status == "pending-install" || status == "pending-upgrade" || status == "pending-rollback" {
-		return 1
-	}
-	switch resourceHealth {
-	case "unhealthy":
-		return 2
-	case "degraded":
-		return 3
-	}
-	return 4
-}
-
-// ReleasePriority returns a sort priority for Helm release rows.
-// Lower values sort first. Operation-aware callers should prefer this over
-// StatusPriority so recovered failed upgrades are not buried as ordinary
-// healthy deployed releases.
-func ReleasePriority(r HelmRelease) int {
-	if r.Status == "failed" {
-		return 0
-	}
-	if r.Status == "pending-install" || r.Status == "pending-upgrade" || r.Status == "pending-rollback" {
-		return 1
-	}
-	if r.LastOperation != nil {
-		switch r.LastOperation.Kind {
-		case helmhistory.KindUpgradeFailed, helmhistory.KindReleaseFailed, helmhistory.KindPending:
-			return 1
-		case helmhistory.KindUpgradeRolledBack:
-			return 2
-		}
-	}
-	switch r.ResourceHealth {
-	case "unhealthy":
-		return 3
-	case "degraded":
-		return 4
-	}
-	if r.LastOperation != nil && r.LastOperation.Kind == helmhistory.KindRollback {
-		return 5
-	}
-	return 6
-}
-
 func (o k3sOwner) configExists() *bool {
 	switch {
 	case o.config != "":

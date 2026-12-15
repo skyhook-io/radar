@@ -55,7 +55,7 @@ The list comes from `GET /api/helm/inventory`, which returns `{releases, observe
 
 Objects are read through the same walk and per-user gates as search (`internal/search.Scan`): the namespaces the caller can see, exact-kind checks for Roles and RoleBindings, and per-kind checks for cluster-scoped kinds. The namespace picker filters rows by the release's namespace after that read, so a release keeps its cluster-scoped objects and those in other namespaces. Nothing is cached across callers. Without authentication the caller is Radar's own identity, so a default chart install with `rbac.secrets=false` gets this view too, and it shows nothing `/api/resources` doesn't.
 
-Home's Helm card reads the same inventory, once a minute while Home is open, even while the object read is still settling. Where `storageDenied` is set, the card says where Helm's records weren't read, so a partial count doesn't pass for the whole, and shows the observed rows beside the full ones. When nothing was readable and no object carries Helm's labels, Home names Helm in its "Not readable here" line. `GET /api/dashboard/helm`, a summary of the first six releases from Helm's storage alone, is no longer read by the UI.
+Home's Helm card reads the same inventory, once a minute while Home is open, even while the object read is still settling. Where `storageDenied` is set, the card says where Helm's records weren't read, so a partial count doesn't pass for the whole, and shows the observed rows beside the full ones. When nothing was readable and no object carries Helm's labels, Home names Helm in its "Not readable here" line.
 
 A Radar too old to serve the inventory doesn't advertise `helmInventory`, so the UI reads `/api/helm/releases` and keeps its "Access Restricted" state.
 

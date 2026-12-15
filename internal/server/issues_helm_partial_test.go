@@ -121,44 +121,9 @@ func TestIssuesSayWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 	}
 }
 
-// Home's Helm card for the same caller: Helm's records from team-a, and team-b
-// named as unread rather than left out of the count without a word.
-func TestDashboardHelmNamesNamespacesItCouldNotRead(t *testing.T) {
-	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "team-b")...))
-	useHelmStoragePerNamespace(t, "team-a")
-	env := newAuthTestServer(t)
-
-	perms := &auth.UserPermissions{AllowedNamespaces: nil}
-	perms.SetCanI("list", "", "secrets", "", false)
-	perms.SetCanI("list", "", "secrets", "team-a", true)
-	perms.SetCanI("list", "", "secrets", "team-b", false)
-	env.srv.seedUserPerms("mixed", nil, perms)
-	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("mixed", nil, perms)
-
-	for _, path := range []string{"/api/dashboard/helm", "/api/dashboard/helm?namespaces=team-a,team-b"} {
-		t.Run(path, func(t *testing.T) {
-			resp := env.authGet(t, path, "mixed", "")
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("status %d", resp.StatusCode)
-			}
-			var summary DashboardHelmSummary
-			if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
-				t.Fatal(err)
-			}
-			if summary.Restricted || summary.Error != "" {
-				t.Fatalf("summary = %+v, want a partial answer", summary)
-			}
-			if summary.UnreadNamespaces == nil || summary.UnreadNamespaces.Count != 1 || !reflect.DeepEqual(summary.UnreadNamespaces.Names, []string{"team-b"}) {
-				t.Fatalf("unread = %+v, want team-b", summary.UnreadNamespaces)
-			}
-		})
-	}
-}
-
 // When no namespace's Secrets check is answered, the read falls back to one
 // cluster-wide list, which the caller may be refused even though a namespace
-// would allow it. Neither Home nor Issues may report that refusal as the
+// would allow it. Neither the Helm list nor Issues may report that refusal as the
 // caller's access.
 func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "team-b")...))
@@ -172,14 +137,10 @@ func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	env.srv.seedUserPerms("unanswered", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("unanswered", nil, perms)
 
-	resp := env.authGet(t, "/api/dashboard/helm", "unanswered", "")
-	var summary DashboardHelmSummary
-	if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
-		t.Fatal(err)
-	}
+	resp := env.authGet(t, "/api/helm/inventory", "unanswered", "")
 	resp.Body.Close()
-	if summary.Restricted || summary.ErrorCode != ErrCodeUnreachable {
-		t.Fatalf("summary = %+v, want a retryable error, not restricted", summary)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("inventory status %d, want 503: a retryable error, not a denial", resp.StatusCode)
 	}
 
 	resp = env.authGet(t, "/api/issues", "unanswered", "")
