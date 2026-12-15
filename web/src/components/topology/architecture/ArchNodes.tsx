@@ -425,8 +425,10 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
   const isCompactDistrict = height < 240 || domain.nodeIds.length <= 2
   // Cap zoom-compensated scale so the district summary never overflows its real bounding box.
   const maxFitScale = isCompactDistrict
-    ? Math.max(1, Math.min(width / 176, height / 64, 3.2))
-    : Math.max(1, Math.min(width / 236, height / 118, 5.5))
+    ? Math.max(1, Math.min(width / 208, height / 70, 3.0))
+    : Math.max(1, Math.min(width / 244, height / 122, 5.2))
+  const scaleExpr = `min(var(--arch-inv-zoom, 1), ${maxFitScale.toFixed(2)})`
+  const innerMaxWidthExpr = `calc(${Math.max(180, Math.round(width - 24))}px / ${scaleExpr})`
 
   if (collapsed) {
     return (
@@ -455,18 +457,18 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
           position={Position.Right}
           className="!w-3 !h-3 !bg-skyhook-500 !border-2 !border-theme-surface"
         />
-        {/* Zoom-compensated Google Maps District face: stays crisp & readable at 15%–50% zoom */}
+        {/* Zoom-compensated Google Maps District face: uses full box width + 2-line wrap so names don't clip */}
         {isCompactDistrict ? (
           <div
             style={{
-              transform: `scale(min(var(--arch-inv-zoom, 1), ${maxFitScale.toFixed(2)}))`,
-              width: 168,
+              transform: `scale(${scaleExpr})`,
+              maxWidth: innerMaxWidthExpr,
             }}
-            className="flex flex-col gap-1 px-2.5 py-1.5 text-left origin-center transition-transform duration-75"
+            className="flex flex-col items-center gap-1 px-2.5 py-1.5 origin-center transition-transform duration-75"
           >
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 max-w-full">
               <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
-              <span className="text-[13px] font-bold text-theme-text-primary truncate flex-1">
+              <span className="text-[12px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
                 {domain.name}
               </span>
               <span className="text-[10px] font-semibold text-theme-text-tertiary shrink-0">
@@ -482,15 +484,16 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
         ) : (
           <div
             style={{
-              transform: `scale(min(var(--arch-inv-zoom, 1), ${maxFitScale.toFixed(2)}))`,
-              width: 224,
+              transform: `scale(${scaleExpr})`,
+              minWidth: 216,
+              maxWidth: innerMaxWidthExpr,
             }}
             className="flex flex-col gap-1.5 px-3 py-2.5 text-left origin-center transition-transform duration-75"
           >
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
-                <span className="text-[13px] font-bold text-theme-text-primary truncate">
+                <span className="text-[13px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
                   {domain.name}
                 </span>
               </div>
