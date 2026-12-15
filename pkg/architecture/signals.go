@@ -90,8 +90,11 @@ func parseTriggerAddress(raw string) (host string, port int) {
 		p, _ := strconv.Atoi(m[2])
 		return strings.ToLower(strings.TrimSuffix(m[1], ".")), p
 	}
-	if !strings.ContainsAny(s, ":/") && len(s) >= 2 {
-		return strings.ToLower(strings.TrimSuffix(s, ".")), 0
+	if !strings.ContainsAny(s, ":/@") && len(s) >= 2 {
+		h := strings.ToLower(strings.TrimSuffix(s, "."))
+		if reStrictDNSName.MatchString(h) {
+			return h, 0
+		}
 	}
 	return "", 0
 }

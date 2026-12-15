@@ -159,15 +159,14 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_topology",
 		Description: "Use to map a multi-service incident or dependency graph, preferably " +
 			"scoped to a namespace. " +
-			"Returns Kubernetes resource nodes and edges (Services, workloads, Pods, " +
-			"Ingresses, ConfigMaps, Secrets, owners) so you can see service-to-workload " +
-			"routing and ownership relationships instead of inspecting resources one by one. " +
-			"Use view=traffic for routing/connectivity questions and view=resources for " +
-			"ownership/deployment hierarchy. view=traffic is routing derived from specs " +
-			"(Ingress→Service→Pod declarations) — it does not show observed traffic, " +
-			"request rates, or live connections. Always specify namespace unless you " +
-			"specifically need a cross-namespace graph. If you already know the suspicious " +
-			"root, use get_neighborhood for a smaller focused graph.",
+			"Supports three views: resources (default) for Kubernetes ownership/deployment hierarchy " +
+			"(Services, workloads, Pods, Ingresses, ConfigMaps, Secrets, owners); " +
+			"architecture for a grouped business-architecture view that folds cluster infrastructure, " +
+			"fuses routes, static config inference, and best-effort 15m live traffic (omits per-user lens signals; " +
+			"caps graph output at 300 non-platform nodes and summary connection samples at 60); " +
+			"and traffic (legacy) for spec-derived Ingress->Service->Pod routing without observed flows. " +
+			"Always specify namespace unless you specifically need a cross-namespace graph. " +
+			"If you already know the suspicious root, use get_neighborhood for a smaller focused graph.",
 		Annotations: readOnly,
 	}, logToolCall("get_topology", handleGetTopology))
 
@@ -789,8 +788,8 @@ type getResourceInput struct {
 
 type topologyInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for a multi-service incident map; recommended unless you need cross-namespace topology"`
-	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default), architecture (grouped business view), or traffic (legacy)"`
-	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default, full node/edge data) or summary (text description of resource chains)"`
+	View      string `json:"view,omitempty" jsonschema:"view mode: resources (default), architecture (grouped business view with routes, inferred links, and best-effort 15m live traffic), or traffic (spec-derived routing)"`
+	Format    string `json:"format,omitempty" jsonschema:"output format: graph (default) or summary (text resource chains for resources/traffic, or domain/connection aggregates JSON for architecture)"`
 }
 
 type eventsInput struct {
@@ -1917,14 +1916,14 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		// raw edges (PlatformSummary retains the counts), honor format="summary",
 		// and cap default graph output at 300 business nodes so huge clusters don't dump MBs.
 		filtered := filterArchitectureForMCP(arch)
-		if input.Format == "summary" {
+		if strings.EqualFold(input.Format, "summary") {
 			return toJSONResult(buildArchitectureSummaryMCP(filtered, scope))
 		}
 		const maxMCPArchNodes = 300
-		totalBusinessNodes := len(filtered.Nodes)
+		totalNonPlatformNodes := len(filtered.Nodes)
 		truncated := false
 		var warning string
-		if totalBusinessNodes > maxMCPArchNodes {
+		if totalNonPlatformNodes > maxMCPArchNodes {
 			truncated = true
 			kept := make(map[string]bool, maxMCPArchNodes)
 			cappedNodes := make([]architecture.Node, 0, maxMCPArchNodes)
@@ -1942,7 +1941,7 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 			capped.Nodes = cappedNodes
 			capped.Edges = cappedEdges
 			filtered = &capped
-			warning = fmt.Sprintf("Architecture graph truncated to %d of %d business nodes. Pass namespace=\"<ns>\" or format=\"summary\" for complete coverage.", maxMCPArchNodes, totalBusinessNodes)
+			warning = fmt.Sprintf("Architecture graph truncated to %d of %d non-platform nodes. Narrow namespace=\"<ns>\" or use format=\"summary\" for domain-level aggregates.", maxMCPArchNodes, totalNonPlatformNodes)
 		}
 		if !scope.PartialScope && !truncated {
 			return toJSONResult(filtered)
@@ -1956,7 +1955,7 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		}{
 			topologyScopeMCP:   scope,
 			Truncated:          truncated,
-			TotalBusinessNodes: totalBusinessNodes,
+			TotalBusinessNodes: totalNonPlatformNodes,
 			Warning:            warning,
 			Graph:              filtered,
 		})
@@ -2029,6 +2028,11 @@ func filterArchitectureForMCP(g *architecture.Graph) *architecture.Graph {
 	out := *g
 	out.Nodes = nodes
 	out.Edges = edges
+	// Strip platform member ID lists from MCP graph output so agents don't receive
+	// dangling IDs pointing to omitted platform nodes (TotalNodes preserves the count).
+	out.PlatformSummary = architecture.PlatformSummary{
+		TotalNodes: g.PlatformSummary.TotalNodes,
+	}
 	return &out
 }
 
@@ -2064,14 +2068,16 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 			break
 		}
 		arrow := "->"
+		dirNote := ""
 		if e.DirectionUnknown {
-			arrow = "<->"
+			arrow = "--"
+			dirNote = " direction-unknown"
 		}
 		line := fmt.Sprintf("%s %s %s [%s", nodeName[e.Source], arrow, nodeName[e.Target], e.Kind)
 		if e.Protocol != "" {
 			line += " " + e.Protocol
 		}
-		line += "]"
+		line += dirNote + "]"
 		edges = append(edges, line)
 	}
 	return struct {

@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from 'react'
+import { Suspense, lazy, useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   TopologyGraph,
   TopologySearch,
@@ -6,11 +6,15 @@ import {
   TopologyFilterSidebar,
   TopologyControls,
   FreshnessControl,
+  PaneLoader,
   type FreshnessConnection,
 } from '@skyhook-io/k8s-ui'
 import type { Topology, TopologyNode, GroupingMode, NodeKind, TopologyMode } from '../../types'
 import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
-import { ArchitectureCanvas } from './ArchitectureCanvas'
+
+const ArchitectureCanvas = lazy(() =>
+  import('./ArchitectureCanvas').then((m) => ({ default: m.ArchitectureCanvas })),
+)
 
 export interface TopologyCanvasProps {
   isMobile: boolean
@@ -92,34 +96,63 @@ export function TopologyCanvas({
   showArchitectureMode = true,
 }: TopologyCanvasProps) {
   const [topologyPane, setTopologyPane] = useState<HTMLDivElement | null>(null)
+  const focusSeqRef = useRef(0)
+
+  const requestTopologyFocus = useCallback(
+    (id: string) => {
+      focusSeqRef.current += 1
+      setTopologyFocus({ id, nonce: focusSeqRef.current })
+    },
+    [setTopologyFocus],
+  )
+
+  const handleFocusConsumed = useCallback(
+    (nonce: number) => {
+      setTopologyFocus((prev) => (prev && prev.nonce === nonce ? null : prev))
+    },
+    [setTopologyFocus],
+  )
 
   if (topologyMode === 'architecture') {
     return (
-      <ArchitectureCanvas
-        namespaces={namespaces}
-        topologyMode={topologyMode}
-        onTopologyModeChange={onTopologyModeChange}
-        groupingMode={groupingMode}
-        onGroupingModeChange={onGroupingModeChange}
-        showArchitectureMode={showArchitectureMode}
-        showFleetMode={showFleetMode}
-        onNavigateToTraffic={onNavigateToTraffic}
-        onOpenResource={onNodeClick}
-        onViewInResources={(target) => {
-          const ns = target.namespace ?? ''
-          const nodeId = `${target.kind.toLowerCase()}/${ns}/${target.name}`
-          if (ns && (namespaces.length === 0 || !namespaces.includes(ns))) {
-            onSelectNamespace(ns)
-          }
-          setTopologyFocus((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
-          onTopologyModeChange('resources')
-        }}
-        onDownloadBlob={onDownloadBlob}
-        connectionState={connectionState}
-        topologyPaused={topologyPaused}
-        onTogglePause={onTogglePause}
-        clusterKey={clusterKey}
-      />
+      <Suspense
+        fallback={
+          <div className="flex-1 flex items-center justify-center">
+            <PaneLoader label="Loading architecture…" />
+          </div>
+        }
+      >
+        <ArchitectureCanvas
+          namespaces={namespaces}
+          topologyMode={topologyMode}
+          onTopologyModeChange={onTopologyModeChange}
+          groupingMode={groupingMode}
+          onGroupingModeChange={onGroupingModeChange}
+          showArchitectureMode={showArchitectureMode}
+          showFleetMode={showFleetMode}
+          onNavigateToTraffic={onNavigateToTraffic}
+          onOpenResource={onNodeClick}
+          onViewInResources={(target) => {
+            const ns = target.namespace ?? ''
+            const rawKind = target.kind.toLowerCase()
+            const kindPrefix =
+              rawKind === 'service' && target.group === 'serving.knative.dev'
+                ? 'knativeservice'
+                : rawKind
+            const nodeId = `${kindPrefix}/${ns}/${target.name}`
+            if (ns && (namespaces.length === 0 || !namespaces.includes(ns))) {
+              onSelectNamespace(ns)
+            }
+            requestTopologyFocus(nodeId)
+            onTopologyModeChange('resources')
+          }}
+          onDownloadBlob={onDownloadBlob}
+          connectionState={connectionState}
+          topologyPaused={topologyPaused}
+          onTogglePause={onTogglePause}
+          clusterKey={clusterKey}
+        />
+      </Suspense>
     )
   }
 
@@ -157,9 +190,7 @@ export function TopologyCanvas({
           namespacesKey={namespaces.join(',')}
           focusNodeId={topologyFocus?.id}
           focusNonce={topologyFocus?.nonce}
-          onFocusConsumed={(nonce) =>
-            setTopologyFocus((prev) => (prev && prev.nonce === nonce ? null : prev))
-          }
+          onFocusConsumed={handleFocusConsumed}
         >
           {/* Overlay row: left column (namespace breadcrumb over search)
               + controls. items-start pins the controls to the top even
@@ -179,7 +210,7 @@ export function TopologyCanvas({
                 allNodes={displayedTopology?.nodes}
                 viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : topologyMode === 'traffic' ? 'Network Flow' : 'Resources'}
                 onNodeSelect={onNodeClick}
-                onZoomToNode={(id) => setTopologyFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))}
+                onZoomToNode={requestTopologyFocus}
                 overlayContainer={topologyPane}
               />
             </div>

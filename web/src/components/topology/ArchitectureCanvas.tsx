@@ -87,7 +87,7 @@ export interface ArchitectureCanvasProps {
   showFleetMode: boolean
   onNavigateToTraffic?: () => void
   onOpenResource: (node: TopologyNode) => void
-  onViewInResources?: (target: { kind: string; namespace?: string; name: string }) => void
+  onViewInResources?: (target: { kind: string; namespace?: string; name: string; group?: string }) => void
   onDownloadBlob?: (blob: Blob, filename: string) => void
   connectionState?: FreshnessConnection
   topologyPaused: boolean
@@ -135,7 +135,7 @@ export function ArchitectureCanvas({
           }
           return next
         },
-        { replace: false },
+        { replace: true },
       )
     },
     [setSearchParams],
@@ -222,6 +222,7 @@ export function ArchitectureCanvas({
   // Updated right after single-source displayMode calculation below so baseQuery never
   // double-polls alongside signalsQuery (even on automatically selected Diagrams).
   const wantsSignalsRef = useRef(false)
+  const hasBaseGraphRef = useRef(false)
 
   const {
     data: baseGraphRaw,
@@ -238,12 +239,16 @@ export function ArchitectureCanvas({
         const suffix = qs.toString() ? `?${qs.toString()}` : ''
         return fetchJSON<ArchGraph>(`/architecture${suffix}`, { signal })
       }),
-    enabled: isClusterReady && archFeature.support !== 'unsupported',
+    enabled:
+      isClusterReady &&
+      archFeature.support !== 'unsupported' &&
+      !(wantsSignalsRef.current && hasBaseGraphRef.current),
     staleTime: 15_000,
     refetchInterval: () => (topologyPaused || wantsSignalsRef.current ? false : 30_000),
     refetchOnWindowFocus: false,
     retry: shouldRetryRadarQuery,
   })
+  hasBaseGraphRef.current = Boolean(baseGraphRaw)
 
   // Business-only base derivation drives autoDisplayMode so toggling Infrastructure
   // visibility never silently kicks the user out of Diagram into Overview/Groups.
@@ -548,7 +553,7 @@ export function ArchitectureCanvas({
     setSelectedEdgeId(edge?.id ?? null)
   }, [])
 
-  const effectiveDomainEdges = derived?.domainEdges ?? []
+  const effectiveDomainEdges = useMemo(() => derived?.domainEdges ?? [], [derived])
   const hasDomainEdges = effectiveDomainEdges.length > 0
 
   const overviewMapSelection = useMemo(() => {
@@ -642,7 +647,7 @@ export function ArchitectureCanvas({
       }
     }
     return { nodes, edges, egoActive: false, totalBeforeEgo, activeFocal: null }
-  }, [derived, activeBackboneNodes, collapseBackbones, forceExpandAll, egoFocalId, egoHops])
+  }, [derived, activeBackboneNodes, collapseBackbones, forceExpandAll, egoFocalId, egoHops, focusedDomainId])
 
   const handleFocusDomain = useCallback(
     (id: string) => {
@@ -650,7 +655,7 @@ export function ArchitectureCanvas({
       setSelectedNode(null)
       setSelectedEdge(null)
     },
-    [setFocusedDomainId],
+    [setFocusedDomainId, setSelectedNode, setSelectedEdge],
   )
 
   const lensOptions = useMemo<SelectMenuOption[]>(
@@ -681,16 +686,31 @@ export function ArchitectureCanvas({
     [graph?.trafficActive],
   )
 
-  const hiddenInfraFaultCount = useMemo(() => {
-    if (!derived) return 0
-    return derived.hiddenPlatformNodes.filter(
-      (n) =>
-        n.status === 'unhealthy' ||
-        n.status === 'degraded' ||
-        (n.signals?.unhealthyPods ?? 0) > 0 ||
-        (n.signals?.degradedPods ?? 0) > 0,
-    ).length
-  }, [derived])
+  const isFaultyNode = useCallback(
+    (n: ArchNode) =>
+      n.status === 'unhealthy' ||
+      n.status === 'degraded' ||
+      (n.signals?.unhealthyPods ?? 0) > 0 ||
+      (n.signals?.degradedPods ?? 0) > 0,
+    [],
+  )
+
+  const hiddenFaultCounts = useMemo(() => {
+    if (!derived) {
+      return { infra: 0, rail: 0, standalone: 0, user: 0 }
+    }
+    const infra = derived.hiddenPlatformNodes.filter(isFaultyNode).length
+    const rail = collapseBackbones ? activeBackboneNodes.filter(isFaultyNode).length : 0
+    let standalone = 0
+    if (hideStandalone && derived.hiddenStandaloneIds.size > 0) {
+      for (const id of derived.hiddenStandaloneIds) {
+        const n = derived.effectiveById.get(id)
+        if (n && isFaultyNode(n)) standalone++
+      }
+    }
+    const user = derived.hiddenUserNodes.filter(isFaultyNode).length
+    return { infra, rail, standalone, user }
+  }, [derived, collapseBackbones, activeBackboneNodes, hideStandalone, isFaultyNode])
 
   const lensOverlay = useMemo(
     () =>
@@ -708,7 +728,10 @@ export function ArchitectureCanvas({
             signalsError: Boolean(wantsSignals && signalsError && !graph.coverage?.signalsIncluded),
             scopeFiltered: graphView.egoActive || Boolean(focusedDomainId),
             trafficActive: graph.trafficActive,
-            hiddenInfraFaultCount,
+            hiddenInfraFaultCount: hiddenFaultCounts.infra,
+            hiddenRailFaultCount: hiddenFaultCounts.rail,
+            hiddenStandaloneFaultCount: hiddenFaultCounts.standalone,
+            hiddenUserFaultCount: hiddenFaultCounts.user,
             hiddenEdgeKinds: {
               observed: !enabledEdgeKinds.observed,
               config: !enabledEdgeKinds.config,
@@ -731,17 +754,20 @@ export function ArchitectureCanvas({
       signalsSupported,
       signalsCheckFailed,
       signalsError,
-      hiddenInfraFaultCount,
+      hiddenFaultCounts,
       enabledEdgeKinds.observed,
       enabledEdgeKinds.config,
       enabledEdgeKinds.inferred,
     ],
   )
 
-  const handleSelectSystemNode = useCallback((n: ArchNode | null) => {
-    setSelectedEdge(null)
-    setSelectedNode(n)
-  }, [])
+  const handleSelectSystemNode = useCallback(
+    (n: ArchNode | null) => {
+      setSelectedEdge(null)
+      setSelectedNode(n)
+    },
+    [setSelectedEdge, setSelectedNode],
+  )
 
   const backboneHighlightSet = useMemo(() => {
     if (!hoveredBackboneId || !derived) return null
@@ -1728,6 +1754,7 @@ export function ArchitectureCanvas({
                         : 'bg-theme-surface border-theme-border text-theme-text-primary hover:border-skyhook-500/60',
                     )}
                   >
+                    <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(b.status))} />
                     <NodeIcon layer={b.layer} tech={b.tech} />
                     <span>{b.name}</span>
                     <span className="text-[10px] text-theme-text-tertiary">

@@ -19,13 +19,22 @@ import {
 import type { DomainBoxGeometry } from './semanticZoom'
 
 let elkPromise: Promise<ELK> | null = null
+let bundledElkPromise: Promise<ELK> | null = null
 let elkUsingWorker = false
 let workerDisabled = false
+const WORKER_LAYOUT_TIMEOUT_MS = 20_000
 
-async function loadBundledElk(): Promise<ELK> {
-  const { default: ELKImpl } = await import('elkjs/lib/elk.bundled.js')
-  elkUsingWorker = false
-  return new ELKImpl()
+function loadBundledElk(): Promise<ELK> {
+  bundledElkPromise ??= import('elkjs/lib/elk.bundled.js')
+    .then(({ default: ELKImpl }) => {
+      elkUsingWorker = false
+      return new ELKImpl()
+    })
+    .catch((err) => {
+      bundledElkPromise = null
+      throw err
+    })
+  return bundledElkPromise
 }
 
 export function loadElk(): Promise<ELK> {
@@ -54,12 +63,29 @@ export function loadElk(): Promise<ELK> {
 
 async function runElkLayout(graph: ElkNode): Promise<ElkNode> {
   const elk = await loadElk()
+  // Capture per-call worker mode BEFORE awaiting so all concurrent Promise.all
+  // domain layouts fail over cleanly together instead of only the first caller.
+  const usedWorker = elkUsingWorker && !workerDisabled
   try {
-    return await elk.layout(graph)
+    if (!usedWorker) {
+      return await elk.layout(graph)
+    }
+    // Guard against silent worker boot/script failure where elk-api leaves promises pending.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        elk.layout(graph),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('ELK worker layout timed out')), WORKER_LAYOUT_TIMEOUT_MS)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   } catch (err) {
-    // If the Worker failed to boot (e.g. strict CSP or offline chunk error),
-    // transparently retry once on the bundled main-thread engine.
-    if (elkUsingWorker && !workerDisabled) {
+    // If the Worker failed to boot or timed out (e.g. strict CSP or offline chunk error),
+    // transparently retry on the shared bundled main-thread engine for every concurrent caller.
+    if (usedWorker) {
       workerDisabled = true
       elkPromise = loadBundledElk()
       const fallback = await elkPromise
@@ -344,7 +370,7 @@ export async function computeGroupedLayout(
       itemsByCol.set(col, list)
     }
 
-    let firstDownstreamCol = 1
+    let firstDownstreamCol: number
     let lastConnectedCol = -1
     if (!hasMacroCrossEdges) {
       // Purely disconnected domains: balance across a compact multi-column grid
@@ -558,9 +584,9 @@ export async function computeGroupedLayout(
     const health = e.observed?.health
     const stroke =
       isObserved && health === 'error'
-        ? 'var(--status-error, #EF4444)'
+        ? 'var(--color-error)'
         : isObserved && health === 'warning'
-          ? 'var(--status-warning, #F59E0B)'
+          ? 'var(--color-warning)'
           : isObserved
             ? 'var(--accent)'
             : isInferred
@@ -696,9 +722,9 @@ export async function computeSystemMapLayout(
     const isObs = (e.observedCount ?? 0) > 0
     const stroke =
       e.health === 'error'
-        ? 'var(--status-error, #EF4444)'
+        ? 'var(--color-error)'
         : e.health === 'warning'
-          ? 'var(--status-warning, #F59E0B)'
+          ? 'var(--color-warning)'
           : isObs
             ? 'var(--accent)'
             : 'var(--text-tertiary)'

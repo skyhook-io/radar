@@ -314,7 +314,6 @@ func buildDomainEdges(domains []Domain, nodesByID map[string]*Node, edgesMap map
 					ID:     key,
 					Source: sID,
 					Target: tID,
-					Health: "ok",
 				},
 				protos: map[string]bool{},
 			}
@@ -345,6 +344,8 @@ func buildDomainEdges(domains []Domain, nodesByID map[string]*Node, edgesMap map
 				a.de.Health = "error"
 			} else if e.Observed.Health == "warning" && a.de.Health != "error" {
 				a.de.Health = "warning"
+			} else if e.Observed.Health == "ok" && a.de.Health == "" {
+				a.de.Health = "ok"
 			}
 		}
 	}
@@ -619,7 +620,7 @@ func detectTrafficCommunities(
 			Reason:     fmt.Sprintf("Auto-clustered from %s in %s (Q=%.2f, %d components)", signalLabel, dom.Name, q, len(members)),
 			Namespaces: append([]string(nil), dom.Namespaces...),
 			NodeIDs:    members,
-			Status:     "healthy",
+			Status:     "neutral",
 		}
 		for _, id := range members {
 			n := nodesByID[id]
@@ -643,7 +644,7 @@ func detectTrafficCommunities(
 			Reason:     fmt.Sprintf("Shared or unclustered workloads in namespace %s", dom.Name),
 			Namespaces: append([]string(nil), dom.Namespaces...),
 			NodeIDs:    residual,
-			Status:     "healthy",
+			Status:     "neutral",
 		}
 		for _, id := range residual {
 			n := nodesByID[id]

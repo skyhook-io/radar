@@ -87,7 +87,7 @@ export function ArchInspectorPanel({
   onCloseNode: () => void
   onCloseEdge: () => void
   onOpenResourceDrawer: (kind: string, namespace: string | undefined, name: string, group?: string) => void
-  onViewInResources?: (target: { kind: string; namespace?: string; name: string }) => void
+  onViewInResources?: (target: { kind: string; namespace?: string; name: string; group?: string }) => void
   onSetNodeLayer: (nodeId: string, layer: ArchLayer) => void
   onRestoreDetectedLayer: (nodeId: string) => void
   onFoldBackInfraNode?: (nodeId: string) => void
@@ -348,11 +348,17 @@ export function ArchInspectorPanel({
                     <button
                       type="button"
                       onClick={() => {
-                        const primary = selectedNode.members?.[0]
+                        const members = selectedNode.members ?? []
+                        const sev: Record<string, number> = { unhealthy: 3, degraded: 2, healthy: 1, neutral: 0 }
+                        const primary =
+                          members.length > 1
+                            ? [...members].sort((a, b) => (sev[b.status ?? 'neutral'] ?? 0) - (sev[a.status ?? 'neutral'] ?? 0))[0]
+                            : members[0]
                         onViewInResources({
                           kind: primary?.kind ?? selectedNode.kind,
                           namespace: primary?.namespace ?? selectedNode.namespace,
                           name: primary?.name ?? selectedNode.name,
+                          group: primary?.group,
                         })
                       }}
                       className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:border-skyhook-500/60 hover:bg-theme-hover text-[11px] font-medium text-accent-text transition-colors"

@@ -93,22 +93,17 @@ export function computeExpandedDomains(
     const screenH = box.height * zoom
     const wasExpanded = prevExpanded.has(box.domainId)
 
-    let shouldExpand = false
-    if (wasExpanded) {
-      shouldExpand =
-        zoom >= SEMANTIC_COLLAPSE_ZOOM ||
+    const shouldExpand = wasExpanded
+      ? zoom >= SEMANTIC_COLLAPSE_ZOOM ||
         (zoom >= SEMANTIC_LARGE_COLLAPSE_ZOOM &&
           screenW >= SEMANTIC_COLLAPSE_MIN_SCREEN_W &&
           screenH >= SEMANTIC_COLLAPSE_MIN_SCREEN_H) ||
         (screenW >= 280 && screenH >= 160)
-    } else {
-      shouldExpand =
-        zoom >= SEMANTIC_EXPAND_ZOOM ||
+      : zoom >= SEMANTIC_EXPAND_ZOOM ||
         (zoom >= SEMANTIC_LARGE_EXPAND_ZOOM &&
           screenW >= SEMANTIC_EXPAND_MIN_SCREEN_W &&
           screenH >= SEMANTIC_EXPAND_MIN_SCREEN_H) ||
         (screenW >= 360 && screenH >= 200)
-    }
 
     if (shouldExpand) {
       const cx = box.x + box.width / 2
@@ -326,9 +321,9 @@ export function projectSemanticEdges(
     const isCfg = !isObs && bucket.configCount > 0
     const stroke =
       isObs && bucket.health === 'error'
-        ? 'var(--status-error, #EF4444)'
+        ? 'var(--color-error, #EF4444)'
         : isObs && bucket.health === 'warning'
-          ? 'var(--status-warning, #F59E0B)'
+          ? 'var(--color-warning, #F59E0B)'
           : isObs
             ? 'var(--accent)'
             : isCfg

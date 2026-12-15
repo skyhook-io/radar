@@ -61,6 +61,15 @@ const (
 // static env/ConfigMap references, and opportunistic live traffic.
 //
 // GET /api/architecture
+// Query params:
+//   - namespaces / namespace: comma-separated authorized namespace scope (defaults to caller's accessible namespaces)
+//   - includeTraffic: "false" or "0" skips passive traffic enrichment (default true)
+//   - since: Go duration for traffic lookback, quantized to {5m, 15m, 1h, 6h, 24h} (default 15m)
+//   - signals: "1" or "true" overlays per-user RBAC-gated pod health, NetworkPolicy posture, and 24h meaningful changes
+//
+// Caching & auth: responds with Cache-Control: private, no-cache, Vary (connection/auth/cookie),
+// and a weak content ETag ignoring GeneratedAt (If-None-Match -> 304 Not Modified).
+// On shared unauthenticated listeners, behaves like /api/topology using Radar's read-only cache.
 func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -68,9 +77,11 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	namespaces := s.parseNamespacesForUser(r)
 	if readscope.NoNamespaceAccess(namespaces) {
 		g := architecture.Build(architecture.Snapshot{
-			PartialReasons: []string{"No accessible namespaces for your current account"},
+			ServicesUnavailable:  true,
+			WorkloadsUnavailable: true,
+			PartialReasons:       []string{"No accessible namespaces for your current account"},
 		})
-		s.writeJSON(w, g)
+		s.writeArchitectureJSON(w, r, g, "", nil)
 		return
 	}
 
@@ -81,16 +92,9 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	includeTraffic := r.URL.Query().Get("includeTraffic") != "false"
-	since := 15 * time.Minute
-	if raw := r.URL.Query().Get("since"); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-			if d > archMaxSince {
-				d = archMaxSince
-			}
-			since = d
-		}
-	}
+	rawIncludeTraffic := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("includeTraffic")))
+	includeTraffic := rawIncludeTraffic != "false" && rawIncludeTraffic != "0"
+	since := quantizeArchSince(r.URL.Query().Get("since"))
 
 	// Only use RBAC index when the caller is authorized to read cluster RBAC;
 	// prevents leaking protected ClusterRole names or operator signals to restricted users.
@@ -102,7 +106,8 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var sigOpts archSignalOpts
-	if r.URL.Query().Get("signals") == "1" {
+	rawSignals := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("signals")))
+	if rawSignals == "1" || rawSignals == "true" {
 		effectiveNS, blockedReason := resolveArchitectureNamespaces(conn, namespaces)
 		if blockedReason == "" {
 			podsClusterWide, podsNS := s.archPodReadScope(r, effectiveNS)
@@ -126,6 +131,30 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeArchitectureJSON(w, r, graph, etag, jsonBytes)
+}
+
+// quantizeArchSince maps arbitrary duration strings to a small fixed bucket set
+// so varying query strings cannot churn the memo cache or trigger redundant flow queries.
+func quantizeArchSince(raw string) time.Duration {
+	if raw == "" {
+		return 15 * time.Minute
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 15 * time.Minute
+	}
+	switch {
+	case d <= 5*time.Minute:
+		return 5 * time.Minute
+	case d <= 15*time.Minute:
+		return 15 * time.Minute
+	case d <= time.Hour:
+		return time.Hour
+	case d <= 6*time.Hour:
+		return 6 * time.Hour
+	default:
+		return archMaxSince
+	}
 }
 
 // computeArchitectureETag hashes the architecture graph ignoring GeneratedAt so
@@ -274,7 +303,9 @@ func buildArchitectureGraphEncoded(
 	effectiveNS, blockedReason := resolveArchitectureNamespaces(conn, namespaces)
 	if blockedReason != "" {
 		return architecture.Build(architecture.Snapshot{
-			PartialReasons: []string{blockedReason},
+			ServicesUnavailable:  true,
+			WorkloadsUnavailable: true,
+			PartialReasons:       []string{blockedReason},
 		}), "", nil, nil
 	}
 	namespaces = effectiveNS
@@ -290,6 +321,10 @@ func buildArchitectureGraphEncoded(
 	return overlayArchitectureSignals(ctx, conn, cache, baseGraph, namespaces, sigOpts), "", nil, nil
 }
 
+// buildBaseArchitectureGraph builds and memoizes the shared Structure graph.
+// Invariant: NO per-caller authorization or user-scoped reads may run inside this
+// function (beyond the explicit namespaces scope and canReadRBAC flag in memoKey);
+// all per-user RBAC-gated data belongs in overlayArchitectureSignals on a shallow copy.
 func buildBaseArchitectureGraph(
 	ctx context.Context,
 	conn *k8s.Connection,
@@ -302,7 +337,7 @@ func buildBaseArchitectureGraph(
 ) (*architecture.Graph, string, []byte, error) {
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
-	memoKey := fmt.Sprintf("%p|%s|%t|%s|%t", conn, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
+	memoKey := fmt.Sprintf("%s#%d|%p|%s|%t|%s|%t", conn.ID(), conn.ClientGeneration(), cache, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
 	now := time.Now()
 	archMemoMu.Lock()
 	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
@@ -349,8 +384,19 @@ func buildBaseArchitectureGraph(
 						delete(archMemoData, k)
 					}
 				}
+				// Evict the soonest-expiring entry instead of wiping the entire cache.
 				if len(archMemoData) >= archMaxMemoItems {
-					archMemoData = map[string]archMemoEntry{}
+					var oldestKey string
+					var oldestExp time.Time
+					for k, v := range archMemoData {
+						if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+							oldestKey = k
+							oldestExp = v.expiresAt
+						}
+					}
+					if oldestKey != "" {
+						delete(archMemoData, oldestKey)
+					}
 				}
 			}
 			archMemoData[memoKey] = archMemoEntry{
@@ -384,7 +430,11 @@ func buildBaseArchitectureGraph(
 	allowedNS := namespaceLookup(namespaces)
 
 	svcComplete := cache.AssessKindRead("services", namespaces).Complete && cache.Services() != nil
-	wlComplete := cache.AssessKindRead("deployments", namespaces).Complete && cache.Deployments() != nil
+	wlComplete := cache.AssessKindRead("deployments", namespaces).Complete && cache.Deployments() != nil &&
+		cache.AssessKindRead("statefulsets", namespaces).Complete && cache.StatefulSets() != nil &&
+		cache.AssessKindRead("daemonsets", namespaces).Complete && cache.DaemonSets() != nil &&
+		cache.AssessKindRead("cronjobs", namespaces).Complete && cache.CronJobs() != nil &&
+		cache.AssessKindRead("jobs", namespaces).Complete && cache.Jobs() != nil
 	podsComplete := cache.AssessKindRead("pods", namespaces).Complete && cache.Pods() != nil
 	cmComplete := cache.AssessKindRead("configmaps", namespaces).Complete && cache.ConfigMaps() != nil
 	var partialReasons []string

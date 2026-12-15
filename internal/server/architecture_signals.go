@@ -485,7 +485,7 @@ func overlayArchitectureSignals(
 	}); err == nil {
 		cov.ChangesAvailable = true
 		cov.ChangesSaturated = res.FetchSaturated
-		cov.ChangesCapped = res.OutputCapped || res.FetchSaturated
+		cov.ChangesCapped = res.OutputCapped
 		cov.ChangesHistoryIncomplete = res.History.Incomplete
 		for _, ch := range res.Changes {
 			nodeIdxs := wlToNodeIdx[ch.Namespace+"/"+ch.Kind+"/"+ch.Name]

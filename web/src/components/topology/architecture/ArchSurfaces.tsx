@@ -114,15 +114,15 @@ export function SystemMapSurface({
   }, [])
 
   const layoutKey = useMemo(() => {
-    const dIds = domains.map((d) => `${d.id}:${d.nodeIds.length}`).sort().join(',')
+    const dIds = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
     const bIds = backboneNodes.map((n) => n.id).sort().join(',')
     const xIds = externalNodes.map((n) => n.id).sort().join(',')
-    const eIds = domainEdges.map((e) => `${e.source}->${e.target}`).sort().join(',')
+    const eIds = domainEdges.map((e) => `${e.id}:${e.source}->${e.target}`).sort().join(',')
     return `${dIds}|${bIds}|${xIds}|${eIds}`
   }, [domains, domainEdges, backboneNodes, externalNodes])
 
   useEffect(() => {
-    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) {
+    if (lastLayoutKeyRef.current === layoutKey) {
       // Structure unchanged: refresh Overview domain status/techs, component nodes,
       // and domain-edge metrics/health in place so live refreshes and exports never go stale.
       const domById = new Map(domains.map((d) => [d.id, d]))
@@ -149,21 +149,21 @@ export function SystemMapSurface({
       )
       const deById = new Map(domainEdges.map((e) => [e.id, e]))
       setEdges((prev) =>
-        prev.map((rfEdge) => {
+        prev.flatMap((rfEdge) => {
           const fresh = deById.get(rfEdge.id)
-          if (!fresh) return rfEdge
+          if (!fresh) return []
           const isObs = (fresh.observedCount ?? 0) > 0
           const stroke =
             fresh.health === 'error'
-              ? 'var(--status-error, #EF4444)'
+              ? 'var(--color-error, #EF4444)'
               : fresh.health === 'warning'
-                ? 'var(--status-warning, #F59E0B)'
+                ? 'var(--color-warning, #F59E0B)'
                 : isObs
                   ? 'var(--accent)'
                   : 'var(--text-tertiary)'
           const labelParts = [`${fresh.linkCount} ${fresh.linkCount === 1 ? 'link' : 'links'}`]
           if (fresh.protocols && fresh.protocols.length > 0) labelParts.push(fresh.protocols.slice(0, 2).join('/'))
-          return {
+          return [{
             ...rfEdge,
             label: prev.length <= 16 ? labelParts.join(' · ') : undefined,
             markerEnd: fresh.directionUnknown
@@ -176,7 +176,7 @@ export function SystemMapSurface({
               strokeDasharray: isObs ? undefined : '5 4',
               opacity: isObs ? 0.92 : 0.78,
             },
-          }
+          }]
         }),
       )
       return
@@ -344,7 +344,7 @@ export function SystemMapSurface({
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
-          className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&>button]:!bg-theme-surface [&>button]:!border-theme-border [&>button]:!text-theme-text-secondary [&>button:hover]:!bg-theme-hover"
+          className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&_button]:!bg-theme-surface [&_button]:!border-theme-border [&_button]:!text-theme-text-secondary [&_button:hover]:!bg-theme-hover"
         >
           <GraphExportButton
             defaultFilename="architecture-overview"
@@ -506,14 +506,14 @@ export function ArchitectureGraphSurface({
   // not on parent re-renders, hover, selection, or RPS ticks.
   const layoutKey = useMemo(() => {
     const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
-    const eKey = visibleEdges.map((e) => `${e.source}->${e.target}`).sort().join(',')
-    const dKey = domains.map((d) => `${d.id}:${d.nodeIds.length}`).sort().join(',')
+    const eKey = visibleEdges.map((e) => `${e.id}:${e.kind}`).sort().join(',')
+    const dKey = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
     return `${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
   }, [visibleNodes, visibleEdges, domains, focusedDomainId])
 
   // Compute ELK layout whenever graph structure changes
   useEffect(() => {
-    if (lastLayoutKeyRef.current === layoutKey && layoutRetry === 0) {
+    if (lastLayoutKeyRef.current === layoutKey) {
       // Structure unchanged: refresh node AND edge data (status/replicas/metrics/labels) in place
       // without flashing or re-running ELK.
       const byId = new Map(visibleNodes.map((n) => [n.id, n]))
@@ -537,26 +537,26 @@ export function ArchitectureGraphSurface({
       const edgeById = new Map(visibleEdges.map((e) => [e.id, e]))
       const showAllLabels = visibleEdges.length <= 10
       setEdges((prev) =>
-        prev.map((rfEdge) => {
+        prev.flatMap((rfEdge) => {
           const fresh = edgeById.get(rfEdge.id)
-          if (!fresh) return rfEdge
+          if (!fresh) return []
           const curData = rfEdge.data as { archEdge?: ArchEdge; fullLabel?: string } | undefined
-          if (curData?.archEdge === fresh) return rfEdge
+          if (curData?.archEdge === fresh) return [rfEdge]
           const computedLabel = formatEdgeLabel(fresh)
           const isObs = fresh.kind === 'observed'
           const isInf = fresh.kind === 'inferred'
           const health = fresh.observed?.health
           const stroke =
             isObs && health === 'error'
-              ? 'var(--status-error, #EF4444)'
+              ? 'var(--color-error, #EF4444)'
               : isObs && health === 'warning'
-                ? 'var(--status-warning, #F59E0B)'
+                ? 'var(--color-warning, #F59E0B)'
                 : isObs
                   ? 'var(--accent)'
                   : isInf
                     ? 'var(--text-tertiary)'
                     : 'var(--brand-500)'
-          return {
+          return [{
             ...rfEdge,
             label: showAllLabels && rfEdge.type !== 'default' ? computedLabel : undefined,
             markerEnd: fresh.directionUnknown
@@ -564,7 +564,7 @@ export function ArchitectureGraphSurface({
               : { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
             style: { ...rfEdge.style, stroke },
             data: { archEdge: fresh, fullLabel: computedLabel },
-          }
+          }]
         }),
       )
       return
@@ -622,8 +622,16 @@ export function ArchitectureGraphSurface({
     [edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom],
   )
 
-  // Highlight connected neighborhood on hover, selection, or backbone rail hover
-  const activeFocusId = hoveredId ?? selectedNodeId
+  // Highlight connected neighborhood on hover, selection, or backbone rail hover.
+  // If the selected node belongs to a collapsed semantic-zoom district, map focus
+  // onto its district box so the macro view still highlights its cross-district links.
+  const rawFocusId = hoveredId ?? selectedNodeId
+  const activeFocusId = useMemo(() => {
+    if (!rawFocusId || !useSemanticZoom || rawFocusId.startsWith('box:')) return rawFocusId
+    const domId = nodeToDomainId.get(rawFocusId)
+    if (domId && !expandedDomainIds.has(domId)) return `box:${domId}`
+    return rawFocusId
+  }, [rawFocusId, useSemanticZoom, nodeToDomainId, expandedDomainIds])
   const neighborhood = useMemo(() => {
     if (externalHighlightedIds && externalHighlightedIds.size > 0) {
       return externalHighlightedIds
@@ -904,7 +912,9 @@ export function ArchitectureGraphSurface({
         nodeTypes={NODE_TYPES}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
-        onMove={(_, vp) => evaluateViewport(vp)}
+        onMove={(ev, vp) => {
+          if (ev) evaluateViewport(vp)
+        }}
         onMoveEnd={(_, vp) => evaluateViewport(vp)}
         onNodeMouseEnter={(_, node) => {
           if (node.type === 'archComponent') {
@@ -938,7 +948,7 @@ export function ArchitectureGraphSurface({
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
-          className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&>button]:!bg-theme-surface [&>button]:!border-theme-border [&>button]:!text-theme-text-secondary [&>button:hover]:!bg-theme-hover"
+          className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&_button]:!bg-theme-surface [&_button]:!border-theme-border [&_button]:!text-theme-text-secondary [&_button:hover]:!bg-theme-hover"
         >
           <GraphExportButton
             defaultFilename="architecture"

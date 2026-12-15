@@ -6,13 +6,20 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 var (
 	// Matches http(s)://host[:port], postgres://..., redis://..., tcp://..., grpc://..., ws(s)://..., etc.
-	reSchemeHost = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://(?:[^@/\s]+@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::(\d{1,5}))?`)
+	// Greedy userinfo `(?:[^/\s]*@)?` consumes up to the last '@' in the authority so passwords containing '@'
+	// never leak password fragments as the extracted hostname.
+	reSchemeHost = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15})://(?:[^/\s]*@)?([a-z0-9][a-z0-9.-]*[a-z0-9])(?::(\d{1,5}))?`)
+	// Strict DNS hostname validator (rejects '@', commas, whitespace, leading/trailing hyphens).
+	reStrictDNSName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	// Matches bare host:port like "redis-cart:6379" or "productcatalogservice:3550".
 	reHostPort = regexp.MustCompile(`(?i)(?:^|[\s,;="'])([a-z0-9][a-z0-9.-]*[a-z0-9]):(\d{2,5})(?:$|[\s,;/?"'])`)
 	// Matches explicit cluster DNS names without scheme/port in mounted ConfigMaps (e.g. foo.ns.svc or pod-0.svc.ns.svc.cluster.local).
@@ -27,14 +34,32 @@ var (
 	rePodOrdinal = regexp.MustCompile(`-\d+$`)
 )
 
-// envNameSignalsDependency returns true if the env var name looks like a runtime
-// backend / upstream / database / OIDC / API target rather than a display URL.
-func envNameSignalsDependency(name string) bool {
+// isCredentialEnvName returns true if the env/ConfigMap key name likely carries
+// a secret, password, token, key, or credential whose literal value must NEVER be
+// parsed into External hostnames or edge evidence.
+func isCredentialEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	if aicontext.IsSensitiveEnvName(name) {
+		return true
+	}
 	u := strings.ToUpper(name)
-	// Never treat display, CORS, redirect, or self-advertising URLs as outbound calls.
+	for _, tok := range []string{"_PASS", "_AUTH", "_JWT", "_BEARER", "_HMAC", "_SIGNATURE", "_CERT", "_KEY"} {
+		if strings.HasSuffix(u, tok) || strings.Contains(u, tok+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// isBlockedDisplayEnvName returns true for display, CORS, redirect, or self-advertising
+// variable names that must never emit inferred dependencies (in-cluster or external).
+func isBlockedDisplayEnvName(name string) bool {
+	u := strings.ToUpper(name)
 	blocked := []string{
 		"CALLBACK", "REDIRECT", "ORIGIN", "DOCS", "SUPPORT", "FEEDBACK",
-		"BRAND", "PUBLIC", "FRONTEND", "WEBSITE", "HOMEPAGE", "LOGO",
+		"BRAND", "PUBLIC", "FRONTEND_URL", "WEBSITE", "HOMEPAGE", "LOGO",
 		"AVATAR", "HELP", "PRIVACY", "TERMS", "RETURN_URL", "WEBHOOK_URL",
 		"SELF_URL", "APP_URL", "SITE_URL", "INGRESS", "CORS", "GIT_", "REPO",
 		"OTEL_", "TRACES_ENDPOINT", "METRICS_ENDPOINT", "LOGS_ENDPOINT",
@@ -42,9 +67,39 @@ func envNameSignalsDependency(name string) bool {
 	}
 	for _, b := range blocked {
 		if strings.Contains(u, b) {
-			return false
+			return true
 		}
 	}
+	return false
+}
+
+// envNameSignalsBareHost returns true only for env vars explicitly naming a host,
+// server, address, broker, or endpoint — never arbitrary keys that happen to contain
+// a datastore brand word (e.g. POSTGRES_PASSWORD or REDIS_ENABLED).
+func envNameSignalsBareHost(name string) bool {
+	if isCredentialEnvName(name) || isBlockedDisplayEnvName(name) {
+		return false
+	}
+	u := strings.ToUpper(name)
+	suffixes := []string{
+		"_HOST", "_HOSTNAME", "_SERVER", "_SERVERS", "_ADDR", "_ADDRESS",
+		"_BROKER", "_BROKERS", "_ENDPOINT", "_URL", "_URI", "_DSN", "_UPSTREAM",
+	}
+	for _, s := range suffixes {
+		if strings.HasSuffix(u, s) || u == strings.TrimPrefix(s, "_") {
+			return true
+		}
+	}
+	return false
+}
+
+// envNameSignalsDependency returns true if the env var name looks like a runtime
+// backend / upstream / database / OIDC / API target rather than a display URL or credential.
+func envNameSignalsDependency(name string) bool {
+	if isCredentialEnvName(name) || isBlockedDisplayEnvName(name) {
+		return false
+	}
+	u := strings.ToUpper(name)
 	allowed := []string{
 		"_URL", "_URI", "_DSN", "_ENDPOINT", "_HOST", "_HOSTNAME",
 		"_ADDR", "_ADDRESS", "_ISSUER", "_UPSTREAM", "_BROKER", "_BROKERS",
@@ -140,6 +195,11 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		if len(out) >= maxHostCandidatesPerWorkload || len(val) == 0 || len(val) > maxConfigValueBytes {
 			return
 		}
+		if envName != "" && !strings.HasPrefix(envName, "Annotation ") {
+			if isCredentialEnvName(envName) || isBlockedDisplayEnvName(envName) {
+				return
+			}
+		}
 		v := strings.TrimSpace(val)
 		if v == "" {
 			return
@@ -157,8 +217,8 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				matchedAny = true
 			}
 		}
-		// Bare hostname in a host-like env var (e.g. REDIS_HOST=redis-cart).
-		if !matchedAny && envName != "" && !strings.ContainsAny(v, " /\t\n") && envNameSignalsDependency(envName) {
+		// Bare hostname only in explicit host/server/endpoint env vars (e.g. REDIS_HOST=redis-cart).
+		if !matchedAny && envName != "" && !strings.ContainsAny(v, " /\t\n") && envNameSignalsBareHost(envName) {
 			if !strings.Contains(v, ":") {
 				add(v, 0, "", envName, v)
 			}
@@ -182,8 +242,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		}
 		for _, entry := range c.EnvFromConfigMaps {
 			if cm := configMaps[w.Namespace+"/"+entry.Name]; cm != nil {
-				for k, val := range cm {
-					scanValue(entry.Prefix+k, val)
+				keys := make([]string, 0, len(cm))
+				for k := range cm {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					scanValue(entry.Prefix+k, cm[k])
 				}
 			}
 		}
@@ -266,7 +331,13 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		if len(cm) == 0 {
 			continue
 		}
-		for fileKey, body := range cm {
+		fileKeys := make([]string, 0, len(cm))
+		for fk := range cm {
+			fileKeys = append(fileKeys, fk)
+		}
+		sort.Strings(fileKeys)
+		for _, fileKey := range fileKeys {
+			body := cm[fileKey]
 			lowerKey := strings.ToLower(fileKey)
 			if len(body) == 0 || len(body) > maxConfigValueBytes ||
 				strings.HasSuffix(lowerKey, ".crt") ||
@@ -381,6 +452,7 @@ var externalServiceRules = []externalServiceRule{
 	{match: "pubsub.googleapis.com", label: "GCP Pub/Sub", tech: "queue", category: "queue"},
 	{match: "bigquery.googleapis.com", label: "Google BigQuery", tech: "database", category: "database"},
 	{match: "sqladmin.googleapis.com", label: "Google Cloud SQL", tech: "postgres", category: "database"},
+	{match: "generativelanguage.googleapis.com", label: "Google Gemini", tech: "ai", category: "ai"},
 	{match: ".googleapis.com", label: "Google Cloud API", tech: "cloud", category: "cloud"},
 	{match: ".blob.core.windows.net", label: "Azure Blob Storage", tech: "storage", category: "storage"},
 	{match: ".queue.core.windows.net", label: "Azure Queue Storage", tech: "queue", category: "queue"},
@@ -404,7 +476,6 @@ var externalServiceRules = []externalServiceRule{
 	{match: "slack.com", label: "Slack", tech: "messaging", category: "messaging"},
 	{match: "api.openai.com", label: "OpenAI", tech: "ai", category: "ai"},
 	{match: "api.anthropic.com", label: "Anthropic", tech: "ai", category: "ai"},
-	{match: "generativelanguage.googleapis.com", label: "Google Gemini", tech: "ai", category: "ai"},
 	{match: "api.github.com", label: "GitHub API", tech: "git", category: "scm"},
 	{match: "datadoghq.com", label: "Datadog", tech: "monitoring", category: "monitoring"},
 	{match: "sentry.io", label: "Sentry", tech: "monitoring", category: "monitoring"},
@@ -449,6 +520,9 @@ func isValidExternalHost(host string, selfHosts map[string]bool, clusterNS map[s
 	if ip := net.ParseIP(h); ip != nil {
 		// Ignore private / loopback IPs from static env parsing (live traffic handles IPs separately).
 		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
+	}
+	if len(h) > 253 || !reStrictDNSName.MatchString(h) {
+		return false
 	}
 	if strings.HasSuffix(h, ".local") ||
 		strings.HasSuffix(h, ".internal") ||

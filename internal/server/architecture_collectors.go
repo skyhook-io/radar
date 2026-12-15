@@ -673,7 +673,8 @@ func countMatchingReadyPods(selector map[string]string, pods []*corev1.Pod) int 
 	for _, p := range pods {
 		matched := true
 		for k, v := range selector {
-			if p.Labels[k] != v {
+			actual, ok := p.Labels[k]
+			if !ok || actual != v {
 				matched = false
 				break
 			}

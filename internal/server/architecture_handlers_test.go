@@ -14,6 +14,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -653,5 +654,61 @@ func TestWriteArchitectureJSON_ETagAnd304(t *testing.T) {
 	}
 	if etag3 := rec3.Header().Get("ETag"); etag3 == "" || etag3 == etag1 {
 		t.Fatalf("expected new ETag on topology change, got %q (prev %q)", etag3, etag1)
+	}
+}
+
+func TestArchCollector_NoExactNamespaceAccessGVRs(t *testing.T) {
+	// Guardrail: architecture_collectors.go must never read resources that Radar's
+	// read policy gates behind RequiresExactNamespaceAccess (e.g. Secrets, Roles).
+	collected := []schema.GroupVersionResource{
+		{Group: "", Version: "v1", Resource: "configmaps"},
+		{Group: "", Version: "v1", Resource: "services"},
+		{Group: "apps", Version: "v1", Resource: "deployments"},
+		{Group: "apps", Version: "v1", Resource: "statefulsets"},
+		{Group: "apps", Version: "v1", Resource: "daemonsets"},
+		{Group: "batch", Version: "v1", Resource: "cronjobs"},
+		{Group: "batch", Version: "v1", Resource: "jobs"},
+		{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+		{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"},
+		{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"},
+		{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"},
+		{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"},
+		{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"},
+		{Group: "eventing.knative.dev", Version: "v1", Resource: "brokers"},
+		{Group: "eventing.knative.dev", Version: "v1", Resource: "triggers"},
+		{Group: "sources.knative.dev", Version: "v1", Resource: "sinkbindings"},
+		{Group: "serving.knative.dev", Version: "v1", Resource: "services"},
+	}
+	for _, gvr := range collected {
+		if k8s.RequiresExactNamespaceAccess(gvr) {
+			t.Fatalf("architecture collector GVR %v requires exact namespace access; must be gated via ExactAccess or removed", gvr)
+		}
+	}
+	if !k8s.RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}) {
+		t.Fatalf("sanity check failed: expected secrets to require exact namespace access")
+	}
+}
+
+func TestQuantizeArchSince(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Duration
+	}{
+		{"", 15 * time.Minute},
+		{"invalid", 15 * time.Minute},
+		{"2m", 5 * time.Minute},
+		{"5m", 5 * time.Minute},
+		{"10m", 15 * time.Minute},
+		{"45m", time.Hour},
+		{"3h", 6 * time.Hour},
+		{"12h", 24 * time.Hour},
+		{"48h", 24 * time.Hour},
+	}
+	for _, tc := range cases {
+		if got := quantizeArchSince(tc.in); got != tc.want {
+			t.Fatalf("quantizeArchSince(%q) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }

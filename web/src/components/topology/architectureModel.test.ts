@@ -728,4 +728,87 @@ describe('deriveArchView', () => {
     expect(hiddenWithInfra.visiblePlatformIds.has('wl/ops/Deployment/solo-agent')).toBe(false)
     expect(hiddenWithInfra.domains.some((d) => d.id === 'dom:infra:ops')).toBe(false)
   })
+
+  it('retains directed data -> service edges in focused domain and keeps unmeasured domainEdge health undefined', () => {
+    const brokerGraph: ArchGraph = {
+      ...sampleGraph,
+      nodes: [
+        ...sampleGraph.nodes,
+        {
+          id: 'cr/messaging/Broker/events',
+          name: 'events',
+          namespace: 'messaging',
+          kind: 'Broker',
+          layer: 'data',
+          domainId: 'dom:messaging',
+          status: 'healthy',
+          reason: 'Knative Broker',
+        },
+      ],
+      edges: [
+        ...sampleGraph.edges,
+        {
+          id: 'e-broker-api',
+          source: 'cr/messaging/Broker/events',
+          target: 'wl/shop/Deployment/api',
+          kind: 'config',
+          protocol: 'CloudEvents',
+          evidence: ['Knative Trigger'],
+        },
+      ],
+      domains: [
+        ...sampleGraph.domains,
+        {
+          id: 'dom:messaging',
+          name: 'messaging',
+          source: 'namespace',
+          reason: 'Namespace messaging',
+          namespaces: ['messaging'],
+          nodeIds: ['cr/messaging/Broker/events'],
+          counts: { entry: 0, service: 0, worker: 0, data: 1, external: 0, platform: 0 },
+          status: 'healthy',
+        },
+      ],
+    }
+
+    const focused = deriveArchView(
+      brokerGraph,
+      { layers: {}, hiddenIds: [] },
+      { focusedDomainId: 'domain/ns/shop', enabledEdgeKinds: { observed: true, config: true, inferred: true } },
+    )
+    expect(focused.visibleNodes.some((n) => n.id === 'cr/messaging/Broker/events')).toBe(true)
+    expect(focused.visibleEdges.some((e) => e.id === 'e-broker-api')).toBe(true)
+
+    const crossDom = focused.domainEdges.find((e) => e.source === 'dom:messaging' && e.target === 'domain/ns/shop')
+    expect(crossDom).toBeDefined()
+    expect(crossDom?.health).toBeUndefined()
+  })
+
+  it('surfaces hidden rail, standalone, and user-hidden faults in Health & Changes summary', () => {
+    const overlay = computeLensOverlay(
+      'health',
+      sampleGraph.nodes.filter((n) => n.layer !== 'platform'),
+      sampleGraph.edges,
+      {
+        servicesComplete: true,
+        workloadsComplete: true,
+        trafficStatus: 'none',
+        signalsIncluded: true,
+        podsComplete: true,
+        changesAvailable: true,
+      },
+      {
+        hiddenInfraFaultCount: 1,
+        hiddenRailFaultCount: 2,
+        hiddenStandaloneFaultCount: 3,
+        hiddenUserFaultCount: 1,
+      },
+    )
+    expect(overlay).not.toBeNull()
+    const summary = overlay!.summaryParts.join(' | ')
+    expect(summary).toContain('+1 unhealthy/degraded in hidden Infrastructure')
+    expect(summary).toContain('+2 in Shared services rail')
+    expect(summary).toContain('+3 in hidden standalone')
+    expect(summary).toContain('+1 in hidden components')
+  })
 })

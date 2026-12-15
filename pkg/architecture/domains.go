@@ -202,7 +202,8 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 					}
 					continue
 				}
-				if inCount[dst.ID]*outCount[dst.ID] > maxContractionProduct {
+				if inCount[dst.ID]*outCount[dst.ID] > maxContractionProduct ||
+					inCount[mid1.ID]*outCount[dst.ID] > maxContractionProduct {
 					continue
 				}
 				// 2nd platform hop
@@ -286,6 +287,14 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		}
 		return raw
 	}
+	managedScopeKey := func(ns, raw string) string {
+		// Helm releases are always namespace-scoped — two independent releases named
+		// "backend" in different namespaces must never merge into one domain.
+		if strings.HasPrefix(raw, "Helm/") || isEnvironmentNamespace(ns) {
+			return ns + "/" + raw
+		}
+		return raw
+	}
 	partOfCounts := map[string]int{}
 	managedCounts := map[string]int{}
 	for id, n := range nodesByID {
@@ -296,7 +305,7 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 			partOfCounts[scopeKey(n.Namespace, po)]++
 		}
 		if n.Provenance.ManagedBy != "" {
-			managedCounts[scopeKey(n.Namespace, n.Provenance.ManagedBy)]++
+			managedCounts[managedScopeKey(n.Namespace, n.Provenance.ManagedBy)]++
 		}
 	}
 
@@ -316,7 +325,7 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 					Name:   domName,
 					Source: source,
 					Reason: reason,
-					Status: "healthy",
+					Status: "neutral",
 				},
 				nsSet:   map[string]bool{},
 				nodeSet: map[string]bool{},
@@ -369,12 +378,7 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 			assign(n, "domain/ann/"+ann, ann, "declaration", "Declared via radar.skyhook.io/domain")
 			continue
 		}
-		// 2. Multi-namespace role-prefix folding (e.g. radar-lt-checkout-{api,worker,cache} -> radar-lt-checkout)
-		if pref, ok := splitRoleNamespace(n.Namespace); ok && len(prefixNS[pref]) >= 2 {
-			assign(n, "domain/prefix/"+pref, pref, "namespace-prefix", fmt.Sprintf("Folded %d role namespaces sharing prefix %s-*", len(prefixNS[pref]), pref))
-			continue
-		}
-		// 3. app.kubernetes.io/part-of when >=2 nodes share it (env-scoped when in env namespace)
+		// 2. app.kubernetes.io/part-of when >=2 nodes share it (env-scoped when in env namespace)
 		if po := nodePartOf(nodeWorkloads[id]); po != "" {
 			sk := scopeKey(n.Namespace, po)
 			if partOfCounts[sk] >= 2 {
@@ -386,9 +390,9 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 				continue
 			}
 		}
-		// 4. Verified GitOps / Helm release when >=2 nodes share it (env-scoped when in env namespace)
+		// 3. Verified GitOps / Helm release when >=2 nodes share it
 		if n.Provenance.ManagedBy != "" {
-			sk := scopeKey(n.Namespace, n.Provenance.ManagedBy)
+			sk := managedScopeKey(n.Namespace, n.Provenance.ManagedBy)
 			if managedCounts[sk] >= 2 {
 				name := n.Provenance.ManagedBy
 				src := "gitops"
@@ -404,6 +408,11 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 				assign(n, "domain/managed/"+sk, name, src, fmt.Sprintf("Deployed together by %s", n.Provenance.ManagedBy))
 				continue
 			}
+		}
+		// 4. Multi-namespace role-prefix folding (e.g. radar-lt-checkout-{api,worker,cache} -> radar-lt-checkout)
+		if pref, ok := splitRoleNamespace(n.Namespace); ok && len(prefixNS[pref]) >= 2 {
+			assign(n, "domain/prefix/"+pref, pref, "namespace-prefix", fmt.Sprintf("Folded %d role namespaces sharing prefix %s-*", len(prefixNS[pref]), pref))
+			continue
 		}
 		// Defer plain namespace fallback so we can check connected same-namespace domains first.
 		fallbackNSNodes = append(fallbackNSNodes, n)

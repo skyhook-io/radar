@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func findNode(g *Graph, name string) *Node {
@@ -1392,6 +1393,201 @@ ch -q "BACKUP ALL TO S3('https://skh-prod-backups.s3.us-east-1.amazonaws.com/dai
 		if !gotProviders[want] {
 			t.Fatalf("expected radar-hub ExternalHints to include %s via envFrom ConfigMap, got %+v", want, hubNode.ExternalHints)
 		}
+	}
+}
+
+func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
+	// 1. Secret hygiene, @-in-password URL, display/CORS env var, business *-system namespace,
+	//    presence-aware selector, neutral status preservation, LB 0 ready, and deterministic builds.
+	zeroReady := 0
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:            "Deployment",
+				Namespace:       "payments-system",
+				Name:            "checkout",
+				PodLabels:       map[string]string{"app": "checkout"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers: []ContainerInput{{
+					Name:  "app",
+					Image: "acme/checkout:v1",
+					Env: []EnvInput{
+						{Name: "POSTGRES_PASSWORD", Value: "correct.horse.battery.staple"},
+						{Name: "OPENAI_API_KEY", Value: "sk.secret.leak.example.com"},
+						{Name: "AMQP_URL", Value: "amqp://user:p@ss.secret.net@rabbit:5672/vhost"},
+						{Name: "PUBLIC_URL", Value: "http://redis:6379"},
+					},
+				}},
+			},
+			{
+				Kind:            "StatefulSet",
+				Namespace:       "payments-system",
+				Name:            "rabbit",
+				PodLabels:       map[string]string{"app": "rabbit", "role": ""},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "rabbit", Image: "rabbitmq:3.13"}},
+			},
+			{
+				Kind:            "StatefulSet",
+				Namespace:       "payments-system",
+				Name:            "redis",
+				PodLabels:       map[string]string{"app": "redis"},
+				ReadyReplicas:   1,
+				DesiredReplicas: 1,
+				Status:          "healthy",
+				Containers:      []ContainerInput{{Name: "redis", Image: "redis:7"}},
+			},
+			{
+				Kind:            "Deployment",
+				Namespace:       "neutral-ns",
+				Name:            "idle-svc",
+				PodLabels:       map[string]string{"app": "idle"},
+				ReadyReplicas:   0,
+				DesiredReplicas: 0,
+				Status:          "neutral",
+				Containers:      []ContainerInput{{Name: "app", Image: "acme/idle:v1"}},
+			},
+		},
+		Services: []ServiceInput{
+			{
+				Namespace: "payments-system",
+				Name:      "rabbit",
+				Type:      "ClusterIP",
+				Selector:  map[string]string{"app": "rabbit", "role": ""},
+				Ports:     []ServicePortInput{{Port: 5672}},
+			},
+			{
+				Namespace:      "payments-system",
+				Name:           "redis",
+				Type:           "LoadBalancer",
+				ExternalName:   "lb.payments.example.com",
+				ReadyEndpoints: &zeroReady,
+				Selector:       map[string]string{"app": "redis"},
+				Ports:          []ServicePortInput{{Port: 6379}},
+			},
+			{
+				Namespace: "payments-system",
+				Name:      "strict-match",
+				Type:      "ClusterIP",
+				Selector:  map[string]string{"app": "checkout", "role": ""},
+				Ports:     []ServicePortInput{{Port: 8080}},
+			},
+		},
+	}
+
+	g1 := Build(snap)
+	g2 := Build(snap)
+
+	// No secret value or @-in-password host fragment may leak into External nodes.
+	for _, n := range g1.Nodes {
+		if n.Layer == LayerExternal {
+			t.Fatalf("unexpected External node leaked from secret/userinfo/display env: %+v", n)
+		}
+		if n.Name == "checkout" && n.Layer == LayerPlatform {
+			t.Fatalf("business namespace payments-system must not be classified as platform: %+v", n)
+		}
+		if n.Name == "lb.payments.example.com" && n.Status != "degraded" {
+			t.Fatalf("LoadBalancer with 0 ready endpoints must report degraded status, got %q", n.Status)
+		}
+		if n.Name == "idle-svc" && n.Status != "neutral" {
+			t.Fatalf("all-neutral workload must stay neutral, got %q", n.Status)
+		}
+	}
+	if e := findEdge(g1, "checkout", "rabbit"); e == nil {
+		t.Fatalf("expected checkout -> rabbit edge extracted cleanly past @-in-password userinfo")
+	}
+	if e := findEdge(g1, "checkout", "redis"); e != nil {
+		t.Fatalf("PUBLIC_URL display env must not create dependency edge to redis, got %+v", e)
+	}
+	for _, d := range g1.Domains {
+		if d.Name == "neutral-ns" && d.Status != "neutral" {
+			t.Fatalf("all-neutral domain must stay neutral, got %q", d.Status)
+		}
+	}
+	// Presence-aware selector: Service/strict-match requires key "role" == "", so checkout (lacking "role") must not match.
+	if selectorMatches(map[string]string{"app": "checkout", "role": ""}, map[string]string{"app": "checkout"}) {
+		t.Fatalf("selectorMatches must reject missing key even when required value is empty string")
+	}
+	if !selectorMatches(map[string]string{"app": "rabbit", "role": ""}, map[string]string{"app": "rabbit", "role": ""}) {
+		t.Fatalf("selectorMatches must match present empty-string label")
+	}
+
+	// Repeated builds on the same snapshot produce identical JSON bytes (modulo GeneratedAt).
+	g1.GeneratedAt = time.Time{}
+	g2.GeneratedAt = time.Time{}
+	b1, err1 := json.Marshal(g1)
+	b2, err2 := json.Marshal(g2)
+	if err1 != nil || err2 != nil {
+		t.Fatalf("marshal failed: %v / %v", err1, err2)
+	}
+	if string(b1) != string(b2) {
+		t.Fatalf("expected deterministic identical JSON across repeated Build calls")
+	}
+
+	// 2. Two-bridge fan-out guard: 32 srcs -> mid1 -> mid2 -> 32 dsts (32*32=1024 > maxContractionProduct) must NOT explode.
+	fanSnap := Snapshot{}
+	fanSnap.Workloads = append(fanSnap.Workloads,
+		WorkloadInput{Kind: "Deployment", Namespace: "kube-system", Name: "z-proxy", PodLabels: map[string]string{"app": "z-proxy"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "p", Image: "envoy:v1"}}},
+		WorkloadInput{Kind: "Deployment", Namespace: "kube-system", Name: "a-proxy", PodLabels: map[string]string{"app": "a-proxy"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "p", Image: "envoy:v1"}}},
+	)
+	for i := 0; i < 32; i++ {
+		sName := fmt.Sprintf("src-%02d", i)
+		dName := fmt.Sprintf("dst-%02d", i)
+		fanSnap.Workloads = append(fanSnap.Workloads,
+			WorkloadInput{Kind: "Deployment", Namespace: "app", Name: sName, PodLabels: map[string]string{"app": sName}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "a", Image: "acme/s:v1"}}},
+			WorkloadInput{Kind: "Deployment", Namespace: "app", Name: dName, PodLabels: map[string]string{"app": dName}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "a", Image: "acme/d:v1"}}},
+		)
+		fanSnap.Services = append(fanSnap.Services,
+			ServiceInput{Namespace: "app", Name: sName, Selector: map[string]string{"app": sName}, Ports: []ServicePortInput{{Port: 8080}}},
+			ServiceInput{Namespace: "app", Name: dName, Selector: map[string]string{"app": dName}, Ports: []ServicePortInput{{Port: 8080}}},
+		)
+		fanSnap.Flows = append(fanSnap.Flows,
+			FlowInput{SourceNamespace: "app", SourceWorkload: sName, SourceKind: "Workload", DestNamespace: "kube-system", DestWorkload: "z-proxy", DestKind: "Workload", Connections: 1, Protocol: "http"},
+			FlowInput{SourceNamespace: "kube-system", SourceWorkload: "a-proxy", SourceKind: "Workload", DestNamespace: "app", DestWorkload: dName, DestKind: "Workload", Connections: 1, Protocol: "http"},
+		)
+	}
+	fanSnap.Flows = append(fanSnap.Flows, FlowInput{
+		SourceNamespace: "kube-system", SourceWorkload: "z-proxy", SourceKind: "Workload",
+		DestNamespace: "kube-system", DestWorkload: "a-proxy", DestKind: "Workload",
+		Connections: 1, Protocol: "http",
+	})
+	fanGraph := Build(fanSnap)
+	contractedCount := 0
+	for _, e := range fanGraph.Edges {
+		if e.Contracted {
+			contractedCount++
+		}
+	}
+	if contractedCount > 0 {
+		t.Fatalf("expected 32x32 two-bridge contraction to be guarded (0 contracted edges), got %d", contractedCount)
+	}
+
+	// 3. Single two-hop bridge preserves non-alphabetical Via hop order (z-proxy -> a-proxy).
+	hopSnap := Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "app", Name: "web", PodLabels: map[string]string{"app": "web"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "a", Image: "acme/web:v1"}}},
+			{Kind: "Deployment", Namespace: "kube-system", Name: "z-proxy", Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "p", Image: "envoy:v1"}}},
+			{Kind: "Deployment", Namespace: "kube-system", Name: "a-proxy", Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "p", Image: "envoy:v1"}}},
+			{Kind: "Deployment", Namespace: "app", Name: "api", PodLabels: map[string]string{"app": "api"}, Status: "healthy", ReadyReplicas: 1, DesiredReplicas: 1, Containers: []ContainerInput{{Name: "a", Image: "acme/api:v1"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "app", Name: "web", Selector: map[string]string{"app": "web"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "app", Name: "api", Selector: map[string]string{"app": "api"}, Ports: []ServicePortInput{{Port: 8080}}},
+		},
+		Flows: []FlowInput{
+			{SourceNamespace: "app", SourceWorkload: "web", SourceKind: "Workload", DestNamespace: "kube-system", DestWorkload: "z-proxy", DestKind: "Workload", Connections: 2, Protocol: "http"},
+			{SourceNamespace: "kube-system", SourceWorkload: "z-proxy", SourceKind: "Workload", DestNamespace: "kube-system", DestWorkload: "a-proxy", DestKind: "Workload", Connections: 2, Protocol: "http"},
+			{SourceNamespace: "kube-system", SourceWorkload: "a-proxy", SourceKind: "Workload", DestNamespace: "app", DestWorkload: "api", DestKind: "Workload", Connections: 2, Protocol: "http"},
+		},
+	}
+	hopGraph := Build(hopSnap)
+	hopEdge := findEdge(hopGraph, "web", "api")
+	if hopEdge == nil || !hopEdge.Contracted || len(hopEdge.Via) != 2 || hopEdge.Via[0] != "z-proxy" || hopEdge.Via[1] != "a-proxy" {
+		t.Fatalf("expected contracted Via order [z-proxy a-proxy], got %+v", hopEdge)
 	}
 }
 

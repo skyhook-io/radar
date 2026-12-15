@@ -66,11 +66,11 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_topology',
-    desc: 'Topology graph of relationships between resources — Services, workloads, Pods, Ingresses, owners. Use traffic view for network flow or resources view for ownership hierarchy.',
+    desc: 'Topology graph of relationships between resources — Services, workloads, Pods, Ingresses, owners, or a grouped business Architecture view with inferred links and live traffic.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
-      { arg: 'view', desc: 'resources (default) or traffic' },
-      { arg: 'format', desc: 'graph (default) or summary (text)' },
+      { arg: 'view', desc: 'resources (default), architecture (grouped business view), or traffic (spec-derived routing)' },
+      { arg: 'format', desc: 'graph (default) or summary' },
     ],
   },
   {

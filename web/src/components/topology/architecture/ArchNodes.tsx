@@ -254,7 +254,7 @@ export function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
     return (
       <div
         className={clsx(
-          'arch-bloom-in w-[244px] min-h-[74px] rounded-lg border-[1.5px] border-dashed border-l-[4px] border-l-solid px-3 py-2 transition-all cursor-pointer select-none',
+          'arch-bloom-in w-[244px] min-h-[74px] rounded-lg border-[1.5px] border-dashed border-l-[4px] [border-left-style:solid] px-3 py-2 transition-all cursor-pointer select-none',
           'bg-amber-50/80 dark:bg-amber-950/35 border-amber-500/60 dark:border-amber-400/50 border-l-amber-500',
           selected && 'border-amber-500',
           stateRing,
@@ -475,8 +475,8 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
           lensRollup?.ring
             ? clsx('border-theme-border', lensRingClass(lensRollup.ring))
             : isInfraGroup
-              ? 'border-slate-400/75 dark:border-slate-500/70 border-l-slate-400 dark:border-l-slate-500 hover:border-slate-500'
-              : 'border-slate-300/95 dark:border-slate-600/85 border-l-skyhook-500 hover:border-skyhook-500/80',
+              ? 'border-slate-400/75 dark:border-theme-border-light border-l-slate-400 dark:border-l-slate-500 hover:border-slate-500'
+              : 'border-slate-300/95 dark:border-theme-border-light border-l-skyhook-500 hover:border-skyhook-500/80',
           lensRollup?.dimmed && 'opacity-30',
         )}
       >
@@ -567,8 +567,8 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
       className={clsx(
         'relative rounded-2xl border-[1.5px] shadow-theme-sm transition-colors duration-200 pointer-events-auto',
         isInfraGroup
-          ? 'border-dashed border-slate-400/75 dark:border-slate-500/70 bg-theme-well/65 dark:bg-theme-well/40'
-          : 'border-slate-300/95 dark:border-slate-600/80 bg-theme-surface/65 dark:bg-theme-surface/40',
+          ? 'border-dashed border-slate-400/75 dark:border-theme-border-light bg-theme-well/65 dark:bg-theme-well/40'
+          : 'border-slate-300/95 dark:border-theme-border-light bg-theme-surface/65 dark:bg-theme-surface/45',
       )}
     >
       <Handle
@@ -585,8 +585,8 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
         className={clsx(
           'domain-drag-handle flex items-center justify-between gap-2 px-3 py-2 rounded-t-[15px] border-b cursor-grab active:cursor-grabbing',
           isInfraGroup
-            ? 'bg-theme-well/95 border-slate-400/60 dark:border-slate-500/60'
-            : 'bg-theme-elevated/95 dark:bg-theme-elevated/90 border-slate-300/85 dark:border-slate-600/75',
+            ? 'bg-theme-well/95 border-slate-400/60 dark:border-theme-border'
+            : 'bg-theme-elevated/95 dark:bg-theme-elevated/90 border-slate-300/85 dark:border-theme-border',
         )}
       >
         <div className="flex items-center gap-1.5 min-w-0">

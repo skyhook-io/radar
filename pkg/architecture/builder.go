@@ -324,9 +324,10 @@ func Build(snap Snapshot) *Graph {
 		}
 		var memberRefs []MemberRef
 		ready, desired := 0, 0
-		worstStatus := "healthy"
+		worstStatus := "neutral"
 		for _, m := range members {
 			memberRefs = append(memberRefs, MemberRef{
+				Group:     workloadGroupForKind(m.Kind),
 				Kind:      m.Kind,
 				Namespace: m.Namespace,
 				Name:      m.Name,
@@ -405,13 +406,14 @@ func Build(snap Snapshot) *Graph {
 		var memberRefs []MemberRef
 		var versions []string
 		ready, desired := 0, 0
-		worstStatus := "healthy"
+		worstStatus := "neutral"
 		for _, m := range members {
 			ver := firstNonEmpty(m.PodLabels["version"], m.Labels["version"], trimVersionSuffix(m.Name, gk.app))
 			if ver != "" {
 				versions = append(versions, ver)
 			}
 			memberRefs = append(memberRefs, MemberRef{
+				Group:     workloadGroupForKind(m.Kind),
 				Kind:      m.Kind,
 				Namespace: m.Namespace,
 				Name:      m.Name,
@@ -555,6 +557,7 @@ func Build(snap Snapshot) *Graph {
 			Exposed:         exposed,
 			Badges:          badges,
 			Members: []MemberRef{{
+				Group:     workloadGroupForKind(w.Kind),
 				Kind:      w.Kind,
 				Namespace: w.Namespace,
 				Name:      w.Name,
@@ -589,6 +592,9 @@ func Build(snap Snapshot) *Graph {
 	// and index ExternalName Services BEFORE routes so route backends resolve cleanly.
 	const maxObsEdgeEvidence = 4
 	const maxStaticEdgeEvidence = 4
+	const maxGraphEdges = 25000
+	const maxServiceFanout = 32
+	edgesCapped := false
 	edgesMap := make(map[string]*edgeAcc)
 	addEdge := func(src, dst string, kind EdgeKind, protocol string, port int, evidence string, obs *ObservedEdgeMetrics) {
 		if src == "" || dst == "" || src == dst {
@@ -600,6 +606,10 @@ func Build(snap Snapshot) *Graph {
 		key := src + "->" + dst
 		acc := edgesMap[key]
 		if acc == nil {
+			if len(edgesMap) >= maxGraphEdges {
+				edgesCapped = true
+				return
+			}
 			acc = &edgeAcc{
 				edge: Edge{
 					ID:       key,
@@ -652,15 +662,20 @@ func Build(snap Snapshot) *Graph {
 					acc.edge.Observed.LatencyP95Ms = obs.LatencyP95Ms
 				}
 				// Recompute health from merged RequestRate & ErrorRate totals so multi-flow
-				// edges never inherit stale first-observation health.
-				acc.edge.Observed.Health = "ok"
-				if acc.edge.Observed.RequestRate > 0 && acc.edge.Observed.ErrorRate > 0 {
-					ratio := acc.edge.Observed.ErrorRate / acc.edge.Observed.RequestRate
-					if ratio > 0.05 {
-						acc.edge.Observed.Health = "error"
-					} else if ratio > 0.01 {
-						acc.edge.Observed.Health = "warning"
+				// edges never inherit stale first-observation health, and stay unset when
+				// no request-rate telemetry is available (L4 connections only).
+				if acc.edge.Observed.RequestRate > 0 {
+					acc.edge.Observed.Health = "ok"
+					if acc.edge.Observed.ErrorRate > 0 {
+						ratio := acc.edge.Observed.ErrorRate / acc.edge.Observed.RequestRate
+						if ratio > 0.05 {
+							acc.edge.Observed.Health = "error"
+						} else if ratio > 0.01 {
+							acc.edge.Observed.Health = "warning"
+						}
 					}
+				} else {
+					acc.edge.Observed.Health = ""
 				}
 			}
 		}
@@ -922,10 +937,12 @@ func Build(snap Snapshot) *Graph {
 						acc.edge.RouteRejected = false
 					}
 				}
-				for _, h := range entry.Hosts {
-					hl := strings.ToLower(strings.TrimSpace(h))
-					if hl != "" {
-						selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+				if !entry.Rejected {
+					for _, h := range entry.Hosts {
+						hl := strings.ToLower(strings.TrimSpace(h))
+						if hl != "" {
+							selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+						}
 					}
 				}
 			}
@@ -971,16 +988,28 @@ func Build(snap Snapshot) *Graph {
 			if len(targets) > 0 {
 				entryID := fmt.Sprintf("entry/%s/Service/%s", svc.Namespace, svc.Name)
 				if nodesByID[entryID] == nil {
+					lbStatus := "neutral"
+					lbBadges := []string{"LoadBalancer"}
+					lbReason := fmt.Sprintf("LoadBalancer Service (%s/%s)", svc.Namespace, svc.Name)
+					if svc.ReadyEndpoints != nil {
+						if *svc.ReadyEndpoints == 0 {
+							lbStatus = "degraded"
+							lbBadges = append(lbBadges, "0 ready")
+							lbReason += " — 0 ready endpoints"
+						} else {
+							lbStatus = "healthy"
+						}
+					}
 					nodesByID[entryID] = &Node{
 						ID:        entryID,
 						Name:      svc.Name,
 						Namespace: svc.Namespace,
 						Kind:      "Service",
 						Layer:     LayerEntry,
-						Status:    "healthy",
+						Status:    lbStatus,
 						Tech:      "ingress",
-						Reason:    fmt.Sprintf("LoadBalancer Service (%s/%s)", svc.Namespace, svc.Name),
-						Badges:    []string{"LoadBalancer"},
+						Reason:    lbReason,
+						Badges:    lbBadges,
 						Members:   []MemberRef{{Kind: "Service", Namespace: svc.Namespace, Name: svc.Name}},
 					}
 				}
@@ -1045,15 +1074,19 @@ func Build(snap Snapshot) *Graph {
 		if proto == "" {
 			proto = strings.ToUpper(f.Protocol)
 		}
-		health := "ok"
+		health := ""
 		// ErrorRate in pkg/traffic is 5xx errors per second, so convert to ratio
 		// against RequestRate before applying percentage thresholds (1% / 5%).
-		if f.RequestRate > 0 && f.ErrorRate > 0 {
-			errRatio := f.ErrorRate / f.RequestRate
-			if errRatio > 0.05 {
-				health = "error"
-			} else if errRatio > 0.01 {
-				health = "warning"
+		// Leave health unset when RequestRate == 0 (L4 connection counters only).
+		if f.RequestRate > 0 {
+			health = "ok"
+			if f.ErrorRate > 0 {
+				errRatio := f.ErrorRate / f.RequestRate
+				if errRatio > 0.05 {
+					health = "error"
+				} else if errRatio > 0.01 {
+					health = "warning"
+				}
 			}
 		}
 		ev := fmt.Sprintf("Observed via %s", firstNonEmpty(snap.TrafficSource, "traffic"))
@@ -1103,7 +1136,16 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
-	for srcID, workloads := range nodeWorkloads {
+	// Deterministic iteration order over nodeWorkloads so ensureExternalNode
+	// reasons, bounded evidence, and content ETags remain stable across builds.
+	sortedSrcIDs := make([]string, 0, len(nodeWorkloads))
+	for srcID := range nodeWorkloads {
+		sortedSrcIDs = append(sortedSrcIDs, srcID)
+	}
+	sort.Strings(sortedSrcIDs)
+
+	for _, srcID := range sortedSrcIDs {
+		workloads := nodeWorkloads[srcID]
 		srcNode := nodesByID[srcID]
 		if srcNode == nil {
 			continue
@@ -1133,8 +1175,11 @@ func Build(snap Snapshot) *Graph {
 					if extHost := externalNameResolvedHost[svcKey]; extHost != "" {
 						ev += " -> " + extHost
 					}
-					for _, dstID := range serviceToNodes[svcKey] {
-						addEdge(srcID, dstID, EdgeInferred, proto, firstNonZero(cand.port, firstPort(svc.Ports)), ev, nil)
+					targets := serviceToNodes[svcKey]
+					if len(targets) <= maxServiceFanout {
+						for _, dstID := range targets {
+							addEdge(srcID, dstID, EdgeInferred, proto, firstNonZero(cand.port, firstPort(svc.Ports)), ev, nil)
+						}
 					}
 					continue
 				}
@@ -1442,7 +1487,7 @@ func Build(snap Snapshot) *Graph {
 	}
 	for _, acc := range edgesMap {
 		sort.Strings(acc.edge.Evidence)
-		sort.Strings(acc.edge.Via)
+		// Preserve traversal hop order in acc.edge.Via (never alphabetize hops).
 		edges = append(edges, acc.edge)
 		// Count business-visible edges in stats.
 		src := nodesByID[acc.edge.Source]
@@ -1487,6 +1532,11 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
+	partialReasons := append([]string(nil), snap.PartialReasons...)
+	if edgesCapped {
+		partialReasons = append(partialReasons, fmt.Sprintf("Dependency edges reached the %d-edge safety cap — some inferred links were omitted", maxGraphEdges))
+	}
+
 	return &Graph{
 		Nodes:           nodes,
 		Edges:           edges,
@@ -1500,7 +1550,7 @@ func Build(snap Snapshot) *Graph {
 			WorkloadsComplete:        !snap.WorkloadsUnavailable,
 			TrafficStatus:            trafficStatus,
 			TruncatedFlows:           snap.TruncatedFlows,
-			PartialReasons:           snap.PartialReasons,
+			PartialReasons:           partialReasons,
 			SignalsIncluded:          snap.SignalsIncluded,
 			PodsComplete:             snap.PodsComplete,
 			NetworkPoliciesComplete:  snap.NetworkPoliciesComplete,
@@ -1522,7 +1572,8 @@ func selectorMatches(selector, labels map[string]string) bool {
 		return false
 	}
 	for k, v := range selector {
-		if labels[k] != v {
+		actual, ok := labels[k]
+		if !ok || actual != v {
 			return false
 		}
 	}

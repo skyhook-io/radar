@@ -1406,7 +1406,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
         if (fastInvalidationRef.current.structuralKinds.size > 0 && !topologyPausedRef.current) {
-          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] })
+          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
         }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
@@ -1529,7 +1529,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       // fetched graphs, which only the Topology screen gets streamed.
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
-      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
     },
     onK8sEvent: handleK8sEvent,
   }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')
@@ -1564,7 +1564,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!topologyPaused) {
       setDisplayedTopology(topology)
     } else if (topology) {
-      pendingTopologyRef.current = topology
+      setDisplayedTopology((prev) => {
+        if (prev === null) return topology
+        pendingTopologyRef.current = topology
+        return prev
+      })
     }
   }, [topology, topologyPaused])
 
@@ -1590,6 +1594,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Starting discovery isn't broadcast, so a tab may see idle go straight to ready.
     if ((previousDiscoveryRef.current === 'idle' || previousDiscoveryRef.current === 'discovering') && crdDiscoveryStatus === 'ready') {
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
     }
     previousDiscoveryRef.current = crdDiscoveryStatus
   }, [crdDiscoveryStatus, queryClient])

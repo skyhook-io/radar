@@ -388,7 +388,7 @@ export function deriveArchView(
 
   // 3. Apply domain focus (keep domain nodes + directly connected External/Entry/Data/revealed-Infra neighbors!)
   let visibleNodes = allNodes.filter((n) => !isNodeSuppressed(n))
-  let activeEdgeMap = new Map(edgeMap)
+  const activeEdgeMap = new Map(edgeMap)
 
   if (options.focusedDomainId) {
     const inDomain = new Set(
@@ -409,7 +409,7 @@ export function deriveArchView(
       }
       if (inDomain.has(e.target)) {
         const s = byId.get(e.source)
-        if (s && !isNodeSuppressed(s) && (s.layer === 'external' || s.layer === 'entry' || s.layer === 'platform' || (e.directionUnknown && s.layer === 'data'))) {
+        if (s && !isNodeSuppressed(s) && (s.layer === 'external' || s.layer === 'entry' || s.layer === 'platform' || s.layer === 'data')) {
           expanded.add(s.id)
         }
       }
@@ -558,7 +558,7 @@ export function deriveArchView(
         protocols: [],
         requestRate: 0,
         connections: 0,
-        health: 'ok',
+        health: undefined,
         protoSet: new Set<string>(),
         hasDirected: false,
         hasUnoriented: false,
@@ -577,6 +577,7 @@ export function deriveArchView(
       acc.connections = (acc.connections ?? 0) + (e.observed.connections ?? 0)
       if (e.observed.health === 'error') acc.health = 'error'
       else if (e.observed.health === 'warning' && acc.health !== 'error') acc.health = 'warning'
+      else if (e.observed.health === 'ok' && !acc.health) acc.health = 'ok'
     }
   }
   const domainEdges: ArchDomainEdge[] = Array.from(domEdgeAcc.values()).map(
@@ -795,6 +796,12 @@ export interface ComputeLensOptions {
   hiddenEdgeKinds?: Partial<Record<ArchEdgeKind, boolean>>
   /** Number of unhealthy/degraded workloads currently folded away in Infrastructure. */
   hiddenInfraFaultCount?: number
+  /** Number of unhealthy/degraded workloads currently extracted into the Shared Services rail. */
+  hiddenRailFaultCount?: number
+  /** Number of unhealthy/degraded workloads currently hidden by Hide standalone. */
+  hiddenStandaloneFaultCount?: number
+  /** Number of unhealthy/degraded workloads currently hidden by saved user hides. */
+  hiddenUserFaultCount?: number
 }
 
 const STROKE_ERROR = 'var(--color-rose-500, #F43F5E)'
@@ -1053,6 +1060,15 @@ export function computeLensOverlay(
     }
     if (opts.hiddenInfraFaultCount && opts.hiddenInfraFaultCount > 0) {
       summaryParts.push(`+${opts.hiddenInfraFaultCount} unhealthy/degraded in hidden Infrastructure`)
+    }
+    if (opts.hiddenRailFaultCount && opts.hiddenRailFaultCount > 0) {
+      summaryParts.push(`+${opts.hiddenRailFaultCount} in Shared services rail`)
+    }
+    if (opts.hiddenStandaloneFaultCount && opts.hiddenStandaloneFaultCount > 0) {
+      summaryParts.push(`+${opts.hiddenStandaloneFaultCount} in hidden standalone`)
+    }
+    if (opts.hiddenUserFaultCount && opts.hiddenUserFaultCount > 0) {
+      summaryParts.push(`+${opts.hiddenUserFaultCount} in hidden components`)
     }
 
     const caveats: string[] = []

@@ -19,8 +19,8 @@ type EdgeKind string
 
 const (
 	EdgeObserved EdgeKind = "observed" // Live traffic (Hubble, Caretta, Istio, Calico, Beyla)
-	EdgeConfig   EdgeKind = "config"   // Explicit K8s routing config (Ingress, Gateway, Route, ExternalName)
-	EdgeInferred EdgeKind = "inferred" // Static inference (env vars, ConfigMaps, DB secret hints)
+	EdgeConfig   EdgeKind = "config"   // Explicit K8s routing/eventing config (Ingress, Gateway, Route, ExternalName, Knative Eventing)
+	EdgeInferred EdgeKind = "inferred" // Static inference (env vars, ConfigMaps, commands, DB hints) or transitive contraction across hidden platform nodes
 )
 
 // Graph is the semantic business-architecture view of a cluster.
@@ -34,7 +34,7 @@ type Graph struct {
 	TrafficActive   bool            `json:"trafficActive"`
 	Coverage        *GraphCoverage  `json:"coverage,omitempty"`
 	Stats           GraphStats      `json:"stats"`
-	GeneratedAt     time.Time       `json:"generatedAt"`
+	GeneratedAt     time.Time       `json:"generatedAt"` // Base build timestamp (UTC); excluded from HTTP ETag hashing
 }
 
 // GraphCoverage reports what inputs were complete, partial, or unavailable when
@@ -166,6 +166,9 @@ type Edge struct {
 }
 
 // ObservedEdgeMetrics carries live traffic telemetry when observed.
+// RequestRate and ErrorRate are both in requests/errors per second (divide ErrorRate/RequestRate
+// for error percentage). LatencyP95Ms is the max group p95 across merged flows. Health is
+// omitted when no request-rate denominator is measured ("ok" <=1%, "warning" >1..5%, "error" >5%).
 type ObservedEdgeMetrics struct {
 	Connections  int64   `json:"connections,omitempty"`
 	FlowCount    int64   `json:"flowCount,omitempty"`
@@ -174,14 +177,14 @@ type ObservedEdgeMetrics struct {
 	BytesSent    int64   `json:"bytesSent,omitempty"`
 	BytesRecv    int64   `json:"bytesRecv,omitempty"`
 	LatencyP95Ms float64 `json:"latencyP95Ms,omitempty"`
-	Health       string  `json:"health,omitempty"` // ok | warning | error
+	Health       string  `json:"health,omitempty"` // "" (unmeasured) | ok | warning | error
 }
 
 // Domain groups related business components into a bounded system/subsystem.
 type Domain struct {
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
-	Source     string      `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | namespace
+	Source     string      `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | traffic-community | namespace
 	Reason     string      `json:"reason"`
 	Namespaces []string    `json:"namespaces,omitempty"`
 	NodeIDs    []string    `json:"nodeIds"`

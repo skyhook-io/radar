@@ -80,13 +80,43 @@ func isPlatformNamespace(ns string) bool {
 	if systemNamespaceExact[n] {
 		return true
 	}
-	if strings.HasSuffix(n, "-system") ||
-		strings.HasPrefix(n, "gke-managed-") ||
-		strings.HasPrefix(n, "gmp-") ||
+	// Match well-known platform/infrastructure namespace prefixes rather than a
+	// blanket "-system" suffix so business namespaces like "payments-system" stay visible.
+	if strings.HasPrefix(n, "kube-") ||
+		strings.HasPrefix(n, "istio-") ||
+		strings.HasPrefix(n, "knative-") ||
+		strings.HasPrefix(n, "flux-") ||
 		strings.HasPrefix(n, "capi-") ||
 		strings.HasPrefix(n, "capd-") ||
+		strings.HasPrefix(n, "capz-") ||
+		strings.HasPrefix(n, "capa-") ||
+		strings.HasPrefix(n, "capg-") ||
+		strings.HasPrefix(n, "cert-manager") ||
+		strings.HasPrefix(n, "crossplane-") ||
+		strings.HasPrefix(n, "kyverno") ||
+		strings.HasPrefix(n, "gatekeeper-") ||
+		strings.HasPrefix(n, "calico-") ||
+		strings.HasPrefix(n, "cilium-") ||
+		strings.HasPrefix(n, "tigera-") ||
+		strings.HasPrefix(n, "envoy-gateway-") ||
+		strings.HasPrefix(n, "gke-") ||
+		strings.HasPrefix(n, "gmp-") ||
 		strings.HasPrefix(n, "openshift-") ||
-		strings.HasPrefix(n, "aks-") {
+		strings.HasPrefix(n, "aks-") ||
+		strings.HasPrefix(n, "amazon-") ||
+		strings.HasPrefix(n, "aws-") ||
+		strings.HasPrefix(n, "cnpg-") ||
+		strings.HasPrefix(n, "velero") ||
+		strings.HasPrefix(n, "keda") ||
+		strings.HasPrefix(n, "external-secrets") ||
+		strings.HasPrefix(n, "argocd") ||
+		strings.HasPrefix(n, "argo-") ||
+		strings.HasPrefix(n, "linkerd") ||
+		strings.HasPrefix(n, "traefik") ||
+		strings.HasPrefix(n, "contour") ||
+		strings.HasPrefix(n, "kagent") ||
+		strings.HasPrefix(n, "agent-sandbox") ||
+		strings.HasPrefix(n, "projectsveltos") {
 		return true
 	}
 	return false

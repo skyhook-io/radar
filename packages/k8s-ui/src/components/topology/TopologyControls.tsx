@@ -184,7 +184,7 @@ export function TopologyControls({
                     <button
                       type="button"
                       onClick={onNavigateToTraffic}
-                      className="text-skyhook-400 hover:text-skyhook-300 underline underline-offset-2"
+                      className="text-skyhook-600 dark:text-skyhook-400 hover:underline underline-offset-2 font-medium"
                     >
                       Open Live Traffic →
                     </button>
