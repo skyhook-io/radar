@@ -108,8 +108,6 @@ make tsc
 cd web && npm test
 ```
 
-CI runs the full suite on the pushed branch, so a full local run isn't required before every push — but run it yourself for anything CI won't cover, such as a stacked PR.
-
 ### Building
 
 ```bash
@@ -160,6 +158,9 @@ see [docs/STRUCTURE.md](docs/STRUCTURE.md) for the full map and
 - Use meaningful component and prop names
 
 ### Commits
+
+PRs are squash-merged, so your PR title becomes the commit on `main` — the
+guidance below applies to it as much as to individual commits.
 
 Write a clear, descriptive summary line of what changed. A `type(scope):`
 prefix (conventional-commit style) is welcome when the scope is useful, but
