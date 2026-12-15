@@ -38,6 +38,11 @@ func TestRedactSecretsFormats(t *testing.T) {
 		{"pem header in prose", "The header -----BEGIN RSA PRIVATE KEY----- appears in the config, so rotate it", "BEGIN RSA", "appears in the config, so rotate it"},
 		{"marker then secret", "password=[REDACTED]hunter2", "hunter2", "password="},
 		{"marker-prefixed password", "password=[REDACTED_hunter2]", "hunter2", "password="},
+		{"password starting with punctuation", "password=;hunter22 ok", "hunter22", " ok"},
+		{"password with a semicolon", "password=p@ss;word123 ok", "word123", " ok"},
+		{"password with a comma", "password=p@ss,word123", "word123", "password="},
+		{"password with a brace", "password=abc}defghi", "defghi", "password="},
+		{"env pass with a semicolon", "DB_PASS=hun;ter2 ok", "ter2", " ok"},
 		{"pem header then long word", "The header -----BEGIN RSA PRIVATE KEY----- describesTheLongTechnicalWord here", "BEGIN RSA", "describesTheLongTechnicalWord here"},
 		{"pem body with token-like line", "-----BEGIN PRIVATE KEY-----\nAKIAIOSFODNN7EXAMPLEABCDEFGHIJKL\nshortTailLine==\n-----END PRIVATE KEY-----\nnext", "shortTailLine", "next"},
 	} {
@@ -99,6 +104,11 @@ func TestRedactSecretsKeepsJSONValid(t *testing.T) {
 		`{"password":[["a"],"b"],"next":"ok"}`,
 		`{"log":"{\"password\":1234}","next":"ok"}`,
 		`{"password":["hunter2","x"],"next":"ok"}`,
+		`{"log":"DB_PASS=","next":"ok"}`,
+		`{"log":"DB_PASS= ","next":"ok"}`,
+		`{"log":"password=","next":"ok"}`,
+		`{"log":"password=", "next":"ok"}`,
+		`{"a":{"password":1234},"next":"ok"}`,
 		`{"password":[[1234,5],6],"next":"ok"}`,
 		`{"log":"{\"password\":\"a\\\"hunter2\"}","next":"ok"}`,
 	} {

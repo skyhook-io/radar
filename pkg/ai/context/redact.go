@@ -47,11 +47,23 @@ var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PAS
 
 // keyedValue is the value after a secret-named key: a flat array of quoted
 // strings, a bracketed value with no quotes or nested brackets inside (the
-// redaction marker, a number array), a quoted string with its escapes, a
-// JSON-escaped quoted string with its doubled escapes, or a bare token.
-// Escapes other than \n, \r and \t stay inside a bare token so an escaped
-// quote can't end it early.
-const keyedValue = `(\[(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)+\s*\]|\[[^\[\]\n"]*\][^\s"'\\,;}\]]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\"(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*\\"|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s])(?:[^\s"'\\,;}\]]|\\[^nrt\s])*)`
+// redaction marker, a number array), a quoted string, a JSON-escaped quoted
+// string with its doubled escapes, or a bare token. A quoted value must hold
+// more than separators: `DB_PASS=","next"` is a key at the end of one JSON
+// string, not a value. A bare token ends at , ; } ] only when one is followed
+// by whitespace, a quote, a backslash, another of them or the end, so it
+// stops at the end of a JSON or flow-YAML value but keeps punctuation inside
+// a password. Escapes other than \n, \r and \t stay inside a bare token so
+// an escaped quote can't end it early.
+const keyedValue = `(` +
+	`\[(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)+\s*\]` +
+	`|\[[^\[\]\n"]*\][^\s"'\\,;}\]]*` +
+	`|"(?:[^"\\\n]|\\.)*(?:[^"\\\n\s,}\]]|\\.)(?:[^"\\\n]|\\.)*"` +
+	`|'(?:[^'\\\n]|\\.)*(?:[^'\\\n\s,}\]]|\\.)(?:[^'\\\n]|\\.)*'` +
+	`|\\"(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*(?:[^"\\\n\s,}\]]|\\\\(?:\\"|\\\\|[^\\"\n]))(?:[^"\\\n]|\\\\(?:\\"|\\\\|[^\\"\n]))*\\"` +
+	`|(?:[^\s"'\\,;{}\[\]]|\\[^nrt\s]|[,;}\]](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))` +
+	`(?:[^\s"'\\,;}\]]|\\[^nrt\s]|[,;}\]](?:[^\s"'\\,;}\]]|\\[^nrt\s"]))*` +
+	`)`
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
