@@ -46,6 +46,8 @@ func TestRedactSecretsFormats(t *testing.T) {
 		{"pem header then long word", "The header -----BEGIN RSA PRIVATE KEY----- describesTheLongTechnicalWord here", "BEGIN RSA", "describesTheLongTechnicalWord here"},
 		{"short password", "password=abc123 ok", "abc123", " ok"},
 		{"quoted password with spaces", `password="ab cdefg" ok`, "cdefg", " ok"},
+		{"quoted env value with an escaped quote", `DB_PASS="prefix\"supersecret123" ok`, "supersecret123", " ok"},
+		{"quoted password then more fields", `{"message":"password='abc def'","status":401}`, "abc def", `,"status":401}`},
 		{"quoted env value with spaces", `DB_PASS="first secondsecret" ok`, "secondsecret", " ok"},
 		{"aws secret longer than 40", "aws_secret_access_key=" + strings.Repeat("Ab1/", 14), "Ab1/Ab1/", "aws_secret_access_key="},
 		{"short password after a colon", "password: abc123", "abc123", "password: "},
