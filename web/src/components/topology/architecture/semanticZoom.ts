@@ -22,16 +22,16 @@ export interface ViewportRect {
 }
 
 // Hysteresis thresholds so zooming across the boundary never flickers:
-// - Expand when zoom >= EXPAND_ZOOM OR (zoom >= LARGE_EXPAND_ZOOM && screen box >= 320x190px)
-// - Collapse only when zoom < COLLAPSE_ZOOM AND screen box < 240x140px (or out of padded viewport)
-export const SEMANTIC_EXPAND_ZOOM = 0.56
-export const SEMANTIC_LARGE_EXPAND_ZOOM = 0.42
-export const SEMANTIC_COLLAPSE_ZOOM = 0.44
-export const SEMANTIC_LARGE_COLLAPSE_ZOOM = 0.34
-export const SEMANTIC_EXPAND_MIN_SCREEN_W = 320
-export const SEMANTIC_EXPAND_MIN_SCREEN_H = 190
-export const SEMANTIC_COLLAPSE_MIN_SCREEN_W = 240
-export const SEMANTIC_COLLAPSE_MIN_SCREEN_H = 140
+// - Expand when zoom >= EXPAND_ZOOM OR (zoom >= LARGE_EXPAND_ZOOM && screen box >= 260x155px)
+// - Collapse only when zoom < COLLAPSE_ZOOM AND screen box < 190x115px (or out of padded viewport)
+export const SEMANTIC_EXPAND_ZOOM = 0.44
+export const SEMANTIC_LARGE_EXPAND_ZOOM = 0.32
+export const SEMANTIC_COLLAPSE_ZOOM = 0.34
+export const SEMANTIC_LARGE_COLLAPSE_ZOOM = 0.25
+export const SEMANTIC_EXPAND_MIN_SCREEN_W = 260
+export const SEMANTIC_EXPAND_MIN_SCREEN_H = 155
+export const SEMANTIC_COLLAPSE_MIN_SCREEN_W = 190
+export const SEMANTIC_COLLAPSE_MIN_SCREEN_H = 115
 export const SEMANTIC_VIEWPORT_PAD_PX = 240
 export const SEMANTIC_MAX_MOUNTED_NODES = 180
 export const MAX_SEMANTIC_MAP_NODES = 600
@@ -100,14 +100,14 @@ export function computeExpandedDomains(
         (zoom >= SEMANTIC_LARGE_COLLAPSE_ZOOM &&
           screenW >= SEMANTIC_COLLAPSE_MIN_SCREEN_W &&
           screenH >= SEMANTIC_COLLAPSE_MIN_SCREEN_H) ||
-        (screenW >= 360 && screenH >= 200)
+        (screenW >= 280 && screenH >= 160)
     } else {
       shouldExpand =
         zoom >= SEMANTIC_EXPAND_ZOOM ||
         (zoom >= SEMANTIC_LARGE_EXPAND_ZOOM &&
           screenW >= SEMANTIC_EXPAND_MIN_SCREEN_W &&
           screenH >= SEMANTIC_EXPAND_MIN_SCREEN_H) ||
-        (screenW >= 460 && screenH >= 260)
+        (screenW >= 360 && screenH >= 200)
     }
 
     if (shouldExpand) {

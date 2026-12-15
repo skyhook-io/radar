@@ -28,30 +28,30 @@ describe('semanticZoom', () => {
   }
 
   it('keeps domains collapsed at macro zoom and blooms large districts earlier than tiny ones', () => {
-    // At zoom=0.30, largeBox screenW=288 (<320) -> both collapsed
+    // At zoom=0.22, largeBox screenW=211 (<260) -> both collapsed
     const macro = computeExpandedDomains(
       [smallBox, largeBox],
-      { x: 0, y: 0, zoom: 0.3, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.22, width: 1200, height: 800 },
       new Set(),
       { autoZoomEnabled: true },
     )
     expect(macro.expandedIds.size).toBe(0)
 
-    // At zoom=0.45, largeBox screenW=432 (>=320) & screenH=243 (>=190) blooms first,
-    // while smallBox screenW=157 stays collapsed until zoom >= 0.56.
+    // At zoom=0.35, largeBox screenW=336 (>=260) & screenH=189 (>=155) blooms first,
+    // while smallBox screenW=122 stays collapsed until zoom >= 0.44.
     const mid = computeExpandedDomains(
       [smallBox, largeBox],
-      { x: 0, y: 0, zoom: 0.45, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.35, width: 1200, height: 800 },
       macro.expandedIds,
       { autoZoomEnabled: true },
     )
     expect(mid.expandedIds.has('dom:staging')).toBe(true)
     expect(mid.expandedIds.has('dom:small')).toBe(false)
 
-    // At zoom=0.60, both in-viewport domains are expanded.
+    // At zoom=0.46, both in-viewport domains are expanded.
     const close = computeExpandedDomains(
       [smallBox, largeBox],
-      { x: 0, y: 0, zoom: 0.6, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.46, width: 1200, height: 800 },
       mid.expandedIds,
       { autoZoomEnabled: true },
     )
@@ -60,28 +60,28 @@ describe('semanticZoom', () => {
   })
 
   it('applies hysteresis so zooming slightly down does not flicker', () => {
-    // Already expanded smallBox stays expanded at zoom=0.48 (between 0.44 collapse and 0.56 expand).
+    // Already expanded smallBox stays expanded at zoom=0.38 (between 0.34 collapse and 0.44 expand).
     const stay = computeExpandedDomains(
       [smallBox],
-      { x: 0, y: 0, zoom: 0.48, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.38, width: 1200, height: 800 },
       new Set(['dom:small']),
       { autoZoomEnabled: true },
     )
     expect(stay.expandedIds.has('dom:small')).toBe(true)
 
-    // A previously collapsed smallBox stays collapsed at the exact same zoom=0.48.
+    // A previously collapsed smallBox stays collapsed at the exact same zoom=0.38.
     const stayCollapsed = computeExpandedDomains(
       [smallBox],
-      { x: 0, y: 0, zoom: 0.48, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.38, width: 1200, height: 800 },
       new Set(),
       { autoZoomEnabled: true },
     )
     expect(stayCollapsed.expandedIds.has('dom:small')).toBe(false)
 
-    // Below 0.44, smallBox collapses cleanly.
+    // Below 0.34, smallBox collapses cleanly.
     const collapsed = computeExpandedDomains(
       [smallBox],
-      { x: 0, y: 0, zoom: 0.4, width: 1200, height: 800 },
+      { x: 0, y: 0, zoom: 0.3, width: 1200, height: 800 },
       new Set(['dom:small']),
       { autoZoomEnabled: true },
     )

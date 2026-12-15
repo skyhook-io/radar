@@ -13,7 +13,7 @@ export const MAX_GRAPH_NODES = 220
 export const MAX_EXPAND_ALL_NODES = 450
 export const MAX_OVERVIEW_DOMAINS = 32
 export const FAST_ELK_NODE_THRESHOLD = 36
-export const MACRO_LOD_ZOOM = 0.56
+export const MACRO_LOD_ZOOM = 0.42
 
 export function nodeWidth(n: ArchNode): number {
   return n.layer === 'entry' ? ENTRY_NODE_W : NODE_W
