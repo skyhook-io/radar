@@ -34,6 +34,7 @@ import { apiUrl } from '../../api/config'
 import { apiFetch, useCapabilities } from '../../api/client'
 import { pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { LocalPortEditor } from './LocalPortEditor'
 
 // --- Types -------------------------------------------------------------------
 
@@ -399,7 +400,6 @@ export function PortForwardPanel() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [editingPortId, setEditingPortId] = useState<string | null>(null)
-  const [editPortValue, setEditPortValue] = useState('')
   const [changingPortId, setChangingPortId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   // Per-session stop tracking — allows stopping multiple forwards simultaneously
@@ -821,47 +821,21 @@ export function PortForwardPanel() {
                   <div className="pt-0.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {editingPortId === session.id ? (
-                          <div className="flex items-center text-xs bg-theme-base rounded text-accent-text font-mono">
-                            <span className="pl-2 py-1 text-theme-text-disabled select-none">
-                              {session.listenAddress === '0.0.0.0' ? '0.0.0.0' : 'localhost'}:
-                            </span>
-                            <input
-                              type="number"
-                              autoFocus
-                              min={1}
-                              max={65535}
-                              value={editPortValue}
-                              onChange={(e) => {
-                                // Any keystroke is a deliberate user action — keep the panel open.
-                                commitInteraction()
-                                setEditPortValue(e.target.value)
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  const val = Number(editPortValue)
-                                  if (
-                                    isNaN(val) ||
-                                    val < 1 ||
-                                    val > 65535 ||
-                                    !Number.isInteger(val)
-                                  ) {
-                                    commitInteraction()
-                                    showError(
-                                      'Invalid port',
-                                      'Port must be a number between 1 and 65535'
-                                    )
-                                    return
-                                  }
-                                  changeLocalPort(session, val)
-                                } else if (e.key === 'Escape') {
-                                  commitInteraction()
-                                  setEditingPortId(null)
-                                }
-                              }}
-                              onBlur={() => setEditingPortId(null)}
-                              className="w-16 bg-transparent border-none pr-2 py-1 text-accent-text font-mono text-xs outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                            />
-                          </div>
+                          <LocalPortEditor
+                            key={session.id}
+                            listenAddress={session.listenAddress}
+                            initialPort={session.localPort}
+                            onInteraction={commitInteraction}
+                            onInvalid={() => {
+                              commitInteraction()
+                              showError(
+                                'Invalid port',
+                                'Port must be a number between 1 and 65535'
+                              )
+                            }}
+                            onApply={(port) => changeLocalPort(session, port)}
+                            onCancel={() => setEditingPortId(null)}
+                          />
                         ) : (
                           <>
                           <Tooltip content="Click to change local port" delay={300} position="bottom" disabled={!isPanelOpen}>
@@ -876,7 +850,6 @@ export function PortForwardPanel() {
                               if (changingPortId || togglingId) return
                               commitInteraction()
                               setEditingPortId(session.id)
-                              setEditPortValue(String(session.localPort))
                             }}
                           >
                             {changingPortId === session.id && (

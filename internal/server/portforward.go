@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -288,21 +289,25 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		scheme = podScheme
 	}
 
-	// Find available local port if not specified
+	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// If no local port was requested, mirror kubectl port-forward and use the
+	// remote port the user picked when it is available on this machine. This
+	// keeps the common case (for example 9898 -> 9898) from needing an edit
+	// after the forward starts. Fall back to an ephemeral port when the local
+	// port is already taken or cannot be bound.
 	localPort := req.LocalPort
 	if localPort == 0 {
-		port, err := findFreePort()
+		port, err := findLocalPort(req.PodPort, listenAddr)
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to find free port")
 			return
 		}
 		localPort = port
-	}
-
-	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
-		return
 	}
 
 	admission, ok := k8s.AdmissionFrom(r.Context())
@@ -582,13 +587,19 @@ func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
 	return "", false
 }
 
-func findFreePort() (int, error) {
-	addr, err := net.ResolveTCPAddr("tcp", "localhost:0")
-	if err != nil {
-		return 0, err
+// findLocalPort returns preferred when it can be bound on listenAddr and an
+// ephemeral port otherwise. The probe listener is closed before returning so
+// the forwarder can bind the selected port itself.
+func findLocalPort(preferred int, listenAddr string) (int, error) {
+	if preferred > 0 && preferred <= 65535 {
+		l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, strconv.Itoa(preferred)))
+		if err == nil {
+			_ = l.Close()
+			return preferred, nil
+		}
 	}
 
-	l, err := net.ListenTCP("tcp", addr)
+	l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, "0"))
 	if err != nil {
 		return 0, err
 	}
