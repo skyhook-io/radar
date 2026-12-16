@@ -244,7 +244,19 @@ func currentPodRightsizingDetail(ctx context.Context, store rightsizingScanQueri
 		case measured.ScaledToZero:
 			resp.Reason = "This workload has no current replicas to measure. Configure the Prometheus cluster scope to use retained workload history."
 		case !hasCurrentPodSizingCohort(input):
-			resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
+			switch unverifiedCohortReason(input) {
+			case ReasonPodResizeInfeasible:
+				resp.Reason = "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy."
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizeInfeasible, Message: resp.Reason})
+			case ReasonPodResizeError:
+				resp.Reason = "At least one live Pod encountered a runtime error while applying an in-place resource resize."
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizeError, Message: resp.Reason})
+			case ReasonPodResizePending:
+				resp.Reason = "At least one live Pod has a pending or in-progress in-place resource resize."
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizePending, Message: resp.Reason})
+			default:
+				resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
+			}
 		case errors.Is(evidence.errors["cpu"], context.DeadlineExceeded) || errors.Is(evidence.errors["memory"], context.DeadlineExceeded):
 			resp.Reason = "The rightsizing history read timed out before complete replica measurements were available."
 		case isIncompleteAnswer(evidence.errors["cpu"]) || isIncompleteAnswer(evidence.errors["memory"]):
@@ -294,21 +306,26 @@ type containerSpec struct {
 
 type rightsizingWorkload struct {
 	// podSpec is the workload's pod template, for checks that need the whole pod.
-	podSpec               *corev1.PodSpec
-	containers            []containerSpec
-	podNames              []string
-	podIdentities         []prom.WorkloadPodIdentity
-	podIdentityIncomplete bool
-	daemonRevisionMatches map[string]bool
-	admittedImages        []string
-	podRestartEvidence    map[string]sizingPodRestarts
-	qos                   rightsizing.PodQoS
-	currentPodOOM         map[string]bool
-	unexplainedPodExits   map[string]bool
-	hpaManaged            map[string]bool
-	hpaAvailable          bool
-	replicas              int
-	scaledToZero          bool
+	podSpec                        *corev1.PodSpec
+	containers                     []containerSpec
+	podNames                       []string
+	podIdentities                  []prom.WorkloadPodIdentity
+	podIdentityEligibleCount       int
+	podIdentityIncomplete          bool
+	podIdentityNonResizeIncomplete bool
+	podResizeInfeasible            bool
+	podResizeError                 bool
+	podResizePending               bool
+	daemonRevisionMatches          map[string]bool
+	admittedImages                 []string
+	podRestartEvidence             map[string]sizingPodRestarts
+	qos                            rightsizing.PodQoS
+	currentPodOOM                  map[string]bool
+	unexplainedPodExits            map[string]bool
+	hpaManaged                     map[string]bool
+	hpaAvailable                   bool
+	replicas                       int
+	scaledToZero                   bool
 	// The live pod list could not be read, so podNames and currentPodOOM are
 	// empty because nothing answered — not because the workload has no pods.
 	liveInventoryUnavailable bool
@@ -405,15 +422,16 @@ func loadRightsizingWorkload(ctx context.Context, cache *k8s.ResourceCache, kind
 
 	hpaManaged, hpaAvailable := loadHPAManagedResources(ctx, cache, kind, namespace, name)
 	workload := rightsizingWorkload{
-		podSpec:               podTemplate,
-		podIdentityIncomplete: !cohortReady,
-		containers:            extractRuntimeContainers(podTemplate),
-		currentPodOOM:         map[string]bool{},
-		hpaManaged:            hpaManaged,
-		hpaAvailable:          hpaAvailable,
-		replicas:              replicas,
-		scaledToZero:          scaledToZero,
-		managedBy:             managedBy,
+		podSpec:                        podTemplate,
+		podIdentityIncomplete:          !cohortReady,
+		podIdentityNonResizeIncomplete: !cohortReady,
+		containers:                     extractRuntimeContainers(podTemplate),
+		currentPodOOM:                  map[string]bool{},
+		hpaManaged:                     hpaManaged,
+		hpaAvailable:                   hpaAvailable,
+		replicas:                       replicas,
+		scaledToZero:                   scaledToZero,
+		managedBy:                      managedBy,
 	}
 	pods, err := workloadPodsOnceWarm(ctx, cache, kind, namespace, name, uid)
 	if ctx.Err() != nil {
@@ -439,6 +457,7 @@ func loadRightsizingWorkload(ctx context.Context, cache *k8s.ResourceCache, kind
 		if collectPodIdentities {
 			workload.observeSizingPodIdentity(ctx, cache, pod)
 		}
+		workload.observePodResize(pod)
 		workload.observePodTerminations(pod, windowEnd)
 	}
 	sort.Strings(workload.podNames)
@@ -644,7 +663,31 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 		}
 	}
 	rightsizing.Finalize(resp.Rows, workload.podSpec, workload.qos, workload.scaledToZero)
+	if workload.podResizeInfeasible {
+		rightsizing.MarkResizeReview(resp.Rows, ReasonPodResizeInfeasible)
+	}
+	if workload.podResizeError {
+		rightsizing.MarkResizeReview(resp.Rows, ReasonPodResizeError)
+	}
 	resp.Warnings = evidenceQueryWarnings(results)
+	if workload.podResizeInfeasible {
+		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
+			Code:    ReasonPodResizeInfeasible,
+			Message: "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy.",
+		})
+	}
+	if workload.podResizeError {
+		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
+			Code:    ReasonPodResizeError,
+			Message: "At least one live Pod encountered a runtime error while applying an in-place resource resize.",
+		})
+	}
+	if !workload.podResizeInfeasible && !workload.podResizeError && workload.podResizePending {
+		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
+			Code:    ReasonPodResizePending,
+			Message: "At least one live Pod has a pending or in-progress in-place resource resize.",
+		})
+	}
 	for _, row := range resp.Rows {
 		if row.Observed != nil {
 			resp.SampleAvailable = true

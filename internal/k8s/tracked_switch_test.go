@@ -256,8 +256,8 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	if GetClient() != nil || GetResourceDiscovery() != nil || GetResourceCache() != nil || GetSyncingResourceCache() != nil {
 		t.Fatal("stopped cluster still has live clients or caches")
 	}
-	if err := RetryCurrentConnection(); !errors.Is(err, ErrReconnectSuperseded) {
-		t.Fatalf("retry after Stop = %v", err)
+	if err := RetryCurrentConnection(); !errors.Is(err, ErrRetryAfterStop) {
+		t.Fatalf("retry after Stop = %v, want ErrRetryAfterStop", err)
 	}
 	next, ok := tracker.Start("target", nil)
 	if !ok || next.ID == op.ID {

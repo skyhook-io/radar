@@ -65,7 +65,7 @@ type twoClusterStore struct {
 	answer  func(query string) (*prom.QueryResult, error)
 }
 
-func (s *twoClusterStore) QueryRange(_ context.Context, query string, _, _ time.Time, _ time.Duration) (*prom.QueryResult, error) {
+func (s *twoClusterStore) QueryRange(_ context.Context, query string, start, end time.Time, _ time.Duration) (*prom.QueryResult, error) {
 	s.mu.Lock()
 	s.queries = append(s.queries, query)
 	s.mu.Unlock()
@@ -75,6 +75,15 @@ func (s *twoClusterStore) QueryRange(_ context.Context, query string, _, _ time.
 	value := 3.0
 	if allSelectorsCarry(query, checkedClusterAFilter) {
 		value = 1
+	}
+	if strings.Contains(query, prom.MetricContainerRestarts) {
+		return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{{
+			Labels: map[string]string{},
+			DataPoints: []prom.DataPoint{
+				{Timestamp: start.Unix(), Value: 0},
+				{Timestamp: end.Unix(), Value: value},
+			},
+		}}}, nil
 	}
 	return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{vec(map[string]string{}, value)}}, nil
 }
@@ -178,7 +187,7 @@ func TestChartsTwoClustersKeepToThisCluster(t *testing.T) {
 				}
 			}
 			for _, r := range results {
-				if len(r.Series) != 1 || r.Series[0].DataPoints[0].Value != 1 {
+				if len(r.Series) != 1 || len(r.Series[0].DataPoints) == 0 || r.Series[0].DataPoints[len(r.Series[0].DataPoints)-1].Value != 1 {
 					t.Errorf("values mixed with the other cluster: %+v", r.Series)
 				}
 			}
@@ -295,7 +304,12 @@ func TestChartsPartialAnswersAreMarked(t *testing.T) {
 	for _, tc := range chartCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &twoClusterStore{answer: func(string) (*prom.QueryResult, error) {
-				return &prom.QueryResult{ResultType: "matrix", Series: []prom.Series{vec(map[string]string{}, 1)}, Annotations: prom.QueryAnnotations{Partial: true}}, nil
+				now := time.Now().Unix()
+				return &prom.QueryResult{
+					ResultType:  "matrix",
+					Series:      []prom.Series{{Labels: map[string]string{}, DataPoints: []prom.DataPoint{{Timestamp: now, Value: 1}}}},
+					Annotations: prom.QueryAnnotations{Partial: true},
+				}, nil
 			}}
 			results, _, partial, err := tc.run(context.Background(), chartDeps{q: store, resolve: resolve})
 			if err != nil {
@@ -402,7 +416,7 @@ func TestChartScopeRequestsAnchorOnLiveObjects(t *testing.T) {
 			`container_memory_working_set_bytes{namespace="shop",pod=~"api-1"}[4200s]`,
 		}},
 		{"pod restarts", podChartScopeRequest("shop", "api-1", prom.CategoryRestarts, time.Hour, cache), []string{
-			`kube_pod_container_status_restarts_total{namespace="shop",pod=~"api-1"}[7500s]`,
+			`kube_pod_container_status_restarts_total{namespace="shop",pod=~"api-1"}[4200s]`,
 		}},
 		{"node memory", nodeChartScopeRequest("ip-10-0-0-1.ec2.internal", prom.CategoryMemory, time.Hour, cache), []string{
 			`node_memory_MemTotal_bytes{instance=~"ip-10-0-0-1\\.ec2\\.internal(:[0-9]+)?",instance=~"(ip-10-0-0-1\\.ec2\\.internal)(:[0-9]+)?"}`,

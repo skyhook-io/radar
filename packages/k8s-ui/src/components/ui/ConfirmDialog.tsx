@@ -77,7 +77,7 @@ export function ConfirmDialog({
       {/* Details */}
       {details && (
         <div className="p-4 border-b border-theme-border">
-          <pre className="text-xs text-theme-text-secondary bg-theme-base/50 rounded p-3 overflow-auto max-h-32 whitespace-pre-wrap font-mono">
+          <pre className="text-xs text-theme-text-secondary bg-theme-well/50 rounded p-3 overflow-auto max-h-32 whitespace-pre-wrap font-mono">
             {details}
           </pre>
         </div>

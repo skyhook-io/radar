@@ -101,7 +101,7 @@ func TestDetectSources_CarriesWhyAnUnavailableSourceIsUnavailable(t *testing.T) 
 		}
 	}
 	// generateRecommendation returns nil as soon as anything looks available, and
-	// falls through to Caretta otherwise. Nothing here is available, so a nil
+	// falls through to Beyla otherwise. Nothing here is available, so a nil
 	// recommendation would mean not_found had been read as available.
 	if response.Recommended == nil {
 		t.Error("no source is usable, so a recommendation must still be offered")

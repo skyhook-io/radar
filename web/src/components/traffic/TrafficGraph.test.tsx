@@ -243,6 +243,32 @@ describe('TrafficGraph edge labels for traffic measured only in bytes', () => {
     expect(httpLabel).toBe('HTTP · 1.9/s')
   })
 
+  it('labels Caretta bytes-only edges with throughput and omits Connections: 0 in details', async () => {
+    await act(async () => root.render(<TrafficGraph flows={[tcpOnly]} trafficSource="caretta" onLayoutUnavailable={vi.fn()} windowSeconds={60} />))
+    const edge = container.querySelector<HTMLButtonElement>('[data-edge="demo/httpbin->demo/curl:0"]')!
+    expect(edge.textContent).toBe('TCP · 2.4 KB/s')
+    act(() => edge.click())
+    expect(container.textContent).toContain('Data')
+    expect(container.textContent).not.toContain('Connections')
+  })
+
+  it('relabels the same flows when the source switches to Caretta', async () => {
+    const flows = [tcpOnly]
+    await act(async () => root.render(<TrafficGraph flows={flows} trafficSource="hubble" onLayoutUnavailable={vi.fn()} windowSeconds={60} />))
+    const edge = () => container.querySelector<HTMLButtonElement>('[data-edge="demo/httpbin->demo/curl:0"]')!
+    expect(edge().textContent).not.toContain('KB/s')
+    await act(async () => root.render(<TrafficGraph flows={flows} trafficSource="caretta" onLayoutUnavailable={vi.fn()} windowSeconds={60} />))
+    expect(edge().textContent).toBe('TCP · 2.4 KB/s')
+  })
+
+  it('shows no count beside a Caretta node protocol, only the data it moved', async () => {
+    await act(async () => root.render(<TrafficGraph flows={[tcpOnly]} trafficSource="caretta" onLayoutUnavailable={vi.fn()} windowSeconds={60} />))
+    act(() => container.querySelector<HTMLButtonElement>('[data-node="demo/httpbin"]')!.click())
+    const protocols = Array.from(container.querySelectorAll('div')).find(el => el.textContent === 'Protocols')!.parentElement!
+    expect(protocols.textContent).toBe('ProtocolsTCP')
+    expect(container.textContent).toContain('Data transferred')
+  })
+
   it('claims no throughput for an older Radar whose byte sum can mix TCP and UDP', async () => {
     const legacyTcp = { ...incoming, bytesByProtocol: undefined, bytesSent: 300, bytesRecv: 0 }
     const legacyUdp = { ...incoming, protocol: 'udp', bytesByProtocol: undefined, bytesSent: 600, bytesRecv: 0 }

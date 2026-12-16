@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -77,7 +78,8 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// entirely. Match in lowercase (same as applyFilters) so
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) {
+		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -166,6 +168,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		if gvr.Group == cnpgGroup && kind == "ScheduledBackup" {
 			out = append(out, detectCNPGScheduleDestinationIssues(p, gvr, items)...)
 		}
+		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
+			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
+		}
 
 		for _, u := range items {
 			if gvr.Group == "" && kind == "Pod" {
@@ -206,7 +211,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			// silent ON PURPOSE — because the object is mid-operation and its
 			// False Ready is expected — has to say so explicitly, or the noise
 			// it just suppressed comes straight back through the generic path.
-			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) {
+			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) {
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
@@ -230,6 +235,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			}
 			condType, reason, msg := condition.Type, condition.Reason, condition.Message
 			severity := SeverityWarning
+			if s, ok := agentSandboxFailedSeverity(gvr.Group, kind, u); ok {
+				severity = s
+			}
 			issReason := condTypeReason(condType, reason)
 			issMsg := msg
 			// issueTransition anchors FirstSeen/LastSeen; timingTransition gates issue_timing.
@@ -287,7 +295,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			out = append(out, iss)
 		}
 	}
-	return foldVeleroLocationRejections(out)
+	return enrichKagentImpact(foldVeleroLocationRejections(out), p, f)
 }
 
 func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
@@ -317,11 +325,18 @@ func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	case "postgresql.cnpg.io":
 		return detectCNPGIssues(gvr, kind, u)
 	case agentSandboxGroup:
-		return detectSandboxSuspensionBlocked(gvr, kind, u)
+		if out := detectSandboxSuspensionBlocked(gvr, kind, u); len(out) > 0 {
+			return out
+		}
+		return detectAgentSandboxNotReported(gvr, kind, u, time.Now())
+	case agentSandboxExtensionsGroup:
+		return detectAgentSandboxNotReported(gvr, kind, u, time.Now())
 	case substrateGroup:
 		if kind == "WorkerPool" {
 			return detectWorkerPoolIssues(gvr, kind, u)
 		}
+	case kagent.Group:
+		return detectKagentIssues(gvr, kind, u, time.Now())
 	}
 	return nil
 }

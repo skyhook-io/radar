@@ -1,0 +1,637 @@
+{
+  "conditions": [
+    {
+      "type": "GpuMemWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPcieWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuNvlinkWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuInforomWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuThermalWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPowerWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuSmWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuPmuWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuMcuWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuDriverWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GpuNvswitchFatalWatch",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsXIDError",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsSXIDError",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "SysLogsGPUFallenOff",
+      "faultStatus": "True",
+      "source": "NVSentinel",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "AcceleratedHardwareReady",
+      "faultStatus": "False",
+      "source": "EKS node monitoring agent",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "GPUMissing",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "XIDErrors",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "XIDError",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "unhealthy"
+    },
+    {
+      "type": "NVLinkStatusInactive",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "degraded"
+    },
+    {
+      "type": "NVLinkDown",
+      "faultStatus": "True",
+      "source": "AKS GPU health monitoring",
+      "accelerator": true,
+      "level": "degraded"
+    },
+    {
+      "type": "KernelDeadlock",
+      "faultStatus": "True",
+      "source": "node-problem-detector",
+      "accelerator": false,
+      "level": "unhealthy"
+    },
+    {
+      "type": "ReadonlyFilesystem",
+      "faultStatus": "True",
+      "source": "node-problem-detector",
+      "accelerator": false,
+      "level": "unhealthy"
+    }
+  ],
+  "vectors": [
+    {
+      "name": "nvsentinel-fault",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "GpuMemWatch",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "GpuMemWatchIsNotHealthy",
+              "message": "ErrorCode:DCGM_FR_VOLATILE_DBE_DETECTED GPU:0 Recommended Action=RESTART_VM"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "GpuMemWatch",
+          "faultStatus": "True",
+          "source": "NVSentinel",
+          "accelerator": true,
+          "level": "unhealthy",
+          "reason": "GpuMemWatchIsNotHealthy",
+          "message": "ErrorCode:DCGM_FR_VOLATILE_DBE_DETECTED GPU:0 Recommended Action=RESTART_VM",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "nvsentinel-recovered",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "GpuMemWatch",
+              "status": "False",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "GpuMemWatchIsHealthy",
+              "message": "No Health Failures"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "nvsentinel-unknown",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "GpuMemWatch",
+              "status": "Unknown",
+              "lastTransitionTime": "2026-10-10T11:00:00Z"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "eks-fault-inverted",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "AcceleratedHardwareReady",
+              "status": "False",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "NvidiaXID79Error",
+              "message": "GPU has fallen off the bus"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "AcceleratedHardwareReady",
+          "faultStatus": "False",
+          "source": "EKS node monitoring agent",
+          "accelerator": true,
+          "level": "unhealthy",
+          "reason": "NvidiaXID79Error",
+          "message": "GPU has fallen off the bus",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "eks-healthy-inverted",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "AcceleratedHardwareReady",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "AcceleratedHardwareIsReady"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "eks-unknown",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "AcceleratedHardwareReady",
+              "status": "Unknown",
+              "lastTransitionTime": "2026-10-10T11:00:00Z"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "aks-gpu-missing",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "GPUMissing",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "GPUCountMismatch",
+              "message": "Observed GPU count does not match expected GPU count"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "GPUMissing",
+          "faultStatus": "True",
+          "source": "AKS GPU health monitoring",
+          "accelerator": true,
+          "level": "unhealthy",
+          "reason": "GPUCountMismatch",
+          "message": "Observed GPU count does not match expected GPU count",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "aks-nvlink-degraded",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "NVLinkStatusInactive",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "NVLinkStatusInactive"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "NVLinkStatusInactive",
+          "faultStatus": "True",
+          "source": "AKS GPU health monitoring",
+          "accelerator": true,
+          "level": "degraded",
+          "reason": "NVLinkStatusInactive",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "npd-kernel-deadlock",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "KernelDeadlock",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "DockerHung",
+              "message": "task docker:7 blocked for more than 120 seconds."
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "KernelDeadlock",
+          "faultStatus": "True",
+          "source": "node-problem-detector",
+          "accelerator": false,
+          "level": "unhealthy",
+          "reason": "DockerHung",
+          "message": "task docker:7 blocked for more than 120 seconds.",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "npd-readonly-recovered",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "ReadonlyFilesystem",
+              "status": "False",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "FilesystemIsNotReadOnly"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "unknown-condition-ignored",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "VendorGpuWatch",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "Broken"
+            }
+          ]
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "fewer-allocatable-gpus-not-a-fault",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            }
+          ],
+          "capacity": {
+            "nvidia.com/gpu": "8"
+          },
+          "allocatable": {
+            "nvidia.com/gpu": "7"
+          }
+        }
+      },
+      "faults": []
+    },
+    {
+      "name": "quarantined-keeps-fault",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": true,
+          "taints": [
+            {
+              "key": "nvidia.com/gpu-error",
+              "value": "true",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "SysLogsXIDError",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "SysLogsXIDErrorIsNotHealthy",
+              "message": "XID 79"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "SysLogsXIDError",
+          "faultStatus": "True",
+          "source": "NVSentinel",
+          "accelerator": true,
+          "level": "unhealthy",
+          "reason": "SysLogsXIDErrorIsNotHealthy",
+          "message": "XID 79",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "several-faults-in-condition-order",
+      "node": {
+        "metadata": {
+          "name": "a",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {},
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z",
+              "reason": "KubeletReady"
+            },
+            {
+              "type": "GpuPcieWatch",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z"
+            },
+            {
+              "type": "KernelDeadlock",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:00:00Z"
+            }
+          ]
+        }
+      },
+      "faults": [
+        {
+          "type": "GpuPcieWatch",
+          "faultStatus": "True",
+          "source": "NVSentinel",
+          "accelerator": true,
+          "level": "unhealthy",
+          "since": "2026-10-10T11:00:00Z"
+        },
+        {
+          "type": "KernelDeadlock",
+          "faultStatus": "True",
+          "source": "node-problem-detector",
+          "accelerator": false,
+          "level": "unhealthy",
+          "since": "2026-10-10T11:00:00Z"
+        }
+      ]
+    }
+  ]
+}

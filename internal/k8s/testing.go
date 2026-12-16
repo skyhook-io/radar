@@ -107,6 +107,7 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 	maps.Copy(deferred, deferredResources)
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
+	workloadImageSetters := newWorkloadImageSetterIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 	cfg := k8score.CacheConfig{
 		Client:        client,
@@ -114,8 +115,9 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 		DeferredTypes: deferred,
 		OnTransform: func(obj any) {
 			secretWriteTimes.capture(obj)
+			workloadImageSetters.capture(obj)
 		},
-		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange),
+		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange),
 		Clock:            testWatchClock,
 	}
 
@@ -129,6 +131,7 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 		secretsEnabled:              true,
 		cronJobScheduleObservations: cronJobScheduleObservations,
 		secretWriteTimes:            secretWriteTimes,
+		workloadImageSetters:        workloadImageSetters,
 	}, core.IsSyncComplete())
 }
 
@@ -213,11 +216,13 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	}
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
+	workloadImageSetters := newWorkloadImageSetterIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 	cache := &ResourceCache{
 		secretsEnabled:              true,
 		cronJobScheduleObservations: cronJobScheduleObservations,
 		secretWriteTimes:            secretWriteTimes,
+		workloadImageSetters:        workloadImageSetters,
 	}
 	cfg := k8score.CacheConfig{
 		Client:        client,
@@ -228,8 +233,9 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		ResourceScopeNamespaces: scopeNamespaces,
 		OnTransform: func(obj any) {
 			secretWriteTimes.capture(obj)
+			workloadImageSetters.capture(obj)
 		},
-		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
+		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
 	}
 
@@ -447,6 +453,14 @@ func SetTestContextName(name string) string {
 	return prev
 }
 
+// ActiveClusterContext is the cluster identity timeline readers filter on for
+// the installed connection, for tests that seed timeline rows. It reads the
+// connection rather than the package-level context name, which a test can
+// leave set after restoring a different connection.
+func ActiveClusterContext() string {
+	return TimelineClusterContext(Current().ContextName())
+}
+
 // HoldTestClientWriteLock simulates kubeconfig file I/O under the writer lock.
 func HoldTestClientWriteLock() func() {
 	clientMu.Lock()
@@ -480,6 +494,21 @@ func SetTestLocalMode() func() {
 		kubeconfigMode = previousKubeconfigMode
 		ForceInCluster = previousForceInCluster
 		clientMu.Unlock()
+	}
+}
+
+// SetTestRemoteMode makes Radar report remote cluster mode and returns a restore func.
+func SetTestRemoteMode() func() {
+	restoreLocal := SetTestLocalMode()
+	clientMu.Lock()
+	previous := remoteCluster
+	remoteCluster = true
+	clientMu.Unlock()
+	return func() {
+		clientMu.Lock()
+		remoteCluster = previous
+		clientMu.Unlock()
+		restoreLocal()
 	}
 }
 
@@ -640,6 +669,12 @@ func ReconnectTestClient(c *kubernetes.Clientset) func() {
 //
 // This is intended for integration tests only.
 func SetTestConfig(c *rest.Config) *rest.Config {
+	// Production configs raise client-go's default 5 QPS / 10 burst (see
+	// client.go); without the same, clients built from a test config throttle
+	// and tests sit in the rate limiter.
+	if c != nil && c.QPS == 0 && c.Burst == 0 && c.RateLimiter == nil {
+		c.QPS, c.Burst = 50, 100
+	}
 	clientMu.Lock()
 	prev := installedConn.Load().Config()
 	next := copyTestConnectionLocked()
@@ -738,6 +773,8 @@ func SetTestAPIUnreachable(unreachable bool) {
 func ResetTestState() {
 	// Join the old recovery worker before replacing hooks or state it may still use.
 	runtimeAuthRecoveryOwed.Store(false)
+	runtimeAuthRecoveryRetryLimit.Store(0)
+	resetAutomaticRetries()
 	deadline := time.Now().Add(connectionTestOperationTimeout() + time.Second)
 	for runtimeAuthRecoveryActive.Load() {
 		select {
@@ -801,6 +838,8 @@ func ResetTestState() {
 	activeSourceName = ""
 	activeSourceConfig = nil
 	initializationStarted = false
+	remoteCluster = false
+	remoteServer = ""
 	kubeconfigDirectoryFileCount = 0
 	kubeconfigDirectoryPaths = nil
 	kubeconfigEnvWasIgnored = false

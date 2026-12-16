@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AggregatedFlow, TrafficFlow } from '../../types'
-import { dataByProtocol, protocolsOf, totalDataByProtocol, rateWindowSeconds, throughputLabel, protocolName, matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, isExternalKind, isPolicyDropReason, requestRateOf, errorRateOf, formatRate, displayVolume, groupAddonFlows, mergeFlowVolume, dedupeHTTPPairs, coverageLabel, latencyWeightOf, endpointPair, selectionRawPairs, mergeRawPairs, graphEndpoint, graphSize, parseFocus, focusParam, focusId, touchesFocus, focusNeighborhood, endpointSummaries, searchEndpoints, namespaceSummaries, namespaceOverBudget, hasStatusData, connectionRows, selectionMatch, edgeCarriesPort, edgesOnPort, mergedEdgePort, mergeEdgePortInto, portLabel, selectedEdgeMatcher, verdictChoices, warningRetries, warningBannerTitle, emptyWarningHeadline, protocolLabel, type GraphFlow } from './trafficFilters'
+import { dataByProtocol, protocolsOf, totalDataByProtocol, rateWindowSeconds, throughputLabel, protocolName, matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, keepAvailable, effectiveThreshold, volumeUnit, isExternalKind, isPolicyDropReason, requestRateOf, errorRateOf, formatRate, displayVolume, groupAddonFlows, collapseInternetFlows, mergeFlowVolume, dedupeHTTPPairs, coverageLabel, latencyWeightOf, endpointPair, selectionRawPairs, mergeRawPairs, graphEndpoint, graphSize, parseFocus, focusParam, focusId, touchesFocus, focusNeighborhood, endpointSummaries, searchEndpoints, namespaceSummaries, namespaceOverBudget, hasStatusData, connectionRows, selectionMatch, edgeCarriesPort, edgesOnPort, mergedEdgePort, mergeEdgePortInto, portLabel, selectedEdgeMatcher, verdictChoices, warningRetries, warningBannerTitle, emptyWarningHeadline, protocolLabel, type GraphFlow } from './trafficFilters'
 
 describe('matchesStatusRanges', () => {
   it('does not filter when nothing is selected', () => {
@@ -51,6 +51,15 @@ describe('isRateBasedSource', () => {
     expect(isRateBasedSource('caretta')).toBe(false)
     expect(isRateBasedSource(undefined)).toBe(false)
     expect(isRateBasedSource('')).toBe(false)
+  })
+})
+
+describe('reportsVolumeCounts', () => {
+  it('is false only for Caretta, which reports bytes alone', () => {
+    expect(reportsVolumeCounts('caretta')).toBe(false)
+    expect(reportsVolumeCounts('hubble')).toBe(true)
+    expect(reportsVolumeCounts('beyla')).toBe(true)
+    expect(reportsVolumeCounts(undefined)).toBe(true)
   })
 })
 
@@ -707,6 +716,12 @@ describe('flows warning kinds', () => {
     expect(warningRetries('partial')).toBe(false)
     expect(warningRetries('incomplete')).toBe(false)
     expect(warningRetries('cluster')).toBe(false)
+    expect(warningRetries('setup')).toBe(false)
+  })
+
+  it('says a source that needs setup needs attention, not that traffic is missing', () => {
+    expect(emptyWarningHeadline('setup')).toBe('No traffic: the traffic source needs attention')
+    expect(warningBannerTitle('setup')).toBe('The traffic source needs attention')
   })
 
   it('does not call a cluster warning a fetch failure or missing traffic', () => {
@@ -729,6 +744,36 @@ describe('protocolLabel', () => {
   })
 })
 
+
+describe('collapseInternetFlows', () => {
+  const flow = (source: AggregatedFlow['source'], bytesSent: number): GraphFlow => {
+    const destination = { name: 'web', namespace: 'demo', kind: 'Workload' }
+    const f = { source, destination, bytesSent, bytesRecv: 0, bytesByProtocol: { tcp: { bytesSent, bytesRecv: 0 } }, connections: 1, flowCount: 1, port: 80, protocol: 'tcp', lastSeen: '' }
+    return { ...f, rawPairs: [endpointPair(f)] }
+  }
+  const sources = (flows: GraphFlow[]) => flows.map(f => f.source.name).sort()
+
+  it('keeps a private network and a NetworkSet apart from the internet', () => {
+    const collapsed = collapseInternetFlows([
+      flow({ name: 'Public network', namespace: '', kind: 'External', network: 'public' }, 100),
+      flow({ name: 'Private network', namespace: '', kind: 'External', network: 'private' }, 200),
+      flow({ name: 'office-vpn', namespace: '', kind: 'External', network: 'private' }, 300),
+    ])
+    expect(sources(collapsed)).toEqual(['Internet', 'Private network', 'office-vpn'])
+    expect(collapsed.find(f => f.source.name === 'Internet')).toMatchObject({ bytesSent: 100 })
+  })
+
+  it('merges sources the plugin did not classify, as before', () => {
+    const collapsed = collapseInternetFlows([
+      flow({ name: '203.0.113.7', namespace: '', kind: 'External' }, 100),
+      flow({ name: 'world', namespace: '', kind: 'External' }, 200),
+      flow({ name: 'Public network', namespace: '', kind: 'External', network: 'public' }, 300),
+    ])
+    expect(collapsed).toHaveLength(1)
+    expect(collapsed[0]).toMatchObject({ source: { name: 'Internet', kind: 'Internet' }, bytesSent: 600, flowCount: 3 })
+    expect(collapsed[0].rawPairs).toHaveLength(3)
+  })
+})
 
 describe('groupAddonFlows', () => {
   const addon = (_name: string, namespace: string | undefined) => namespace === 'monitoring'
@@ -933,5 +978,20 @@ describe('likely-overlay edges in a selection', () => {
     const record = (f: AggregatedFlow) => ({ ...f, lastSeen: '2025-01-01T00:00:00Z' }) as unknown as TrafficFlow
     expect(on(record(tcp))).toBe(true)
     expect(on(record(overlay))).toBe(false)
+  })
+})
+
+describe('connectionRows', () => {
+  const row = (name: string, connections: number, bytesSent: number, bytesRecv: number): AggregatedFlow => ({
+    source: { namespace: 'shop', name: 'app', kind: 'Deployment' },
+    destination: { namespace: 'data', name, kind: 'Deployment' },
+    protocol: 'tcp', port: 5432, flowCount: 1, connections, bytesSent, bytesRecv, lastSeen: '',
+  })
+
+  it('orders zero-count bytes-only edges by total bytes descending', () => {
+    const small = row('small', 0, 100, 50)
+    const large = row('large', 0, 1000, 500)
+    const medium = row('medium', 0, 400, 200)
+    expect(connectionRows([small, medium, large]).map(f => f.destination.name)).toEqual(['large', 'medium', 'small'])
   })
 })

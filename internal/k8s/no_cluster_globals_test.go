@@ -17,15 +17,32 @@ import (
 )
 
 func TestNoClusterGlobals(t *testing.T) {
-	for _, dir := range []string{
+	dirs := []string{
 		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server", "../mcp",
 		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
-	} {
-		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
+	}
+	// Resolve constructor results (including multi-result initializers) and
+	// import aliases using the same dependency versions the test was built with.
+	out, err := exec.Command("go", append([]string{"list", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}"}, dirs...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exports := map[string]string{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		path, archive, ok := strings.Cut(line, " ")
+		if ok {
+			exports[path] = archive
+		}
+	}
+	for _, dir := range dirs {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			t.Parallel()
+			checkClusterGlobals(t, dir, exports)
+		})
 	}
 }
 
-func checkClusterGlobals(t *testing.T, dir string) {
+func checkClusterGlobals(t *testing.T, dir string, exports map[string]string) {
 	denied := []string{
 		"github.com/skyhook-io/radar/internal/helm.UninstallMemo", "*github.com/skyhook-io/radar/internal/helm.UninstallMemo",
 		"github.com/skyhook-io/radar/internal/portforward.Handles", "*github.com/skyhook-io/radar/internal/portforward.Handles",
@@ -59,19 +76,6 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		files = append(files, f)
 	}
 
-	// Resolve constructor results (including multi-result initializers) and
-	// import aliases using the same dependency versions the test was built with.
-	out, err := exec.Command("go", "list", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}", dir).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	exports := map[string]string{}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		path, archive, ok := strings.Cut(line, " ")
-		if ok {
-			exports[path] = archive
-		}
-	}
 	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		return os.Open(exports[path])
 	})}

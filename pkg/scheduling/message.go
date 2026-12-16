@@ -165,6 +165,12 @@ func classifyClause(clause string) (Reason, bool) {
 		reason.Class = VolumeNodeAffinity
 	case strings.Contains(lower, "anti-affinity"):
 		reason.Class = PodAntiAffinity
+	// Scheduler-profile addedAffinity ("didn't match scheduler-enforced node
+	// affinity") is enforced by the scheduler profile rather than the Pod's
+	// own nodeSelector/affinity, so it must stay unclassified instead of
+	// reading as a Pod selector mismatch.
+	case strings.Contains(lower, "scheduler-enforced"):
+		reason.Class = Other
 	case strings.Contains(lower, "node affinity") || strings.Contains(lower, "node selector"):
 		reason.Class = NodeAffinitySelector
 	case strings.Contains(lower, "pod affinity"):

@@ -187,6 +187,25 @@ func (m *WorkloadManager) PreviewUpdateResource(ctx context.Context, opts Update
 	}, nil
 }
 
+// A client editing a masked Secret may send back nulls for untouched keys.
+// Applying those would erase data. An intentional empty value is encoded as "".
+func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	if gvr.Group != "" || gvr.Resource != "secrets" {
+		return nil
+	}
+	raw, present := obj.Object["data"]
+	if present && raw == nil {
+		return fmt.Errorf("invalid YAML: Secret data must be a map when present. Null is not allowed")
+	}
+	data, _ := raw.(map[string]any)
+	for _, value := range data {
+		if value == nil {
+			return fmt.Errorf("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
+		}
+	}
+	return nil
+}
+
 func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*unstructured.Unstructured, schema.GroupVersionResource, dynamic.ResourceInterface, error) {
 	if m.discovery == nil {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource discovery not initialized")
@@ -229,6 +248,10 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, schema.GroupVersionResource{}, nil, err
 	}
 
 	if obj.GetName() != opts.Name {
@@ -366,6 +389,10 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	}
 	if !ok {
 		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, err
 	}
 
 	ns := obj.GetNamespace()
@@ -952,34 +979,42 @@ func SupportsWorkloadRollback(kind string) bool {
 
 // ScaleWorkload scales a Deployment, StatefulSet, or Rollout to the specified replica count.
 func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
+	_, err := m.ScaleWorkloadWithResult(ctx, kind, namespace, name, replicas)
+	return err
+}
+
+// ScaleWorkloadWithResult returns the object from the patch itself. A later
+// GET by name might already describe a replacement.
+func (m *WorkloadManager) ScaleWorkloadWithResult(ctx context.Context, kind, namespace, name string, replicas int32) (*unstructured.Unstructured, error) {
 	if m.dynClient == nil {
-		return fmt.Errorf("dynamic client not initialized")
+		return nil, fmt.Errorf("dynamic client not initialized")
 	}
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 	var gvr schema.GroupVersionResource
 	switch {
 	case !slices.Contains(scalableWorkloadKinds, normalizedKind):
-		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
+		return nil, fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	case normalizedKind == "rollouts":
 		// Fixed, not discovered: the CRD may not be in discovery's cache yet.
 		gvr = rollouts.GVR
 	default:
 		found, ok, err := m.workloadGVR(normalizedKind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return fmt.Errorf("unknown resource kind: %s", kind)
+			return nil, fmt.Errorf("unknown resource kind: %s", kind)
 		}
 		gvr = found
 	}
 
-	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
-		return fmt.Errorf("failed to scale workload: %w", err)
+	updated, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scale workload: %w", err)
 	}
 
-	return nil
+	return updated, nil
 }
 
 // ScaleWorkloadDirect scales a Deployment or StatefulSet without requiring a WorkloadManager.
@@ -1504,30 +1539,12 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 // replaced rather than merged.
 func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normalizedKind string, workload *unstructured.Unstructured, revision int64) error {
 	namespace, name := workload.GetNamespace(), workload.GetName()
-	crGVR, ok, err := m.workloadGVR("controllerrevisions")
+	crList, err := m.listNamespaceControllerRevisions(ctx, namespace)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("controllerrevisions resource not found")
-	}
-	crList, err := m.dynClient.Resource(crGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list controllerrevisions: %w", err)
-	}
 
-	var targetCR *unstructured.Unstructured
-	for i := range crList.Items {
-		cr := &crList.Items[i]
-		if !ownedBy(cr, workload.GetUID()) {
-			continue
-		}
-		revNum, found, err := unstructured.NestedInt64(cr.Object, "revision")
-		if err == nil && found && revNum == revision {
-			targetCR = cr
-			break
-		}
-	}
+	targetCR, _ := selectOwnedControllerRevision(crList.Items, workload, revision, false)
 	if targetCR == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}
@@ -1549,10 +1566,9 @@ func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normal
 
 	// A resourceVersion in the patch makes the API server reject it with a
 	// conflict if the workload changed after it was read.
-	data["metadata"] = map[string]any{"resourceVersion": workload.GetResourceVersion()}
-	patchBytes, err := json.Marshal(data)
+	patchBytes, err := marshalControllerRevisionRollbackPatch(data, workload.GetResourceVersion(), "")
 	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
+		return err
 	}
 
 	gvr, ok, err := m.workloadGVR(normalizedKind)

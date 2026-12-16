@@ -1175,6 +1175,38 @@ func TestBuildHistoryArgo_RunningOpStaysOnTop(t *testing.T) {
 	if len(hist) < 1 || hist[0].Phase != "Running" {
 		t.Fatalf("expected the running operation to sort to the top; got hist=%+v", hist)
 	}
+	if hist[0].StartedAt != "2026-05-03T13:00:00Z" {
+		t.Fatalf("running operation StartedAt = %q, want 2026-05-03T13:00:00Z", hist[0].StartedAt)
+	}
+}
+
+func TestBuildHistoryArgo_ExposesStartedAt(t *testing.T) {
+	root := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Succeeded",
+			"startedAt":  "2026-05-03T10:10:00Z",
+			"finishedAt": "2026-05-03T10:12:00Z",
+			"syncResult": map[string]any{"revision": "bbbb"},
+		},
+		"history": []any{
+			map[string]any{
+				"id":              int64(1),
+				"revision":        "aaaa",
+				"deployStartedAt": "2026-05-03T09:59:00Z",
+				"deployedAt":      "2026-05-03T10:00:00Z",
+			},
+		},
+	})
+	hist := BuildHistory(root)
+	if len(hist) != 2 {
+		t.Fatalf("len(hist) = %d, want 2: %+v", len(hist), hist)
+	}
+	if hist[0].StartedAt != "2026-05-03T10:10:00Z" || hist[0].DeployedAt != "2026-05-03T10:12:00Z" {
+		t.Fatalf("op entry = %+v, want StartedAt=10:10 DeployedAt=10:12", hist[0])
+	}
+	if hist[1].StartedAt != "2026-05-03T09:59:00Z" || hist[1].DeployedAt != "2026-05-03T10:00:00Z" {
+		t.Fatalf("history entry = %+v, want StartedAt=09:59 DeployedAt=10:00", hist[1])
+	}
 }
 
 // TestDetectPendingDeletion_SeverityRamp pins the age-based severity

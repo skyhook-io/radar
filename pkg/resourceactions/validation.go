@@ -6,19 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
-	minScaleReplicas    int64 = 0
-	maxScaleReplicas    int64 = 10000
-	minRollbackRevision int64 = 1
-	maxRollbackRevision int64 = (1 << 53) - 1
-	maxExecutionIDLen         = 128
+	minScaleReplicas              int64 = 0
+	maxScaleReplicas              int64 = 10000
+	minRollbackRevision           int64 = 1
+	maxRollbackRevision           int64 = (1 << 53) - 1
+	minSetImageUpdates                  = 1
+	maxSetImageUpdates                  = 16
+	maxSetImageContainerNameLen         = 63
+	maxSetImageRefLen                   = 512
+	setImagePrintableASCIIPattern       = "^[!-~]+$"
+	maxExecutionIDLen                   = 128
 )
 
 // ValidateTargetRef validates target scope and Kubernetes path-segment name rules.
@@ -74,13 +81,31 @@ func ValidateParameters(id ActionID, raw json.RawMessage) error {
 
 // DecodeParameters validates raw JSON parameters against the closed v1
 // parameter schema for id and returns the typed parameter struct
-// (ScaleParams, RollbackParams, or struct{}).
+// (ServiceSelectorParams, ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
 func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 	spec, ok := catalogByID[id]
 	if !ok {
 		return nil, fmt.Errorf("unknown resource action %q", id)
 	}
 	switch spec.schema {
+	case paramSchemaServiceSelector:
+		fields, err := decodeStrictObjectMap(bytes.TrimSpace(raw))
+		if err != nil || len(fields) != 3 {
+			return nil, errors.New("parameters must contain only key, value and deployment")
+		}
+		key, err := decodeRequiredStringField(fields, "key", "parameters")
+		if err != nil || len(content.IsLabelKey(key)) != 0 || key == "pod-template-hash" || key == "rollouts-pod-template-hash" {
+			return nil, errors.New("invalid or reserved label key")
+		}
+		value, err := decodeRequiredStringField(fields, "value", "parameters")
+		if err != nil || len(content.IsLabelValue(value)) != 0 {
+			return nil, errors.New("an explicit Kubernetes label value is required")
+		}
+		deployment, err := decodeRequiredStringField(fields, "deployment", "parameters")
+		if err != nil || len(validation.IsDNS1123Subdomain(deployment)) != 0 {
+			return nil, errors.New("a valid destination Deployment name is required")
+		}
+		return ServiceSelectorParams{Key: key, Value: value, Deployment: deployment}, nil
 	case paramSchemaScale:
 		n, err := decodeBoundedIntParam(raw, "replicas", minScaleReplicas, maxScaleReplicas)
 		if err != nil {
@@ -93,6 +118,10 @@ func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return RollbackParams{Revision: n}, nil
+	case paramSchemaSetImages:
+		return decodeSetImagesParams(raw)
+	case paramSchemaDrain:
+		return decodeDrainParams(raw)
 	default:
 		return decodeNoParams(raw)
 	}
@@ -119,6 +148,37 @@ func decodeNoParams(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid parameters: unknown field %q", keys[0])
 	}
 	return struct{}{}, nil
+}
+
+func decodeDrainParams(raw json.RawMessage) (DrainParams, error) {
+	var out DrainParams
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return out, nil
+	}
+	fields, err := decodeStrictObjectMap(trimmed)
+	if err != nil {
+		return out, fmt.Errorf("invalid parameters: %w", err)
+	}
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		var dst *bool
+		switch k {
+		case "force":
+			dst = &out.Force
+		case "deleteEmptyDirData":
+			dst = &out.DeleteEmptyDirData
+		default:
+			return DrainParams{}, fmt.Errorf("invalid parameters: unknown field %q", k)
+		}
+		switch string(bytes.TrimSpace(fields[k])) {
+		case "true":
+			*dst = true
+		case "false":
+		default:
+			return DrainParams{}, fmt.Errorf("parameters.%s must be a boolean", k)
+		}
+	}
+	return out, nil
 }
 
 func decodeBoundedIntParam(raw json.RawMessage, field string, minVal, maxVal int64) (int64, error) {
@@ -159,6 +219,135 @@ func decodeBoundedIntParam(raw json.RawMessage, field string, minVal, maxVal int
 		return 0, fmt.Errorf("parameters.%s must be between %d and %d", field, minVal, maxVal)
 	}
 	return n, nil
+}
+
+func decodeSetImagesParams(raw json.RawMessage) (SetImagesParams, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return SetImagesParams{}, errors.New("parameters.updates is required")
+	}
+	fields, err := decodeStrictObjectMap(trimmed)
+	if err != nil {
+		return SetImagesParams{}, fmt.Errorf("invalid parameters: %w", err)
+	}
+	updatesRaw, ok := fields["updates"]
+	if !ok {
+		return SetImagesParams{}, errors.New("parameters.updates is required")
+	}
+	if len(fields) != 1 {
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			if k != "updates" {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		return SetImagesParams{}, fmt.Errorf("invalid parameters: unknown field %q", keys[0])
+	}
+
+	arrTrimmed := bytes.TrimSpace(updatesRaw)
+	if len(arrTrimmed) == 0 || arrTrimmed[0] != '[' {
+		return SetImagesParams{}, errors.New("parameters.updates must be an array")
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(arrTrimmed, &rawItems); err != nil {
+		return SetImagesParams{}, fmt.Errorf("invalid parameters.updates: %w", err)
+	}
+	if len(rawItems) < minSetImageUpdates || len(rawItems) > maxSetImageUpdates {
+		return SetImagesParams{}, fmt.Errorf("parameters.updates must contain between %d and %d items", minSetImageUpdates, maxSetImageUpdates)
+	}
+
+	updates := make([]SetImageUpdate, 0, len(rawItems))
+	seen := make(map[string]struct{}, len(rawItems))
+	for i, rawItem := range rawItems {
+		itemTrimmed := bytes.TrimSpace(rawItem)
+		if len(itemTrimmed) == 0 || itemTrimmed[0] != '{' {
+			return SetImagesParams{}, fmt.Errorf("parameters.updates[%d] must be a JSON object", i)
+		}
+		var itemFields map[string]json.RawMessage
+		if err := json.Unmarshal(itemTrimmed, &itemFields); err != nil {
+			return SetImagesParams{}, fmt.Errorf("parameters.updates[%d]: %w", i, err)
+		}
+		var extraKeys []string
+		for k := range itemFields {
+			if k != "type" && k != "name" && k != "image" {
+				extraKeys = append(extraKeys, k)
+			}
+		}
+		if len(extraKeys) > 0 {
+			slices.Sort(extraKeys)
+			return SetImagesParams{}, fmt.Errorf("parameters.updates[%d]: unknown field %q", i, extraKeys[0])
+		}
+
+		cType, err := decodeRequiredStringField(itemFields, "type", fmt.Sprintf("parameters.updates[%d]", i))
+		if err != nil {
+			return SetImagesParams{}, err
+		}
+		if cType != WorkloadContainerTypeRegular && cType != WorkloadContainerTypeInit {
+			return SetImagesParams{}, fmt.Errorf("parameters.updates[%d].type must be %q or %q", i, WorkloadContainerTypeRegular, WorkloadContainerTypeInit)
+		}
+		name, err := decodeRequiredStringField(itemFields, "name", fmt.Sprintf("parameters.updates[%d]", i))
+		if err != nil {
+			return SetImagesParams{}, err
+		}
+		if err := validatePrintableASCIIField(fmt.Sprintf("parameters.updates[%d].name", i), name, maxSetImageContainerNameLen); err != nil {
+			return SetImagesParams{}, err
+		}
+		image, err := decodeRequiredStringField(itemFields, "image", fmt.Sprintf("parameters.updates[%d]", i))
+		if err != nil {
+			return SetImagesParams{}, err
+		}
+		if err := validatePrintableASCIIField(fmt.Sprintf("parameters.updates[%d].image", i), image, maxSetImageRefLen); err != nil {
+			return SetImagesParams{}, err
+		}
+
+		key := cType + "\x00" + name
+		if _, dup := seen[key]; dup {
+			return SetImagesParams{}, fmt.Errorf("parameters.updates contains duplicate entry for %s %q", cType, name)
+		}
+		seen[key] = struct{}{}
+		updates = append(updates, SetImageUpdate{
+			Type:  cType,
+			Name:  name,
+			Image: image,
+		})
+	}
+
+	slices.SortFunc(updates, func(a, b SetImageUpdate) int {
+		if c := strings.Compare(a.Type, b.Type); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return SetImagesParams{Updates: updates}, nil
+}
+
+func decodeRequiredStringField(fields map[string]json.RawMessage, field, prefix string) (string, error) {
+	raw, ok := fields[field]
+	if !ok {
+		return "", fmt.Errorf("%s.%s is required", prefix, field)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", fmt.Errorf("%s.%s must be a string", prefix, field)
+	}
+	var out string
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return "", fmt.Errorf("%s.%s must be a string", prefix, field)
+	}
+	return out, nil
+}
+
+func validatePrintableASCIIField(field, value string, maxLen int) error {
+	if len(value) == 0 || len(value) > maxLen {
+		return fmt.Errorf("%s must be 1 to %d characters", field, maxLen)
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x21 || value[i] > 0x7e {
+			return fmt.Errorf("%s contains disallowed whitespace, control, or non-ASCII character", field)
+		}
+	}
+	return nil
 }
 
 var (

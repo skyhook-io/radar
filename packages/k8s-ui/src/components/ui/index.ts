@@ -23,7 +23,7 @@ export { FilterPill } from './FilterPill'
 export type { FilterPillTone } from './FilterPill'
 export { StatusDot, mapHealthToTone, toneFillClass, toneTextClass, worseTone } from './status-tone'
 export { RefLink, type NavigateToRef } from './RefLink'
-export { FoldSection, SectionHeading, type FoldSummary } from './FoldSection'
+export { FoldSection, RowDetails, SectionHeading, type FoldSummary } from './FoldSection'
 export type { StatusTone, StatusDotProps } from './status-tone'
 export { DialogPortal } from './DialogPortal'
 export { ConfirmDialog } from './ConfirmDialog'
@@ -37,6 +37,8 @@ export { ForceDeleteConfirmDialog } from './ForceDeleteConfirmDialog'
 export { InClusterConsentDialog } from './InClusterConsentDialog'
 export { ToastProvider, useToast, showApiError, showApiSuccess, showApiNotice } from './Toast'
 export { CodeViewer } from './CodeViewer'
+export { highlightCode } from './shikiHighlighter'
+export type { HighlightCodeLang, HighlightCodeTheme, HighlightCodeOptions } from './shikiHighlighter'
 export { YamlEditor, YamlDiffEditor } from './YamlEditor'
 // Boots the self-hosted Monaco runtime (bundled editor, local workers) without
 // pulling monaco-editor into the main bundle. Anything that mounts a bare
@@ -52,10 +54,13 @@ export type {
 } from "./YamlEditor";
 export { YamlReview } from "./YamlReview";
 export type { YamlPreviewResult, YamlReviewProps } from "./YamlReview";
+export { objectActionClass } from "./action-button";
 export { RowActionMenu } from "./RowActionMenu";
 export type { RowActionItem } from "./RowActionMenu";
 
 export { PageHeader } from "./PageHeader";
+export { PageArtProvider, PageArtFrame, usePageArt } from "./PageArt";
+export type { PageId, PageArtRenderer } from "./PageArt";
 export { SummaryTile } from "./SummaryTile";
 export type { SummaryTone } from "./SummaryTile";
 export { Facet, FacetSection, FacetButton } from "./Facet";

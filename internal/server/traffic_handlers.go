@@ -45,8 +45,7 @@ func (s *Server) redactPolicyRefs(r *http.Request, pv *traffic.PolicyVerdict) *t
 	keep := func(refs []traffic.PolicyRef, count *int) []traffic.PolicyRef {
 		var kept []traffic.PolicyRef
 		for _, ref := range refs {
-			group, resource, ok := policyRefResource(ref.Kind)
-			if ok && s.canRead(r, group, resource, ref.Namespace, "list") {
+			if s.canReadPolicyRef(r, ref) {
 				kept = append(kept, ref)
 			} else if count != nil {
 				*count++
@@ -59,17 +58,38 @@ func (s *Server) redactPolicyRefs(r *http.Request, pv *traffic.PolicyVerdict) *t
 	return out
 }
 
+// canReadPolicyRef reports whether the caller may list the policy's kind
+// where it lives. Calico serves each policy under two API groups that name the
+// same object, so reading it through either one is enough.
+func (s *Server) canReadPolicyRef(r *http.Request, ref traffic.PolicyRef) bool {
+	group, resource, ok := policyRefResource(ref.Group, ref.Kind)
+	if !ok {
+		return false
+	}
+	return s.canRead(r, group, resource, ref.Namespace, "list") ||
+		group == traffic.PolicyGroupCalico && s.canRead(r, "crd.projectcalico.org", resource, ref.Namespace, "list")
+}
+
 // policyRefResource maps the policy kinds a network plugin attributes flows
 // to onto the API resource a caller must be able to list to learn their
-// names. A kind Radar does not know is withheld rather than shown.
-func policyRefResource(kind string) (group, resource string, ok bool) {
-	switch kind {
-	case "NetworkPolicy":
+// names. A ref without a group is a Kubernetes or Cilium kind. A kind Radar
+// does not know is withheld rather than shown.
+func policyRefResource(group, kind string) (apiGroup, resource string, ok bool) {
+	switch group + "/" + kind {
+	case "/NetworkPolicy":
 		return "networking.k8s.io", "networkpolicies", true
-	case "CiliumNetworkPolicy":
+	case "/CiliumNetworkPolicy":
 		return "cilium.io", "ciliumnetworkpolicies", true
-	case "CiliumClusterwideNetworkPolicy":
+	case "/CiliumClusterwideNetworkPolicy":
 		return "cilium.io", "ciliumclusterwidenetworkpolicies", true
+	case traffic.PolicyGroupCalico + "/NetworkPolicy":
+		return traffic.PolicyGroupCalico, "networkpolicies", true
+	case traffic.PolicyGroupCalico + "/GlobalNetworkPolicy":
+		return traffic.PolicyGroupCalico, "globalnetworkpolicies", true
+	case traffic.PolicyGroupAdminNetworkPolicy + "/AdminNetworkPolicy":
+		return traffic.PolicyGroupAdminNetworkPolicy, "adminnetworkpolicies", true
+	case traffic.PolicyGroupAdminNetworkPolicy + "/BaselineAdminNetworkPolicy":
+		return traffic.PolicyGroupAdminNetworkPolicy, "baselineadminnetworkpolicies", true
 	}
 	return "", "", false
 }
@@ -373,6 +393,9 @@ func addFlowsWarning(result map[string]any, response *traffic.FlowsResponse, flo
 		}
 		if response.WarningClusterScope {
 			result["warningClusterScope"] = true
+		}
+		if response.WarningDocsURL != "" {
+			result["warningDocsUrl"] = response.WarningDocsURL
 		}
 	}
 }

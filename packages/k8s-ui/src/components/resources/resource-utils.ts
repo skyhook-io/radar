@@ -34,6 +34,7 @@ import { getInferencePoolStatus as _getInferencePoolStatus, getInferenceObjectiv
 import { getVolcanoJobStatus as _getVolcanoJobStatus, getVolcanoQueueStatus as _getVolcanoQueueStatus, getVolcanoPodGroupStatus as _getVolcanoPodGroupStatus, getJobFlowStatus as _getJobFlowStatus, getJobTemplateStatus as _getJobTemplateStatus } from './resource-utils-volcano'
 import { getKaiQueueStatus as _getKaiQueueStatus, getKaiPodGroupStatus as _getKaiPodGroupStatus } from './resource-utils-kai'
 import { getKaitoWorkspaceStatus as _getKaitoWorkspaceStatus, getRAGEngineStatus as _getRAGEngineStatus } from './resource-utils-kaito'
+import { getKagentColumnValue } from './resource-utils-kagent'
 import { getAgentRuntimeColumnValue, getSandboxClaimStatus as _getSandboxClaimStatus, getSandboxStatus as _getSandboxStatus, getSandboxWarmPoolStatus as _getSandboxWarmPoolStatus, getWorkerPoolStatus as _getWorkerPoolStatus } from './resource-utils-agent-runtimes'
 import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getNIMCacheStatus, getNIMPipelineStatus as _getNIMPipelineStatus } from './resource-utils-nim'
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
@@ -158,10 +159,69 @@ export const SEVERITY_DOT_COLOR: Record<PodProblem['severity'], string> = {
   medium: 'bg-yellow-400',
 }
 
-/** Check whether a pod's problems match a given problem category (filter chip label) */
-export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string): boolean {
+/**
+ * The level the dashboard's pod health counts give a pod (pkg/health Pod),
+ * which differs from the badge in four places: a pod on a lost node (phase Unknown) is
+ * unknown whatever its stale container states say; a Pending pod inside the
+ * startup grace is not yet a problem, even when the scheduler has refused it;
+ * a deletion in progress doesn't change the count; and a container back up
+ * after an OOM kill stays unhealthy through the settle window unless a
+ * readiness probe vouches for it, which the badge says only beside a gate.
+ */
+function podHealthCountLevel(pod: any): HealthLevel {
+  if (pod.status?.phase === 'Unknown') return 'unknown'
+  if (pod.status?.phase !== 'Succeeded' && readinessGateOOMRecovery(pod)) return 'unhealthy'
+  const live = pod.metadata?.deletionTimestamp ? { ...pod, metadata: { ...pod.metadata, deletionTimestamp: undefined } } : pod
+  const status = getPodStatus(live)
+  const level = status.level
+  // The badge marks any unready container; the count waits for a readiness
+  // probe failing five minutes, or a container still restarting.
+  if (level === 'degraded' && pod.status?.phase === 'Running' && status.text.startsWith('Running (')) {
+    return runningPodNotReadyCounts(pod) ? 'degraded' : 'healthy'
+  }
+  if (level === 'degraded' && pod.status?.phase === 'Pending' && pod.metadata?.creationTimestamp && minutesSince(pod.metadata.creationTimestamp) < PENDING_STUCK_MINUTES) return 'healthy'
+  return level
+}
+
+const HIGH_RESTART_THRESHOLD = 3
+
+// pkg/health's podHasReadinessProbeFailure and podActiveThrashContainer.
+function runningPodNotReadyCounts(pod: any): boolean {
+  const now = Date.now()
+  const containers: any[] = pod.spec?.containers || []
+  const statuses: any[] = pod.status?.containerStatuses || []
+  const notReadyCondition = (pod.status?.conditions || []).find((c: any) => (c.type === 'Ready' || c.type === 'ContainersReady') && c.status === 'False')
+  const since = Date.parse(notReadyCondition?.lastTransitionTime || pod.metadata?.creationTimestamp)
+  const notReadyLongEnough = !!notReadyCondition && (!Number.isFinite(since) || now - since >= CRASH_SETTLE_MS)
+  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe))
+  const thrashing = statuses.some((cs) => {
+    if ((cs.restartCount ?? 0) <= HIGH_RESTART_THRESHOLD || cs.ready) return false
+    if (cs.state?.waiting) return true
+    const finished = Date.parse(cs.lastState?.terminated?.finishedAt)
+    return Number.isFinite(finished) && now - finished <= CRASH_SETTLE_MS
+  })
+  return probeFailing || thrashing
+}
+
+/**
+ * Check whether a pod's problems match a given problem category (filter chip label).
+ * `Degraded` reads the pod's own health badge (degraded, or unknown on a lost
+ * node) rather than its problem list, which has nothing to say about a pod
+ * pending past its grace.
+ */
+export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string, pod?: any): boolean {
   const msgs = problems.map(p => p.message)
   switch (category) {
+    case 'Degraded': {
+      if (!pod) return false
+      const level = podHealthCountLevel(pod)
+      return level === 'degraded' || level === 'unknown'
+    }
+    // The dashboard's failing-pod count: the badge's unhealthy level, which covers every
+    // fatal waiting reason (Config Error, CreateContainerError, …) and not only
+    // the ones with a chip of their own.
+    case 'Failing':
+      return !!pod && podHealthCountLevel(pod) === 'unhealthy'
     case 'CrashLoopBackOff':
       return msgs.includes('CrashLoopBackOff')
     case 'ImagePullBackOff':
@@ -1090,7 +1150,9 @@ export function getWorkloadStatus(resource: any, kind: string): StatusBadge {
   if (ready >= desired && available >= desired) {
     return { text: `${Math.min(ready, desired)}/${desired}`, color: healthColors.healthy, level: 'healthy' }
   }
-  const partition = kind === 'statefulsets' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
+  const partition = kind === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
+    ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0)
+    : 0
   const updateTarget = Math.max(0, desired - partition)
   if (updated < updateTarget && updated > 0) {
     return { text: `Updating ${updated}/${updateTarget}`, color: healthColors.degraded, level: 'degraded' }
@@ -1470,6 +1532,22 @@ export function isKueueQueuedJob(job: any): boolean {
   return Boolean(job?.metadata?.labels?.['kueue.x-k8s.io/queue-name'])
 }
 
+/**
+ * Reports whether a Job is deleting or has reached a terminal/finalizing
+ * condition (Complete, Failed, FailureTarget, SuccessCriteriaMet), after which
+ * the controller stops updating SchedulingBlocked.
+ */
+export function isJobTerminatingOrTerminal(job: any): boolean {
+  if (!job) return false
+  if (job.metadata?.deletionTimestamp) return true
+  const conditions = Array.isArray(job.status?.conditions) ? job.status.conditions : []
+  return conditions.some(
+    (c: any) =>
+      c.status === 'True' &&
+      (c.type === 'Complete' || c.type === 'Failed' || c.type === 'FailureTarget' || c.type === 'SuccessCriteriaMet'),
+  )
+}
+
 export function getJobStatus(job: any): StatusBadge {
   const status = job.status || {}
   const conditions = status.conditions || []
@@ -1490,6 +1568,13 @@ export function getJobStatus(job: any): StatusBadge {
   if (job.spec?.suspend) {
     if (isKueueQueuedJob(job)) return { text: 'Held by Kueue', color: healthColors.neutral, level: 'neutral' }
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
+  }
+
+  if (!isJobTerminatingOrTerminal(job)) {
+    const schedulingBlockedCond = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+    if (schedulingBlockedCond) {
+      return { text: 'Scheduling blocked', color: healthColors.degraded, level: 'degraded' }
+    }
   }
 
   if (status.active > 0) {
@@ -2664,6 +2749,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (k3sValue !== undefined) return k3sValue
   const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)
   if (agentRuntimeValue !== undefined) return agentRuntimeValue
+  const kagentValue = getKagentColumnValue(resource, column)
+  if (kagentValue !== undefined) return String(kagentValue)
   const planValue = getUpgradePlanColumnValue(resource, column)
   if (planValue !== undefined) return planValue
   if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {

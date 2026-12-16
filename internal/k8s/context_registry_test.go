@@ -630,6 +630,7 @@ func TestPickInitialContext_PrefersFirstFileCurrentContext(t *testing.T) {
 }
 
 func TestWriteKubeconfigSnapshotPreservesDisplayContext(t *testing.T) {
+	t.Cleanup(SnapshotTestConnection())
 	dir := t.TempDir()
 	source := writeKubeconfig(t, dir, "secondary.yaml", "staging", []kubeEntry{
 		{ctxName: "production", userName: "prod-user", clusterName: "prod-cluster"},

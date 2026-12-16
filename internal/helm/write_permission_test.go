@@ -41,3 +41,22 @@ func TestCheckWritePermissionNoClientFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// Without a signed-in person Helm would write as Radar, and Helm stores each
+// release as a Secret that --secret-access=none keeps Radar from touching.
+// A signed-in person's write is still decided by their own RBAC.
+func TestCheckWritePermissionSecretCollectionDisabled(t *testing.T) {
+	previous := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = previous })
+	for _, namespace := range []string{"", "team-a"} {
+		status, err := CheckWritePermission(t.Context(), namespace)
+		if status != http.StatusForbidden || err == nil || !strings.Contains(err.Error(), k8s.SecretCollectionDisabledMessage) {
+			t.Fatalf("namespace=%q: want Secret collection refusal, got %d %v", namespace, status, err)
+		}
+	}
+	ctx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "alice"})
+	if _, err := CheckWritePermission(ctx, "team-a"); err != nil && strings.Contains(err.Error(), k8s.SecretCollectionDisabledMessage) {
+		t.Fatalf("signed-in write refused by Radar's own Secret policy: %v", err)
+	}
+}

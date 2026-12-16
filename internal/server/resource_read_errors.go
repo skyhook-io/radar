@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"log"
 	"net/http"
 	"slices"
@@ -30,6 +31,7 @@ var readStatus = map[readreason.Code]int{
 	readreason.RadarForbidden:             http.StatusServiceUnavailable,
 	readreason.RadarCredentialsRejected:   http.StatusServiceUnavailable,
 	readreason.RadarNamespaceNotCollected: http.StatusConflict,
+	readreason.RadarCeiling:               http.StatusForbidden,
 	readreason.KindSyncPending:            http.StatusServiceUnavailable,
 	readreason.KindSyncTimedOut:           http.StatusServiceUnavailable,
 	readreason.RadarKindNotCollected:      http.StatusServiceUnavailable,
@@ -64,6 +66,8 @@ type resourceReadFailure struct {
 	message      string
 	gaps         []resourceapi.Gap
 	count, limit int
+	// ceiling is what to grant, for a read Radar's ceiling refused.
+	ceiling *k8s.CeilingNeed
 }
 
 func (e *resourceReadFailure) Error() string { return e.message }
@@ -85,6 +89,16 @@ func permissionFailure(checked bool, denial string) *resourceReadFailure {
 // was replaced while it ran, so its rows may mix two clusters.
 var errReadHandlesChanged = errors.New("Radar's cluster connection changed during this read; confirm which cluster Radar is connected to, then retry")
 
+// credentialBearingKinds are the kinds the chart stops granting with
+// rbac.secretAccess: none or manual because they can hold credentials inline.
+var credentialBearingKinds = map[string]bool{
+	"vmagents": true, "vmclusters": true, "vmsingles": true, "bgppeers": true,
+	"remotemcpservers": true, "modelconfigs": true, "harnesses": true, "sandboxtemplates": true,
+	"fakes": true, "generatorstates": true, "clustergenerators": true, "webhooks": true,
+	"outputs": true, "clusteroutputs": true, "syslogngoutputs": true, "syslogngclusteroutputs": true,
+	"clickhouseinstallations": true, "clickhouseinstallationtemplates": true, "clickhouseoperatorconfigurations": true,
+}
+
 func collectionFailure(resource string, err error) *resourceReadFailure {
 	code, _ := readplan.CollectorErrorCode(err)
 	switch {
@@ -98,6 +112,10 @@ func collectionFailure(resource string, err error) *resourceReadFailure {
 		return readFailuref(readreason.ReadError, "Kubernetes read did not finish within the request budget; retry with fewer namespaces")
 	case code == readreason.RadarCredentialsRejected:
 		return readFailuref(code, "Kubernetes rejected Radar's collector credentials")
+	case code == readreason.RadarForbidden && k8s.ForceDisableSecretCollection && credentialBearingKinds[resource]:
+		return readFailuref(code, "Radar doesn't read %s on this cluster: they can hold credentials, and a cluster admin turned off Radar's access to Secrets (rbac.secretAccess: none)", resource)
+	case code == readreason.RadarForbidden && k8s.ManualSecretAccess && credentialBearingKinds[resource]:
+		return readFailuref(code, "Radar doesn't read %s here: they can hold credentials, so with rbac.secretAccess: manual the chart doesn't grant them. A cluster admin can grant them to Radar's ServiceAccount", resource)
 	case code == readreason.RadarForbidden:
 		return readFailuref(code, "Radar's collector cannot read %s in the requested scope", resource)
 	case code == readreason.KindUnknown:
@@ -118,9 +136,10 @@ func (s *Server) writeReadFailure(w http.ResponseWriter, resource string, err er
 	w.WriteHeader(readStatusFor(failure.code))
 	s.writeJSON(w, struct {
 		resourceapi.ReadError
-		Count int `json:"count,omitempty"`
-		Limit int `json:"limit,omitempty"`
-	}{ReadError: body, Count: failure.count, Limit: failure.limit})
+		Count   int              `json:"count,omitempty"`
+		Limit   int              `json:"limit,omitempty"`
+		Ceiling *k8s.CeilingNeed `json:"ceiling,omitempty"`
+	}{ReadError: body, Count: failure.count, Limit: failure.limit, Ceiling: failure.ceiling})
 }
 
 // readErrorBody is the {error, error_code, coverage?} body of a failed read,

@@ -196,7 +196,7 @@ func TestIntegrationReadBindings(t *testing.T) {
 		{name: "defaults", namespaced: all, cluster: all},
 		{name: "OSS", overrides: "cloud.enabled=false", noSystem: true, noAI: true},
 		{name: "customer managed", overrides: "cloud.defaultRbac.create=false"},
-		{name: "RBAC disabled", overrides: "rbac.create=false", noSystem: true, noAI: true},
+		{name: "RBAC disabled", overrides: "rbac.create=false,cloud.defaultRbac.create=false", noSystem: true, noAI: true},
 		{name: "system off", overrides: "cloud.systemRbac=false", namespaced: all, cluster: all, noSystem: true},
 		{name: "system and tiers off", overrides: "cloud.systemRbac=false,cloud.defaultRbac.create=false", noSystem: true},
 		{name: "ai off", overrides: "cloud.aiRbac=false", namespaced: all, cluster: all, noAI: true},

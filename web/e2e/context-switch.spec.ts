@@ -7,10 +7,14 @@ interface SwitchFixtureOptions {
   sourceDisconnected?: boolean
   awaitingTargetAuth?: boolean
   synchronous?: boolean
+  // The frame that tells a synchronous switch's tab the new cluster is ready:
+  // topology_status on a screen that doesn't draw the graph, or the graph
+  // itself, which an older Radar sends to every tab.
+  completionFrame?: 'topology' | 'topology_status'
   omnibar?: boolean
 }
 
-async function switchFixture(page: Page, { lostAcknowledgement, holdStatusAfterAck, sourceDisconnected, synchronous, omnibar, awaitingTargetAuth }: SwitchFixtureOptions = {}) {
+async function switchFixture(page: Page, { lostAcknowledgement, holdStatusAfterAck, sourceDisconnected, synchronous, completionFrame = 'topology', omnibar, awaitingTargetAuth }: SwitchFixtureOptions = {}) {
   let current = 'source-cluster'
   let operation: ContextSwitchOperation | undefined
   let starts = 0
@@ -18,7 +22,7 @@ async function switchFixture(page: Page, { lostAcknowledgement, holdStatusAfterA
   let releaseStatus: (() => void) | undefined
   let statusRequested = false
   const nextStatus = holdStatusAfterAck ? new Promise<void>(resolve => { releaseStatus = resolve }) : undefined
-  await page.addInitScript((initialStatusFromSSE: boolean) => {
+  await page.addInitScript(({ initialStatusFromSSE, completionFrame }: { initialStatusFromSSE: boolean; completionFrame: string }) => {
     class TestEventSource extends EventTarget {
       static OPEN = 1
       readyState = TestEventSource.OPEN
@@ -33,7 +37,7 @@ async function switchFixture(page: Page, { lostAcknowledgement, holdStatusAfterA
       contextChanged = () => this.dispatchEvent(new MessageEvent('context_changed', { data: JSON.stringify({ context: 'target-cluster', switchId: 'test-switch' }) }))
       legacyCompleted = () => {
         this.dispatchEvent(new MessageEvent('context_changed', { data: JSON.stringify({ context: 'target-cluster' }) }))
-        this.dispatchEvent(new MessageEvent('topology', { data: JSON.stringify({ nodes: [], edges: [] }) }))
+        this.dispatchEvent(new MessageEvent(completionFrame, { data: JSON.stringify(completionFrame === 'topology' ? { nodes: [], edges: [] } : { requiresNamespaceFilter: false }) }))
       }
       close() {
         window.removeEventListener('test-context-changed', this.contextChanged)
@@ -41,7 +45,7 @@ async function switchFixture(page: Page, { lostAcknowledgement, holdStatusAfterA
       }
     }
     Object.defineProperty(window, 'EventSource', { value: TestEventSource })
-  }, !!holdStatusAfterAck || lostAcknowledgement === 'body')
+  }, { initialStatusFromSSE: !!holdStatusAfterAck || lostAcknowledgement === 'body', completionFrame })
   if (omnibar) {
     await page.route('**/api/cluster/namespace-scope', async route => {
       const original = await (await route.fetch()).json()
@@ -239,13 +243,20 @@ test('a refused target remains actionable when the source is already disconnecte
   fixture.refuse()
   await expect(page.getByText('The target cluster did not answer.', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Back to source-cluster' }).click()
-  await expect(page.getByRole('heading', { name: 'Cannot Load Cluster Configuration' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Kubeconfig Problem' })).toBeVisible()
   expect(fixture.starts).toBe(1)
 })
 
 test('a synchronous server can finish a switch requested by the current browser', async ({ page }) => {
   const fixture = await switchFixture(page, { synchronous: true })
   await expect(page.getByText('nginx-abc-111-target-cluster', { exact: true }).first()).toBeVisible()
+  expect(fixture.starts).toBe(1)
+})
+
+test('a synchronous switch finishes on topology status where the screen draws no graph', async ({ page }) => {
+  const fixture = await switchFixture(page, { synchronous: true, completionFrame: 'topology_status' })
+  await expect(page.getByText('nginx-abc-111-target-cluster', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Switching context', { exact: true })).toBeHidden()
   expect(fixture.starts).toBe(1)
 })
 
@@ -269,7 +280,7 @@ test('a kubeconfig refusal reports its reason and keeps the source Pods availabl
   fixture.rejectConfig()
   await expect(page.getByText('The kubeconfig changed while Radar was checking it. Try again.', { exact: true })).toBeVisible()
   await expect(page.getByText('nginx-abc-111-source-cluster', { exact: true }).first()).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Cannot Connect to Cluster' })).toBeHidden()
+  await expect(page.getByRole('heading', { name: /Couldn't switch to/ })).toBeHidden()
 })
 
 test('the omnibar can select the current-named target after stopping its switch', async ({ page }) => {
@@ -294,5 +305,5 @@ test('a busy manual retry explains why the disconnected cluster was not retried'
   }))
   await page.getByRole('button', { name: 'Retry Connection' }).click()
   await expect(page.getByText('Another cluster switch is already in progress.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Cannot Load Cluster Configuration' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Kubeconfig Problem' })).toBeVisible()
 })

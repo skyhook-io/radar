@@ -219,6 +219,9 @@ func TestDatabaseUnreachableIgnoresOtherErrors(t *testing.T) {
 	if !DatabaseUnreachable(fmt.Errorf("query events: %w", &pgconn.PgError{Code: "57P01"})) {
 		t.Fatal("the server terminating the connection was not classed as unreachable")
 	}
+	if !DatabaseUnreachable(fmt.Errorf("query events: %w", pgconn.ErrConnClosed)) {
+		t.Fatal("a closed connection while receiving a response was not classed as unreachable")
+	}
 }
 
 // A resource deleted while no store is installed keeps its seen mark in the

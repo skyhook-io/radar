@@ -352,3 +352,44 @@ func TestMetricsHistoryAllNamespacesUnavailableStaysClassified(t *testing.T) {
 		t.Errorf("stored error %q is not recognised as metrics unavailable", store.lastPodError)
 	}
 }
+
+func TestRingBufferLazyGrowthWrapAndLatest(t *testing.T) {
+	rb := newRingBuffer(MetricsHistorySize)
+	if _, ok := rb.Latest(); ok {
+		t.Fatal("empty ring buffer should have no latest sample")
+	}
+	if got := rb.GetAll(); got != nil {
+		t.Fatalf("empty ring buffer GetAll = %v, want nil", got)
+	}
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rb.Add(MetricsDataPoint{Timestamp: base, CPU: 100, Memory: 200})
+	if cap(rb.data) > 8 {
+		t.Fatalf("ring buffer preallocated cap=%d after 1 sample, want lazy small cap", cap(rb.data))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 100 || last.Memory != 200 || !last.Timestamp.Equal(base) {
+		t.Fatalf("unexpected latest after 1 add: %+v ok=%v", last, ok)
+	}
+
+	// Fill past capacity (150 > 120) to verify wraparound ordering and Latest.
+	for i := 1; i < 150; i++ {
+		rb.Add(MetricsDataPoint{
+			Timestamp: base.Add(time.Duration(i) * 30 * time.Second),
+			CPU:       int64(i * 10),
+			Memory:    int64(i * 100),
+		})
+	}
+	all := rb.GetAll()
+	if len(all) != MetricsHistorySize {
+		t.Fatalf("len(GetAll) = %d, want %d", len(all), MetricsHistorySize)
+	}
+	if all[0].CPU != 300 || all[len(all)-1].CPU != 1490 {
+		t.Fatalf("wrapped range = [%d..%d], want [300..1490]", all[0].CPU, all[len(all)-1].CPU)
+	}
+	if !all[0].Timestamp.Equal(base.Add(30*30*time.Second)) || !all[len(all)-1].Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("wrapped timestamps = [%v..%v], want [%v..%v]", all[0].Timestamp, all[len(all)-1].Timestamp, base.Add(30*30*time.Second), base.Add(149*30*time.Second))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 1490 || last.Memory != 14900 || !last.Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("Latest after wrap = %+v ok=%v, want CPU=1490", last, ok)
+	}
+}

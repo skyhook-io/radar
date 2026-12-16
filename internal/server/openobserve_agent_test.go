@@ -24,6 +24,7 @@ func TestOpenObserveAgentRoutesAreTunnelOnly(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/agent/metrics-pod-sample", s.handleMetricsPodSample},
 		{http.MethodPost, "/api/agent/metrics-source/refresh", s.handleMetricsSourceRefresh},
+		{http.MethodPost, "/api/agent/custom-relations/refresh", s.handleCustomRelationsRefresh},
 		{http.MethodGet, "/api/metrics/openobserve/collector", s.handleOpenObserveCollectorPresence},
 	} {
 		// Spoofed identity headers on the ordinary listener, and the tunnel

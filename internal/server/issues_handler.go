@@ -56,8 +56,19 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 	if user == nil {
 		return meaningfulchanges.Viewer{}
 	}
+	canGetPods := map[string]bool{}
 	return meaningfulchanges.Viewer{
-		CanReadPods:     func(namespace string) bool { return s.canReadUser(ctx, user, "", "pods", namespace, "get") },
+		CanReadPods: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			allowed, checked := canGetPods[namespace]
+			if !checked {
+				allowed = s.canReadUser(ctx, user, "", "pods", namespace, "get")
+				canGetPods[namespace] = allowed
+			}
+			return allowed
+		},
 		CanReadConsumer: s.recentChangeReadFilter(ctx),
 	}
 }
@@ -80,6 +91,9 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 //	filter=    optional CEL predicate over each row (bindings include source)
 //	limit=     default 200, max 1000 (counts issue groups, not member objects)
 //	view=      flat → raw pre-fold evidence rows (debug); default → grouped
+//	           blockers → one row per verified shared scheduling blocker
+//	blocker=   with view=blockers, list the blocker’s workload issues
+//	after=     continue a blocker member page after this workload issue ID
 func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -92,6 +106,11 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
+	blockerView := q.Get("view") == "blockers"
+	if err := issues.ValidateSchedulingBlockerQuery(blockerView, q.Get("blocker"), q.Get("after")); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Auth-filter the requested namespaces. nil = "all namespaces" (user
 	// is unrestricted); non-nil empty = "user has no access to anything
@@ -105,7 +124,7 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, "no access to the requested namespace(s)")
 			return
 		}
-		s.writeJSON(w, map[string]any{"issues": []any{}, "total": 0, "total_matched": 0})
+		s.writeJSON(w, issuesapi.Response{Issues: []issuesapi.Issue{}, SchedulingBlockerView: blockerView})
 		return
 	}
 
@@ -138,21 +157,29 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	composeFilters := filters
+	if blockerView {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+		composeFilters.Severities = nil
+		composeFilters.FoldSchedulingAvailability = true
+	}
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
 	helmIssues, _, helmUnchecked, helmIncomplete := s.nativeHelmIssuesForRequest(r, nil, filters.Kinds, "")
-	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
-	// Shared base response shape (issues.ListResponse); surfaces add their
-	// own enrichments after this point.
-	resp := issues.NewListResponse(out, stats)
+	var resp issues.ListResponse
+	if blockerView {
+		resp = issues.ProjectSchedulingBlockerList(out, stats, filters, helmIssues, provider, q.Get("blocker"), q.Get("after"))
+	} else {
+		out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
+		resp = issues.NewListResponse(out, stats)
+	}
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, func(group, resource string) bool {
 		return len(s.getUserNamespaces(r, []string{"kube-system"})) > 0 && s.canRead(r, group, resource, "kube-system", "list")
 	})
-	if len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
+	if !blockerView && len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {
 			recentResult, err := meaningfulchanges.Recent(r.Context(), meaningfulchanges.Query{
 				Namespaces: []string{namespaces[0]},
@@ -178,6 +205,10 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
+	}
+	if blockerView && !k8s.StillBound(r.Context()) {
+		s.writeReadFailure(w, "", errReadHandlesChanged, nil)
+		return
 	}
 	s.writeJSON(w, resp)
 }
@@ -288,6 +319,7 @@ func (s *Server) nativeHelmIssuesForRequest(r *http.Request, namespaces []string
 // request naming it pays for the read. A native Helm release (kind
 // HelmRelease, group helm.sh) is composed from its storage read as the
 // caller, and that one read also serves its history.
+// ?view=blockers attaches verified shared blocker membership to local issues.
 func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -303,6 +335,9 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		namespace = ""
 	}
 	correlateID := r.URL.Query().Get("correlate")
+	if namespace != "" && r.URL.Query().Get("view") == "blockers" {
+		provider.ReadSchedulingBlockerEvidence(r.Context())
+	}
 	var correlate []string
 	if correlateID != "" {
 		correlate = []string{correlateID}
@@ -317,31 +352,36 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, read.kind, err, nil)
 		return
 	}
-	group, kind, name := read.target.group, read.kind, read.target.name
-	if !(r.URL.Query().Get("coverage") == "1" || correlateID != "") {
+	if r.URL.Query().Get("coverage") != "1" && correlateID == "" {
 		s.writeJSON(w, read.related)
 		return
 	}
-	withheld := ResourceIssuesWithheld{Issues: len(read.evidenceWithheld)}
-	withheld.Issues += s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
-	coverage := resourceIssuesCoverageOK
-	if !read.nativeHelm {
-		coverage = resourceIssuesCoverage(conn, kind, group, namespace)
-	}
-	resp := ResourceIssuesResponse{
-		Issues:            read.related,
-		Coverage:          coverage,
-		Unchecked:         read.unchecked,
-		CorrelationStatus: read.correlationStatus[correlateID],
-	}
+	resp := s.coveredResourceIssues(r, provider, read, issuesapi.Category(r.URL.Query().Get("recoveryFor")))
+	resp.CorrelationStatus = read.correlationStatus[correlateID]
+	group, kind, name := read.target.group, read.kind, read.target.name
 	if kind == "CronJob" && (group == "batch" || group == "") && namespace != "" && s.canRead(r, "", "events", namespace, "list") {
 		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(conn, namespace, name)
 	}
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)
 	}
-	if withheld.Issues > 0 {
-		resp.Withheld = &withheld
+	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
+		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+func (s *Server) coveredResourceIssues(r *http.Request, provider *issues.CacheProvider, read resourceIssuesRead, category issuesapi.Category) ResourceIssuesResponse {
+	conn := k8s.BoundOrCurrent(r.Context())
+	group, kind, namespace, name := read.target.group, read.kind, read.target.namespace, read.target.name
+	resp := ResourceIssuesResponse{Issues: read.related, Coverage: resourceIssuesCoverageOK, Unchecked: read.unchecked}
+	if !read.nativeHelm {
+		resp.Coverage = resourceIssuesCoverage(conn, kind, group, namespace)
+	}
+	withheld := len(read.evidenceWithheld) + s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
+	if withheld > 0 {
+		resp.Withheld = &ResourceIssuesWithheld{Issues: withheld}
 	}
 	if result := conn.CachedPermissionResult(); result != nil {
 		var namespaces []string
@@ -350,11 +390,15 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
-	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
-		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
-		return
+	if category != "" && resp.Coverage == resourceIssuesCoverageOK && !resp.partial() &&
+		!slices.ContainsFunc(read.related, func(issue issues.Issue) bool { return issue.Category == category }) {
+		resp.Recovery = s.positiveIssueEvidence(r, read, category)
 	}
-	s.writeJSON(w, resp)
+	return resp
+}
+
+func (resp ResourceIssuesResponse) partial() bool {
+	return resp.Visibility != nil || resp.Withheld != nil && resp.Withheld.Issues > 0 || len(resp.Unchecked) > 0
 }
 
 func resourceIssuesHandlesChanged(conn *k8s.Connection, cache *k8s.ResourceCache, dyn *k8s.DynamicResourceCache) bool {
@@ -496,6 +540,10 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 
 // ResourceIssuesResponse is /api/issues/resource with ?coverage=1.
 type ResourceIssuesResponse struct {
+	// Recovery is positive, category-specific target evidence when recoveryFor
+	// was requested. A missing observation does not mean the issue cleared.
+	Recovery *issuesapi.RecoveryEvidence `json:"recovery,omitempty"`
+
 	NodeCertificateReport *k8s.NodeCertificateReport     `json:"node_certificate_report,omitempty"`
 	SchedulingReport      *k8s.CronJobSchedulingEvidence `json:"scheduling_report,omitempty"`
 	Issues                []issues.Issue                 `json:"issues"`
@@ -665,6 +713,7 @@ func (s *Server) issueSubjectAccess(r *http.Request) func(issues.Ref) bool {
 		return func(issues.Ref) bool { return true }
 	}
 	inNamespace := s.callerNamespaces(r)
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	return func(ref issues.Ref) bool {
 		if ref.Namespace == "" {
 			return true // cluster-scoped rows are CanReadClusterScoped's
@@ -679,6 +728,13 @@ func (s *Server) issueSubjectAccess(r *http.Request) func(issues.Ref) bool {
 			case strings.EqualFold(ref.Kind, "LimitRange"):
 				return s.canRead(r, "", "limitranges", ref.Namespace, "get")
 			}
+			return true
+		}
+		// Custom resources the drawer opens only with the caller's own access
+		// to the kind (a kagent RemoteMCPServer, a MetalLB BGPPeer) open their
+		// issues only with it too.
+		if gvr, ok := k8s.ExactAccessCRDResource(disc, ref.Kind, ref.Group); ok {
+			return s.canRead(r, gvr.Group, gvr.Resource, ref.Namespace, "get")
 		}
 		return true
 	}

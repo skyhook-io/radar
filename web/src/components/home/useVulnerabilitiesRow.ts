@@ -4,15 +4,17 @@ import { useAPIResources } from '../../api/apiResources'
 import { ApiError, useRadarFeature } from '../../api/client'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { hasVulnerabilityReports, isKindUnknown, readSettles, useVulnerabilities } from '../../api/vulnerabilities'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { findingsCertainty } from '../vulnerabilities/parts'
 
 // The Vulnerabilities row of the Home Checks card: present only where a
 // scanner writes VulnerabilityReports and this Radar serves the rollup.
 export function useVulnerabilitiesRow(namespaces: string[]): AuditCardVulnerabilities | undefined {
   const navigate = useNavigate()
+  const checksDisabled = useIsFeatureDisabled('checks')
   const { data: resources } = useAPIResources()
   const { support } = useRadarFeature('vulnerabilities')
-  const available = hasVulnerabilityReports(resources) && support !== 'unsupported'
+  const available = !checksDisabled && hasVulnerabilityReports(resources) && support !== 'unsupported'
   // Only the totals: the rows would be the whole tab's payload, every minute.
   const { data, error } = useVulnerabilities({ view: 'summary', namespaces }, available)
   if (!available) return undefined

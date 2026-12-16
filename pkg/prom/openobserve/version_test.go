@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,6 +150,18 @@ func TestRewritingTransportLabelValuesUnscoped(t *testing.T) {
 	}
 	if len(f.queries) != 0 {
 		t.Fatalf("label lookup reached the store")
+	}
+	// A caller that read the store's version says so; one that didn't keeps
+	// the message that the version couldn't be confirmed.
+	_, err := rt.Do(context.Background(), http.MethodGet, "/api/v1/label/pod/values", url.Values{"match[]": {`kube_pod_info{namespace="demo"}`}})
+	if err == nil || !strings.Contains(err.Error(), "couldn't confirm its version") {
+		t.Fatalf("unknown version: err = %v", err)
+	}
+	read := &RewritingTransport{Inner: f, Options: uidOpts, LabelValuesUnscoped: true, StoreVersion: "v1.0.3"}
+	_, err = read.Do(context.Background(), http.MethodGet, "/api/v1/label/pod/values", url.Values{"match[]": {`kube_pod_info{namespace="demo"}`}})
+	if !errors.Is(err, ErrLabelLookupsUnscoped) || !errors.Is(err, prom.ErrQueryRefused) ||
+		!strings.Contains(err.Error(), "OpenObserve v1.0.3 answers them for every cluster") || strings.Contains(err.Error(), "couldn't confirm") {
+		t.Fatalf("read version: err = %v", err)
 	}
 	// Queries and series lookups, whose answers are filtered, still work.
 	f.body = `{"status":"success","data":{"resultType":"vector","result":[]}}`

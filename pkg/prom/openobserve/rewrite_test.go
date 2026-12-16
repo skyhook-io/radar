@@ -167,14 +167,14 @@ func TestSelectorForLabelValues(t *testing.T) {
 	if got != `{cluster="o\"o",radar_cluster_uid="u"}` {
 		t.Fatalf("got %s", got)
 	}
-	if _, err := parser.ParseMetricSelector(got); err != nil {
+	if _, err := promqlParser.ParseMetricSelector(got); err != nil {
 		t.Fatalf("selector does not parse: %v", err)
 	}
 }
 
 func assertEverySelectorScoped(t *testing.T, q, name, value string) {
 	t.Helper()
-	expr, err := parser.ParseExpr(q)
+	expr, err := promqlParser.ParseExpr(q)
 	if err != nil {
 		t.Fatalf("output %q does not parse: %v", q, err)
 	}

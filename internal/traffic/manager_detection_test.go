@@ -92,11 +92,37 @@ func TestGenerateRecommendationForCanal(t *testing.T) {
 	if recommendation == nil {
 		t.Fatal("generateRecommendation() = nil")
 	}
-	if recommendation.Name != "caretta" {
-		t.Errorf("name = %q, want caretta", recommendation.Name)
+	if recommendation.Name != "beyla" {
+		t.Errorf("name = %q, want beyla", recommendation.Name)
 	}
 	if !strings.Contains(recommendation.Reason, "Canal") {
 		t.Errorf("reason = %q, want Canal-specific guidance", recommendation.Reason)
+	}
+}
+
+// Every plugin Radar can't read gets Beyla, never Caretta, and the install turns
+// on the network metrics the map needs: they are off in Beyla's defaults, and an
+// install without them ends in an empty map.
+func TestGenerateRecommendationFallsBackToBeylaWithNetworkMetrics(t *testing.T) {
+	for _, cni := range []string{"gke-native", "canal", "flannel", "vpc-cni", "azure-cni", "unknown", "something-new"} {
+		t.Run(cni, func(t *testing.T) {
+			rec := (&Manager{}).generateRecommendation(&ClusterInfo{CNI: cni}, nil)
+			if rec == nil || rec.Name != "beyla" || rec.HelmChart == nil || rec.HelmChart.ChartName != "beyla" {
+				t.Fatalf("recommendation = %+v, want the Beyla chart", rec)
+			}
+			if !strings.Contains(rec.Reason, "The simplest source to add is Grafana Beyla") || rec.DocsURL != beylaDocsURL {
+				t.Errorf("reason = %q, docs = %q, want the short Beyla pitch and the Beyla docs", rec.Reason, rec.DocsURL)
+			}
+			values := rec.HelmChart.DefaultValues
+			env, _ := values["env"].(map[string]any)
+			if env["OTEL_EBPF_METRICS_FEATURES"] != "application,network" {
+				t.Errorf("env = %v, want the network metrics feature on", env)
+			}
+			data, _ := values["config"].(map[string]any)["data"].(map[string]any)
+			if network, _ := data["network"].(map[string]any); network["enable"] != true {
+				t.Errorf("config.data = %v, want network.enable", data)
+			}
+		})
 	}
 }
 
@@ -124,5 +150,26 @@ func TestDetectSources_ReportsRKE2CanalWithoutRecommendingOverAvailableCaretta(t
 	}
 	if response.Recommended != nil {
 		t.Errorf("available Caretta must suppress recommendations, got %#v", response.Recommended)
+	}
+}
+
+// Once Beyla is installed but unusable, its detected entry is the answer: a card
+// offering to install it again would send the user in a circle. A running Alloy
+// makes the same entry, but most Alloy installs carry no Beyla, so it keeps the
+// card.
+func TestGenerateRecommendationOmitsBeylaOnlyWhenBeylaItselfIsInstalled(t *testing.T) {
+	unusable := []SourceStatus{{Name: "beyla", Status: "not_found", Message: "Prometheus holds no Beyla metrics"}}
+	installed := &Manager{sources: map[string]TrafficSource{"beyla": &BeylaSource{installed: true}}}
+	alloyOnly := &Manager{sources: map[string]TrafficSource{"beyla": &BeylaSource{}}}
+	for _, cni := range []string{"gke-native", "flannel", "unknown"} {
+		if rec := installed.generateRecommendation(&ClusterInfo{CNI: cni}, unusable); rec != nil {
+			t.Errorf("%s with Beyla installed: recommendation = %+v, want none", cni, rec)
+		}
+		if rec := alloyOnly.generateRecommendation(&ClusterInfo{CNI: cni}, unusable); rec == nil || rec.Name != "beyla" {
+			t.Errorf("%s with only Alloy running: recommendation = %+v, want beyla", cni, rec)
+		}
+	}
+	if rec := installed.generateRecommendation(&ClusterInfo{CNI: "cilium"}, unusable); rec == nil || rec.Name != "hubble" {
+		t.Errorf("cilium: recommendation = %+v, want hubble: an unusable Beyla says nothing about Hubble", rec)
 	}
 }
