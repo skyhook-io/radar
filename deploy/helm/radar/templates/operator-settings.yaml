@@ -1,7 +1,4 @@
 {{- if not .Values.rbacOnly }}
-{{- if and .Values.cloud.enabled (or .Values.audit .Values.helm.ociSources) }}
-{{- fail "audit and helm.ociSources are supported only in OSS installations; configure Cloud through Radar Cloud instead" }}
-{{- end }}
 {{- if not .Values.cloud.enabled }}
 apiVersion: v1
 kind: ConfigMap

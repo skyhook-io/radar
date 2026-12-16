@@ -13,6 +13,7 @@ templates:
   - operator-settings.yaml
   - selfupgrade-role.yaml
   - selfupgrade-rolebinding.yaml
+  - validate.yaml
 set:
   rbacOnly: true
   cloud.enabled: true
@@ -24,6 +25,20 @@ set:
     disabledChecks: []
 tests:
   - it: renders Radar's ClusterRole, its binding and ServiceAccount
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - serviceaccount.yaml
+      - cloud-rbac.yaml
+      - cloud-enrollment.yaml
+      - deployment.yaml
+      - service.yaml
+      - pvc.yaml
+      - ingress.yaml
+      - httproute.yaml
+      - operator-settings.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     asserts:
       - isKind:
           of: ClusterRole
@@ -37,6 +52,20 @@ tests:
         template: serviceaccount.yaml
 
   - it: renders the Radar Cloud bindings for people
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - serviceaccount.yaml
+      - cloud-rbac.yaml
+      - cloud-enrollment.yaml
+      - deployment.yaml
+      - service.yaml
+      - pvc.yaml
+      - ingress.yaml
+      - httproute.yaml
+      - operator-settings.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     asserts:
       - hasDocuments:
           count: 3
@@ -51,6 +80,20 @@ tests:
         documentIndex: 0
 
   - it: renders no Radar pod or anything that serves or configures it
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - serviceaccount.yaml
+      - cloud-rbac.yaml
+      - cloud-enrollment.yaml
+      - deployment.yaml
+      - service.yaml
+      - pvc.yaml
+      - ingress.yaml
+      - httproute.yaml
+      - operator-settings.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     asserts:
       - hasDocuments:
           count: 0
@@ -72,6 +115,20 @@ tests:
         template: operator-settings.yaml
 
   - it: renders no enrollment key Secret
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - serviceaccount.yaml
+      - cloud-rbac.yaml
+      - cloud-enrollment.yaml
+      - deployment.yaml
+      - service.yaml
+      - pvc.yaml
+      - ingress.yaml
+      - httproute.yaml
+      - operator-settings.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       cloud.enrollment.existingSecret: radar-enrollment
     asserts:
@@ -80,22 +137,38 @@ tests:
         template: cloud-enrollment.yaml
 
   - it: refuses an inline enrollment key, which Helm would keep in the release record
+    templates:
+      - validate.yaml
     set:
       cloud.enrollment.key: rhe_dummy
     asserts:
       - failedTemplate:
           errorPattern: "rbacOnly=true runs no Radar here"
-        template: clusterrole.yaml
 
   - it: refuses an inline Cloud token, which Helm would keep in the release record
+    templates:
+      - validate.yaml
     set:
       cloud.token: rhc_dummy
     asserts:
       - failedTemplate:
           errorPattern: "rbacOnly=true runs no Radar here"
-        template: clusterrole.yaml
 
   - it: renders no self-upgrade Role, since no Radar Deployment runs here
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - serviceaccount.yaml
+      - cloud-rbac.yaml
+      - cloud-enrollment.yaml
+      - deployment.yaml
+      - service.yaml
+      - pvc.yaml
+      - ingress.yaml
+      - httproute.yaml
+      - operator-settings.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       rbac.selfUpgrade: true
     asserts:
@@ -107,23 +180,27 @@ tests:
         template: selfupgrade-rolebinding.yaml
 
   - it: refuses rbac.create=false, which would install nothing
+    templates:
+      - validate.yaml
     set:
       rbac.create: false
       cloud.defaultRbac.create: false
     asserts:
       - failedTemplate:
           errorMessage: "rbacOnly=true installs only Radar's RBAC, but rbac.create=false renders none of it. Set rbac.create=true."
-        template: clusterrole.yaml
 
   - it: still refuses an empty rbac.namespaces, which would bind cluster-wide
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: []
     asserts:
       - failedTemplate:
           errorMessage: "rbac.namespaces is empty, so it names no namespace for Radar. List at least one namespace, or remove rbac.namespaces to give Radar cluster-wide access."
-        template: clusterrole.yaml
 
   - it: still refuses Radar's own namespace in rbac.namespaces
+    templates:
+      - validate.yaml
     release:
       namespace: radar
     set:
@@ -131,13 +208,13 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "rbac.namespaces must not include Radar's own namespace radar when auth or Radar Cloud is on: people with access there could use Radar's ServiceAccount, which can impersonate anyone. Install Radar in a namespace of its own."
-        template: clusterrole.yaml
 
   - it: still refuses nodeOps with rbac.namespaces
+    templates:
+      - validate.yaml
     set:
       rbac.namespaces: [apps]
       cloud.defaultRbac.nodeOps: true
     asserts:
       - failedTemplate:
           errorMessage: "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false."
-        template: clusterrole.yaml

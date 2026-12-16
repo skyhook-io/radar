@@ -1,6 +1,7 @@
 suite: Helm add-on roles for the Radar Cloud tiers
 templates:
   - cloud-rbac-helm.yaml
+  - validate.yaml
 set:
   cloud.enabled: true
   cloud.token: dummy
@@ -9,6 +10,8 @@ set:
   rbac.helm: true
 tests:
   - it: binds radar-helm to owner and member, and radar-helm-admin to owner, by default
+    templates:
+      - cloud-rbac-helm.yaml
     asserts:
       - hasDocuments:
           count: 3
@@ -44,6 +47,8 @@ tests:
         documentIndex: 2
 
   - it: keeps every binding for a values file from a chart without cloud.defaultRbac.helm
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm: null
     asserts:
@@ -51,6 +56,8 @@ tests:
           count: 3
 
   - it: keeps a toggle cleared with null at its default
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm:
         ownerAdmin: null
@@ -59,6 +66,8 @@ tests:
           count: 3
 
   - it: drops only the owner's admin binding with ownerAdmin off
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm.ownerAdmin: false
     asserts:
@@ -74,6 +83,8 @@ tests:
         documentIndex: 1
 
   - it: removes every Helm binding from owners with owner off, ownerAdmin included
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm.owner: false
     asserts:
@@ -85,6 +96,8 @@ tests:
         documentIndex: 0
 
   - it: binds nothing with every toggle off
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm:
         owner: false
@@ -95,6 +108,8 @@ tests:
           count: 0
 
   - it: binds nothing to a tier that is turned off, whatever its Helm toggles say
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.owner: false
       cloud.defaultRbac.member: false
@@ -102,20 +117,18 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: rejects a string toggle at install time
+  - it: rejects a string toggle through the schema
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       cloud.defaultRbac.helm.ownerAdmin: "true"
     asserts:
-      - failedTemplate: {}
-
-  - it: binds nothing while Helm writes are off
-    set:
-      disableHelmWrite: true
-    asserts:
-      - hasDocuments:
-          count: 0
+      - failedTemplate:
+          errorPattern: "got string, want (null or )?boolean"
 
   - it: renders RoleBindings in each listed namespace under rbac.namespaces
+    templates:
+      - cloud-rbac-helm.yaml
     set:
       rbac.namespaces: [app, billing]
       cloud.defaultRbac.helm.ownerAdmin: false

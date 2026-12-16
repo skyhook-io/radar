@@ -708,7 +708,7 @@ func composeConnectError(directAddr string, directErr, pfErr error) string {
 	}
 	msg := fmt.Sprintf("direct connection to %s (%s) failed (%v); port-forward fallback failed: %v", hubbleRelayService, directAddr, directErr, pfErr)
 	if isForbiddenPortForward(pfErr) {
-		msg += " — grant Radar port-forward permission (Helm: rbac.portForward=true)"
+		msg += " — grant Radar port-forward permission (Helm: rbac.portForward=true, which the chart withholds in user-token mode)"
 		if errors.Is(directErr, errDirectUnreachable) {
 			msg += ", or allow network traffic from Radar's namespace to hubble-relay so the direct connection works"
 		}

@@ -224,6 +224,16 @@ Two things still hold on a shared listener without authentication:
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 
+**Before turning sign-in off**, or disconnecting a release from Radar Cloud,
+check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
+Radar acts as its ServiceAccount, and `rbac.helm: true` then gives that account
+create, change and delete on every resource, while `rbac.podExec: true` lets it
+open a shell in any pod. Turn them off first unless everyone on that network
+should have that access. Disconnecting Radar Cloud while keeping `auth.mode: proxy`
+keeps sign-in only if your own auth proxy is then the only path to Radar: Radar
+accepts the user headers from any client that reaches it (see
+[Proxy Mode](#proxy-mode)).
+
 The browser request guard also covers `/metrics` and `/debug/pprof/*`. It refuses
 `Sec-Fetch-Site: cross-site` and `same-site`. Headerless requests still pass that
 guard, including browser requests over plain HTTP to non-localhost addresses;
@@ -459,8 +469,8 @@ Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `
 
 **Helm-specific bindings (when `rbac.helm=true`).** Helm's pre-flight existence check needs cluster-scoped reads/writes that the K8s built-in `admin`/`edit`/`view` ClusterRoles don't grant. The chart emits two add-on ClusterRoles, split by trust tier:
 
-- `radar-helm` — create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Bound to `radar:owner` AND `radar:member`. Deleting a CRD deletes every object of that kind; deleting a Namespace deletes everything in it.
-- `radar-helm-admin` — the same verbs on RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. The chart binds it to `radar:owner` only. It has no `bind` or `escalate` verb, so Kubernetes still refuses an RBAC write that grants permissions the writer doesn't hold. But a mutating webhook can rewrite Pods as they are created, kube-system workloads too unless the provider protects them, and validating webhook and policy writes can remove those admission controls, so with `rbac.helm` on, treat owners as cluster administrators.
+- `radar-helm` — create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Bound to `radar:owner` and `radar:member` unless `cloud.defaultRbac.helm.owner` or `.member` is `false`, or that tier's own binding is off (`cloud.defaultRbac.owner` or `.member`). Deleting a CRD deletes every object of that kind; deleting a Namespace deletes everything in it.
+- `radar-helm-admin` — the same verbs on RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. The chart binds it to `radar:owner` only, unless `cloud.defaultRbac.helm.ownerAdmin` or `.owner` is `false`, or `cloud.defaultRbac.owner` is. It has no `bind` or `escalate` verb, so Kubernetes still refuses an RBAC write that grants permissions the writer doesn't hold. But a mutating webhook can rewrite Pods as they are created, kube-system workloads too unless the provider protects them, and validating webhook and policy writes can remove those admission controls, so with `rbac.helm` on, treat owners as cluster administrators.
 
 Without `rbac.namespaces`, the default `admin`/`edit` bindings already let owners and members run Pods as, or impersonate, any ServiceAccount in any namespace, including Radar's own, whose ServiceAccount can impersonate any user or group. The owner/member split is not a security boundary on its own.
 
@@ -489,7 +499,7 @@ without a token can only read and receive an unavailable action result.
 **Requirements:**
 
 - Radar Cloud mode (`cloud.enabled: true`), with `cloud.defaultRbac.create=false`. With the default bindings, the API server would apply them to any token whose IdP groups are named `radar:owner`, `radar:member` or `radar:viewer`.
-- A verified tunnel: `wss://` with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
+- A verified tunnel: `wss://` (`ws://` only to a loopback address) with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
 - API servers that accept the token the control plane relays: the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`.
 - A non-empty `--oidc-groups-prefix` on the API servers. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
 
@@ -502,7 +512,7 @@ without a token can only read and receive an unavailable action result.
 **Other effects:**
 
 - The `radar:*` role groups only gate Radar's own settings. Radar never uses them when it checks Kubernetes permissions.
-- The chart drops the ServiceAccount's `pods/exec` and `pods/portforward` grants, since shells and port-forwards run on each person's token. Integrations that fall back to a ServiceAccount port-forward (Hubble, OpenCost) only work over their in-cluster Service.
+- The chart drops the ServiceAccount's `pods/exec` and `pods/portforward` grants: shells run on each person's token. Integrations that fall back to a ServiceAccount port-forward (Hubble, Calico Goldmane) only work over their in-cluster Service.
 
 Customer-facing documentation for Radar Cloud lives on [radarhq.io](https://radarhq.io). The authoritative reference for the Cloud-mode chart values is the comment block in [`deploy/helm/radar/values.yaml`](../deploy/helm/radar/values.yaml) under `cloud:`.
 
