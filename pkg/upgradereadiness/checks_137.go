@@ -118,6 +118,7 @@ func scanRemovedFeatureGates(input *Input, crosses137, crosses138 bool) Check {
 	check := Check{ID: "removed-feature-gates", Category: "Component configuration", Title: title, Status: CheckPassed, Summary: "No incompatible feature-gate settings were found in readable component configuration.", Scope: scope, AppliesFrom: appliesFrom, References: references}
 	controlPlaneManaged := managedControlPlane(input)
 	managedNodeFinding := false
+	eksNodeadmDRASkipped := 0
 	controlPlaneEvidenceUnavailable := false
 	evidenceByNode := make(map[string]NodeRuntimeEvidence, len(input.NodeRuntimeEvidence))
 	for _, evidence := range input.NodeRuntimeEvidence {
@@ -141,33 +142,48 @@ func scanRemovedFeatureGates(input *Input, crosses137, crosses138 bool) Check {
 				missingNodes++
 				continue
 			}
+			managedNode := controlPlaneManaged || isManagedProviderNode(node)
 			for rawName, enabled := range evidence.FeatureGates {
 				name := canonicalFeatureGateName(rawName)
 				if rule, isRemoved := removed[name]; isRemoved {
+					// AWS EKS Amazon Linux 2023 nodeadm enables DynamicResourceAllocation=true
+					// by default on 1.33-1.37 AMIs and drops it in 1.38; suppress it rather than
+					// raising false findings on every stock EKS node.
+					if name == "DynamicResourceAllocation" && enabled && isEKSNodeadmDRABootstrapDefault(node) {
+						eksNodeadmDRASkipped++
+						continue
+					}
 					impact := fmt.Sprintf("Kubelet %s no longer recognizes this feature gate and can reject the configuration during startup.", rule.release)
 					if name == "PreventStaticPodAPIReferences" && !enabled {
 						impact = "Kubelet 1.37 removes this gate and the opt-out that allowed static Pods to reference API objects; the node configuration will be rejected and any dependent static Pod cannot start."
 					}
+					level := LevelBlocker
 					remediation := "Remove " + rawName + " from the kubelet feature-gates configuration before upgrading this node."
-					if controlPlaneManaged {
+					if managedNode {
+						level = LevelWarning
 						managedNodeFinding = true
-						remediation = "If this setting comes from node-pool or bootstrap configuration, remove " + rawName + ". Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image no longer emits it."
+						remediation = "Check custom kubelet, node-pool, or bootstrap configuration and remove " + rawName + " if you set it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image no longer emits it."
 					}
-					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: impact, Remediation: remediation, References: append([]Reference(nil), rule.references...)})
+					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: level, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: impact, Remediation: remediation, References: append([]Reference(nil), rule.references...)})
 					continue
 				}
 				rule, isLocked := locked[name]
 				if !isLocked || enabled == rule.defaultValue {
 					continue
 				}
+				level := LevelBlocker
 				remediation := fmt.Sprintf("Set %s=%t or remove the explicit setting before upgrading this node.", rawName, rule.defaultValue)
-				if controlPlaneManaged {
+				if managedNode {
+					level = LevelWarning
 					managedNodeFinding = true
-					remediation = fmt.Sprintf("If this setting comes from node-pool or bootstrap configuration, set %s=%t or remove it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image uses the locked default.", rawName, rule.defaultValue)
+					remediation = fmt.Sprintf("Check custom kubelet, node-pool, or bootstrap configuration and set %s=%t or remove it if you set it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image uses the locked default.", rawName, rule.defaultValue)
 				}
-				check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: fmt.Sprintf("Kubernetes %s locks this kubelet feature gate to %t and rejects a different configured value during startup.", rule.release, rule.defaultValue), Remediation: remediation, References: append([]Reference(nil), rule.references...)})
+				check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: level, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: fmt.Sprintf("Kubernetes %s locks this kubelet feature gate to %t and rejects a different configured value during startup.", rule.release, rule.defaultValue), Remediation: remediation, References: append([]Reference(nil), rule.references...)})
 			}
 		}
+	}
+	if eksNodeadmDRASkipped > 0 {
+		check.EvidenceNote = appendCaveat(check.EvidenceNote, fmt.Sprintf("Skipped kubeletconfig.featureGates.DynamicResourceAllocation=true on %d EKS Amazon Linux 2023 %s: AWS nodeadm enables this gate by default on 1.33–1.37 AMIs and drops it in 1.38. If you set DynamicResourceAllocation explicitly in custom kubelet or NodeConfig overrides, remove it before upgrading nodes.", eksNodeadmDRASkipped, plural(eksNodeadmDRASkipped, "node", "nodes")))
 	}
 	if managedNodeFinding {
 		check.EvidenceNote = appendCaveat(check.EvidenceNote, "On managed Kubernetes, configz does not reveal whether kubelet feature gates come from operator-controlled node settings or a provider-owned node image.")
@@ -264,9 +280,61 @@ func scanRemovedFeatureGates(input *Input, crosses137, crosses138 bool) Check {
 		}
 	}
 	if len(check.Findings) > 0 {
-		check.Summary = fmt.Sprintf("%d incompatible feature-gate %s must be fixed before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		blockers := 0
+		for _, finding := range check.Findings {
+			if finding.Level == LevelBlocker {
+				blockers++
+			}
+		}
+		if blockers > 0 {
+			check.Summary = fmt.Sprintf("%d incompatible feature-gate %s must be fixed before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		} else {
+			check.Summary = fmt.Sprintf("%d kubelet feature-gate %s found on managed nodes; verify whether any come from custom kubelet configuration before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		}
 	}
 	return check
+}
+
+func isManagedProviderNode(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	labels := node.GetLabels()
+	for _, key := range []string{
+		"cloud.google.com/gke-nodepool",
+		"cloud.google.com/gke-os-distribution",
+		"eks.amazonaws.com/nodegroup",
+		"eks.amazonaws.com/capacityType",
+	} {
+		if _, ok := labels[key]; ok {
+			return true
+		}
+	}
+	for label := range labels {
+		if strings.HasPrefix(label, "kubernetes.azure.com/") {
+			return true
+		}
+	}
+	kv := strings.ToLower(node.Status.NodeInfo.KubeletVersion)
+	return strings.Contains(kv, "-eks-") || strings.Contains(kv, "-gke.")
+}
+
+// isEKSNodeadmDRABootstrapDefault matches AWS EKS Amazon Linux 2023 nodes on
+// 1.33-1.37 where awslabs/amazon-eks-ami nodeadm writes DynamicResourceAllocation=true
+// into kubelet config by default and stops doing so in 1.38.
+func isEKSNodeadmDRABootstrapDefault(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	kv := strings.ToLower(node.Status.NodeInfo.KubeletVersion)
+	if !strings.Contains(kv, "-eks-") {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(node.Status.NodeInfo.OSImage), "amazon linux 2023") {
+		return false
+	}
+	v, err := parseMinor(node.Status.NodeInfo.KubeletVersion)
+	return err == nil && v.Major() == 1 && v.Minor() >= 33 && v.Minor() <= 37
 }
 
 func isControlPlaneContainer(name string) bool {

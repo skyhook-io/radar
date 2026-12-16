@@ -301,8 +301,8 @@ func TestManagedControlPlaneScopeDoesNotBecomeUnknown137(t *testing.T) {
 
 			input.NodeRuntimeEvidence[0].FeatureGates["SidecarContainers"] = true
 			featureGates = checkByID(t, scan137(t, input), "removed-feature-gates")
-			if featureGates.Status != CheckBlocked || len(featureGates.Findings) != 1 || featureGates.Caveat != "" || !strings.Contains(featureGates.EvidenceNote, "provider manages the control plane") || !strings.Contains(featureGates.EvidenceNote, "does not reveal") || !strings.Contains(featureGates.Findings[0].Remediation, "provider-supported") {
-				t.Fatalf("managed control plane with kubelet blocker = %+v, want blocker with provider boundary", featureGates)
+			if featureGates.Status != CheckWarning || len(featureGates.Findings) != 1 || featureGates.Findings[0].Level != LevelWarning || featureGates.Caveat != "" || !strings.Contains(featureGates.EvidenceNote, "provider manages the control plane") || !strings.Contains(featureGates.EvidenceNote, "does not reveal") || !strings.Contains(featureGates.Findings[0].Remediation, "provider-supported") {
+				t.Fatalf("managed control plane with kubelet warning = %+v, want warning with provider boundary", featureGates)
 			}
 		})
 	}

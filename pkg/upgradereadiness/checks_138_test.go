@@ -714,3 +714,71 @@ func TestPodLevelInitContainerLimits138(t *testing.T) {
 		}
 	})
 }
+
+func TestRemovedFeatureGates138ManagedAndEKSNodeadm(t *testing.T) {
+	t.Run("EKS AL2023 nodeadm DynamicResourceAllocation=true is suppressed with info note", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			labels map[string]string
+		}{
+			{"managed nodegroup", map[string]string{"eks.amazonaws.com/nodegroup": "system-pool"}},
+			{"karpenter AL2023 without nodegroup label", map[string]string{"karpenter.sh/nodepool": "core"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				input := completeInput137()
+				input.Pods = nil
+				input.Nodes[0].Labels = tc.labels
+				input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.37.1-eks-9adbfea"
+				input.Nodes[0].Status.NodeInfo.OSImage = "Amazon Linux 2023.12.20261118"
+				input.NodeRuntimeEvidence[0].FeatureGates["DynamicResourceAllocation"] = true
+
+				check := checkByID(t, scan138(t, input), "removed-feature-gates")
+				if len(check.Findings) != 0 {
+					t.Fatalf("EKS AL2023 nodeadm DRA=true should produce no findings, got %+v", check.Findings)
+				}
+				if !strings.Contains(check.EvidenceNote, "nodeadm") || !strings.Contains(check.EvidenceNote, "DynamicResourceAllocation=true") {
+					t.Fatalf("expected nodeadm EvidenceNote, got %q", check.EvidenceNote)
+				}
+			})
+		}
+	})
+
+	t.Run("EKS AL2023 with DynamicResourceAllocation=false or other removed gate warns", func(t *testing.T) {
+		input := completeInput137()
+		input.Pods = nil
+		input.Nodes[0].Labels = map[string]string{"eks.amazonaws.com/nodegroup": "system-pool"}
+		input.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.37.1-eks-9adbfea"
+		input.Nodes[0].Status.NodeInfo.OSImage = "Amazon Linux 2023.12.20261118"
+		input.NodeRuntimeEvidence[0].FeatureGates["DynamicResourceAllocation"] = false
+		input.NodeRuntimeEvidence[0].FeatureGates["NodeSwap"] = true
+
+		check := checkByID(t, scan138(t, input), "removed-feature-gates")
+		if check.Status != CheckWarning || len(check.Findings) != 2 {
+			t.Fatalf("managed EKS custom gates = %+v, want warning with 2 findings", check)
+		}
+		for _, f := range check.Findings {
+			if f.Level != LevelWarning {
+				t.Fatalf("finding %s level = %s, want warning", f.Title, f.Level)
+			}
+		}
+	})
+
+	t.Run("GKE node with removed gate warns while self-managed node blocks", func(t *testing.T) {
+		gke := completeInput137()
+		gke.Pods = nil
+		gke.Nodes[0].Labels = map[string]string{"cloud.google.com/gke-nodepool": "default-pool"}
+		gke.Nodes[0].Status.NodeInfo.KubeletVersion = "v1.37.1-gke.100"
+		gke.NodeRuntimeEvidence[0].FeatureGates["DynamicResourceAllocation"] = true
+		gkeCheck := checkByID(t, scan138(t, gke), "removed-feature-gates")
+		if gkeCheck.Status != CheckWarning || len(gkeCheck.Findings) != 1 || gkeCheck.Findings[0].Level != LevelWarning {
+			t.Fatalf("GKE check = %+v, want warning", gkeCheck)
+		}
+
+		self := completeInput137()
+		self.NodeRuntimeEvidence[0].FeatureGates["DynamicResourceAllocation"] = true
+		selfCheck := checkByID(t, scan138(t, self), "removed-feature-gates")
+		if selfCheck.Status != CheckBlocked || len(selfCheck.Findings) != 1 || selfCheck.Findings[0].Level != LevelBlocker {
+			t.Fatalf("self-managed check = %+v, want blocker", selfCheck)
+		}
+	})
+}
