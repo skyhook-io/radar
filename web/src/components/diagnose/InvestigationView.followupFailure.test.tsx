@@ -179,7 +179,7 @@ it.each(["stopped", "error"] as const)(
   async (status) => {
     const run = {
       ...EXAMPLE_INVESTIGATION_RUN,
-      agent: "hub",
+      agent: status === "stopped" ? "hub" : "local",
       id: "cut-short",
       updatedAt: "2026-12-01T10:30:00Z",
     };
@@ -208,12 +208,17 @@ it.each(["stopped", "error"] as const)(
 it("uses the hosted turn claim for a replayed follow-up without event timestamps", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-01T10:30:09Z"));
-  await mountStream({
+  const run = {
     ...EXAMPLE_INVESTIGATION_RUN,
     id: "hosted",
     agent: "hub",
-    status: "running",
     createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T10:00:05Z",
+  };
+  await mountStream({ ...run, status: "done" });
+  await mountStream({
+    ...run,
+    status: "running",
     updatedAt: "2026-12-01T10:30:00Z",
   });
   await act(async () => {
@@ -221,9 +226,20 @@ it("uses the hosted turn claim for a replayed follow-up without event timestamps
     stream.onEvent({ type: "turn" });
     stream.onEvent({ type: "done" });
     stream.onEvent({ type: "turn", question: "Check again" });
+    stream.onEvent({ type: "thinking", token: "Looking for events." });
     stream.onEvent({ type: "replay_complete" });
   });
   expect(container.textContent).toContain("9s elapsed");
+  expect(container.textContent).not.toContain("Reasoning…");
+  expect(container.textContent).toContain("Waiting for an update…");
+  await act(async () => {
+    vi.advanceTimersByTime(20_000);
+    stream.onReplayStart?.();
+    stream.onEvent({ type: "replay_complete" });
+    vi.advanceTimersByTime(11_000);
+  });
+  expect(container.textContent?.match(/No update for 31s/g)).toHaveLength(2);
+  expect(container.textContent).toContain("40s elapsed");
 });
 
 it("keeps the turn and silence clocks through refresh and reconnect, then resets only on new activity", async () => {

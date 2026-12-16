@@ -147,12 +147,14 @@ export function prettyTool(tool: string): string {
 export function investigationRunningLabel({
   lastTool,
   reasoning,
+  untimed,
   calls,
   quietFor,
   elapsedSeconds,
 }: {
   lastTool?: { tool?: string; status?: string; summary?: string };
   reasoning?: boolean;
+  untimed?: boolean;
   calls: number;
   quietFor: number;
   elapsedSeconds: number;
@@ -162,23 +164,25 @@ export function investigationRunningLabel({
       ? `No update for ${formatDuration(quietFor, true)}`
       : undefined;
   const recent = quietFor < 8000;
-  let current = "Investigating";
-  if (lastTool?.tool && lastTool.status === "running") {
-    current = describeToolCall(lastTool.tool, lastTool.summary);
+  let current = "Investigating…";
+  if (quiet) {
+    current = lastTool?.tool
+      ? `${quiet} · ${lastTool.status === "running" ? "Waiting for" : "Last call was"} ${prettyTool(lastTool.tool)}`
+      : quiet;
+  } else if (untimed) {
+    current = "Waiting for an update…";
+  } else if (lastTool?.tool && lastTool.status === "running") {
+    current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
   } else if (reasoning && recent) {
-    current = "Reasoning";
-  } else if (lastTool?.tool) {
-    current = recent
-      ? describeToolCall(lastTool.tool, lastTool.summary)
-      : "Waiting for an update";
+    current = "Reasoning…";
+  } else if (lastTool?.tool && recent) {
+    current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
+  } else if (lastTool?.tool || reasoning) {
+    current = "Waiting for an update…";
   }
   return {
-    quiet,
-    current: quiet
-      ? lastTool?.tool
-        ? `${quiet} · ${lastTool.status === "running" ? "Waiting for" : "Last call was"} ${prettyTool(lastTool.tool)}`
-        : quiet
-      : `${current}…`,
+    quiet: quiet ?? (untimed ? current : undefined),
+    current,
     meta: [
       calls > 0 ? `${calls} ${calls === 1 ? "call" : "calls"}` : undefined,
       elapsedSeconds >= 2

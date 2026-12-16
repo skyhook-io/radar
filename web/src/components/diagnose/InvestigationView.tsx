@@ -538,6 +538,7 @@ export function InvestigationView({
   summaryRef.current = run;
   const serverOffsetMs = useRef(0);
   const lastProgressAt = useRef<number | undefined>(undefined);
+  const observedAt = useRef(0);
   const updateTurns = (fn: (prev: Turn[]) => Turn[]) => {
     if (!replayCompleteRef.current) {
       replayTurnsRef.current = fn(replayTurnsRef.current);
@@ -685,9 +686,13 @@ export function InvestigationView({
           ev.type === "thinking"
         ) {
           lastProgressAt.current = eventTime;
+          // A replay from an untimed stream only tells us how long this
+          // tab has seen no further activity. An empty reconnect adds none.
+          if (eventTime === undefined) observedAt.current = Date.now();
         }
         switch (ev.type) {
-          case "turn":
+          case "turn": {
+            const summary = summaryRef.current;
             flushReveal(live); // close out the prior turn's reasoning before the new one
             setRequestPending(false);
             if (ev.explainAssessment) setExplanationRequest(null);
@@ -718,9 +723,9 @@ export function InvestigationView({
                 startedAtMs:
                   eventTime ??
                   (!prev.length
-                    ? Date.parse(run.createdAt)
-                    : run.agent === "hub" && run.status === "running"
-                      ? Date.parse(run.updatedAt)
+                    ? Date.parse(summary.createdAt)
+                    : summary.agent === "hub" && summary.status === "running"
+                      ? Date.parse(summary.updatedAt)
                       : undefined),
                 question: ev.question,
                 actor: ev.actor,
@@ -734,6 +739,7 @@ export function InvestigationView({
               },
             ]);
             break;
+          }
           case "phase":
             // Startup phases only feed the pending status line; a replayed
             // finished turn is not running, so nothing shows for it.
@@ -849,7 +855,7 @@ export function InvestigationView({
             // A later turn may have started after the summary was fetched.
             const coveredBySummary =
               lastProgressAt.current === undefined
-                ? replay.length === 1 && summary.agent === "hub"
+                ? replay.length === 1
                 : lastProgressAt.current <= Date.parse(summary.updatedAt);
             if (
               (summary.status === "error" || summary.status === "stopped") &&
@@ -872,7 +878,10 @@ export function InvestigationView({
               );
             }
             // A terminal event can arrive in the replay suffix on a peer.
-            if (turnsRef.current.at(-1)?.status === "running" && !streamInFlightRef.current)
+            if (
+              turnsRef.current.at(-1)?.status === "running" &&
+              !streamInFlightRef.current
+            )
               refreshRuns();
             turnsRef.current = replayTurnsRef.current;
             setTurns(replayTurnsRef.current);
@@ -1920,10 +1929,12 @@ export function InvestigationView({
     turnRunning && lastTurn.startedAtMs
       ? Math.max(0, Math.floor((now - lastTurn.startedAtMs) / 1000))
       : 0;
-  const quietFor =
-    turnRunning && lastProgressAt.current
-      ? Math.max(0, now - lastProgressAt.current)
-      : 0;
+  const quietFor = Math.max(
+    0,
+    lastProgressAt.current === undefined
+      ? Date.now() - observedAt.current
+      : now - lastProgressAt.current,
+  );
   const calls = turnRunning
     ? lastTurn.timeline.filter((item) => item.kind === "tool")
     : [];
@@ -1935,7 +1946,8 @@ export function InvestigationView({
         .find((call) => call.status === "running") ?? calls.at(-1),
     reasoning: lastTurn?.timeline.at(-1)?.kind === "thinking",
     calls: calls.length,
-    quietFor,
+    untimed: lastProgressAt.current === undefined,
+    quietFor: turnRunning ? quietFor : 0,
     elapsedSeconds,
   });
   const showSidePanes = maximized;
