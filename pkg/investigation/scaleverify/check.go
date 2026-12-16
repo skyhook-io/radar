@@ -37,8 +37,8 @@ func (v *Check) Instruction() string {
 	return fmt.Sprintf("\nThe scale requested %d replicas. Call wait_for with condition=rollout, name=%q, namespace=%q, kind=%q, group=%q, uid=%q and timeout_seconds=45. "+
 		"If still waiting, retry once within the turn budget. Then read the same target with get_resource(include=identity). Cite both results in the verdict. "+
 		"A healthy assessment also requires a separate current citation (role=symptom) that addresses the original problem. "+
-		"Use named workload logs after %s, a complete unfiltered issues list for its namespace or a Prometheus query with numeric samples and exact namespace and workload (or lowercase kind) label matchers on each selector. "+
-		"Successful lines alone cannot rule out errors in filtered logs. Use a current query without end, offset or @. The last evaluation must follow the scale. A rate window may include earlier traffic. "+
+		"Use named workload logs without grep after %s, a complete unfiltered issues list for its namespace or a Prometheus query with numeric samples and exact namespace and workload (or lowercase kind) label matchers on each selector. "+
+		"Use a current query without end, offset or @. The last evaluation must follow the scale. A rate window may include earlier traffic. "+
 		"An empty metric result is not zero. If evidence is missing, report inconclusive.",
 		v.Replicas, v.Name, v.Namespace, v.Kind, v.Group, v.UID, v.Since.UTC().Format(time.RFC3339Nano))
 }
@@ -51,7 +51,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 	}
 	var args struct {
 		Name, Kind, Namespace, UID, Group, Condition, Query, End, Include string
-		Filter, Severity, View, Blocker, After                            string
+		Filter, Severity, View, Blocker, After, Grep                      string
 		Previous                                                          bool
 	}
 	if json.Unmarshal([]byte(arguments), &args) != nil {
@@ -164,7 +164,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 					Error string
 				}
 			}
-			if args.Namespace != v.Namespace || args.Name != v.Name || args.Previous ||
+			if args.Namespace != v.Namespace || args.Name != v.Name || args.Previous || args.Grep != "" ||
 				json.Unmarshal([]byte(result), &bundle) != nil || len(bundle.Logs) == 0 {
 				return
 			}

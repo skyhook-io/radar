@@ -105,6 +105,7 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 		{"absent 5xx series", step("query_prometheus", metricArgs, `{"seriesCount":0,"series":[]}`), false, false, false},
 		{"partial metrics", step("query_prometheus", metricArgs, `{"partial":true,`+zeroScaleMetric[1:]), false, false, false},
 		{"missing latest sample", step("query_prometheus", metricArgs, `{"seriesCount":1,"series":[{"dataPoints":[{"value":1},{"value":null}]}]}`), false, false, false},
+		{"success-only grep", step("get_workload_logs", `{"namespace":"shop","name":"checkout","grep":"200"}`, logs.result), false, false, false},
 		{"only pre-scale logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["2026-05-28T20:24:59Z GET / 200"]}}]}`), false, false, false},
 		{"undated logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["GET / 200"]}}]}`), false, false, false},
 		{"empty current logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":[]}}]}`), false, false, false},
