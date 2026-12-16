@@ -1117,7 +1117,7 @@ export function ResourceRendererDispatch({
           : clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')
       )}>
         {/* Kind-specific content - delegates to modular renderers */}
-        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
+        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} relationships={relationships} />}
         {['deployments', 'statefulsets', 'daemonsets'].includes(kind) && (
           <WorkloadComp
             kind={kind}

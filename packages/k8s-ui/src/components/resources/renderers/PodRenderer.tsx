@@ -3,6 +3,8 @@ import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, Circle
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
+import type { ResourceRef } from '../../../types'
+import type { ContainerRequests } from '../../../utils/vpa'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
 import { getPodResizeConditions, hasResourceRequirementsDiff } from '../../../utils/pod-resize'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
@@ -131,6 +133,9 @@ interface PodRendererProps {
    * didn't wire the fetch (Permissions section is omitted). Null means the
    * fetch failed; the section renders an inline error.
    */
+  /** The recommendation of the VPA that targets this Pod's owner, per
+   *  container. Undefined when the host didn't look or found none. */
+  vpaRecommendation?: { vpa: ResourceRef; targets: ContainerRequests }
   rbacData?: RBACSubjectResponse | null
   rbacLoading?: boolean
   rbacError?: Error | null
@@ -351,6 +356,7 @@ export function PodRenderer({
   environmentLoading,
   environmentError,
   onRevealEnvironment,
+  vpaRecommendation,
   rbacData,
   rbacLoading,
   rbacError,
@@ -1102,7 +1108,8 @@ export function PodRenderer({
                       ))}
                     </div>
                   )}
-                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (() => {
+                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage || vpaRecommendation?.targets[container.name]) && (() => {
+                    const vpaTarget = vpaRecommendation?.targets[container.name]
                     const containerAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
                     return (
                       <div className="mt-2 space-y-1.5">
@@ -1130,6 +1137,17 @@ export function PodRenderer({
                               <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Lim' : 'Lim'}</span>
                               {formatResources(container.resources.limits)}
                             </span>
+                          )}
+                          {vpaTarget && vpaRecommendation && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate?.(vpaRecommendation.vpa)}
+                              title={`Target recommended by VerticalPodAutoscaler ${vpaRecommendation.vpa.name}`}
+                              className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary hover:bg-theme-hover"
+                            >
+                              <span className="text-theme-text-tertiary">VPA</span>
+                              {formatResources(vpaTarget)}
+                            </button>
                           )}
                         </div>
                         {containerAppliedDiffers && (
