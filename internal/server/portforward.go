@@ -14,13 +14,17 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/portforward"
+	"k8s.io/klog/v2"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -51,13 +55,30 @@ type PortForwardSession struct {
 	stopCh      chan struct{}
 	restConfig  *rest.Config         // impersonated or shared config
 	k8sClient   kubernetes.Interface // impersonated or shared client
+	conn        *k8s.Connection      // the admitted connection, whose cache reports Pod changes
+	podUID      types.UID            // the forwarded Pod's incarnation; a same-name replacement is another Pod
 }
 
 const (
 	defaultPortForwardBackoffInitial = 1 * time.Second
 	defaultPortForwardBackoffMax     = 30 * time.Second
 	portForwardErrBufLimit           = 4096
+	// An API server that is starting up answers forbidden until its
+	// authorizer is ready, so a denial ends a reconnecting forward only once
+	// it repeats.
+	portForwardMaxDenials = 3
+	// A Service forward keeps reconnecting through refused connections this
+	// long, so a replacement Pod whose app is still starting can come up.
+	defaultPortForwardRefusalWindow = 60 * time.Second
+	// The cluster client has no request timeout, so a reconnect lookup through
+	// a proxy that never answers would otherwise stall the forward for good.
+	portForwardLookupTimeout = 15 * time.Second
+	// Neither port-forward upgrade path bounds the wait for the upgrade
+	// response, so an attempt that isn't ready by then is abandoned.
+	defaultPortForwardReadyTimeout = 30 * time.Second
 )
+
+var errPortForwardReadyTimeout = errors.New("timed out waiting for the port-forward connection")
 
 type portForwardRunner func(ctx context.Context, session PortForwardSession, stopCh <-chan struct{}, readyCh chan struct{}, errOut io.Writer) error
 
@@ -70,6 +91,8 @@ type PortForwardManager struct {
 	subscribePodChanges func(k8s.ResourceObserver) func()
 	backoffInitial      time.Duration
 	backoffMax          time.Duration
+	refusalWindow       time.Duration
+	readyTimeout        time.Duration
 }
 
 func newPortForwardManager() *PortForwardManager {
@@ -213,7 +236,10 @@ func (m *PortForwardManager) finishStart(sessionID string) (*PortForwardSession,
 		return nil, errors.New(session.Error)
 	}
 
-	session.Status = "running"
+	// The tunnel may already have dropped and moved on to reconnecting.
+	if session.Status == "starting" {
+		session.Status = "running"
+	}
 	response := *session
 	return &response, nil
 }
@@ -275,6 +301,7 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 	podName := req.PodName
 	podPort := req.PodPort
 	scheme := ""
+	var podUID types.UID
 	servicePort := 0
 	serviceResolved := false
 	if req.ServiceName != "" && podName == "" {
@@ -284,7 +311,8 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		servicePort = req.PodPort
-		podName = foundPod
+		podName = foundPod.Name
+		podUID = foundPod.UID
 		podPort = containerPort
 		scheme = svcScheme
 		serviceResolved = true
@@ -293,12 +321,13 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 	// Validate that the pod actually exposes this port (skip for service-resolved ports
 	// since the service spec is authoritative and containers may not declare ports)
 	if !serviceResolved {
-		podScheme, err := validatePodPort(r.Context(), client, req.Namespace, podName, podPort)
+		podScheme, uid, err := validatePodPort(r.Context(), client, req.Namespace, podName, podPort)
 		if err != nil {
 			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		scheme = podScheme
+		podUID = uid
 	}
 
 	// Find available local port if not specified
@@ -343,6 +372,8 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		stopCh:        stopCh,
 		restConfig:    config,
 		k8sClient:     client,
+		conn:          admission.Connection(),
+		podUID:        podUID,
 	}
 	sessionID, registered := s.portForwards.register(session, admission)
 	if registered {
@@ -399,6 +430,20 @@ func (m *PortForwardManager) maxBackoff() time.Duration {
 	return defaultPortForwardBackoffMax
 }
 
+func (m *PortForwardManager) refusalLimit() time.Duration {
+	if m.refusalWindow > 0 {
+		return m.refusalWindow
+	}
+	return defaultPortForwardRefusalWindow
+}
+
+func (m *PortForwardManager) readyWait() time.Duration {
+	if m.readyTimeout > 0 {
+		return m.readyTimeout
+	}
+	return defaultPortForwardReadyTimeout
+}
+
 func (m *PortForwardManager) isSessionStopped(session *PortForwardSession) bool {
 	m.mu.RLock()
 	stopped := session.Status == "stopped"
@@ -416,26 +461,44 @@ func (m *PortForwardManager) isSessionStopped(session *PortForwardSession) bool 
 	return false
 }
 
-func (m *PortForwardManager) subscribePod(namespace, podName string, podGoneCh chan<- string) func() {
+// subscribePod reports when the forward's Pod stops being usable. A Service
+// forward moves off a terminating Pod at once; a forward to a named Pod keeps
+// working through the grace period and ends only once the Pod is gone or exited.
+func (m *PortForwardManager) subscribePod(conn *k8s.Connection, namespace, podName string, podUID types.UID, endOnTerminating bool, podGoneCh chan<- string) func() {
 	subscribe := m.subscribePodChanges
 	if subscribe == nil {
-		cache := k8s.GetResourceCache()
+		if conn == nil {
+			return func() {}
+		}
+		cache := conn.ResourceCache()
 		if cache == nil {
 			return func() {}
 		}
 		subscribe = cache.SubscribeObservedChanges
 	}
-	return subscribe(func(_ kubernetes.Interface, change k8s.ResourceChange, obj, _ any) {
+	return subscribe(func(_ kubernetes.Interface, change k8s.ResourceChange, obj, oldObj any) {
 		if change.Kind != "Pod" || change.Namespace != namespace || change.Name != podName {
 			return
 		}
 		var reason string
-		switch change.Operation {
-		case "delete":
-			reason = fmt.Sprintf("Pod %s was deleted", podName)
-		case "update":
-			if pod, ok := obj.(*corev1.Pod); ok {
-				reason = podUnavailableReason(pod)
+		if podUID != "" && change.UID != "" && change.UID != string(podUID) {
+			// A late event for an earlier Pod of the same name (a recreated
+			// StatefulSet Pod) must not end the forward to its replacement.
+			// But after a watch gap the informer can report the forwarded
+			// Pod's deletion and its recreation as one update to the new Pod.
+			old, ok := oldObj.(*corev1.Pod)
+			if change.Operation != "update" || !ok || old.UID != podUID {
+				return
+			}
+			reason = fmt.Sprintf("Pod %s was replaced", podName)
+		} else {
+			switch change.Operation {
+			case "delete":
+				reason = fmt.Sprintf("Pod %s was deleted", podName)
+			case "update":
+				if pod, ok := obj.(*corev1.Pod); ok {
+					reason = podUnavailableReason(pod, endOnTerminating)
+				}
 			}
 		}
 		if reason == "" {
@@ -448,11 +511,11 @@ func (m *PortForwardManager) subscribePod(namespace, podName string, podGoneCh c
 	})
 }
 
-func podUnavailableReason(pod *corev1.Pod) string {
+func podUnavailableReason(pod *corev1.Pod, includeTerminating bool) string {
 	if pod == nil {
 		return ""
 	}
-	if pod.DeletionTimestamp != nil {
+	if includeTerminating && pod.DeletionTimestamp != nil {
 		return fmt.Sprintf("Pod %s is terminating", pod.Name)
 	}
 	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
@@ -465,12 +528,27 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 	hasEstablished := false
 	backoff := m.initialBackoff()
 	maxBackoff := m.maxBackoff()
+	denials := 0
+	var refusedSince time.Time
 
 	for {
+		attemptStart := time.Now()
 		established, podGoneReason, attemptErr, stderrLine := m.runAttempt(ctx, session, hasEstablished)
 		if established {
 			hasEstablished = true
 			backoff = m.initialBackoff()
+			denials = 0
+		}
+		if isDeniedTunnelError(attemptErr) {
+			denials++
+		}
+		// A run of refusals starts at the first one, or anew after a tunnel
+		// that stayed up longer than the window; any other ending clears it.
+		refused := attemptErr != nil && podPortRefused(stderrLine)
+		if !refused {
+			refusedSince = time.Time{}
+		} else if refusedSince.IsZero() || time.Since(attemptStart) > m.refusalLimit() {
+			refusedSince = time.Now()
 		}
 
 		if ctx.Err() != nil || m.isSessionStopped(session) {
@@ -496,7 +574,8 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 		serviceName := session.ServiceName
 		sessionID := session.ID
 		namespace := session.Namespace
-		if !hasEstablished || serviceName == "" {
+		if !hasEstablished || serviceName == "" || isLocalBindError(attemptErr) || denials >= portForwardMaxDenials ||
+			(refused && time.Since(refusedSince) >= m.refusalLimit()) {
 			session.Status = "error"
 			session.Error = cause
 			m.mu.Unlock()
@@ -518,7 +597,7 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 			backoff = min(backoff*2, maxBackoff)
 		}
 
-		if !m.reconnectService(ctx, session, client, namespace, serviceName, servicePort, &backoff, maxBackoff) {
+		if !m.reconnectService(ctx, session, client, namespace, serviceName, servicePort, &backoff, maxBackoff, &denials) {
 			return
 		}
 	}
@@ -532,6 +611,7 @@ func (m *PortForwardManager) reconnectService(
 	servicePort int,
 	backoff *time.Duration,
 	maxBackoff time.Duration,
+	denials *int,
 ) bool {
 	for {
 		timer := time.NewTimer(*backoff)
@@ -545,14 +625,17 @@ func (m *PortForwardManager) reconnectService(
 			return false
 		}
 
-		newPod, newPort, newScheme, err := findPodForService(ctx, client, namespace, serviceName, servicePort)
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, portForwardLookupTimeout)
+		newPod, newPort, newScheme, err := findPodForService(lookupCtx, client, namespace, serviceName, servicePort)
+		cancelLookup()
 		if err == nil {
 			m.mu.Lock()
 			if session.Status == "stopped" {
 				m.mu.Unlock()
 				return false
 			}
-			session.PodName = newPod
+			session.PodName = newPod.Name
+			session.podUID = newPod.UID
 			session.PodPort = newPort
 			session.Scheme = newScheme
 			m.mu.Unlock()
@@ -563,7 +646,10 @@ func (m *PortForwardManager) reconnectService(
 			return false
 		}
 
-		if isPermanentReconnectError(err) {
+		if isDeniedError(err) {
+			*denials++
+		}
+		if isPermanentReconnectError(err) || *denials >= portForwardMaxDenials {
 			errMsg := fmt.Sprintf("Cannot reconnect service %s: %v", serviceName, err)
 			m.mu.Lock()
 			if session.Status != "stopped" {
@@ -589,8 +675,40 @@ func (m *PortForwardManager) reconnectService(
 	}
 }
 
+// permanentServiceError marks a Service that can no longer be forwarded to
+// as configured (no selector, or the forwarded port is gone), as opposed to
+// one that just has no serving Pod yet.
+type permanentServiceError struct{ error }
+
+func (e permanentServiceError) Unwrap() error { return e.error }
+
 func isPermanentReconnectError(err error) bool {
-	return apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)
+	var serviceErr permanentServiceError
+	return apierrors.IsNotFound(err) || errors.As(err, &serviceErr)
+}
+
+func isDeniedError(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)
+}
+
+// client-go returns tunnel failures as plain strings, so the two below match
+// its wording.
+
+// isLocalBindError reports that the local port can't be bound again, most
+// likely because another program took it during the reconnect gap.
+func isLocalBindError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unable to listen on any of the requested ports")
+}
+
+// isDeniedTunnelError reports that the API server refused the port-forward
+// upgrade.
+func isDeniedTunnelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "error upgrading connection") &&
+		(strings.Contains(msg, "forbidden") || strings.Contains(msg, "unauthorized"))
 }
 
 func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwardSession, reconnecting bool) (bool, string, error, string) {
@@ -610,7 +728,7 @@ func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwar
 	defer stopAttempt()
 
 	podGoneCh := make(chan string, 1)
-	unsubscribe := m.subscribePod(snap.Namespace, snap.PodName, podGoneCh)
+	unsubscribe := m.subscribePod(snap.conn, snap.Namespace, snap.PodName, snap.podUID, snap.ServiceName != "", podGoneCh)
 	defer unsubscribe()
 
 	errBuf := newPFTailBuffer(portForwardErrBufLimit)
@@ -620,6 +738,9 @@ func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwar
 	go func() {
 		errCh <- m.forwardRunner()(attemptCtx, snap, attemptStopCh, readyCh, errBuf)
 	}()
+
+	readyTimer := time.NewTimer(m.readyWait())
+	defer readyTimer.Stop()
 
 	// Waiting for errCh after stopAttempt ensures client-go closes the local
 	// TCP listener before a reconnect attempt tries to rebind the same port.
@@ -638,12 +759,18 @@ func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwar
 			log.Printf("Port forward %s: %s:%d -> %s/%s:%d",
 				snap.ID, snap.ListenAddress, snap.LocalPort, snap.Namespace, snap.PodName, snap.PodPort)
 		}
+	case <-readyTimer.C:
+		stopAttempt()
+		<-errCh
+		return isClosed(readyCh), "", errPortForwardReadyTimeout, errBuf.Detail()
+	// Readiness can arrive together with the Pod event or the tunnel's end;
+	// the tunnel was still established then.
 	case reason := <-podGoneCh:
 		stopAttempt()
 		<-errCh
-		return false, reason, nil, errBuf.LastLine()
+		return isClosed(readyCh), reason, nil, errBuf.Detail()
 	case err := <-errCh:
-		return false, "", err, errBuf.LastLine()
+		return isClosed(readyCh), "", err, errBuf.Detail()
 	case <-session.stopCh:
 		stopAttempt()
 		<-errCh
@@ -658,9 +785,9 @@ func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwar
 	case reason := <-podGoneCh:
 		stopAttempt()
 		<-errCh
-		return true, reason, nil, errBuf.LastLine()
+		return true, reason, nil, errBuf.Detail()
 	case err := <-errCh:
-		return true, "", err, errBuf.LastLine()
+		return true, "", err, errBuf.Detail()
 	case <-session.stopCh:
 		stopAttempt()
 		<-errCh
@@ -669,6 +796,15 @@ func (m *PortForwardManager) runAttempt(ctx context.Context, session *PortForwar
 		stopAttempt()
 		<-errCh
 		return true, "", nil, ""
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -690,12 +826,36 @@ func defaultRunPortForward(ctx context.Context, session PortForwardSession, stop
 	ports := []string{fmt.Sprintf("%d:%d", session.LocalPort, session.PodPort)}
 	addresses := []string{session.ListenAddress}
 
-	pf, err := portforward.NewOnAddresses(dialer, addresses, ports, stopCh, readyCh, io.Discard, errOut)
+	// client-go reports a forwarding error from the Pod (such as a refused
+	// connection) through its logger, not errOut, and then closes the tunnel.
+	logCtx := klog.NewContext(wait.ContextForChannel(stopCh), logr.New(forwardErrorSink{w: errOut}))
+	pf, err := portforward.NewOnAddressesWithContext(logCtx, dialer, addresses, ports, readyCh, io.Discard, errOut)
 	if err != nil {
 		return fmt.Errorf("failed to create port forwarder: %w", err)
 	}
 
 	return pf.ForwardPorts()
+}
+
+// forwardErrorSink writes client-go's port-forward errors to the attempt's
+// buffer, one line each, and to Radar's log.
+type forwardErrorSink struct{ w io.Writer }
+
+func (forwardErrorSink) Init(logr.RuntimeInfo)            {}
+func (forwardErrorSink) Enabled(int) bool                 { return false }
+func (forwardErrorSink) Info(int, string, ...any)         {}
+func (s forwardErrorSink) WithValues(...any) logr.LogSink { return s }
+func (s forwardErrorSink) WithName(string) logr.LogSink   { return s }
+func (s forwardErrorSink) Error(err error, msg string, _ ...any) {
+	line := strings.ReplaceAll(fmt.Sprintf("%s: %v", msg, err), "\n", " ")
+	fmt.Fprintln(s.w, line)
+	log.Printf("[portforward] %s", line)
+}
+
+// podPortRefused reports that the Pod refused the forwarded connection: the
+// app isn't listening on that port, which reconnecting won't fix.
+func podPortRefused(stderrLine string) bool {
+	return strings.Contains(strings.ToLower(stderrLine), "connection refused")
 }
 
 func (m *PortForwardManager) describeTunnelError(ctx context.Context, session *PortForwardSession, err error, stderrLine string) string {
@@ -714,7 +874,7 @@ func (m *PortForwardManager) describeTunnelError(ctx context.Context, session *P
 			return fmt.Sprintf("Pod %s was deleted", podName)
 		}
 		if getErr == nil {
-			if reason := podUnavailableReason(pod); reason != "" {
+			if reason := podUnavailableReason(pod, true); reason != "" {
 				return reason
 			}
 		}
@@ -726,10 +886,15 @@ func (m *PortForwardManager) describeTunnelError(ctx context.Context, session *P
 func formatPortForwardError(podName string, podPort int, err error, stderrLine string) string {
 	errMsg := err.Error()
 	detail := strings.TrimSpace(stderrLine)
-	combined := strings.ToLower(errMsg + " " + detail)
 
-	if strings.Contains(combined, "connection refused") {
-		return fmt.Sprintf("Connection refused on %s:%d (nothing listening on that port)", podName, podPort)
+	// Only the captured detail speaks for the Pod's port: a refusal in the
+	// error itself comes from the API server or a proxy.
+	if podPortRefused(detail) {
+		return fmt.Sprintf("Connection refused on port %d in pod %s (nothing listening on that port)", podPort, podName)
+	}
+
+	if strings.Contains(strings.ToLower(errMsg), "unable to listen on") && detail != "" {
+		return detail
 	}
 	if strings.Contains(strings.ToLower(errMsg), "lost connection") {
 		if detail != "" && !strings.EqualFold(detail, errMsg) {
@@ -744,9 +909,10 @@ func formatPortForwardError(podName string, podPort int, err error, stderrLine s
 }
 
 type pfTailBuffer struct {
-	mu    sync.Mutex
-	limit int
-	data  []byte
+	mu      sync.Mutex
+	limit   int
+	data    []byte
+	refusal string
 }
 
 func newPFTailBuffer(limit int) *pfTailBuffer {
@@ -756,11 +922,29 @@ func newPFTailBuffer(limit int) *pfTailBuffer {
 func (b *pfTailBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	for _, line := range strings.Split(string(p), "\n") {
+		if podPortRefused(line) {
+			b.refusal = strings.TrimSpace(line)
+		}
+	}
 	b.data = append(b.data, p...)
 	if len(b.data) > b.limit {
 		b.data = append([]byte(nil), b.data[len(b.data)-b.limit:]...)
 	}
 	return len(p), nil
+}
+
+// Detail is the line that explains how the attempt ended. A Pod refusal wins
+// over the last line: when it closes the tunnel, other connections open at the
+// time log their own errors after it.
+func (b *pfTailBuffer) Detail() string {
+	b.mu.Lock()
+	refusal := b.refusal
+	b.mu.Unlock()
+	if refusal != "" {
+		return refusal
+	}
+	return b.LastLine()
 }
 
 func (b *pfTailBuffer) LastLine() string {
@@ -787,19 +971,19 @@ func (b *pfTailBuffer) LastLine() string {
 //
 // Callers pass the impersonated client from getClientForRequest so the
 // service/pod reads are subject to the user's K8s RBAC.
-func findPodForService(ctx context.Context, client kubernetes.Interface, namespace, serviceName string, servicePort int) (string, int, string, error) {
+func findPodForService(ctx context.Context, client kubernetes.Interface, namespace, serviceName string, servicePort int) (*corev1.Pod, int, string, error) {
 	if client == nil {
-		return "", 0, "", fmt.Errorf("cluster client not available")
+		return nil, 0, "", fmt.Errorf("cluster client not available")
 	}
 
 	// Get service
 	svc, err := client.CoreV1().Services(namespace).Get(ctx, serviceName, metav1.GetOptions{})
 	if err != nil {
-		return "", 0, "", fmt.Errorf("failed to get service: %w", err)
+		return nil, 0, "", fmt.Errorf("failed to get service: %w", err)
 	}
 
 	if len(svc.Spec.Selector) == 0 {
-		return "", 0, "", fmt.Errorf("service has no selector")
+		return nil, 0, "", permanentServiceError{fmt.Errorf("service has no selector")}
 	}
 
 	// Find the matching service port entry
@@ -819,7 +1003,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		}
 	}
 	if !found {
-		return "", 0, "", fmt.Errorf("service does not expose port %d", servicePort)
+		return nil, 0, "", permanentServiceError{fmt.Errorf("service does not expose port %d", servicePort)}
 	}
 
 	// Find pods matching selector
@@ -827,28 +1011,28 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		LabelSelector: labels.Set(svc.Spec.Selector).String(),
 	})
 	if err != nil {
-		return "", 0, "", fmt.Errorf("failed to list pods: %w", err)
+		return nil, 0, "", fmt.Errorf("failed to list pods: %w", err)
 	}
 
 	if len(pods.Items) == 0 {
-		return "", 0, "", fmt.Errorf("no pods found matching selector")
+		return nil, 0, "", fmt.Errorf("no pods found matching selector")
 	}
 
 	// Headless services (ClusterIP=None) skip targetPort resolution (matches kubectl behavior)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
 		if serving := pfpkg.ServingPods(pods.Items); len(serving) > 0 {
-			return serving[0].Name, servicePort, scheme, nil
+			return serving[0], servicePort, scheme, nil
 		}
-		return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
+		return nil, 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 	}
 
 	if servicePortSpec.TargetPort.Type == intstr.String && servicePortSpec.TargetPort.StrVal != "" {
 		for _, pod := range pfpkg.ServingPods(pods.Items) {
 			if resolved, ok := k8score.ResolveServiceTargetPort(servicePortSpec, pod.Spec.Containers); ok {
-				return pod.Name, resolved, scheme, nil
+				return pod, resolved, scheme, nil
 			}
 		}
-		return "", 0, "", fmt.Errorf("no running pod found with named port %q (pods being deleted are skipped)", servicePortSpec.TargetPort.StrVal)
+		return nil, 0, "", fmt.Errorf("no running pod found with named port %q (pods being deleted are skipped)", servicePortSpec.TargetPort.StrVal)
 	}
 
 	containerPort, _ := k8score.ResolveServiceTargetPort(servicePortSpec, nil)
@@ -856,28 +1040,28 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	// The service spec is authoritative for the port, and containers can listen
 	// on ports without declaring them in the pod spec.
 	if serving := pfpkg.ServingPods(pods.Items); len(serving) > 0 {
-		return serving[0].Name, containerPort, scheme, nil
+		return serving[0], containerPort, scheme, nil
 	}
 
-	return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
+	return nil, 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 }
 
 // validatePodPort checks if the pod actually exposes the requested port and
 // returns the URL scheme inferred from the matching container port.
 // Uses the caller-supplied impersonated client so the pod read is subject
 // to the user's K8s RBAC.
-func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace, podName string, port int) (string, error) {
+func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace, podName string, port int) (string, types.UID, error) {
 	if client == nil {
-		return "", fmt.Errorf("cluster client not available")
+		return "", "", fmt.Errorf("cluster client not available")
 	}
 
 	pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
-		return "", fmt.Errorf("failed to get pod: %w", err)
+		return "", "", fmt.Errorf("failed to get pod: %w", err)
 	}
 
 	if pod.Status.Phase != corev1.PodRunning {
-		return "", fmt.Errorf("pod is not running (status: %s)", pod.Status.Phase)
+		return "", "", fmt.Errorf("pod is not running (status: %s)", pod.Status.Phase)
 	}
 
 	scheme, ok := podPortScheme(pod, port)
@@ -890,12 +1074,12 @@ func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace
 			}
 		}
 		if len(availablePorts) == 0 {
-			return "", fmt.Errorf("pod does not expose any ports")
+			return "", "", fmt.Errorf("pod does not expose any ports")
 		}
-		return "", fmt.Errorf("pod does not expose port %d. Available ports: %s", port, strings.Join(availablePorts, ", "))
+		return "", "", fmt.Errorf("pod does not expose port %d. Available ports: %s", port, strings.Join(availablePorts, ", "))
 	}
 
-	return scheme, nil
+	return scheme, pod.UID, nil
 }
 
 // podPortScheme finds the container port matching `port` and returns the
