@@ -318,7 +318,7 @@ per-release source updates and values previews. Without authentication it also
 blocks global repository/OCI changes and index refresh. Signed-in global source
 management continues, but adding a repository bound to a release is refused. The
 Cloud installation flow is unaffected. In the chart, set
-`extraArgs: ["--disable-helm-write"]`.
+`disableHelmWrite: true`, which also refuses `rbac.helm: true`.
 
 ### Upgrade
 

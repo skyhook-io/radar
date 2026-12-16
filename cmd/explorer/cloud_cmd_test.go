@@ -163,6 +163,9 @@ func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
 	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
 		t.Fatalf("default off = %q, want it to name the release setting", got)
 	}
+	if got := selfUpgradePlan(true, "rbac.create: false"); !strings.HasPrefix(got, "not granted by the chart") || strings.Contains(got, "disabled") {
+		t.Fatalf("rbac.create false plan = %q, want it not to claim self-upgrade is disabled", got)
+	}
 	if got := selfUpgradePlan(true, ""); got != "disabled by --no-self-upgrade" {
 		t.Fatalf("explicit off = %q", got)
 	}

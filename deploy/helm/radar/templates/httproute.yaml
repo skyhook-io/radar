@@ -1,11 +1,5 @@
 {{- if not .Values.rbacOnly }}
 {{- if .Values.httpRoute.enabled -}}
-{{- if .Values.ingress.enabled -}}
-{{- fail "Enable only ONE of ingress.enabled or httpRoute.enabled, not both." -}}
-{{- end -}}
-{{- if not .Values.httpRoute.parentRefs -}}
-{{- fail "httpRoute.enabled=true requires at least one httpRoute.parentRefs entry (the Gateway to attach to)." -}}
-{{- end -}}
 {{- $fullName := include "radar.fullname" . -}}
 {{- $svcPort := .Values.service.port -}}
 {{- $labels := mergeOverwrite (include "radar.labels" . | fromYaml) .Values.httpRoute.labels -}}

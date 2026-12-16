@@ -120,7 +120,7 @@ tests:
   # their release values, which is why the recipe still sets it to false.
   - it: refuses an earlier install command's rbac.secrets with no Secret access, as the recipe says
     templates:
-      - clusterrole.yaml
+      - validate.yaml
     set:
       rbac.secrets: true
       rbac.secretAccess: none
@@ -131,7 +131,7 @@ tests:
 
   - it: refuses the install command's rbac.helm with Helm writes off, as the recipe says
     templates:
-      - clusterrole.yaml
+      - validate.yaml
     set:
       disableHelmWrite: true
     asserts:

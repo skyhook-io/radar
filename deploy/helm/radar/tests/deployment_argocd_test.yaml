@@ -1,8 +1,11 @@
 suite: Argo CD env provisioning
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: renders no Argo CD env by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -16,6 +19,8 @@ tests:
           any: true
 
   - it: inline token renders RADAR_ARGOCD_TOKEN with a literal value
+    templates:
+      - deployment.yaml
     set:
       argocd:
         token: argo_deadbeef
@@ -27,6 +32,8 @@ tests:
             value: argo_deadbeef
 
   - it: existingSecret renders a secretKeyRef and never a literal token value
+    templates:
+      - deployment.yaml
     set:
       argocd:
         existingSecret: my-argo-token
@@ -49,6 +56,8 @@ tests:
           any: true
 
   - it: url and insecureTls ride along only with a token
+    templates:
+      - deployment.yaml
     set:
       argocd:
         token: argo_deadbeef
@@ -67,6 +76,8 @@ tests:
             value: "true"
 
   - it: url without a token renders nothing (a URL alone can't authenticate)
+    templates:
+      - deployment.yaml
     set:
       argocd:
         url: https://argocd.example.com
@@ -84,6 +95,8 @@ tests:
           any: true
 
   - it: never renders the Argo CD token into container args
+    templates:
+      - deployment.yaml
     set:
       argocd:
         token: argo_deadbeef
@@ -97,6 +110,8 @@ tests:
           content: https://argocd.example.com
 
   - it: rejects setting both token and existingSecret
+    templates:
+      - validate.yaml
     set:
       argocd:
         token: argo_deadbeef
