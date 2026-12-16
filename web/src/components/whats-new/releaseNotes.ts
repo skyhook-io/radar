@@ -96,7 +96,7 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         id: 'kubernetes-1-38',
         icon: CircleArrowUp,
         title: 'Ready for Kubernetes 1.38',
-        description: "Upgrade impact checks 1.38's removed feature gates and init-container limits; Recreate rollouts show progress.",
+        description: "Upgrade impact checks 1.38's feature gates and init-container limits; StatefulSets show Recreate progress.",
         importance: 6,
         path: '/checks/upgrade',
         cta: 'Open Upgrade impact',
