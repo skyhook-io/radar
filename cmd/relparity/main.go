@@ -325,14 +325,14 @@ func main() {
 			}
 			if fetched, ok := k8s.OwnershipObservation(s.obj); ok {
 				owner, _ := meta.Accessor(s.obj)
-				k8s.AnswerOwnership(rel, fetched, owner, access)
+				k8s.AnswerOwnership(k8s.Current(), rel, fetched, owner, access)
 			}
 			return measuredAnswer{rel: rel}
 		}
 	}
 	afterAnswer := func(access func(*ownership.Catalog) ownership.Access) func(subject) measuredAnswer {
 		return func(s subject) measuredAnswer {
-			rel, coverage, _ := k8s.AnswerRelationships(cache, s.obj, access, access)
+			rel, coverage, _ := k8s.AnswerRelationships(k8s.Current(), cache, s.obj, access, access)
 			if rel == nil {
 				log.Fatalf("family answer unavailable for %s", s.ref.Key())
 			}

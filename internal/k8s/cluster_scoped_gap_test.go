@@ -47,7 +47,7 @@ func TestNodeDrawerChecksDontGrowWithUncollectedClusterKinds(t *testing.T) {
 		t.Cleanup(func() { ownershipSource = previous })
 		n := 0
 		access := func(*ownership.Catalog) ownership.Access { return namespaceUser{&n} }
-		rel, _, _ := AnswerRelationships(&ResourceCache{ResourceCache: core}, node, access, access)
+		rel, _, _ := AnswerRelationships(Current(), &ResourceCache{ResourceCache: core}, node, access, access)
 		if rel == nil || rel.Ownership == nil {
 			t.Fatalf("no answer: %+v", rel)
 		}

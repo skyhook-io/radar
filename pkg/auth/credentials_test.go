@@ -35,3 +35,22 @@ func TestIsSystemIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestIsBackgroundUsername(t *testing.T) {
+	for _, tc := range []struct {
+		user string
+		want bool
+	}{
+		{"radar:system:hub-timeline-puller", true},
+		{"radar:system:", true},
+		{"radar:ai:org_1", true},
+		{"radar:ai:", true},
+		{"alice@example.com", false},
+		{"system:serviceaccount:default:default", false},
+		{"", false},
+	} {
+		if got := IsBackgroundUsername(tc.user); got != tc.want {
+			t.Errorf("IsBackgroundUsername(%q) = %v, want %v", tc.user, got, tc.want)
+		}
+	}
+}

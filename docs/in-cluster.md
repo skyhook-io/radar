@@ -14,6 +14,10 @@ Choose the path that matches what you are trying to do:
 
 ## Quick Start
 
+To check the chart's signature before it runs in your cluster, use
+[Install from OCI and verify the signature](#install-from-oci-and-verify-the-signature)
+instead.
+
 ```bash
 helm repo add skyhook https://skyhook-io.github.io/helm-charts
 helm repo update skyhook
@@ -23,8 +27,40 @@ helm upgrade --install radar skyhook/radar -n radar --create-namespace
 Access via port-forward:
 ```bash
 kubectl port-forward svc/radar 9280:9280 -n radar
-open http://localhost:9280
 ```
+
+Then open http://localhost:9280 in your browser.
+
+## Install from OCI and verify the signature
+
+Install from Radar's OCI registry when you want to confirm, before the chart
+runs in your cluster, that it is the chart Skyhook's release pipeline published
+and that nobody changed it.
+
+- Only OCI charts are signed, from chart version 1.20.3. The `helm repo add`
+  repository above is unsigned.
+- A valid signature proves who published the chart and that it is unchanged. It
+  does not mean the chart is safe to run.
+- You need Helm 3.8 or later and
+  [Cosign 3.1.4 or later](https://docs.sigstore.dev/cosign/system_config/installation/).
+  There is no key to download: GitHub issues the signing certificate during the
+  release, and Cosign checks it against the identity in the command.
+
+Set `VERSION` to the chart version you want (1.20.3 or later;
+`helm show chart oci://ghcr.io/skyhook-io/charts/radar` shows the latest).
+Check the signature, then install that same version. Run the install only if
+`cosign verify` succeeds:
+
+```bash
+VERSION="CHART_VERSION"
+cosign verify "ghcr.io/skyhook-io/charts/radar:${VERSION}" \
+  --certificate-identity https://github.com/skyhook-io/helm-charts/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+helm upgrade --install radar oci://ghcr.io/skyhook-io/charts/radar \
+  --version "$VERSION" -n radar --create-namespace
+```
+
+To use your values file, add `-f values.yaml` to the install command.
 
 ## Installation settings
 
@@ -37,6 +73,7 @@ scaling workloads still follow their existing permissions.
 | Setting | Helm values |
 |---|---|
 | Prometheus-compatible backend | `traffic.prometheusUrl`, `traffic.prometheusHeadersFromEnv` plus Secret-backed `env` entries |
+| Agent Substrate API | `substrate.api.enabled`, `substrate.api.endpoint`, `substrate.api.serverName`, `substrate.api.caConfigMap`, `substrate.api.atespaces` (sign-in and caller token-mint access required) |
 | Argo CD API | `argocd.url`, `argocd.existingSecret`, `argocd.insecureTls` |
 | Cost data | `cost.source`, `cost.kubecost.url`, `cost.kubecost.clusterId`, `cost.kubecost.existingSecret`, `cost.currency` |
 | Audit policy | `audit.ignoredNamespaces`, `audit.disabledChecks` |
@@ -270,6 +307,11 @@ ingress forwarding the original `Host`: a controller that rewrites it to the
 Service name or an IP bypasses this check. See
 [HTTP Listener](configuration.md#http-listener).
 
+An ingress host left empty routes requests for any hostname. Add the hostname
+people open Radar at to `allowedHosts`; opening it by IP address needs no
+entry. `kubectl get ingress radar -n radar` shows the ingress controller's
+address. On EKS that is usually a load balancer hostname, which needs an entry.
+
 ### Subpath Ingress (No Strip-Prefix)
 
 If your ingress forwards `/radar/...` to the Radar service as `/radar/...`, set `basePath` to the same prefix:
@@ -332,6 +374,13 @@ wire up.
 
 ### With ingress basic authentication
 
+Radar's own authentication stays off (`auth.mode: none`), so everyone who
+passes the ingress password gets the permissions of Radar's ServiceAccount.
+Serve the ingress over HTTPS, as the `tls` block below does (see [With TLS](#with-tls-https) for the certificate), so the password isn't sent in clear text, and make
+sure people can reach Radar only through it: the password doesn't protect the
+Service or the Pod. For per-user permissions, set up
+[authentication](authentication.md).
+
 1. **Create the auth secret:**
    ```bash
    # Install htpasswd if needed: brew install httpd (macOS) or apt install apache2-utils (Linux)
@@ -362,6 +411,10 @@ wire up.
          paths:
            - path: /
              pathType: Prefix
+     tls:
+       - secretName: radar-tls
+         hosts:
+           - radar.your-domain.com
    ```
 
 3. **Deploy:**
@@ -424,16 +477,16 @@ Some features require additional permissions. Most are disabled by default for s
 
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
-| Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list |
-| Terminal | `rbac.podExec: true` | `false` | Shell access to pods |
-| Port Forward | `rbac.portForward: true` | `false` | Port forwarding to pods/services. Also the traffic-source fallback (Hubble/Caretta): Radar dials the relay/metrics Service directly first, so this is only needed when a NetworkPolicy or routing blocks that direct path |
+| Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list without auth or Radar Cloud. With either, `rbac.secretAccess` decides Radar's Secret read instead |
+| Terminal | `rbac.podExec: true` | `false` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
+| Port Forward | `rbac.portForward: true` | `false` | Radar's own tunnels to services it reads. Running in a pod, Radar tunnels only to Hubble and Calico Goldmane, when a NetworkPolicy or routing blocks their Service; Prometheus, Argo CD, Kubecost, Caretta and Agent Substrate need a reachable Service or a configured address. People can't port-forward through Radar running in a pod |
 | Logs | `rbac.podLogs: true` | `true` | View pod logs |
-| Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; auto-enables secrets). When auth or cloud is on, also emits a split helm add-on: `radar-helm` (CRDs/storage/PDBs/namespaces, bound to owner+member) and `radar-helm-admin` (RBAC/webhooks/APIServices, owner-only) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
-| RBAC view | `rbac.viewRBAC: true` | `false` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings in the resource browser. Off by default: cache-served reads bypass per-user RBAC, so granting this exposes the cluster's authorization graph to every authenticated Radar user |
+| Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; with `rbac.secretAccess: auto` also turns on Secret read). When auth or cloud is on, the ServiceAccount gets no write grant; instead the chart emits `radar-helm` (cluster-wide writes on CRDs, storage, PriorityClasses, RuntimeClasses, PDBs and Namespaces; Radar Cloud binds it to owner and member) and `radar-helm-admin` (writes on RBAC objects, webhooks and APIServices; owner only, which makes owners effectively cluster administrators) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
+| RBAC view | `rbac.viewRBAC: true` | `false` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings and CertificateSigningRequests in the resource browser without auth. Off by default: without auth, granting this exposes the cluster's authorization graph to anyone who can reach Radar. With auth or Radar Cloud it is granted anyway, and each person sees what their own RBAC allows |
 | Webhooks view | `rbac.viewWebhooks: true` | `false` | Show admission webhook configurations. Off by default because they expose the cluster's admission-control posture; auto-enabled when auth or cloud mode enforces each user's own RBAC |
 | Admission policies view | `rbac.viewAdmissionPolicies: true` | `false` | Show native validating and mutating admission policies and bindings. Off by default because they expose admission-control coverage and gaps; auto-enabled when auth or cloud mode enforces each user's own RBAC |
-| Node runtime evidence | `rbac.viewNodeRuntime: true` | `false` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Enable only for a trusted no-auth audience; authenticated users need this permission on their own Kubernetes identity |
-| Traffic TLS | `rbac.traffic: true` | `true` | Read Hubble relay TLS certs for Cilium traffic observation |
+| Node runtime evidence | `rbac.viewNodeRuntime: true` | `false` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Enable only for a trusted no-auth audience; authenticated users need this permission on their own Kubernetes identity. Refused with constrained impersonation, where kubelet evidence isn't collected |
+| Traffic TLS | `rbac.traffic: true` | `true` | Read the client certificates for Hubble Relay (Cilium) and Calico Goldmane: Secrets `hubble-relay-client-certs` and `whisker-backend-key-pair` only |
 
 Mutating admission policies use the version served by the cluster (v1, v1beta1 or v1alpha1). The policy drawer shows each CEL patch in order and links to its bindings. The binding narrows the policy’s matching rules. Authenticated users need their own cluster-scoped permissions to read these resources. The default Radar Cloud user tiers require an explicit grant for these two kinds.
 
@@ -445,9 +498,9 @@ Enable features as needed:
 # values.yaml
 rbac:
   secrets: false      # Keep disabled unless needed
-  podExec: true       # Enable terminal feature
+  podExec: true       # Enable terminal feature (without auth)
   podLogs: true       # Enable log viewer (default)
-  portForward: true   # Enable port forwarding
+  portForward: true   # Radar's own fallback tunnels to Hubble and Calico Goldmane
   helm: false         # Enable Helm write operations (broad permissions)
 ```
 
@@ -591,7 +644,7 @@ part of the deployment boundary.
 
 2. **RBAC scope**: The default ClusterRole grants cluster-wide read access. For namespace-restricted access, set `rbac.create: false` and create a custom Role/RoleBinding. Radar will gracefully adapt to the available permissions.
 
-3. **Privileged features**: Terminal (`podExec`) and port forwarding grant significant access. Only enable these in trusted environments or when using [per-user authentication](authentication.md).
+3. **Privileged features**: Terminal (`podExec`) gives Radar's ServiceAccount significant access, which everyone who reaches an unauthenticated Radar uses. Only enable it in trusted environments. With [per-user authentication](authentication.md), shells run with each person's own access, so `podExec` isn't needed. Port forwarding (`portForward`) lets Radar's ServiceAccount reach any pod's ports past NetworkPolicy; people can't port-forward through Radar running in a pod, but anyone holding Radar's ServiceAccount token can.
 
 4. **Network access**: Consider using NetworkPolicies to restrict which pods can reach Radar.
 
@@ -633,6 +686,8 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `basePath` | URL prefix Radar serves under, e.g. `/radar` for no-strip-prefix subpath ingress | `""` |
 | `mcp.enabled` | Enable MCP server for AI tools | `true` |
 | `mcp.oauth.enabled` | Enable MCP OAuth for single-replica standalone OIDC deployments | `false` |
+| `usageReporting.enabled` | Send anonymous daily usage stats ([what is sent](usage-stats.md)). Radar never asks in a cluster. Ignored when connected to Radar Cloud | unset (off) |
+| `hideCloudHints` | Hide Radar Cloud tips in the UI. The Radar Cloud button stays | `false` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters that fail to sync; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
 | `timeline.storage` | Event storage (memory/sqlite/postgres) | `memory` |
@@ -643,7 +698,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `timeline.postgres.existingSecret` | Name of a Secret holding the PostgreSQL DSN (required when `storage=postgres`) | `""` |
 | `timeline.postgres.secretKey` | Key within the Secret holding the DSN | `dsn` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` (Auto) |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for agent-only clusters | `""` (discover local) |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local port 9004 and may fall back to the named SAML/OIDC bypass port 9008 without a key; required for clusters running the FinOps Agent without a local Aggregator | `""` (discover local) |
 | `cost.kubecost.clusterId` | Cluster ID filter for a central Aggregator | `""` (detect literal `CLUSTER_ID`) |
 | `cost.kubecost.existingSecret` | Secret containing an optional Kubecost API key; setting it disables automatic port-9008 auth bypass | `""` |
 | `traffic.prometheusUrl` | Manual PromQL-compatible query URL (Prometheus, VictoriaMetrics, Thanos, Mimir). Required whenever headers are set | `""` (auto-discover) |
@@ -651,15 +706,15 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `persistence.enabled` | Enable PVC for SQLite storage | `false` |
 | `persistence.size` | PVC size | `1Gi` |
 | `rbac.podLogs` | Enable log viewer | `true` |
-| `rbac.podExec` | Enable terminal feature | `false` |
-| `rbac.portForward` | Enable port forwarding | `false` |
-| `rbac.secrets` | Show secrets in resource list | `false` |
+| `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; Radar doesn't use it with auth or Radar Cloud, but it still grants the exec outside user-token mode) | `false` |
+| `rbac.portForward` | Let Radar's ServiceAccount port-forward, for Radar's own fallback tunnels to services it reads | `false` |
+| `rbac.secrets` | Show secrets in resource list without auth or Radar Cloud (does nothing with either) | `false` |
 | `rbac.helm` | Enable Helm write operations | `false` |
 | `rbac.viewRBAC` | Show RBAC objects in resource browser | `false` |
 | `rbac.viewWebhooks` | Show admission webhook configurations | `false` |
 | `rbac.viewAdmissionPolicies` | Show native validating and mutating admission policies and bindings | `false` |
 | `rbac.viewNodeRuntime` | Inspect kubelet metrics and effective configuration for upgrade impact | `false` |
-| `rbac.traffic` | Read Hubble TLS certs | `true` |
+| `rbac.traffic` | Read the Hubble and Calico Goldmane client certificates | `true` |
 | `rbac.crdGroups.all` | `get/list/watch` on every API group and resource, including core Secrets; overrides per-group flags | `false` |
 
 **Response compression:** Radar gzip-compresses HTTP responses by default (streaming endpoints like SSE are excluded). The level defaults to `1` (best speed), since on large clusters peak response size coincides with peak CPU. Set the `RADAR_COMPRESS_LEVEL` environment variable (via the chart's pod `env`) to `0` to disable, or `2`-`9` to trade CPU for smaller bodies on bandwidth-bound deployments.

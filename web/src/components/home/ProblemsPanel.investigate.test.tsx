@@ -42,7 +42,7 @@ let root: Root
 let container: HTMLDivElement
 const onResourceClick = vi.fn()
 
-function render(rowIssue: Issue = issue, onNavigateToIssue?: (id: string) => void) {
+function render(rowIssue: Issue = issue, onNavigateToIssue?: (issue: Issue) => void) {
   act(() => {
     root.render(
       <ProblemsPanel
@@ -86,7 +86,7 @@ describe('Home Active Issues Investigate action', () => {
     const button = investigateButton()
     expect(button).toBeDefined()
     act(() => button!.click())
-    expect(diagnose.openInvestigation).toHaveBeenCalledWith(target)
+    expect(diagnose.openInvestigation).toHaveBeenCalledWith({ ...target, issueId: issue.id })
     expect(onResourceClick).not.toHaveBeenCalled()
   })
 
@@ -95,7 +95,7 @@ describe('Home Active Issues Investigate action', () => {
     render(issue, onNavigateToIssue)
     const row = buttons().find((b) => b.textContent?.includes('checkout'))
     act(() => row!.click())
-    expect(onNavigateToIssue).toHaveBeenCalledWith(issue.id)
+    expect(onNavigateToIssue).toHaveBeenCalledWith(issue)
     expect(onResourceClick).not.toHaveBeenCalled()
   })
 

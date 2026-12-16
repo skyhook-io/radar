@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/skyhook-io/radar/internal/loki"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 )
 
 // handleLokiStatus reports the Loki connection: whether it is configured and
@@ -13,10 +13,12 @@ import (
 // When Loki is configured but not connected, it starts a connection attempt
 // in the background (discovery may open a port-forward with Radar's
 // identity), at most once per cooldown after a failure, so polling never
-// becomes repeated discovery; the response is always the cached state. The address names the discovered Service, like the metrics status;
+// becomes repeated discovery; the response is always the cached state. The
+// address names the discovered Service, like the metrics status;
 // on a shared listener without auth that is visible to anyone who can reach
 // Radar, and a cross-site page is refused by requireSameOrigin.
 func (s *Server) handleLokiStatus(w http.ResponseWriter, r *http.Request) {
-	loki.Kick()
-	s.writeJSON(w, loki.CurrentStatus())
+	client := connectionruntime.Capture(r.Context()).Loki
+	client.Kick()
+	s.writeJSON(w, client.Status())
 }

@@ -301,8 +301,8 @@ func TestManagedControlPlaneScopeDoesNotBecomeUnknown137(t *testing.T) {
 
 			input.NodeRuntimeEvidence[0].FeatureGates["SidecarContainers"] = true
 			featureGates = checkByID(t, scan137(t, input), "removed-feature-gates")
-			if featureGates.Status != CheckBlocked || len(featureGates.Findings) != 1 || featureGates.Caveat != "" || !strings.Contains(featureGates.EvidenceNote, "provider manages the control plane") || !strings.Contains(featureGates.EvidenceNote, "does not reveal") || !strings.Contains(featureGates.Findings[0].Remediation, "provider-supported") {
-				t.Fatalf("managed control plane with kubelet blocker = %+v, want blocker with provider boundary", featureGates)
+			if featureGates.Status != CheckWarning || len(featureGates.Findings) != 1 || featureGates.Findings[0].Level != LevelWarning || featureGates.Caveat != "" || !strings.Contains(featureGates.EvidenceNote, "provider manages the control plane") || !strings.Contains(featureGates.EvidenceNote, "does not reveal") || !strings.Contains(featureGates.Findings[0].Remediation, "provider-supported") {
+				t.Fatalf("managed control plane with kubelet warning = %+v, want warning with provider boundary", featureGates)
 			}
 		})
 	}
@@ -907,7 +907,7 @@ func TestSELinuxMountTransition137(t *testing.T) {
 			if tc.wantTitle != "" && (len(check.Findings) != 1 || !strings.Contains(check.Findings[0].Title, tc.wantTitle)) {
 				t.Fatalf("findings = %+v, want title containing %q", check.Findings, tc.wantTitle)
 			}
-			if tc.wantStatus == CheckReview && (!strings.Contains(check.Caveat, "could not confirm") || !strings.Contains(check.Findings[0].Remediation, "Kubernetes 1.37 only")) {
+			if tc.wantStatus == CheckReview && (!strings.Contains(check.Caveat, "could not confirm") || !strings.Contains(check.Findings[0].Remediation, "SELinuxMount=false") || !strings.Contains(check.Findings[0].Remediation, "through Kubernetes 1.38")) {
 				t.Fatalf("conditional SELinux finding = %+v, want applicability caveat and interim opt-out", check)
 			}
 			if tc.wantStatus == CheckReview && !strings.Contains(check.Findings[0].Impact, "same SELinux-enforcing node") {
@@ -937,7 +937,7 @@ func TestSELinuxMountTransitionEvidenceBoundaries137(t *testing.T) {
 	if check.Status != CheckWarning || len(check.Findings) != 1 || check.Findings[0].Resource.Kind != "Node" {
 		t.Fatalf("positive kubelet metric = %+v, want node warning", check)
 	}
-	if !strings.Contains(check.Findings[0].Remediation, "selinux_warning_controller_selinux_volume_conflict") || !strings.Contains(check.Findings[0].Remediation, "Kubernetes 1.37 only") {
+	if !strings.Contains(check.Findings[0].Remediation, "selinux_warning_controller_selinux_volume_conflict") || !strings.Contains(check.Findings[0].Remediation, "SELinuxMount=false") || !strings.Contains(check.Findings[0].Remediation, "through Kubernetes 1.38") {
 		t.Fatalf("kubelet metric remediation = %q, want controller diagnostics and interim opt-out", check.Findings[0].Remediation)
 	}
 
@@ -1012,17 +1012,8 @@ func TestSELinuxMountExplicitOptOut137(t *testing.T) {
 	input := completeInput()
 	input.NodeRuntimeEvidence[0].FeatureGates["SELinuxMount"] = false
 	check := checkByID(t, scan137(t, input), "selinux-mount-transition")
-	if check.Status != CheckNotApplicable || !strings.Contains(check.Summary, "every readable Linux kubelet") || !strings.Contains(check.Summary, "1.38") || !strings.Contains(check.EvidenceNote, "configz") || check.Caveat != "" {
-		t.Fatalf("complete 1.37 opt-out = %+v, want not applicable with expiry", check)
-	}
-
-	input = selinuxSharedVolumeInput(t, nil, nil, "s0:c1,c2", "s0:c3,c4")
-	input.NodeRuntimeEvidence[0].FeatureGates["SELinuxMount"] = false
-	input.Nodes = append(input.Nodes, readyNode("node-b", "v1.35.7"))
-	input.NodeRuntimeEvidence = append(input.NodeRuntimeEvidence, NodeRuntimeEvidence{NodeName: "node-b", ConfigAvailable: true, FeatureGates: map[string]bool{}})
-	check = checkByID(t, scan137(t, input), "selinux-mount-transition")
-	if check.Status != CheckReview {
-		t.Fatalf("partial node opt-out = %+v, want structural review", check)
+	if check.Status != CheckNotApplicable || !strings.Contains(check.Summary, "every readable Linux kubelet") || !strings.Contains(check.Summary, "through Kubernetes 1.38") || strings.Contains(check.Summary, "1.37 only") || !strings.Contains(check.EvidenceNote, "configz") || check.Caveat != "" {
+		t.Fatalf("complete 1.37 opt-out = %+v, want not applicable with 1.38 opt-out note", check)
 	}
 
 	input = selinuxSharedVolumeInput(t, nil, nil, "s0:c1,c2", "s0:c3,c4")
@@ -1032,8 +1023,34 @@ func TestSELinuxMountExplicitOptOut137(t *testing.T) {
 		t.Fatal(err)
 	}
 	check = checkByID(t, result, "selinux-mount-transition")
-	if check.Status != CheckReview || len(check.Findings) != 1 || strings.Contains(check.Findings[0].Remediation, "For Kubernetes 1.37 only") || !strings.Contains(check.Findings[0].Remediation, "limited to a Kubernetes 1.37 target") {
-		t.Fatalf("1.37-only opt-out with a 1.38 target = %+v, want structural review", check)
+	if check.Status != CheckNotApplicable || len(check.Findings) != 0 || !strings.Contains(check.Summary, "through Kubernetes 1.38") {
+		t.Fatalf("complete 1.38 opt-out = %+v, want not applicable because SELinuxMount is unlocked in 1.38", check)
+	}
+
+	for _, target := range []string{"1.37", "1.38"} {
+		input = selinuxSharedVolumeInput(t, nil, nil, "s0:c1,c2", "s0:c3,c4")
+		input.NodeRuntimeEvidence[0].FeatureGates["SELinuxMount"] = false
+		input.Nodes = append(input.Nodes, readyNode("node-b", "v1.35.7"))
+		input.NodeRuntimeEvidence = append(input.NodeRuntimeEvidence, NodeRuntimeEvidence{NodeName: "node-b", ConfigAvailable: true, FeatureGates: map[string]bool{}})
+		result, err = Scan(input, "1.36", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check = checkByID(t, result, "selinux-mount-transition")
+		if check.Status != CheckReview || len(check.Findings) != 1 || !strings.Contains(check.Findings[0].Remediation, "SELinuxMount=false") || !strings.Contains(check.Findings[0].Remediation, "through Kubernetes 1.38") {
+			t.Fatalf("partial node opt-out (target %s) = %+v, want structural review with 1.38 opt-out remediation", target, check)
+		}
+	}
+
+	input = selinuxSharedVolumeInput(t, nil, nil, "s0:c1,c2", "s0:c3,c4")
+	input.NodeRuntimeEvidence[0].FeatureGates["SELinuxMount"] = false
+	result, err = Scan(input, "1.36", "1.39")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check = checkByID(t, result, "selinux-mount-transition")
+	if check.Status != CheckReview || len(check.Findings) != 1 || strings.Contains(check.Findings[0].Remediation, "SELinuxMount=false") || !strings.Contains(check.Findings[0].Remediation, "verified only through Kubernetes 1.38") {
+		t.Fatalf("unverified 1.39 target with opt-out = %+v, want structural review", check)
 	}
 }
 

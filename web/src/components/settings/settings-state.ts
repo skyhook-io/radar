@@ -6,20 +6,30 @@ export type SettingsSectionId =
   | 'loki'
   | 'cost'
   | 'argocd'
+  | 'substrate'
   | 'ai'
   | 'advanced'
   | 'privacy'
 
 export type IntegrationSectionId = 'prometheus' | 'loki' | 'cost' | 'argocd'
 // Tabs whose drafts save through their own form, not the startup footer.
-export type PendingSectionId = IntegrationSectionId | 'ai'
+export type PendingSectionId = IntegrationSectionId | 'substrate' | 'ai'
 
 export const pendingSectionLabels: Record<PendingSectionId, string> = {
-  prometheus: 'Metrics', loki: 'Logs', cost: 'Cost', argocd: 'Argo CD', ai: 'AI investigations',
+  prometheus: 'Metrics', loki: 'Logs', cost: 'Cost', argocd: 'Argo CD', substrate: 'Agent Substrate', ai: 'AI investigations',
+}
+
+/**
+ * Agent Substrate runs on few clusters, so its section shows only where it can
+ * matter: the cluster serves Substrate's API, a connection is still saved for
+ * this cluster (so it can be disconnected), or the form holds a draft.
+ */
+export function showsSubstrateSection(input: { supported: boolean; discovered: boolean; saved: boolean; dirty: boolean }): boolean {
+  return input.dirty || (input.supported && (input.discovered || input.saved))
 }
 
 export function pendingSections(dirty: Record<PendingSectionId, boolean>): PendingSectionId[] {
-  return (['prometheus', 'loki', 'cost', 'argocd', 'ai'] as const).filter(section => dirty[section])
+  return (['prometheus', 'loki', 'cost', 'argocd', 'substrate', 'ai'] as const).filter(section => dirty[section])
 }
 
 // AI preferences are open to every user, so an AI draft pending in another tab
@@ -64,9 +74,4 @@ export function prometheusHeadersFromRows(
     entries.push([key, row.value])
   }
   return entries.length ? Object.fromEntries(entries) : undefined
-}
-
-/** Queries whose answer depends on the saved integration connections. */
-export function isConnectionQuery(queryKey: readonly unknown[]): boolean {
-  return typeof queryKey[0] === 'string' && /^(prometheus|opencost|gitops|argo|loki)/.test(queryKey[0])
 }

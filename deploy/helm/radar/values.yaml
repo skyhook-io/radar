@@ -67,7 +67,9 @@ serviceAccount:
 # RBAC configuration
 rbac:
   # Radar reads its grants at startup, so changing any rbac value rolls the pod.
-  # Create ClusterRole and ClusterRoleBinding
+  # Create Radar's RBAC. false renders no Role, ClusterRole or binding of any
+  # kind, for Radar or for people: you supply them (docs/security-hardening.md).
+  # Requires cloud.defaultRbac.create=false and rbac.selfUpgrade=false.
   create: true
   # Additional rules to add to the ClusterRole
   additionalRules: []
@@ -87,26 +89,60 @@ rbac:
   # Enable these based on features you need:
 
   # Allow Helm write operations (install, upgrade, rollback, uninstall, apply values)
-  # No-auth installs: grants Radar's ServiceAccount create/update/patch/delete on all
-  # resource types, since Helm charts can create any kind of Kubernetes resource
-  # and Helm runs as that ServiceAccount there.
-  # Auth or cloud mode: Helm runs as the signed-in user, so the ServiceAccount gets no
-  # write grant; this only adds the Helm add-on roles for the Cloud owner/member tiers.
-  # Automatically enables secrets read access (needed for Helm release storage).
+  # No-auth installs: grants Radar's ServiceAccount create/update/patch/delete on
+  # all resource types, since Helm runs as that ServiceAccount there.
+  # Auth or cloud mode: Helm runs as the signed-in person and the ServiceAccount
+  # gets no write. The chart instead creates the radar-helm and radar-helm-admin
+  # roles for people: Radar Cloud binds them per cloud.defaultRbac.helm; with
+  # auth alone, bind them yourself.
+  # With rbac.secretAccess=auto this also grants Radar Secret read (Helm stores
+  # releases in Secrets). Without auth or cloud, none and manual refuse it.
+  # Details: docs/authentication.md#cloud-mode-helm-bindings.
   helm: false
 
-  # Allow reading secrets (shows secrets in the resource list, and backs the
-  # Helm releases view in no-auth installs since Helm stores releases in Secrets).
-  # Auto-enabled when rbac.helm is on, when auth is on (auth.mode != none), or in
-  # cloud mode. Under auth/cloud every Secret read is re-checked against the
-  # requesting user's own RBAC, so the ServiceAccount grant only lets the shared
-  # cache hold Secrets; it does not expose them to users who can't read them
-  # themselves. Like viewRBAC and viewWebhooks, this flag therefore only changes
-  # no-auth installs. The grant is cluster-wide get/list/watch on all Secrets, and
-  # setting this to false does not remove it in those modes: read the rendered
-  # ClusterRole.
-  # Also grants VictoriaMetrics VMAgent, VMCluster and VMSingle reads (inline credentials).
+  # Let Radar's ServiceAccount read Secrets in every namespace, or those in
+  # rbac.namespaces (get, list, watch), plus objects that can hold credentials
+  # inline: VictoriaMetrics
+  # VMAgent/VMCluster/VMSingle, and the MetalLB, kagent, External Secrets
+  # generator, Logging operator and ClickHouse kinds listed under rbac.secretAccess
+  # when their rbac.crdGroups entry is on. Without auth or Radar Cloud this shows Secrets in the
+  # resource list and backs the Helm releases view, since Helm stores releases
+  # in Secrets. rbac.helm turns the same read on.
+  # With auth or Radar Cloud this setting does nothing. Under
+  # rbac.secretAccess=auto the ServiceAccount gets the read anyway, so the
+  # shared cache can hold Secrets, and each person still sees only the Secrets
+  # their own RBAC allows; setting false does not remove it. Use
+  # rbac.secretAccess to change Radar's own Secret read. Under manual and none
+  # the chart refuses rbac.secrets=true.
   secrets: false
+
+  # Radar's own access to Secrets: auto, manual or none.
+  # auto: the grants described under rbac.secrets, rbac.helm and rbac.traffic,
+  # plus Secret read for Radar Cloud's background services (cloud.systemRbac).
+  # manual: this chart grants Radar's ServiceAccount and radar:system no
+  # Secret read (the same rules none removes), and you grant it yourself where
+  # you choose, for example a Role in Radar's and cert-manager's namespaces.
+  # Radar reads Secrets wherever that allows, and its views name the other
+  # namespaces as not collected. It re-checks every 5 minutes and when a
+  # namespace is created, so grant changes need no restart. rbac.additionalRules and
+  # rbac.additionalCrdGroups may grant Secrets under manual.
+  # none: this chart gives Radar's ServiceAccount and radar:system no Secret
+  # read, and no read on VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB
+  # BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
+  # External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator
+  # outputs or ClickHouse installations/templates/operator configurations,
+  # which can hold credentials inline. Radar never collects Secrets,
+  # even where other RBAC would let it, so views built from them (the Secrets
+  # list, certificates from TLS Secrets, background Helm release checks) say
+  # Secrets aren't collected. A signed-in person still sees what their own
+  # RBAC allows, for example their Helm releases.
+  # With manual or none, the chart refuses to render if rbac.secrets or
+  # rbac.crdGroups.all is true, or if rbac.helm is true without auth or Radar
+  # Cloud. With none it also refuses rbac.selfUpgrade, and rbac.additionalRules
+  # or rbac.additionalCrdGroups entries that would grant those reads again.
+  # rbac.traffic can stay on: the chart drops its Secret rule, and the install
+  # notes list it until you set it to false.
+  secretAccess: auto
 
   # Allow reading RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings)
   # so the resource browser can list them and the per-ServiceAccount "blast radius"
@@ -139,25 +175,36 @@ rbac:
   # opt-in because policies expose admission-control coverage and gaps.
   viewAdmissionPolicies: false
 
-  # Allow the no-auth in-cluster Radar identity to read kubelet metrics and
-  # effective configuration through nodes/proxy for upgrade-impact checks.
-  # This exposes node-level runtime and configuration details to anyone who
-  # can reach that Radar instance. Enable only when that audience is trusted.
-  # Authenticated users need this permission on their own Kubernetes identity.
+  # Let Radar's ServiceAccount get nodes/proxy, to read kubelet metrics and
+  # effective configuration for upgrade-impact checks. Radar reads through it
+  # only without auth or Radar Cloud, where it exposes node-level runtime and
+  # configuration details to anyone who can reach Radar: enable it only when
+  # that audience is trusted. With auth or Radar Cloud each person needs
+  # nodes/proxy on their own identity, and this setting still grants it to the
+  # ServiceAccount, in every mode. With rbac.namespaces it does nothing:
+  # nodes/proxy is cluster-scoped.
   viewNodeRuntime: false
 
-  # Allow pod exec (enables terminal feature). disableExec overrides this.
+  # Allow Radar's ServiceAccount to exec into pods (the terminal without auth).
+  # Radar doesn't use it with auth or Radar Cloud, where shells run as each
+  # signed-in person, but setting it still grants the ServiceAccount exec
+  # (except in user-token mode).
+  # disableExec overrides this.
   podExec: false
 
   # Allow pod logs (enables log viewer)
   # This is relatively safe - only reads logs, no write access
   podLogs: true
 
-  # Allow port forwarding (enables port forward feature).
-  # Also the fallback path for traffic sources (Hubble/Caretta): Radar dials
-  # the metrics/relay Service directly first, so in-cluster installs normally
-  # don't need this — only enable it if network policy or routing blocks
-  # Radar's namespace from reaching the service directly.
+  # Let Radar's ServiceAccount port-forward to pods, for Radar's own tunnels
+  # to services it reads. Radar running in a cluster tunnels only to Hubble
+  # and Calico Goldmane, when network policy or routing blocks their Service;
+  # Prometheus, Argo CD, Kubecost, Caretta and Agent Substrate it reaches
+  # through their Service only. A Radar that reads this cluster from
+  # elsewhere through a kubeconfig (rbacOnly) tunnels to all of them, so set
+  # it there. People can't port-forward through Radar running in a cluster,
+  # whatever this says.
+  # No effect in user-token mode (auth.kubernetesCredentials).
   portForward: false
 
   # Allow Radar Cloud to trigger one-click in-app upgrades without customers
@@ -170,8 +217,12 @@ rbac:
   # already configured on the live container (including private mirrors).
   selfUpgrade: false
 
-  # Traffic visibility (Hubble/Cilium integration)
-  # Grants read access ONLY to hubble-relay-client-certs secret for TLS auth
+  # Traffic visibility (Hubble/Cilium and Calico Goldmane): read only the
+  # hubble-relay-client-certs and whisker-backend-key-pair Secrets, the client
+  # certificates Radar presents to Hubble Relay and Calico Goldmane over TLS.
+  # Under rbac.secretAccess none or manual the chart drops this rule; under
+  # manual you can grant the read yourself. Setting false does not remove
+  # Secret read that other settings grant.
   traffic: true
 
   # Metrics (pods/nodes) from metrics-server (metrics.k8s.io API).
@@ -197,24 +248,29 @@ rbac:
     calico: true            # projectcalico.org, crd.projectcalico.org (Calico policies, IPPools, HostEndpoints, Tiers)
     certManager: true       # cert-manager.io, acme.cert-manager.io
     cilium: true            # cilium.io (CiliumClusterwideNetworkPolicy etc. in topology)
+    clickhouse: true        # clickhouse-keeper.altinity.com (Altinity ClickHouse Keeper installations); clickhouse.altinity.com installations, templates and operator configurations only when Secrets are granted, as they can hold plaintext user passwords
     cloudnativePg: true     # postgresql.cnpg.io, barmancloud.cnpg.io (CloudNativePG: Clusters, Poolers, Backups, ObjectStores)
-    clusterApi: true        # *.cluster.x-k8s.io (CAPI core + infrastructure / controlplane / bootstrap / addons)
+    clusterApi: true        # *.cluster.x-k8s.io (CAPI core + infrastructure / controlplane / bootstrap / addons / ipam / runtime, clusterctl providers, Cluster API Operator providers)
     contour: true           # projectcontour.io
+    cosi: true              # objectstorage.k8s.io (Container Object Storage Interface: Buckets, BucketClaims, BucketAccesses and their classes)
     crossplane: true        # crossplane.io, pkg.crossplane.io, apiextensions.crossplane.io, helm.crossplane.io, kubernetes.crossplane.io. For Upbound provider CRDs (s3.aws.upbound.io, compute.gcp.upbound.io, etc.) list them in additionalCrdGroups — K8s RBAC has no apiGroup wildcards.
     amdGpu: true            # amd.com (AMD GPU Operator: DeviceConfig)
     descheduler: true       # descheduler.alpha.kubernetes.io
     dra: true               # resource.k8s.io (Dynamic Resource Allocation — ResourceClaims, DeviceClasses, ResourceSlices)
+    envoyAiGateway: true    # aigateway.envoyproxy.io (Envoy AI Gateway routes, backends, security and quota policies)
     envoyGateway: true      # gateway.envoyproxy.io
     inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai (Inference Gateway + llm-d routing APIs)
     externalDns: true       # externaldns.k8s.io
-    externalSecrets: true   # external-secrets.io
+    externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates, ClusterGenerators and Webhooks only when Secrets are granted, as they can hold literal or generated secret values)
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
     fluxOperator: true      # fluxcd.controlplane.io (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider)
-    gatewayApi: true        # gateway.networking.k8s.io
+    gatekeeper: true        # *.gatekeeper.sh (OPA Gatekeeper ConstraintTemplates, constraints, mutators, expansion templates, providers, config and status)
+    gatewayApi: true        # gateway.networking.k8s.io, gateway.networking.x-k8s.io (experimental kinds)
     gcpMonitoring: true     # monitoring.googleapis.com
     grafana: true           # monitoring.grafana.com, tempo/loki/grafana.integreatly.org
     istio: true             # networking.istio.io, security.istio.io
     jobset: true            # jobset.x-k8s.io
+    kagent: true            # api.kagent.dev (Agents, AgentTemplates, ModelProviderConfigs, EgressPolicies; RemoteMCPServers, ModelConfigs, Harnesses and SandboxTemplates only when Secrets are granted)
     kaiScheduler: true      # scheduling.run.ai, kai.scheduler (KAI Scheduler queues and pod groups)
     kaito: true             # kaito.sh (Workspaces, RAGEngines)
     karpenter: true         # karpenter.sh, karpenter.k8s.aws, karpenter.azure.com, karpenter.k8s.gcp, eks.amazonaws.com (EKS Auto Mode NodeClasses)
@@ -228,6 +284,7 @@ rbac:
     kueue: true             # kueue.x-k8s.io + autoscaling.x-k8s.io (queues, workloads, ProvisioningRequests) + get localqueues/pendingworkloads in visibility.kueue.x-k8s.io (pending position)
     kured: true             # kured.io
     kyverno: true           # kyverno.io, policies.kyverno.io (modern CEL policy family), wgpolicyk8s.io, reports.kyverno.io, openreports.io
+    loggingOperator: true   # logging.banzaicloud.io, logging-extensions.banzaicloud.io (Logging operator; Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs only when Secrets are granted, as they can hold credentials inline)
     longhorn: true          # longhorn.io volumes, engines and replicas (read-only)
     lws: true               # leaderworkerset.x-k8s.io
     mariadb: true           # mariadb.mmontes.io
@@ -236,7 +293,9 @@ rbac:
     networkPolicyApi: true  # policy.networking.k8s.io (Admin/Baseline/ClusterNetworkPolicy — SIG-network)
     nginx: true             # nginx.org
     nimOperator: true       # apps.nvidia.com (NVIDIA NIM: NIMServices, NIMCaches, NIMPipelines)
-    nvidia: true            # nvidia.com (GPU Operator: ClusterPolicy, NVIDIADriver)
+    nodeFeatureDiscovery: true  # nfd.k8s-sigs.io (NodeFeatures, NodeFeatureRules, NodeFeatureGroups)
+    nvidia: true            # nvidia.com (GPU Operator: ClusterPolicy, NVIDIADriver), resource.nvidia.com (DRA driver ComputeDomains)
+    objectBucket: true      # objectbucket.io (ObjectBucketClaims, ObjectBuckets from Rook, NooBaa and other bucket provisioners)
     openshift: true         # observability.openshift.io
     flagger: false         # Opt in to get/list/watch flagger.app Canaries and MetricTemplates. No default collection expansion.
     k3sHelm: false         # Opt in to get/list/watch helm.cattle.io HelmCharts and HelmChartConfigs (k3s/RKE2). Values can hold credentials.
@@ -245,6 +304,7 @@ rbac:
     prometheus: true        # monitoring.coreos.com
     reflector: true         # reflector.v1.k8s.emberstack.com
     reloader: true          # reloader.stakater.com
+    rook: true              # ceph.rook.io (Rook Ceph clusters, pools, filesystems, object stores and their users)
     sealedSecrets: true     # bitnami.com
     secretsStoreCsi: true   # secrets-store.csi.x-k8s.io (Secrets Store CSI Driver: SecretProviderClasses, SecretProviderClassPodStatuses)
     strimzi: true           # strimzi.io, kafka.strimzi.io, core.strimzi.io (StrimziPodSet only)
@@ -254,7 +314,7 @@ rbac:
     velero: true            # velero.io
     verticalPodAutoscaler: true  # autoscaling.k8s.io (VPA — granted by default; no-op on clusters where VPA isn't installed)
     volcano: true           # batch.volcano.sh, scheduling.volcano.sh, flow.volcano.sh, bus.volcano.sh
-    volumeSnapshots: true   # snapshot.storage.k8s.io (CSI VolumeSnapshots, VolumeSnapshotContents, VolumeSnapshotClasses)
+    volumeSnapshots: true   # snapshot.storage.k8s.io, groupsnapshot.storage.k8s.io (CSI VolumeSnapshots, VolumeSnapshotContents, VolumeSnapshotClasses and their group snapshot kinds)
 
   # Additional CRD API groups for custom/unlisted CRDs
   # Example: ["mycompany.io", "custom.example.com"]
@@ -419,12 +479,75 @@ auth:
   # radar:ai:reader background identities read through the ServiceAccount,
   # checked against their own bindings first. Requires
   # cloud.defaultRbac.create=false: people's access comes from your own RBAC.
-  # rbac.podExec and rbac.portForward are ignored: shells and port-forwards
-  # run on each person's token, so the ServiceAccount never needs them.
-  # Needs a verified tunnel (wss://, cloud.insecureSkipVerify=false). Your
+  # rbac.podExec and rbac.portForward are ignored: shells run on each
+  # person's token, and the chart grants the ServiceAccount no pods/portforward,
+  # so Radar's own fallback tunnels can't open.
+  # Needs a verified tunnel (wss://, or ws:// only to a loopback address, and
+  # cloud.insecureSkipVerify=false). Your
   # API server must accept the tokens your identity provider issues to your
   # self-managed Radar Cloud control plane.
   kubernetesCredentials: impersonate
+  # How far Radar may go when it acts as a signed-in person
+  # (kubernetesCredentials=impersonate, with auth or cloud on).
+  impersonation:
+    # "legacy" (default): Radar may impersonate anyone and do anything that
+    # person can, up to cluster-admin.
+    # "constrained": Kubernetes also checks every request Radar sends as a
+    # person against the ceiling set below, so Radar can't go past it, even
+    # for admins. Needs Kubernetes 1.36+
+    # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
+    # 1.23.2 or later. Not with kubernetesCredentials=user-token.
+    # The ceiling only holds if nothing outside this chart grants Radar's
+    # ServiceAccount impersonation or admin rights. Radar's own reads (its
+    # cache, which holds every Secret when auth is on) are outside it.
+    mode: legacy
+    # What Radar may do as a person beyond reading (constrained only), as
+    # named grants. A map, so values files merge grant by grant. Each grant
+    # allows capabilities in namespaces; grants add up. Grant in the namespace
+    # where the object you click lives (argocd for Argo CD Applications,
+    # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
+    # upgrade checks) is always on.
+    #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
+    #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            Kueue Workload stop and resume, plus network-trace probes,
+    #            Velero backup details and Agent Substrate's API. Code runs in
+    #            those namespaces as any ServiceAccount there
+    #   edit     operate, plus YAML apply, edit and delete on built-in workload
+    #            types and the CRD groups of the rbac.crdGroups collections on,
+    #            except the kinds secrets covers
+    #   shell    pod terminals and debug containers
+    #   secrets  Secret values: the Secret page and YAML, pod environment
+    #            values, Helm values, status and history. Also reading the
+    #            custom resources that can hold credentials inline: MetalLB
+    #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
+    #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
+    #            Webhooks, Logging operator outputs, ClickHouse installations,
+    #            templates and operator configurations, and Trivy
+    #            ExposedSecretReports. Off unless granted.
+    #            Helm actions, and changing those custom resources, need edit
+    #            and secrets in the same namespace
+    #   nodes    cordon, uncordon and drain. Cluster-wide: list no namespaces
+    #   node-debug  node debug pods (created in default), root on the node.
+    #            Cluster-wide: list no namespaces
+    # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
+    # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
+    # set. Example:
+    #   grants:
+    #     prod: {allow: [operate], namespaces: [shop, payments]}
+    #     staging: {allow: [edit, secrets], namespaces: [staging]}
+    #     platform: {allow: [nodes]}
+    grants: {}
+    # Cluster-level actions. Empty by default, so deleting a namespace is
+    # impossible unless named here. Each entry names a cluster-scoped type and
+    # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
+    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}. Built-in
+    # namespaced types are refused, but the chart can't tell a namespaced CRD
+    # apart: one named here would be allowed in every namespace.
+    clusterScoped: []
+    # Raw ceiling rules for experts, bound cluster-wide, in RBAC rule form
+    # with verbs written as impersonate-on:user-info:<verb>. The "impersonate"
+    # verb and any verb with "*" are refused.
+    extraRules: []
   # Proxy mode settings
   proxy:
     userHeader: "X-Forwarded-User"
@@ -496,7 +619,7 @@ auth:
 # deployments.
 cloud:
   enabled: false
-  # Cloud WebSocket URL. Must start with ws:// or wss://. Example:
+  # Cloud WebSocket URL. Must start with wss:// (ws:// only for localhost or a loopback address). Example:
   # wss://api.radarhq.io/agent
   url: ""
   # Human-readable cluster identifier from the Cloud install wizard.
@@ -520,7 +643,7 @@ cloud:
   # cluster, and joins again with the key every time it starts. Requires
   # replicaCount: 1.
   # Hub address, e.g. https://hub.example.com. http:// works only for
-  # localhost.
+  # localhost or a loopback address.
   hubURL: ""
   enrollment:
     # Enrollment key (rhe_...). An owner creates one in Radar Hub under
@@ -550,12 +673,17 @@ cloud:
   #
   # Defaults map Cloud's tiers onto standard K8s ClusterRoles. These are
   # ClusterRoleBindings (not namespace-scoped RoleBindings), so the grant
-  # applies in EVERY namespace:
-  #   radar:owner   → "admin"  (full read+write in every namespace, including
-  #                            RBAC within namespaces; no writes on cluster-
-  #                            scoped resources like Nodes, CRDs, ClusterRoles)
-  #   radar:member  → "edit"   (read+write on standard resources, no RBAC)
+  # applies in EVERY namespace (unless rbac.namespaces is set):
+  #   radar:owner   → "admin"  (read+write in every namespace, RBAC included;
+  #                            no cluster-scoped writes unless rbac.helm or
+  #                            nodeOps adds them)
+  #   radar:member  → "edit"   (read+write on standard resources, no RBAC;
+  #                            rbac.helm adds cluster-scoped writes)
   #   radar:viewer  → "view"   (read-only)
+  #
+  # admin and edit can run Pods as, or impersonate, any ServiceAccount in their
+  # namespaces. Without rbac.namespaces that includes kube-system and Radar's
+  # own namespace, whose ServiceAccount can impersonate any user or group.
   #
   # These are starting-point grants, not "fallbacks that kick in when the
   # user has nothing else" — K8s RBAC is strictly ADDITIVE. Operator bindings
@@ -625,6 +753,20 @@ cloud:
     # while owner=false this renders nothing, but it stays latent — re-enabling
     # owner later activates it. See templates/cloud-rbac-node-ops.yaml.
     nodeOps: false
+    # Cloud tiers that get the Helm roles rbac.helm creates. Only false turns
+    # one off: a key left out, as after an --reuse-values upgrade from an
+    # older chart, keeps its default.
+    #   owner, member: radar-helm, cluster-wide writes on CRDs, Namespaces,
+    #     StorageClasses and similar kinds charts install.
+    #   ownerAdmin: radar-helm-admin, writes on cluster RBAC, admission webhooks
+    #     and APIServices. A mutating webhook can change any Pod, so owners
+    #     become cluster administrators in effect. Needs owner.
+    # Turning one off deletes its binding at the next helm upgrade.
+    # Details: docs/security-hardening.md.
+    helm:
+      owner: true
+      member: true
+      ownerAdmin: true
     # Permissions this cluster authorizes Hub to activate for Cloud owners.
     # Each grant has a dedicated group. Turn a grant off here to remove its
     # cluster binding. Hub controls which approved grants are active.
@@ -636,9 +778,8 @@ cloud:
       # CNPG defaults on for built-in admin and cluster-admin Owner roles.
       # Set cnpg.owner: true to approve it for a custom Owner role.
       cnpg: {}
+      # Approving backup data gives Owners access to archives whenever Velero is on in Hub.
       velero-download:
-        owner: false
-      velero-delete:
         owner: false
   # Create the default read grant for radar:system: Radar Cloud's alerts worker
   # and timeline puller. Includes view via a chart-owned aggregated role, the
@@ -670,6 +811,9 @@ cloud:
 usageReporting:
   enabled: null
 
+# Hide Radar Cloud tips in the UI. The Radar Cloud button stays.
+hideCloudHints: false
+
 # MCP (Model Context Protocol) server for AI tools
 mcp:
   # Opt in to exec_pod; requires pods/exec permission (rbac.podExec for Radar
@@ -699,7 +843,7 @@ cost:
     # Kubecost 3 Aggregator base URL. Empty auto-discovers tcp-api:9004 in the
     # connected cluster and, without an API key, can fall back to the same
     # Service's tcp-api-rbac:9008 when 9004 requires SAML/OIDC. Federated
-    # agent-only clusters need the central URL. Root and /model URLs are accepted.
+    # clusters without a local Aggregator need the central URL. Root and /model URLs are accepted.
     url: ""
     # Cluster ID used to filter central/federated Aggregator results. Empty
     # detects a literal CLUSTER_ID from an active FinOps Agent or Aggregator.
@@ -805,6 +949,41 @@ affinity: {}
 # still decides that.
 disableExec: false
 
+# Turn off Helm release changes through Radar on this cluster for everyone:
+# install, upgrade, rollback, uninstall and values previews, plus the MCP
+# manage_helm tool. Without authentication, repository and OCI source changes
+# are off too. Signed-in people can still manage repositories. The chart
+# refuses to render if rbac.helm is true. helm and kubectl access is unchanged.
+disableHelmWrite: false
+
+# Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's
+# RBAC allows. Radar Cloud offers no one-click upgrade and Radar refuses the
+# upgrade request. Upgrade Radar with Helm instead. The chart refuses to render
+# if rbac.selfUpgrade is true.
+disableSelfUpgrade: false
+
+# Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and
+# the Radar Cloud bindings for people, alerts and AI. No Deployment, Service or
+# other objects. Use it in a cluster that a Radar running elsewhere reads
+# through a kubeconfig (remoteCluster.kubeconfigSecret). Radar acts as each person against the cluster it reads, so
+# their bindings have to exist there, not where the Radar pod runs. Set
+# cloud.enabled=true and the same rbac and cloud.defaultRbac choices you want
+# people to get. Requires rbac.create=true. Refuses cloud.token and
+# cloud.enrollment.key: they belong in the install where the Radar pod runs.
+rbacOnly: false
+
+# Read a different cluster from the one Radar runs in, through a kubeconfig
+# stored in a Secret in Radar's namespace. Radar then reaches that cluster only
+# through its API server. The Secret is mounted as a directory, so a rewritten
+# kubeconfig reaches Radar without a restart. See "Reading another cluster" in
+# the chart README.
+remoteCluster:
+  kubeconfigSecret:
+    # Name of the Secret. Empty: Radar reads the cluster it runs in.
+    name: ""
+    # Key in the Secret that holds the kubeconfig.
+    key: config
+
 # Additional command-line flags appended to the container args, after the ones
 # the chart derives from the values above. Use it for flags the chart does not
 # expose yet. Each entry is rendered through `tpl`, so Helm templating is
@@ -818,17 +997,23 @@ disableExec: false
 #     it. Radar rejects a duplicate key on --prometheus-cluster-label and exits
 #     before starting, so set those through `traffic.prometheusClusterLabels`
 #     rather than here.
+#
+# A flag that decides what one of the chart's settings decides about access,
+# sign-in or Radar Cloud, such as --auth-mode, is refused wherever the chart
+# sets it, whatever its value: change the setting instead. The flags, and
+# where each is refused, are in "Values the chart refuses" in the chart README.
 extraArgs: []
 #  - --kubeconfig-dir=/kubeconfigs
 #  - --list-page-size=200
-#  - "--cluster-name={{ .Release.Name }}"
+#  - "--namespace={{ .Release.Namespace }}"
 
 # Additional environment variables
 env: []
 #  - name: DEBUG
 #    value: "true"
 
-# Init containers to run before the main container
+# Init containers to run before the main container. A native sidecar
+# (restartPolicy: Always, Kubernetes 1.29+) can go here too.
 initContainers: []
 #  - name: init-myservice
 #    image: busybox:1.36
@@ -860,3 +1045,18 @@ probes:
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
+
+# Substrate API reads require sign-in and each user's own TokenRequest access.
+substrate:
+  api:
+    # Default Hub members and owners read as ate-client where their edit/admin
+    # grants already let them act as that ServiceAccount. Set this to false
+    # to turn off Substrate API reads for everyone.
+    enabled: true
+    endpoint: api.ate-system.svc:443
+    serverName: api.ate-system.svc
+    # Fallback only when listing atespaces is denied. A successful list is used in full.
+    atespaces: []
+    caConfigMap:
+      name: ""
+      key: ca.crt

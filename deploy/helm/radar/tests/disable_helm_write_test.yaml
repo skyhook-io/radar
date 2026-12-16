@@ -1,0 +1,139 @@
+suite: Turning Helm release writes off
+templates:
+  - deployment.yaml
+  - clusterrole.yaml
+  - clusterrole-helm.yaml
+  - clusterrole-helm-admin.yaml
+  - cloud-rbac-helm.yaml
+  - validate.yaml
+tests:
+  - it: leaves Helm writes on by default
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-helm-write
+
+  - it: passes the flag when turned off
+    template: deployment.yaml
+    set:
+      disableHelmWrite: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-helm-write
+
+  - it: rejects a string value through the schema
+    templates:
+      - validate.yaml
+    set:
+      disableHelmWrite: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "got string, want (null or )?boolean"
+
+  - it: survives a values file carried over from an older chart
+    template: deployment.yaml
+    set:
+      disableHelmWrite: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --disable-helm-write
+
+  - it: still renders the Helm add-on roles with rbac.helm when writes are on
+    template: clusterrole-helm.yaml
+    set:
+      rbac.helm: true
+      auth.mode: proxy
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: refuses rbac.helm with Helm writes off
+    templates:
+      - validate.yaml
+    set:
+      disableHelmWrite: true
+      rbac.helm: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "^rbac.helm=true conflicts with disableHelmWrite=true"
+
+  - it: renders no Helm add-on roles or bindings in cloud mode with Helm writes off
+    templates:
+      - deployment.yaml
+      - clusterrole.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac-helm.yaml
+    set:
+      disableHelmWrite: true
+      cloud:
+        enabled: true
+        token: dummy
+        url: "wss://cloud.example"
+        clusterName: test-cluster
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: clusterrole-helm.yaml
+      - hasDocuments:
+          count: 0
+        template: clusterrole-helm-admin.yaml
+      - hasDocuments:
+          count: 0
+        template: cloud-rbac-helm.yaml
+
+  - it: gives the ServiceAccount no write in no-auth installs with Helm writes off
+    template: clusterrole.yaml
+    set:
+      disableHelmWrite: true
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["create", "update", "patch", "delete"]
+
+  - it: refuses --disable-helm-write=false in extraArgs with Helm writes off
+    templates:
+      - validate.yaml
+    set:
+      disableHelmWrite: true
+      extraArgs: ["--disable-helm-write=false"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --disable-helm-write conflicts with disableHelmWrite=true, which sets --disable-helm-write. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses the single-dash false form in extraArgs with disableHelmWrite=true
+    templates:
+      - validate.yaml
+    set:
+      disableHelmWrite: true
+      extraArgs: ["-disable-helm-write=0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs -disable-helm-write conflicts with disableHelmWrite=true"
+  - it: "refuses -disable-helm-write and --disable-helm-write=true, though they repeat disableHelmWrite=true"
+    templates:
+      - validate.yaml
+    set:
+      disableHelmWrite: true
+      extraArgs: ["-disable-helm-write", "--disable-helm-write=true"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs -disable-helm-write conflicts with disableHelmWrite=true, which sets --disable-helm-write. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+            2. extraArgs --disable-helm-write conflicts with disableHelmWrite=true, which sets --disable-helm-write. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+
+  - it: leaves --disable-helm-write in extraArgs alone when the value is off
+    template: deployment.yaml
+    set:
+      extraArgs: ["--disable-helm-write"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args[-1]
+          value: --disable-helm-write
+

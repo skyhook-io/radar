@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildCauseByRef, buildChips, getSubtitle, nodeCause } from './GitOpsTreeGraph'
+import { activityPrefix, buildCauseByRef, buildChips, buildFlowGraph, getSubtitle, nodeCause, nodeTone } from './GitOpsTreeGraph'
 import type { GitOpsIssue, GitOpsTreeNode } from '../../../types'
 
 function node(extras: Partial<GitOpsTreeNode> = {}): GitOpsTreeNode {
@@ -194,5 +194,96 @@ describe('Flux artifact chain cards', () => {
     const cut = buildChips(node({ ref: { kind: 'ExternalArtifact', name: 'out4', namespace: 'team' }, data: { relationship: 'source', alias: 'up', chainContinues: true } }))
     expect(cut).toContainEqual({ value: 'chain continues…' })
     expect(buildChips(node({ data: { relationship: 'source' } }))).not.toContainEqual({ value: 'chain continues…' })
+  })
+})
+
+describe('work in flight', () => {
+  const root = node({ id: 'root', role: 'root', ref: { kind: 'Kustomization', name: 'apps', namespace: 'flux-system' } })
+  const child = (id: string, extras: Partial<GitOpsTreeNode> = {}) => node({ id, ref: { kind: 'Deployment', name: id, namespace: 'shop' }, ...extras })
+
+  it('marches only the edges out of a node at work', () => {
+    const tree = {
+      root: { ...root, data: { inFlight: { since: new Date().toISOString() } } },
+      nodes: [
+        { ...root, data: { inFlight: { since: new Date().toISOString() } } },
+        child('web', { data: { awaiting: { label: 'Waiting for promotion' } } }),
+        child('rs', { role: 'generated', ref: { kind: 'ReplicaSet', name: 'web-1', namespace: 'shop' } }),
+      ],
+      edges: [{ source: 'root', target: 'web', type: 'owns' as const }, { source: 'web', target: 'rs', type: 'owns' as const }],
+    }
+    const { edges, calm } = buildFlowGraph(tree, 'full', '')
+    expect(calm).toBe(false)
+    expect(edges.find((e) => e.id === 'root->web')).toMatchObject({ animated: true, data: { flowing: true } })
+    // Waiting for a person is still: nothing flows out of it.
+    expect(edges.find((e) => e.id === 'web->rs')).toMatchObject({ animated: false, data: { flowing: false } })
+  })
+
+  it('stops marching once a reconcile request has gone unanswered', () => {
+    const tree = (requestedAt: string) => {
+      const requested = { ...root, data: { inFlight: { requested: true, requestedAt } } }
+      return { root: requested, nodes: [requested, child('web')], edges: [{ source: 'root', target: 'web', type: 'owns' as const }] }
+    }
+    expect(buildFlowGraph(tree(new Date().toISOString()), 'full', '').edges[0]?.data?.flowing).toBe(true)
+    expect(buildFlowGraph(tree(new Date(Date.now() - 3 * 60_000).toISOString()), 'full', '').edges[0]?.data?.flowing).toBe(false)
+  })
+
+  it('does not march into what the working node depends on', () => {
+    const release = node({ id: 'hr', role: 'root', ref: { kind: 'HelmRelease', name: 'podinfo', namespace: 'flux-system' }, data: { inFlight: { since: new Date().toISOString() } } })
+    const chart = node({ id: 'chart', role: 'declared', dependency: true, ref: { kind: 'HelmChart', name: 'podinfo', namespace: 'flux-system' } })
+    const deploy = child('web')
+    const tree = {
+      root: release,
+      nodes: [release, chart, deploy],
+      edges: [{ source: 'hr', target: 'chart', type: 'source' as const }, { source: 'hr', target: 'web', type: 'owns' as const }],
+    }
+    const { edges } = buildFlowGraph(tree, 'full', '')
+    expect(edges.find((e) => e.data?.type === 'source')?.data?.flowing).toBe(false)
+    expect(edges.find((e) => e.id === 'hr->web')?.data?.flowing).toBe(true)
+  })
+
+  it('keeps many marching edges still', () => {
+    const working = { ...root, data: { inFlight: { since: new Date().toISOString() } } }
+    const children = Array.from({ length: 61 }, (_, i) => child(`d${i}`))
+    const tree = { root: working, nodes: [working, ...children], edges: children.map((c) => ({ source: 'root', target: c.id, type: 'owns' as const })) }
+    const { edges, calm } = buildFlowGraph(tree, 'full', '')
+    expect(calm).toBe(true)
+    expect(edges.every((e) => e.animated === false && e.data?.flowing === true)).toBe(true)
+  })
+
+  it('keeps a few marching edges still on a big tree', () => {
+    const working = { ...root, data: { inFlight: { since: new Date().toISOString() } } }
+    const moving = Array.from({ length: 50 }, (_, i) => child(`d${i}`))
+    const idle = Array.from({ length: 550 }, (_, i) => child(`s${i}`, { ref: { kind: 'Service', name: `s${i}`, namespace: 'shop' } }))
+    const edges = (list: GitOpsTreeNode[], source: string) => list.map((c) => ({ source, target: c.id, type: 'owns' as const }))
+    const big = { root: working, nodes: [working, child('idle'), ...moving, ...idle], edges: [...edges(moving, 'root'), { source: 'root', target: 'idle', type: 'owns' as const }, ...edges(idle, 'idle')] }
+    const shown = buildFlowGraph(big, 'full', '')
+    expect(50 * shown.nodes.length).toBeGreaterThan(25_000)
+    expect(shown.calm).toBe(true)
+    const small = { root: working, nodes: [working, ...moving], edges: edges(moving, 'root') }
+    expect(buildFlowGraph(small, 'full', '').calm).toBe(false)
+  })
+
+  it('does not spin for a node being deleted', () => {
+    const tree = {
+      root,
+      nodes: [root, child('web', { data: { deletionTimestamp: '2026-11-18T10:00:00Z', rollout: { phase: 'progressing', active: true, label: 'Rolling out' } } })],
+      edges: [],
+    }
+    const { nodes } = buildFlowGraph(tree, 'full', '')
+    expect(nodes).toHaveLength(2)
+    const { edges } = buildFlowGraph({ ...tree, edges: [{ source: 'web', target: 'root', type: 'owns' as const }] }, 'full', '')
+    expect(edges[0]?.data?.flowing).toBe(false)
+  })
+
+  it('keeps a failing verdict in front of the activity', () => {
+    expect(activityPrefix(node({ sync: 'OutOfSync', health: 'Degraded' }))).toBe('OutOfSync • Degraded • ')
+    expect(activityPrefix(node({ sync: 'Synced', health: 'Progressing' }))).toBe('Synced • ')
+    expect(activityPrefix(node({ health: 'Healthy' }))).toBe('')
+  })
+
+  it('paints Suspended neutral, apart from Progressing', () => {
+    expect(nodeTone(node({ health: 'Suspended', topologyStatus: 'degraded' }))).toBe('neutral')
+    expect(nodeTone(node({ health: 'Progressing', topologyStatus: 'degraded' }))).toBe('degraded')
+    expect(nodeTone(node({ missing: true, health: 'Suspended' }))).toBe('unhealthy')
   })
 })

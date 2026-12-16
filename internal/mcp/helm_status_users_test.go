@@ -23,7 +23,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
-// get_helm_release, list_helm_releases and get_dashboard for two callers on one
+// get_helm_release and list_helm_releases for two callers on one
 // cache, both able to read the release stored in team-a: one sees team-a only,
 // the other everything. The release runs a worker in the shared namespace whose
 // image can't be pulled; only the caller who can read shared learns that.
@@ -94,14 +94,14 @@ metadata:
 	helm.ResetTestClient()
 	previousConfig := k8s.SetTestConfig(&rest.Config{Host: storage.URL})
 	t.Cleanup(func() { k8s.SetTestConfig(previousConfig) })
-	helm.Initialize()
+	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
 
 	devA := &pkgauth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	admin := &pkgauth.UserPermissions{}
 	admin.SetCanI("list", "", "secrets", "", true)
-	getPermCache().Set("dev-a", nil, devA)
-	getPermCache().Set("admin", nil, admin)
+	seedTestPermCache("dev-a", nil, devA)
+	seedTestPermCache("admin", nil, admin)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("dev-a", nil, devA)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("admin", nil, admin)
 	t.Cleanup(getPermCache().Invalidate)
@@ -125,13 +125,6 @@ metadata:
 		},
 		"list_helm_releases": func(ctx context.Context) (string, error) {
 			result, _, err := handleListHelmReleases(ctx, nil, listHelmReleasesInput{})
-			if err != nil {
-				return "", err
-			}
-			return extract(result), nil
-		},
-		"get_dashboard": func(ctx context.Context) (string, error) {
-			result, _, err := handleGetDashboard(ctx, nil, dashboardInput{Namespace: "team-a"})
 			if err != nil {
 				return "", err
 			}

@@ -42,6 +42,8 @@ func TestInitResourceCache_ReplacementHasNewGeneration(t *testing.T) {
 	}
 
 	ResetAllSubsystems()
+
+	newCandidateOnCurrentClients("")
 	if err := InitResourceCache(context.Background()); err != nil {
 		t.Fatalf("second init: %v", err)
 	}
@@ -85,6 +87,7 @@ func TestInitResourceCacheProbeFinishesAfterClose(t *testing.T) {
 		t.Fatal("construction never reached the permission probe")
 	}
 	ResetAllSubsystems()
+	newCandidateOnCurrentClients("")
 	unblock()
 	select {
 	case err := <-done:

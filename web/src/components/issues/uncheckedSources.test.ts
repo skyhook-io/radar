@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { UNKNOWN_SOURCE_LINE, uncheckedSourceLines, uncheckedSubjectWhy } from './uncheckedSources'
+import { LOADING_LINE, UNKNOWN_SOURCE_LINE, uncheckedSourceLines, uncheckedSourceNotice, uncheckedSubjectWhy } from './uncheckedSources'
 
 describe('uncheckedSourceLines', () => {
   it('names the kinds still loading', () => {
@@ -34,6 +34,14 @@ describe('uncheckedSourceLines', () => {
       .toEqual(["Helm releases couldn't be checked because Radar's service account isn't allowed to impersonate users, so failed or stuck releases may be missing."])
   })
 
+  it('says Secret collection is off by policy, not that someone lacks access', () => {
+    const lines = uncheckedSourceLines([{ source: 'helm', reason: 'collection_disabled_by_policy' }])
+    expect(lines).toEqual([
+      "Helm releases weren't checked because Secrets aren't collected on this cluster (rbac.secretAccess: none), so failed or stuck releases may be missing.",
+    ])
+    expect(uncheckedSourceLines([{ source: 'helm', reason: 'caller_access_denied' }])[0]).not.toContain("aren't collected")
+  })
+
   it('says a Kueue queue check was skipped because the caller cannot read ClusterQueues', () => {
     expect(uncheckedSourceLines([{
       source: 'kueue', reason: 'caller_access_denied', kinds: [{ group: 'kueue.x-k8s.io', kind: 'ClusterQueue' }],
@@ -60,5 +68,34 @@ describe('uncheckedSourceLines', () => {
 
   it('keeps the generic line for an unknown source', () => {
     expect(uncheckedSourceLines([{ source: 'brand_new', reason: 'read_failed' }])).toEqual([UNKNOWN_SOURCE_LINE])
+  })
+})
+
+describe('uncheckedSourceNotice', () => {
+  it('folds everything still loading into one line and keeps the names for the explanation', () => {
+    expect(uncheckedSourceNotice([
+      { source: 'custom_resources', reason: 'kind_sync_pending' },
+      { source: 'kueue', reason: 'kind_sync_pending', kinds: [{ group: 'kueue.x-k8s.io', kind: 'ClusterQueue' }, { group: 'kueue.x-k8s.io', kind: 'Workload' }] },
+      { source: 'resources', reason: 'kind_sync_pending', kinds: [{ kind: 'ConfigMap' }, { kind: 'Secret' }] },
+    ])).toEqual({
+      lines: [LOADING_LINE],
+      loadingKinds: ['custom resources', 'ClusterQueues', 'Workloads', 'ConfigMaps', 'Secrets'],
+      onlyLoading: true,
+    })
+  })
+
+  it('keeps gaps that will not clear on their own as their own lines', () => {
+    expect(uncheckedSourceNotice([
+      { source: 'resources', reason: 'kind_sync_pending', kinds: [{ kind: 'Secret' }] },
+      { source: 'resources', reason: 'kind_sync_failed', kinds: [{ kind: 'Pod' }] },
+    ])).toEqual({
+      lines: [LOADING_LINE, "Pods couldn't be loaded, so their issues may be missing."],
+      loadingKinds: ['Secrets'],
+      onlyLoading: false,
+    })
+  })
+
+  it('has nothing to say when every source was checked', () => {
+    expect(uncheckedSourceNotice(undefined)).toEqual({ lines: [], loadingKinds: [], onlyLoading: false })
   })
 })

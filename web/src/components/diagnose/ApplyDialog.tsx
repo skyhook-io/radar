@@ -169,7 +169,7 @@ export function ApplyDialog({
             </span>
           </div>
         )}
-        <div className="flex items-start gap-2 rounded border border-theme-border bg-theme-base/50 p-3 text-sm text-theme-text-secondary">
+        <div className="flex items-start gap-2 rounded border border-theme-border bg-theme-well/50 p-3 text-sm text-theme-text-secondary">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary" />
           <span>
             {agentLabel} will change your cluster using your kubeconfig

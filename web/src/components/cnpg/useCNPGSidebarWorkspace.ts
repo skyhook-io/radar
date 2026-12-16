@@ -4,6 +4,7 @@ import { applyCNPGDisk, applyCNPGFleetMetrics, buildCNPGFleet, type CNPGDiskRead
 import type { APIResource } from '../../types'
 import { useCNPGWorkspace } from '../../api/cnpg'
 import { useRadarFeature } from '../../api/client'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCNPGFleetDisk } from '../../api/cnpg-storage'
 import { useCNPGFleetMetrics } from '../../api/cnpg-history'
 import { CNPG_CLUSTER_KIND, CNPG_SCREENS, cnpgClusterKindListMode, type CNPGScreen } from './routes'
@@ -21,21 +22,26 @@ export function cnpgDiscovered(apiResources: APIResource[] | undefined): boolean
 // Prometheus fan-outs per namespace, so callers outside the CloudNativePG views
 // pass withMetrics=false.
 export function useCNPGFleet(namespaces: string[], enabled = true, withMetrics = true) {
+  const checksDisabled = useIsFeatureDisabled('checks')
   const query = useCNPGWorkspace(namespaces, { enabled })
+  const workspaceData = useMemo(
+    () => (checksDisabled && query.data?.audit?.length ? { ...query.data, audit: [] } : query.data),
+    [checksDisabled, query.data],
+  )
   const { support } = useRadarFeature('cnpgWorkspace')
-  const enrich = enabled && withMetrics && support === 'supported' && !!query.data?.installed
+  const enrich = enabled && withMetrics && support === 'supported' && !!workspaceData?.installed
   const disk = useCNPGFleetDisk(namespaces, enrich)
   const metrics = useCNPGFleetMetrics(namespaces, enrich)
   const fleet = useMemo<CNPGFleet | null>(
     () =>
-      query.data?.installed
+      workspaceData?.installed
         ? applyCNPGFleetMetrics(
-            applyCNPGDisk(buildCNPGFleet(query.data), enrich ? disk.data?.clusters ?? (disk.error ? diskFailed(query.data.objects.clusters ?? [], disk.error) : undefined) : undefined),
+            applyCNPGDisk(buildCNPGFleet(workspaceData), enrich ? disk.data?.clusters ?? (disk.error ? diskFailed(workspaceData.objects.clusters ?? [], disk.error) : undefined) : undefined),
             enrich ? metrics.data?.clusters : undefined,
             enrich ? metrics.data : undefined,
           )
         : null,
-    [query.data, disk.data, disk.error, metrics.data, enrich],
+    [workspaceData, disk.data, disk.error, metrics.data, enrich],
   )
   return { query, fleet }
 }

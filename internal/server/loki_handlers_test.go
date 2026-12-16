@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -49,7 +49,6 @@ func TestLokiSaveThenProbe(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "false")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	s := setupLocalProfileTest(t)
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
 
 	// Discovery saved no URL or headers to check.
@@ -74,11 +73,12 @@ func TestLokiSaveThenProbe(t *testing.T) {
 }
 
 func TestLokiStatusRedacts(t *testing.T) {
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
-	loki.Configure("http://user:pw@"+strings.TrimPrefix(srv.URL, "http://"), map[string]string{"Authorization": "Bearer zzz"})
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{Loki: prom.Connection{
+		URL: "http://user:pw@" + strings.TrimPrefix(srv.URL, "http://"), Headers: map[string]string{"Authorization": "Bearer zzz"},
+	}})
 	rec := httptest.NewRecorder()
-	(&Server{}).handleLokiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/loki/status", nil))
+	s.handleLokiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/loki/status", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":true`) {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -96,7 +96,6 @@ func TestLokiSettingsOnSharedLocalListener(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	s := setupLocalProfileTest(t)
 	s.listenAddress = "0.0.0.0:9280"
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
 	if rec, _ := putLoki(t, s, srv.URL, map[string]string{"X-Scope-OrgID": "tenant-a"}); rec.Code != http.StatusOK {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())

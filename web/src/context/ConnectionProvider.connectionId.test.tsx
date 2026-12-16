@@ -90,3 +90,17 @@ it('keeps the connection SSE delivered when an older poll resolves after it', as
   expect(latest()?.connection.context).toBe('B')
   expect(connectionHeaderValue()).toBe('n-2')
 })
+
+// A stream handover counts as one only on the same connection, so a poll that
+// dropped the ID would turn every later handover into a full refetch.
+it('keeps the connection ID a status poll reports', async () => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10)
+  })
+  await act(async () => {
+    polls[0](statusA)
+    await vi.advanceTimersByTimeAsync(10)
+  })
+  expect(latest()?.connection.state).toBe('connected')
+  expect(latest()?.connection.connectionId).toBe('n-1')
+})

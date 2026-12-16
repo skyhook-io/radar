@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,6 +169,17 @@ func (s *Reader) PoolerCapabilities(ctx context.Context, c ActionClients, contex
 type cnpgPoolerReviewed struct {
 	Paused     *bool  `json:"paused"`
 	Generation *int64 `json:"generation"`
+}
+
+var poolerActions = []string{"pause", "resume"}
+
+// PoolerActions lists the pooler operations the provider accepts.
+func PoolerActions() []string {
+	return slices.Clone(poolerActions)
+}
+
+func IsPoolerAction(action string) bool {
+	return slices.Contains(poolerActions, action)
 }
 
 func RunCNPGPoolerAction(ctx context.Context, c ActionClients, namespace, name, action string, req integration.ActionRequest) (*CNPGActionResult, error) {

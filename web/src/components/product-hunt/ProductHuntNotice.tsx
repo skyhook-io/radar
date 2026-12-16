@@ -7,6 +7,7 @@ import type { UsageDataStatus } from '../../api/usage-data'
 import { USAGE_PROMPT_VISIBILITY_EVENT, updateNoticeVisible, usagePromptOnScreen } from '../usage-data/UsageDataPrompt'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU } from '../../utils/animation'
+import { useNudgeVisible } from '../nudges/activeNudges'
 import { LAUNCH_NOTICE_REOPEN_EVENT, LAUNCH_RAIL_ITEM_ID, isPhaseDismissed, launchDayLabel, launchPhase, launchShownIn, markPhaseDismissed, resolveLaunch, type LaunchPhase, type ProductHuntLaunch } from './launchWindow'
 
 // The same tag for every install: it says the click came from inside Radar,
@@ -95,6 +96,7 @@ export function ProductHuntNotice({ usageData, usageDataPending }: { usageData: 
       updateNoticeVisible(versionInfo?.latestVersion, versionInfo?.updateAvailable) || usageDataPending || !!usageData?.firstRunPrompt
     ))),
   })
+  useNudgeVisible('product-hunt', show)
   const { shouldRender, isOpen } = useAnimatedUnmount(show, EXIT_MS)
   // Beside the sidebar's Product Hunt item, growing out of it; the bottom-right
   // corner when the sidebar isn't there (narrow windows, embedded).

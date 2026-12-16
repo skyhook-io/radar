@@ -1,0 +1,539 @@
+suite: constrained impersonation guards
+templates:
+  - templates/clusterrole-impersonation.yaml
+set:
+  auth.mode: proxy
+  auth.impersonation.mode: constrained
+tests:
+  - it: renders with only sign-in and no grants
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses user-token mode
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+      auth.kubernetesCredentials: user-token
+      cloud.defaultRbac.create: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "cannot be used with auth.kubernetesCredentials=user-token"
+
+  - it: accepts rbac.create=false with no grants, rendering no ceiling
+    set:
+      rbac.create: false
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
+
+  - it: refuses grants with rbac.create=false, which the chart can't create
+    set:
+      rbac.create: false
+      auth.impersonation.grants:
+        shop-team: {allow: [operate], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "have no effect with rbac.create=false"
+
+  - it: refuses extraRules with rbac.create=false
+    set:
+      rbac.create: false
+      auth.impersonation.extraRules:
+        - apiGroups: [""]
+          resources: [configmaps]
+          verbs: ["impersonate-on:user-info:get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "have no effect with rbac.create=false"
+
+  - it: refuses no sign-in and no cloud
+    set:
+      auth.mode: none
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs auth.mode=proxy or oidc, or cloud.enabled=true"
+
+  - it: accepts cloud mode without auth.mode
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a pinned image older than 1.23.0
+    set:
+      image.tag: "1.22.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.22.1"
+
+  - it: refuses 1.23.1, released before Radar followed the ceiling
+    set:
+      image.tag: "1.23.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.23.1"
+
+  - it: accepts a pinned image at 1.23.2 and a non-release tag
+    set:
+      image.tag: "v1.23.2"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a tag that only starts like a version
+    set:
+      image.tag: 1.22.0_custom
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a non-release tag
+    set:
+      image.tag: "main-abc123"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses rbac.podExec
+    set:
+      rbac.podExec: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.podExec=true: it lets Radar's ServiceAccount open a terminal"
+
+  - it: allows rbac.podExec when exec is turned off, since no grant renders
+    set:
+      rbac.podExec: true
+      disableExec: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses rbac.portForward
+    set:
+      rbac.portForward: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.portForward=true"
+
+  - it: refuses rbac.selfUpgrade
+    set:
+      rbac.selfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.selfUpgrade=true"
+
+  - it: refuses rbac.viewNodeRuntime
+    set:
+      rbac.viewNodeRuntime: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.viewNodeRuntime=true: nodes/proxy"
+
+  - it: refuses the wildcard CRD read
+    set:
+      rbac.crdGroups.all: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.crdGroups.all=true: get on every resource also opens pod terminals"
+
+  - it: refuses a wildcard group in rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalCrdGroups entry \"\\*\": get on every resource"
+
+  - it: refuses the core group in rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalCrdGroups entry \"\": get on every resource"
+
+  - it: keeps named rbac.additionalCrdGroups
+    set:
+      rbac.additionalCrdGroups: [mycompany.io]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses plain impersonate in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["users", "groups"]
+          verbs: ["impersonate"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule with verb \"impersonate\""
+
+  - it: refuses a wildcard verb in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets"]
+          verbs: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule with verb \"\\*\""
+
+  - it: refuses constrained impersonation verbs in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["namespaces"]
+          verbs: ["impersonate-on:user-info:delete"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "put ceiling rules in auth.impersonation.extraRules"
+
+  - it: refuses a pod terminal subresource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["pods/exec"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"pods/exec\""
+
+  - it: refuses every core resource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["*"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"\\*\""
+
+  - it: refuses a wildcard exec subresource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["*"]
+          resources: ["*/exec"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"\\*/exec\""
+
+  - it: keeps a CRD subresource named like exec in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets/exec"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps a status wildcard in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["*/status"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps every resource of a named group in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["*"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps ordinary rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets"]
+          verbs: ["get", "list"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses plain impersonate in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: [""]
+          resources: ["users"]
+          verbs: ["impersonate"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.extraRules has a rule with verb \"impersonate\""
+
+  - it: refuses a wildcard verb in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+          verbs: ["impersonate-on:user-info:*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "Wildcard verbs include impersonation"
+
+  - it: refuses an extraRules verb Radar's ServiceAccount would hold itself
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+          verbs: ["delete"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "would be granted to Radar's ServiceAccount itself"
+
+  - it: refuses a namespaced type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: deployments.apps
+          verbs: [delete]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has deployments.apps, which is a namespaced type"
+
+  - it: refuses Secrets in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: secrets
+          verbs: [get]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has secrets, which is a namespaced type"
+
+  - it: refuses a subresource of a namespaced type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: deployments/scale.apps
+          verbs: [patch]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has deployments/scale.apps, which is a namespaced type"
+
+  - it: accepts a cluster-scoped type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: storageclasses.storage.k8s.io
+          verbs: [patch]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a wildcard verb in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: namespaces
+          verbs: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped verb \"\\*\" is not allowed"
+
+  - it: refuses an unknown capability
+    set:
+      auth.impersonation.grants.prod: {allow: [operate, admin], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod allows unknown capability \"admin\". Use operate, edit, shell, secrets, nodes or node-debug"
+
+  - it: refuses read, which is always on
+    set:
+      auth.impersonation.grants.prod: {allow: [read], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod allows read, which is always on and can't be narrowed. Remove it from allow"
+
+  - it: refuses a grant that allows nothing
+    set:
+      auth.impersonation.grants.prod: {allow: [], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod allows nothing"
+
+  - it: refuses nodes with namespaces
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows nodes with namespaces, but nodes is cluster-wide.*Move nodes to a grant of its own with no namespaces"
+
+  - it: refuses nodes mixed with a namespaced capability in one grant with namespaces
+    set:
+      auth.impersonation.grants.ops: {allow: [operate, nodes], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.ops allows nodes with namespaces"
+
+  - it: refuses a namespaced capability with no namespaces
+    set:
+      auth.impersonation.grants.prod: {allow: [operate, secrets]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod allows operate, secrets but lists no namespaces.*never everywhere"
+
+  - it: refuses a namespaced capability beside nodes with no namespaces
+    set:
+      auth.impersonation.grants.ops: {allow: [nodes, shell]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.ops allows shell but lists no namespaces"
+
+  - it: accepts nodes with no namespaces
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses shell when disableExec turns exec off
+    set:
+      disableExec: true
+      auth.impersonation.grants.debug: {allow: [shell], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows shell, but disableExec=true turns off pod exec for everyone. Remove it from the grant, or set disableExec=false"
+
+  - it: refuses node-debug when disableExec turns exec off
+    set:
+      disableExec: true
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows node-debug, but disableExec=true"
+
+  - it: accepts other grants with disableExec
+    set:
+      disableExec: true
+      auth.impersonation.grants.prod: {allow: [operate, edit, secrets], namespaces: [shop]}
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses node-debug with namespaces
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug], namespaces: [shop]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.debug allows node-debug with namespaces, but node-debug is cluster-wide.*Move node-debug to a grant of its own with no namespaces"
+
+  - it: accepts node-debug with no namespaces
+    set:
+      auth.impersonation.grants.debug: {allow: [node-debug]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses Radar's own namespace in a grant
+    release:
+      namespace: radar
+    set:
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, radar]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod must not include Radar's own namespace radar.*Install Radar in a namespace of its own"
+
+  - it: refuses Radar's own namespace even for secrets alone
+    release:
+      namespace: radar
+    set:
+      auth.impersonation.grants.readers: {allow: [secrets], namespaces: [radar]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.readers must not include Radar's own namespace radar"
+
+  - it: refuses node-debug when Radar runs in default, where node debug pods are created
+    release:
+      namespace: default
+    set:
+      auth.impersonation.grants.platform: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows node-debug, which creates node debug pods in default, Radar's own namespace"
+
+  - it: refuses node-debug when rbac.namespaces leaves out default, where node debug pods are created
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.grants.platform: {allow: [node-debug]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.platform allows node-debug, which creates node debug pods in default, but rbac.namespaces doesn't include default"
+
+  - it: accepts nodes when Radar runs in default, since nodes creates no pods
+    release:
+      namespace: default
+    set:
+      auth.impersonation.grants.platform: {allow: [nodes]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a namespace outside rbac.namespaces
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop, payments]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "grants.prod has namespace payments, which is outside rbac.namespaces. Radar is limited to those namespaces; add it there too, or remove it here"
+
+  - it: accepts namespaces inside rbac.namespaces
+    set:
+      rbac.namespaces: [shop, payments]
+      auth.impersonation.grants.prod: {allow: [operate], namespaces: [shop]}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: does not check anything in legacy mode
+    set:
+      auth.impersonation.mode: legacy
+      rbac.podExec: true
+      image.tag: "1.10.0"
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
+
+  - it: refuses an old image pinned with a digest or build metadata
+    set:
+      image.tag: "1.22.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.2 or later, but image.tag pins 1.22.0"
+
+  - it: refuses clusterScoped RBAC, webhook and proxy types
+    set:
+      auth.impersonation.clusterScoped:
+        - {resource: clusterrolebindings.rbac.authorization.k8s.io, verbs: [create]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "RBAC, webhooks, CRDs, API services, certificates and proxy access"
+
+  - it: refuses clusterScoped nodes/proxy
+    set:
+      auth.impersonation.clusterScoped:
+        - {resource: nodes/proxy, verbs: [get]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "RBAC, webhooks, CRDs, API services, certificates and proxy access"
+
+  - it: refuses an extraRules wildcard read that would open terminals
+    set:
+      auth.impersonation.extraRules:
+        - {apiGroups: ["*"], resources: ["*"], verbs: ["impersonate-on:user-info:get"]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.extraRules has a rule on \"\\*\""
+
+  - it: refuses RBAC writes in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterrolebindings], verbs: ["impersonate-on:user-info:create"]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "writes, binds or escalates RBAC"
+
+  - it: refuses bind and escalate in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], verbs: [bind, escalate]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "writes, binds or escalates RBAC"

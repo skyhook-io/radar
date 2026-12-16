@@ -187,54 +187,47 @@ func TestDetectProblems_HPACannotScaleIncludesDiagnosis(t *testing.T) {
 }
 
 func TestDetectProblems_ConfigSignals(t *testing.T) {
-	t.Run("coredns service nxdomain override", func(t *testing.T) {
-		defer ResetTestState()
-
-		client := fake.NewClientset(&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system", CreationTimestamp: metav1.NewTime(time.Now().Add(-10 * time.Minute))},
-			Data: map[string]string{
-				"Corefile": `template IN A product-catalog.astronomy-shop.svc.cluster.local {
-  rcode NXDOMAIN
+	// A Corefile is configuration, not a live problem: no rule in it becomes an
+	// Issue at any scope, including rules that do break a Service's name.
+	for name, corefile := range map[string]string{
+		"template answering NXDOMAIN for a service name": `.:53 {
+    template IN A product-catalog.astronomy-shop.svc.cluster.local {
+        rcode NXDOMAIN
+    }
+    kubernetes cluster.local
 }`,
-			},
-		})
-		if err := InitTestResourceCache(client); err != nil {
-			t.Fatalf("InitTestResourceCache: %v", err)
-		}
+		"rewrite of a service name": `.:53 {
+    rewrite name product-catalog.astronomy-shop.svc.cluster.local blackhole.svc.cluster.local
+    kubernetes cluster.local
+}`,
+		"rewrite of an outside name to a service": `.:53 {
+    rewrite name regex .*\.nodes\.vcluster\.com kubernetes.default.svc.cluster.local
+    kubernetes cluster.local
+}`,
+	} {
+		t.Run("corefile is never an issue: "+name, func(t *testing.T) {
+			defer ResetTestState()
 
-		for _, p := range DetectProblems(GetResourceCache(), "astronomy-shop") {
-			if p.Reason == "CoreDNS NXDOMAIN override" {
-				t.Fatalf("namespace-scoped DetectProblems leaked CoreDNS issue: %+v", p)
+			client := fake.NewClientset(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system", CreationTimestamp: metav1.NewTime(time.Now().Add(-10 * time.Minute))},
+				Data:       map[string]string{"Corefile": corefile},
+			})
+			if err := InitTestResourceCache(client); err != nil {
+				t.Fatalf("InitTestResourceCache: %v", err)
 			}
-		}
-
-		p := waitForProblem(t, "", "CoreDNS NXDOMAIN override")
-		if p.Kind != "ConfigMap" || p.Namespace != "kube-system" || p.Name != "coredns" {
-			t.Fatalf("CoreDNS problem subject = %s/%s/%s, want ConfigMap/kube-system/coredns: %+v", p.Kind, p.Namespace, p.Name, p)
-		}
-		if p.Severity != "warning" {
-			t.Fatalf("CoreDNS severity = %q, want warning", p.Severity)
-		}
-	})
-
-	t.Run("coredns service rewrite", func(t *testing.T) {
-		defer ResetTestState()
-
-		client := fake.NewClientset(&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system", CreationTimestamp: metav1.NewTime(time.Now().Add(-10 * time.Minute))},
-			Data: map[string]string{
-				"Corefile": `rewrite name product-catalog.astronomy-shop.svc.cluster.local blackhole.svc.cluster.local`,
-			},
+			cache := GetResourceCache()
+			for _, namespace := range []string{"", "astronomy-shop", "kube-system"} {
+				for _, p := range DetectProblems(cache, namespace) {
+					if p.Kind == "ConfigMap" && p.Name == "coredns" {
+						t.Fatalf("DetectProblems(%q) reported the Corefile: %+v", namespace, p)
+					}
+				}
+			}
+			if rules, _ := CoreDNSRuleExcerpts(cache); len(rules) != 1 {
+				t.Fatalf("CoreDNSRuleExcerpts = %+v, want the one rule as an excerpt", rules)
+			}
 		})
-		if err := InitTestResourceCache(client); err != nil {
-			t.Fatalf("InitTestResourceCache: %v", err)
-		}
-
-		p := waitForProblem(t, "", "CoreDNS service DNS rewrite")
-		if p.Kind != "ConfigMap" || p.Namespace != "kube-system" || p.Name != "coredns" {
-			t.Fatalf("CoreDNS rewrite problem subject = %s/%s/%s, want ConfigMap/kube-system/coredns: %+v", p.Kind, p.Namespace, p.Name, p)
-		}
-	})
+	}
 
 	t.Run("env service port mismatch is context when workload is healthy", func(t *testing.T) {
 		defer ResetTestState()
@@ -3280,4 +3273,267 @@ func TestDetectProblems_RollingUpdateWithinBudgetIsWarning(t *testing.T) {
 	assertProblem(t, problems, "DaemonSet", "proxy", "1 not scheduled", "critical")
 	assertProblem(t, problems, "StatefulSet", "cache", "2/3 ready", "critical")
 	assertProblem(t, problems, "DaemonSet", "logs", "1 unavailable", "critical")
+}
+
+func TestDetectProblems_JobSchedulingBlockedAndPodFailurePolicyRuleName(t *testing.T) {
+	defer ResetTestState()
+	old := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+	recent := metav1.NewTime(time.Now().Add(-15 * time.Second))
+	suspended := true
+	client := fake.NewClientset(
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "blocked-job", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					Message:            `Workload "train-wl" not found`,
+					LastTransitionTime: old,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "recent-missing-dep", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					Message:            `Workload "train-wl" not found`,
+					LastTransitionTime: recent,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "invalid-sched-immediate", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "InvalidSchedulingObjects",
+					Message:            "PodGroup belongs to another controller",
+					LastTransitionTime: recent,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "suspended-blocked", Namespace: "ml", CreationTimestamp: old},
+			Spec:       batchv1.JobSpec{Suspend: &suspended},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					LastTransitionTime: old,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "complete-blocked", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+					{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue, Reason: "InvalidSchedulingObjects", LastTransitionTime: old},
+				},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy-failed", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:    batchv1.JobFailed,
+					Status:  corev1.ConditionTrue,
+					Reason:  batchv1.JobReasonPodFailurePolicy,
+					Message: "Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0 (non-retriable)",
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy-failed-unnamed", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:    batchv1.JobFailed,
+					Status:  corev1.ConditionTrue,
+					Reason:  batchv1.JobReasonPodFailurePolicy,
+					Message: "Container worker for pod ml/train-1 failed with exit code 42 matching FailJob rule at index 0",
+				}},
+			},
+		},
+	)
+	if err := InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	cache := GetResourceCache()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var problems []Detection
+	for time.Now().Before(deadline) {
+		problems = DetectProblems(cache, "ml")
+		if len(problems) >= 4 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	byName := map[string]Detection{}
+	for _, p := range problems {
+		if p.Kind == "Job" {
+			byName[p.Name] = p
+		}
+	}
+	blocked, ok := byName["blocked-job"]
+	if !ok {
+		t.Fatalf("expected SchedulingBlocked detection for blocked-job, got %+v", problems)
+	}
+	if blocked.Reason != "SchedulingBlocked" || blocked.Severity != "high" || blocked.Fingerprint != "job:scheduling-blocked" {
+		t.Fatalf("blocked-job = %+v, want Reason=SchedulingBlocked Severity=high Fingerprint=job:scheduling-blocked", blocked)
+	}
+	if !strings.Contains(blocked.Action, "scheduling.k8s.io/workload-name") {
+		t.Fatalf("blocked-job action = %q, want workload-name annotation guidance", blocked.Action)
+	}
+	if _, ok := byName["recent-missing-dep"]; ok {
+		t.Fatalf("did not expect SchedulingDependencyNotFound inside grace window: %+v", byName["recent-missing-dep"])
+	}
+	if _, ok := byName["invalid-sched-immediate"]; !ok {
+		t.Fatalf("expected InvalidSchedulingObjects to fire immediately, got %+v", problems)
+	}
+	if _, ok := byName["suspended-blocked"]; ok {
+		t.Fatalf("did not expect SchedulingBlocked detection for suspended Job, got %+v", byName["suspended-blocked"])
+	}
+	if _, ok := byName["complete-blocked"]; ok {
+		t.Fatalf("did not expect SchedulingBlocked detection for complete Job, got %+v", byName["complete-blocked"])
+	}
+	policyFailed, ok := byName["policy-failed"]
+	if !ok || !strings.Contains(policyFailed.Cause, `"non-retriable"`) {
+		t.Fatalf("policy-failed = %+v, want matched rule name non-retriable", policyFailed)
+	}
+	unnamed, ok := byName["policy-failed-unnamed"]
+	if !ok || unnamed.Cause != "" {
+		t.Fatalf("policy-failed-unnamed = %+v, want empty Cause", unnamed)
+	}
+}
+
+func TestDetectProblems_PodResizeInfeasibleAndError(t *testing.T) {
+	defer ResetTestState()
+	now := time.Now()
+	old := metav1.NewTime(now.Add(-10 * time.Minute))
+	pastGrace := metav1.NewTime(now.Add(-3 * time.Minute))
+	fresh := metav1.NewTime(now.Add(-20 * time.Second))
+	readyCond := corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}
+	client := fake.NewClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "infeasible-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "Node didn't have enough resource: memory", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "error-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "both-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "insufficient cpu", LastTransitionTime: pastGrace},
+					{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, Message: "memory limit below usage", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "fresh-infeasible", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "just started", LastTransitionTime: fresh},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "deferred-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonDeferred, Message: "Waiting for node headroom", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "succeeded-infeasible", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				Conditions: []corev1.PodCondition{
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "stale", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "deleting-infeasible", Namespace: "shop", CreationTimestamp: old, DeletionTimestamp: &fresh},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "stale on deleting pod", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "reverted-infeasible", Namespace: "shop", CreationTimestamp: old, Generation: 3},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, ObservedGeneration: 2, Reason: corev1.PodReasonInfeasible, Message: "stale from gen 2", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+	)
+	if err := InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	cache := GetResourceCache()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var problems []Detection
+	for time.Now().Before(deadline) {
+		problems = DetectProblems(cache, "shop")
+		if len(problems) >= 4 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	inf, ok := lookupProblem(problems, "Pod", "infeasible-pod", PodResizeInfeasibleReason)
+	if !ok || inf.Severity != "high" || inf.Fingerprint != "pod:resize-infeasible" || inf.MessageSource != "" {
+		t.Fatalf("infeasible-pod = %+v (ok=%v), want Reason=%s Severity=high Fingerprint=pod:resize-infeasible MessageSource=''", inf, ok, PodResizeInfeasibleReason)
+	}
+	errPod, ok := lookupProblem(problems, "Pod", "error-pod", PodResizeErrorReason)
+	if !ok || errPod.Severity != "high" || errPod.Fingerprint != "pod:resize-error" || errPod.MessageSource != "radar" {
+		t.Fatalf("error-pod = %+v (ok=%v), want Reason=%s Severity=high Fingerprint=pod:resize-error MessageSource=radar", errPod, ok, PodResizeErrorReason)
+	}
+	bothInf, okInf := lookupProblem(problems, "Pod", "both-pod", PodResizeInfeasibleReason)
+	bothErr, okErr := lookupProblem(problems, "Pod", "both-pod", PodResizeErrorReason)
+	if !okInf || !okErr || bothInf.Fingerprint == bothErr.Fingerprint {
+		t.Fatalf("both-pod should emit both Infeasible and Error with distinct fingerprints; got inf=%+v(%v) err=%+v(%v)", bothInf, okInf, bothErr, okErr)
+	}
+	for _, skip := range []string{"fresh-infeasible", "deferred-pod", "succeeded-infeasible", "deleting-infeasible", "reverted-infeasible"} {
+		if hasProblem(problems, "Pod", skip, PodResizeInfeasibleReason) || hasProblem(problems, "Pod", skip, PodResizeErrorReason) {
+			t.Errorf("%s should not raise a resize failure issue, got %+v", skip, problems)
+		}
+	}
 }

@@ -26,7 +26,7 @@ import { getNamespaceColor } from '../../utils/traffic-colors'
 import { Tooltip } from '../ui/Tooltip'
 import { TrafficData } from './TrafficData'
 import { describeTrafficNode } from './traffic-export'
-import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
+import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, reportsVolumeCounts, flowsHaveL7, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
 
 // ELK is 1.5 MB; load it with the first traffic layout, not with the app.
 let elkPromise: Promise<ELK> | null = null
@@ -64,8 +64,9 @@ export interface TrafficGraphSelection {
   sourceId?: string
   destId?: string
   port?: number
-  // The graph draws traffic of unknown direction as its own edge.
+  // The graph draws traffic of unknown direction, and likely overlay, as its own edge.
   directionUnknown?: boolean
+  likelyOverlay?: boolean
 }
 
 interface TrafficGraphProps {
@@ -360,10 +361,12 @@ export function TrafficNode({ data }: { data: TrafficNodeData }) {
 }
 
 // Legend component
-function TrafficLegend() {
+// The HTTP, DNS and 5xx lines appear only when the flows carry that detail: a
+// source that sees connections only can never draw them.
+function TrafficLegend({ showL7 }: { showL7: boolean }) {
   return (
     // Clears the graph controls, which sit in the same corner.
-    <div className="absolute bottom-2 left-14 bg-theme-surface border border-theme-border rounded-lg p-2.5 text-xs z-10 shadow-lg max-w-xs">
+    <div className="absolute bottom-2 left-14 bg-theme-raised border border-theme-border rounded-lg p-2.5 text-xs z-10 shadow-lg max-w-xs">
       <div className="font-medium text-theme-text-primary mb-2">Legend</div>
       <div className="space-y-1.5">
         <div className="flex items-center gap-2">
@@ -372,12 +375,14 @@ function TrafficLegend() {
           </svg>
           <span className="text-theme-text-secondary">Hot path (top 10%)</span>
         </div>
+        {showL7 && (
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0">
             <line x1="0" y1="4" x2="24" y2="4" stroke="#3b82f6" strokeWidth="2" />
           </svg>
           <span className="text-theme-text-secondary">HTTP / gRPC</span>
         </div>
+        )}
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0" aria-hidden="true">
             <line x1="0" y1="4" x2="20" y2="4" stroke="currentColor" strokeWidth="2" className="text-theme-text-tertiary" />
@@ -391,18 +396,22 @@ function TrafficLegend() {
           </svg>
           <span className="text-theme-text-secondary">No arrow = direction unknown</span>
         </div>
-        <div className="flex items-center gap-2">
-          <svg width="24" height="8" className="shrink-0">
-            <line x1="0" y1="4" x2="24" y2="4" stroke="#06b6d4" strokeWidth="2" />
-          </svg>
-          <span className="text-theme-text-secondary">DNS</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <svg width="24" height="8" className="shrink-0">
-            <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" />
-          </svg>
-          <span className="text-theme-text-secondary">Errors (5xx)</span>
-        </div>
+        {showL7 && (
+          <>
+            <div className="flex items-center gap-2">
+              <svg width="24" height="8" className="shrink-0">
+                <line x1="0" y1="4" x2="24" y2="4" stroke="#06b6d4" strokeWidth="2" />
+              </svg>
+              <span className="text-theme-text-secondary">DNS</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <svg width="24" height="8" className="shrink-0">
+                <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" />
+              </svg>
+              <span className="text-theme-text-secondary">Errors (5xx)</span>
+            </div>
+          </>
+        )}
         <div className="flex items-center gap-2">
           <svg width="24" height="8" className="shrink-0">
             <line x1="0" y1="4" x2="24" y2="4" stroke="#ef4444" strokeWidth="2" strokeDasharray="6 3" />
@@ -448,6 +457,7 @@ function DetailsPanel({
   onFocus,
   flows,
   isRateBased,
+  hasVolumeCounts,
 }: {
   selection: Selection
   onClose: () => void
@@ -456,6 +466,7 @@ function DetailsPanel({
   // True for sources that measure a rate rather than counting connections —
   // Istio and Beyla both do. Changes the wording and the /s suffix.
   isRateBased: boolean
+  hasVolumeCounts: boolean
 }) {
   if (!selection) return null
 
@@ -545,7 +556,7 @@ function DetailsPanel({
   } : null
 
   return (
-    <div className="absolute top-2 right-2 w-80 max-h-[calc(100%-1rem)] bg-theme-surface border border-theme-border rounded-lg shadow-xl overflow-hidden flex flex-col z-50">
+    <div className="absolute top-2 right-2 w-80 max-h-[calc(100%-1rem)] bg-theme-raised border border-theme-border rounded-lg shadow-xl overflow-hidden flex flex-col z-50">
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-theme-border bg-theme-elevated">
         <div className="flex items-center gap-2">
@@ -679,7 +690,7 @@ function DetailsPanel({
                         .map(([proto, count]) => (
                           <span key={proto} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-theme-bg text-theme-text-secondary">
                             <span className="font-medium">{proto}</span>
-                            {!(isRateBased && !count) && <span className="text-theme-text-tertiary">{formatVolume(count, isRateBased)}{isRateBased ? '/s' : ''}</span>}
+                            {!((isRateBased || !hasVolumeCounts) && !count) &&<span className="text-theme-text-tertiary">{formatVolume(count, isRateBased)}{isRateBased ? '/s' : ''}</span>}
                           </span>
                         ))}
                     </div>
@@ -874,10 +885,10 @@ function DetailsPanel({
                       : protocolLabel(edgeData.flow?.l7Protocol && protocolName(edgeData.flow.l7Protocol), protocolName(edgeData.protocol))}
                   </div>
                 </div>
-                {(!isRateBased || edgeData.connections > 0) && (
-                  // A rate-based source reports no request rate for traffic with no
-                  // HTTP, and "0/s" beside a data figure in megabytes reads as "no
-                  // traffic" rather than "not measured".
+                {(edgeData.connections > 0 || (!isRateBased && !(edgeData.flow && (edgeData.flow.bytesSent > 0 || edgeData.flow.bytesRecv > 0)))) && (
+                  // Rate-based sources and bytes-only sources (like Caretta) report
+                  // no count here; showing "0" beside megabytes of Data reads as no
+                  // traffic rather than unmeasured count.
                   <div className="p-2 rounded bg-theme-elevated">
                     <div className="text-theme-text-tertiary">{isRateBased ? 'Request Rate' : 'Connections'}</div>
                     <div className="text-theme-text-primary font-medium">
@@ -1153,13 +1164,15 @@ function isFocusable(id: string, data: TrafficNodeData | undefined): boolean {
 // one would silently replace the other. Only unoriented edges are suffixed, so
 // every id a source that always orients its flows produces is unchanged.
 function trafficEdgeId(sourceId: string, destId: string, flow: AggregatedFlow): string {
-  return `${sourceId}->${destId}:${flow.port}${flow.directionUnknown ? ':unoriented' : ''}`
+  // The server keeps likely-overlay traffic apart from the rest between the same nodes.
+  return `${sourceId}->${destId}:${flow.port}${flow.directionUnknown ? ':unoriented' : ''}${flow.likelyOverlay ? ':overlay' : ''}`
 }
 
 export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups = false, serviceCategories, addonMode = 'show', trafficSource = '', selection: viewSelection, onSelectionChange, onFocus, focusedId, onLayoutUnavailable, windowSeconds, onDownloadBlob }: TrafficGraphProps) {
   // Beyla is rate-based too: its Connections field carries requests per second,
   // not a connection count, so it needs the same label Istio gets.
   const isRateBased = isRateBasedSource(trafficSource)
+  const hasVolumeCounts = reportsVolumeCounts(trafficSource)
   const connLabel = isRateBased ? 'req/s' : 'conn'
   const [layoutedNodes, setLayoutedNodes] = useState<Node<TrafficNodeData>[]>([])
   const [layoutedEdges, setLayoutedEdges] = useState<Edge[]>([])
@@ -1403,10 +1416,9 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       const errorLabel = hasErrors
         ? ` · ${isRateBased ? `${formatRate(errorRateOf(flow))} err/s` : `${formatConnections(flow.errorCount ?? 0)} err`}`
         : ''
-      // A source that measures rates has no count for an edge with no requests on
-      // it — a plain TCP conversation, or one whose direction is unknown. Printing
-      // "0/s" there reads as no traffic, on an edge that may be carrying megabytes.
-      const bytesOnly = isRateBased && !flow.connections
+      // Sources that measure only bytes on TCP edges (Istio TCP, Beyla TCP,
+      // Caretta) report connections=0; draw throughput rather than "0".
+      const bytesOnly = !flow.connections && (isRateBased || !hasVolumeCounts)
       const countLabel = bytesOnly ? '' : connStr
       const throughput = bytesOnly ? throughputLabel(flow, windowSeconds) : ''
       const edgeLabel = [throughput || l7Label + countLabel, latencyLabel, errorLabel]
@@ -1463,7 +1475,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       addonGroupEdge, // Pass this for adding after group is created
       addonGroupOutEdge, // Pass this for adding group → kubernetes edge
     }
-  }, [flows, hotPathThreshold, showNamespaceGroups, serviceCategories, addonMode, isRateBased, connLabel, windowSeconds])
+  }, [flows, hotPathThreshold, showNamespaceGroups, serviceCategories, addonMode, isRateBased, hasVolumeCounts, connLabel, windowSeconds])
 
   // Apply ELK layout
   const applyLayout = useCallback(async (claim: () => boolean) => {
@@ -1602,7 +1614,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: 'addon-group',
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || !hasVolumeCounts) && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,
@@ -1636,7 +1648,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: targetId,
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || !hasVolumeCounts) && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,
@@ -1678,7 +1690,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       setLayoutedEdges(rawEdges)
       setElkUnavailable(false)
     }
-  }, [rawNodes, rawEdges, addonMode, addonGroupEdge, addonGroupOutEdge, hotPathThreshold, isRateBased, windowSeconds])
+  }, [rawNodes, rawEdges, addonMode, addonGroupEdge, addonGroupOutEdge, hotPathThreshold, isRateBased, hasVolumeCounts, windowSeconds])
 
   // Run layout when flows change. Runs install their results in the order
   // they started, so a fast-changing graph still lands each layout instead of
@@ -1748,7 +1760,8 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
     }
     const between = layoutedEdges.filter(e =>
       e.source === viewSelection.sourceId && e.target === viewSelection.destId &&
-      !!flowByEdgeId.get(e.id)?.directionUnknown === !!viewSelection.directionUnknown)
+      !!flowByEdgeId.get(e.id)?.directionUnknown === !!viewSelection.directionUnknown &&
+      !!flowByEdgeId.get(e.id)?.likelyOverlay === !!viewSelection.likelyOverlay)
     const [edge] = edgesOnPort(between, e => flowByEdgeId.get(e.id), viewSelection.port)
     setSelection(edge ? edgeSelection(edge, flowByEdgeId.get(edge.id)) : null)
   }, [viewSelection, layoutedNodes, layoutedEdges, flowByEdgeId])
@@ -1777,7 +1790,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
   const onEdgeClick: EdgeMouseHandler<Edge> = useCallback((_event, edge) => {
     const flow = flowByEdgeId.get(edge.id)
     setSelection(edgeSelection(edge, flow))
-    onSelectionChange?.({ type: 'edge', sourceId: edge.source, destId: edge.target, port: flow?.port, directionUnknown: !!flow?.directionUnknown })
+    onSelectionChange?.({ type: 'edge', sourceId: edge.source, destId: edge.target, port: flow?.port, directionUnknown: !!flow?.directionUnknown, ...(flow?.likelyOverlay && { likelyOverlay: true }) })
   }, [flowByEdgeId, onSelectionChange])
 
   const onPaneClick = useCallback(() => {
@@ -1822,7 +1835,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       {firstLayoutPending && <PaneLoader label="Laying out traffic…" className="absolute inset-0" />}
 
       {/* Legend */}
-      <TrafficLegend />
+      <TrafficLegend showL7={flowsHaveL7(flows)} />
 
       {/* Details panel */}
       {selection && (
@@ -1839,6 +1852,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
             : undefined}
           flows={flows}
           isRateBased={isRateBased}
+          hasVolumeCounts={hasVolumeCounts}
         />
       )}
     </div>

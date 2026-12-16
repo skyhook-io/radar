@@ -42,7 +42,7 @@ func TestCNPGClusterSessions_WaitsForPrimary(t *testing.T) {
 	perms.SetCanI("get", cnpgsvc.Group, "clusters", "pgsessionswait", true)
 	perms.SetCanI("list", "", "pods", "pgsessionswait", true)
 	perms.SetCanI("create", "", "pods/exec", "pgsessionswait", false)
-	env.srv.permCache.Set("no-exec-before-primary", nil, perms)
+	env.srv.seedUserPerms("no-exec-before-primary", nil, perms)
 	denied := env.authGet(t, "/api/cnpg/clusters/pgsessionswait/analytics/sessions", "no-exec-before-primary", "")
 	defer denied.Body.Close()
 	if err := json.NewDecoder(denied.Body).Decode(&got); err != nil {

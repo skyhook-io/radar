@@ -454,7 +454,7 @@ func distinctApplicationsPerPort(svc *corev1.Service, workloads []*backendWorklo
 			if sp != nil && sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "" {
 				pods = nil
 				for _, pod := range w.receiving {
-					if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+					if PodDeclaresServicePort(pod, sp) {
 						pods = append(pods, pod)
 					}
 				}
@@ -526,6 +526,17 @@ func podPortContainers(pod *corev1.Pod) []*corev1.Container {
 		}
 	}
 	return out
+}
+
+// PodDeclaresServicePort checks the protocol and named or numeric target on
+// application containers and native sidecars. A declaration does not prove reachability.
+func PodDeclaresServicePort(pod *corev1.Pod, sp *corev1.ServicePort) bool {
+	for _, c := range podPortContainers(pod) {
+		if containerServesPort(c, sp) {
+			return true
+		}
+	}
+	return false
 }
 
 func containerServesPort(c *corev1.Container, sp *corev1.ServicePort) bool {
@@ -689,31 +700,9 @@ func resolvesAnyServicePort(svc *corev1.Service, pods []*corev1.Pod) bool {
 			return true
 		}
 		for _, pod := range pods {
-			if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+			if PodDeclaresServicePort(pod, &sp) {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func declaresNamedPort(pod *corev1.Pod, name string, proto corev1.Protocol) bool {
-	matches := func(c *corev1.Container) bool {
-		for _, cp := range c.Ports {
-			if cp.Name == name && portProtocol(cp.Protocol) == proto {
-				return true
-			}
-		}
-		return false
-	}
-	for i := range pod.Spec.Containers {
-		if matches(&pod.Spec.Containers[i]) {
-			return true
-		}
-	}
-	for i := range pod.Spec.InitContainers {
-		if isNativeSidecar(&pod.Spec.InitContainers[i]) && matches(&pod.Spec.InitContainers[i]) {
-			return true
 		}
 	}
 	return false
@@ -867,14 +856,14 @@ func portProtocol(p corev1.Protocol) corev1.Protocol {
 // backend workload in: the Service's, or "" for a cluster-scoped kind (a
 // mirror Pod's Node). ok is false when the kind can't be resolved; access
 // checks pass such kinds through, so the workload must not be named.
-func WorkloadAccessNamespace(w ServiceBackendWorkload, serviceNamespace string) (string, bool) {
+func WorkloadAccessNamespace(disc *ResourceDiscovery, w ServiceBackendWorkload, serviceNamespace string) (string, bool) {
 	if w.Kind == "Pod" {
 		return serviceNamespace, true
 	}
-	if _, resource := LookupResourceGVR(w.Kind, w.Group); resource == "" {
+	if _, resource := disc.LookupResourceGVR(w.Kind, w.Group); resource == "" {
 		return "", false
 	}
-	if clusterScoped, _, _ := ClassifyKindScope(w.Kind, w.Group); clusterScoped {
+	if clusterScoped, _, _ := disc.ClassifyKindScope(w.Kind, w.Group); clusterScoped {
 		return "", true
 	}
 	return serviceNamespace, true
@@ -883,7 +872,8 @@ func WorkloadAccessNamespace(w ServiceBackendWorkload, serviceNamespace string) 
 // ServiceBackendLookup serves resource context's Service backend lookups from
 // the cache.
 type ServiceBackendLookup struct {
-	Cache *ResourceCache
+	Cache     *ResourceCache
+	Discovery *ResourceDiscovery
 }
 
 func (l ServiceBackendLookup) PodsForServiceSelector(namespace string, selector labels.Selector) ([]*corev1.Pod, error) {
@@ -897,7 +887,7 @@ func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*
 	backends := AnalyzeServiceBackends(l.Cache, svc, pods)
 	out := resourcecontext.ServiceBackendGrouping{}
 	for _, w := range backends.Workloads {
-		namespace, ok := WorkloadAccessNamespace(w, svc.Namespace)
+		namespace, ok := WorkloadAccessNamespace(l.Discovery, w, svc.Namespace)
 		if !ok {
 			return resourcecontext.ServiceBackendGrouping{}
 		}

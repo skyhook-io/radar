@@ -13,8 +13,8 @@ import (
 // results and objs must be parallel slices — length mismatch is treated as a
 // caller bug and the function returns without touching the rows.
 //
-// Group is sourced per-object from the typed object's GVK via SetTypeMeta +
-// GetObjectKind, so list paths that mix kinds stay correct.
+// Group is sourced per-object from the typed object's GVK via WithTypeMeta,
+// so list paths that mix kinds stay correct.
 func AttachToTypedList(results []any, objs []runtime.Object, builder Builder) {
 	if len(results) != len(objs) {
 		return
@@ -49,15 +49,13 @@ func AttachToUnstructuredList(results []any, items []*unstructured.Unstructured,
 
 // GroupFromObject extracts the API group from a typed runtime.Object's
 // GroupVersionKind. Returns "" for core-group objects (Pod, Service, etc.)
-// and when the GVK is unset. Calls k8s.SetTypeMeta so the GVK is populated
-// from scheme metadata when the object came out of the typed cache without
-// it set.
+// and when the GVK is unset. Reads the GVK through k8s.WithTypeMeta, since
+// objects from the typed cache come without it.
 func GroupFromObject(obj runtime.Object) string {
 	if obj == nil {
 		return ""
 	}
-	k8s.SetTypeMeta(obj)
-	return obj.GetObjectKind().GroupVersionKind().Group
+	return k8s.WithTypeMeta(obj).GetObjectKind().GroupVersionKind().Group
 }
 
 // GroupFromUnstructured pulls the API group from an unstructured's apiVersion.

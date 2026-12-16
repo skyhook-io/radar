@@ -12,7 +12,7 @@ func registerResources(server *mcp.Server) {
 		&mcp.Resource{
 			URI:         "cluster://health",
 			Name:        "Cluster Health",
-			Description: "Cluster health summary: resource counts, problems, warning events and Helm status, as get_dashboard with no namespace. With authentication, requires cluster-wide list pods permission. If you lack that permission, call get_dashboard with an accessible namespace",
+			Description: "Cluster overview: which cluster this is, its nodes and workload counts, what you can see, and a summary of live issues, as get_cluster_overview with no namespace. A caller who reads only some namespaces gets the overview of those, and its coverage says so.",
 			MIMEType:    "application/json",
 		},
 		handleResourceHealth,
@@ -58,7 +58,7 @@ func jsonErrorResource(uri, message string) *mcp.ReadResourceResult {
 // marker or refusal from the resource as from the tool.
 
 func handleResourceHealth(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-	result, _, err := handleGetDashboard(ctx, nil, dashboardInput{})
+	result, _, err := handleGetClusterOverview(ctx, nil, clusterOverviewInput{})
 	return resourceFromTool("cluster://health", result, err), nil
 }
 

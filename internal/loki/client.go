@@ -22,7 +22,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
-// ErrNotConfigured: Loki is turned off for this context, or was retired.
+// ErrNotConfigured: Loki is off for this connection: its settings are invalid.
 var ErrNotConfigured = errors.New("Loki is not connected")
 
 // ErrHeadersRequireURL: credentials are never sent to an auto-discovered
@@ -53,26 +53,6 @@ type Status struct {
 	Error         string        `json:"error,omitempty"`
 }
 
-// Seams for tests.
-var (
-	currentContext = k8s.GetContextName
-	listServices   = cachedServices
-	startForward   = func(ctx context.Context, ns, name string, port int, contextName string) (string, error) {
-		conn := k8s.Current()
-		if conn == nil || conn.ContextName() != contextName {
-			return "", errors.New("the cluster connection changed")
-		}
-		h, err := conn.PortForwards().Start(ctx, portforward.OwnerLoki, ns, name, port)
-		if err != nil {
-			return "", err
-		}
-		holdForward(h)
-		return h.Address(), nil
-	}
-	stopForward  = releaseForward
-	namedPodPort = cachedNamedPodPort
-)
-
 // forwardProbeTimeout bounds one candidate's probe through its forward, so
 // a pod that accepts the connection and never answers can't use up the whole
 // discovery budget.
@@ -86,101 +66,139 @@ const (
 	maxResponseBytes   = 32 << 20
 )
 
-// client is the process-wide Loki connection for the current context.
-var client struct {
-	mu          sync.Mutex
-	enabled     bool
-	manualURL   string
-	headers     map[string]string
-	baseURL     string
-	source      string
-	contextName string
-	labels      *StreamLabels
-	lastErr     string
-	inflight    chan struct{}      // closed when the running attempt ends
-	cancel      context.CancelFunc // cancels the running attempt
-	failedAt    time.Time          // when the last attempt failed
-	attemptGen  int                // the generation the running attempt connects for
-	generation  int                // bumped by Configure, Retire and each new connection
-	// cluster* come from --loki-cluster and outlive Configure and Retire.
+// process holds what comes from how Radar runs, the same for every connection.
+var process struct {
+	mu sync.Mutex
+	// cluster* come from --loki-cluster.
 	clusterLabel, clusterValue string
 	clusterRequired            bool
-	// discovery* come from how Radar runs and outlive Configure and Retire.
-	discoveryRestricted bool
-	ownNamespace        string
+	discoveryRestricted        bool
+	ownNamespace               string
 }
 
 // SetDiscoveryScope: restricted limits discovery to the known Loki
 // namespaces and own (Radar's namespace, may be empty).
 func SetDiscoveryScope(restricted bool, own string) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.discoveryRestricted, client.ownNamespace = restricted, own
+	process.mu.Lock()
+	defer process.mu.Unlock()
+	process.discoveryRestricted, process.ownNamespace = restricted, own
 }
 
 // SetCluster sets this cluster's value for Loki's cluster label (label ""
 // uses the detected one); required refuses History when Loki has a cluster
 // label and no value is set.
 func SetCluster(label, value string, required bool) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.clusterLabel, client.clusterValue, client.clusterRequired = label, value, required
+	process.mu.Lock()
+	defer process.mu.Unlock()
+	process.clusterLabel, process.clusterValue, process.clusterRequired = label, value, required
 }
 
-func withClusterLocked(l StreamLabels) StreamLabels {
-	if client.clusterLabel != "" {
-		l.Cluster = client.clusterLabel
+func withCluster(l StreamLabels) StreamLabels {
+	process.mu.Lock()
+	defer process.mu.Unlock()
+	if process.clusterLabel != "" {
+		l.Cluster = process.clusterLabel
 	}
-	l.ClusterValue, l.ClusterRequired = client.clusterValue, client.clusterRequired
+	l.ClusterValue, l.ClusterRequired = process.clusterValue, process.clusterRequired
 	return l
 }
 
-// Configure replaces the connection: rawURL set means that Loki, empty means
-// find it in the cluster. It drops what was found before.
-func Configure(rawURL string, headers map[string]string) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.enabled = true
-	client.manualURL = strings.TrimRight(rawURL, "/")
-	client.headers = maps.Clone(headers)
-	dropLocked("")
-}
+// Client is one cluster connection's Loki. Its settings are fixed when the
+// connection's integrations are built; new settings build a new Client, and
+// Close ends the attempt and the forward this one holds.
+type Client struct {
+	enabled   bool
+	manualURL string
+	headers   map[string]string
 
-// Retire turns Loki off; err (redacted) becomes the status error.
-func Retire(err error) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.enabled = false
-	text := ""
-	if err != nil {
-		text = scrubLocked(err.Error())
+	// Seams for tests; NewClient points them at the connection.
+	listServices func() ([]corev1.Service, bool)
+	startForward func(ctx context.Context, ns, name string, port int) (string, error)
+	stopForward  func()
+	namedPodPort func(namespace string, selector map[string]string, name string) int
+
+	mu         sync.Mutex
+	closed     bool
+	baseURL    string
+	source     string
+	labels     *StreamLabels
+	lastErr    string
+	inflight   chan struct{}      // closed when the running attempt ends
+	cancel     context.CancelFunc // cancels the running attempt
+	failedAt   time.Time          // when the last attempt failed
+	generation int                // bumped by Close and each new connection
+
+	// forward is the one tunnel this Client holds. Its own lock, never held
+	// while taking mu, because stopForward runs under mu.
+	forward struct {
+		mu sync.Mutex
+		t  tunnel
 	}
-	client.manualURL, client.headers = "", nil
-	dropLocked(text)
 }
 
-// dropLocked forgets the connection and cancels a running attempt, which
-// still ends before a new one starts: only one may own the forward.
-func dropLocked(lastErr string) {
-	client.generation++
-	client.baseURL, client.source, client.contextName, client.labels, client.lastErr = "", "", "", nil, lastErr
-	client.failedAt = time.Time{}
-	if client.cancel != nil {
-		client.cancel()
+// NewClient builds conn's Loki from its settings: a URL means that Loki, none
+// means find it in the cluster. settingsErr turns Loki off and becomes the
+// status error. conn nil leaves discovery without a cluster (tests).
+func NewClient(conn *k8s.Connection, settings prom.Connection, settingsErr error) *Client {
+	c := &Client{enabled: settingsErr == nil, manualURL: strings.TrimRight(settings.URL, "/"), headers: maps.Clone(settings.Headers)}
+	c.listServices = func() ([]corev1.Service, bool) { return nil, false }
+	c.startForward = func(context.Context, string, string, int) (string, error) {
+		return "", errors.New("no cluster connection")
 	}
-	stopForward()
+	c.stopForward = c.releaseForward
+	c.namedPodPort = func(string, map[string]string, string) int { return 0 }
+	if conn != nil {
+		c.listServices = func() ([]corev1.Service, bool) { return cachedServices(conn.ResourceCache()) }
+		c.namedPodPort = func(ns string, sel map[string]string, name string) int {
+			return cachedNamedPodPort(conn.ResourceCache(), ns, sel, name)
+		}
+		c.startForward = func(ctx context.Context, ns, name string, port int) (string, error) {
+			h, err := conn.PortForwards().Start(ctx, portforward.OwnerLoki, ns, name, port)
+			if err != nil {
+				return "", err
+			}
+			c.holdForward(h)
+			return h.Address(), nil
+		}
+	}
+	if settingsErr != nil {
+		c.lastErr = c.scrubLocked(settingsErr.Error())
+		c.manualURL, c.headers = "", nil
+	}
+	return c
 }
 
-// CurrentStatus describes the connection for the status endpoint.
-func CurrentStatus() Status {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	st := Status{Configured: client.enabled, Discovering: client.inflight != nil, Error: client.lastErr}
-	address := client.manualURL
-	if connectedLocked() {
-		st.Connected, st.Source, address = true, client.source, client.baseURL
-		if client.labels != nil {
-			l := withClusterLocked(*client.labels)
+// Close forgets the connection and cancels a running attempt; reads through
+// this Client fail from then on.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	c.generation++
+	c.baseURL, c.source, c.labels = "", "", nil
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.stopForward()
+	return nil
+}
+
+// Status describes the connection for the status endpoint.
+func (c *Client) Status() Status {
+	if c == nil {
+		return Status{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := Status{Configured: c.enabled, Discovering: c.inflight != nil, Error: c.lastErr}
+	address := c.manualURL
+	if c.connectedLocked() {
+		st.Connected, st.Source, address = true, c.source, c.baseURL
+		if c.labels != nil {
+			l := withCluster(*c.labels)
 			st.Labels, st.HistoryReason = &l, l.HistoryReason()
 		}
 	}
@@ -190,97 +208,100 @@ func CurrentStatus() Status {
 	return st
 }
 
-func connectedLocked() bool {
-	return client.enabled && client.baseURL != "" && client.contextName == currentContext()
+func (c *Client) connectedLocked() bool {
+	return c.enabled && !c.closed && c.baseURL != ""
 }
 
 // Kick starts a connection attempt in the background when Loki is
 // configured but not connected, at most once per retryAfter after a failure,
 // so polling the status never turns into repeated discovery.
-func Kick() {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if client.enabled && !connectedLocked() && client.inflight == nil && time.Since(client.failedAt) >= retryAfter {
-		startAttemptLocked()
+func (c *Client) Kick() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.enabled && !c.closed && !c.connectedLocked() && c.inflight == nil && time.Since(c.failedAt) >= retryAfter {
+		c.startAttemptLocked()
 	}
 }
 
-func startAttemptLocked() chan struct{} {
+func (c *Client) startAttemptLocked() chan struct{} {
 	done := make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), discoveryTimeout)
-	client.inflight, client.cancel, client.attemptGen = done, cancel, client.generation
-	scope := discoveryScope{client.discoveryRestricted, client.ownNamespace}
-	go attempt(ctx, done, client.generation, client.manualURL, maps.Clone(client.headers), currentContext(), scope)
+	c.inflight, c.cancel = done, cancel
+	process.mu.Lock()
+	scope := discoveryScope{process.discoveryRestricted, process.ownNamespace}
+	process.mu.Unlock()
+	go c.attempt(ctx, done, c.generation, scope)
 	return done
 }
 
-// EnsureConnected finds and probes Loki unless a connection for the current
-// context is already known. Concurrent callers share one attempt, which runs
-// on its own and outlives a caller whose ctx ends first.
-func EnsureConnected(ctx context.Context) error {
-	for {
-		client.mu.Lock()
-		if !client.enabled {
-			client.mu.Unlock()
-			return ErrNotConfigured
-		}
-		if connectedLocked() {
-			client.mu.Unlock()
-			return nil
-		}
-		wait, generation, contextName := client.inflight, client.generation, currentContext()
-		stale := wait != nil && client.attemptGen != generation // cancelled; a new one starts once it ends
-		if wait == nil && time.Since(client.failedAt) < retryAfter {
-			lastErr := client.lastErr
-			client.mu.Unlock()
-			return fmt.Errorf("%w: %s", ErrUnavailable, lastErr)
-		}
-		if wait == nil {
-			wait = startAttemptLocked()
-		}
-		client.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		client.mu.Lock()
-		ok, enabled, lastErr := connectedLocked(), client.enabled, client.lastErr
-		changed := client.generation != generation || currentContext() != contextName
-		client.mu.Unlock()
-		switch {
-		case ok:
-			return nil
-		case !enabled:
-			return ErrNotConfigured
-		case changed, stale:
-			continue // reconfigured, or the context switched: try again for what is current now
-		}
+// EnsureConnected finds and probes Loki unless a connection is already known.
+// Concurrent callers share one attempt, which runs on its own and outlives a
+// caller whose ctx ends first.
+func (c *Client) EnsureConnected(ctx context.Context) error {
+	if c == nil {
+		return ErrNotConfigured
+	}
+	c.mu.Lock()
+	switch {
+	case c.closed:
+		c.mu.Unlock()
+		return errConnectionChanged
+	case !c.enabled:
+		c.mu.Unlock()
+		return ErrNotConfigured
+	case c.connectedLocked():
+		c.mu.Unlock()
+		return nil
+	}
+	wait := c.inflight
+	if wait == nil && time.Since(c.failedAt) < retryAfter {
+		lastErr := c.lastErr
+		c.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrUnavailable, lastErr)
 	}
+	if wait == nil {
+		wait = c.startAttemptLocked()
+	}
+	c.mu.Unlock()
+	select {
+	case <-wait:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.connectedLocked():
+		return nil
+	case c.closed:
+		return errConnectionChanged
+	}
+	return fmt.Errorf("%w: %s", ErrUnavailable, c.lastErr)
 }
 
-// attempt connects with the settings of one generation on one context. A
-// Configure, Retire or context switch during it wins: its result is dropped,
-// and a forward it opened is stopped (no newer attempt can own one while this
-// one is in flight).
-func attempt(ctx context.Context, done chan struct{}, generation int, manual string, headers map[string]string, contextName string, scope discoveryScope) {
-	base, source, found, err := connect(ctx, manual, headers, contextName, scope)
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.cancel()
-	client.inflight, client.cancel = nil, nil
+// attempt connects for one generation. A Close during it wins: its result is
+// dropped, and a forward it opened is stopped (no newer attempt can own one
+// while this one is in flight).
+func (c *Client) attempt(ctx context.Context, done chan struct{}, generation int, scope discoveryScope) {
+	base, source, found, err := c.connect(ctx, scope)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancel()
+	c.inflight, c.cancel = nil, nil
 	close(done)
 	switch {
-	case client.generation != generation || currentContext() != contextName:
+	case c.generation != generation:
 		if err == nil && source == "discovered" {
-			stopForward()
+			c.stopForward()
 		}
 	case err == nil:
-		client.generation++ // a read through an older connection can't drop this one
-		client.baseURL, client.source, client.contextName, client.labels, client.lastErr = base, source, contextName, &found, ""
+		c.generation++ // a read through an older connection can't drop this one
+		c.baseURL, c.source, c.labels, c.lastErr = base, source, &found, ""
 	default:
-		client.lastErr, client.failedAt = scrubLocked(err.Error()), time.Now()
+		c.lastErr, c.failedAt = c.scrubLocked(err.Error()), time.Now()
 	}
 }
 
@@ -289,15 +310,15 @@ type discoveryScope struct {
 	own        string
 }
 
-func connect(ctx context.Context, manual string, headers map[string]string, contextName string, scope discoveryScope) (base, source string, found StreamLabels, err error) {
-	if manual != "" {
-		found, err = probe(ctx, manual, headers)
-		return manual, "manual", found, err
+func (c *Client) connect(ctx context.Context, scope discoveryScope) (base, source string, found StreamLabels, err error) {
+	if c.manualURL != "" {
+		found, err = probe(ctx, c.manualURL, c.headers)
+		return c.manualURL, "manual", found, err
 	}
-	if len(headers) > 0 {
+	if len(c.headers) > 0 {
 		return "", "", found, ErrHeadersRequireURL
 	}
-	services, ok := listServices()
+	services, ok := c.listServices()
 	if !ok {
 		return "", "", found, errors.New("Radar can't list Services, so it can't find Loki; set the Loki URL")
 	}
@@ -309,27 +330,27 @@ func connect(ctx context.Context, manual string, headers map[string]string, cont
 		return "", "", found, err
 	}
 	var lastErr error
-	for _, c := range candidates {
-		direct := fmt.Sprintf("http://%s.%s.svc:%d", c.Name, c.Namespace, c.Port)
+	for _, cand := range candidates {
+		direct := fmt.Sprintf("http://%s.%s.svc:%d", cand.Name, cand.Namespace, cand.Port)
 		probeCtx, cancel := context.WithTimeout(ctx, directProbeTimeout)
-		found, err = probe(probeCtx, direct, headers)
+		found, err = probe(probeCtx, direct, c.headers)
 		cancel()
 		if err == nil {
 			return direct, "discovered", found, nil
 		}
-		address, ferr := startForward(ctx, c.Namespace, c.Name, podPort(c), contextName)
+		address, ferr := c.startForward(ctx, cand.Namespace, cand.Name, c.podPort(cand))
 		if ferr != nil {
-			lastErr = fmt.Errorf("%s/%s: %w", c.Namespace, c.Name, ferr)
+			lastErr = fmt.Errorf("%s/%s: %w", cand.Namespace, cand.Name, ferr)
 			continue
 		}
 		probeCtx, cancel = context.WithTimeout(ctx, forwardProbeTimeout)
-		found, err = probe(probeCtx, address, headers)
+		found, err = probe(probeCtx, address, c.headers)
 		cancel()
 		if err == nil {
 			return address, "discovered", found, nil
 		}
-		stopForward()
-		lastErr = fmt.Errorf("%s/%s: %w", c.Namespace, c.Name, err)
+		c.stopForward()
+		lastErr = fmt.Errorf("%s/%s: %w", cand.Namespace, cand.Name, err)
 	}
 	return "", "", found, lastErr
 }
@@ -363,23 +384,23 @@ var errConnectionChanged = fmt.Errorf("%w: the connection changed; try again", E
 // Get runs one read against Loki. A Loki error status comes back as
 // *UpstreamError; an unreachable Loki as ErrUnavailable, and a discovered
 // address is dropped so the next read finds Loki again. An answer that
-// arrives after the connection changed (a context switch, new settings)
+// arrives after the connection changed (a lost forward found again, Close)
 // belongs to the old one and is dropped.
-func Get(ctx context.Context, path string, params url.Values) ([]byte, error) {
-	if err := EnsureConnected(ctx); err != nil {
+func (c *Client) Get(ctx context.Context, path string, params url.Values) ([]byte, error) {
+	if err := c.EnsureConnected(ctx); err != nil {
 		return nil, err
 	}
-	client.mu.Lock()
-	if !connectedLocked() { // changed since EnsureConnected returned
-		client.mu.Unlock()
+	c.mu.Lock()
+	if !c.connectedLocked() { // changed since EnsureConnected returned
+		c.mu.Unlock()
 		return nil, errConnectionChanged
 	}
-	base, headers, generation := client.baseURL, maps.Clone(client.headers), client.generation
-	client.mu.Unlock()
+	base, headers, generation := c.baseURL, maps.Clone(c.headers), c.generation
+	c.mu.Unlock()
 	body, err := transport(base, headers).Do(ctx, http.MethodGet, path, params)
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	current := connectedLocked() && client.generation == generation
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.connectedLocked() && c.generation == generation
 	var httpErr *prom.HTTPError
 	var respErr *prom.ResponseError
 	switch {
@@ -388,13 +409,13 @@ func Get(ctx context.Context, path string, params url.Values) ([]byte, error) {
 	case err == nil:
 		return body, nil
 	case errors.As(err, &httpErr):
-		return nil, &UpstreamError{StatusCode: httpErr.StatusCode, Message: scrubLocked(httpErr.Error())}
-	case ctx.Err() == nil && !isTimeout(err) && !errors.As(err, &respErr) && client.source == "discovered":
+		return nil, &UpstreamError{StatusCode: httpErr.StatusCode, Message: c.scrubLocked(httpErr.Error())}
+	case ctx.Err() == nil && !isTimeout(err) && !errors.As(err, &respErr) && c.source == "discovered":
 		// Loki didn't answer at all: find it again on the next read. A
 		// cancelled or slow read, or a bad body, says nothing about that.
-		client.baseURL = ""
+		c.baseURL = ""
 	}
-	return nil, fmt.Errorf("%w: %s", ErrUnavailable, scrubLocked(err.Error()))
+	return nil, fmt.Errorf("%w: %s", ErrUnavailable, c.scrubLocked(err.Error()))
 }
 
 func isTimeout(err error) bool {
@@ -403,13 +424,16 @@ func isTimeout(err error) bool {
 }
 
 // Labels is the detected stream labelling, once connected.
-func Labels() (StreamLabels, bool) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if !connectedLocked() || client.labels == nil {
+func (c *Client) Labels() (StreamLabels, bool) {
+	if c == nil {
 		return StreamLabels{}, false
 	}
-	return withClusterLocked(*client.labels), true
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connectedLocked() || c.labels == nil {
+		return StreamLabels{}, false
+	}
+	return withCluster(*c.labels), true
 }
 
 // minScrubbedLength: shorter header values (a numeric tenant ID) aren't
@@ -417,8 +441,8 @@ func Labels() (StreamLabels, bool) {
 const minScrubbedLength = 4
 
 // scrubLocked removes every configured header value and URL from text.
-func scrubLocked(text string) string {
-	for _, v := range client.headers {
+func (c *Client) scrubLocked(text string) string {
+	for _, v := range c.headers {
 		if len(v) >= minScrubbedLength {
 			text = strings.ReplaceAll(text, v, "<redacted>")
 		}
@@ -433,30 +457,23 @@ type tunnel interface {
 	Stop()
 }
 
-// forward is the one tunnel Loki holds. Its own lock, never held while taking
-// client.mu, because stopForward runs under client.mu.
-var forward struct {
-	mu sync.Mutex
-	t  tunnel
-}
-
-// holdForward makes t the tunnel Loki uses, stopping the one it replaces.
-func holdForward(t tunnel) {
-	forward.mu.Lock()
-	old := forward.t
-	forward.t = t
-	forward.mu.Unlock()
+// holdForward makes t the tunnel this Client uses, stopping the one it replaces.
+func (c *Client) holdForward(t tunnel) {
+	c.forward.mu.Lock()
+	old := c.forward.t
+	c.forward.t = t
+	c.forward.mu.Unlock()
 	if old != nil {
 		old.Stop()
 	}
-	go watchForward(t)
+	go c.watchForward(t)
 }
 
-func releaseForward() {
-	forward.mu.Lock()
-	t := forward.t
-	forward.t = nil
-	forward.mu.Unlock()
+func (c *Client) releaseForward() {
+	c.forward.mu.Lock()
+	t := c.forward.t
+	c.forward.t = nil
+	c.forward.mu.Unlock()
 	if t != nil {
 		t.Stop()
 	}
@@ -465,27 +482,26 @@ func releaseForward() {
 // watchForward drops the discovered address when t ends while still held: its
 // pod went away or its connection closed. A tunnel stopped or replaced on
 // purpose is no longer held by then.
-func watchForward(t tunnel) {
+func (c *Client) watchForward(t tunnel) {
 	<-t.Done()
-	forward.mu.Lock()
-	lost := forward.t == t
+	c.forward.mu.Lock()
+	lost := c.forward.t == t
 	if lost {
-		forward.t = nil
+		c.forward.t = nil
 	}
-	forward.mu.Unlock()
+	c.forward.mu.Unlock()
 	if !lost {
 		return
 	}
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	if client.source == "discovered" && client.baseURL == t.Address() {
-		client.baseURL = ""
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.source == "discovered" && c.baseURL == t.Address() {
+		c.baseURL = ""
 	}
 }
 
 // cachedServices: ok is false when Radar can't list Services at all.
-func cachedServices() ([]corev1.Service, bool) {
-	cache := k8s.GetResourceCache()
+func cachedServices(cache *k8s.ResourceCache) ([]corev1.Service, bool) {
 	if cache == nil || cache.Services() == nil {
 		return nil, false
 	}
@@ -502,20 +518,19 @@ func cachedServices() ([]corev1.Service, bool) {
 
 // podPort is the port a forward to the Service's pod must use: the Service
 // port's target, which may be named (Loki's gateway maps 80 to a named port).
-func podPort(c Candidate) int {
+func (c *Client) podPort(cand Candidate) int {
 	switch {
-	case c.Target.Type == intstr.String:
-		if p := namedPodPort(c.Namespace, c.Selector, c.Target.StrVal); p > 0 {
+	case cand.Target.Type == intstr.String:
+		if p := c.namedPodPort(cand.Namespace, cand.Selector, cand.Target.StrVal); p > 0 {
 			return p
 		}
-	case c.Target.IntVal > 0:
-		return int(c.Target.IntVal)
+	case cand.Target.IntVal > 0:
+		return int(cand.Target.IntVal)
 	}
-	return c.Port
+	return cand.Port
 }
 
-func cachedNamedPodPort(namespace string, selector map[string]string, name string) int {
-	cache := k8s.GetResourceCache()
+func cachedNamedPodPort(cache *k8s.ResourceCache, namespace string, selector map[string]string, name string) int {
 	if cache == nil || cache.Pods() == nil || len(selector) == 0 {
 		return 0
 	}

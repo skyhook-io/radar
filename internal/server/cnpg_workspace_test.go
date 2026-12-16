@@ -351,7 +351,7 @@ func TestCNPGWorkspace_DeniedKindAndItsIssuesAreWithheld(t *testing.T) {
 		allow(perms, cnpgsvc.Group, "clusters", "", true)
 		allow(perms, cnpgsvc.Group, "backups", "", u.backupsListed)
 		allow(perms, cnpgsvc.Group, "backups", "pg", u.backupsListed)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	hasBackupIssue := func(got cnpgsvc.CNPGWorkspaceResponse) bool {
@@ -397,7 +397,7 @@ func TestCNPGWorkspace_PartialNamespaceCoverage(t *testing.T) {
 	allow(perms, cnpgsvc.Group, "clusters", "", false)
 	allow(perms, cnpgsvc.Group, "clusters", "a", true)
 	allow(perms, cnpgsvc.Group, "clusters", "b", false)
-	env.srv.permCache.Set("scoped", nil, perms)
+	env.srv.seedUserPerms("scoped", nil, perms)
 
 	got := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "scoped", ""))
 	cov := got.Coverage["clusters"]
@@ -430,11 +430,11 @@ func TestCNPGWorkspace_ClusterImageCatalogNeedsClusterScopeGrant(t *testing.T) {
 	nsOnly := &auth.UserPermissions{AllowedNamespaces: []string{"pg"}}
 	nsOnly.SetCanI("list", cnpgsvc.Group, "clusterimagecatalogs", "pg", true)
 	allow(nsOnly, cnpgsvc.Group, "clusterimagecatalogs", "", false)
-	env.srv.permCache.Set("ns-only", nil, nsOnly)
+	env.srv.seedUserPerms("ns-only", nil, nsOnly)
 
 	clusterWide := &auth.UserPermissions{AllowedNamespaces: []string{"pg"}}
 	allow(clusterWide, cnpgsvc.Group, "clusterimagecatalogs", "", true)
-	env.srv.permCache.Set("cluster-wide", nil, clusterWide)
+	env.srv.seedUserPerms("cluster-wide", nil, clusterWide)
 
 	got := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "ns-only", ""))
 	if got.Coverage["clusterImageCatalogs"].State != integration.KindCoverageDenied || len(got.Objects["clusterImageCatalogs"]) != 0 {
@@ -480,7 +480,7 @@ func TestCNPGWorkspace_AuditCoversEveryClusterRule(t *testing.T) {
 		allow(perms, cnpgsvc.Group, "clusters", "", true)
 		allow(perms, cnpgsvc.Group, "scheduledbackups", "", u.sched)
 		allow(perms, cnpgsvc.Group, "scheduledbackups", "pg", u.sched)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 	findings := func(audit []cnpgsvc.CNPGWorkspaceAuditFinding) []string {
 		var out []string
@@ -513,9 +513,12 @@ func TestCNPGWorkspace_AuditCoversEveryClusterRule(t *testing.T) {
 }
 
 // The workspace shows the same CNPG findings as Checks: a check disabled in
-// the audit settings, or a namespace they ignore, leaves the workspace too.
+// the audit settings, a namespace they ignore, or a Cluster's
+// radarhq.io/ignore-checks annotation leaves the workspace too.
 func TestCNPGWorkspace_AuditFollowsAuditSettings(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	quiet := cnpgObj("postgresql.cnpg.io/v1", "Cluster", "pg", "quiet", nil, nil)
+	quiet.SetAnnotations(map[string]string{"radarhq.io/ignore-checks": "cnpgNoBackupDestination"})
 	if _, err := settings.Update(func(s *settings.Settings) {
 		s.Audit = &settings.AuditConfig{DisabledChecks: []string{"cnpgSingleInstance"}, IgnoredNamespaces: []string{"scratch"}}
 	}); err != nil {
@@ -524,6 +527,7 @@ func TestCNPGWorkspace_AuditFollowsAuditSettings(t *testing.T) {
 	seedSyncedCNPGWorkspace(t, cnpgWorkspaceTestKinds,
 		cnpgObj("postgresql.cnpg.io/v1", "Cluster", "pg", "bare", nil, nil),
 		cnpgObj("postgresql.cnpg.io/v1", "Cluster", "scratch", "tmp", nil, nil),
+		quiet,
 	)
 	var got []string
 	for _, f := range getWorkspaceNoAuth(t, "").Audit {
@@ -563,7 +567,7 @@ func TestCNPGWorkspace_PodEvidenceFollowsPodAccess(t *testing.T) {
 		allow(perms, cnpgsvc.Group, "clusters", "", true)
 		allow(perms, "", "pods", "", u.pods)
 		allow(perms, "", "pods", "pgev", u.pods)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	control := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "with-pods", ""))
@@ -605,7 +609,7 @@ func TestCNPGWorkspace_DeniedNamespacesNeverComeFromTheServerInventory(t *testin
 		allow(perms, cnpgsvc.Group, "clusters", ns, ns == "default")
 	}
 	allow(perms, cnpgsvc.Group, "clusters", "broken", false)
-	env.srv.permCache.Set("wide", nil, perms)
+	env.srv.seedUserPerms("wide", nil, perms)
 
 	got := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "wide", ""))
 	cov := got.Coverage["clusters"]
@@ -652,7 +656,7 @@ func TestCNPGWorkspace_ScheduleReadingsFollowScheduledBackupAccess(t *testing.T)
 		allow(perms, cnpgsvc.Group, "scheduledbackups", "", u.a && u.b)
 		allow(perms, cnpgsvc.Group, "scheduledbackups", "a", u.a)
 		allow(perms, cnpgsvc.Group, "scheduledbackups", "b", u.b)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	both := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "both", ""))

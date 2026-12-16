@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -44,72 +46,122 @@ import (
 // and start a watch; that wait is bounded by ctx and dynamicRootReadBudget,
 // past which the answer is ErrWorkloadCacheWarming.
 func WorkloadPods(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, error) {
+	pods, _, err := WorkloadPodsWithUID(ctx, cache, kind, namespace, name)
+	return pods, err
+}
+
+// WorkloadPodsWithUID is WorkloadPods plus the observed UID of the root
+// workload object so callers that join Pod membership with other cache views
+// can detect a same-name recreation during the read.
+func WorkloadPodsWithUID(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, types.UID, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
-		return nil, fmt.Errorf("unsupported workload kind: %s", kind)
+		return nil, "", fmt.Errorf("unsupported workload kind: %s", kind)
 	}
 	kind = canonical
 	if cache == nil || cache.ResourceCache == nil || cache.Pods() == nil {
-		return nil, fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
+		return nil, "", fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
 	}
 	// Membership is answered from the pod lister, so a namespace it does not
 	// cover is refused before the root is read; a dynamic root outside a
 	// forced namespace scope would otherwise surface as a cache failure.
 	if err := requireCovers(cache, "pods", namespace); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var obj runtime.Object
 	var err error
 	gvr, typed := lookupTypedBuiltinGVR(kind)
 	if typed {
 		if _, known := cache.InformerSynced(gvr.Resource); !known {
-			return nil, fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
+			return nil, "", fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
 		}
 		if err := requireCovers(cache, gvr.Resource, namespace); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		obj, err = FetchResource(cache, kind, namespace, name)
 	} else {
-		discovery, dynamicCache := GetResourceDiscovery(), GetDynamicResourceCache()
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
 		if discovery == nil || dynamicCache == nil {
-			return nil, fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
 		}
 		var found bool
 		gvr, found = discovery.GetGVRWithGroup(kind, "argoproj.io")
 		if !found {
-			return nil, fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
 		}
 		obj, err = readDynamicRoot(ctx, dynamicCache, gvr, namespace, name)
 		if errors.Is(err, ErrWorkloadCacheWarming) {
-			return nil, err
+			return nil, "", err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, "", ctxErr
 		}
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			return nil, fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
+			return nil, "", fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
 		}
 		if err != nil && !errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, err
+			return nil, "", err
 		}
 		if !dynamicCache.IsNamespaceSynced(gvr, namespace) {
-			return nil, fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
 		}
 		if errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+			return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 		}
 	}
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+		return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, objectMeta.GetUID())
+	uid := objectMeta.GetUID()
+	pods, err := WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, uid)
+	if err != nil {
+		return nil, "", err
+	}
+	return pods, uid, nil
+}
+
+// WorkloadObjectUID reads the current cached UID of a supported workload without
+// making live API calls, returning ok=false when the workload is absent or its
+// informer is unavailable.
+func WorkloadObjectUID(cache *ResourceCache, kind, namespace, name string) (types.UID, bool) {
+	canonical := CanonicalWorkloadKind(kind)
+	if canonical == "" || cache == nil || cache.ResourceCache == nil {
+		return "", false
+	}
+	gvr, typed := lookupTypedBuiltinGVR(canonical)
+	var obj runtime.Object
+	var err error
+	if typed {
+		obj, err = FetchResource(cache, canonical, namespace, name)
+	} else {
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
+		if discovery == nil || dynamicCache == nil {
+			return "", false
+		}
+		var found bool
+		gvr, found = discovery.GetGVRWithGroup(canonical, "argoproj.io")
+		if !found || !dynamicCache.HasCoveringInformer(gvr, namespace) {
+			return "", false
+		}
+		obj, err = dynamicCache.GetWatched(gvr, namespace, name)
+	}
+	if err != nil || obj == nil {
+		return "", false
+	}
+	objectMeta, err := meta.Accessor(obj)
+	if err != nil {
+		return "", false
+	}
+	return objectMeta.GetUID(), true
 }
 
 // dynamicRootReadBudget bounds how long a membership read waits for a Rollout
@@ -156,7 +208,7 @@ func readDynamicRoot(ctx context.Context, cache *DynamicResourceCache, gvr schem
 // by API group, kind, name and UID. It reads only already-watched cache listers.
 // A missing root UID cannot establish current membership and returns no Pods.
 func WorkloadPodsForUID(cache *ResourceCache, kind, namespace, name, group string, uid types.UID) ([]*corev1.Pod, error) {
-	pods, _, err := workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: group, uid: uid}, nil, 0)
+	pods, _, err := WorkloadPodsWithOptions(cache, kind, namespace, name, WorkloadPodOptions{OwnerGroup: group, OwnerUID: uid})
 	return pods, err
 }
 
@@ -165,21 +217,14 @@ type WorkloadPodOptions struct {
 	OwnerUID      types.UID
 	Selector      labels.Selector
 	MaxCandidates int
+	// ExcludeTerminal omits Failed and Succeeded pod history before applying MaxCandidates.
+	ExcludeTerminal bool
 }
 
 // WorkloadPodsWithOptions is WorkloadPodsForUID narrowed to Pods matching
 // Selector. When more than MaxCandidates Pods match, it returns no Pods and
 // reports truncation instead of a partial membership.
 func WorkloadPodsWithOptions(cache *ResourceCache, kind, namespace, name string, options WorkloadPodOptions) ([]*corev1.Pod, bool, error) {
-	return workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: options.OwnerGroup, uid: options.OwnerUID}, options.Selector, options.MaxCandidates)
-}
-
-type workloadOwnerIdentity struct {
-	group string
-	uid   types.UID
-}
-
-func workloadPods(cache *ResourceCache, kind, namespace, name string, identity workloadOwnerIdentity, selector labels.Selector, maxCandidates int) ([]*corev1.Pod, bool, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
 		return nil, false, fmt.Errorf("unsupported workload kind: %s", kind)
@@ -193,10 +238,11 @@ func workloadPods(cache *ResourceCache, kind, namespace, name string, identity w
 	if err := requireCovers(cache, "pods", namespace); err != nil {
 		return nil, false, err
 	}
-	ownedBy, err := workloadOwnershipTest(cache, kind, namespace, name, identity)
+	ownedBy, err := workloadOwnershipTest(cache, kind, namespace, name, workloadOwnerIdentity{group: options.OwnerGroup, uid: options.OwnerUID})
 	if err != nil {
 		return nil, false, err
 	}
+	selector := options.Selector
 	if selector == nil {
 		selector = labels.Everything()
 	}
@@ -204,12 +250,17 @@ func workloadPods(cache *ResourceCache, kind, namespace, name string, identity w
 	if err != nil {
 		return nil, false, fmt.Errorf("list pods in %s: %w", namespace, err)
 	}
-	if maxCandidates > 0 && len(pods) > maxCandidates {
-		return nil, true, nil
-	}
 	var owned []*corev1.Pod
+	candidates := 0
 	for _, pod := range pods {
-		if pod != nil && ownedBy(pod) {
+		if pod == nil || options.ExcludeTerminal && isTerminalPod(pod) {
+			continue
+		}
+		candidates++
+		if options.MaxCandidates > 0 && candidates > options.MaxCandidates {
+			return nil, true, nil
+		}
+		if ownedBy(pod) {
 			owned = append(owned, pod)
 		}
 	}
@@ -254,6 +305,11 @@ func CanonicalWorkloadKind(kind string) string {
 	default:
 		return ""
 	}
+}
+
+type workloadOwnerIdentity struct {
+	group string
+	uid   types.UID
 }
 
 // workloadOwnershipTest returns the predicate "this pod's controller chain
@@ -389,4 +445,93 @@ func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group s
 	}
 	gv, err := schema.ParseGroupVersion(owner.APIVersion)
 	return err == nil && gv.Group == group
+}
+
+func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
+	canonical := CanonicalWorkloadKind(kind)
+	if canonical == "" || cache == nil || cache.ResourceCache == nil {
+		return nil
+	}
+	var spec *corev1.PodSpec
+	if _, typed := lookupTypedBuiltinGVR(canonical); typed {
+		obj, err := FetchResource(cache, canonical, namespace, name)
+		if err != nil || obj == nil {
+			return nil
+		}
+		switch o := obj.(type) {
+		case *appsv1.Deployment:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.StatefulSet:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.DaemonSet:
+			spec = &o.Spec.Template.Spec
+		case *appsv1.ReplicaSet:
+			spec = &o.Spec.Template.Spec
+		case *batchv1.Job:
+			spec = &o.Spec.Template.Spec
+		case *batchv1.CronJob:
+			spec = &o.Spec.JobTemplate.Spec.Template.Spec
+		}
+	} else if canonical == "Rollout" {
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
+		if discovery == nil || dynamicCache == nil {
+			return nil
+		}
+		gvr, found := discovery.GetGVRWithGroup(canonical, "argoproj.io")
+		if !found || !dynamicCache.HasCoveringInformer(gvr, namespace) {
+			return nil
+		}
+		u, err := dynamicCache.GetWatched(gvr, namespace, name)
+		if err != nil || u == nil {
+			return nil
+		}
+		template, hasTemplate := rolloutPodTemplate(u)
+		if !hasTemplate {
+			return nil
+		}
+		spec = &template.Spec
+	}
+	if spec == nil || len(spec.Containers) == 0 {
+		return nil
+	}
+	return spec
+}
+
+// WorkloadTemplateContainers returns the names of the containers and init
+// containers declared in a workload's own Pod template, read from the cache.
+// Containers an admission webhook injects into Pods (service-mesh proxies,
+// agents) are absent from the template. ok=false when the workload or its
+// template can't be read from the cache: a Workflow, a Rollout that references
+// another workload's template, or an absent object.
+func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name string) ([]string, bool) {
+	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	if spec == nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(spec.Containers)+len(spec.InitContainers))
+	for _, c := range spec.InitContainers {
+		names = append(names, c.Name)
+	}
+	for _, c := range spec.Containers {
+		names = append(names, c.Name)
+	}
+	return names, true
+}
+
+// WorkloadTemplateImages returns the declared image string per container and
+// init container in a workload's own Pod template, read from the cache.
+func WorkloadTemplateImages(cache *ResourceCache, kind, namespace, name string) (map[string]string, bool) {
+	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	if spec == nil {
+		return nil, false
+	}
+	imgs := make(map[string]string, len(spec.Containers)+len(spec.InitContainers))
+	for _, c := range spec.InitContainers {
+		imgs[c.Name] = c.Image
+	}
+	for _, c := range spec.Containers {
+		imgs[c.Name] = c.Image
+	}
+	return imgs, true
 }

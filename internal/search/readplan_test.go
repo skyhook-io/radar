@@ -57,7 +57,7 @@ func TestSearchTypedNamespaceCredentialRejection(t *testing.T) {
 		Scopes:               map[string]k8score.ResourceScope{"configmaps": {Enabled: true, Namespace: "alpha"}},
 		NamespaceProbeErrors: map[string]map[string]error{"configmaps": {"beta": apierrors.NewUnauthorized("token rejected")}},
 	}))
-	p := &typedPlanProvider{Provider: NewCacheProvider()}
+	p := &typedPlanProvider{Provider: NewCacheProviderFor(k8s.Current())}
 	for _, query := range []string{"robusta", "kind:ConfigMap robusta", "kind:ConfigMap ns:alpha ns:beta robusta"} {
 		q := Parse(query)
 		opts := Options{Include: IncludeNone}

@@ -310,7 +310,7 @@ func TestCNPGClusterHA_EachReadIsAuthorizedOnItsOwn(t *testing.T) {
 	} {
 		perms.SetCanI(d.verb, d.group, d.resource, d.ns, false)
 	}
-	env.srv.permCache.Set("narrow", nil, perms)
+	env.srv.seedUserPerms("narrow", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/clusters/"+cnpgHATestNS+"/pg-ha/ha", "narrow", "")
 	defer resp.Body.Close()

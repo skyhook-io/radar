@@ -24,6 +24,7 @@ type isolationWindow struct {
 	// policyKinds are the policy kinds whose changes count, core NetworkPolicy
 	// plus the other served policy APIs.
 	policyKinds []string
+	conn        *Connection
 }
 
 // networkPolicyIsolationOnset dates the isolation from the policy's creation,
@@ -48,7 +49,7 @@ func networkPolicyIsolationOnset(window isolationWindow, np *networkingv1.Networ
 		window.since.IsZero() || window.since.After(created.Add(-onsetObservationMargin)) {
 		return time.Time{}, false
 	}
-	events, ok := isolationInputEventsSince(window.policyKinds, np.Namespace, impact.services, created)
+	events, ok := isolationInputEventsSince(window.conn, window.policyKinds, np.Namespace, impact.services, created)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -107,11 +108,12 @@ func networkPolicyWatchWindow(cache *ResourceCache) isolationWindow {
 	if synced.After(start) {
 		start = synced
 	}
-	discovery := GetResourceDiscovery()
+	conn := cache.connection()
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return none
 	}
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	kinds := []string{"NetworkPolicy"}
 	for _, api := range otherPolicyAPIList() {
 		gvr, served := discovery.GetGVRWithGroup(api.kind, api.group)
@@ -130,7 +132,7 @@ func networkPolicyWatchWindow(cache *ResourceCache) isolationWindow {
 		}
 		kinds = append(kinds, api.kind)
 	}
-	return isolationWindow{since: start, policyKinds: kinds}
+	return isolationWindow{since: start, policyKinds: kinds, conn: conn}
 }
 
 // otherPolicyAPIList is every policy API Radar doesn't evaluate:
@@ -157,13 +159,17 @@ func otherPolicyAPIList() []struct{ kind, group string } {
 // in every namespace and at cluster scope, the Namespace's own events, and the
 // namespace's events for the named Services and for pods. false when a query
 // fails or hits its cap.
-func isolationInputEventsSince(policyKinds []string, namespace string, services []string, t time.Time) ([]timeline.TimelineEvent, bool) {
+func isolationInputEventsSince(conn *Connection, policyKinds []string, namespace string, services []string, t time.Time) ([]timeline.TimelineEvent, bool) {
 	const limit = 500
+	if conn == nil {
+		conn = Current()
+	}
+	clusterContext := TimelineClusterContext(conn.ContextName())
 	query := func(opts timeline.QueryOptions) ([]timeline.TimelineEvent, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		opts.Since, opts.Limit = t, limit
-		opts.Sources, opts.ClusterContext = []timeline.EventSource{timeline.SourceInformer}, ActiveClusterContext()
+		opts.Sources, opts.ClusterContext = []timeline.EventSource{timeline.SourceInformer}, clusterContext
 		events, err := timeline.QueryEvents(ctx, opts)
 		return events, err == nil && len(events) < limit
 	}

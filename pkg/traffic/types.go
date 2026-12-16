@@ -44,8 +44,12 @@ type Flow struct {
 	// BytesRecv follow that ordering rather than describing a caller and a callee.
 	// The graph draws these without an arrowhead: the traffic is real, only its
 	// direction is not known.
-	DirectionUnknown bool   `json:"directionUnknown,omitempty"`
-	Verdict          string `json:"verdict"` // forwarded, dropped, error; empty when the source reports none
+	DirectionUnknown bool `json:"directionUnknown,omitempty"`
+	// LikelyOverlay marks node-to-node UDP, which on a VXLAN overlay is pod
+	// traffic already on the map, encapsulated. A guess: without the port it
+	// cannot be confirmed, and WireGuard or DNS between nodes match too.
+	LikelyOverlay bool   `json:"likelyOverlay,omitempty"`
+	Verdict       string `json:"verdict"` // forwarded, dropped, error; empty when the source reports none
 	// PolicyVerdict is the network plugin's own account of which policies
 	// decided this flow, when it reports one (Hubble does). It is the ground
 	// truth a static evaluation can only approximate, and it names policy
@@ -70,13 +74,28 @@ type PolicyVerdict struct {
 	Withheld int `json:"withheld,omitempty"`
 }
 
-// PolicyRef identifies a policy by kind, namespace and name; a cluster-scoped
-// kind has an empty namespace.
+// PolicyRef identifies a policy by API group, kind, namespace and name; a
+// cluster-scoped kind has an empty namespace. An empty group is a Kubernetes
+// NetworkPolicy or a Cilium policy, the kinds whose names do not collide.
 type PolicyRef struct {
+	Group     string `json:"group,omitempty"`
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
+	// TierDefault marks a deny by the default action at the end of a Calico
+	// tier: no rule of the named policy matched, and that policy is the first
+	// in the tier that selected the endpoint.
+	TierDefault bool `json:"tierDefault,omitempty"`
 }
+
+// PolicyRef.Group values for policies whose kind alone is ambiguous or not
+// a Kubernetes or Cilium one.
+const (
+	// PolicyGroupCalico is Calico's API group. The same policies are also
+	// served as crd.projectcalico.org, which names the same objects.
+	PolicyGroupCalico             = "projectcalico.org"
+	PolicyGroupAdminNetworkPolicy = "policy.networking.k8s.io"
+)
 
 // Endpoint kinds. Only Pod carries labels and a namespace a policy can
 // select; the others say what kind of non-pod the plugin identified, which
@@ -105,7 +124,17 @@ type Endpoint struct {
 	// CronJob, … — when it was resolved from the pod's owners.
 	WorkloadKind string `json:"workloadKind,omitempty"`
 	Port         int    `json:"port,omitempty"` // Port number
+	// Network is set when the plugin classifies an outside address:
+	// EndpointNetworkPublic or EndpointNetworkPrivate. Empty when the plugin
+	// did not classify it.
+	Network string `json:"network,omitempty"`
 }
+
+// Endpoint.Network values.
+const (
+	EndpointNetworkPublic  = "public"
+	EndpointNetworkPrivate = "private"
+)
 
 // graphEndpoint is the endpoint as the graph draws it: a pod with a known
 // workload becomes that workload, so a Deployment with fifty replicas is one
@@ -198,12 +227,13 @@ func (r EndpointRef) matches(e Endpoint) bool {
 
 // EndpointPair is one edge of the aggregation, keyed as AggregateFlows keys
 // it: the two endpoints, the port (zero when the source reports none), and
-// whether the direction is known.
+// whether the direction is known and the traffic is likely overlay.
 type EndpointPair struct {
 	Source           EndpointRef `json:"source"`
 	Destination      EndpointRef `json:"destination"`
 	Port             int         `json:"port"`
 	DirectionUnknown bool        `json:"directionUnknown,omitempty"`
+	LikelyOverlay    bool        `json:"likelyOverlay,omitempty"`
 }
 
 // FlowMatch selects the flows behind a graph node or edge: those between one
@@ -222,7 +252,7 @@ func (m *FlowMatch) Matches(f Flow) bool {
 	}
 	for _, p := range m.Pairs {
 		if p.Source.matches(f.Source) && p.Destination.matches(f.Destination) &&
-			p.Port == f.Port && p.DirectionUnknown == f.DirectionUnknown {
+			p.Port == f.Port && p.DirectionUnknown == f.DirectionUnknown && p.LikelyOverlay == f.LikelyOverlay {
 			return true
 		}
 	}
@@ -259,6 +289,9 @@ type FlowsResponse struct {
 	// the map to this cluster in a metrics store shared by several, so a client
 	// can link to how that works and how to set this cluster's label.
 	WarningClusterScope bool `json:"warningClusterScope,omitempty"`
+	// WarningDocsURL links to the docs that explain how to fix what Warning
+	// describes, for a source that knows the fix.
+	WarningDocsURL string `json:"warningDocsUrl,omitempty"`
 	// CoveredSince is when Flows start being complete, set when a source read
 	// only its newest records and some of the window did not fit: Hubble
 	// returns at most NodeFlowLimit flows per node. Before it, traffic may be
@@ -293,6 +326,10 @@ const (
 	// cluster, or that the flows shown may include other clusters'. It holds
 	// until the store or Radar's cluster labels change, so it is not retried.
 	WarningCluster = "cluster"
+	// WarningSetup says the source is installed but not set up to report
+	// traffic, or set up for an older release, and names the fix. It holds
+	// until someone applies the fix, so it is not retried.
+	WarningSetup = "setup"
 )
 
 type ProtocolBytes struct {
@@ -318,6 +355,9 @@ type AggregatedFlow struct {
 	// DirectionUnknown is set when the flows behind this edge could not be
 	// oriented; the graph then draws it without an arrowhead.
 	DirectionUnknown bool `json:"directionUnknown,omitempty"`
+	// LikelyOverlay edges hold only Flow.LikelyOverlay flows; the rest of the
+	// traffic between the same two ends is a separate edge.
+	LikelyOverlay bool `json:"likelyOverlay,omitempty"`
 	// L7 stats (if available)
 	L7Protocol   string `json:"l7Protocol,omitempty"` // HTTP, gRPC, DNS (from majority of flows)
 	RequestCount int64  `json:"requestCount,omitempty"`
@@ -374,6 +414,9 @@ type DetectionResult struct {
 	// they simply have not installed. Absence needs no explanation; a broken
 	// install does.
 	Present bool `json:"present,omitempty"`
+	// DocsURL links to the steps that fix what Message describes, when there are
+	// more of them than a message can hold.
+	DocsURL string `json:"docsUrl,omitempty"`
 }
 
 // ClusterInfo contains cluster platform and CNI information.
@@ -392,6 +435,7 @@ type SourceStatus struct {
 	Version string `json:"version,omitempty"`
 	Native  bool   `json:"native"`
 	Message string `json:"message,omitempty"`
+	DocsURL string `json:"docsUrl,omitempty"`
 }
 
 // Recommendation contains installation recommendations for a traffic source.

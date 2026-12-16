@@ -305,7 +305,7 @@ func TestSealedSecretsControllerAmbiguousIsTheSameForEveryCaller(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-x"}}
 	perms.SetCanI("get", "apps", "deployments", "team-x", false)
-	env.srv.permCache.Set("vic", nil, perms)
+	env.srv.seedUserPerms("vic", nil, perms)
 	user, userRaw := getSealedSecretsController(t, env.authGet(t, "/api/sealedsecrets/controller?sealedSecretNamespace=team-x", "vic", ""))
 
 	for who, got := range map[string]sealedSecretsControllerResponse{"anonymous": anon, "limited user": user} {
@@ -331,7 +331,7 @@ func TestSealedSecretsControllerDeniedAtKubesealDefault(t *testing.T) {
 	perms.SetCanI("get", "apps", "deployments", "team-x", false)
 	perms.SetCanI("list", "", "secrets", "kube-system", false)
 	perms.SetCanI("list", "", "secrets", "team-x", false)
-	env.srv.permCache.Set("dana", nil, perms)
+	env.srv.seedUserPerms("dana", nil, perms)
 	for _, tc := range []struct {
 		ns        string
 		atDefault bool

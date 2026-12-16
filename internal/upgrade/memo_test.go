@@ -11,9 +11,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
-func newTestUpgradeScanMemo(start time.Time) (*upgradeScanMemo, *time.Time) {
+func newTestUpgradeScanMemo(start time.Time) (*Memo, *time.Time) {
 	current := start
-	memo := newUpgradeScanMemo()
+	memo := NewMemo()
 	memo.now = func() time.Time { return current }
 	return memo, &current
 }
@@ -28,12 +28,12 @@ func countingScan(count *int) func(context.Context) (*upgradereadiness.ScanResul
 func TestUpgradeScanMemoServesCachedWithinTTL(t *testing.T) {
 	memo, clock := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	first, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	first, err := memo.get(context.Background(), "k", false, countingScan(&scans))
 	if err != nil || first.FromCache {
 		t.Fatalf("first get = fromCache=%v err=%v, want fresh scan", first.FromCache, err)
 	}
 	*clock = clock.Add(30 * time.Second)
-	second, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	second, err := memo.get(context.Background(), "k", false, countingScan(&scans))
 	if err != nil || !second.FromCache || scans != 1 {
 		t.Fatalf("second get = fromCache=%v scans=%d err=%v, want cached single scan", second.FromCache, scans, err)
 	}
@@ -45,9 +45,9 @@ func TestUpgradeScanMemoServesCachedWithinTTL(t *testing.T) {
 func TestUpgradeScanMemoExpiresAfterTTL(t *testing.T) {
 	memo, clock := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	first, _ := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	first, _ := memo.get(context.Background(), "k", false, countingScan(&scans))
 	*clock = clock.Add(memo.ttl + time.Second)
-	second, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	second, err := memo.get(context.Background(), "k", false, countingScan(&scans))
 	if err != nil || second.FromCache || scans != 2 {
 		t.Fatalf("post-TTL get = fromCache=%v scans=%d err=%v, want fresh rescan", second.FromCache, scans, err)
 	}
@@ -59,13 +59,13 @@ func TestUpgradeScanMemoExpiresAfterTTL(t *testing.T) {
 func TestUpgradeScanMemoRefreshReplacesEntryPastCooldown(t *testing.T) {
 	memo, clock := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	first, _ := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	first, _ := memo.get(context.Background(), "k", false, countingScan(&scans))
 	*clock = clock.Add(memo.cooldown + time.Second)
-	second, err := memo.get(context.Background(), "k", true, memo.currentGeneration(), countingScan(&scans))
+	second, err := memo.get(context.Background(), "k", true, countingScan(&scans))
 	if err != nil || second.FromCache || scans != 2 || second.ScanID == first.ScanID {
 		t.Fatalf("refresh get = fromCache=%v scans=%d err=%v, want fresh replacement scan", second.FromCache, scans, err)
 	}
-	third, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	third, err := memo.get(context.Background(), "k", false, countingScan(&scans))
 	if err != nil || !third.FromCache || third.ScanID != second.ScanID {
 		t.Fatalf("post-refresh get = fromCache=%v scanID=%s, want refreshed entry served", third.FromCache, third.ScanID)
 	}
@@ -74,9 +74,9 @@ func TestUpgradeScanMemoRefreshReplacesEntryPastCooldown(t *testing.T) {
 func TestUpgradeScanMemoRefreshCooldownServesNewestScan(t *testing.T) {
 	memo, clock := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	first, _ := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	first, _ := memo.get(context.Background(), "k", false, countingScan(&scans))
 	*clock = clock.Add(memo.cooldown / 2)
-	second, err := memo.get(context.Background(), "k", true, memo.currentGeneration(), countingScan(&scans))
+	second, err := memo.get(context.Background(), "k", true, countingScan(&scans))
 	if err != nil || !second.FromCache || scans != 1 || second.ScanID != first.ScanID {
 		t.Fatalf("refresh within cooldown = fromCache=%v scans=%d, want newest completed scan without a rescan", second.FromCache, scans)
 	}
@@ -100,13 +100,13 @@ func TestUpgradeScanMemoSingleFlightCoalesces(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			leaderOut, _ = memo.get(context.Background(), "k", false, memo.currentGeneration(), blockedScan)
+			leaderOut, _ = memo.get(context.Background(), "k", false, blockedScan)
 		}()
 		<-started
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			joinerOut, _ = memo.get(context.Background(), "k", refreshJoiner, memo.currentGeneration(), countingScan(&scans))
+			joinerOut, _ = memo.get(context.Background(), "k", refreshJoiner, countingScan(&scans))
 		}()
 		close(release)
 		wg.Wait()
@@ -122,13 +122,13 @@ func TestUpgradeScanMemoSingleFlightCoalesces(t *testing.T) {
 func TestUpgradeScanMemoFailedScanNotCached(t *testing.T) {
 	memo, _ := newTestUpgradeScanMemo(time.Now())
 	scanErr := errors.New("collection failed")
-	if _, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), func(context.Context) (*upgradereadiness.ScanResults, error) {
+	if _, err := memo.get(context.Background(), "k", false, func(context.Context) (*upgradereadiness.ScanResults, error) {
 		return nil, scanErr
 	}); !errors.Is(err, scanErr) {
 		t.Fatalf("failed scan error = %v, want %v", err, scanErr)
 	}
 	scans := 0
-	out, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
+	out, err := memo.get(context.Background(), "k", false, countingScan(&scans))
 	if err != nil || out.FromCache || scans != 1 {
 		t.Fatalf("get after failure = fromCache=%v scans=%d err=%v, want a fresh scan (failures are not cached)", out.FromCache, scans, err)
 	}
@@ -137,7 +137,7 @@ func TestUpgradeScanMemoFailedScanNotCached(t *testing.T) {
 func TestUpgradeScanMemoWaiterGetsLeaderError(t *testing.T) {
 	memo, _ := newTestUpgradeScanMemo(time.Now())
 	scanErr := errors.New("leader canceled")
-	entry := &upgradeScanEntry{done: make(chan struct{}), generation: memo.generation}
+	entry := &upgradeScanEntry{done: make(chan struct{})}
 	memo.entries["k"] = entry
 	go func() {
 		// Complete the in-flight scan exactly as an errored leader does.
@@ -154,7 +154,7 @@ func TestUpgradeScanMemoWaiterGetsLeaderError(t *testing.T) {
 
 func TestUpgradeScanMemoWaiterHonorsContextCancellation(t *testing.T) {
 	memo, _ := newTestUpgradeScanMemo(time.Now())
-	entry := &upgradeScanEntry{done: make(chan struct{}), generation: memo.generation}
+	entry := &upgradeScanEntry{done: make(chan struct{})}
 	memo.entries["k"] = entry
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -163,48 +163,17 @@ func TestUpgradeScanMemoWaiterHonorsContextCancellation(t *testing.T) {
 	}
 }
 
-func TestUpgradeScanMemoContextSwitchDuringScanReturnsNoPayload(t *testing.T) {
-	memo, _ := newTestUpgradeScanMemo(time.Now())
-	out, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), func(context.Context) (*upgradereadiness.ScanResults, error) {
-		memo.invalidate()
-		return &upgradereadiness.ScanResults{}, nil
-	})
-	if !errors.Is(err, ErrScanStaleContext) || out.Results != nil {
-		t.Fatalf("switch-during-scan = results=%v err=%v, want stale-context error with no payload", out.Results, err)
-	}
+func TestUpgradeScanMemoSeparateInstancesDoNotShareEntries(t *testing.T) {
+	memoA, _ := newTestUpgradeScanMemo(time.Now())
+	memoB, _ := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	if next, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans)); err != nil || next.FromCache {
-		t.Fatalf("get after stale scan = fromCache=%v err=%v, want fresh scan (stale result must not be cached)", next.FromCache, err)
+	first, err := memoA.get(context.Background(), "k", false, countingScan(&scans))
+	if err != nil || first.FromCache || scans != 1 {
+		t.Fatalf("memoA scan = fromCache=%v scans=%d err=%v", first.FromCache, scans, err)
 	}
-}
-
-func TestUpgradeScanMemoStaleGenerationEntryNotServed(t *testing.T) {
-	// A hit racing the invalidation: the entry survives in the map but its
-	// generation is behind. It must be rescanned, never served.
-	memo, _ := newTestUpgradeScanMemo(time.Now())
-	scans := 0
-	if _, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans)); err != nil {
-		t.Fatal(err)
-	}
-	memo.mu.Lock()
-	memo.generation++ // bump without clearing entries, simulating the read-before-clear window
-	memo.mu.Unlock()
-	out, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
-	if err != nil || out.FromCache || scans != 2 {
-		t.Fatalf("stale-generation hit = fromCache=%v scans=%d err=%v, want fresh rescan under the new generation", out.FromCache, scans, err)
-	}
-}
-
-func TestUpgradeScanMemoContextSwitchDropsEntries(t *testing.T) {
-	memo, _ := newTestUpgradeScanMemo(time.Now())
-	scans := 0
-	if _, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans)); err != nil {
-		t.Fatal(err)
-	}
-	memo.invalidate()
-	out, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), countingScan(&scans))
-	if err != nil || out.FromCache || scans != 2 {
-		t.Fatalf("post-switch get = fromCache=%v scans=%d err=%v, want fresh scan of the new cluster", out.FromCache, scans, err)
+	second, err := memoB.get(context.Background(), "k", false, countingScan(&scans))
+	if err != nil || second.FromCache || scans != 2 || second.ScanID == first.ScanID {
+		t.Fatalf("memoB scan = fromCache=%v scans=%d scanID=%s err=%v, want fresh scan isolated from memoA", second.FromCache, scans, second.ScanID, err)
 	}
 }
 
@@ -232,14 +201,14 @@ func TestUpgradeScanKeySeparatesIdentityTargetAndScope(t *testing.T) {
 func TestUpgradeScanMemoSweepsExpiredEntriesAcrossKeys(t *testing.T) {
 	// The key contains the caller-controlled target: without the sweep, a
 	// caller iterating targets would retain one ScanResults per key until the
-	// next context switch.
+	// integration set is retired.
 	memo, clock := newTestUpgradeScanMemo(time.Now())
 	scans := 0
-	if _, err := memo.get(context.Background(), "target-a", false, memo.currentGeneration(), countingScan(&scans)); err != nil {
+	if _, err := memo.get(context.Background(), "target-a", false, countingScan(&scans)); err != nil {
 		t.Fatal(err)
 	}
 	*clock = clock.Add(memo.ttl + time.Second)
-	if _, err := memo.get(context.Background(), "target-b", false, memo.currentGeneration(), countingScan(&scans)); err != nil {
+	if _, err := memo.get(context.Background(), "target-b", false, countingScan(&scans)); err != nil {
 		t.Fatal(err)
 	}
 	memo.mu.Lock()
@@ -256,7 +225,7 @@ func TestUpgradeScanMemoCapsEntryCardinality(t *testing.T) {
 	memo.maxEntries = 3
 	scans := 0
 	for _, key := range []string{"t1", "t2", "t3", "t4", "t5"} {
-		if _, err := memo.get(context.Background(), key, false, memo.currentGeneration(), countingScan(&scans)); err != nil {
+		if _, err := memo.get(context.Background(), key, false, countingScan(&scans)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -283,7 +252,7 @@ func TestUpgradeScanMemoCapHoldsUnderConcurrentDistinctKeys(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, _ = memo.get(context.Background(), fmt.Sprintf("t%d", i), false, memo.currentGeneration(), func(context.Context) (*upgradereadiness.ScanResults, error) {
+			_, _ = memo.get(context.Background(), fmt.Sprintf("t%d", i), false, func(context.Context) (*upgradereadiness.ScanResults, error) {
 				<-release
 				return &upgradereadiness.ScanResults{}, nil
 			})
@@ -337,7 +306,7 @@ func TestUpgradeScanMemoBoundsCrossKeyConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(key string) {
 			defer wg.Done()
-			if _, err := memo.get(context.Background(), key, false, memo.currentGeneration(), scan); err != nil {
+			if _, err := memo.get(context.Background(), key, false, scan); err != nil {
 				t.Errorf("get(%s): %v", key, err)
 			}
 		}(key)
@@ -349,45 +318,7 @@ func TestUpgradeScanMemoBoundsCrossKeyConcurrency(t *testing.T) {
 	}()
 	wg.Wait()
 	if peak > 1 {
-		t.Fatalf("peak concurrent scans = %d, want distinct keys serialized by the global slots", peak)
-	}
-}
-
-func TestUpgradeScanMemoRefusesGenerationCapturedBeforeSwitch(t *testing.T) {
-	// The caller captures the generation before resolving cluster-dependent
-	// inputs; a switch completing after the capture must fail the request
-	// rather than cache those inputs under the new cluster's generation.
-	memo, _ := newTestUpgradeScanMemo(time.Now())
-	gen := memo.currentGeneration()
-	memo.invalidate()
-	scans := 0
-	out, err := memo.get(context.Background(), "k", false, gen, countingScan(&scans))
-	if !errors.Is(err, ErrScanStaleContext) || out.Results != nil || scans != 0 {
-		t.Fatalf("pre-switch generation = results=%v scans=%d err=%v, want refused with no scan run", out.Results, scans, err)
-	}
-}
-
-func TestUpgradeScanMemoQueuedLeaderBailsAfterContextSwitch(t *testing.T) {
-	memo, _ := newTestUpgradeScanMemo(time.Now())
-	memo.scanSlots = make(chan struct{}, 1)
-	memo.scanSlots <- struct{}{}
-	scanned := false
-	result := make(chan error, 1)
-	go func() {
-		_, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), func(context.Context) (*upgradereadiness.ScanResults, error) {
-			scanned = true
-			return &upgradereadiness.ScanResults{}, nil
-		})
-		result <- err
-	}()
-	waitForQueuedLeader(t, memo, "k")
-	memo.invalidate()
-	<-memo.scanSlots
-	if err := <-result; !errors.Is(err, ErrScanStaleContext) {
-		t.Fatalf("queued-across-switch leader err = %v, want stale-context", err)
-	}
-	if scanned {
-		t.Fatal("a leader that queued across a context switch ran the doomed collection anyway, occupying a scan slot")
+		t.Fatalf("peak concurrent scans = %d, want distinct keys serialized by the slots", peak)
 	}
 }
 
@@ -402,7 +333,7 @@ func TestUpgradeScanMemoObservedAtIsCollectionStartNotQueueTime(t *testing.T) {
 	}
 	result := make(chan res, 1)
 	go func() {
-		out, err := memo.get(context.Background(), "k", false, memo.currentGeneration(), func(context.Context) (*upgradereadiness.ScanResults, error) {
+		out, err := memo.get(context.Background(), "k", false, func(context.Context) (*upgradereadiness.ScanResults, error) {
 			return &upgradereadiness.ScanResults{}, nil
 		})
 		result <- res{out, err}
@@ -421,7 +352,7 @@ func TestUpgradeScanMemoObservedAtIsCollectionStartNotQueueTime(t *testing.T) {
 
 // waitForQueuedLeader blocks until the key's leader entry exists, i.e. the
 // goroutine has passed insertion and is queueing on the scan slots.
-func waitForQueuedLeader(t *testing.T, memo *upgradeScanMemo, key string) {
+func waitForQueuedLeader(t *testing.T, memo *Memo, key string) {
 	t.Helper()
 	for range 200 {
 		memo.mu.Lock()

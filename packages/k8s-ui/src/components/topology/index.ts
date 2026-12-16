@@ -3,6 +3,7 @@ export { K8sResourceNode, NODE_DIMENSIONS, DEFAULT_NODE_DIMENSIONS } from './K8s
 export { GroupNode } from './GroupNode'
 export { TopologySearch } from './TopologySearch'
 export { TopologyFilterSidebar } from './TopologyFilterSidebar'
+export { isStandaloneReplicaSet, passesKindFilter } from './kind-filter'
 export { TopologyControls } from './TopologyControls'
 export { TopologyOverlayBar } from './TopologyOverlayBar'
 export { TopologyBreadcrumb } from './TopologyBreadcrumb'

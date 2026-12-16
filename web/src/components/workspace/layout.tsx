@@ -5,7 +5,7 @@ import { AlertTriangle, X } from 'lucide-react'
 import { Tooltip, formatUpdatedAgo, grantParts, toneTextClass, type Grant } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { sameSelectedResource } from '../../utils/drawer-trail'
-import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from './table'
+import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH, TH_BASE } from './table'
 
 export function Notice({ children }: { children: ReactNode }) {
   return (
@@ -123,9 +123,12 @@ export function SectionTable<T>({
   rowKey,
   rowResource,
   onInspect,
+  onRowClick,
   inspected,
   empty,
   minWidth = 760,
+  wrapHeaders = false,
+  framed = true,
   footer,
 }: {
   /** Left out where the page heading already names the table. */
@@ -136,18 +139,23 @@ export function SectionTable<T>({
   rowKey: (row: T) => string
   rowResource?: (row: T) => SelectedResource | null
   onInspect?: (resource: SelectedResource) => void
+  onRowClick?: (row: T) => void
   inspected?: SelectedResource | null
   empty: ReactNode
   minWidth?: number
+  wrapHeaders?: boolean
+  framed?: boolean
   footer?: ReactNode
 }) {
   return (
     <section>
-      <div className="mb-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        {title && <h2 className="text-sm font-semibold text-theme-text-primary">{title}</h2>}
-        {subtitle && <span className="text-xs text-theme-text-tertiary">{subtitle}</span>}
-      </div>
-      <div className="overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm">
+      {(title || subtitle) && (
+        <div className="mb-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          {title && <h2 className="text-sm font-semibold text-theme-text-primary">{title}</h2>}
+          {subtitle && <span className="text-xs text-theme-text-tertiary">{subtitle}</span>}
+        </div>
+      )}
+      <div className={clsx(framed && 'overflow-hidden rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm')}>
         {rows.length === 0 ? (
           <div className="px-4 py-5 text-sm text-theme-text-tertiary">{empty}</div>
         ) : (
@@ -161,7 +169,7 @@ export function SectionTable<T>({
               <thead className={TABLE_HEAD}>
                 <tr>
                   {columns.map((c, i) => (
-                    <th key={i} className={TH}>{c.header}</th>
+                    <th key={i} className={wrapHeaders ? `${TH_BASE} whitespace-normal` : TH}>{c.header}</th>
                   ))}
                 </tr>
               </thead>
@@ -169,7 +177,11 @@ export function SectionTable<T>({
                 {rows.map((row) => {
                   const res = rowResource?.(row) ?? null
                   const active = !!res && sameSelectedResource(inspected, res)
-                  const open = res && onInspect ? () => onInspect(res) : undefined
+                  const open = onRowClick
+                    ? () => onRowClick(row)
+                    : res && onInspect
+                      ? () => onInspect(res)
+                      : undefined
                   return (
                     <tr
                       key={rowKey(row)}

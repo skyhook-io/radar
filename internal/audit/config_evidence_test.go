@@ -50,7 +50,7 @@ func TestCollectedOrphanEvidenceScopeAndPermissions(t *testing.T) {
 	t.Cleanup(k8s.ResetTestDynamicState)
 	cache := k8s.GetResourceCache()
 	input := CollectTypedInput(cache, []string{"app"})
-	if !collectConfigEvidence(cache, input, []string{"app"}, nil).ReflectionsComplete["Secret"] {
+	if !collectConfigEvidence(cache, k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache(), input, []string{"app"}, nil).ReflectionsComplete["Secret"] {
 		t.Fatal("cluster-wide reflection evidence incomplete")
 	}
 	results := RunFromCache(cache, []string{"app"}, nil)
@@ -97,7 +97,7 @@ func TestInstalledUnwatchedCertificateIsIncomplete(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
 	cache := k8s.GetResourceCache()
-	if configReferencesComplete(cache, "Secret", "app", nil, discoverConfigDependencies(k8s.GetResourceDiscovery())) {
+	if configReferencesComplete(cache, k8s.GetDynamicResourceCache(), "Secret", "app", nil, discoverConfigDependencies(k8s.GetResourceDiscovery())) {
 		t.Fatal("installed but unwatched Certificate considered absent")
 	}
 	dynamic := k8s.GetDynamicResourceCache()
@@ -107,7 +107,7 @@ func TestInstalledUnwatchedCertificateIsIncomplete(t *testing.T) {
 	if !dynamic.WaitForSync(gvr, 2*time.Second) {
 		t.Fatal("sync timeout")
 	}
-	if !configReferencesComplete(cache, "Secret", "app", nil, discoverConfigDependencies(k8s.GetResourceDiscovery())) {
+	if !configReferencesComplete(cache, dynamic, "Secret", "app", nil, discoverConfigDependencies(k8s.GetResourceDiscovery())) {
 		t.Fatal("synced Certificate inventory remains incomplete")
 	}
 }
@@ -157,19 +157,19 @@ func TestSecretOnlyDependenciesDoNotBlockConfigMaps(t *testing.T) {
 	}}
 	scope := &ReadScope{Namespaces: []string{"app"}, SecretNamespaces: []string{"app"}}
 	cache := k8s.GetResourceCache()
-	if !configReferencesComplete(cache, "ConfigMap", "app", scope, deps) {
+	if !configReferencesComplete(cache, k8s.GetDynamicResourceCache(), "ConfigMap", "app", scope, deps) {
 		t.Fatal("Secret-only Gateway blocks ConfigMaps")
 	}
-	if configReferencesComplete(cache, "Secret", "app", scope, deps) {
+	if configReferencesComplete(cache, k8s.GetDynamicResourceCache(), "Secret", "app", scope, deps) {
 		t.Fatal("unreadable cross-namespace Gateway ignored")
 	}
 	deps.resources = []k8s.APIResource{{Group: "cert-manager.io", Version: "v1", Name: "clusterissuers"}}
 	deps.clusterIssuerNamespaces = []string{"cert-manager"}
-	if !configReferencesComplete(cache, "Secret", "app", scope, deps) {
+	if !configReferencesComplete(cache, k8s.GetDynamicResourceCache(), "Secret", "app", scope, deps) {
 		t.Fatal("known ClusterIssuer domain blocks unrelated namespace")
 	}
 	deps.clusterIssuerNamespaces = nil
-	if configReferencesComplete(cache, "Secret", "app", scope, deps) {
+	if configReferencesComplete(cache, k8s.GetDynamicResourceCache(), "Secret", "app", scope, deps) {
 		t.Fatal("unknown ClusterIssuer domain treated as absent")
 	}
 }
@@ -266,7 +266,7 @@ func TestConfigEvidenceRefreshesConsumersAfterReadiness(t *testing.T) {
 	input := CollectTypedInput(cache, []string{"app"})
 	// The subject snapshot can precede the deferred Job informer's initial sync.
 	input.Jobs = nil
-	input.ConfigReferenceEvidence = collectConfigEvidence(cache, input, []string{"app"}, nil)
+	input.ConfigReferenceEvidence = collectConfigEvidence(cache, k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache(), input, []string{"app"}, nil)
 	if got := bp.RunChecks(input).CheckCounts["orphanConfigMapSecret"]; got != (bp.CheckCount{Evaluated: 1, Passed: 1}) {
 		t.Fatalf("partial subject snapshot certified unused: %+v", got)
 	}

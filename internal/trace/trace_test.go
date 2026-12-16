@@ -68,7 +68,7 @@ func TestBuildTrace_ServiceHealthy(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 
 	var trace *Trace
@@ -135,7 +135,7 @@ func TestBuildTrace_ShippedVerdictIsCoverageHonest(t *testing.T) {
 	if err := k8s.InitTestResourceCache(client); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider()}
+	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 
 	var tr *Trace
 	waitFor(t, func() bool {
@@ -177,7 +177,7 @@ func TestBuildTrace_ServiceNoSelectorIsSelectorless(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 
 	var trace *Trace
@@ -229,7 +229,7 @@ func TestBuildTrace_ServiceExternalNameIsTerminal(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 
 	var trace *Trace
@@ -294,7 +294,7 @@ func TestBuildTrace_ServiceWithUpstreamIngressIsParallel(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 
 	var trace *Trace
@@ -339,7 +339,7 @@ func TestBuildTrace_BrokenServiceFlagsBrokenAt(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 
 	var trace *Trace
@@ -419,7 +419,7 @@ func TestBuildTrace_UnknownKindReturnsUnknown(t *testing.T) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.Current()),
 	}
 	trace, _ := BuildTraceWithOptions(context.Background(), deps, "Pod", "prod", "x", Options{})
 	if trace.Verdict != VerdictUnknown {
@@ -486,7 +486,7 @@ func TestTraceGatewayEntry_RedactsCrossNamespaceRoutes(t *testing.T) {
 		Cache:             k8s.GetResourceCache(),
 		Dynamic:           dynCache,
 		Discovery:         k8s.GetResourceDiscovery(),
-		Issues:            issues.NewCacheProvider(),
+		Issues:            issues.NewCacheProviderFor(k8s.Current()),
 		AllowedNamespaces: []string{"gateway-system", "team-b"}, // team-c + team-d are out of scope
 	}
 	tr, err := BuildTraceWithOptions(context.Background(), deps, "Gateway", "gateway-system", "api-gateway", Options{})
@@ -1121,7 +1121,7 @@ func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps 
 			t.Fatalf("dynamic cache did not sync %s", gvr.Resource)
 		}
 	}
-	return Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider()}
+	return Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 }
 
 // TestRouteUpstreamsForService_RedactsCrossNamespace covers the Service-entry
@@ -1303,7 +1303,7 @@ func TestTraceGatewayEntry_ListsL4RoutesStaticOnly(t *testing.T) {
 		}
 	}
 
-	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider()}
+	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 	tr, err := BuildTraceWithOptions(context.Background(), deps, "Gateway", "ns", "gw", Options{})
 	if err != nil {
 		t.Fatalf("BuildTraceWithOptions: %v", err)
@@ -1458,7 +1458,7 @@ func TestIngressUpstreamsForService_SyncedCacheAuthoritative(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, ing)); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProvider()}
+	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 	hops, authoritative := ingressUpstreamsForService(deps, svc)
 	if !authoritative {
 		t.Error("a synced cluster-wide cache must be authoritative for the Ingress walk")
@@ -1577,7 +1577,7 @@ func TestTraceRouteEntry_DrainedUnreadableBackendKeepsVerdict(t *testing.T) {
 				t.Fatalf("dynamic cache did not sync %s", gvr.Resource)
 			}
 		}
-		deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider()}
+		deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: dynCache, Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 		tr, err := BuildTraceWithOptions(context.Background(), deps, "HTTPRoute", "prod", "web", Options{})
 		if err != nil {
 			t.Fatalf("BuildTraceWithOptions: %v", err)
@@ -1626,7 +1626,7 @@ func TestBuildPodsHop_PartialSelectionDoesNotClaimNoneReady(t *testing.T) {
 			Name: "main", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 		}}},
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProvider()}
+	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 	hasNoReady := func(hop Hop) bool {
 		for _, f := range hop.Findings {
 			if f.Code == "pods:no-ready-endpoints" {
@@ -1679,7 +1679,7 @@ func TestBuildTrace_IngressBackendServiceStillSyncing(t *testing.T) {
 		if !loading {
 			waitFor(t, func() bool { return cache.IsKindReady("services") })
 		}
-		deps := Deps{Cache: cache, Issues: issues.NewCacheProvider()}
+		deps := Deps{Cache: cache, Issues: issues.NewCacheProviderFor(k8s.Current())}
 		tr, err := BuildTraceWithOptions(context.Background(), deps, "Ingress", "team-a", "web", Options{})
 		if err != nil {
 			t.Fatalf("BuildTrace: %v", err)
@@ -1713,7 +1713,7 @@ func TestBuildTrace_GatewaySubjectNilDiscoveryDegrades(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProvider()} // Discovery + Dynamic nil
+	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())} // Discovery + Dynamic nil
 	tr, err := BuildTraceWithOptions(context.Background(), deps, "Gateway", "ns", "gw", Options{})
 	if err != nil {
 		t.Fatalf("BuildTraceWithOptions: %v", err)
@@ -1736,7 +1736,7 @@ func TestBuildTrace_ServiceSubjectNilDiscoveryNoPanic(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(svc)); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProvider()} // Discovery nil
+	deps := Deps{Cache: k8s.GetResourceCache(), Issues: issues.NewCacheProviderFor(k8s.Current())} // Discovery nil
 	tr, err := BuildTraceWithOptions(context.Background(), deps, "Service", "ns", "api", Options{})
 	if err != nil {
 		t.Fatalf("BuildTraceWithOptions: %v", err)
@@ -1816,7 +1816,7 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 				Cache:     k8s.GetResourceCache(),
 				Dynamic:   k8s.GetDynamicResourceCache(),
 				Discovery: k8s.GetResourceDiscovery(),
-				Issues:    issues.NewCacheProvider(),
+				Issues:    issues.NewCacheProviderFor(k8s.Current()),
 				CanReadWorkload: func(_, kind, _ string) bool {
 					return kind != tc.denyKind
 				},

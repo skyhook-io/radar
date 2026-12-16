@@ -35,7 +35,7 @@ type capacityConfigMapSource interface {
 // otherwise cannot tell "no autoscaler here" from "we were not allowed to look".
 func (s *Server) loadCapacityAutoscalerStatus(r *http.Request, meta *capacityapi.ResponseMeta) (*autoscalerstatus.Status, capacitymodel.AutoscalerDetection) {
 	var cache capacityConfigMapSource
-	if resourceCache := k8s.GetResourceCache(); resourceCache != nil {
+	if resourceCache := k8s.BoundOrCurrent(r.Context()).ResourceCache(); resourceCache != nil {
 		cache = resourceCache
 	}
 	status, coverage, detection := capacityAutoscalerStatus(s.canRead(r, "", "configmaps", autoscalerStatusNamespace, "get"), cache)

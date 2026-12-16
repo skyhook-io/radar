@@ -37,7 +37,7 @@ func cnpgPDBCaller(t *testing.T, deny string) (*Server, *auth.User) {
 	t.Helper()
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "db-reader-" + deny}
-	s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{k8s.CNPGPDBTestNamespace}})
+	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{k8s.CNPGPDBTestNamespace}})
 	fakeSARServer(t, func(a authv1.ResourceAttributes) bool { return a.Resource != deny })
 	return s, user
 }
@@ -146,7 +146,7 @@ func TestCNPGSingleInstancePDBCopyNeedsExactClusterRead(t *testing.T) {
 
 func TestIssueEvidenceAccessChecksExactReadsOnly(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("db-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"db"}})
+	s.seedUserPerms("db-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"db"}})
 	reviews := fakeSARServer(t, func(a authv1.ResourceAttributes) bool { return false })
 	access := s.issueEvidenceAccess(requestWithUser(http.MethodGet, "/api/issues", &auth.User{Username: "db-reader"}))
 	clusters := issues.EvidenceRead{Group: "postgresql.cnpg.io", Resource: "clusters", Namespace: "db", Verb: "list"}

@@ -11,6 +11,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -32,6 +33,7 @@ const (
 type PodDrainDecision struct {
 	Namespace string       `json:"namespace"`
 	Name      string       `json:"name"`
+	UID       types.UID    `json:"uid,omitempty"`
 	Outcome   DrainOutcome `json:"outcome"`
 	Reason    string       `json:"reason"`
 	EmptyDir  bool         `json:"emptyDir"`      // the pod uses emptyDir volumes; evicting it discards that data
@@ -58,17 +60,17 @@ func (d PodDrainDecision) BlocksDrain() bool {
 // Pending or already terminating bypass PodDisruptionBudgets entirely; otherwise see
 // pdbBlocking for the cases reported as may-block.
 func ClassifyPodForDrain(pod corev1.Pod, opts DrainOptions, pdbs []policyv1.PodDisruptionBudget) PodDrainDecision {
-	d := PodDrainDecision{Namespace: pod.Namespace, Name: pod.Name, EmptyDir: hasLocalStorage(pod), Terminating: pod.DeletionTimestamp != nil}
+	d := PodDrainDecision{Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID, EmptyDir: hasLocalStorage(pod), Terminating: pod.DeletionTimestamp != nil}
 	skip := func(reason string) PodDrainDecision {
 		d.Outcome, d.Reason = DrainOutcomeSkip, reason
 		return d
 	}
 
-	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+	if isTerminalPod(pod) {
 		d.ExpectedSkip = true
 		return skip(fmt.Sprintf("pod is %s; nothing to evict", string(pod.Status.Phase)))
 	}
-	if _, isMirror := pod.Annotations[corev1.MirrorPodAnnotationKey]; isMirror {
+	if isMirrorPod(pod) {
 		d.ExpectedSkip = true
 		return skip("static (mirror) pod managed by the kubelet; cannot be evicted")
 	}
@@ -115,14 +117,24 @@ func ClassifyPodForDrain(pod corev1.Pod, opts DrainOptions, pdbs []policyv1.PodD
 	return d
 }
 
+func isTerminalPod(pod corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+func isMirrorPod(pod corev1.Pod) bool {
+	_, isMirror := pod.Annotations[corev1.MirrorPodAnnotationKey]
+	return isMirror
+}
+
+func isTerminatingPod(pod corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil
+}
+
 // bypassesPDB reports whether the Eviction API ignores PodDisruptionBudgets for the pod
 // (Succeeded, Failed or Pending phase, or a deletion already in progress), as in
 // canIgnorePDB of the API server's eviction handler.
 func bypassesPDB(pod corev1.Pod) bool {
-	return pod.DeletionTimestamp != nil ||
-		pod.Status.Phase == corev1.PodSucceeded ||
-		pod.Status.Phase == corev1.PodFailed ||
-		pod.Status.Phase == corev1.PodPending
+	return isTerminatingPod(pod) || isTerminalPod(pod) || pod.Status.Phase == corev1.PodPending
 }
 
 // isPodReady mirrors k8s.io/kubernetes/pkg/api/v1/pod.IsPodReady: the Ready condition is True.
