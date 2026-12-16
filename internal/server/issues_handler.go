@@ -366,9 +366,100 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)
 	}
+	if namespace != "" && issues.HasChaosMeshCRDs(conn.Discovery()) {
+		inNamespace := s.callerNamespaces(r)
+		resp.ActiveChaos = provider.ChaosContextForResource(
+			group, kind, namespace, name,
+			s.chaosRelatedResourceAccess(r),
+			func(g, res, ns string) bool {
+				return inNamespace(ns) && s.canRead(r, g, res, ns, "list")
+			},
+			s.issueClusterScopedAccess(r),
+		)
+	}
 	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
+	}
+	s.writeJSON(w, resp)
+}
+
+// ResourceActiveChaosResponse is the lightweight envelope returned by
+// GET /api/issues/resource/{kind}/{namespace}/{name}/chaos so ordinary resource
+// drawers can fetch active Chaos Mesh context without switching away from the
+// fast per-resource issues hook or re-running issue composition.
+type ResourceActiveChaosResponse struct {
+	ActiveChaos *issuesapi.ClusterChaosContext `json:"active_chaos,omitempty"`
+}
+
+func canonicalResourceKind(conn *k8s.Connection, rawKind, group string) string {
+	kind := rawKind
+	if conn != nil {
+		if disc := conn.Discovery(); disc != nil {
+			if gvr, ok := disc.GetGVRWithGroup(rawKind, group); ok {
+				if canonical := disc.GetKindForGVR(gvr); canonical != "" {
+					kind = canonical
+				}
+			}
+		}
+	}
+	if kind == rawKind {
+		if b, ok := resourceid.BuiltinForName(rawKind); ok && (group == "" || group == b.Group) {
+			kind = b.Kind
+		}
+	}
+	return kind
+}
+
+func (s *Server) chaosRelatedResourceAccess(r *http.Request) func(issues.Ref) bool {
+	base := s.issueRelatedResourceAccess(r)
+	return func(ref issues.Ref) bool {
+		if !base(ref) {
+			return false
+		}
+		if ref.Group == "" && ref.Kind == "Service" && ref.Namespace != "" {
+			return s.canRead(r, "", "services", ref.Namespace, "get")
+		}
+		return true
+	}
+}
+
+// handleResourceActiveChaos serves GET /api/issues/resource/{kind}/{namespace}/{name}/chaos.
+// It performs the same subject authorization as handleResourceIssues and runs
+// only the in-memory Chaos Mesh matcher (no issue composition).
+func (s *Server) handleResourceActiveChaos(w http.ResponseWriter, r *http.Request) {
+	if !s.requireConnected(w) {
+		return
+	}
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
+	if provider == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
+		return
+	}
+	rawKind := chi.URLParam(r, "kind")
+	group := r.URL.Query().Get("group")
+	namespace := chi.URLParam(r, "namespace")
+	if namespace == "_" {
+		namespace = ""
+	}
+	name := chi.URLParam(r, "name")
+	if failure := s.preflightResourceGet(r, normalizeKind(rawKind), namespace, name, group); failure != nil {
+		s.writeReadFailure(w, rawKind, failure, nil)
+		return
+	}
+	resp := ResourceActiveChaosResponse{}
+	if namespace != "" && issues.HasChaosMeshCRDs(conn.Discovery()) {
+		kind := canonicalResourceKind(conn, rawKind, group)
+		inNamespace := s.callerNamespaces(r)
+		resp.ActiveChaos = provider.ChaosContextForResource(
+			group, kind, namespace, name,
+			s.chaosRelatedResourceAccess(r),
+			func(g, res, ns string) bool {
+				return inNamespace(ns) && s.canRead(r, g, res, ns, "list")
+			},
+			s.issueClusterScopedAccess(r),
+		)
 	}
 	s.writeJSON(w, resp)
 }
@@ -458,19 +549,7 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// input passes straight through the rawKind fallback when discovery can't
 	// resolve it (e.g. not yet connected).
 	conn := k8s.BoundOrCurrent(r.Context())
-	kind := rawKind
-	if disc := conn.Discovery(); disc != nil {
-		if gvr, ok := disc.GetGVRWithGroup(rawKind, group); ok {
-			if canonical := disc.GetKindForGVR(gvr); canonical != "" {
-				kind = canonical
-			}
-		}
-	}
-	if kind == rawKind {
-		if b, ok := resourceid.BuiltinForName(rawKind); ok && (group == "" || group == b.Group) {
-			kind = b.Kind
-		}
-	}
+	kind := canonicalResourceKind(conn, rawKind, group)
 
 	// Scope the scan to the resource's namespace (a workload's owned pods live
 	// there too); cluster-scoped resources scan all namespaces (nil), and
@@ -547,6 +626,7 @@ type ResourceIssuesResponse struct {
 
 	NodeCertificateReport *k8s.NodeCertificateReport     `json:"node_certificate_report,omitempty"`
 	SchedulingReport      *k8s.CronJobSchedulingEvidence `json:"scheduling_report,omitempty"`
+	ActiveChaos           *issuesapi.ClusterChaosContext `json:"active_chaos,omitempty"`
 	Issues                []issues.Issue                 `json:"issues"`
 	// Whether the issues engine reads the subject's kind: ok, syncing,
 	// notWatched, or unknownKind (discovery doesn't serve the kind, as when a

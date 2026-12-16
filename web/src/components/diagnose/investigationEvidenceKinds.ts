@@ -135,7 +135,7 @@ export const EVIDENCE_KIND_TRAITS: Readonly<
     fullRow: false,
     icon: Zap,
     caveat:
-      "Shows active Chaos Mesh experiments whose selectors match this scope; selector match alone does not establish fault cause.",
+      "Active or recent Chaos Mesh experiments matched via controller records or selectors; verify fault timing against observed symptoms.",
   },
   network: {
     adverse: true,

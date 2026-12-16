@@ -1177,7 +1177,7 @@ describe("InvestigationEvidencePane hierarchy and provenance", () => {
     expect(html).not.toMatch(/>warning</);
   });
 
-  it("renders active Chaos Mesh experiments with clickable links, injected badge, and schedule reference", () => {
+  it("renders active Chaos Mesh experiments with exact Go selector shape, state badge, mode, injected pods, and schedule reference", () => {
     const html = render(
       project(
         tool("diagnose-chaos-card", "diagnose", {
@@ -1198,11 +1198,13 @@ describe("InvestigationEvidencePane hierarchy and provenance", () => {
                   namespace: "chaos-ops",
                   name: "net-loss",
                 },
+                state: "injecting",
                 action: "loss (50%)",
+                mode: "all",
                 namespaces: ["shop"],
-                selector: "app=api",
+                selector: "labels=app=api",
                 duration: "30m",
-                injected: true,
+                injected_pods: 2,
                 scheduled_by: {
                   group: "chaos-mesh.org",
                   kind: "Schedule",
@@ -1224,10 +1226,13 @@ describe("InvestigationEvidencePane hierarchy and provenance", () => {
     expect(html).toContain("Active chaos injection");
     expect(html).toContain("NetworkChaos");
     expect(html).toMatch(/<button[^>]*>chaos-ops\/net-loss<\/button>/);
-    expect(html).toContain("injected");
+    expect(html).toContain("injecting");
     expect(html).toContain("loss (50%)");
+    expect(html).toContain("mode all");
+    expect(html).toContain("2 pods injected");
     expect(html).toContain("duration 30m");
-    expect(html).toContain("Target: namespaces=shop · app=api");
+    expect(html).toContain("Target: namespaces=shop · labels=app=api");
+    expect(html).not.toContain("namespaces=shop · namespaces=shop");
     expect(html).toContain("Scheduled by");
     expect(html).toMatch(/<button[^>]*>chaos-ops\/nightly-loss<\/button>/);
     expect(html).toContain("2 more experiments are not shown.");

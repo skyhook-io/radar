@@ -451,18 +451,33 @@ type ClusterChaosContext struct {
 	Hint        string                   `json:"hint,omitempty"`
 }
 
+// ChaosExperimentState reports the observed lifecycle state of a Chaos Mesh
+// experiment or Schedule relative to the queried scope.
+type ChaosExperimentState string
+
+const (
+	ChaosStateInjecting        ChaosExperimentState = "injecting"
+	ChaosStateRecovering       ChaosExperimentState = "recovering"
+	ChaosStateRecentlyInjected ChaosExperimentState = "recently_injected"
+	ChaosStateSelected         ChaosExperimentState = "selected"
+	ChaosStateScheduled        ChaosExperimentState = "scheduled"
+)
+
 // ChaosExperimentSummary describes one active Chaos Mesh experiment or
 // recurring Schedule targeting workloads in the queried scope.
 type ChaosExperimentSummary struct {
-	Ref         Ref      `json:"ref"`
-	ChaosKind   string   `json:"chaos_kind,omitempty"`
-	Action      string   `json:"action,omitempty"`
-	Schedule    string   `json:"schedule,omitempty"`
-	Namespaces  []string `json:"namespaces,omitempty"`
-	Selector    string   `json:"selector,omitempty"`
-	Duration    string   `json:"duration,omitempty"`
-	Injected    bool     `json:"injected,omitempty"`
-	ScheduledBy *Ref     `json:"scheduled_by,omitempty"`
+	Ref          Ref                  `json:"ref"`
+	State        ChaosExperimentState `json:"state"`
+	ChaosKind    string               `json:"chaos_kind,omitempty"`
+	Action       string               `json:"action,omitempty"`
+	Mode         string               `json:"mode,omitempty"`
+	Schedule     string               `json:"schedule,omitempty"`
+	LastRun      string               `json:"last_run,omitempty"`
+	Namespaces   []string             `json:"namespaces,omitempty"`
+	Selector     string               `json:"selector,omitempty"`
+	Duration     string               `json:"duration,omitempty"`
+	InjectedPods int                  `json:"injected_pods,omitempty"`
+	ScheduledBy  *Ref                 `json:"scheduled_by,omitempty"`
 }
 
 // ClusterDNSContext is attached when DNS is already the subject: DNS failures

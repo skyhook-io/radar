@@ -199,7 +199,7 @@ func (p *CacheProvider) SelectedPodsForService(namespace, name string) []Ref {
 		return nil
 	}
 	svc, err := p.cache.Services().Services(namespace).Get(name)
-	if err != nil || svc == nil || len(svc.Spec.Selector) == 0 {
+	if err != nil || svc == nil || svc.Spec.Type == corev1.ServiceTypeExternalName || len(svc.Spec.Selector) == 0 {
 		return nil
 	}
 	pods, err := p.cache.Pods().Pods(namespace).List(labels.SelectorFromSet(labels.Set(svc.Spec.Selector)))

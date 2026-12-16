@@ -3,7 +3,7 @@
  * investigation projection. These deliberately exclude any presentation or
  * transport envelope so the live Diagnose UI is not coupled to another route.
  */
-import type { HPADiagnosisView } from "@skyhook-io/k8s-ui";
+import type { ChaosExperimentState, HPADiagnosisView } from "@skyhook-io/k8s-ui";
 
 export interface DiagnosisFilteredLogs {
   lines: string[] | null;
@@ -174,15 +174,20 @@ export interface DiagnosisDNSContext {
   coreDNSFindings?: DiagnosisLegacyCoreDNSFinding[];
 }
 
+export type DiagnosisChaosState = ChaosExperimentState;
+
 export interface DiagnosisChaosExperiment {
   ref: DiagnosisResourceRef;
+  state: DiagnosisChaosState;
   chaos_kind?: string;
   action?: string;
+  mode?: string;
   schedule?: string;
+  last_run?: string;
   namespaces?: string[];
   selector?: string;
   duration?: string;
-  injected?: boolean;
+  injected_pods?: number;
   scheduled_by?: DiagnosisResourceRef;
 }
 
@@ -203,17 +208,22 @@ export function activeChaosSummary(chaos: DiagnosisChaosContext): string {
     const name = first.ref.namespace
       ? `${first.ref.namespace}/${first.ref.name}`
       : first.ref.name;
+    const stateLabel =
+      first.state === "recently_injected" ? "recently injected" : first.state;
     return [
       `${kind} ${name}`,
       first.action,
-      first.injected ? "injected" : undefined,
+      first.mode ? `mode ${first.mode}` : undefined,
+      stateLabel,
     ]
       .filter((part): part is string => Boolean(part))
       .join(" · ");
   }
-  const injectedCount = chaos.experiments.filter((exp) => exp.injected).length;
+  const injectingCount = chaos.experiments.filter(
+    (exp) => exp.state === "injecting",
+  ).length;
   const base = `${total} active chaos experiment${total === 1 ? "" : "s"}`;
-  return injectedCount > 0 ? `${base} · ${injectedCount} injected` : base;
+  return injectingCount > 0 ? `${base} · ${injectingCount} injecting` : base;
 }
 
 // The configuration facts Radar sends as DNS signals. Each names a resource, so

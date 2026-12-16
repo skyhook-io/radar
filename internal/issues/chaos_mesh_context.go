@@ -64,16 +64,25 @@ var chaosMeshScheduleFieldByType = func() map[string]chaosKindSpec {
 // CRD, so callers can bail out before building provider state on clusters
 // without Chaos Mesh.
 func HasChaosMeshCRDs(disc *k8s.ResourceDiscovery) bool {
+	return len(InstalledChaosMeshResources(disc)) > 0
+}
+
+// InstalledChaosMeshResources returns the plural resource names of Chaos Mesh
+// CRDs currently served by discovery.
+func InstalledChaosMeshResources(disc *k8s.ResourceDiscovery) []string {
 	if disc == nil {
-		return false
+		return nil
 	}
+	var out []string
 	for _, spec := range chaosMeshDirectKinds {
 		if _, ok := disc.GetGVRWithGroup(spec.kind, chaosMeshGroup); ok {
-			return true
+			out = append(out, spec.resource)
 		}
 	}
-	_, ok := disc.GetGVRWithGroup(chaosMeshScheduleKind.kind, chaosMeshGroup)
-	return ok
+	if _, ok := disc.GetGVRWithGroup(chaosMeshScheduleKind.kind, chaosMeshGroup); ok {
+		out = append(out, chaosMeshScheduleKind.resource)
+	}
+	return out
 }
 
 type chaosSelector struct {
@@ -98,7 +107,9 @@ type chaosExperiment struct {
 	chaosKind        string
 	rawAction        string
 	action           string
+	mode             string
 	schedule         string
+	lastRun          string
 	duration         string
 	selectors        []chaosSelector
 	targetNamespaces []string
@@ -361,6 +372,7 @@ func parseDirectChaosExperiment(gvr schema.GroupVersionResource, kind string, u 
 		chaosKind:        kind,
 		rawAction:        rawAction,
 		action:           truncateChaosField(chaosActionSummary(kind, specMap), maxChaosFieldLen),
+		mode:             truncateChaosField(formatChaosMode(specMap), maxChaosFieldLen),
 		duration:         truncateChaosField(duration, maxChaosFieldLen),
 		selectors:        selectors,
 		targetNamespaces: collectChaosTargetNamespaces(selectors, injectedPods, peerRecordPods),
@@ -427,7 +439,9 @@ func parseChaosSchedule(gvr schema.GroupVersionResource, u *unstructured.Unstruc
 		gvr:              gvr,
 		chaosKind:        kindSpec.kind,
 		action:           truncateChaosField(chaosActionSummary(kindSpec.kind, embedded), maxChaosFieldLen),
+		mode:             truncateChaosField(formatChaosMode(embedded), maxChaosFieldLen),
 		schedule:         truncateChaosField(scheduleExpr, maxChaosFieldLen),
+		lastRun:          parsed.UTC().Format(time.RFC3339),
 		duration:         truncateChaosField(duration, maxChaosFieldLen),
 		selectors:        selectors,
 		targetNamespaces: collectChaosTargetNamespaces(selectors, nil, nil),
@@ -677,17 +691,14 @@ func truncateChaosField(s string, maxLen int) string {
 
 func formatChaosSelectorSummary(sel chaosSelector) string {
 	var parts []string
+	// Namespaces live in ChaosExperimentSummary.Namespaces so the selector string
+	// carries only pod/label/node/annotation predicates without duplicating them.
 	if sel.hasExplicitPods {
-		namespaces := make([]string, 0, len(sel.pods))
 		totalPods := 0
-		for ns, names := range sel.pods {
-			namespaces = append(namespaces, ns)
+		for _, names := range sel.pods {
 			totalPods += len(names)
 		}
-		sort.Strings(namespaces)
-		parts = append(parts, fmt.Sprintf("%d explicit pod(s) in %s", totalPods, strings.Join(namespaces, ", ")))
-	} else if len(sel.namespaces) > 0 {
-		parts = append(parts, "namespaces="+strings.Join(sel.namespaces, ","))
+		parts = append(parts, fmt.Sprintf("%d explicit pod(s)", totalPods))
 	}
 	if sel.labelSelector != nil && !sel.labelSelector.Empty() {
 		parts = append(parts, "labels="+sel.labelSelector.String())
@@ -741,43 +752,181 @@ func collectChaosTargetNamespaces(selectors []chaosSelector, injectedPods, peerR
 	return out
 }
 
+func formatChaosMode(spec map[string]any) string {
+	mode, _, _ := unstructured.NestedString(spec, "mode")
+	val, _, _ := unstructured.NestedString(spec, "value")
+	mode = strings.TrimSpace(mode)
+	val = strings.TrimSpace(val)
+	switch mode {
+	case "":
+		return ""
+	case "one", "all":
+		return mode
+	case "fixed":
+		if val != "" {
+			return fmt.Sprintf("fixed (%s)", val)
+		}
+		return mode
+	case "fixed-percent":
+		if val != "" {
+			return strings.TrimSuffix(val, "%") + "%"
+		}
+		return mode
+	case "random-max-percent":
+		if val != "" {
+			return "up to " + strings.TrimSuffix(val, "%") + "%"
+		}
+		return mode
+	default:
+		if val != "" {
+			return fmt.Sprintf("%s (%s)", mode, val)
+		}
+		return mode
+	}
+}
+
+func nestedIntString(m map[string]any, fields ...string) string {
+	val, ok, err := unstructured.NestedFieldNoCopy(m, fields...)
+	if err != nil || !ok || val == nil {
+		return ""
+	}
+	switch v := val.(type) {
+	case int64:
+		if v > 0 {
+			return fmt.Sprintf("%d", v)
+		}
+	case float64:
+		if v > 0 {
+			return fmt.Sprintf("%.0f", v)
+		}
+	case int:
+		if v > 0 {
+			return fmt.Sprintf("%d", v)
+		}
+	case string:
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
 func chaosActionSummary(kind string, spec map[string]any) string {
 	switch kind {
-	case "PodChaos", "NetworkChaos", "DNSChaos", "IOChaos":
+	case "PodChaos", "DNSChaos":
 		action, _, _ := unstructured.NestedString(spec, "action")
+		return action
+	case "NetworkChaos":
+		action, _, _ := unstructured.NestedString(spec, "action")
+		switch action {
+		case "loss":
+			if pct, _, _ := unstructured.NestedString(spec, "loss", "loss"); pct != "" {
+				return fmt.Sprintf("loss (%s%%)", strings.TrimSuffix(pct, "%"))
+			}
+		case "delay":
+			lat, _, _ := unstructured.NestedString(spec, "delay", "latency")
+			jit, _, _ := unstructured.NestedString(spec, "delay", "jitter")
+			if lat != "" && jit != "" && jit != "0ms" {
+				return fmt.Sprintf("delay (%s ± %s)", lat, jit)
+			}
+			if lat != "" {
+				return fmt.Sprintf("delay (%s)", lat)
+			}
+		case "corrupt":
+			if pct, _, _ := unstructured.NestedString(spec, "corrupt", "corrupt"); pct != "" {
+				return fmt.Sprintf("corrupt (%s%%)", strings.TrimSuffix(pct, "%"))
+			}
+		case "duplicate":
+			if pct, _, _ := unstructured.NestedString(spec, "duplicate", "duplicate"); pct != "" {
+				return fmt.Sprintf("duplicate (%s%%)", strings.TrimSuffix(pct, "%"))
+			}
+		case "bandwidth":
+			if rate, _, _ := unstructured.NestedString(spec, "bandwidth", "rate"); rate != "" {
+				return fmt.Sprintf("bandwidth (%s)", rate)
+			}
+		case "partition":
+			if dir, _, _ := unstructured.NestedString(spec, "direction"); dir != "" {
+				return fmt.Sprintf("partition (%s)", dir)
+			}
+		}
+		return action
+	case "IOChaos":
+		action, _, _ := unstructured.NestedString(spec, "action")
+		switch action {
+		case "latency":
+			if delay, _, _ := unstructured.NestedString(spec, "delay"); delay != "" {
+				return fmt.Sprintf("latency (%s)", delay)
+			}
+		case "fault":
+			if errno := nestedIntString(spec, "errno"); errno != "" {
+				return fmt.Sprintf("fault (errno %s)", errno)
+			}
+		}
 		return action
 	case "StressChaos":
 		var stressors []string
 		if cpu, ok, _ := unstructured.NestedMap(spec, "stressors", "cpu"); ok && len(cpu) > 0 {
-			stressors = append(stressors, "cpu")
+			var params []string
+			if w := nestedIntString(cpu, "workers"); w != "" {
+				unit := "workers"
+				if w == "1" {
+					unit = "worker"
+				}
+				params = append(params, w+" "+unit)
+			}
+			if load := nestedIntString(cpu, "load"); load != "" {
+				params = append(params, load+"%")
+			}
+			if len(params) > 0 {
+				stressors = append(stressors, fmt.Sprintf("cpu (%s)", strings.Join(params, ", ")))
+			} else {
+				stressors = append(stressors, "cpu stress")
+			}
 		}
 		if mem, ok, _ := unstructured.NestedMap(spec, "stressors", "memory"); ok && len(mem) > 0 {
-			stressors = append(stressors, "memory")
+			var params []string
+			if w := nestedIntString(mem, "workers"); w != "" {
+				unit := "workers"
+				if w == "1" {
+					unit = "worker"
+				}
+				params = append(params, w+" "+unit)
+			}
+			if size, _, _ := unstructured.NestedString(mem, "size"); size != "" {
+				params = append(params, size)
+			}
+			if len(params) > 0 {
+				stressors = append(stressors, fmt.Sprintf("memory (%s)", strings.Join(params, ", ")))
+			} else {
+				stressors = append(stressors, "memory stress")
+			}
 		}
 		if len(stressors) > 0 {
-			return strings.Join(stressors, "+") + " stress"
+			return strings.Join(stressors, " + ")
 		}
 		if extra, _, _ := unstructured.NestedString(spec, "stressngStressors"); extra != "" {
 			return "stress-ng"
 		}
 		return "stress"
 	case "HTTPChaos":
-		// Name fault modes only — never copy replace/patch headers or bodies.
+		// Name fault modes and numeric HTTP status codes only — never copy headers, bodies, paths, or queries.
 		var modes []string
 		if abort, _, _ := unstructured.NestedBool(spec, "abort"); abort {
 			modes = append(modes, "abort")
 		}
 		if delay, _, _ := unstructured.NestedString(spec, "delay"); delay != "" {
-			modes = append(modes, "delay")
+			modes = append(modes, fmt.Sprintf("delay (%s)", delay))
 		}
 		if rep, ok, _ := unstructured.NestedMap(spec, "replace"); ok && len(rep) > 0 {
-			modes = append(modes, "replace")
+			if code := nestedIntString(rep, "code"); code != "" {
+				modes = append(modes, fmt.Sprintf("replace (HTTP %s)", code))
+			} else {
+				modes = append(modes, "replace")
+			}
 		}
 		if patch, ok, _ := unstructured.NestedMap(spec, "patch"); ok && len(patch) > 0 {
 			modes = append(modes, "patch")
 		}
 		if len(modes) > 0 {
-			return strings.Join(modes, "+")
+			return strings.Join(modes, " + ")
 		}
 		return "http fault"
 	case "TimeChaos":
@@ -1030,14 +1179,66 @@ func (s chaosSelector) matchesTemplate(namespace string, podLabels, podAnnotatio
 	return true
 }
 
-func (e chaosExperiment) summary(injected bool, canReadSchedule bool) issuesapi.ChaosExperimentSummary {
+func (e chaosExperiment) injectedCountInNamespaces(namespaces []string) int {
+	if len(e.injectedPods) == 0 {
+		return 0
+	}
+	if len(namespaces) == 0 {
+		return len(e.injectedPods)
+	}
+	count := 0
+	for key := range e.injectedPods {
+		if ns, _, ok := strings.Cut(key, "/"); ok && slices.Contains(namespaces, ns) {
+			count++
+		}
+	}
+	return count
+}
+
+func (e chaosExperiment) summaryState(injected bool) issuesapi.ChaosExperimentState {
+	if e.ref.Kind == chaosMeshScheduleKind.kind {
+		return issuesapi.ChaosStateScheduled
+	}
+	if e.recovering {
+		return issuesapi.ChaosStateRecovering
+	}
+	if e.recentlyInjected {
+		return issuesapi.ChaosStateRecentlyInjected
+	}
+	if injected {
+		return issuesapi.ChaosStateInjecting
+	}
+	return issuesapi.ChaosStateSelected
+}
+
+func chaosStateRank(state issuesapi.ChaosExperimentState) int {
+	switch state {
+	case issuesapi.ChaosStateInjecting:
+		return 5
+	case issuesapi.ChaosStateRecovering:
+		return 4
+	case issuesapi.ChaosStateRecentlyInjected:
+		return 3
+	case issuesapi.ChaosStateSelected:
+		return 2
+	case issuesapi.ChaosStateScheduled:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (e chaosExperiment) summary(injected bool, injectedPodsCount int, canReadSchedule bool) issuesapi.ChaosExperimentSummary {
 	out := issuesapi.ChaosExperimentSummary{
-		Ref:        e.ref,
-		Action:     e.action,
-		Schedule:   e.schedule,
-		Namespaces: slices.Clone(e.targetNamespaces),
-		Duration:   e.duration,
-		Injected:   injected,
+		Ref:          e.ref,
+		State:        e.summaryState(injected),
+		Action:       e.action,
+		Mode:         e.mode,
+		Schedule:     e.schedule,
+		LastRun:      e.lastRun,
+		Namespaces:   slices.Clone(e.targetNamespaces),
+		Duration:     e.duration,
+		InjectedPods: injectedPodsCount,
 	}
 	if e.ref.Kind == chaosMeshScheduleKind.kind {
 		out.ChaosKind = e.chaosKind
@@ -1126,6 +1327,7 @@ type matchedChaosExperiment struct {
 	exp               chaosExperiment
 	confirmedInjected bool
 	injectedPodName   string
+	injectedPodCount  int
 	peerOnly          bool
 	summaryInjected   bool
 	canReadSchedule   bool
@@ -1538,6 +1740,26 @@ func (p *CacheProvider) ownedPodsForChaosWorkload(group, kind, namespace, name s
 		if j, err := p.cache.Jobs().Jobs(namespace).Get(name); err == nil && j != nil {
 			owners[j.UID] = true
 		}
+	case kind == "CronJob" && (group == "batch" || group == "") && p.cache.CronJobs() != nil && p.cache.Jobs() != nil:
+		if !access.canReadRelated(Ref{Group: "batch", Kind: "CronJob", Namespace: namespace, Name: name}) ||
+			!access.canReadRelated(Ref{Group: "batch", Kind: "Job", Namespace: namespace}) {
+			return nil
+		}
+		cj, err := p.cache.CronJobs().CronJobs(namespace).Get(name)
+		if err != nil || cj == nil {
+			return nil
+		}
+		jobs, err := p.cache.Jobs().Jobs(namespace).List(labels.Everything())
+		if err != nil {
+			return nil
+		}
+		for _, job := range jobs {
+			for _, ref := range job.OwnerReferences {
+				if ref.Controller != nil && *ref.Controller && ref.UID == cj.UID {
+					owners[job.UID] = true
+				}
+			}
+		}
 	default:
 		return nil
 	}
@@ -1600,7 +1822,7 @@ func (p *CacheProvider) workloadTemplateLabelsAndAnnotations(group, kind, namesp
 			return cj.Spec.JobTemplate.Spec.Template.Labels, cj.Spec.JobTemplate.Spec.Template.Annotations, true
 		}
 	case kind == "Service" && group == "" && p.cache.Services() != nil:
-		if svc, err := p.cache.Services().Services(namespace).Get(name); err == nil && svc != nil && len(svc.Spec.Selector) > 0 {
+		if svc, err := p.cache.Services().Services(namespace).Get(name); err == nil && svc != nil && svc.Spec.Type != corev1.ServiceTypeExternalName && len(svc.Spec.Selector) > 0 {
 			return svc.Spec.Selector, nil, true
 		}
 	}
@@ -1657,32 +1879,55 @@ func (p *CacheProvider) clusterChaosContext(namespaces []string, returnedIssues 
 		}
 		canReadSched := exp.scheduledBy != nil && canRead(chaosMeshScheduleKind.resource, exp.scheduledBy.Namespace)
 		matched = append(matched, matchedChaosExperiment{
-			exp:             exp,
-			summaryInjected: summaryInjected,
-			canReadSchedule: canReadSched,
+			exp:              exp,
+			injectedPodCount: exp.injectedCountInNamespaces(namespaces),
+			summaryInjected:  summaryInjected,
+			canReadSchedule:  canReadSched,
 		})
 	}
 	matched = dedupeMatchedChaosExperiments(matched)
 	return buildClusterChaosContext(matched, "Active Chaos Mesh experiments target workloads in this scope. Verify whether fault injection explains restarts, OOMKills, DNS errors, or latency before remediating application workloads.")
 }
 
+type chaosMatchTarget struct {
+	namespace           string
+	pods                []*corev1.Pod
+	templateLabels      map[string]string
+	templateAnnotations map[string]string
+	hasTemplate         bool
+}
+
+const defaultWorkloadChaosHint = "Active Chaos Mesh experiments target this workload. Verify whether fault injection explains the observed symptoms before remediating the workload."
+
 // ActiveChaosForWorkload returns active, caller-readable Chaos Mesh experiments
 // targeting a specific workload's pods (or pod template when hasTemplate is true
 // and no pods exist).
 func (p *CacheProvider) ActiveChaosForWorkload(namespace string, pods []*corev1.Pod, templateLabels, templateAnnotations map[string]string, hasTemplate bool, canReadInNamespace func(group, resource, namespace string) bool, canReadClusterScoped func(kind, group string) bool) *issuesapi.ClusterChaosContext {
-	if p == nil || namespace == "" {
+	if p == nil || namespace == "" || (len(pods) == 0 && !hasTemplate) {
 		return nil
 	}
-	if len(pods) == 0 && !hasTemplate {
+	return p.matchChaosTargets([]chaosMatchTarget{{
+		namespace:           namespace,
+		pods:                pods,
+		templateLabels:      templateLabels,
+		templateAnnotations: templateAnnotations,
+		hasTemplate:         hasTemplate,
+	}}, defaultWorkloadChaosHint, canReadInNamespace, canReadClusterScoped)
+}
+
+func (p *CacheProvider) matchChaosTargets(targets []chaosMatchTarget, hint string, canReadInNamespace func(group, resource, namespace string) bool, canReadClusterScoped func(kind, group string) bool) *issuesapi.ClusterChaosContext {
+	if p == nil || len(targets) == 0 {
 		return nil
 	}
 	all := p.activeChaosExperiments()
 	if len(all) == 0 {
 		return nil
 	}
-	canReadNode := canReadClusterScoped == nil || canReadClusterScoped("Node", "")
+	// Resolve Node access lazily inside nodeLabels so hidden/unreadable
+	// experiments never trigger a Node SubjectAccessReview (no timing signal).
+	access := chaosAccess{cluster: canReadClusterScoped}
 	nodeLabels := func(nodeName string) (map[string]string, bool) {
-		return p.chaosNodeLabels(nodeName, canReadNode)
+		return p.chaosNodeLabels(nodeName, access.canReadNode())
 	}
 	accessCache := map[string]bool{}
 	canRead := func(resource, ns string) bool {
@@ -1700,7 +1945,14 @@ func (p *CacheProvider) ActiveChaosForWorkload(namespace string, pods []*corev1.
 
 	var matched []matchedChaosExperiment
 	for _, exp := range all {
-		if !exp.matchesNamespace(namespace) {
+		anyNS := false
+		for _, t := range targets {
+			if exp.matchesNamespace(t.namespace) {
+				anyNS = true
+				break
+			}
+		}
+		if !anyNS {
 			continue
 		}
 		if !canRead(exp.gvr.Resource, exp.ref.Namespace) {
@@ -1709,55 +1961,163 @@ func (p *CacheProvider) ActiveChaosForWorkload(namespace string, pods []*corev1.
 		hit := false
 		confirmed := false
 		peerOnly := true
-		matchedViaTemplate := false
-		for _, pod := range pods {
-			if m, inj, peer := exp.matchesPod(pod, nodeLabels); m {
-				hit = true
-				if !peer {
-					peerOnly = false
-				}
-				confirmed = confirmed || inj
+		anyLivePrimary := false
+		injectedPods := map[string]struct{}{}
+		for _, t := range targets {
+			if !exp.matchesNamespace(t.namespace) {
+				continue
 			}
-		}
-		if !hit && len(pods) == 0 && hasTemplate {
-			if m, peer := exp.matchesTemplate(namespace, templateLabels, templateAnnotations); m {
-				hit = true
-				peerOnly = peer
-				matchedViaTemplate = true
+			targetHit := false
+			for _, pod := range t.pods {
+				if m, inj, peer := exp.matchesPod(pod, nodeLabels); m {
+					hit = true
+					targetHit = true
+					if !peer {
+						peerOnly = false
+						anyLivePrimary = true
+					}
+					if inj {
+						confirmed = true
+						injectedPods[pod.Namespace+"/"+pod.Name] = struct{}{}
+					}
+				}
+			}
+			if !targetHit && len(t.pods) == 0 && t.hasTemplate {
+				if m, peer := exp.matchesTemplate(t.namespace, t.templateLabels, t.templateAnnotations); m {
+					hit = true
+					if !peer {
+						peerOnly = false
+					}
+				}
 			}
 		}
 		if !hit {
 			continue
 		}
 		canReadSched := exp.scheduledBy != nil && canRead(chaosMeshScheduleKind.resource, exp.scheduledBy.Namespace)
-		// Report Injected only when records confirm one of THIS workload's pods
+		// Report injecting only when records confirm at least one targeted pod
 		// (or when AllInjected is true on an experiment with no per-pod records
 		// matching a live pod as a primary target, never from a template-only match).
-		summaryInjected := confirmed || (!matchedViaTemplate && !exp.hasRecords && exp.injected && !peerOnly)
+		summaryInjected := confirmed || (anyLivePrimary && !exp.hasRecords && exp.injected)
 		matched = append(matched, matchedChaosExperiment{
 			exp:               exp,
 			confirmedInjected: confirmed,
+			injectedPodCount:  len(injectedPods),
 			peerOnly:          peerOnly,
 			summaryInjected:   summaryInjected,
 			canReadSchedule:   canReadSched,
 		})
 	}
 	matched = dedupeMatchedChaosExperiments(matched)
-	return buildClusterChaosContext(matched, "Active Chaos Mesh experiments target this workload. Verify whether fault injection explains the observed symptoms before remediating the workload.")
+	return buildClusterChaosContext(matched, hint)
+}
+
+func (p *CacheProvider) resolveChaosTarget(ref Ref, access chaosAccess) (chaosMatchTarget, bool) {
+	if ref.Namespace == "" || ref.Name == "" {
+		return chaosMatchTarget{}, false
+	}
+	var pods []*corev1.Pod
+	switch {
+	case ref.Kind == "Pod" && ref.Group == "":
+		if p.cache.Pods() != nil && access.canReadRelated(Ref{Kind: "Pod", Namespace: ref.Namespace, Name: ref.Name}) {
+			if pod, err := p.cache.Pods().Pods(ref.Namespace).Get(ref.Name); err == nil && pod != nil {
+				pods = []*corev1.Pod{pod}
+			}
+		}
+	case ref.Kind == "Service" && ref.Group == "":
+		if access.canReadRelated(Ref{Kind: "Service", Namespace: ref.Namespace, Name: ref.Name}) {
+			for _, podRef := range p.SelectedPodsForService(ref.Namespace, ref.Name) {
+				if p.cache.Pods() != nil && access.canReadRelated(Ref{Kind: "Pod", Namespace: podRef.Namespace, Name: podRef.Name}) {
+					if pod, err := p.cache.Pods().Pods(podRef.Namespace).Get(podRef.Name); err == nil && pod != nil {
+						pods = append(pods, pod)
+					}
+				}
+			}
+		}
+	default:
+		pods = p.ownedPodsForChaosWorkload(ref.Group, ref.Kind, ref.Namespace, ref.Name, access)
+	}
+	var tmplLabels, tmplAnnotations map[string]string
+	hasTemplate := false
+	if len(pods) == 0 {
+		tmplLabels, tmplAnnotations, hasTemplate = p.workloadTemplateLabelsAndAnnotations(ref.Group, ref.Kind, ref.Namespace, ref.Name, access)
+	}
+	if len(pods) == 0 && !hasTemplate {
+		return chaosMatchTarget{}, false
+	}
+	return chaosMatchTarget{
+		namespace:           ref.Namespace,
+		pods:                pods,
+		templateLabels:      tmplLabels,
+		templateAnnotations: tmplAnnotations,
+		hasTemplate:         hasTemplate,
+	}, true
+}
+
+// ChaosContextForResource resolves live pods (or pod template when no pods exist)
+// for a single namespaced Pod, workload, or Service and returns active,
+// caller-readable Chaos Mesh experiments targeting it.
+func (p *CacheProvider) ChaosContextForResource(group, kind, namespace, name string, canReadRelated func(Ref) bool, canReadInNamespace func(group, resource, namespace string) bool, canReadClusterScoped func(kind, group string) bool) *issuesapi.ClusterChaosContext {
+	return p.ChaosContextForResources(
+		[]Ref{{Group: group, Kind: kind, Namespace: namespace, Name: name}},
+		defaultWorkloadChaosHint,
+		canReadRelated,
+		canReadInNamespace,
+		canReadClusterScoped,
+	)
+}
+
+// ChaosContextForResources resolves live pods (or pod templates) across one or
+// more namespaced resources (e.g. an Ingress/HTTPRoute's active backend
+// Services) and returns a single deduplicated, accurately truncated
+// ClusterChaosContext with distinct injected pod counts.
+func (p *CacheProvider) ChaosContextForResources(refs []Ref, hint string, canReadRelated func(Ref) bool, canReadInNamespace func(group, resource, namespace string) bool, canReadClusterScoped func(kind, group string) bool) *issuesapi.ClusterChaosContext {
+	if p == nil || p.cache == nil || len(refs) == 0 || !HasChaosMeshCRDs(p.discovery) {
+		return nil
+	}
+	access := chaosAccess{
+		cluster: canReadClusterScoped,
+		related: canReadRelated,
+	}
+	targets := make([]chaosMatchTarget, 0, len(refs))
+	for _, ref := range refs {
+		if target, ok := p.resolveChaosTarget(ref, access); ok {
+			targets = append(targets, target)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	if hint == "" {
+		hint = defaultWorkloadChaosHint
+	}
+	return p.matchChaosTargets(targets, hint, canReadInNamespace, canReadClusterScoped)
 }
 
 func buildClusterChaosContext(matched []matchedChaosExperiment, hint string) *issuesapi.ClusterChaosContext {
 	if len(matched) == 0 {
 		return nil
 	}
-	omitted := 0
-	if len(matched) > maxClusterChaosExperiments {
-		omitted = len(matched) - maxClusterChaosExperiments
-		matched = matched[:maxClusterChaosExperiments]
-	}
 	summaries := make([]issuesapi.ChaosExperimentSummary, 0, len(matched))
 	for _, m := range matched {
-		summaries = append(summaries, m.exp.summary(m.summaryInjected, m.canReadSchedule))
+		summaries = append(summaries, m.exp.summary(m.summaryInjected, m.injectedPodCount, m.canReadSchedule))
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		if ri, rj := chaosStateRank(summaries[i].State), chaosStateRank(summaries[j].State); ri != rj {
+			return ri > rj
+		}
+		if summaries[i].Ref.Kind != summaries[j].Ref.Kind {
+			return summaries[i].Ref.Kind < summaries[j].Ref.Kind
+		}
+		if summaries[i].Ref.Namespace != summaries[j].Ref.Namespace {
+			return summaries[i].Ref.Namespace < summaries[j].Ref.Namespace
+		}
+		return summaries[i].Ref.Name < summaries[j].Ref.Name
+	})
+	omitted := 0
+	if len(summaries) > maxClusterChaosExperiments {
+		omitted = len(summaries) - maxClusterChaosExperiments
+		summaries = summaries[:maxClusterChaosExperiments]
 	}
 	return &issuesapi.ClusterChaosContext{
 		Experiments: summaries,

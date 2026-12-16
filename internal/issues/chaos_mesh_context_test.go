@@ -2,6 +2,8 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -225,7 +228,7 @@ func TestChaosMeshActiveExperimentEnrichesMatchingIssues(t *testing.T) {
 	if fact.Confidence != issuesapi.ConfidenceMedium {
 		t.Errorf("confidence = %q, want %q", fact.Confidence, issuesapi.ConfidenceMedium)
 	}
-	if !strings.Contains(fact.Message, "StressChaos chaos-ops/mem-burn") || !strings.Contains(fact.Message, "memory stress") || !strings.Contains(fact.Message, "injected into checkout-pod-1") {
+	if !strings.Contains(fact.Message, "StressChaos chaos-ops/mem-burn") || !strings.Contains(fact.Message, "memory (2 workers, 256MB)") || !strings.Contains(fact.Message, "injected into checkout-pod-1") {
 		t.Errorf("unexpected chaos fact message: %q", fact.Message)
 	}
 	if len(fact.Refs) != 1 || fact.Refs[0] != (Ref{Group: chaosMeshGroup, Kind: "StressChaos", Namespace: "chaos-ops", Name: "mem-burn"}) {
@@ -267,8 +270,11 @@ func TestChaosMeshActiveExperimentEnrichesMatchingIssues(t *testing.T) {
 	if cc == nil || cc.ActiveChaos == nil || len(cc.ActiveChaos.Experiments) != 1 {
 		t.Fatalf("ClusterContextForIssues(shop) = %+v, want 1 active chaos experiment", cc)
 	}
-	if exp := cc.ActiveChaos.Experiments[0]; exp.Ref.Name != "mem-burn" || exp.Action != "memory stress" || !exp.Injected {
+	if exp := cc.ActiveChaos.Experiments[0]; exp.Ref.Name != "mem-burn" || exp.Action != "memory (2 workers, 256MB)" || exp.State != issuesapi.ChaosStateInjecting || exp.InjectedPods != 1 {
 		t.Errorf("unexpected cluster chaos summary: %+v", exp)
+	}
+	if strings.Contains(cc.ActiveChaos.Experiments[0].Selector, "namespaces=") {
+		t.Errorf("Selector must not duplicate namespaces: %q", cc.ActiveChaos.Experiments[0].Selector)
 	}
 	if other := p.ClusterContextForIssues([]string{"other"}, nil, nil); other != nil {
 		t.Errorf("ClusterContextForIssues(other) = %+v, want nil", other)
@@ -446,7 +452,7 @@ func TestChaosMeshCrossNamespaceScheduleAndDeduplication(t *testing.T) {
 		t.Fatalf("between-ticks cluster context with matching issues = %+v, want 1 Schedule", cc)
 	}
 	s0 := cc.ActiveChaos.Experiments[0]
-	if s0.Ref.Kind != "Schedule" || s0.Ref.Namespace != "chaos-ops" || s0.ChaosKind != "PodChaos" || s0.Action != "pod-kill" || s0.Schedule != "@every 2m" {
+	if s0.Ref.Kind != "Schedule" || s0.Ref.Namespace != "chaos-ops" || s0.ChaosKind != "PodChaos" || s0.Action != "pod-kill" || s0.Schedule != "@every 2m" || s0.State != issuesapi.ChaosStateScheduled || s0.LastRun == "" {
 		t.Errorf("unexpected Schedule summary: %+v", s0)
 	}
 
@@ -527,10 +533,10 @@ func TestChaosMeshRecoveringFaultAndPerPodSemantics(t *testing.T) {
 	initChaosMeshDynamicCache(t, recovering, explicitPodsOverride)
 	p := NewCacheProviderFor(k8s.Current())
 
-	// api-0: recovering-stress IS confirmed injected on api-0.
+	// api-0: recovering-stress IS confirmed injected on api-0, with state=recovering.
 	ctxA := p.ActiveChaosForWorkload("shop", []*corev1.Pod{podA}, nil, nil, false, nil, nil)
-	if ctxA == nil || len(ctxA.Experiments) != 1 || ctxA.Experiments[0].Ref.Name != "recovering-stress" || !ctxA.Experiments[0].Injected {
-		t.Fatalf("api-0 active chaos = %+v, want recovering-stress with Injected=true", ctxA)
+	if ctxA == nil || len(ctxA.Experiments) != 1 || ctxA.Experiments[0].Ref.Name != "recovering-stress" || ctxA.Experiments[0].State != issuesapi.ChaosStateRecovering || ctxA.Experiments[0].InjectedPods != 1 {
+		t.Fatalf("api-0 active chaos = %+v, want recovering-stress with state=recovering", ctxA)
 	}
 
 	// api-1: recovering-stress has authoritative containerRecords listing ONLY api-0,
@@ -617,8 +623,13 @@ func TestChaosMeshSelectorModesTargetAndSecretSafety(t *testing.T) {
 	if ctxB == nil || len(ctxB.Experiments) != 1 || ctxB.Experiments[0].Ref.Name != "inject-503" {
 		t.Fatalf("api-1 active chaos = %+v, want only inject-503", ctxB)
 	}
-	if ctxB.Experiments[0].Action != "delay+replace" {
-		t.Errorf("HTTPChaos action = %q, want delay+replace", ctxB.Experiments[0].Action)
+	if ctxB.Experiments[0].Action != "delay (500ms) + replace" {
+		t.Errorf("HTTPChaos action = %q, want delay (500ms) + replace", ctxB.Experiments[0].Action)
+	}
+	if rawJSON, err := json.Marshal(ctxB); err != nil {
+		t.Fatalf("marshal ctxB: %v", err)
+	} else if strings.Contains(string(rawJSON), "top-secret-token") || strings.Contains(string(rawJSON), "secret-payload") {
+		t.Fatalf("HTTPChaos serialized summary leaked inline header or body: %s", rawJSON)
 	}
 	if strings.Contains(ctxB.Experiments[0].Action+ctxB.Experiments[0].Selector, "top-secret-token") {
 		t.Fatalf("HTTPChaos leaked header secret: %+v", ctxB.Experiments[0])
@@ -639,7 +650,7 @@ func TestChaosMeshSelectorModesTargetAndSecretSafety(t *testing.T) {
 	for _, e := range ctxFE.Experiments {
 		actions[e.Ref.Name] = e.Action
 	}
-	if actions["cut-db"] != "partition" || actions["dns-err"] != "error" || actions["clock-skew"] != "time offset +10m" {
+	if actions["cut-db"] != "partition (both)" || actions["dns-err"] != "error" || actions["clock-skew"] != "time offset +10m" {
 		t.Errorf("unexpected actions: %+v", actions)
 	}
 }
@@ -976,10 +987,10 @@ func TestChaosMeshInjectedWaitPeerRecordsFieldSelectorsAndPodKillLineage(t *test
 	if ctxB := p.ActiveChaosForWorkload("shop", []*corev1.Pod{workerB}, nil, nil, false, nil, nil); ctxB != nil {
 		t.Fatalf("worker-b active chaos = %+v, want nil", ctxB)
 	}
-	// peerA (data/db-0) matches net-wait via .Target record as peer (Injected=false); peerB (data/db-1) does NOT match!
+	// peerA (data/db-0) matches net-wait via .Target record as peer (state=recovering, InjectedPods=0); peerB (data/db-1) does NOT match!
 	ctxPeerA := p.ActiveChaosForWorkload("data", []*corev1.Pod{peerA}, nil, nil, false, nil, nil)
-	if ctxPeerA == nil || len(ctxPeerA.Experiments) != 1 || ctxPeerA.Experiments[0].Ref.Name != "net-wait" || ctxPeerA.Experiments[0].Injected {
-		t.Fatalf("peerA active chaos = %+v, want net-wait with Injected=false (peer impact)", ctxPeerA)
+	if ctxPeerA == nil || len(ctxPeerA.Experiments) != 1 || ctxPeerA.Experiments[0].Ref.Name != "net-wait" || ctxPeerA.Experiments[0].InjectedPods != 0 {
+		t.Fatalf("peerA active chaos = %+v, want net-wait with InjectedPods=0 (peer impact)", ctxPeerA)
 	}
 	if ctxPeerB := p.ActiveChaosForWorkload("data", []*corev1.Pod{peerB}, nil, nil, false, nil, nil); ctxPeerB != nil {
 		t.Fatalf("peerB active chaos = %+v, want nil (not in .Target records)", ctxPeerB)
@@ -1067,12 +1078,176 @@ func TestChaosMeshInjectedWaitPeerRecordsFieldSelectorsAndPodKillLineage(t *test
 		if e.Ref.Name == "kill-canary" {
 			t.Errorf("StatefulSet worker-0 falsely matched killed worker-canary-0")
 		}
-		if e.Ref.Name == "net-from-wait" && e.Injected {
-			t.Errorf("direction=from source pod must not be marked Injected=true")
+		if e.Ref.Name == "net-from-wait" && e.InjectedPods > 0 {
+			t.Errorf("direction=from source pod must not have InjectedPods > 0")
 		}
 	}
 	ctxFromTarget := p2.ActiveChaosForWorkload("data", []*corev1.Pod{peerA}, nil, nil, false, nil, nil)
-	if ctxFromTarget == nil || len(ctxFromTarget.Experiments) != 1 || ctxFromTarget.Experiments[0].Ref.Name != "net-from-wait" || !ctxFromTarget.Experiments[0].Injected {
-		t.Fatalf("direction=from .Target with Injected/Wait = %+v, want net-from-wait Injected=true", ctxFromTarget)
+	if ctxFromTarget == nil || len(ctxFromTarget.Experiments) != 1 || ctxFromTarget.Experiments[0].Ref.Name != "net-from-wait" || ctxFromTarget.Experiments[0].State != issuesapi.ChaosStateRecovering || ctxFromTarget.Experiments[0].InjectedPods != 1 {
+		t.Fatalf("direction=from .Target with Injected/Wait = %+v, want net-from-wait recovering with 1 injected pod", ctxFromTarget)
+	}
+}
+
+func TestChaosContextForResourcesAggregationCronJobAndLazyNodeAccess(t *testing.T) {
+	t.Cleanup(func() {
+		k8s.ResetTestDynamicState()
+		k8s.ResetTestState()
+	})
+	isCtrl := true
+	svcA := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-a", Namespace: "shop"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "web", "shard": "a"}},
+	}
+	svcB := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-b", Namespace: "shop"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "web", "shard": "b"}},
+	}
+	svcExt := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-ext", Namespace: "shop"},
+		Spec: corev1.ServiceSpec{
+			Type:         corev1.ServiceTypeExternalName,
+			ExternalName: "example.com",
+			Selector:     map[string]string{"app": "web", "shard": "a"},
+		},
+	}
+	podA := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-a-0", Namespace: "shop", Labels: map[string]string{"app": "web", "shard": "a"}},
+		Spec:       corev1.PodSpec{NodeName: "node-1"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	podB := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-b-0", Namespace: "shop", Labels: map[string]string{"app": "web", "shard": "b"}},
+		Spec:       corev1.PodSpec{NodeName: "node-1"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "shop", UID: types.UID("cj-1")},
+		Spec: batchv1.CronJobSpec{
+			Schedule: "0 * * * *",
+			JobTemplate: batchv1.JobTemplateSpec{
+				Spec: batchv1.JobSpec{
+					Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"job": "nightly"}}},
+				},
+			},
+		},
+	}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "nightly-1", Namespace: "shop", UID: types.UID("job-1"),
+			OwnerReferences: []metav1.OwnerReference{{Kind: "CronJob", Name: "nightly", UID: types.UID("cj-1"), Controller: &isCtrl}},
+		},
+	}
+	cjPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "nightly-1-abc", Namespace: "shop", Labels: map[string]string{"job": "nightly"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "nightly-1", UID: types.UID("job-1"), Controller: &isCtrl}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	var chaosObjs []*unstructured.Unstructured
+	// 12 NetworkChaos experiments targeting both services; exp-00 has distinct injected pods on svc-a and svc-b.
+	for i := 0; i < 12; i++ {
+		status := activeChaosStatus()
+		if i == 0 {
+			status = map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Selected", "status": "True"},
+					map[string]any{"type": "AllInjected", "status": "True"},
+				},
+				"experiment": map[string]any{
+					"desiredPhase": "Run",
+					"containerRecords": []any{
+						map[string]any{"id": "shop/web-a-0", "phase": "Injected"},
+						map[string]any{"id": "shop/web-b-0", "phase": "Injected"},
+					},
+				},
+			}
+		}
+		chaosObjs = append(chaosObjs, makeChaosObj("NetworkChaos", "chaos-ops", fmt.Sprintf("exp-%02d", i), map[string]any{
+			"action":   "delay",
+			"delay":    map[string]any{"latency": "50ms"},
+			"selector": map[string]any{"namespaces": []any{"shop"}, "labelSelectors": map[string]any{"app": "web"}},
+		}, status, nil))
+	}
+	// CronJob pod chaos with containerRecords.
+	cjChaos := makeChaosObj("StressChaos", "chaos-ops", "cj-stress", map[string]any{
+		"selector":  map[string]any{"namespaces": []any{"shop"}, "labelSelectors": map[string]any{"job": "nightly"}},
+		"stressors": map[string]any{"cpu": map[string]any{"workers": int64(1)}},
+	}, map[string]any{
+		"conditions": []any{
+			map[string]any{"type": "Selected", "status": "True"},
+			map[string]any{"type": "AllInjected", "status": "True"},
+		},
+		"experiment": map[string]any{
+			"desiredPhase":     "Run",
+			"containerRecords": []any{map[string]any{"id": "shop/nightly-1-abc/worker", "phase": "Injected"}},
+		},
+	}, nil)
+	chaosObjs = append(chaosObjs, cjChaos)
+
+	if err := k8s.InitTestResourceCache(fake.NewClientset(svcA, svcB, svcExt, podA, podB, cj, job, cjPod)); err != nil {
+		t.Fatal(err)
+	}
+	initChaosMeshDynamicCache(t, chaosObjs...)
+	p := NewCacheProviderFor(k8s.Current())
+
+	// 1. Multi-Service aggregation preserves exact Omitted (12 - 10 = 2) and sums distinct injected pods across both Services (2).
+	agg := p.ChaosContextForResources([]Ref{
+		{Kind: "Service", Namespace: "shop", Name: "svc-a"},
+		{Kind: "Service", Namespace: "shop", Name: "svc-b"},
+	}, "hint", nil, nil, nil)
+	if agg == nil || len(agg.Experiments) != maxClusterChaosExperiments || agg.Omitted != 2 {
+		t.Fatalf("aggregated chaos = %+v, want %d experiments with Omitted=2", agg, maxClusterChaosExperiments)
+	}
+	if got := agg.Experiments[0]; got.Ref.Name != "exp-00" || got.InjectedPods != 2 {
+		t.Errorf("exp-00 across two Services = %+v, want InjectedPods=2", got)
+	}
+
+	// 2. Service read gate blocks Service pod lookup when caller cannot read the Service.
+	deniedSvc := p.ChaosContextForResource("", "Service", "shop", "svc-a", func(ref Ref) bool {
+		return ref.Kind != "Service"
+	}, nil, nil)
+	if deniedSvc != nil {
+		t.Errorf("expected nil when caller cannot read Service, got %+v", deniedSvc)
+	}
+
+	// 2b. ExternalName Services must never match pod chaos even if a stale selector is set
+	// (neither via SelectedPodsForService, template fallback, nor issue enrichment).
+	if pods := p.SelectedPodsForService("shop", "svc-ext"); len(pods) != 0 {
+		t.Errorf("SelectedPodsForService(ExternalName) = %+v, want empty", pods)
+	}
+	if extCtx := p.ChaosContextForResource("", "Service", "shop", "svc-ext", nil, nil, nil); extCtx != nil {
+		t.Errorf("expected nil for ExternalName Service, got %+v", extCtx)
+	}
+	extIssue := Issue{
+		ID: "ext-svc-issue", Severity: issuesapi.SeverityWarning, Category: issuesapi.CategoryServiceNoEndpoints,
+		Kind: "Service", Namespace: "shop", Name: "svc-ext",
+	}
+	enrichedExt := enrichChaosMeshContext([]Issue{extIssue}, []Issue{extIssue}, p, chaosAccess{}, false)
+	if len(enrichedExt) != 1 || findChaosFact(enrichedExt[0]) != nil {
+		t.Errorf("ExternalName Service issue falsely blamed on pod chaos: %+v", enrichedExt)
+	}
+
+	// 3. CronJob resolves owned Job -> Pod and surfaces injecting state.
+	cjCtx := p.ChaosContextForResource("batch", "CronJob", "shop", "nightly", nil, nil, nil)
+	if cjCtx == nil || len(cjCtx.Experiments) != 1 || cjCtx.Experiments[0].Ref.Name != "cj-stress" || cjCtx.Experiments[0].State != issuesapi.ChaosStateInjecting || cjCtx.Experiments[0].InjectedPods != 1 {
+		t.Fatalf("CronJob chaos = %+v, want cj-stress injecting with 1 injected pod", cjCtx)
+	}
+
+	// 4. Hidden/unreadable experiments must NOT trigger a Node cluster-scoped access check (no timing side-channel).
+	nodeChecked := false
+	hidden := p.ActiveChaosForWorkload("shop", []*corev1.Pod{podA}, nil, nil, false,
+		func(group, resource, namespace string) bool { return false },
+		func(kind, group string) bool {
+			nodeChecked = true
+			return false
+		},
+	)
+	if hidden != nil {
+		t.Errorf("expected nil for unreadable experiments, got %+v", hidden)
+	}
+	if nodeChecked {
+		t.Errorf("unreadable experiments triggered cluster-scoped Node access check")
 	}
 }

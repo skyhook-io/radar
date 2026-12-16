@@ -9,6 +9,7 @@ import {
   type DiagnosisChangeContext,
   type DiagnosisChaosContext,
   type DiagnosisChaosExperiment,
+  type DiagnosisChaosState,
   type DiagnosisCrashCause,
   type DiagnosisFilteredLogs,
   type DiagnosisPodContainerRef,
@@ -332,15 +333,31 @@ function strictResourceRef(value: unknown): DiagnosisResourceRef | undefined {
     name: ref.name,
   };
 }
+const CHAOS_STATES: ReadonlySet<string> = new Set<DiagnosisChaosState>([
+  "injecting",
+  "recovering",
+  "recently_injected",
+  "selected",
+  "scheduled",
+]);
+
 function chaosExperiment(value: unknown): DiagnosisChaosExperiment | undefined {
   const candidate = record(value);
   if (!candidate) return undefined;
   const ref = strictResourceRef(candidate.ref);
   if (!ref) return undefined;
+  if (
+    typeof candidate.state !== "string" ||
+    !CHAOS_STATES.has(candidate.state)
+  ) {
+    return undefined;
+  }
   for (const field of [
     "chaos_kind",
     "action",
+    "mode",
     "schedule",
+    "last_run",
     "selector",
     "duration",
   ] as const) {
@@ -353,8 +370,8 @@ function chaosExperiment(value: unknown): DiagnosisChaosExperiment | undefined {
       : stringArray(candidate.namespaces);
   if (candidate.namespaces !== undefined && !namespaces) return undefined;
   if (
-    candidate.injected !== undefined &&
-    typeof candidate.injected !== "boolean"
+    candidate.injected_pods !== undefined &&
+    !nonNegativeInteger(candidate.injected_pods)
   ) {
     return undefined;
   }
@@ -365,12 +382,17 @@ function chaosExperiment(value: unknown): DiagnosisChaosExperiment | undefined {
   if (candidate.scheduled_by !== undefined && !scheduledBy) return undefined;
   return {
     ref,
+    state: candidate.state as DiagnosisChaosState,
     ...(nonEmptyString(candidate.chaos_kind)
       ? { chaos_kind: candidate.chaos_kind }
       : {}),
     ...(nonEmptyString(candidate.action) ? { action: candidate.action } : {}),
+    ...(nonEmptyString(candidate.mode) ? { mode: candidate.mode } : {}),
     ...(nonEmptyString(candidate.schedule)
       ? { schedule: candidate.schedule }
+      : {}),
+    ...(nonEmptyString(candidate.last_run)
+      ? { last_run: candidate.last_run }
       : {}),
     ...(namespaces && namespaces.length > 0 ? { namespaces } : {}),
     ...(nonEmptyString(candidate.selector)
@@ -379,7 +401,10 @@ function chaosExperiment(value: unknown): DiagnosisChaosExperiment | undefined {
     ...(nonEmptyString(candidate.duration)
       ? { duration: candidate.duration }
       : {}),
-    ...(candidate.injected ? { injected: true } : {}),
+    ...(typeof candidate.injected_pods === "number" &&
+    candidate.injected_pods > 0
+      ? { injected_pods: candidate.injected_pods }
+      : {}),
     ...(scheduledBy ? { scheduled_by: scheduledBy } : {}),
   };
 }

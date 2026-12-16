@@ -160,7 +160,9 @@ export function adaptIssues(
     if (!chaos) {
       invalidPayload(builder, source, "Chaos context");
     } else if (chaos.experiments.length > 0) {
-      const hasInjected = chaos.experiments.some((exp) => exp.injected);
+      const hasInjecting = chaos.experiments.some(
+        (exp) => exp.state === "injecting",
+      );
       builder.observe(
         `chaos:issues:${scopeFromArgs(source)}`,
         "chaos",
@@ -168,8 +170,10 @@ export function adaptIssues(
         {
           tier: "context",
           relevance: "broader",
-          tone: hasInjected ? "warning" : "info",
-          title: "Active chaos experiments",
+          tone: hasInjecting ? "warning" : "info",
+          title: hasInjecting
+            ? "Active chaos injection"
+            : "Chaos Mesh experiments",
           summary: activeChaosSummary(chaos),
           data: { type: "chaos", chaos },
         },

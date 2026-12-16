@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -160,5 +162,69 @@ func TestIssuesEndpointChaosMeshContextAuthorization(t *testing.T) {
 	}
 	if !foundFact {
 		t.Fatalf("authorized caller missing active_chaos_experiment diagnostic fact on checkout issue: %+v", respOK.Issues)
+	}
+
+	// Per-resource endpoint (?coverage=1) also surfaces active_chaos for the drawer, gated by caller RBAC.
+	permsOK := &auth.UserPermissions{AllowedNamespaces: []string{"shop", "chaos-ops"}}
+	permsOK.SetCanI("get", "apps", "replicasets", "shop", true)
+	permsOK.SetCanI("list", "chaos-mesh.org", "stresschaos", "chaos-ops", true)
+	s.seedUserPerms("pg-user", nil, permsOK)
+	wRes := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/shop/checkout?coverage=1")
+	if wRes.Code != http.StatusOK {
+		t.Fatalf("resource issues status %d (body %s)", wRes.Code, wRes.Body.String())
+	}
+	var resResp ResourceIssuesResponse
+	if err := json.Unmarshal(wRes.Body.Bytes(), &resResp); err != nil {
+		t.Fatalf("decode resource issues: %v", err)
+	}
+	if resResp.ActiveChaos == nil || len(resResp.ActiveChaos.Experiments) != 1 || resResp.ActiveChaos.Experiments[0].Ref.Name != "mem-burn" || resResp.ActiveChaos.Experiments[0].State != issuesapi.ChaosStateInjecting {
+		t.Fatalf("authorized resource issues active_chaos = %+v, want mem-burn injecting", resResp.ActiveChaos)
+	}
+
+	permsNoChaos := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
+	s.seedUserPerms("pg-user", nil, permsNoChaos)
+	wDenied := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/shop/checkout?coverage=1")
+	if wDenied.Code != http.StatusOK {
+		t.Fatalf("denied resource issues status %d", wDenied.Code)
+	}
+	if strings.Contains(wDenied.Body.String(), "mem-burn") {
+		t.Fatalf("resource issues leaked cross-namespace chaos experiment: %s", wDenied.Body.String())
+	}
+
+	// Dedicated lightweight drawer endpoint (/chaos) enforces the same subject + chaos RBAC.
+	chaosRequest := func(path string) *httptest.ResponseRecorder {
+		router := chi.NewRouter()
+		router.Get("/api/issues/resource/{kind}/{namespace}/{name}/chaos", s.handleResourceActiveChaos)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "pg-user"}))
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	s.seedUserPerms("pg-user", nil, permsOK)
+	wChaosOK := chaosRequest("/api/issues/resource/Deployment/shop/checkout/chaos?group=apps")
+	if wChaosOK.Code != http.StatusOK {
+		t.Fatalf("resource chaos status %d (body %s)", wChaosOK.Code, wChaosOK.Body.String())
+	}
+	var chaosResp ResourceActiveChaosResponse
+	if err := json.Unmarshal(wChaosOK.Body.Bytes(), &chaosResp); err != nil {
+		t.Fatalf("decode resource chaos: %v", err)
+	}
+	if chaosResp.ActiveChaos == nil || len(chaosResp.ActiveChaos.Experiments) != 1 || chaosResp.ActiveChaos.Experiments[0].Ref.Name != "mem-burn" {
+		t.Fatalf("authorized /chaos = %+v, want mem-burn", chaosResp.ActiveChaos)
+	}
+
+	s.seedUserPerms("pg-user", nil, permsNoChaos)
+	wChaosDeniedNS := chaosRequest("/api/issues/resource/Deployment/shop/checkout/chaos?group=apps")
+	if wChaosDeniedNS.Code != http.StatusOK || strings.Contains(wChaosDeniedNS.Body.String(), "mem-burn") {
+		t.Fatalf("restricted /chaos leaked or failed: status=%d body=%s", wChaosDeniedNS.Code, wChaosDeniedNS.Body.String())
+	}
+
+	permsNoShop := &auth.UserPermissions{AllowedNamespaces: []string{"other"}}
+	s.seedUserPerms("pg-user", nil, permsNoShop)
+	wChaosForbidden := chaosRequest("/api/issues/resource/Deployment/shop/checkout/chaos?group=apps")
+	if wChaosForbidden.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized subject /chaos status = %d, want 403", wChaosForbidden.Code)
 	}
 }
