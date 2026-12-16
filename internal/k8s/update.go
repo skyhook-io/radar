@@ -104,8 +104,8 @@ func SetWorkloadImagesWithClient(ctx context.Context, kind, namespace, name stri
 }
 
 // ScaleWorkloadWithClient scales a workload using the provided client.
-func ScaleWorkloadWithClient(ctx context.Context, kind, namespace, name string, replicas int32, client dynamic.Interface) error {
-	return getWorkloadManagerWithClient(ctx, client).ScaleWorkload(ctx, kind, namespace, name, replicas)
+func ScaleWorkloadWithClient(ctx context.Context, kind, namespace, name string, replicas int32, client dynamic.Interface) (*unstructured.Unstructured, error) {
+	return getWorkloadManagerWithClient(ctx, client).ScaleWorkloadWithResult(ctx, kind, namespace, name, replicas)
 }
 
 // ListWorkloadRevisionsWithClient returns revision history using the provided client.

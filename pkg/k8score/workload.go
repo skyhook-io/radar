@@ -952,34 +952,42 @@ func SupportsWorkloadRollback(kind string) bool {
 
 // ScaleWorkload scales a Deployment, StatefulSet, or Rollout to the specified replica count.
 func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
+	_, err := m.ScaleWorkloadWithResult(ctx, kind, namespace, name, replicas)
+	return err
+}
+
+// ScaleWorkloadWithResult returns the object from the patch itself. A later
+// GET by name might already describe a replacement.
+func (m *WorkloadManager) ScaleWorkloadWithResult(ctx context.Context, kind, namespace, name string, replicas int32) (*unstructured.Unstructured, error) {
 	if m.dynClient == nil {
-		return fmt.Errorf("dynamic client not initialized")
+		return nil, fmt.Errorf("dynamic client not initialized")
 	}
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 	var gvr schema.GroupVersionResource
 	switch {
 	case !slices.Contains(scalableWorkloadKinds, normalizedKind):
-		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
+		return nil, fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	case normalizedKind == "rollouts":
 		// Fixed, not discovered: the CRD may not be in discovery's cache yet.
 		gvr = rollouts.GVR
 	default:
 		found, ok, err := m.workloadGVR(normalizedKind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return fmt.Errorf("unknown resource kind: %s", kind)
+			return nil, fmt.Errorf("unknown resource kind: %s", kind)
 		}
 		gvr = found
 	}
 
-	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
-		return fmt.Errorf("failed to scale workload: %w", err)
+	updated, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scale workload: %w", err)
 	}
 
-	return nil
+	return updated, nil
 }
 
 // ScaleWorkloadDirect scales a Deployment or StatefulSet without requiring a WorkloadManager.

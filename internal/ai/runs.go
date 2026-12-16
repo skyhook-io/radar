@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -769,13 +770,14 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 		turn.cancel()
 		return
 	}
+	var scale *scaleverify.Check
 	for {
 		var mutation applyMutationTracker
 		diag, err := diagnose(turn.ctx, Request{
 			Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 			MCPAddress: m.mcpAddress(), MCPBasePath: m.mcpBasePath, ConnectionID: turn.connectionID,
 			EvidenceScope: turn.evidenceScope, SessionID: turn.canonicalSession,
-			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify,
+			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify, scale: scale,
 			Explanation: turn.explanation,
 			Agent:       r.Agent, Profile: r.Profile, Model: r.Model, Effort: r.Effort,
 			Health: r.Health, WorkDir: r.WorkDir,
@@ -803,6 +805,9 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			sameContext := m.ctx() == r.Context
 			if needsVerification && sameContext {
 				verifyQuestion := automaticVerificationPrompt
+				if outcome == ApplyMutationConfirmed {
+					scale = mutation.confirmedScale()
+				}
 				if outcome == ApplyMutationUnknown {
 					verifyQuestion = automaticUncertainVerificationPrompt
 				}
@@ -846,6 +851,7 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			return
 		}
 
+		diag.scale = scale
 		r.finishTurn(diag, err, turn.apply, turn.timeout)
 		turn.cancel()
 		return
@@ -1048,6 +1054,7 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		diag.citations = investigation.Citations{}
 		diag.evidenceScope = ""
 		diag.issuedEvidence = nil
+		diag.scale = nil
 	}()
 	matches := r.runEvidenceMatchesLocked(diag)
 	refLinked := func(ref string) bool {
@@ -1055,6 +1062,11 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		return candidate.count == 1 && candidate.valid
 	}
 	investigation.Bind(&diag.Verdict, diag.citations, refLinked)
+	if diag.Healthy && diag.scale != nil {
+		if assessment := diag.scale.Assess(diag.Evidence); !assessment.Supported {
+			diag.Verdict = assessment.Inconclusive
+		}
+	}
 }
 
 type evidenceMatch struct {
@@ -1079,6 +1091,7 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 	// from needlessly invalidating otherwise complete evidence. Call IDs repeat
 	// across turns, so the key carries the turn.
 	type toolIdentity struct {
+		arguments string
 		name      string
 		known     bool
 		conflicts bool
@@ -1107,6 +1120,12 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			identity.known = true
 		} else if identity.name != tool {
 			identity.conflicts = true
+		}
+		if diag.scale != nil && i >= turnStart && step.Summary != "" {
+			if identity.arguments != "" && identity.arguments != step.Summary {
+				identity.conflicts = true
+			}
+			identity.arguments = step.Summary
 		}
 		toolsByStep[key] = identity
 	}
@@ -1141,6 +1160,11 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			step.Status == "done" &&
 			step.IsError != nil && !*step.IsError &&
 			!step.Truncated && strings.TrimSpace(step.Result) != ""
+		// A normal assessment may cite the whole run. Proving a scale needs
+		// fresh observations from this verification turn alone.
+		if current && diag.scale != nil && diag.Healthy && authenticated && step.RadarEvidence && !tool.conflicts && step.Status == "done" {
+			diag.scale.Observe(tool.name, tool.arguments, step.Result, step.EvidenceRef, candidate.valid)
+		}
 		matches[step.EvidenceRef] = candidate
 	}
 	return matches

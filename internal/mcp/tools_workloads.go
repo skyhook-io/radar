@@ -136,7 +136,8 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		if err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient); err != nil {
+		updated, err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient)
+		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
 		return toJSONResult(map[string]any{
@@ -144,6 +145,13 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
 			"replicas": *input.Replicas,
+			// Bind verification to the actual write, not a later lookup by name.
+			"uid":       updated.GetUID(),
+			"kind":      updated.GetKind(),
+			"group":     updated.GroupVersionKind().Group,
+			"namespace": updated.GetNamespace(),
+			"name":      updated.GetName(),
+			"scaledAt":  time.Now().UTC(),
 		})
 
 	case "rollback":

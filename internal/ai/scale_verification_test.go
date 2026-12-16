@@ -1,0 +1,126 @@
+package ai
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/skyhook-io/radar/internal/investigationrefs"
+	"github.com/skyhook-io/radar/pkg/investigation"
+)
+
+const scaleReceipt = `{"status":"ok","group":"apps","kind":"Deployment","namespace":"prod","name":"api","uid":"written","replicas":2,"scaledAt":"2026-12-01T12:00:00Z"}`
+
+func TestScaleAutomaticVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		uid      string
+		issueRef string
+		healthy  bool
+	}{
+		{"complete", "written", "current", true},
+		{"replacement", "replacement", "current", false},
+		{"controller only", "written", "", false},
+		{"unissued symptom", "written", "unissued", false},
+		{"old symptom", "written", "earlier", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, r, calls := controlledRunManager(t, newBarrierRunStore(""))
+			oldRef := investigation.NewRef(investigation.NewScope())
+			if tc.issueRef == "earlier" {
+				r.events = append(r.events, evidenceStep(oldRef, func(s *StepInfo) {
+					s.Tool = "issues"
+					s.Summary = `{"namespace":"prod"}`
+					s.Result = `{"issues":[],"total":0,"total_matched":0}`
+				}))
+			}
+			if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
+				t.Fatal(err)
+			}
+			apply := receiveDiagnoseCall(t, calls)
+			apply.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "scale", Tool: "manage_workload", Status: "running", Summary: `{"action":"scale","kind":"deployment","name":"api","namespace":"prod","replicas":2}`}})
+			apply.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "scale", Status: "done", IsError: boolPointer(false), Result: scaleReceipt}})
+			apply.respond <- controlledDiagnoseResponse{}
+			verify := receiveDiagnoseCall(t, calls)
+			if prompt := turnPrompt(verify.request); !verify.request.Verify || !strings.Contains(prompt, `uid="written"`) || !strings.Contains(prompt, "2 replicas") {
+				t.Fatalf("missing scale context: %s", prompt)
+			}
+			scope := verify.request.EvidenceScope
+			issued := make(investigationrefs.Records)
+			// A CLI can report arguments on start and omit the tool on completion.
+			emit := func(tool, args, result string) string {
+				ref := investigation.NewRef(scope)
+				issued[ref] = result
+				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: tool, Tool: tool, Status: "running", Summary: args}})
+				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: tool, Status: "done", IsError: boolPointer(false), Result: result, EvidenceRef: ref, RadarEvidence: true}})
+				return ref
+			}
+			wait := emit("wait_for", `{"kind":"Deployment","name":"api","namespace":"prod","uid":"written","condition":"rollout"}`,
+				`{"kind":"Deployment","apiVersion":"apps/v1","name":"api","namespace":"prod","state":"met","condition":"rollout","objects":[{"name":"api","uid":"written","met":true,"generation":3,"observedGeneration":3,"replicas":{"desired":2,"ready":2}}]}`)
+			read := emit("get_resource", `{"kind":"Deployment","namespace":"prod","name":"api","include":"identity"}`,
+				fmt.Sprintf(`{"identity":{"uid":%q,"generation":3},"resource":{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"api","namespace":"prod"},"spec":{"replicas":2},"status":{"readyReplicas":2,"replicas":2}}}`, tc.uid))
+			items := fmt.Sprintf(`{"role":"context","ref":%q,"claim":"rollout"},{"role":"context","ref":%q,"claim":"replicas"}`, wait, read)
+			if tc.issueRef != "" {
+				ref := oldRef
+				if tc.issueRef != "earlier" {
+					ref = emit("issues", `{"namespace":"prod"}`, `{"issues":[],"total":0,"total_matched":0}`)
+				}
+				if tc.issueRef == "unissued" {
+					delete(issued, ref)
+				}
+				items += fmt.Sprintf(`,{"role":"symptom","ref":%q,"claim":"no pending pods"}`, ref)
+			}
+			diag := diagnosisFromText("```json\n" + `{"healthy":true,"summary":"Looks healthy","evidence":[` + items + `]}` + "\n```")
+			diag.evidenceScope, diag.issuedEvidence = scope, issued
+			verify.respond <- controlledDiagnoseResponse{diag: diag}
+			waitForRunNotInFlight(t, r)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			got := r.events[len(r.events)-1].Event.Diag
+			if got == nil || got.Healthy != tc.healthy || got.Inconclusive == tc.healthy || got.scale != nil {
+				t.Fatalf("unexpected terminal verdict: %+v", got)
+			}
+			if !tc.healthy && strings.Contains(got.Summary, "Looks healthy") {
+				t.Fatal("kept unsupported summary")
+			}
+			t.Log(got.Summary)
+		})
+	}
+}
+
+func TestScaleVerificationScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, result string
+		multi, fullLocal     bool
+		want                 string
+	}{
+		{"scale to zero", "scale", strings.Replace(scaleReceipt, `"replicas":2`, `"replicas":0`, 1), false, false, "0 replicas"},
+		{"missing UID", "scale", strings.Replace(scaleReceipt, `"uid":"written"`, `"uid":""`, 1), false, false, "could not be identified"},
+		{"other action", "restart", `{"status":"ok"}`, false, false, ""},
+		{"multiple writes", "scale", scaleReceipt, true, false, ""},
+		{"untrusted tool origin", "scale", scaleReceipt, false, true, ""},
+		{"uncertain result", "scale", `{"status":"partial"}`, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, r, calls := controlledRunManager(t, newBarrierRunStore(""))
+			if tc.fullLocal {
+				r.Profile = ExecutionProfileFullLocal
+			}
+			if err := m.AddTurn(r.ID, "", true, "scale", false, nil); err != nil {
+				t.Fatal(err)
+			}
+			apply := receiveDiagnoseCall(t, calls)
+			apply.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "a", Tool: "manage_workload", Status: "done", Summary: fmt.Sprintf(`{"action":%q}`, tc.action), IsError: boolPointer(false), Result: tc.result}})
+			if tc.multi {
+				emitControlledWriteResult(apply, "b", boolPointer(false))
+			}
+			apply.respond <- controlledDiagnoseResponse{}
+			verify := receiveDiagnoseCall(t, calls)
+			if (verify.request.scale == nil) != (tc.want == "") || !strings.Contains(turnPrompt(verify.request), tc.want) {
+				t.Errorf("unexpected verification context: %+v", verify.request.scale)
+			}
+			verify.respond <- controlledDiagnoseResponse{}
+			waitForRunNotInFlight(t, r)
+		})
+	}
+}

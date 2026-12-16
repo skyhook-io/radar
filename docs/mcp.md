@@ -1798,6 +1798,14 @@ On the per-resource HTTP endpoint, request `?coverage=1&recoveryFor=<category>` 
 
 Local Radar and Hub both use this evidence for Findings in an issue-linked investigation. Local Radar validates the issue at admission and keeps its snapshot in existing local investigation history. Findings refreshes the status while visible. The read does not start an agent or persist a recovery verdict. In a verification turn, the agent re-reads evidence for the original symptom and reports what remains uncertain. An embedding host shows this status only by passing `originalIssueRecovery` to `RadarApp`; standalone Radar passes it.
 
+### After a scale
+
+When a safeguarded local Apply confirms a single `manage_workload` scale, Radar records the UID returned by the patch, the time it received the response and the requested replica count. The automatic verification turn must cite a fresh `get_resource` identity read and a successful `wait_for` rollout for the same UID and generation. It must also cite evidence for the original symptom from current workload logs, a complete namespace issue list or a scoped Prometheus query. The agent judges whether that evidence addresses the symptom. A recent query can still include older traffic in its rate window.
+
+If the controller reached the requested count but the agent lacks supporting symptom evidence, Radar reports the recovery as inconclusive. Mixed writes, generic patches and uncertain outcomes keep their usual verification flow. The live issue status below remains independent.
+
+### Observations by issue
+
 | Original issue | Positive Kubernetes observation |
 |---|---|
 | Unschedulable pods | The pods have a node assignment and the Scheduled condition is true. |

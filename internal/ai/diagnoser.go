@@ -35,6 +35,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
 )
 
 // ErrNoCLI means no usable agent CLI was found on PATH — the feature stays
@@ -43,6 +44,7 @@ var ErrNoCLI = errors.New("no agent CLI available")
 
 // Request is one investigation target (or a follow-up turn).
 type Request struct {
+	scale     *scaleverify.Check
 	Kind      string
 	Group     string
 	Namespace string
@@ -130,7 +132,11 @@ func turnPrompt(req Request) string {
 	case strings.TrimSpace(req.Question) == "":
 		return investigation.TaskPrompt(target, req.Health, opts)
 	case req.Verify:
-		return investigation.VerificationPrompt(req.Question, opts)
+		prompt := investigation.VerificationPrompt(req.Question, opts)
+		if req.scale != nil {
+			prompt += req.scale.Instruction()
+		}
+		return prompt
 	default:
 		return investigation.FollowUpPrompt(req.Question, opts)
 	}
@@ -172,6 +178,7 @@ type Diagnosis struct {
 	// issuedEvidence is a private snapshot from Radar's transport for this exact
 	// turn. It is intentionally unexported and never serialized or model-authored.
 	issuedEvidence investigationrefs.Records
+	scale          *scaleverify.Check
 }
 
 // diagnosisFromText reads the CLI's final text through the contract parser.
