@@ -251,8 +251,14 @@ error. Radar checks its own addresses fully at startup.
 {{- $m := index $g 1 -}}
 {{- if kindIs "map" $m -}}
 {{- range $key := index $g 2 -}}
-{{- with include "radar.boolError" (dict "path" (printf "%s%s" (index $g 0) $key) "value" (index $m $key)) -}}
+{{- $path := printf "%s%s" (index $g 0) $key -}}
+{{- /* The schema never typed these, and the templates read the string
+       "true" as true, so stored values can hold it. */ -}}
+{{- if and (has $path (list "rbac.viewRBAC" "rbac.viewWebhooks" "rbac.viewNodeRuntime")) (kindIs "string" (index $m $key)) (eq (index $m $key) "true") -}}
+{{- else -}}
+{{- with include "radar.boolError" (dict "path" $path "value" (index $m $key)) -}}
 {{- $errs = append $errs . -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -592,7 +598,7 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- if $v.rbac.namespaces -}}
 {{- $_ := set $guarded "namespace-scope" (list "rbac.namespaces" "Radar's namespaces" "Remove it: Radar refuses to start with it on beside rbac.namespaces, which already keeps Radar to the namespaces it lists.") -}}
-{{- $_ := set $guarded "rbac-namespaces" (list "rbac.namespaces" "Radar's namespaces" (printf "Remove it. If Radar reads it now, also list those namespaces in rbac.namespaces, in the same upgrade%s." (ternary ", which also changes the namespaces the chart binds Radar's RBAC in" "" $rbacRenders))) -}}
+{{- $_ := set $guarded "rbac-namespaces" (list "rbac.namespaces" "Radar's namespaces" (printf "Remove it. If Radar reads it now, also set rbac.namespaces to the namespaces it lists, in the same upgrade%s." (ternary ", which also changes the namespaces the chart binds Radar's RBAC in" "" $rbacRenders))) -}}
 {{- end -}}
 {{- if $v.disableHelmWrite -}}
 {{- $_ := set $guarded "disable-helm-write" (list "disableHelmWrite=true" "--disable-helm-write") -}}
@@ -610,10 +616,20 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $releaseTag (semverCompare "<1.23.0-0" $version) -}}
 {{- $errs = append $errs (printf "rbac.secretAccess=%s requires Radar 1.23.0 or later, but image.tag pins Radar %s, which doesn't know --secret-access=%s and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $secretAccess $version $secretAccess) -}}
 {{- end -}}
-{{- $_ := set $guarded "secret-access" (list (printf "rbac.secretAccess=%s" $secretAccess) (printf "--secret-access=%s" $secretAccess) (printf "Remove it. If Radar reads it now, also set rbac.secretAccess to the value it gives, in the same upgrade%s." (ternary ", which also changes the Secret access the chart grants Radar to match" "" $rbacRenders))) -}}
+{{- $_ := set $guarded "secret-access" (list (printf "rbac.secretAccess=%s" $secretAccess) (printf "--secret-access=%s" $secretAccess) (ternary "Remove it. If Radar reads it now, also set rbac.secretAccess in the same upgrade: none if the flag gives none, otherwise manual, which keeps Radar reading Secrets only where its RBAC already allows. auto would also have the chart grant Radar Secret read." "Remove it. If Radar reads it now, also set rbac.secretAccess to the value it gives, in the same upgrade." $rbacRenders)) -}}
 {{- end -}}
 {{- /* The credential mode decides which RBAC the chart renders. */ -}}
-{{- $_ := set $guarded "auth-k8s-credentials" (list "auth.kubernetesCredentials" "Radar's credential mode and the RBAC that goes with it" "move") -}}
+{{- /* What the chart grants or drops along with the mode the advice moves
+       to, besides the impersonation a user-token release has no use for. */ -}}
+{{- $chartCredentials := toString (dig "kubernetesCredentials" "" (ternary $v.auth dict (kindIs "map" $v.auth))) -}}
+{{- $credNote := "" -}}
+{{- if not $rbacRenders -}}
+{{- else if eq $chartCredentials "user-token" -}}
+{{- $credNote = " If that is impersonate, the chart also lets Radar's ServiceAccount impersonate any user and group, which that mode uses." -}}
+{{- else if eq (toString $v.rbac.portForward) "true" -}}
+{{- $credNote = " If that is user-token, the chart also stops granting the port-forward rbac.portForward gives, which Radar uses to reach Hubble and Goldmane when it can't connect to them directly." -}}
+{{- end -}}
+{{- $_ := set $guarded "auth-k8s-credentials" (list "auth.kubernetesCredentials" "Radar's credential mode and the RBAC that goes with it" "move" $credNote) -}}
 {{- /* Radar sends its connection credential to whichever address it reads,
        and connects even without cloud.enabled, which the chart's sign-in and
        RBAC follow. Radar ignores the other mode's address and key file: with
@@ -630,18 +646,21 @@ error. Radar checks its own addresses fully at startup.
 {{- $_ := set $guarded "cloud-enrollment-key-file" (list "cloud.enrollment" "Radar's enrollment key" "Remove it. If Radar reads it now, also put that key in the Secret cloud.enrollment.existingSecret names, in the same upgrade.") -}}
 {{- end -}}
 {{- if $v.cloud.enabled -}}
-{{- $_ := set $guarded "cloud-token" (list "cloud.token or cloud.existingSecret" "Radar's Radar Cloud token" (ternary "Remove it: with an enrollment key, Radar gets its token by enrolling. If Radar connects with this token now, set cloud.token, cloud.url and cloud.clusterName and remove cloud.enrollment instead, in the same upgrade." "Remove it. If Radar reads it now, also put that token in the Secret cloud.existingSecret names, or in cloud.token, in the same upgrade." $enrolls)) -}}
+{{- $_ := set $guarded "cloud-token" (list "cloud.token or cloud.existingSecret" "Radar's Radar Cloud token" (ternary "Remove it: with an enrollment key, Radar gets its token by enrolling. If Radar connects with this token now, set cloud.token, cloud.url and cloud.clusterName and remove cloud.enrollment instead, in the same upgrade." (ternary "Remove it. If Radar reads it now, also put that token under cloud.existingSecretKey in the Secret cloud.existingSecret names, in the same upgrade." "Remove it. If Radar reads it now, also set cloud.token to that token, in the same upgrade." (not (empty $v.cloud.existingSecret))) $enrolls)) -}}
 {{- $_ := set $guarded "cloud-insecure-skip-verify" (list "cloud.insecureSkipVerify" "whether Radar checks the tunnel's certificate") -}}
 {{- end -}}
 {{- /* In token mode --cluster-name is the ID Radar presents to Radar Cloud. */ -}}
 {{- if $tokenMode -}}
-{{- $_ := set $guarded "cluster-name" (list "cloud.clusterName" "the ID Radar Cloud knows this cluster by") -}}
+{{- $_ := set $guarded "cluster-name" (list "cloud.clusterName" "the ID Radar Cloud knows this cluster by" "move") -}}
 {{- end -}}
 {{- range $i, $arg := $args -}}
 {{- /* Kubernetes fills in a $(VAR), so one in a flag's name, or as an entry
        of its own, could become any flag, including these. */ -}}
 {{- if regexMatch "^-+[A-Za-z0-9-]*\\$\\(" $arg -}}
 {{- $errs = append $errs (printf "extraArgs entry %d takes its flag name from a $(VAR), which the chart can't check. Write the flag name out; its value can still come from a $(VAR)." (add1 $i)) -}}
+{{- else if and (hasPrefix "$(" $arg) (gt $i 0) (regexMatch "^--?[A-Za-z][A-Za-z0-9-]*$" (toString (index $args (sub $i 1)))) (or (lt $i 2) (not (regexMatch "^--?[A-Za-z][A-Za-z0-9-]*$" (toString (index $args (sub $i 2)))))) -}}
+{{- /* The value of the flag before it, as in --prometheus-url $(URL).
+       Not after "--", or where that flag could itself be a value. */ -}}
 {{- else if hasPrefix "$(" $arg -}}
 {{- $errs = append $errs (printf "extraArgs entry %d is a $(VAR) on its own, which Kubernetes could expand into any flag, including ones the chart decides. Give it with its flag, as --flag=$(VAR)." (add1 $i)) -}}
 {{- end -}}
@@ -667,19 +686,23 @@ error. Radar checks its own addresses fully at startup.
 {{- /* Sign-in through auth.mode grants the ServiceAccount impersonation,
        which a release signing people in through the flag granted itself,
        if at all. */ -}}
-{{- $note = " Turning sign-in on through auth.mode also lets Radar's ServiceAccount impersonate any user and group; auth.impersonation.mode=constrained limits whom it can act as." -}}
+{{- $note = printf " Turning sign-in on through auth.mode also lets Radar's ServiceAccount %simpersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them." (ternary "" "read RBAC, webhooks and admission policies, and " (and (eq (toString $v.rbac.viewRBAC) "true") (eq (toString $v.rbac.viewWebhooks) "true") (eq (toString $v.rbac.viewAdmissionPolicies) "true"))) -}}
 {{- if and (not $secretsOff) (not $v.rbac.secrets) (not (include "radar.helmEnabled" $ | eq "true")) -}}
 {{- /* Sign-in turns on the ServiceAccount's Secret read under auto, which
-       the release didn't have. */ -}}
-{{- $note = printf "%s It also lets it read Secrets %s; set rbac.secretAccess=manual or none to keep that off." $note (ternary "in the namespaces rbac.namespaces lists" "in every namespace" (not (empty $v.rbac.namespaces))) -}}
+       the release didn't have. manual keeps it off, but also drops the
+       client certificates rbac.traffic grants under auto. */ -}}
+{{- $note = printf "%s It also lets it read Secrets %s; set rbac.secretAccess=manual to keep that off.%s" $note (ternary "in the namespaces rbac.namespaces lists" "in every namespace" (not (empty $v.rbac.namespaces))) (ternary " With manual the chart stops granting the Hubble and Goldmane client certificates rbac.traffic gives Radar now; to keep them, add get on the Secrets hubble-relay-client-certs and whisker-backend-key-pair to rbac.additionalRules." "" (eq (toString $v.rbac.traffic) "true")) -}}
 {{- end -}}
-{{- else if and (ne $chartMode "none") (eq $given "none") (include "radar.helmEnabled" $ | eq "true") -}}
+{{- else if and (ne $chartMode "none") (eq $given "none") -}}
+{{- if include "radar.helmEnabled" $ | eq "true" -}}
 {{- /* Without sign-in rbac.helm grants the ServiceAccount write on every
        resource, which anyone who reaches Radar would use. */ -}}
-{{- $note = printf " With auth.mode=none, rbac.helm would give Radar's ServiceAccount write access to every resource %s, for anyone who can reach Radar." (ternary "in the namespaces rbac.namespaces lists" "in the cluster" (not (empty $v.rbac.namespaces))) -}}
-{{- else if and (ne $chartMode "none") (eq $given "none") (not $secretsOff) (not $v.rbac.secrets) -}}
+{{- $note = printf " With auth.mode=none, rbac.helm would give Radar's ServiceAccount write access to every resource %s, for anyone who can reach Radar; set rbac.helm=false to keep that off." (ternary "in the namespaces rbac.namespaces lists" "in the cluster" (not (empty $v.rbac.namespaces))) -}}
+{{- end -}}
+{{- if and (not $secretsOff) (not $v.rbac.secrets) -}}
 {{- /* Under auto, sign-in is what grants the Secret read. */ -}}
-{{- $note = " Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it." -}}
+{{- $note = printf "%s Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it." $note -}}
+{{- end -}}
 {{- end -}}
 {{- if and $rbacRenders (ne $chartMode "none") (eq $given "none") (not (and (eq (toString $v.rbac.viewRBAC) "true") (eq (toString $v.rbac.viewWebhooks) "true") (eq (toString $v.rbac.viewAdmissionPolicies) "true"))) -}}
 {{- /* Sign-in grants these reads; without it they follow the view* switches. */ -}}
@@ -696,6 +719,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $fix = index $entry 2 -}}
 {{- else if gt (len $entry) 2 -}}
 {{- $fix = printf "Set %s to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes %s." (index $entry 0) (index $entry 1) -}}
+{{- end -}}
+{{- if gt (len $entry) 3 -}}
+{{- $fix = printf "%s%s" $fix (index $entry 3) -}}
 {{- end -}}
 {{- $errs = append $errs (printf "extraArgs %s conflicts with %s, which sets %s. %s%s" $flag (index $entry 0) (index $entry 1) $fix (ternary " That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC." "" (and (not $v.cloud.enabled) (hasPrefix "cloud." (index $entry 0))))) -}}
 {{- end -}}
@@ -744,7 +770,7 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $empty (eq $flag "auth-k8s-credentials") -}}
 {{- /* The empty value replaces the chart's, so Radar falls back to its
        default, impersonate. */ -}}
-{{- $fix = "Remove it. If Radar should keep impersonating people, also set auth.kubernetesCredentials=impersonate, in the same upgrade." -}}
+{{- $fix = printf "Remove it. If Radar should keep impersonating people, also set auth.kubernetesCredentials=impersonate, in the same upgrade.%s" (ternary " The chart then also lets Radar's ServiceAccount impersonate any user and group, which that mode uses." "" (and $rbacRenders (eq $chartCredentials "user-token"))) -}}
 {{- else if $empty -}}
 {{- $fix = "Remove it: the empty value replaces the one the chart sets." -}}
 {{- else if and (gt (len $entry) 2) (ne (index $entry 2) "move") -}}
@@ -752,11 +778,14 @@ error. Radar checks its own addresses fully at startup.
 {{- else if gt (len $entry) 2 -}}
 {{- $fix = printf "Set %s to the variable's value and remove the variable in the same upgrade: if Radar reads it now, removing it alone changes %s." (index $entry 0) (index $entry 1) -}}
 {{- end -}}
+{{- if and (gt (len $entry) 3) (not $empty) -}}
+{{- $fix = printf "%s%s" $fix (index $entry 3) -}}
+{{- end -}}
 {{- $errs = append $errs (printf "env %s conflicts with %s, which sets %s. %s%s" $name (index $entry 0) (index $entry 1) $fix (ternary " That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC." "" (and (not $v.cloud.enabled) (hasPrefix "cloud." (index $entry 0))))) -}}
 {{- else if eq $name "RADAR_CLOUD_MODE" -}}
-{{- $errs = append $errs "env sets RADAR_CLOUD_MODE, which the chart sets from cloud.enabled along with the RBAC Radar Cloud needs. Remove it and set cloud.enabled." -}}
+{{- $errs = append $errs (printf "env sets RADAR_CLOUD_MODE, which the chart sets from cloud.enabled along with the RBAC Radar Cloud needs. Remove it, and set cloud.enabled to the value it gives, in the same upgrade.%s" (ternary " With cloud.enabled=true it can turn Radar Cloud mode off while Radar still gets the chart's Radar Cloud settings, which no chart setting reproduces: choose whether this release uses Radar Cloud." "" (eq (toString $v.cloud.enabled) "true"))) -}}
 {{- else if eq $name "RADAR_IMPERSONATION_MODE" -}}
-{{- $errs = append $errs "env sets RADAR_IMPERSONATION_MODE, which the chart sets from auth.impersonation.mode along with the RBAC that mode needs. Remove it and set auth.impersonation.mode." -}}
+{{- $errs = append $errs "env sets RADAR_IMPERSONATION_MODE, which the chart sets from auth.impersonation.mode along with the RBAC that mode needs. Remove it, and set auth.impersonation.mode to the value it gives, in the same upgrade." -}}
 {{- else if has $name (list "RADAR_CLOUD_OWNER_ACCESS" "RADAR_CLOUD_OWNER_ACCESS_SETUP") -}}
 {{- $errs = append $errs (printf "env %s conflicts with cloud.defaultRbac.integrationWrite, which sets what Radar Cloud owners can change in integrations, along with the RBAC for it. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade." $name) -}}
 {{- end -}}

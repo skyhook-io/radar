@@ -14,7 +14,7 @@ tests:
       extraArgs: ['{{ printf "--secret-access=auto" }}']
     asserts:
       - failedTemplate:
-          errorMessage: "extraArgs --secret-access conflicts with rbac.secretAccess=none, which sets --secret-access=none. Remove it. If Radar reads it now, also set rbac.secretAccess to the value it gives, in the same upgrade, which also changes the Secret access the chart grants Radar to match."
+          errorMessage: "extraArgs --secret-access conflicts with rbac.secretAccess=none, which sets --secret-access=none. Remove it. If Radar reads it now, also set rbac.secretAccess in the same upgrade: none if the flag gives none, otherwise manual, which keeps Radar reading Secrets only where its RBAC already allows. auto would also have the chart grant Radar Secret read."
   - it: refuses a templated --disable-exec override in extraArgs
     templates:
       - validate.yaml

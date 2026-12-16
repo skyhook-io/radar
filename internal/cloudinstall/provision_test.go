@@ -407,7 +407,7 @@ func TestPrepareRefusesAnUnknownAuthModeWithoutRepeatingIt(t *testing.T) {
 // A release the chart refuses, such as one whose extraArgs set --cluster-name,
 // is reported with the chart's own reason, not as a template error.
 func TestPrepareReportsTheChartsRefusalAsTheReason(t *testing.T) {
-	const reason = "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+	const reason = "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
 	hc := &adoptionOrderHelm{
 		current:    helm.CloudUpgradeValuesSummary{AuthMode: "none"},
 		prepareErr: fmt.Errorf("render chart: execution error at (radar/templates/validate.yaml:2:4): %s", reason),
@@ -448,7 +448,7 @@ func TestChartRefusalReadsHelmsRenderError(t *testing.T) {
 	if !ok {
 		t.Fatalf("chartRefusal didn't recognize Helm's error: %v", err)
 	}
-	want := "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+	want := "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
 	if reason != want {
 		t.Fatalf("reason = %q, want %q", reason, want)
 	}

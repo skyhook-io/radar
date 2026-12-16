@@ -622,8 +622,7 @@ cloud:
   # Cloud WebSocket URL. Must start with wss:// (ws:// only for localhost or a loopback address). Example:
   # wss://api.radarhq.io/agent
   url: ""
-  # Human-readable cluster identifier from the Cloud install wizard. Rendered
-  # through `tpl`, so Helm templating such as {{ .Release.Name }} works here.
+  # Human-readable cluster identifier from the Cloud install wizard.
   clusterName: ""
   # Cluster bearer token (rhc_<random>) issued by the Cloud service. Inline
   # for convenience in dev; production should use existingSecret instead.
@@ -999,10 +998,10 @@ remoteCluster:
 #     before starting, so set those through `traffic.prometheusClusterLabels`
 #     rather than here.
 #
-# Flags that decide what one of the chart's settings decides about access,
-# sign-in or Radar Cloud, such as --auth-mode or --secret-access, are refused
-# whatever their value: change the setting instead. The list, and where each is refused, is in "Values the
-# chart refuses" in the chart README.
+# A flag that decides what one of the chart's settings decides about access,
+# sign-in or Radar Cloud, such as --auth-mode, is refused wherever the chart
+# sets it, whatever its value: change the setting instead. The flags, and
+# where each is refused, are in "Values the chart refuses" in the chart README.
 extraArgs: []
 #  - --kubeconfig-dir=/kubeconfigs
 #  - --list-page-size=200

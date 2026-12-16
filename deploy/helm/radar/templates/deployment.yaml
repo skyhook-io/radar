@@ -240,7 +240,7 @@ spec:
             - {{ printf "--cloud-hub-url=%s" (toString .Values.cloud.hubURL) | quote }}
             - --cloud-enrollment-key-file=/etc/radar/cloud-enrollment/key
             {{- with .Values.cloud.clusterName }}
-            - {{ printf "--cluster-name=%s" (tpl (toString .) $) | quote }}
+            - {{ printf "--cluster-name=%s" (toString .) | quote }}
             {{- end }}
             {{- with .Values.cloud.clusterNamePrefix }}
             - {{ printf "--cluster-name-prefix=%s" (toString .) | quote }}
@@ -250,7 +250,7 @@ spec:
             {{- end }}
             {{- else if .Values.cloud.enabled }}
             - {{ printf "--cloud-url=%s" (toString .Values.cloud.url) | quote }}
-            - {{ printf "--cluster-name=%s" (tpl (toString .Values.cloud.clusterName) .) | quote }}
+            - {{ printf "--cluster-name=%s" (toString .Values.cloud.clusterName) | quote }}
             {{- if .Values.cloud.insecureSkipVerify }}
             - --cloud-insecure-skip-verify
             {{- end }}

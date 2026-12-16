@@ -758,7 +758,8 @@ the first problem. The chart checks values even when schema validation is skippe
   stands. An entry whose flag name comes from a `$(VAR)`, which Kubernetes
   fills in, is refused, and so is a `$(VAR)` as an entry of its own, since
   either could expand into one of these flags; a flag's value can still come
-  from one, as in `--prometheus-url=$(PROMETHEUS_URL)`. The flags, and where
+  from one, as in `--prometheus-url=$(PROMETHEUS_URL)`, or as the entry right
+  after a flag written without its value. The flags, and where
   each is refused:
   - `--disable-exec`, `--disable-helm-write`, `--disable-self-upgrade`, where
     the setting turns them on. Where it doesn't, they only turn more off and
@@ -781,8 +782,9 @@ the first problem. The chart checks values even when schema validation is skippe
   - `--cloud-token` and `--cloud-insecure-skip-verify`, with Radar Cloud on.
     Without an address Radar reads no token.
   - `--cluster-name` with Radar Cloud and a token, where it is the ID Radar
-    Cloud knows the cluster by. `cloud.clusterName` is rendered through `tpl`,
-    so `{{ .Release.Name }}` works there.
+    Cloud knows the cluster by. Move the value Radar gets, as Helm renders it:
+    `cloud.clusterName` doesn't fill in `{{ }}`, so
+    `--cluster-name={{ .Release.Name }}` becomes the release name itself.
   - `--namespace-scope` and `--rbac-namespaces` where `rbac.namespaces` is
     set, and `--kubeconfig`, `--kubeconfig-dir` and `--remote-cluster` where
     `remoteCluster.kubeconfigSecret` is.

@@ -615,12 +615,35 @@ effective() {
     }'
 }
 
+# Every permission a render's Roles and ClusterRoles grant, one per line:
+# object, API group, resource, name (* for any) and verb.
+rbac_grants() {
+  yq -o=json -I=0 'select(.kind == "Role" or .kind == "ClusterRole")' | jq -r '
+    . as $o | .rules[]? as $r
+    | ( (($r.apiGroups // [""])[] as $g | ($r.resources // [])[] as $res
+          | (($r.resourceNames // ["*"])[]) as $n | $r.verbs[] as $v
+          | "\($o.kind)/\($o.metadata.name) \($g) \($res) \($n) \($v)"),
+        (($r.nonResourceURLs // [])[] as $u | $r.verbs[] as $v
+          | "\($o.kind)/\($o.metadata.name) url \($u) - \($v)") )' | sort -u
+}
+
+# The grants in file $1 that file $2 doesn't cover, where a grant on any
+# name covers one on a single name.
+uncovered_grants() {
+  awk 'NR == FNR { have[$0] = 1; next }
+       !($0 in have) && !(($1 " " $2 " " $3 " * " $5) in have)' "$2" "$1"
+}
+
 # check_advice LABEL FLAG ENV "BASE ARGS" "OVERRIDE ARGS" "ADVICE ARGS" [READ]
 # READ is Radar's default when nothing sets the flag ("=none"), or a function
 # that maps the raw value to what Radar makes of it.
+# Following the advice must neither take a permission away from Radar nor,
+# unless WIDENS is set because the message names the access it adds, give it
+# one. DROPS is a regex of permissions Radar has no use for in the new
+# setting, which the advice may remove.
 check_advice() {
-  local label="$1" flag="$2" env="$3" base="$4" over="$5" fix="$6" read="${7:-}"
-  local before after out
+  local label="$1" flag="$2" env="$3" base="$4" over="$5" fix="$6" read="${7:-}" widens="${8:-}" drops="${9:-}"
+  local before after out added removed
   echo "  Case: advice keeps Radar's ${flag:-$env}: $label"
   # shellcheck disable=SC2086
   if ! out=$(helm template radar "$NO_CHECKS_DIR/radar" -s templates/deployment.yaml $base $over 2>&1); then
@@ -640,7 +663,21 @@ check_advice() {
   elif [[ -n "$read" ]]; then before=$("$read" "$before"); after=$("$read" "$after"); fi
   if [[ "$before" == "$after" ]]; then pass "Radar reads ${after:-the default} before and after"
   else fail "Radar reads '${before}' before the advice and '${after}' after"; fi
+  # shellcheck disable=SC2086
+  helm template radar "$NO_CHECKS_DIR/radar" $base $over 2>/dev/null | rbac_grants > "$ADVICE_DIR/before"
+  # shellcheck disable=SC2086
+  helm template radar "$CHECKED_CHART_DIR" $base $fix 2>/dev/null | rbac_grants > "$ADVICE_DIR/after"
+  removed=$(uncovered_grants "$ADVICE_DIR/before" "$ADVICE_DIR/after")
+  [[ -n "$drops" ]] && removed=$(grep -Ev -- "$drops" <<< "$removed" || true)
+  if [[ -z "$removed" ]]; then pass "the advice takes no permission from Radar"
+  else fail "the advice takes permissions from Radar:"; echo "$removed" | sed 's/^/      /'; fi
+  [[ -n "$widens" ]] && return
+  added=$(uncovered_grants "$ADVICE_DIR/after" "$ADVICE_DIR/before")
+  if [[ -z "$added" ]]; then pass "the advice gives Radar no new permission"
+  else fail "the advice gives Radar new permissions:"; echo "$added" | sed 's/^/      /'; fi
 }
+# auto without the chart's grant reads what manual reads: what Radar's RBAC allows.
+secret_read() { [[ "$1" == none ]] && echo none || echo "where its RBAC allows"; }
 bool_read() { case "$1" in true|1|t|T|TRUE|True) echo true ;; *) echo false ;; esac; }
 true_only() { [[ "$1" == true ]] && echo true || echo false; }
 
@@ -651,18 +688,44 @@ TOKEN_MODE="$TOKEN_UNNAMED --set cloud.clusterName=c1"
 ENROLL_MODE="--set cloud.enabled=true --set cloud.hubURL=https://hub.example.com --set cloud.enrollment.existingSecret=k --set auth.mode=proxy"
 USER_TOKEN="$TOKEN_MODE --set auth.kubernetesCredentials=user-token --set cloud.defaultRbac.create=false"
 printf 'cloud: {clusterName: c1}\nextraArgs: ["--cluster-name={{ .Release.Name }}"]\n' > "$ADVICE_DIR/name-flag.yaml"
-printf 'cloud: {clusterName: "{{ .Release.Name }}"}\n' > "$ADVICE_DIR/name-setting.yaml"
+printf 'cloud: {clusterName: radar}\n' > "$ADVICE_DIR/name-setting.yaml"
 
+# Without sign-in Radar neither impersonates nor checks people's access, and
+# the Helm roles are for people signed in.
+SIGN_IN_ONLY=' impersonate$| subjectaccessreviews |^ClusterRole/radar-helm'
 check_advice "sign-in turned off through the flag" auth-mode "" \
-  "--set auth.mode=proxy" "--set extraArgs={--auth-mode=none}" "--set auth.mode=none" =none
+  "--set auth.mode=proxy" "--set extraArgs={--auth-mode=none}" \
+  "--set auth.mode=none --set rbac.secrets=true --set rbac.viewRBAC=true --set rbac.viewWebhooks=true --set rbac.viewAdmissionPolicies=true" =none "" "$SIGN_IN_ONLY"
+check_advice "sign-in turned off through the flag, with Helm roles on" auth-mode "" \
+  "--set auth.mode=proxy --set rbac.helm=true" "--set extraArgs={--auth-mode=none}" \
+  "--set auth.mode=none --set rbac.helm=false --set rbac.secrets=true --set rbac.viewRBAC=true --set rbac.viewWebhooks=true --set rbac.viewAdmissionPolicies=true" =none "" "$SIGN_IN_ONLY"
+cat > "$ADVICE_DIR/proxy-rules.yaml" <<'EOF'
+rbac:
+  additionalRules:
+    - {apiGroups: [""], resources: [users, groups], verbs: [impersonate]}
+    - {apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create]}
+EOF
+cat > "$ADVICE_DIR/proxy-certs.yaml" <<'EOF'
+rbac:
+  additionalRules:
+    - {apiGroups: [""], resources: [users, groups], verbs: [impersonate]}
+    - {apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create]}
+    - {apiGroups: [""], resources: [secrets], resourceNames: [hubble-relay-client-certs, whisker-backend-key-pair], verbs: [get]}
+EOF
+check_advice "sign-in turned on through the flag, Secrets kept off" auth-mode "" \
+  "-f $ADVICE_DIR/proxy-rules.yaml" "--set extraArgs={--auth-mode=proxy}" \
+  "-f $ADVICE_DIR/proxy-certs.yaml --set auth.mode=proxy --set rbac.secretAccess=manual" =none widens
 check_advice "sign-in turned on through the flag" auth-mode "" \
-  "" "--set extraArgs={--auth-mode=proxy}" "--set auth.mode=proxy" =none
+  "" "--set extraArgs={--auth-mode=proxy}" "--set auth.mode=proxy" =none widens
 check_advice "user-token undone through the flag" auth-k8s-credentials RADAR_AUTH_K8S_CREDENTIALS \
-  "$USER_TOKEN" "--set extraArgs={--auth-k8s-credentials=impersonate}" "--set auth.kubernetesCredentials=impersonate" =impersonate
+  "$USER_TOKEN" "--set extraArgs={--auth-k8s-credentials=impersonate}" "--set auth.kubernetesCredentials=impersonate" =impersonate widens
 check_advice "user-token undone through an empty variable" auth-k8s-credentials RADAR_AUTH_K8S_CREDENTIALS \
-  "$USER_TOKEN" "--set env[0].name=RADAR_AUTH_K8S_CREDENTIALS --set-string env[0].value=" "--set auth.kubernetesCredentials=impersonate" =impersonate
+  "$USER_TOKEN" "--set env[0].name=RADAR_AUTH_K8S_CREDENTIALS --set-string env[0].value=" "--set auth.kubernetesCredentials=impersonate" =impersonate widens
+check_advice "user-token turned on through the flag, with port-forward" auth-k8s-credentials RADAR_AUTH_K8S_CREDENTIALS \
+  "$TOKEN_MODE --set cloud.defaultRbac.create=false --set rbac.portForward=true" "--set extraArgs={--auth-k8s-credentials=user-token}" \
+  "--set auth.kubernetesCredentials=user-token" =impersonate "" ' impersonate$| pods/portforward '
 check_advice "Secret access widened through the flag" secret-access "" \
-  "--set rbac.secretAccess=none" "--set extraArgs={--secret-access=auto}" "--set rbac.secretAccess=auto" =auto
+  "--set rbac.secretAccess=none" "--set extraArgs={--secret-access=auto}" "--set rbac.secretAccess=manual" secret_read
 check_advice "namespaces widened through the flag" rbac-namespaces "" \
   "--set rbac.namespaces={a}" "--set extraArgs={--rbac-namespaces=a\,b}" "--set rbac.namespaces={a,b}"
 check_advice "tunnel address replaced through the flag" cloud-url RADAR_CLOUD_URL \
@@ -691,17 +754,20 @@ check_advice "a token that overrides the enrollment key" cloud-token RADAR_CLOUD
   "--set auth.mode=proxy" "--set cloud.enabled=true --set cloud.hubURL=https://hub.example.com --set cloud.enrollment.existingSecret=k --set extraArgs={--cloud-token=rhc_b,--cloud-url=wss://hub.example.com/agent,--cluster-name=c1}" \
   "--set cloud.enabled=true --set cloud.token=rhc_b --set cloud.url=wss://hub.example.com/agent --set cloud.clusterName=c1"
 check_advice "a flag name from a \$(VAR)" auth-mode "" \
-  "--set env[0].name=F --set env[0].value=--auth-mode" "--set extraArgs={\$(F)=proxy}" "--set auth.mode=proxy" =none
+  "--set env[0].name=F --set env[0].value=--auth-mode" "--set extraArgs={\$(F)=proxy}" "--set auth.mode=proxy" =none widens
 check_advice "a \$(VAR) as an entry of its own" auth-mode "" \
-  "--set env[0].name=F --set env[0].value=--auth-mode=proxy" "--set extraArgs={\$(F)}" "--set auth.mode=proxy" =none
+  "--set env[0].name=F --set env[0].value=--auth-mode=proxy" "--set extraArgs={\$(F)}" "--set auth.mode=proxy" =none widens
 check_advice "namespace scope given beside rbac.namespaces, off" namespace-scope "" \
   "--set rbac.namespaces={a}" "--set extraArgs={--namespace-scope=false}" "" =false
 check_advice "Radar Cloud mode turned on through the variable" "" RADAR_CLOUD_MODE \
-  "" "--set env[0].name=RADAR_CLOUD_MODE --set-string env[0].value=true" "$TOKEN_MODE"
+  "" "--set env[0].name=RADAR_CLOUD_MODE --set-string env[0].value=true" "$TOKEN_MODE" "" widens
 check_advice "constrained impersonation turned on through the variable" "" RADAR_IMPERSONATION_MODE \
-  "--set auth.mode=proxy" "--set env[0].name=RADAR_IMPERSONATION_MODE --set env[0].value=constrained" "--set auth.mode=proxy --set auth.impersonation.mode=constrained"
-check_advice "owner access widened through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd\,cnpg\,velero" "--set cloud.defaultRbac.integrationWrite.argocd.owner=true"
+  "--set auth.mode=proxy" "--set env[0].name=RADAR_IMPERSONATION_MODE --set env[0].value=constrained" "--set auth.mode=proxy --set auth.impersonation.mode=constrained" "" widens ' (users|groups) \* impersonate$'
+# The variable leaves Radar offering owners Argo CD writes only, so the roles
+# for the other integrations serve nothing.
+check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"
