@@ -104,6 +104,18 @@ describe("investigationRunningLabel", () => {
       }),
     ).toEqual({ current: "Waiting for an update…", meta: "3 calls · 30s" });
   });
+  it("shows fresh reasoning after a call without claiming it continues through silence", () => {
+    const progress = { calls: 1, lastTool: read, reasoning: true, elapsedSeconds: 42 };
+    expect(investigationRunningLabel({ ...progress, quietFor: 1 }).current).toBe(
+      "Reasoning…",
+    );
+    expect(
+      investigationRunningLabel({ ...progress, quietFor: 8000 }).current,
+    ).toBe("Waiting for an update…");
+    expect(
+      investigationRunningLabel({ ...progress, quietFor: 30_000 }).current,
+    ).toBe("No update for 30s · Last call was Get Resource");
+  });
   it("distinguishes a pending call from a finished one after a long silence", () => {
     const progress = { calls: 1, quietFor: 30_000, elapsedSeconds: 35 };
     expect(

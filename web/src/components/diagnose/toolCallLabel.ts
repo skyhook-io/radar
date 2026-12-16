@@ -161,11 +161,17 @@ export function investigationRunningLabel({
     quietFor >= 30_000
       ? `No update for ${formatDuration(quietFor, true)}`
       : undefined;
-  const current = lastTool?.tool
-    ? lastTool.status === "running" || (!reasoning && quietFor < 8000)
+  const recent = quietFor < 8000;
+  let current = "Investigating";
+  if (lastTool?.tool && lastTool.status === "running") {
+    current = describeToolCall(lastTool.tool, lastTool.summary);
+  } else if (reasoning && recent) {
+    current = "Reasoning";
+  } else if (lastTool?.tool) {
+    current = recent
       ? describeToolCall(lastTool.tool, lastTool.summary)
-      : "Waiting for an update"
-    : "Investigating";
+      : "Waiting for an update";
+  }
   return {
     quiet,
     current: quiet

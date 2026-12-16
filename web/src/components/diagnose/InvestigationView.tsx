@@ -534,6 +534,8 @@ export function InvestigationView({
     }
   }, [queryClient, kind, namespace, name]);
 
+  const summaryRef = useRef(run);
+  summaryRef.current = run;
   const serverOffsetMs = useRef(0);
   const lastProgressAt = useRef<number | undefined>(undefined);
   const updateTurns = (fn: (prev: Turn[]) => Turn[]) => {
@@ -834,18 +836,25 @@ export function InvestigationView({
             setBusy(false);
             setRequestPending(false);
             break;
-          case "replay_complete":
+          case "replay_complete": {
             // Anchor both clocks to the server, even if this device is ahead.
             if (Number.isFinite(recordedAt))
               serverOffsetMs.current = recordedAt - Date.now();
             // A crashed writer can leave an unfinished transcript even after
             // the server has marked the run failed. A newer turn always wins
             // over a stale run summary fetched before the stream opened.
+            const summary = summaryRef.current;
+            const replay = replayTurnsRef.current;
+            // Without event timestamps we can only identify the first turn.
+            // A later turn may have started after the summary was fetched.
+            const coveredBySummary =
+              lastProgressAt.current === undefined
+                ? replay.length === 1 && summary.agent === "hub"
+                : lastProgressAt.current <= Date.parse(summary.updatedAt);
             if (
-              run.status === "error" &&
-              replayTurnsRef.current.at(-1)?.status === "running" &&
-              lastProgressAt.current !== undefined &&
-              lastProgressAt.current < Date.parse(run.updatedAt)
+              (summary.status === "error" || summary.status === "stopped") &&
+              replay.at(-1)?.status === "running" &&
+              coveredBySummary
             ) {
               streamInFlightRef.current = false;
               updateLast((turn) =>
@@ -853,12 +862,18 @@ export function InvestigationView({
                   turn,
                   {
                     type: "error",
-                    error: "The investigation ended without a saved result.",
+                    error:
+                      summary.status === "stopped"
+                        ? "Investigation stopped."
+                        : "The investigation ended without a saved result.",
                   },
                   false,
                 ),
               );
             }
+            // A terminal event can arrive in the replay suffix on a peer.
+            if (turnsRef.current.at(-1)?.status === "running" && !streamInFlightRef.current)
+              refreshRuns();
             turnsRef.current = replayTurnsRef.current;
             setTurns(replayTurnsRef.current);
             if (!paneSelectionTouchedRef.current) {
@@ -880,6 +895,7 @@ export function InvestigationView({
             setStreamReady(true);
             setBusy(streamInFlightRef.current);
             break;
+          }
         }
       },
       onReplayStart: () => {

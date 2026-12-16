@@ -11,6 +11,7 @@ import { InvestigationView } from "./InvestigationView";
 
 let stream: SubscribeHandlers;
 const addTurn = vi.fn();
+const refreshRuns = vi.fn();
 vi.mock("../../api/diagnose", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/diagnose")>()),
   subscribeRun: (_id: string, handlers: SubscribeHandlers) => {
@@ -22,7 +23,7 @@ vi.mock("../../api/diagnose", async (importOriginal) => ({
 }));
 vi.mock("./DiagnoseContext", () => ({
   useDiagnose: () => ({
-    refreshRuns: vi.fn(),
+    refreshRuns,
     openInvestigation: vi.fn(),
     openQuestion: vi.fn(),
     startError: null,
@@ -71,6 +72,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   addTurn.mockReset();
+  refreshRuns.mockReset();
 });
 
 function typeInto(textarea: HTMLTextAreaElement, value: string) {
@@ -171,6 +173,37 @@ it("closes a replay that the server marked failed without an error frame, but re
   });
   expect(container.textContent).toContain("5s elapsed");
 });
+
+it.each(["stopped", "error"] as const)(
+  "uses the latest %s summary for a partial first turn on reconnect",
+  async (status) => {
+    const run = {
+      ...EXAMPLE_INVESTIGATION_RUN,
+      agent: "hub",
+      id: "cut-short",
+      updatedAt: "2026-12-01T10:30:00Z",
+    };
+    await mountStream({ ...run, status: "running" });
+    await act(async () => {
+      stream.onReplayStart?.();
+      stream.onEvent({
+        type: "turn",
+        recordedAt: status === "stopped" ? run.updatedAt : undefined,
+      });
+      stream.onEvent({ type: "replay_complete" });
+    });
+    await mountStream({ ...run, status });
+    await act(async () => {
+      stream.onReplayStart?.();
+      stream.onEvent({ type: "replay_complete" });
+    });
+    expect(container.textContent).toContain(
+      status === "stopped" ? "Investigation stopped." : "ended without a saved result",
+    );
+    expect(container.textContent).not.toContain("elapsed");
+    expect(refreshRuns).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("uses the hosted turn claim for a replayed follow-up without event timestamps", async () => {
   vi.useFakeTimers();
