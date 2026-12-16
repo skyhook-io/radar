@@ -32,6 +32,14 @@ import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
+function trimTrailingPeriods(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 46) {
+    end--
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 interface NodeRendererProps {
   data: any
   relationships?: { pods?: any[] }
@@ -951,7 +959,7 @@ export function NodeRenderer({
           variant="warning"
           title="Draining"
           message={drainInProgressCond.message
-            ? `${drainInProgressCond.message.replace(/\.+$/, '')}. New pods won't be scheduled here while existing pods are evicted.`
+            ? `${trimTrailingPeriods(drainInProgressCond.message)}. New pods won't be scheduled here while existing pods are evicted.`
             : "A drain is in progress on this node. New pods won't be scheduled here while existing pods are evicted."}
         />
       ) : isCordoned && drainedCond ? (

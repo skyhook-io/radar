@@ -12,8 +12,19 @@ interface JobRendererProps {
 
 function extractPodFailurePolicyRuleName(message?: string): string | undefined {
   if (!message) return undefined
-  const match = /matching FailJob rule at index \d+ \(([^)]+)\)/.exec(message)
-  return match?.[1] || undefined
+  const marker = 'matching FailJob rule at index '
+  const idx = message.indexOf(marker)
+  if (idx < 0) return undefined
+  let pos = idx + marker.length
+  const digitStart = pos
+  while (pos < message.length && message.charCodeAt(pos) >= 48 && message.charCodeAt(pos) <= 57) {
+    pos++
+  }
+  if (pos === digitStart || !message.startsWith(' (', pos)) return undefined
+  const nameStart = pos + 2
+  const close = message.indexOf(')', nameStart)
+  if (close <= nameStart) return undefined
+  return message.slice(nameStart, close)
 }
 
 // Extract problems from Job status and conditions. When Operational Issues
