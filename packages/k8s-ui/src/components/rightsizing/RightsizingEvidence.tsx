@@ -36,12 +36,20 @@ export function RightsizingEvidence({
       {managerLabel && ` (${managerLabel})`} · {manager.signal}
     </p>
   )
-  const resizeWarning = data.warnings?.find(
-    (w) => w.code === 'pod_resize_infeasible' || w.code === 'pod_resize_pending',
-  )
+  const resizeWarning =
+    data.warnings?.find((w) => w.code === 'pod_resize_infeasible') ??
+    data.warnings?.find((w) => w.code === 'pod_resize_error') ??
+    data.warnings?.find((w) => w.code === 'pod_resize_pending')
   const resizeWarningBadge = resizeWarning && (
-    <Badge severity={resizeWarning.code === 'pod_resize_infeasible' ? 'error' : 'warning'} size="sm">
-      {resizeWarning.code === 'pod_resize_infeasible' ? 'In-place resize infeasible' : 'In-place resize pending'}
+    <Badge
+      severity={resizeWarning.code === 'pod_resize_pending' ? 'warning' : 'error'}
+      size="sm"
+    >
+      {resizeWarning.code === 'pod_resize_infeasible'
+        ? 'In-place resize infeasible'
+        : resizeWarning.code === 'pod_resize_error'
+          ? 'In-place resize error'
+          : 'In-place resize pending'}
     </Badge>
   )
   if (data.rows.length === 0 || (!data.sampleAvailable && data.source === 'radar')) {

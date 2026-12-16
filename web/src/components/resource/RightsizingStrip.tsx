@@ -96,6 +96,7 @@ function hasRightsizingDiagnostic(data: PrometheusRightsizing): boolean {
       (warning) =>
         warning.code === 'owner_metrics_query_failed' ||
         warning.code === 'pod_resize_infeasible' ||
+        warning.code === 'pod_resize_error' ||
         warning.code === 'pod_resize_pending' ||
         warning.code.startsWith('cpu_') ||
         warning.code.startsWith('memory_'),

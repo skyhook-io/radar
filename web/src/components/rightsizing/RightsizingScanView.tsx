@@ -698,7 +698,9 @@ function unavailableMessage(reason?: string): string {
 function warningMessage(code: string): string {
   if (code === 'owner_metrics_query_failed') return 'Workload ownership data could not be queried.'
   if (code === 'pod_resize_infeasible')
-    return 'At least one live Pod has an infeasible or failed in-place resource resize.'
+    return 'At least one live Pod has an infeasible in-place resource resize.'
+  if (code === 'pod_resize_error')
+    return 'At least one live Pod encountered a runtime error while applying an in-place resource resize.'
   if (code === 'pod_resize_pending')
     return 'At least one live Pod has a pending or in-progress in-place resource resize.'
   if (code === 'oom_evidence_unavailable')

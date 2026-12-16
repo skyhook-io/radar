@@ -467,29 +467,41 @@ func computeRightsizingScanProgress(ctx context.Context, client rightsizingScanQ
 			if workloadHasData(out) {
 				resp.Coverage.WorkloadsWithData++
 				if workload.workload.podResizeInfeasible {
-					appendScanWarning(&resp, reasonPodResizeInfeasible, "At least one live Pod has an infeasible or failed in-place resource resize.")
-				} else if workload.workload.podResizePending {
-					appendScanWarning(&resp, reasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
+					appendScanWarning(&resp, ReasonPodResizeInfeasible, "At least one live Pod has an infeasible in-place resource resize.")
+				}
+				if workload.workload.podResizeError {
+					appendScanWarning(&resp, ReasonPodResizeError, "At least one live Pod encountered a runtime error while applying an in-place resource resize.")
+				}
+				if !workload.workload.podResizeInfeasible && !workload.workload.podResizeError && workload.workload.podResizePending {
+					appendScanWarning(&resp, ReasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
 				}
 			} else if scope.State == ViewScopeCurrentPodUIDs && len(evidence.errors) == 0 {
 				if out.ScaledToZero {
 					appendScanWarning(&resp, "scaled_to_zero", "Some workloads have no current replicas to measure. Configure the Prometheus cluster scope to use retained workload history.")
 				} else if !hasCurrentPodSizingCohort(workload) {
 					switch unverifiedCohortReason(workload) {
-					case reasonPodResizeInfeasible:
-						appendScanWarning(&resp, reasonPodResizeInfeasible, "Some workloads could not be measured because at least one live Pod has an infeasible or failed in-place resource resize.")
-					case reasonPodResizePending:
-						appendScanWarning(&resp, reasonPodResizePending, "Some workloads could not be measured because at least one live Pod has a pending or in-progress in-place resource resize.")
+					case ReasonPodResizeInfeasible:
+						appendScanWarning(&resp, ReasonPodResizeInfeasible, "Some workloads could not be measured because at least one live Pod has an infeasible in-place resource resize.")
+					case ReasonPodResizeError:
+						appendScanWarning(&resp, ReasonPodResizeError, "Some workloads could not be measured because at least one live Pod encountered a runtime error while applying an in-place resource resize.")
+					case ReasonPodResizePending:
+						appendScanWarning(&resp, ReasonPodResizePending, "Some workloads could not be measured because at least one live Pod has a pending or in-progress in-place resource resize.")
 					default:
 						appendScanWarning(&resp, reasonCurrentReplicasUnverified, "Some workloads could not be measured because Radar could not verify a complete set of ready Pods matching their current template.")
 					}
 				} else {
 					appendScanWarning(&resp, reasonCurrentPodSamplesMissing, "For some workloads, no CPU or memory interval matched every current replica. Check that cAdvisor retains Pod UIDs in the id label, or configure the scope of your Prometheus store to use workload history.")
 				}
-			} else if workload.workload.podResizeInfeasible {
-				appendScanWarning(&resp, reasonPodResizeInfeasible, "At least one live Pod has an infeasible or failed in-place resource resize.")
-			} else if workload.workload.podResizePending {
-				appendScanWarning(&resp, reasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
+			} else {
+				if workload.workload.podResizeInfeasible {
+					appendScanWarning(&resp, ReasonPodResizeInfeasible, "At least one live Pod has an infeasible in-place resource resize.")
+				}
+				if workload.workload.podResizeError {
+					appendScanWarning(&resp, ReasonPodResizeError, "At least one live Pod encountered a runtime error while applying an in-place resource resize.")
+				}
+				if !workload.workload.podResizeInfeasible && !workload.workload.podResizeError && workload.workload.podResizePending {
+					appendScanWarning(&resp, ReasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
+				}
 			}
 			if workloadHasUnavailableOOMEvidence(out) {
 				appendScanWarning(&resp, ReasonOOMEvidenceUnavailable, "Restart history was incomplete for some memory recommendations.")
@@ -504,9 +516,12 @@ func computeRightsizingScanProgress(ctx context.Context, client rightsizingScanQ
 		if resp.Reason == "" {
 			resp.Reason = "scan_incomplete"
 		}
-	case len(resp.Warnings) > 0 || resp.Coverage.WorkloadsEvaluated < len(workloads) || len(resp.Coverage.RestrictedKinds) > 0 || len(resp.Coverage.UnavailableKinds) > 0 || len(resp.Coverage.PartiallyCachedKinds) > 0:
+	case HasNonPodResizeWarning(resp.Warnings) || resp.Coverage.WorkloadsEvaluated < len(workloads) || len(resp.Coverage.RestrictedKinds) > 0 || len(resp.Coverage.UnavailableKinds) > 0 || len(resp.Coverage.PartiallyCachedKinds) > 0:
 		resp.State = RightsizingScanPartial
 		resp.Reason = ReasonSomeEvidenceUnavailable
+	case PrimaryPodResizeWarningCode(resp.Warnings) != "":
+		resp.State = RightsizingScanPartial
+		resp.Reason = PrimaryPodResizeWarningCode(resp.Warnings)
 	default:
 		resp.State = RightsizingScanComplete
 		if resp.Coverage.WorkloadsWithData == 0 {
@@ -783,9 +798,50 @@ func scanSeriesKey(labels map[string]string) (scanKey, bool) {
 const (
 	reasonCurrentReplicasUnverified = "current_replicas_unverified"
 	reasonCurrentPodSamplesMissing  = "current_pod_samples_missing"
-	reasonPodResizeInfeasible       = "pod_resize_infeasible"
-	reasonPodResizePending          = "pod_resize_pending"
+	ReasonPodResizeInfeasible       = "pod_resize_infeasible"
+	ReasonPodResizeError            = "pod_resize_error"
+	ReasonPodResizePending          = "pod_resize_pending"
 )
+
+// IsPodResizeWarningCode reports whether code describes an active in-place Pod
+// resize condition rather than a Prometheus query or coverage gap.
+func IsPodResizeWarningCode(code string) bool {
+	return code == ReasonPodResizeInfeasible || code == ReasonPodResizeError || code == ReasonPodResizePending
+}
+
+// PrimaryPodResizeWarningCode returns the highest-severity in-place Pod resize
+// warning present in warnings, or "" when none is present.
+func PrimaryPodResizeWarningCode(warnings []RightsizingScanWarning) string {
+	best := ""
+	bestRank := 0
+	for _, w := range warnings {
+		rank := 0
+		switch w.Code {
+		case ReasonPodResizeInfeasible:
+			rank = 3
+		case ReasonPodResizeError:
+			rank = 2
+		case ReasonPodResizePending:
+			rank = 1
+		}
+		if rank > bestRank {
+			best = w.Code
+			bestRank = rank
+		}
+	}
+	return best
+}
+
+// HasNonPodResizeWarning reports whether warnings contains any warning outside
+// active in-place Pod resize notices (such as a failed query or missing OOM evidence).
+func HasNonPodResizeWarning(warnings []RightsizingScanWarning) bool {
+	for _, w := range warnings {
+		if !IsPodResizeWarningCode(w.Code) {
+			return true
+		}
+	}
+	return false
+}
 
 func unverifiedCohortReason(input scanWorkload) string {
 	w := input.workload
@@ -793,10 +849,13 @@ func unverifiedCohortReason(input scanWorkload) string {
 		return reasonCurrentReplicasUnverified
 	}
 	if w.podResizeInfeasible {
-		return reasonPodResizeInfeasible
+		return ReasonPodResizeInfeasible
+	}
+	if w.podResizeError {
+		return ReasonPodResizeError
 	}
 	if w.podResizePending {
-		return reasonPodResizePending
+		return ReasonPodResizePending
 	}
 	return reasonCurrentReplicasUnverified
 }
@@ -824,6 +883,12 @@ func buildScanWorkload(input scanWorkload, evidence scanBatchEvidence) Rightsizi
 		}
 	}
 	rightsizing.Finalize(out.Rows, input.workload.podSpec, input.workload.qos, out.ScaledToZero)
+	if input.workload.podResizeInfeasible {
+		rightsizing.MarkResizeReview(out.Rows, ReasonPodResizeInfeasible)
+	}
+	if input.workload.podResizeError {
+		rightsizing.MarkResizeReview(out.Rows, ReasonPodResizeError)
+	}
 	return out
 }
 

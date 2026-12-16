@@ -245,12 +245,15 @@ func currentPodRightsizingDetail(ctx context.Context, store rightsizingScanQueri
 			resp.Reason = "This workload has no current replicas to measure. Configure the Prometheus cluster scope to use retained workload history."
 		case !hasCurrentPodSizingCohort(input):
 			switch unverifiedCohortReason(input) {
-			case reasonPodResizeInfeasible:
-				resp.Reason = "At least one live Pod has an infeasible or failed in-place resource resize that the node could not apply."
-				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: reasonPodResizeInfeasible, Message: resp.Reason})
-			case reasonPodResizePending:
+			case ReasonPodResizeInfeasible:
+				resp.Reason = "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy."
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizeInfeasible, Message: resp.Reason})
+			case ReasonPodResizeError:
+				resp.Reason = "At least one live Pod encountered a runtime error while applying an in-place resource resize."
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizeError, Message: resp.Reason})
+			case ReasonPodResizePending:
 				resp.Reason = "At least one live Pod has a pending or in-progress in-place resource resize."
-				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: reasonPodResizePending, Message: resp.Reason})
+				resp.Warnings = append(resp.Warnings, RightsizingScanWarning{Code: ReasonPodResizePending, Message: resp.Reason})
 			default:
 				resp.Reason = "Radar could not verify a complete set of ready Pods matching the current workload template."
 			}
@@ -311,6 +314,7 @@ type rightsizingWorkload struct {
 	podIdentityIncomplete          bool
 	podIdentityNonResizeIncomplete bool
 	podResizeInfeasible            bool
+	podResizeError                 bool
 	podResizePending               bool
 	daemonRevisionMatches          map[string]bool
 	admittedImages                 []string
@@ -659,15 +663,28 @@ func computeRightsizing(ctx context.Context, client rightsizingQuerier, kind, na
 		}
 	}
 	rightsizing.Finalize(resp.Rows, workload.podSpec, workload.qos, workload.scaledToZero)
+	if workload.podResizeInfeasible {
+		rightsizing.MarkResizeReview(resp.Rows, ReasonPodResizeInfeasible)
+	}
+	if workload.podResizeError {
+		rightsizing.MarkResizeReview(resp.Rows, ReasonPodResizeError)
+	}
 	resp.Warnings = evidenceQueryWarnings(results)
 	if workload.podResizeInfeasible {
 		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
-			Code:    reasonPodResizeInfeasible,
-			Message: "At least one live Pod has an infeasible or failed in-place resource resize that the node could not apply.",
+			Code:    ReasonPodResizeInfeasible,
+			Message: "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy.",
 		})
-	} else if workload.podResizePending {
+	}
+	if workload.podResizeError {
 		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
-			Code:    reasonPodResizePending,
+			Code:    ReasonPodResizeError,
+			Message: "At least one live Pod encountered a runtime error while applying an in-place resource resize.",
+		})
+	}
+	if !workload.podResizeInfeasible && !workload.podResizeError && workload.podResizePending {
+		resp.Warnings = append(resp.Warnings, RightsizingScanWarning{
+			Code:    ReasonPodResizePending,
 			Message: "At least one live Pod has a pending or in-progress in-place resource resize.",
 		})
 	}

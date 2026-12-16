@@ -131,6 +131,9 @@ func TestSizingTemplateAndCurrentReplicaGuards(t *testing.T) {
 		{"infeasible resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
 			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible})
 		}},
+		{"error resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
+			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError})
+		}},
 		{"deferred resize", func(_ *appsv1.StatefulSet, p *corev1.Pod) {
 			p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonDeferred})
 		}},
@@ -186,6 +189,10 @@ func TestSizingTemplateAndCurrentReplicaGuards(t *testing.T) {
 			} else if tc.name == "infeasible resize" {
 				if !errors.Is(err, errSizingResizeInfeasible) || errSizingResizeInfeasible.code != "pod_resources_changed" {
 					t.Fatalf("want Hub-safe infeasible resize conflict, got %v", err)
+				}
+			} else if tc.name == "error resize" {
+				if !errors.Is(err, errSizingResizeError) || errSizingResizeError.code != "pod_resources_changed" {
+					t.Fatalf("want Hub-safe error resize conflict, got %v", err)
 				}
 			} else if tc.name == "deferred resize" {
 				if !errors.Is(err, errSizingResizePending) || errSizingResizePending.code != "pod_resources_changed" {

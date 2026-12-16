@@ -213,7 +213,8 @@ var (
 	// Keep the Hub-compatible error_code ("pod_resources_changed") for resize
 	// conflicts so Radar Hub preserves clusterUID and fallback handling.
 	errSizingAdmission        = &sizingGuardError{409, "pod_resources_changed", "Live Pod resources differ from the workload template. Check admission defaults, a VPA or in-place resizing"}
-	errSizingResizeInfeasible = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod has an infeasible or failed in-place resource resize. Resolve the resize or recreate the Pod before rightsizing"}
+	errSizingResizeInfeasible = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod has an infeasible in-place resource resize. Resolve the resize or recreate the Pod before rightsizing"}
+	errSizingResizeError      = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod encountered a runtime error while applying an in-place resource resize. Resolve the resize or recreate the Pod before rightsizing"}
 	errSizingResizePending    = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod has a pending or in-progress in-place resource resize. Wait for the resize to settle before rightsizing"}
 	errSizingLimit            = &sizingGuardError{422, "inventory_limit", "Rightsizing supports 512 active candidate Pods or revisions per workload and a scan of 4,096 revisions per namespace"}
 )
@@ -301,10 +302,14 @@ func verifiedSizingPods(ctx context.Context, client kubernetes.Interface, owner 
 			return nil, errSizingRollout
 		}
 		eligibleCount++
-		if resizeState, _, _ := k8s.PodResizeState(p); resizeState == "infeasible" || resizeState == "error" {
-			setResourceGuard(errSizingResizeInfeasible, 3)
+		switch resizeState, _, _ := k8s.PodResizeState(p); resizeState {
+		case "infeasible":
+			setResourceGuard(errSizingResizeInfeasible, 4)
 			continue
-		} else if resizeState == "deferred" || resizeState == "in_progress" {
+		case "error":
+			setResourceGuard(errSizingResizeError, 3)
+			continue
+		case "deferred", "in_progress":
 			setResourceGuard(errSizingResizePending, 2)
 			continue
 		}

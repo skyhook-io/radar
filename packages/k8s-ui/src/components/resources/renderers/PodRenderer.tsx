@@ -399,7 +399,11 @@ export function PodRenderer({
   const podName = data.metadata?.name
   const isRunning = data.status?.phase === 'Running'
   const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
-  const podResizeConditions = getPodResizeConditions(data.status?.conditions, data.status?.phase)
+  const podResizeConditions = getPodResizeConditions(data.status?.conditions, data.status?.phase, {
+    deletionTimestamp: data.metadata?.deletionTimestamp,
+    generation: data.metadata?.generation,
+  })
+  const hasActiveResize = podResizeConditions.length > 0
 
   // Check for problems. Suppressed when the detail already shows the dedicated
   // Operational Issues section (the Issues pipeline covers the same pod failures,
@@ -858,7 +862,7 @@ export function PodRenderer({
                       </div>
                     )}
                     {(container.resources?.requests || container.resources?.limits) && (() => {
-                      const initAppliedDiffers = hasResourceRequirementsDiff(container.resources, status?.resources)
+                      const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
                       return (
                         <div className="space-y-0.5 mt-1">
                           <div className="flex gap-4">
@@ -938,7 +942,7 @@ export function PodRenderer({
           )}
           <PodAggregateResources
             resources={podResources}
-            statusResources={data.status?.resources}
+            statusResources={hasActiveResize ? data.status?.resources : undefined}
           />
           <div className={clsx(
             expanded && containers.length > 1
@@ -1099,7 +1103,7 @@ export function PodRenderer({
                     </div>
                   )}
                   {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (() => {
-                    const containerAppliedDiffers = hasResourceRequirementsDiff(container.resources, status?.resources)
+                    const containerAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
                     return (
                       <div className="mt-2 space-y-1.5">
                         <div className="flex flex-wrap gap-1.5">

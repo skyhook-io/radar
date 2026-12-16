@@ -19,15 +19,36 @@ const RESIZE_STATE_RANK: Record<PodResizeConditionState, number> = {
 /**
  * Returns all active (status === 'True') in-place resize conditions on a Pod,
  * ordered by severity: infeasible, error, deferred, in_progress.
- * Returns an empty list for terminal Pods (Succeeded / Failed).
+ * Returns an empty list for deleting or terminal Pods (Succeeded / Failed), and
+ * skips conditions whose observedGeneration trails metadata.generation (stale
+ * conditions after a spec edit or revert).
  */
-export function getPodResizeConditions(conditions?: any[], phase?: string): PodResizeCondition[] {
-  if (phase === 'Succeeded' || phase === 'Failed' || !Array.isArray(conditions)) {
+export function getPodResizeConditions(
+  conditions?: any[],
+  phase?: string,
+  options?: { deletionTimestamp?: string; generation?: number },
+): PodResizeCondition[] {
+  if (
+    options?.deletionTimestamp ||
+    phase === 'Succeeded' ||
+    phase === 'Failed' ||
+    !Array.isArray(conditions)
+  ) {
     return []
   }
+  const generation = options?.generation
   const active: PodResizeCondition[] = []
   for (const c of conditions) {
     if (c?.status !== 'True') continue
+    if (
+      typeof generation === 'number' &&
+      generation > 0 &&
+      typeof c.observedGeneration === 'number' &&
+      c.observedGeneration > 0 &&
+      c.observedGeneration < generation
+    ) {
+      continue
+    }
     if (c.type === 'PodResizePending') {
       if (c.reason === 'Infeasible') {
         active.push({

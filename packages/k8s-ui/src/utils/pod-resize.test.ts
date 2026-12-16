@@ -18,14 +18,17 @@ describe('getPodResizeConditions', () => {
     ])
   })
 
-  it('ignores resize conditions on terminal Pods and non-True conditions', () => {
+  it('ignores resize conditions on terminal, deleting, and reverted Pods', () => {
     const conds = [
-      { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'stale' },
+      { type: 'PodResizePending', status: 'True', observedGeneration: 2, reason: 'Infeasible', message: 'stale' },
       { type: 'PodResizeInProgress', status: 'False', reason: 'Error', message: 'cleared' },
     ]
     expect(getPodResizeConditions(conds, 'Succeeded')).toEqual([])
     expect(getPodResizeConditions(conds, 'Failed')).toEqual([])
     expect(getPodResizeConditions([conds[1]], 'Running')).toEqual([])
+    expect(getPodResizeConditions(conds, 'Running', { deletionTimestamp: '2026-12-16T00:00:00Z' })).toEqual([])
+    expect(getPodResizeConditions(conds, 'Running', { generation: 3 })).toEqual([])
+    expect(getPodResizeConditions(conds, 'Running', { generation: 2 })).toHaveLength(1)
   })
 
   it('classifies Deferred and plain InProgress states', () => {

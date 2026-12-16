@@ -153,10 +153,13 @@ type PodResizeConditionInfo struct {
 
 // ActivePodResizeConditions returns all active (Status=True) in-place resize
 // conditions on the Pod ordered by severity: infeasible, error, deferred, in_progress.
+// Returns nil for deleting or terminal Pods, and skips conditions whose
+// ObservedGeneration trails pod.Generation (e.g., after a spec edit or revert
+// before kubelet has reconciled the new generation).
 // A Pod can simultaneously carry PodResizePending=Infeasible and PodResizeInProgress=Error
 // when a second resize is rejected while an earlier resize fails in the runtime.
 func ActivePodResizeConditions(pod *corev1.Pod) []PodResizeConditionInfo {
-	if pod == nil {
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 		return nil
 	}
 	type ranked struct {
@@ -167,6 +170,9 @@ func ActivePodResizeConditions(pod *corev1.Pod) []PodResizeConditionInfo {
 	for i := range pod.Status.Conditions {
 		c := &pod.Status.Conditions[i]
 		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		if pod.Generation > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < pod.Generation {
 			continue
 		}
 		var state string
