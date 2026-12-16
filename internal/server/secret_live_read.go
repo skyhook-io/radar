@@ -152,7 +152,7 @@ func (s *Server) writeLiveSecret(w http.ResponseWriter, r *http.Request, conn *k
 	}
 	response := topology.ResourceWithRelationships{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, secret, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
-		Resource:        secret,
+		Resource:        withoutSecretValues(secret),
 		Relationships:   s.relationshipsFor(r, secret),
 		CertificateInfo: topology.ParseSecretCertificates(secret),
 	}

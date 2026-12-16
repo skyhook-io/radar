@@ -15,8 +15,7 @@ import (
 type resourceReadResponse struct {
 	topology.ResourceWithRelationships
 	CertificateSigningRequest *csr.Details `json:"certificateSigningRequest,omitempty"`
-	// SecretValuesWithheld is set when a Secret is served without its
-	// values, and says why.
+	// SecretValuesWithheld explains why policy blocks an explicit reveal.
 	SecretValuesWithheld *secretValuesWithheld `json:"secretValuesWithheld,omitempty"`
 }
 

@@ -1,4 +1,5 @@
 export { ResourceRendererDispatch, getResourceStatus, type RendererOverrides } from './ResourceRendererDispatch'
+export { SecretRevealProvider, type RevealSecret } from './SecretReveal'
 export { EditableYamlView, SaveSuccessAnimation } from './EditableYamlView'
 export { ResourceActionsBar, RevisionHistoryDialog, isRolloutKind } from './ResourceActionsBar'
 export { RevisionDiffView } from './RevisionDiffView'

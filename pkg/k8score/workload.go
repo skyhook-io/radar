@@ -187,6 +187,25 @@ func (m *WorkloadManager) PreviewUpdateResource(ctx context.Context, opts Update
 	}, nil
 }
 
+// A client editing a masked Secret may send back nulls for untouched keys.
+// Applying those would erase data. An intentional empty value is encoded as "".
+func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	if gvr.Group != "" || gvr.Resource != "secrets" {
+		return nil
+	}
+	raw, present := obj.Object["data"]
+	if present && raw == nil {
+		return fmt.Errorf("invalid YAML: Secret data must be a map when present. Null is not allowed")
+	}
+	data, _ := raw.(map[string]any)
+	for _, value := range data {
+		if value == nil {
+			return fmt.Errorf("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
+		}
+	}
+	return nil
+}
+
 func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*unstructured.Unstructured, schema.GroupVersionResource, dynamic.ResourceInterface, error) {
 	if m.discovery == nil {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource discovery not initialized")
@@ -229,6 +248,10 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, schema.GroupVersionResource{}, nil, err
 	}
 
 	if obj.GetName() != opts.Name {
@@ -366,6 +389,10 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	}
 	if !ok {
 		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, err
 	}
 
 	ns := obj.GetNamespace()

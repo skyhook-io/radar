@@ -230,6 +230,7 @@ type FeatureCapabilities struct {
 	// With Secret collection off (secretCollection disabled-by-policy), a
 	// signed-in person's Secrets list and Secret page are read live as them.
 	SecretLiveRead       bool `json:"secretLiveRead"`
+	SecretReveal         bool `json:"secretReveal"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`

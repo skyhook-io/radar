@@ -9,8 +9,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
-// Lists always show keys only. A detail read follows the namespace ceiling
-// and tells the caller when values are withheld by policy.
+// Lists and details always show keys only. A detail read tells the caller
+// when the namespace ceiling also prohibits an explicit reveal.
 func TestSecretValuesFollowTheCeiling(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		useHelmReleaseSecretCluster(t, "H4sIpayload")
@@ -34,14 +34,10 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		wantValue := func(where string, data map[string]*string, want bool) {
+		wantMasked := func(where string, data map[string]*string) {
 			t.Helper()
-			value, ok := data["password"]
-			if !ok {
-				t.Fatalf("allowed=%v %s: the key is gone: %v", allowed, where, data)
-			}
-			if (value != nil) != want || (want && *value == "") {
-				t.Fatalf("allowed=%v %s: expected value present=%v", allowed, where, want)
+			if value, ok := data["password"]; !ok || value != nil {
+				t.Fatalf("allowed=%v %s: expected a masked password key", allowed, where)
 			}
 		}
 
@@ -53,7 +49,7 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 		for _, row := range list.Items {
 			if row.Metadata.Name == "app-config" {
 				found = true
-				wantValue("list", row.Data, false)
+				wantMasked("list", row.Data)
 			}
 		}
 		if !found || len(list.Items) != 2 {
@@ -74,16 +70,26 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 			} `json:"secretValuesWithheld"`
 		}
 		decode("/api/resources/secrets/default/app-config", &detail)
-		wantValue("detail", detail.Resource.Data, allowed)
+		wantMasked("detail", detail.Resource.Data)
 		if allowed {
 			if detail.Withheld != nil {
-				t.Fatalf("values served but marked withheld: %+v", detail.Withheld)
+				t.Fatalf("allowed reveal marked withheld: %+v", detail.Withheld)
 			}
 			continue
 		}
 		w := detail.Withheld
 		if w == nil || w.ErrorCode != k8s.ErrorCodeRadarCeiling || w.Error != k8s.RadarCeilingMessage+": needs secrets in default." || len(w.Ceiling.Capabilities) != 1 || w.Ceiling.Capabilities[0] != "secrets" || w.Ceiling.Namespace != "default" {
 			t.Fatalf("withheld = %+v", w)
+		}
+		for _, scope := range []string{`"key":"password"`, `"all":true`} {
+			body := `{"uid":"id","resourceVersion":"7",` + scope + `}`
+			resp := env.authPost(t, "/api/secrets/default/app-config/reveal", "alice", "", body)
+			var refusal secretValuesWithheld
+			err := json.NewDecoder(resp.Body).Decode(&refusal)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusForbidden || refusal.ErrorCode != k8s.ErrorCodeRadarCeiling {
+				t.Fatalf("reveal %s: status %d, code %q, err %v", scope, resp.StatusCode, refusal.ErrorCode, err)
+			}
 		}
 	}
 }

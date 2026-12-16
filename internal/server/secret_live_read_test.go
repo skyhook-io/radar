@@ -212,7 +212,7 @@ func TestLiveSecretsListAndGetAsThePerson(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&detail)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || detail.Resource.Name != "a1" || string(detail.Resource.Data["password"]) != "hunter2" {
+	if v, ok := detail.Resource.Data["password"]; resp.StatusCode != http.StatusOK || detail.Resource.Name != "a1" || !ok || v != nil {
 		t.Fatalf("get: %d %+v", resp.StatusCode, detail.Resource)
 	}
 	resp = env.authGet(t, "/api/ai/resources/secrets/alpha/a1", "alice", "")
@@ -333,6 +333,11 @@ func TestLiveSecretsListHonorsTheNamespacePin(t *testing.T) {
 	if resp.StatusCode == http.StatusOK {
 		t.Fatal("served a Secret outside the pin")
 	}
+	reveal := env.authPost(t, "/api/secrets/beta/b1/reveal", "alice", "", `{"uid":"id","resourceVersion":"7","all":true}`)
+	reveal.Body.Close()
+	if reveal.StatusCode == http.StatusOK {
+		t.Fatal("revealed a Secret outside the namespace pin")
+	}
 	for _, req := range api.recorded() {
 		if strings.Contains(req.path, "/beta/") {
 			t.Fatalf("read outside the pin: %s", req.path)
@@ -434,6 +439,14 @@ func TestLiveSecretsTellATokenlessPersonTheyNeedAToken(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || body.Reason != pkgauth.UserTokenRequiredReason || body.Error != k8s.UserTokenRequiredMessage || body.ErrorCode == string(readreason.UserForbidden) {
 			t.Errorf("%s: %d %+v, want 403 user_token_required", path, resp.StatusCode, body)
 		}
+	}
+	resp := env.authPost(t, "/api/secrets/alpha/a1/reveal", "alice", "", `{"uid":"id","resourceVersion":"7","key":"password"}`)
+	defer resp.Body.Close()
+	var rejection struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rejection); err != nil || resp.StatusCode != http.StatusForbidden || rejection.Reason != pkgauth.UserTokenRequiredReason {
+		t.Fatalf("tokenless reveal: %d %+v, %v", resp.StatusCode, rejection, err)
 	}
 	if got := api.recorded(); len(got) != 0 {
 		t.Fatalf("a tokenless person reached the API server: %+v", got)
