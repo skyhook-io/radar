@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
+import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, CircleArrowUp, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
 
 export interface ReleaseHighlight {
@@ -93,6 +93,15 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         cta: 'Open Capacity',
       },
       {
+        id: 'kubernetes-1-38',
+        icon: CircleArrowUp,
+        title: 'Ready for Kubernetes 1.38',
+        description: "Upgrade impact checks 1.38's removed feature gates and init-container limits; Recreate rollouts show progress.",
+        importance: 6,
+        path: '/checks/upgrade',
+        cta: 'Open Upgrade impact',
+      },
+      {
         id: 'hardware-fault-issues',
         icon: ShieldAlert,
         title: 'Issues for GPU and node hardware faults',
@@ -101,13 +110,6 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         path: '/issues',
         cta: 'Open Issues',
       },
-      {
-        id: 'remote-cluster-mode',
-        icon: Network,
-        title: 'Run Radar in one cluster and read another',
-        description: "Read another cluster through a kubeconfig Secret; the chart can install just Radar's access rules there.",
-        importance: 5,
-      },
     ],
     improvements: [
       'Per-user constrained impersonation on Kubernetes 1.36+',
@@ -115,7 +117,7 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
       'Node pages show what scheduled Pods request',
       'Local investigations recheck whether their issue cleared',
       'Namespace picks stay put across GitOps and Timeline links',
-      'Restart charts count correctly over long ranges',
+      'Run Radar in one cluster and read another',
       'Fewer retries of a failing kubeconfig sign-in plugin',
       'Live Traffic suggests Grafana Beyla and skips a DNS wait',
     ],
