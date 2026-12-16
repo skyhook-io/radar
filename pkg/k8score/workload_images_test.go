@@ -410,6 +410,12 @@ func TestClassifyWorkloadUpdateBehavior(t *testing.T) {
 		t.Errorf("partitioned behavior = %+v", behavior)
 	}
 
+	recreateStateful := imageWorkload("apps/v1", "StatefulSet", "prod", "db", []any{imageContainer("db", "db:v1")}, nil)
+	_ = unstructured.SetNestedField(recreateStateful.Object, "Recreate", "spec", "updateStrategy", "type")
+	if got := classifyWorkloadUpdateBehavior("statefulsets", recreateStateful).Type; got != "recreate" {
+		t.Errorf("Recreate StatefulSet behavior = %q, want recreate", got)
+	}
+
 	daemonSet := imageWorkload("apps/v1", "DaemonSet", "prod", "agent", []any{imageContainer("agent", "agent:v1")}, nil)
 	_ = unstructured.SetNestedField(daemonSet.Object, "OnDelete", "spec", "updateStrategy", "type")
 	if got := classifyWorkloadUpdateBehavior("daemonsets", daemonSet).Type; got != "onDelete" {

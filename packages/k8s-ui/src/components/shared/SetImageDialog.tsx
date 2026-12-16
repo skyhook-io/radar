@@ -154,7 +154,7 @@ export function describeImageUpdateBehavior(
     case 'paused':
       return 'This controller is paused. Radar will save the template change, but no rollout starts until it is resumed.'
     case 'recreate':
-      return 'This Deployment uses Recreate. Existing Pods are stopped before replacement Pods start.'
+      return 'This controller uses Recreate. Existing Pods are stopped before replacement Pods start.'
     case 'onDelete':
       return 'This controller uses OnDelete. Existing Pods keep running until they are deleted.'
     case 'partitioned':

@@ -97,6 +97,80 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('OnDelete strategy · 0/3 updated')
   })
 
+  it('treats completed StatefulSet Recreate condition as healthy rather than failing', () => {
+    const html = renderToString(
+      <WorkloadRenderer
+        kind="statefulsets"
+        data={{
+          metadata: { name: 'db', namespace: 'prod', generation: 3 },
+          spec: { replicas: 3, updateStrategy: { type: 'Recreate' } },
+          status: {
+            observedGeneration: 3,
+            replicas: 3,
+            readyReplicas: 3,
+            updatedReplicas: 3,
+            currentRevision: 'db-new',
+            updateRevision: 'db-new',
+            conditions: [
+              { type: 'Progressing', status: 'False', reason: 'RecreateCompleted', message: 'All pods recreated successfully' },
+            ],
+          },
+        }}
+      />,
+    )
+
+    expect(html).not.toContain('Issues Detected')
+    expect(html).not.toContain('1 failing')
+    expect(html).toContain('RecreateCompleted')
+  })
+
+  it('keeps the Replacing replicas notice visible while StatefulSet Recreate drains old Pods', () => {
+    const html = renderToString(
+      <WorkloadRenderer
+        kind="statefulsets"
+        data={{
+          metadata: { name: 'db', namespace: 'prod', generation: 3 },
+          spec: { replicas: 3, updateStrategy: { type: 'Recreate' } },
+          status: {
+            observedGeneration: 3,
+            replicas: 2,
+            readyReplicas: 2,
+            updatedReplicas: 0,
+            currentRevision: 'db-old',
+            updateRevision: 'db-new',
+          },
+        }}
+      />,
+    )
+
+    expect(html).toContain('Replacing replicas')
+    expect(html).toContain('Waiting for old replicas to stop · 2/3 ready')
+    expect(html).not.toContain('Issues Detected')
+  })
+
+  it('keeps replica shortfall problems visible for RollingUpdate StatefulSets waiting at zero updated replicas', () => {
+    const html = renderToString(
+      <WorkloadRenderer
+        kind="statefulsets"
+        data={{
+          metadata: { name: 'db', namespace: 'prod', generation: 3 },
+          spec: { replicas: 3, podManagementPolicy: 'OrderedReady', updateStrategy: { type: 'RollingUpdate' } },
+          status: {
+            observedGeneration: 3,
+            replicas: 3,
+            readyReplicas: 2,
+            updatedReplicas: 0,
+            currentRevision: 'db-old',
+            updateRevision: 'db-new',
+          },
+        }}
+      />,
+    )
+
+    expect(html).toContain('Issues Detected')
+    expect(html).toContain('1 of 3 replicas are not ready')
+  })
+
   it('keeps outage problems visible when an OnDelete workload has no update pending', () => {
     const html = renderToString(
       <WorkloadRenderer

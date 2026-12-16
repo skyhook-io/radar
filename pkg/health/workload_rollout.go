@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -115,6 +116,36 @@ func statefulSetRollout(s *appsv1.StatefulSet) WorkloadRolloutActivity {
 			return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
 		}
 		return base.withAction(RolloutWaiting, true, "Waiting for Pod restart", fmt.Sprintf("OnDelete strategy · %d/%d updated", updated, desired))
+	}
+	if s.Spec.UpdateStrategy.Type == appsv1.RecreateStatefulSetStrategyType {
+		pendingRevision := s.Status.CurrentRevision != "" && s.Status.UpdateRevision != "" && s.Status.CurrentRevision != s.Status.UpdateRevision
+		recreateInProgress := false
+		for i := range s.Status.Conditions {
+			c := &s.Status.Conditions[i]
+			if c.Type == appsv1.StatefulSetProgressing && c.Status == corev1.ConditionTrue && c.Reason == "RecreateInProgress" {
+				recreateInProgress = true
+				break
+			}
+		}
+		recreating := pendingRevision || recreateInProgress
+		old := s.Status.Replicas - updated
+		if old < 0 {
+			old = 0
+		}
+		if updated >= desired && !recreating {
+			return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
+		}
+		if recreating && updated == 0 && old > 0 {
+			return base.with(RolloutWaiting, true, "Replacing replicas", fmt.Sprintf("Waiting for old replicas to stop · %d/%d ready", ready, desired))
+		}
+		if recreating && updated == 0 {
+			return base.with(RolloutWaiting, true, "Waiting for new revision", fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
+		}
+		label := "Scaling"
+		if recreating {
+			label = "Replacing replicas"
+		}
+		return base.with(RolloutProgressing, true, label, fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
 	}
 	partition := int32(0)
 	if s.Spec.UpdateStrategy.RollingUpdate != nil && s.Spec.UpdateStrategy.RollingUpdate.Partition != nil {

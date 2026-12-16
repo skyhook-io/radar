@@ -624,6 +624,12 @@ func validateRolloutRevisionTemplateRestore(rs *unstructured.Unstructured, targe
 func buildRollbackWarnings(kind string, behavior k8score.WorkloadUpdateBehavior) []pkgactions.Warning {
 	var warnings []pkgactions.Warning
 	switch behavior.Type {
+	case "recreate":
+		warnings = append(warnings, pkgactions.Warning{
+			Code:     "recreate_strategy",
+			Severity: pkgactions.WarningSeverityWarn,
+			Message:  kind + " uses the Recreate strategy; rolling back terminates existing pods before creating replacement pods",
+		})
 	case "onDelete":
 		warnings = append(warnings, pkgactions.Warning{
 			Code:     "on_delete_strategy",
@@ -654,6 +660,8 @@ func rollbackBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 	switch behavior.Type {
 	case "paused":
 		return "paused — stores template without starting a rollout until resumed"
+	case "recreate":
+		return "Recreate — terminates existing pods before creating replacement pods"
 	case "onDelete":
 		return "OnDelete — stores template; existing pods update only when manually deleted"
 	case "partitioned":

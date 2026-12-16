@@ -309,9 +309,22 @@ function isConditionHealthy(cond: { type?: string; status?: string }): boolean {
 
 export type ConditionTone = 'ok' | 'warning' | 'fail' | 'unknown' | 'neutral'
 
-export function defaultConditionTone(cond: { type?: string; status?: string }): Exclude<ConditionTone, 'neutral'> {
+export function defaultConditionTone(cond: { type?: string; status?: string; reason?: string }): Exclude<ConditionTone, 'neutral'> {
   const faultTone = getNodeFaultConditionTone(cond)
   if (faultTone) return faultTone
+  if (cond.type === 'Progressing' && cond.status === 'False' && cond.reason === 'RecreateCompleted') {
+    return 'ok'
+  }
+  if (cond.type === 'PodResizePending') {
+    if (cond.status === 'True') return cond.reason === 'Infeasible' ? 'fail' : 'warning'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'PodResizeInProgress') {
+    if (cond.status === 'True') return cond.reason === 'Error' ? 'fail' : 'unknown'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
   if (cond.status !== 'True' && cond.status !== 'False') return 'unknown'
   return isConditionHealthy(cond) ? 'ok' : 'fail'
 }
