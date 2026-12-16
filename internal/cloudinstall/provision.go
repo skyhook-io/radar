@@ -43,9 +43,11 @@ const (
 	// skyhook` serves) so the driver installs exactly what users get today.
 	chartRepo = "https://skyhook-io.github.io/helm-charts"
 	chartName = "radar"
-	// MinimumCloudChartVersion is the first chart that turns Cloud's forwarded
-	// identity into enforced Kubernetes impersonation RBAC.
-	MinimumCloudChartVersion = "1.5.4"
+	// MinimumCloudChartVersion is the oldest chart Radar Cloud installs or
+	// adopts. Charts before 1.16.0 turn rbac.helm, which Cloud installs set,
+	// into create, update, patch and delete on every resource for Radar's own
+	// ServiceAccount, exec included, even though Cloud runs Helm as each user.
+	MinimumCloudChartVersion = "1.16.0"
 
 	preflightCloudURL  = "wss://preflight.invalid/agent"
 	preflightClusterID = "preflight-cluster-id"
