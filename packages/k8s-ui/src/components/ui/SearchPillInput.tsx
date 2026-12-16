@@ -1,6 +1,6 @@
 import { useRef, useState, useMemo, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { ListFilter, X } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Input } from './Input'
 
@@ -114,19 +114,30 @@ export function SearchPillInput({
   const [sel, setSel] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   const [anchor, setAnchor] = useState<{ left: number; bottom: number } | null>(null)
-  // Collapse a long pill list to a few + "+N more" so they don't flood the
-  // field (e.g. a broad namespace scope seeded as ns: pills). Expanding wraps
-  // them so every pill stays removable.
+  // Keep typing space when a narrow header is seeded with scope filters.
+  // Expanding wraps the pills so every filter stays removable.
   const [pillsExpanded, setPillsExpanded] = useState(false)
-  const MAX_VISIBLE_PILLS = 3
+  const [fieldWidth, setFieldWidth] = useState(0)
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const update = () => setFieldWidth(el.clientWidth)
+    update()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
+    observer?.observe(el)
+    return () => observer?.disconnect()
+  }, [])
+  const roomy = fieldWidth === 0 || fieldWidth >= 640
+  const visiblePillLimit = roomy ? 3 : fieldWidth >= 480 && pills.length < 3 ? 2 : fieldWidth >= 400 ? 1 : 0
+  const hasCollapsiblePills = pills.length > (roomy ? 4 : visiblePillLimit)
   // Reset the expand toggle once there's nothing to collapse (pills cleared or
   // trimmed) — otherwise a later seed of many pills would render expanded,
   // re-flooding the field instead of collapsing.
   useEffect(() => {
-    if (pills.length <= MAX_VISIBLE_PILLS + 1) setPillsExpanded(false)
-  }, [pills.length])
-  const collapsePills = !pillsExpanded && pills.length > MAX_VISIBLE_PILLS + 1
-  const shownPills = collapsePills ? pills.slice(0, MAX_VISIBLE_PILLS) : pills
+    if (!hasCollapsiblePills) setPillsExpanded(false)
+  }, [hasCollapsiblePills])
+  const collapsePills = !pillsExpanded && hasCollapsiblePills
+  const shownPills = collapsePills ? pills.slice(0, visiblePillLimit) : pills
   const hiddenPillCount = pills.length - shownPills.length
 
   const mod = useMemo(() => activeModifier(text, aliases), [text, aliases])
@@ -219,19 +230,19 @@ export function SearchPillInput({
       {collapsePills && hiddenPillCount > 0 && (
         <button
           type="button"
-          tabIndex={-1}
-          onMouseDown={(e) => { e.preventDefault(); setPillsExpanded(true) }}
-          className="shrink-0 rounded-md bg-theme-elevated border border-theme-border-light px-1.5 py-0.5 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary whitespace-nowrap"
-          title="Show all filters"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setPillsExpanded(true)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-theme-elevated border border-theme-border-light px-1.5 py-0.5 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary whitespace-nowrap"
+          aria-label="Show all search filters"
         >
-          +{hiddenPillCount} more
+          {shownPills.length === 0 ? <><ListFilter className="size-3" />{hiddenPillCount}</> : `+${hiddenPillCount} more`}
         </button>
       )}
-      {pillsExpanded && pills.length > MAX_VISIBLE_PILLS + 1 && (
+      {pillsExpanded && hasCollapsiblePills && (
         <button
           type="button"
-          tabIndex={-1}
-          onMouseDown={(e) => { e.preventDefault(); setPillsExpanded(false) }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setPillsExpanded(false)}
           className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-theme-text-tertiary hover:text-theme-text-primary whitespace-nowrap"
         >
           less

@@ -32,6 +32,7 @@ type fakePrepared struct {
 	mode      cloudinstall.ProvisionMode
 	namespace string
 	release   string
+	values    helm.CloudUpgradeValuesSummary
 }
 
 func (f *fakePrepared) Mode() cloudinstall.ProvisionMode { return f.mode }
@@ -42,7 +43,7 @@ func (f *fakePrepared) AppVersion() string               { return "1.9.0" }
 func (f *fakePrepared) CurrentChartVersion() string      { return "1.8.0" }
 func (f *fakePrepared) CurrentRevision() int             { return 3 }
 func (f *fakePrepared) CurrentValues() helm.CloudUpgradeValuesSummary {
-	return helm.CloudUpgradeValuesSummary{}
+	return f.values
 }
 func (f *fakePrepared) CurrentManifest() string { return "" }
 func (f *fakePrepared) TargetManifest() string  { return "kind: Deployment" }
@@ -143,7 +144,7 @@ func newManagerFixtureOn(mode cloudinstall.ProvisionMode, planMode cloudinstall.
 		cfg:            CloudConnectConfig{HubAPIURL: "https://api.test.example", HubAppURL: "https://app.test.example"},
 		sharedListener: func() bool { return shared },
 		backend: cloudInstallBackend{
-			captureClients: func() (cloudInstallClients, string, error) {
+			captureClients: func(context.Context) (cloudInstallClients, string, error) {
 				return cloudInstallClients{}, "kind-test", nil
 			},
 			inspectPlan: func(context.Context, cloudInstallClients, string, string) (cloudinstall.InstallPlan, error) {
@@ -314,6 +315,22 @@ func TestCloudInstallMultipleInstallsBlockedWithCLIHint(t *testing.T) {
 	}
 }
 
+func TestCloudInstallAdoptionPlanNamesARetainedExecGrant(t *testing.T) {
+	fx := newManagerFixture(cloudinstall.ProvisionAdopt, cloudinstall.InstallModeAdopt, nil)
+	prepare := fx.m.backend.prepare
+	fx.m.backend.prepare = func(ctx context.Context, c cloudInstallClients, cfg cloudinstall.PrepareConfig) (preparedInstall, error) {
+		p, err := prepare(ctx, c, cfg)
+		p.(*fakePrepared).values = helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"podExec": true, "create": true}}
+		return p, err
+	}
+	if _, _, err := fx.m.prepare(context.Background()); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if st := waitForState(t, fx.m, cloudFlowReady); !st.Plan.RetainedPodExec {
+		t.Fatalf("adoption summary = %+v, want the retained rbac.podExec named", st.Plan)
+	}
+}
+
 func TestCloudInstallAdoptionRequiresConsent(t *testing.T) {
 	fx := newManagerFixture(cloudinstall.ProvisionAdopt, cloudinstall.InstallModeAdopt, nil)
 	_, _, err := fx.m.prepare(context.Background())
@@ -321,7 +338,7 @@ func TestCloudInstallAdoptionRequiresConsent(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	st := waitForState(t, fx.m, cloudFlowReady)
-	if st.Plan.CurrentRevision != 3 || st.Plan.CurrentChartVersion != "1.8.0" {
+	if st.Plan.CurrentRevision != 3 || st.Plan.CurrentChartVersion != "1.8.0" || st.Plan.RetainedPodExec {
 		t.Fatalf("adoption summary = %+v", st.Plan)
 	}
 	if _, err := fx.m.start(cloudInstallStartRequest{FlowID: st.FlowID}); err == nil || !strings.Contains(err.Error(), "consent") {
@@ -531,6 +548,7 @@ func TestCloudInstallSingleFlightAndStaleFlowIDs(t *testing.T) {
 }
 
 func TestCloudInstallEndpointGating(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
 	oldMode := cloudConnectDeploymentMode
 	cloudConnectDeploymentMode = func() k8s.DeploymentMode { return k8s.DeploymentModeLocal }
 	t.Cleanup(func() { cloudConnectDeploymentMode = oldMode })
@@ -630,6 +648,18 @@ func TestCloudInstallEndpointGating(t *testing.T) {
 		cap := srv.cloudConnectCapability()
 		if cap.Lane != "driver" {
 			t.Fatalf("capability = %+v", cap)
+		}
+	})
+
+	t.Run("RADAR_CLOUD_HINTS=off keeps the capability and hides hints", func(t *testing.T) {
+		t.Setenv("RADAR_CLOUD_FUNNEL", "on")
+		srv := newSrv("127.0.0.1")
+		if cap := srv.cloudConnectCapability(); cap == nil || cap.HintsOff {
+			t.Fatalf("default capability = %+v, want hints on", cap)
+		}
+		t.Setenv("RADAR_CLOUD_HINTS", "off")
+		if cap := srv.cloudConnectCapability(); cap == nil || !cap.HintsOff {
+			t.Fatalf("capability = %+v, want present with hintsOff", cap)
 		}
 	})
 
@@ -956,7 +986,9 @@ func TestGitOpsBlockedCarriesTheVerifiedOwnersMethod(t *testing.T) {
 
 func TestDiscoverConnectedNamesAlreadyCloudDeployments(t *testing.T) {
 	m := newCloudInstallManager(CloudConnectConfig{HubAPIURL: "https://api.test.example", HubAppURL: "https://app.test.example"})
-	m.backend.captureClients = func() (cloudInstallClients, string, error) { return cloudInstallClients{}, "kind-dev", nil }
+	m.backend.captureClients = func(context.Context) (cloudInstallClients, string, error) {
+		return cloudInstallClients{}, "kind-dev", nil
+	}
 	m.backend.discover = func(context.Context, cloudInstallClients) (cloudinstall.DiscoveryResult, error) {
 		return cloudinstall.DiscoveryResult{
 			Namespace: []cloudinstall.RadarTarget{

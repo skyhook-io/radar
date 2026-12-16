@@ -188,7 +188,7 @@ func TestRolloutIssueCorrelatesReferencedSecret(t *testing.T) {
 	if err := store.Append(context.Background(), timeline.TimelineEvent{ID: "secret-write", Kind: "Secret", APIVersion: "v1", Name: "db", Namespace: "shop", Timestamp: time.Now().Add(-5 * time.Minute), ClusterContext: k8s.ActiveClusterContext(), Source: timeline.SourceInformer, EventType: timeline.EventTypeUpdate, Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{Path: "data (modified keys)", OldValue: []string{"password"}, NewValue: []string{"password"}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if obj := issuecorrelation.WorkloadObjectFromCache("Rollout", "shop", "roll"); obj == nil {
+	if obj := issuecorrelation.WorkloadObjectFromCache(t.Context(), "Rollout", "shop", "roll"); obj == nil {
 		t.Fatal("Rollout object not resolved")
 	}
 	result := issuecorrelation.Correlate(context.Background(), issuesapi.Issue{Kind: "Rollout", Group: "argoproj.io", Namespace: "shop", Name: "roll"}, correlationOptions(time.Hour), correlationAccess(context.Background()))

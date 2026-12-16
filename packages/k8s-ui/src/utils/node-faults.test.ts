@@ -1,0 +1,28 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { NODE_FAULT_CONDITIONS, getNodeFaultConditionTone } from './node-faults'
+
+const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../pkg/health/testdata/node_faults.json', import.meta.url)), 'utf8'))
+
+describe('node faults shared Go/TS table', () => {
+  it('matches every row of the Go table', () => {
+    expect(NODE_FAULT_CONDITIONS).toEqual(fixture.conditions.map((c: any) => ({ type: c.type, faultStatus: c.faultStatus, level: c.level })))
+  })
+
+  for (const vector of fixture.vectors) {
+    it(vector.name, () => {
+      const faults = vector.node.status.conditions
+        .map((c: any) => ({ type: c.type, tone: getNodeFaultConditionTone(c) }))
+        .filter((c: any) => c.tone === 'fail' || c.tone === 'warning')
+      expect(faults).toEqual(vector.faults.map((f: any) => ({ type: f.type, tone: f.level === 'degraded' ? 'warning' : 'fail' })))
+    })
+  }
+
+  it('reads the non-fault status as healthy and leaves Unknown and unlisted conditions alone', () => {
+    expect(getNodeFaultConditionTone({ type: 'GpuMemWatch', status: 'False' })).toBe('ok')
+    expect(getNodeFaultConditionTone({ type: 'AcceleratedHardwareReady', status: 'True' })).toBe('ok')
+    expect(getNodeFaultConditionTone({ type: 'GpuMemWatch', status: 'Unknown' })).toBeUndefined()
+    expect(getNodeFaultConditionTone({ type: 'SomethingElse', status: 'True' })).toBeUndefined()
+  })
+})

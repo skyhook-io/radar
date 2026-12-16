@@ -143,7 +143,7 @@ func makeConfigMapNode(ns, name string) *topology.Node {
 // denied. Same setup as the existing handleGetResource secrets RBAC tests.
 func TestCanReadNeighborhoodNode_SecretRequiresPerKindRBAC(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	// alice has namespace access to default but NOT per-namespace secrets-get.
@@ -164,7 +164,7 @@ func TestCanReadNeighborhoodNode_SecretRequiresPerKindRBAC(t *testing.T) {
 // must be allowed. Locks down the positive path so the gate isn't blanket-deny.
 func TestCanReadNeighborhoodNode_SecretAllowedWithPerKindRBAC(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("bob", nil, &auth.UserPermissions{
+	s.seedUserPerms("bob", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	perms := s.permCache.Get("bob", nil)
@@ -184,7 +184,7 @@ func TestCanReadNeighborhoodNode_SecretAllowedWithPerKindRBAC(t *testing.T) {
 // gate alone — adding the Secret-specific tightening must not regress that.
 func TestCanReadNeighborhoodNode_ConfigMapStaysOnNamespaceGate(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	// alice has no configmap-specific SAR seeded — namespace access alone
@@ -217,7 +217,7 @@ func TestCanReadNeighborhoodNode_ExactKindsRequirePerKindRBAC(t *testing.T) {
 		}
 		for _, grant := range []bool{false, true} {
 			user := fmt.Sprintf("%s-%v", tc.resource, grant)
-			s.permCache.Set(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+			s.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 			s.permCache.Get(user, nil).SetCanI("get", group, tc.resource, "shop", grant)
 			r := requestWithUser("GET", "/api/ai/neighborhood/replicaset/shop/web", &auth.User{Username: user})
 			if got := s.canReadNeighborhoodNode(r, node); got != grant {
@@ -272,7 +272,7 @@ func TestCanReadNeighborhoodNode_NodeClassDeniedWithoutSAR(t *testing.T) {
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/nodeclass/_/x", &auth.User{Username: "alice"})
 	n := makeNodeClassNode("default-class")
@@ -291,7 +291,7 @@ func TestCanReadNeighborhoodNode_NodeClassAllowedWithProviderSAR(t *testing.T) {
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", true)
 	perms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	s.permCache.Set("bob", nil, perms)
+	s.seedUserPerms("bob", nil, perms)
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/nodeclass/_/x", &auth.User{Username: "bob"})
 	n := makeNodeClassNode("default-class")
@@ -317,7 +317,7 @@ func TestCanReadNeighborhoodNode_NodeClassPerVariantDeniesWrongProvider(t *testi
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", true)
 	perms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	s.permCache.Set("bob", nil, perms)
+	s.seedUserPerms("bob", nil, perms)
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/nodeclass/_/x", &auth.User{Username: "bob"})
 
@@ -358,7 +358,7 @@ func TestCanReadNeighborhoodNode_NodeClassPerVariantDeniesWrongProvider(t *testi
 // and ride on namespace access alone (no per-kind tightening for Knative).
 func TestCanReadNeighborhoodNode_KnativeServiceUsesNamespaceGate(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"prod"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"prod"}})
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/service/prod/api", &auth.User{Username: "alice"})
 	n := makeKnativeServiceNode("prod", "api")
@@ -367,7 +367,7 @@ func TestCanReadNeighborhoodNode_KnativeServiceUsesNamespaceGate(t *testing.T) {
 	}
 
 	// Sanity: user without namespace access → denied.
-	s.permCache.Set("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"staging"}})
+	s.seedUserPerms("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"staging"}})
 	r2 := requestWithUser("GET", "/api/ai/neighborhood/service/prod/api", &auth.User{Username: "carol"})
 	if s.canReadNeighborhoodNode(r2, n) {
 		t.Error("KnativeService allowed for user without namespace access — namespace gate must apply")
@@ -392,7 +392,7 @@ func TestAllowPseudoKindTuples_NodeClass_DefersToExactNode(t *testing.T) {
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/nodeclass/_/x", &auth.User{Username: "alice"})
 	tuples, fallthroughAllow := pseudoKindTuplesForTest("nodeclass", "")
@@ -414,7 +414,7 @@ func TestAllowPseudoKindTuples_NodeClass_AllowedWithProviderSAR(t *testing.T) {
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", true)
 	perms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	perms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	s.permCache.Set("bob", nil, perms)
+	s.seedUserPerms("bob", nil, perms)
 
 	r := requestWithUser("GET", "/api/ai/neighborhood/nodeclass/_/x", &auth.User{Username: "bob"})
 	tuples, fallthroughAllow := pseudoKindTuplesForTest("nodeclass", "")
@@ -429,11 +429,11 @@ func TestAllowPseudoKindTuples_NodePool(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	denyPerms := &auth.UserPermissions{AllowedNamespaces: nil}
 	denyPerms.SetCanI("get", "karpenter.sh", "nodepools", "", false)
-	s.permCache.Set("alice", nil, denyPerms)
+	s.seedUserPerms("alice", nil, denyPerms)
 
 	allowPerms := &auth.UserPermissions{AllowedNamespaces: nil}
 	allowPerms.SetCanI("get", "karpenter.sh", "nodepools", "", true)
-	s.permCache.Set("bob", nil, allowPerms)
+	s.seedUserPerms("bob", nil, allowPerms)
 
 	tuples, fallthroughAllow := pseudoKindTuplesForTest("nodepool", "")
 	if len(tuples) != 1 {
@@ -460,7 +460,7 @@ func TestNeighborhood_NodeClassRootPreflightNotBadRequest(t *testing.T) {
 	denyPerms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
 	denyPerms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	denyPerms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	env.srv.permCache.Set("alice", nil, denyPerms)
+	env.srv.seedUserPerms("alice", nil, denyPerms)
 
 	resp := env.authGet(t, "/api/ai/neighborhood/nodeclass/_/foo", "alice", "")
 	resp.Body.Close()
@@ -477,7 +477,7 @@ func TestNeighborhood_NodeClassRootPreflightNotBadRequest(t *testing.T) {
 	allowPerms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", true)
 	allowPerms.SetCanI("get", "karpenter.azure.com", "aksnodeclasses", "", false)
 	allowPerms.SetCanI("get", "karpenter.k8s.gcp", "gcenodeclasses", "", false)
-	env.srv.permCache.Set("bob", nil, allowPerms)
+	env.srv.seedUserPerms("bob", nil, allowPerms)
 
 	resp2 := env.authGet(t, "/api/ai/neighborhood/nodeclass/_/foo", "bob", "")
 	resp2.Body.Close()
@@ -496,7 +496,7 @@ func TestNeighborhood_NodePoolRootPreflightNotBadRequest(t *testing.T) {
 
 	denyPerms := &auth.UserPermissions{AllowedNamespaces: nil}
 	denyPerms.SetCanI("get", "karpenter.sh", "nodepools", "", false)
-	env.srv.permCache.Set("alice", nil, denyPerms)
+	env.srv.seedUserPerms("alice", nil, denyPerms)
 	resp := env.authGet(t, "/api/ai/neighborhood/nodepool/_/foo", "alice", "")
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusBadRequest {
@@ -508,7 +508,7 @@ func TestNeighborhood_NodePoolRootPreflightNotBadRequest(t *testing.T) {
 
 	allowPerms := &auth.UserPermissions{AllowedNamespaces: nil}
 	allowPerms.SetCanI("get", "karpenter.sh", "nodepools", "", true)
-	env.srv.permCache.Set("bob", nil, allowPerms)
+	env.srv.seedUserPerms("bob", nil, allowPerms)
 	resp2 := env.authGet(t, "/api/ai/neighborhood/nodepool/_/foo", "bob", "")
 	resp2.Body.Close()
 	if resp2.StatusCode == http.StatusBadRequest {
@@ -537,7 +537,7 @@ func TestNeighborhood_SecretRootIncluded(t *testing.T) {
 	// Authorized user: namespace access to default + per-namespace
 	// `get secrets` SAR. Both Allow checks (namespace + per-kind Secret)
 	// must pass.
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	bobPerms := env.srv.permCache.Get("bob", nil)
@@ -553,7 +553,7 @@ func TestNeighborhood_SecretRootIncluded(t *testing.T) {
 	// `get secrets` SAR. Allow rejects the root → empty subgraph → 404.
 	// Existence-hiding preserved: same 404 the IncludeSecrets=false path
 	// produced, but now driven by RBAC instead of topology elision.
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	alicePerms := env.srv.permCache.Get("alice", nil)
@@ -578,7 +578,7 @@ func TestNeighborhood_RoleRootNeedsItsOwnPermissionWithoutDiscovery(t *testing.T
 	var code readreason.Code
 	get := func(user string, grant bool) int {
 		t.Helper()
-		env.srv.permCache.Set(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+		env.srv.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 		env.srv.permCache.Get(user, nil).SetCanI("get", "rbac.authorization.k8s.io", "roles", "shop", grant)
 		resp := env.authGet(t, "/api/ai/neighborhood/role/shop/web-role", user, "")
 		var body struct {
@@ -624,7 +624,7 @@ func TestNeighborhood_UncollectedRootAnswersWithItsReadCode(t *testing.T) {
 	env := newAuthTestServer(t)
 	for _, grant := range []bool{true, false} {
 		user := fmt.Sprintf("secret-reader-%v", grant)
-		env.srv.permCache.Set(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+		env.srv.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 		env.srv.permCache.Get(user, nil).SetCanI("get", "", "secrets", "shop", grant)
 		resp := env.authGet(t, "/api/ai/neighborhood/secret/shop/key", user, "")
 		var body struct {
@@ -691,7 +691,7 @@ func TestNeighborhood_RootKindDeniedToRadarSaysSo(t *testing.T) {
 		t.Run(fmt.Sprintf("watched=%v", tc.watch), func(t *testing.T) {
 			virtualServicesDeniedToRadar(t, tc.watch)
 			env := newAuthTestServer(t)
-			env.srv.permCache.Set("istio-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"bookinfo"}})
+			env.srv.seedUserPerms("istio-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"bookinfo"}})
 			resp := env.authGet(t, "/api/ai/neighborhood/virtualservice/bookinfo/reviews?group=networking.istio.io&hops=2", "istio-reader", "")
 			var body struct {
 				Error     string          `json:"error"`
@@ -743,7 +743,7 @@ func TestNeighborhood_UnwatchedCustomRootStartsItsWatch(t *testing.T) {
 	get := func(t *testing.T) (int, string) {
 		t.Helper()
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+		env.srv.seedUserPerms("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 		resp := env.authGet(t, "/api/ai/neighborhood/widget/shop/w1?group=example.io", "widget-reader", "")
 		defer resp.Body.Close()
 		var body bytes.Buffer
@@ -810,7 +810,7 @@ func TestNeighborhood_UnwatchedRootDuringDiscoveryAnswersWithinTheBound(t *testi
 		t.Fatalf("discovery %s, want it still in progress", cache.GetDiscoveryStatus())
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+	env.srv.seedUserPerms("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 	start := time.Now()
 	resp := env.authGet(t, "/api/ai/neighborhood/widget/shop/w1?group=example.io", "widget-reader", "")
 	elapsed := time.Since(start)
@@ -852,7 +852,7 @@ func TestNeighborhood_StartsEveryUncollectedRootCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+	env.srv.seedUserPerms("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 	resp := env.authGet(t, "/api/ai/neighborhood/widget/shop/w1", "widget-reader", "")
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
@@ -895,7 +895,7 @@ func TestNeighborhood_SlowRootCandidateStartDoesNotStarveAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+	env.srv.seedUserPerms("widget-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
 	resp := env.authGet(t, "/api/ai/neighborhood/widget/shop/w1", "widget-reader", "")
 	resp.Body.Close()
 	if !delayed.Load() {

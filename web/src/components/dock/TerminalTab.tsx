@@ -7,7 +7,9 @@ import { useResource } from '../../api/client'
 import type { PodDebugTarget } from '../resources/PodDebugAction'
 import { MissingShellDebug } from './MissingShellDebug'
 import { PodDebugSession } from './PodDebugSession'
-import { useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
+import { connectionHeaderValue, useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
+
+const connectionClosedNotice = 'This terminal ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). Open the Pod again to start a new terminal.'
 
 interface TerminalTabProps {
   namespace: string
@@ -30,6 +32,7 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
   const base = debugSession?.apiBase ?? openedBase
   const currentConnection = useCurrentConnectionId()
   const sameConnection = currentConnection === connection && getApiBase() === base
+  const connectionClosed = getApiBase() !== base || (!!connection && !!currentConnection && currentConnection !== connection)
   const checkTargets = !!podUID && !shell && !debugSession && containers.length > 1
   const pod = useResource<PodDebugTarget>('pods', namespace, podName, undefined, { enabled: checkTargets && sameConnection && isActive !== false })
   const currentPod = sameConnection && !pod.error && pod.data?.metadata.uid === podUID ? pod.data : undefined
@@ -43,6 +46,10 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
   const createSession = async (container: string, failedPodUID?: string) => {
     const uid = debugSession?.podUID ?? podUID ?? failedPodUID
     if (getApiBase() !== base) throw new Error('The cluster connection changed. Reopen the Pod to start a terminal.')
+    // The server refuses a terminal on a connection that has closed, but a browser
+    // can't read why a WebSocket upgrade failed, so say it here.
+    const current = connectionHeaderValue(base)
+    if (connection && current && current !== connection) throw new Error(connectionClosedNotice)
     return {
       wsUrl: withConnectionParam(getWsUrl(`/pods/${namespace}/${podName}/exec?container=${encodeURIComponent(container)}${uid ? `&uid=${encodeURIComponent(uid)}` : ''}${shell ? `&shell=${encodeURIComponent(shell)}` : ''}`), connection),
     }
@@ -64,6 +71,8 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
         <MissingShellDebug key={JSON.stringify([uid,target])} namespace={namespace} name={podName} target={target} uid={uid} connection={connection} base={base} podDetailsLink={podDetailsLink} />}
       note={note}
       command={shell}
+      endedNotice={connectionClosed ? connectionClosedNotice : undefined}
+      onClose={onLeaveTerminal}
     />
   )
   return debugSession ? <PodDebugSession namespace={namespace} podName={podName} containerName={containerName} session={debugSession} isActive={isActive} podDetailsLink={podDetailsLink}>

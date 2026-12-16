@@ -98,7 +98,7 @@ func aliceTraefik(t *testing.T, secrets bool) *authTestEnv {
 	allow(perms, "traefik.io", "middlewares", "", false)
 	allow(perms, "traefik.io", "middlewares", "shop", true)
 	allow(perms, "", "secrets", "shop", secrets)
-	env.srv.permCache.Set("alice", nil, perms)
+	env.srv.seedUserPerms("alice", nil, perms)
 	return env
 }
 

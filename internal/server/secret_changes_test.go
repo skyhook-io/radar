@@ -35,8 +35,8 @@ func TestIssuesSecretPreviousValueRequiresPodRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: prev.Context})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prev) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: prev.Context})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prev) })
 	timeline.ResetStore()
 	t.Cleanup(func() {
 		timeline.ResetStore()
@@ -56,7 +56,7 @@ func TestIssuesSecretPreviousValueRequiresPodRead(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
 	perms.SetCanI("list", "", "secrets", "shop", true)
-	s.permCache.Set("secret-reader", nil, perms)
+	s.seedUserPerms("secret-reader", nil, perms)
 	if viewer := s.recentChangeViewer(context.Background()); viewer.CanReadPods != nil || viewer.CanReadConsumer != nil {
 		t.Fatal("auth-off viewer must be unrestricted")
 	}

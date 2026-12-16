@@ -218,7 +218,7 @@ export function CNPGClusterSummary({
       )}
       {top && rest > 0 && !problemsLink && (
         <Collapse open={showRest} id={restDisclosure.panelId}>
-          <div className="mb-4 rounded-lg border border-theme-border bg-theme-base p-3">
+          <div className="mb-4 rounded-lg border border-theme-border bg-theme-well p-3">
             <ProblemList rootKind="Cluster" problems={row.problems.slice(1).map(cnpgProblemForPresentation)} onNavigate={onNavigate} />
           </div>
         </Collapse>

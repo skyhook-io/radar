@@ -133,7 +133,7 @@ func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input d
 		namespaced bool
 	}
 	r, err := waitStep(ctx, func() (resolved, error) {
-		gvr, namespaced, err := resolveMutationGVR(kind, group)
+		gvr, namespaced, err := resolveMutationGVR(ctx, kind, group)
 		return resolved{gvr, namespaced}, err
 	})
 	if err != nil {

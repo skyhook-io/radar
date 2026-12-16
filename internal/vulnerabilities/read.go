@@ -16,9 +16,11 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/internal/vulnintel"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
@@ -64,18 +66,34 @@ type Request struct {
 	// Without RouteCeiling they are read in Namespaces.
 	RouteNamespaces []string
 	RouteCeiling    bool
-	View            View
-	Filter          Filter
+	// OwnerAccess is what of the ownership caches the caller may read, for
+	// each workload's owner (nil allows all).
+	OwnerAccess func(*ownership.Catalog) ownership.Access
+	View        View
+	Filter      Filter
 	// Export lists everything: no row or per-row list caps, and gaps name
 	// every namespace. MaxFindings still applies. The Response then carries
 	// what WriteCSV needs.
 	Export bool
+	// Intel is the exploit-intelligence feeds to carry. Nil reads the
+	// process's feeds (IntelSnapshot) once the cluster is known to serve
+	// the report kind, so a cluster without Trivy Operator never asks Radar
+	// Cloud for them.
+	Intel *vulnintel.Snapshot
+}
+
+// intelOf is the feeds' state for the wire.
+func intelOf(snap *vulnintel.Snapshot) *Intel {
+	if snap == nil {
+		return nil
+	}
+	return &Intel{KEV: snap.KEVStatus, EPSS: snap.EPSSStatus}
 }
 
 // Served is whether the connected cluster serves the report kind the rollup
 // reads: false without Trivy Operator, or before discovery has run.
-func Served() bool {
-	discovery := k8s.GetResourceDiscovery()
+func Served(ctx context.Context) bool {
+	discovery := k8s.BoundOrCurrent(ctx).Discovery()
 	if discovery == nil {
 		return false
 	}
@@ -86,7 +104,8 @@ func Served() bool {
 // Read rolls up the reports the caller may read, joined with what runs in
 // those namespaces.
 func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response, error) {
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(ctx)
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return Response{}, ErrNotReady
 	}
@@ -94,7 +113,13 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	if !ok {
 		return Response{}, ErrNotInstalled
 	}
-	dynamic := k8s.GetDynamicResourceCache()
+	if req.Intel == nil {
+		req.Intel = IntelSnapshot(ctx)
+	}
+	if req.Filter.KEVOnly && (req.Intel == nil || req.Intel.KEV == nil) {
+		return Response{}, kevMissing(req.Intel)
+	}
+	dynamic := conn.DynamicResourceCache()
 	if dynamic == nil || cache == nil {
 		return Response{}, ErrNotReady
 	}
@@ -355,11 +380,16 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	exposureGaps = append(exposureGaps, exposure.gaps()...)
 	// Every namespace named, before a list read caps them: a row's exposure
 	// is unknown only where a gap covers its namespace.
-	resp, err := buildWithExposure(ctx, items, targets, req.View, req.Filter, req.Export, &Exposure{Gaps: slices.Clone(exposureGaps)})
+	resp, err := buildWithIntel(ctx, items, targets, req.View, req.Filter, req.Export, &Exposure{Gaps: slices.Clone(exposureGaps)}, req.Intel)
 	if err != nil {
 		return Response{}, err
 	}
-	if cache != k8s.GetResourceCache() || dynamic != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery() {
+	owners, info, err := resolveOwners(ctx, cache, ownedWorkloads(&resp), req.OwnerAccess, TeamLabel)
+	if err != nil {
+		return Response{}, err
+	}
+	resp.Owners, resp.Ownership = owners, &info
+	if cache != conn.ResourceCache() || dynamic != conn.DynamicResourceCache() || discovery != conn.Discovery() {
 		return Response{}, ErrConnectionChanged
 	}
 	// Gaps are built with every namespace named; a list read caps them.
@@ -377,6 +407,7 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 		}
 	}
 	resp.Exposure = &Exposure{Gaps: exposureGaps, Unchecked: routes.unchecked}
+	resp.Intel = intelOf(req.Intel)
 	resp.Coverage.Gaps = append([]resourceapi.Gap{}, gaps...)
 	c := resp.Coverage
 	resp.Coverage.Complete = len(gaps) == 0 && !c.Truncated && c.RowsOmitted == 0 && c.CleanOmitted == 0 && c.UnscannedOmitted == 0
@@ -620,6 +651,7 @@ func empty(req Request, g resourceapi.Gap) Response {
 	}
 	resp, _ := build(context.Background(), nil, nil, req.View, Filter{}, req.Export)
 	resp.Coverage = Coverage{Gaps: []resourceapi.Gap{g}}
+	resp.Intel = intelOf(req.Intel)
 	return resp
 }
 

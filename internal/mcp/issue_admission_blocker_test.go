@@ -563,6 +563,8 @@ func TestAdmissionBlocker_WebhookOneKindReadable(t *testing.T) {
 		ctx := withClusterAdmin(t, user)
 		perms := getPermCache().Get(user, nil)
 		perms.SetCanI("list", "apps", "deployments", "shop", true)
+		perms.SetCanI("get", "", "pods", "shop", true)
+		perms.SetCanI("get", "apps", "replicasets", "shop", true)
 		perms.SetCanI("list", "admissionregistration.k8s.io", "validatingwebhookconfigurations", "", validating)
 		perms.SetCanI("list", "admissionregistration.k8s.io", "mutatingwebhookconfigurations", "", mutating)
 		message := `Error creating: admission webhook "deny-root.policy.example.com" denied the request: runAsNonRoot is required`

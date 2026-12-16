@@ -51,7 +51,7 @@ func (s *Server) handleVeleroSchedulePause(paused bool) http.HandlerFunc {
 		}
 		namespace := chi.URLParam(r, "namespace")
 		name := chi.URLParam(r, "name")
-		if s.refuseOutsideVeleroPin(w, namespace) {
+		if s.refuseOutsideVeleroPin(w, r, namespace) {
 			return
 		}
 		var req VeleroSchedulePauseRequest

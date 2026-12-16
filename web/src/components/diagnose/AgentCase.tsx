@@ -133,7 +133,7 @@ function renderClaim(claim: string) {
     i % 2 === 1 && i < parts.length - 1 ? (
       <code
         key={i}
-        className="inline-code rounded border border-theme-border/60 bg-theme-base px-1 py-px font-mono text-[11px] font-normal text-theme-text-primary"
+        className="inline-code rounded border border-theme-border/60 bg-theme-well px-1 py-px font-mono text-[11px] font-normal text-theme-text-primary"
       >
         {part}
       </code>

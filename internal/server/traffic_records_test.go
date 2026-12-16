@@ -132,7 +132,7 @@ func TestTrafficFlowsPayloadByPod(t *testing.T) {
 
 func TestVisibleFlowsWithholdsServicePortsFromUnreadableNamespaces(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"a"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"a"}})
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "alice"}))
 	pod := func(ns, name string) traffic.Endpoint {
@@ -162,7 +162,7 @@ func TestVisibleFlowsWithholdsServicePortsFromUnreadableNamespaces(t *testing.T)
 // it would find none, and a guessed port would confirm the hidden one.
 func TestVisibleFlowsMatchesTheWithheldPort(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"a"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"a"}})
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "alice"}))
 	flows := []traffic.Flow{{

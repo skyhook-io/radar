@@ -133,7 +133,7 @@ func TestRewriteEveryAggregationKeepsForcedLabels(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Rewrite(%q): %v", q, err)
 		}
-		expr, err := parser.ParseExpr(out)
+		expr, err := promqlParser.ParseExpr(out)
 		if err != nil {
 			t.Fatal(err)
 		}

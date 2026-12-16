@@ -239,6 +239,13 @@ func TestScanDeprecatedAPIRequests(t *testing.T) {
 	if !slices.Contains(check.References, cloudMetricsPermissionReference) {
 		t.Fatal("forbidden metrics should include the permission reference")
 	}
+
+	input.DeprecatedAPIMetricsFailure = APIMetricsRadarCeiling
+	got, _ = Scan(input, "1.35", "1.36")
+	check = checkByID(t, got, "deprecated-api-requests")
+	if check.Status != CheckUnknown || !strings.HasPrefix(check.Caveat, "Not enabled for Radar on this cluster") || strings.Contains(check.Caveat, "Grant") || !strings.Contains(check.Caveat, "read includes") {
+		t.Fatalf("a ceiling refusal should name Radar's limit, not the user's access: %+v", check)
+	}
 }
 
 func TestScanScopedNamespaceDoesNotClaimClusterWideCoverage(t *testing.T) {
@@ -578,8 +585,33 @@ func TestScanCoverageAndVerdictPrecedence(t *testing.T) {
 		}},
 	}}
 	got, _ = Scan(complete137, "1.36", "1.37")
-	if got.Verdict != VerdictReview || got.ReviewedThrough != "1.37" {
+	if got.Verdict != VerdictReview || got.ReviewedThrough != "1.38" {
 		t.Fatalf("reviewed 1.37 target should surface the manual cAdvisor review with otherwise clean evidence: %+v", got)
+	}
+
+	complete138 := completeInput()
+	complete138.Nodes = []*corev1.Node{readyNode("node-a", "v1.37.2")}
+	complete138.Pods = []*corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "control-plane-node-a", Namespace: "kube-system", Annotations: map[string]string{corev1.MirrorPodAnnotationKey: "mirror"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{
+			{Name: "kube-apiserver"},
+			{Name: "kube-controller-manager"},
+			{Name: "kube-scheduler"},
+		}},
+	}}
+	complete138.DaemonSets = []*appsv1.DaemonSet{{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-proxy", Namespace: "kube-system"},
+		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "kube-proxy", Image: "registry.k8s.io/kube-proxy:v1.37.2", Args: []string{"--proxy-mode=nftables"}}},
+		}}},
+	}}
+	got, _ = Scan(complete138, "1.37", "1.38")
+	if got.Verdict != VerdictNoKnownBlockers || got.ReviewedThrough != "1.38" {
+		t.Fatalf("reviewed 1.38 target with clean evidence = %+v, want no_known_blockers", got)
+	}
+	got, _ = Scan(complete138, "1.38", "1.39")
+	if got.Verdict != VerdictUnknown {
+		t.Fatalf("unreviewed 1.39 target should return unknown verdict, got %+v", got)
 	}
 }
 
@@ -773,4 +805,44 @@ func TestEffectiveTargetNormalizesEquivalentSpellings(t *testing.T) {
 	if _, err := EffectiveTarget("bogus", "1.34"); err == nil {
 		t.Fatal("EffectiveTarget accepted an unparseable current version")
 	}
+}
+
+// A Helm read Radar's ceiling refused names the grant; other failures keep
+// their caveat.
+func TestManifestCoverageNamesRadarsCeiling(t *testing.T) {
+	input := completeInput()
+	input.ManifestResources = nil
+	input.SourceObjects = []metav1.Object{}
+	input.HelmRadarCeiling = true
+	check := checkByID(t, scan(t, input), "manifest-api-compatibility")
+	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "Not enabled for Radar on this cluster: needs secrets in each Helm release's namespace") || !strings.Contains(check.Caveat, "Only kubectl last-applied configuration was inspected") || strings.Contains(check.Caveat, "were unavailable") {
+		t.Fatalf("cluster-wide refusal = %+v", check)
+	}
+
+	input = completeInput()
+	input.ManifestResources = []ManifestResource{}
+	input.HelmUnavailableNamespaces = []string{"payments", "shop", "web"}
+	input.HelmRadarCeiling = true
+	input.HelmRadarCeilingNamespaces = []string{"payments", "shop"}
+	check = checkByID(t, scan(t, input), "manifest-api-compatibility")
+	if !strings.Contains(check.Caveat, "needs secrets in payments, shop, so stored Helm release manifests weren't inspected there") || !strings.Contains(check.Caveat, "could not be read in: web.") {
+		t.Fatalf("per-namespace refusal = %q", check.Caveat)
+	}
+
+	input = completeInput()
+	input.ManifestResources = nil
+	input.SourceObjects = []metav1.Object{}
+	check = checkByID(t, scan(t, input), "manifest-api-compatibility")
+	if !strings.Contains(check.Caveat, "Stored Helm release manifests were unavailable; only kubectl last-applied configuration was inspected.") || strings.Contains(check.Caveat, "Not enabled for Radar") {
+		t.Fatalf("plain failure = %q", check.Caveat)
+	}
+}
+
+func scan(t *testing.T, input *Input) *ScanResults {
+	t.Helper()
+	got, err := Scan(input, "1.35", "1.36")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }

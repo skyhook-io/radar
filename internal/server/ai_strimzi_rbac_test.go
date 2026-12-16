@@ -66,7 +66,7 @@ func TestAIResourceContextStrimziSeparatesOwnerAndIssueReadGrants(t *testing.T) 
 			for _, r := range resources {
 				perms.SetCanI("get", r.Group, r.Name, "app", r.Name != denied)
 			}
-			env.srv.permCache.Set("reader", nil, perms)
+			env.srv.seedUserPerms("reader", nil, perms)
 			req := httptest.NewRequest("GET", "/api/ai/resources/pods/app/worker", nil)
 			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "reader"}))
 			got := env.srv.buildAIResourceContext(req, pod, "Pod", "app", "worker").RelatedFindings

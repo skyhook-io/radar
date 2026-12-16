@@ -22,6 +22,9 @@ type restConfigGetter struct {
 	config    *rest.Config
 	namespace string
 	user      *pkgauth.User
+	// bindRefusals ties the user's requests to the serving request's record
+	// of Radar's refusals: Helm sends them without that request's context.
+	bindRefusals func(*rest.Config) *rest.Config
 
 	mu        sync.Mutex
 	discovery discovery.CachedDiscoveryInterface
@@ -48,7 +51,11 @@ func (g *restConfigGetter) ToRESTConfig() (*rest.Config, error) {
 		return nil, fmt.Errorf("no in-cluster rest config available")
 	}
 	if g.user != nil {
-		return k8s.UserRESTConfig(g.config, g.user), nil
+		cfg := k8s.UserRESTConfig(g.config, g.user)
+		if g.bindRefusals != nil {
+			cfg = g.bindRefusals(cfg)
+		}
+		return cfg, nil
 	}
 	return rest.CopyConfig(g.config), nil
 }

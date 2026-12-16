@@ -178,7 +178,7 @@ func TestGitOpsDestinationGVRUsesExactGroup(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind+"/"+tc.group, func(t *testing.T) {
-			gvr, err := gitOpsDestinationGVR(tc.kind, tc.group)
+			gvr, err := gitOpsDestinationGVR(k8s.ServedGVR, tc.kind, tc.group)
 			if tc.wantGroup == "" {
 				if err == nil {
 					t.Fatalf("resolved foreign identity to %+v", gvr)
@@ -194,8 +194,8 @@ func TestGitOpsDestinationGVRUsesExactGroup(t *testing.T) {
 
 func TestGitOpsDestinationRejectsForeignGroupBeforeClientLookup(t *testing.T) {
 	previous := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(previous) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(previous) })
 
 	for _, identity := range []struct{ kind, group string }{
 		{"applications", "app.k8s.io"},

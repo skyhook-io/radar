@@ -1,4 +1,4 @@
-import { useOpenCostSummary, usePrometheusStatus, type useArgoStatus } from '../../api/client'
+import { useMetricsRelayChecking, useOpenCostSummary, usePrometheusStatus, type useArgoStatus } from '../../api/client'
 import { costIntegrationUnavailableMessage, costSourceLabel } from '../cost/source'
 import { describeLokiLabels, useLokiStatus } from '../../api/loki'
 import { metricsSourceLine, sourceNote } from './openobserveStatus'
@@ -16,10 +16,11 @@ export function LocalIntegrationStatus({ kind, profile, argo, busy, changedAt }:
   const prom = usePrometheusStatus(kind === 'metrics')
   const cost = useOpenCostSummary(kind === 'cost')
   const loki = useLokiStatus(kind === 'loki')
+  const metricsChecking = useMetricsRelayChecking()
   const query = kind === 'metrics' ? prom : kind === 'cost' ? cost : kind === 'loki' ? loki : argo
   // Background polls keep the last status; only the first load, or a result
   // older than the latest saved integration change, reads as "Checking…".
-  const checking = busy || query.isPlaceholderData || (query.isFetching && !query.data) ||
+  const checking = busy || (kind === 'metrics' && metricsChecking) || query.isPlaceholderData || (query.isFetching && !query.data) ||
     Math.max(query.dataUpdatedAt, query.errorUpdatedAt) < changedAt
   let status = 'Checking…'
   let detail: string | undefined

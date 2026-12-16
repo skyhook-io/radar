@@ -1,6 +1,7 @@
 suite: Radar Cloud Owner access
 templates:
   - cloud-rbac-integration-write.yaml
+  - validate.yaml
 set:
   cloud.enabled: true
   cloud.token: dummy
@@ -8,6 +9,8 @@ set:
   cloud.clusterName: test
 tests:
   - it: grants the standard capabilities to separate dedicated groups
+    templates:
+      - cloud-rbac-integration-write.yaml
     asserts:
       - hasDocuments:
           count: 6
@@ -62,50 +65,31 @@ tests:
           path: subjects[0].name
           value: radar:owner-access:velero
         documentIndex: 5
-  - it: provisions backup-data access and deletion only with separate approvals
-    set:
-      cloud.defaultRbac.integrationWrite.velero-download.owner: true
-      cloud.defaultRbac.integrationWrite.velero-delete.owner: true
-    asserts:
-      - hasDocuments:
-          count: 10
-      - equal:
-          path: rules
-          value:
-            - apiGroups: [velero.io]
-              resources: [deletebackuprequests]
-              verbs: [list, create]
-        documentIndex: 6
-      - equal:
-          path: subjects[0].name
-          value: radar:owner-access:velero-delete
-        documentIndex: 7
-      - equal:
-          path: rules
-          value:
-            - apiGroups: [velero.io]
-              resources: [downloadrequests]
-              verbs: [create, get, delete]
-        documentIndex: 8
-      - equal:
-          path: subjects[0].name
-          value: radar:owner-access:velero-download
-        documentIndex: 9
-  - it: download approval does not provision deletion
+  - it: opts in to backup data without granting stored backup deletion
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
     asserts:
       - hasDocuments:
           count: 8
       - equal:
+          path: rules
+          value:
+            - apiGroups: [velero.io]
+              resources: [downloadrequests]
+              verbs: [create, get, delete]
+        documentIndex: 6
+      - equal:
           path: subjects[0].name
           value: radar:owner-access:velero-download
         documentIndex: 7
   - it: namespace scoping uses RoleBindings and omits all Velero grants
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       rbac.namespaces: [apps, databases]
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
-      cloud.defaultRbac.integrationWrite.velero-delete.owner: true
     asserts:
       - hasDocuments:
           count: 6
@@ -128,10 +112,11 @@ tests:
           value: radar:owner-access:cnpg
         documentIndex: 4
   - it: custom owner roles get Argo CD by default and omit all Velero grants
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.ownerClusterRole: custom-operator
       cloud.defaultRbac.integrationWrite.velero-download.owner: true
-      cloud.defaultRbac.integrationWrite.velero-delete.owner: true
     asserts:
       - hasDocuments:
           count: 2
@@ -140,6 +125,8 @@ tests:
           value: radar:owner-access:argocd
         documentIndex: 1
   - it: each approval can be disabled explicitly
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.integrationWrite.argocd.owner: false
     asserts:
@@ -150,36 +137,40 @@ tests:
           value: radar:owner-access:cnpg
         documentIndex: 1
   - it: an omitted map uses cluster approval defaults
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.integrationWrite: null
     asserts:
       - hasDocuments:
           count: 6
   - it: respects customer-managed Kubernetes roles
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.create: false
     asserts:
       - hasDocuments:
           count: 0
   - it: omits grants when the owner tier is disabled
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.owner: false
     asserts:
       - hasDocuments:
           count: 0
   - it: omits grants outside Radar Cloud
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.enabled: false
     asserts:
       - hasDocuments:
           count: 0
-  - it: omits grants when chart RBAC is disabled
-    set:
-      rbac.create: false
-    asserts:
-      - hasDocuments:
-          count: 0
   - it: honors collection controls
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       rbac.crdGroups.argo: false
       rbac.crdGroups.cloudnativePg: false
@@ -188,6 +179,8 @@ tests:
       - hasDocuments:
           count: 0
   - it: rejects unsupported grant IDs
+    templates:
+      - cloud-rbac-integration-write.yaml
     set:
       cloud.defaultRbac.integrationWrite.flux.owner: true
     asserts:

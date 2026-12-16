@@ -13,7 +13,7 @@ import (
 // container's lines and whole-pod lines are kept (Truncated still describes
 // the whole read). Each line's container comes from the alias its stream
 // carries.
-func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container string, w Window, limit int) (Lines, error) {
+func (c *Client) ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container string, w Window, limit int) (Lines, error) {
 	if reason := l.HistoryReason(); reason != "" {
 		return Lines{}, errors.New(reason)
 	}
@@ -29,7 +29,7 @@ func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container stri
 	if err != nil {
 		return Lines{}, err
 	}
-	series, err := seriesIn(ctx, []string{whole}, w)
+	series, err := c.seriesIn(ctx, []string{whole}, w)
 	if err != nil {
 		return Lines{}, err
 	}
@@ -58,7 +58,7 @@ func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container stri
 		}
 		return ""
 	}
-	lines, err := queryRange(ctx, l, containerOf, selector, w, limit)
+	lines, err := c.queryRange(ctx, l, containerOf, selector, w, limit)
 	if err != nil {
 		return Lines{}, err
 	}

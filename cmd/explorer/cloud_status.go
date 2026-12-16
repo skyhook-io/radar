@@ -266,12 +266,12 @@ func printCloudStatusWithStyle(out io.Writer, target cloudinstall.RadarTarget, s
 	}
 	if runtime.UsesEnrollment() {
 		if runtime.HubURL != "" {
-			fmt.Fprintf(out, "Hub: %s (joins with an enrollment key)\n", runtime.HubURL)
+			fmt.Fprintf(out, "Hub: %s (joins with an enrollment key)\n", cloud.HostOf(runtime.HubURL))
 		} else if runtime.HubURLUnresolved {
 			fmt.Fprintln(out, "Hub: configured from a referenced value (value not inspected)")
 		}
 	} else if runtime.CloudURL != "" {
-		fmt.Fprintf(out, "Hub: %s\n", runtime.CloudURL)
+		fmt.Fprintf(out, "Hub: %s\n", cloud.HostOf(runtime.CloudURL))
 	} else if runtime.CloudURLUnresolved {
 		fmt.Fprintln(out, "Hub: configured from a referenced value (value not inspected)")
 	}

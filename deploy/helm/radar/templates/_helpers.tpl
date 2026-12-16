@@ -78,8 +78,8 @@ NOTES.txt (the URL printed after install).
 {{- if .Values.audit -}}
 {{- $_ := set $settings "audit" .Values.audit -}}
 {{- end -}}
-{{- if .Values.helm.ociSources -}}
-{{- $_ := set $settings "helmOciSources" .Values.helm.ociSources -}}
+{{- with dig "ociSources" nil (.Values.helm | default dict) -}}
+{{- $_ := set $settings "helmOciSources" . -}}
 {{- end -}}
 {{- $settings | toPrettyJson -}}
 {{- end -}}
@@ -101,6 +101,32 @@ false
 {{- end -}}
 
 {{/*
+Whether rbac.secretAccess=none keeps every Secret grant away from Radar's own
+identities. An absent value means auto, so a `--reuse-values` upgrade from a
+release that predates the key renders as before.
+*/}}
+{{- define "radar.secretAccessNone" -}}
+{{- if eq (toString .Values.rbac.secretAccess) "none" -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether this chart grants Radar's own identities no Secret read:
+rbac.secretAccess none or manual. Under manual a cluster admin grants it
+outside the chart, and Radar reads Secrets wherever that allows.
+*/}}
+{{- define "radar.secretAccessRestricted" -}}
+{{- if has (toString .Values.rbac.secretAccess) (list "none" "manual") -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether the default read grant for automatic Diagnose (radar:ai:reader) renders.
 An absent value means OFF, as with radar.cloudSystemRbac: a
 `--reuse-values` upgrade from a release that predates the key never gains a
@@ -112,6 +138,14 @@ true
 {{- else -}}
 false
 {{- end -}}
+{{- end -}}
+
+{{/*
+Whether rbac.helm is on. Only the boolean true counts: a string "false" that
+skipped schema validation is truthy to Go templates and would grant writes.
+*/}}
+{{- define "radar.helmEnabled" -}}
+{{- and (kindIs "bool" .Values.rbac.helm) .Values.rbac.helm -}}
 {{- end -}}
 
 {{/*

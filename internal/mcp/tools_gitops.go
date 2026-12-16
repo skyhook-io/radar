@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
@@ -56,8 +57,12 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 
 	switch tool {
 	case "argocd":
-		switch action {
-		case "sync":
+		actionID, ok := argoCDActionIDs[action]
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown ArgoCD action %q: must be sync, refresh, terminate, rollback, suspend, or resume", action)
+		}
+		switch actionID {
+		case resourceactions.ActionArgoAppSync:
 			result, err = gitops.SyncArgoApp(ctx, dynClient, input.Namespace, input.Name, gitops.ArgoSyncOptions{
 				Revision:    input.Revision,
 				Prune:       input.Prune,
@@ -66,11 +71,11 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 				ApplyOnly:   input.ApplyOnly,
 				SyncOptions: input.SyncOptions,
 			})
-		case "refresh":
+		case resourceactions.ActionArgoAppRefresh:
 			result, err = gitops.RefreshArgoApp(ctx, dynClient, input.Namespace, input.Name, "normal")
-		case "terminate":
+		case resourceactions.ActionArgoAppTerminate:
 			result, err = gitops.TerminateArgoSync(ctx, dynClient, input.Namespace, input.Name)
-		case "rollback":
+		case resourceactions.ActionArgoAppRollback:
 			if input.HistoryID == nil || *input.HistoryID < 0 {
 				return nil, nil, fmt.Errorf("rollback requires history_id (non-negative integer from Application status.history[].id)")
 			}
@@ -79,12 +84,10 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 				Prune:  input.Prune,
 				DryRun: input.DryRun,
 			})
-		case "suspend":
+		case resourceactions.ActionArgoAppSuspend:
 			result, err = gitops.SetArgoAutoSync(ctx, dynClient, input.Namespace, input.Name, false)
-		case "resume":
+		case resourceactions.ActionArgoAppResume:
 			result, err = gitops.SetArgoAutoSync(ctx, dynClient, input.Namespace, input.Name, true)
-		default:
-			return nil, nil, fmt.Errorf("unknown ArgoCD action %q: must be sync, refresh, terminate, rollback, suspend, or resume", action)
 		}
 
 	case "fluxcd":

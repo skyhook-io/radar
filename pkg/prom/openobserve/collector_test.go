@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/prometheus/prometheus/promql/parser"
 )
 
 const uidA = "80fe77fa-9593-40e9-ad9c-9c3689666f11"
@@ -72,7 +70,7 @@ func TestCollectorTranslatesRadarQueries(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("Rewrite(%q)\n got  %s\n want %s", tc.in, got, tc.want)
 			}
-			if _, err := parser.ParseExpr(got); err != nil {
+			if _, err := promqlParser.ParseExpr(got); err != nil {
 				t.Fatalf("output does not parse: %v", err)
 			}
 			assertEverySelectorScoped(t, got, "k8s_cluster", "cluster1")

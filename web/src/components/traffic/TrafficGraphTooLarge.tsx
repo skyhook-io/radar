@@ -25,6 +25,7 @@ interface TrafficGraphTooLargeProps {
   endpoints: EndpointSummary[]
   onFocus: (focus: TrafficFocus) => void
   isRateBased: boolean
+  hasVolumeCounts?: boolean
   overlayContainer?: HTMLElement | null
   flows: AggregatedFlow[]
   selection: TrafficGraphSelection | null
@@ -87,7 +88,7 @@ export function TrafficGraphTooLarge(props: TrafficGraphTooLargeProps) {
                     Narrow to a namespace <ChevronDown className="h-3.5 w-3.5" />
                   </button>
                   {pickerOpen && (
-                    <div className="absolute left-0 top-full z-50 mt-1 w-80 rounded-lg border border-theme-border bg-theme-surface p-2 shadow-theme-lg">
+                    <div className="absolute left-0 top-full z-50 mt-1 w-80 rounded-lg border border-theme-border bg-theme-raised p-2 shadow-theme-lg">
                       <LargeClusterNamespacePicker
                         namespaces={namespaces}
                         ranked
@@ -139,6 +140,7 @@ export function TrafficGraphTooLarge(props: TrafficGraphTooLargeProps) {
         <TrafficConnectionsTable
           flows={props.flows}
           isRateBased={isRateBased}
+          hasVolumeCounts={props.hasVolumeCounts}
           selection={props.selection}
           onSelect={props.onSelect}
           onFocus={onFocus}

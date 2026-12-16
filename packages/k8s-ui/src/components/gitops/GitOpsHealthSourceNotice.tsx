@@ -77,6 +77,7 @@ export function GitOpsHealthSourceNotice({
   remoteDestinationHint,
   onOpenSettings,
   settingsNote,
+  compact = false,
 }: {
   summary: HealthSourceNoticeSummary | undefined
   // Decides between the two appTree sentences: with a Radar-sourced
@@ -97,6 +98,7 @@ export function GitOpsHealthSourceNotice({
   // Host context shown before the settings link, such as settings that can
   // be copied for this cluster.
   settingsNote?: string
+  compact?: boolean
 }) {
   const kind = healthSourceNoticeKind(summary)
   if (!kind) return null
@@ -142,7 +144,9 @@ export function GitOpsHealthSourceNotice({
               </>
             ) : (
               <>
-                {radarFinding ? APP_TREE_HEALTH_NOTICE : APP_TREE_NO_FINDINGS_NOTICE}
+                {radarFinding
+                  ? compact ? 'Argo CD omitted per-resource health. “Found by Radar” marks issues detected from the live resources.' : APP_TREE_HEALTH_NOTICE
+                  : APP_TREE_NO_FINDINGS_NOTICE}
                 {!radarFinding && (
                   <>
                     {' '}

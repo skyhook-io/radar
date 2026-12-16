@@ -5,7 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HelmInventory, ObservedHelmRelease } from '../../types'
-import { ApiError, isHelmReleaseReadDenied } from '../../api/client'
+import { ApiError, fetchJSON, isHelmReleaseNotCollected, isHelmReleaseReadDenied } from '../../api/client'
+import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 import { compareRows, HelmView } from './HelmView'
 import { ObservedHelmNotice } from './ObservedHelmNotice'
 
@@ -52,12 +53,18 @@ function denied(rows: ObservedHelmRelease[]): HelmInventory {
   return { releases: [], observed: rows, storageDenied: { count: 2, names: ['team-a', 'team-b'] }, objectCoverage: { status: 'complete', gaps: [] } }
 }
 
-function renderView(state: Partial<typeof inventoryState.current>) {
+// /api/helm/inventory when Radar runs with --secret-access=none and reads as
+// itself: no rows from Helm, every namespace unread, and the reason.
+function notCollected(rows: ObservedHelmRelease[]): HelmInventory {
+  return { releases: [], observed: rows, storageDenied: { extent: 'all' }, storageNotCollected: true, objectCoverage: { status: 'complete', gaps: [] } }
+}
+
+function renderView(state: Partial<typeof inventoryState.current>, onReleaseClick?: Parameters<typeof HelmView>[0]['onReleaseClick']) {
   inventoryState.current = { data: undefined, isPending: false, error: null, ...state }
   return mount(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <HelmView namespaces={[]} />
+        <HelmView namespaces={[]} onReleaseClick={onReleaseClick} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -226,6 +233,58 @@ describe('ObservedHelmNotice', () => {
   it('adds what the object read itself did not reach', () => {
     const inventory: HelmInventory = { ...denied([]), objectCoverage: { status: 'partial', gaps: [{ code: 'kind_sync_pending', action: 'retry' }] } }
     expect(mount(<ObservedHelmNotice inventory={inventory} />).textContent).toContain('Some objects weren’t read (still loading)')
+  })
+})
+
+describe('Helm list when Radar does not collect Secrets', () => {
+  it('says Secrets are not collected instead of how to get access', () => {
+    const container = renderView({ data: notCollected([observed]) })
+    const callout = container.querySelector(`section[aria-label="${SECRETS_NOT_COLLECTED_TITLE}"]`)
+    expect(callout).not.toBeNull()
+    expect(callout!.textContent).toContain(SECRETS_NOT_COLLECTED_BODY)
+    expect(callout!.textContent).toContain('this list comes from labels and annotations on deployed objects')
+    expect(callout!.textContent).not.toContain('How to get the full view')
+    expect(callout!.textContent).not.toContain('Radar can’t read Helm’s release Secrets')
+    expect(row(container, 'api')).toContain('api-1.2.3')
+  })
+
+  it('opens a row as not collected', () => {
+    const onReleaseClick = vi.fn()
+    const container = renderView({ data: notCollected([observed]) }, onReleaseClick)
+    act(() => (container.querySelector('tbody tr') as HTMLElement).click())
+    expect(onReleaseClick).toHaveBeenCalledWith('team-b', 'api', undefined, true, true)
+  })
+
+  it('keeps the access wording for a denied caller', () => {
+    const onReleaseClick = vi.fn()
+    const container = renderView({ data: denied([observed]) }, onReleaseClick)
+    expect(container.textContent).toContain('How to get the full view')
+    expect(container.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+    act(() => (container.querySelector('tbody tr') as HTMLElement).click())
+    expect(onReleaseClick).toHaveBeenCalledWith('team-b', 'api', undefined, true, false)
+  })
+})
+
+describe('isHelmReleaseNotCollected', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const respond = (status: number, body: unknown) =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })))
+  const readError = () => fetchJSON('/helm/releases/apps/api').then(() => undefined, (error: unknown) => error)
+
+  it('matches the answer Radar sends when it does not collect Secrets', async () => {
+    respond(503, {
+      error: "failed to get release: Radar doesn't collect Secrets on this cluster: a cluster admin turned off its access to Secrets (rbac.secretAccess: none)",
+      error_code: 'radar_kind_not_collected',
+    })
+    expect(isHelmReleaseNotCollected(await readError())).toBe(true)
+  })
+
+  it('leaves other failures alone', async () => {
+    respond(503, { error: 'cluster unreachable' })
+    expect(isHelmReleaseNotCollected(await readError())).toBe(false)
+    respond(403, { error: 'no', error_code: 'release_read_denied' })
+    expect(isHelmReleaseNotCollected(await readError())).toBe(false)
   })
 })
 

@@ -8,17 +8,45 @@ import (
 // highConfidenceSecretPatterns match strongly-typed secret shapes (prefixed
 // tokens, AWS key IDs, bearer headers, keyed password values). They have a low
 // false-positive rate, so they're safe to run over arbitrary CRD string values.
+// A pattern with capture groups redacts only its last group (the value),
+// keeping the key.
 var highConfidenceSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                       // OpenAI API keys
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                       // GitHub personal access tokens
-	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                       // GitHub OAuth tokens
-	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                       // GitHub App installation tokens
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),              // GitHub fine-grained PATs
-	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                 // AWS access key IDs
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),    // Bearer tokens
-	regexp.MustCompile(`(?i)password[=:]\s*\S{8,}`),                 // password= or password: values
-	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`), // htpasswd/crypt hashes (basicAuth users)
+	// PEM private keys through their END line, or, when truncated, through
+	// the base64 lines that follow. First, so no token rule marks up a key
+	// body before it is matched whole. The body class excludes quotes so a
+	// key inside a JSON string never swallows the next field, and a
+	// truncated body continues only on a new line, so prose naming the
+	// header survives. Certificates are public and stay.
+	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`),
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                                                 // Anthropic API keys
+	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                                              // OpenAI project/service/admin keys
+	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                                                         // OpenAI API keys
+	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                                                         // GitHub personal access tokens
+	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                                                         // GitHub OAuth tokens
+	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                                                         // GitHub App installation tokens
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                                                // GitHub fine-grained PATs
+	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                                                   // AWS access key IDs
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                                                      // Bearer tokens
+	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                                             // Slack tokens
+	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                                                    // Slack app-level tokens
+	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                                              // Slack incoming webhooks
+	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                                                  // Stripe secret/restricted keys
+	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                                 // Stripe webhook secrets
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),                             // JWTs
+	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`),              // AWS secret access keys
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`), // password= values on the same line, any length
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`),                              // password: then a value on a later line
+	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                                   // htpasswd/crypt hashes (basicAuth users)
 }
+
+// envSecretAssignmentPattern matches env-style assignments (DB_PASS=…,
+// STRIPE_API_KEY: …). Upper-case only, and only in free text: lower-case
+// `secret:` / `token:` in specs usually name a Secret the reader needs.
+// Bare PASS and PWD need a prefix: test runners print "PASS:" and shells
+// set PWD.
+var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`)
+
+var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
 var basicAuthHeaderPattern = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["'\]]?[ \t]*[:=][ \t]*\[?[ \t]*["']?[ \t]*basic[ \t]+)[A-Za-z0-9+/_-]+={0,2}`)
 var bearerSchemePrefix = regexp.MustCompile(`(?i)^bearer\s+`)
@@ -62,6 +90,7 @@ func IsSensitiveEnvName(name string) bool {
 	lower := strings.ToLower(name)
 	compact := strings.NewReplacer("-", "", "_", "", ".", "", "/", "").Replace(lower)
 	return strings.Contains(lower, "password") || strings.Contains(lower, "passwd") ||
+		lower == "pass" || strings.HasSuffix(lower, "_pass") || strings.HasSuffix(lower, "_pwd") ||
 		strings.Contains(lower, "passphrase") ||
 		strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
 		strings.Contains(lower, "credential") ||
@@ -90,13 +119,13 @@ func applyPatterns(text string, patterns []*regexp.Regexp) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
-			// For password= patterns, preserve the key
-			lower := strings.ToLower(match)
-			if strings.HasPrefix(lower, "password") {
-				eqIdx := strings.IndexAny(match, "=:")
-				if eqIdx >= 0 {
-					return match[:eqIdx+1] + " [REDACTED]"
+			if n := pattern.NumSubexp(); n > 0 {
+				loc := pattern.FindStringSubmatchIndex(match)
+				// Booleans are settings (allowEmptyPassword=false), not values.
+				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+					return match
 				}
+				return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n+1]:]
 			}
 			return "[REDACTED]"
 		})
@@ -110,10 +139,25 @@ func RedactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	return redactBase64Secrets(applyPatterns(text, highConfidenceSecretPatterns))
+	return redactBase64Secrets(applyPatterns(text, freeTextSecretPatterns), nil)
 }
 
-func redactBase64Secrets(text string) string {
+// RedactProse is RedactSecrets for model-written text. Evidence refs
+// (ev_<id>_<id>) are long enough to look like base64 secrets, and the
+// model cites them, so the base64 rule skips them; nothing else is exempt.
+func RedactProse(text string) string {
+	if text == "" {
+		return text
+	}
+	text = applyPatterns(text, freeTextSecretPatterns)
+	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
+}
+
+var freeTextSecretPatterns = append(append([]*regexp.Regexp{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern)
+
+// redactBase64Secrets redacts base64-looking runs, except those inside a
+// keep span.
+func redactBase64Secrets(text string, keep [][]int) string {
 	matches := base64SecretPattern.FindAllStringIndex(text, -1)
 	if len(matches) == 0 {
 		return text
@@ -131,6 +175,11 @@ func redactBase64Secrets(text string) string {
 		if strings.HasPrefix(value, "//") && sha256DigestPattern.MatchString("sha256:"+value[2:]) &&
 			containerIDSchemePrefixPattern.MatchString(prefix) {
 			preserve = true
+		}
+		for _, k := range keep {
+			if match[0] >= k[0] && match[1] <= k[1] {
+				preserve = true
+			}
 		}
 		if preserve {
 			result.WriteString(value)

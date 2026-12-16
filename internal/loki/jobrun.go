@@ -31,7 +31,7 @@ type JobRun struct {
 //     carries the same container label; otherwise the run is read whole and
 //     only the chosen container's lines and whole-pod lines are kept
 //     (Truncated still describes the whole read).
-func ReadJobRun(ctx context.Context, l StreamLabels, namespace, job string, indexed bool, container string, w Window, limit int) (JobRun, error) {
+func (c *Client) ReadJobRun(ctx context.Context, l StreamLabels, namespace, job string, indexed bool, container string, w Window, limit int) (JobRun, error) {
 	if reason := l.HistoryReason(); reason != "" {
 		return JobRun{}, errors.New(reason)
 	}
@@ -54,7 +54,7 @@ func ReadJobRun(ctx context.Context, l StreamLabels, namespace, job string, inde
 		sel, _, _ := jobSelector(withLabel, namespace, job, indexed, "", nil)
 		matches = append(matches, sel)
 	}
-	series, err := seriesIn(ctx, matches, w)
+	series, err := c.seriesIn(ctx, matches, w)
 	if err != nil {
 		return JobRun{}, err
 	}
@@ -147,7 +147,7 @@ func ReadJobRun(ctx context.Context, l StreamLabels, namespace, job string, inde
 		}
 		return ""
 	}
-	lines, err := queryRange(ctx, l, containerOf, selector, w, limit)
+	lines, err := c.queryRange(ctx, l, containerOf, selector, w, limit)
 	if err != nil {
 		return JobRun{}, err
 	}
@@ -174,8 +174,8 @@ func containerAlias(stream map[string]string) string {
 }
 
 // seriesIn is the label sets of the streams matching any of matches in w.
-func seriesIn(ctx context.Context, matches []string, w Window) ([]map[string]string, error) {
-	body, err := Get(ctx, "/loki/api/v1/series", url.Values{
+func (c *Client) seriesIn(ctx context.Context, matches []string, w Window) ([]map[string]string, error) {
+	body, err := c.Get(ctx, "/loki/api/v1/series", url.Values{
 		"match[]": matches,
 		"start":   {strconv.FormatInt(w.Start.UnixNano(), 10)},
 		"end":     {strconv.FormatInt(w.End.UnixNano(), 10)},

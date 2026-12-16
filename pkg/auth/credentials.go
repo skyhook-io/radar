@@ -82,3 +82,9 @@ func IsSystemIdentity(username string, groups []string) bool {
 	}
 	return false
 }
+
+// IsBackgroundUsername identifies reserved Radar background principals
+// independently of their groups.
+func IsBackgroundUsername(username string) bool {
+	return strings.HasPrefix(username, systemUserPrefix) || strings.HasPrefix(username, aiUserPrefix)
+}

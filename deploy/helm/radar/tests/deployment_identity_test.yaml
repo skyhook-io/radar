@@ -1,11 +1,14 @@
 suite: deployment identity env
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   # Radar needs to know which object it is to describe itself for the Cloud
   # connect handoff. That is read-only and must not depend on the RBAC that
   # lets it patch itself, which is off by default.
   - it: ships downward-API identity without self-upgrade RBAC
+    templates:
+      - deployment.yaml
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -30,6 +33,8 @@ tests:
   # pod template — so an env requirement would disable the mechanism that
   # delivered the new binary.
   - it: does not gate self-upgrade on a marker env
+    templates:
+      - deployment.yaml
     set:
       rbac.selfUpgrade: true
     asserts:

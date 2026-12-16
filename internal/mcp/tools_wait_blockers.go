@@ -49,7 +49,7 @@ func waitBlockerPermission(ctx context.Context, group, resource, ns, verb, denia
 func readWaitBlockers(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) waitBlockerResult {
 	ns := obj.GetNamespace()
 	unavailable := func(reason string) waitBlockerResult { return waitBlockerResult{unavailable: reason} }
-	if !namespaceWithinPin(ns) {
+	if !namespaceWithinPin(ctx, ns) {
 		return unavailable("outside Radar's namespace scope")
 	}
 	if !checkNamespaceAccess(ctx, ns) {
@@ -81,7 +81,7 @@ func readWaitBlockers(ctx context.Context, dyn dynamic.Interface, gvr schema.Gro
 			return unavailable(reason)
 		}
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.ResourceCache == nil {
 		return unavailable("pod cache is still loading")
 	}

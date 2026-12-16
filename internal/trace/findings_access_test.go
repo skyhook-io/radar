@@ -36,7 +36,7 @@ func TestHopFindingsUseTheCallersIssueAccess(t *testing.T) {
 	denyIngress.CanReadSubject = func(ref issues.Ref) bool { return ref.Kind != "Ingress" }
 
 	hasTLS := func(access IssueAccess) bool {
-		for _, f := range hopFindings(Deps{Issues: issues.NewCacheProvider(), IssueAccess: access}, ref) {
+		for _, f := range hopFindings(Deps{Issues: issues.NewCacheProviderFor(k8s.Current()), IssueAccess: access}, ref) {
 			if strings.Contains(f.Message, `Secret "shop-tls"`) {
 				return true
 			}

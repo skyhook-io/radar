@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 // GET /api/vitals — a cluster's vital signs: a compact scale + capacity
@@ -37,8 +40,19 @@ type VitalsResponse struct {
 	// True only when live usage came from metrics-server; requests/capacity
 	// are informer-derived and present regardless (same semantics as the
 	// dashboard's flag).
-	MetricsServerAvailable bool               `json:"metricsServerAvailable"`
-	Completeness           VitalsCompleteness `json:"completeness"`
+	MetricsServerAvailable bool `json:"metricsServerAvailable"`
+	// UsageUnreportedNodes counts nodes left out of live usage because they
+	// owed metrics-server no sample and had none (not Ready, or only just
+	// joined); capacity still counts them. Zero without usage.
+	UsageUnreportedNodes int `json:"usageUnreportedNodes,omitempty"`
+	// UsageMissingNodes counts nodes left out of live usage that owed
+	// metrics-server a sample and had none. Zero without usage.
+	UsageMissingNodes int `json:"usageMissingNodes,omitempty"`
+	// RequestsNamespaces names the namespaces whose pods were summed into
+	// CPU/Memory requests. Omitted when requests cover the whole cluster or
+	// when neither CPU nor Memory is returned.
+	RequestsNamespaces *resourceapi.NameSet `json:"requestsNamespaces,omitempty"`
+	Completeness       VitalsCompleteness   `json:"completeness"`
 }
 
 // VitalsPodCount is ResourceCount without omitempty — fleet consumers want
@@ -66,11 +80,14 @@ type VitalsCompleteness struct {
 	// Vitals-relevant kinds ("Pod", "Node") whose critical informers are
 	// still syncing. Other kinds' warm-up doesn't gate vitals.
 	Pending []string `json:"pending,omitempty"`
+	// Vitals-relevant kinds ("Node") whose informer missed its load deadline
+	// and is still retrying. Not in Pending: they are not merely loading.
+	Failed []string `json:"failed,omitempty"`
 	// Vitals-relevant kinds the current identity (or the SA cache) cannot
 	// list. Includes "Node" when node RBAC is denied — the dashboard has no
 	// such sentinel and consumers had to infer it from zero totals.
 	Restricted []string `json:"restricted,omitempty"`
-	// Derived: !accessRestricted && no pending && no restricted. Metrics
+	// Derived: !accessRestricted && no pending, failed or restricted. Metrics
 	// availability is deliberately NOT part of completeness — it's a
 	// capability, reported separately.
 	Complete bool `json:"complete"`
@@ -95,10 +112,8 @@ type vitalsMetricsMemo struct {
 }
 
 type vitalsMetricsEntry struct {
-	cpuMillis int64
-	memBytes  int64
-	ok        bool
-	at        time.Time
+	samples map[string]nodeUsage
+	at      time.Time
 }
 
 const vitalsMetricsTTL = 15 * time.Second
@@ -161,7 +176,8 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster cache not ready")
 		return
@@ -182,24 +198,10 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 	// list-deployments, so a deployments-only user must not learn pod
 	// counts, phases, or request totals from the SA cache. Authorize the
 	// pods read explicitly per scope.
-	podNamespaces := namespaces
-	podsReadable := true
-	podsPartial := false
-	if namespaces == nil {
-		podsReadable = s.canRead(r, "", "pods", "", "list")
-	} else {
-		podNamespaces = s.filterNamespacesByCanRead(r, "", "pods", "list", namespaces)
-		podsReadable = len(podNamespaces) > 0
-		// Some visible namespaces dropped at the pod-read gate: whatever we
-		// count below is a subset — flag it so consumers don't treat the
-		// numbers as the caller's whole world.
-		podsPartial = len(podNamespaces) < len(namespaces)
-	}
-	// Which namespaces Radar collects is known from its configuration while
-	// Pods still load, so a namespace-scoped cache marks Pods partial either way.
-	podAssessment := cache.AssessKindRead("pods", podNamespaces)
-	podsPartial = podsPartial || len(podAssessment.Uncovered) > 0 ||
-		(podNamespaces == nil && !podAssessment.AllNamespaces && podAssessment.Readiness != k8s.KindUnavailable)
+	podNamespaces, podsReadable, _ := s.podReadNamespaces(r, namespaces)
+	// Whatever we count below may be a subset — flag it so consumers don't
+	// treat the numbers as the caller's whole world.
+	podsPartial := podsPartialRead(cache, namespaces, podNamespaces)
 
 	var scopedPods []*corev1.Pod
 	if podsReadable {
@@ -229,10 +231,17 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 
 	// Nodes — cluster-scoped; gate on the caller's own RBAC like the
 	// dashboard does, then on the SA cache.
+	// A Node informer still loading holds only the nodes it has seen so far:
+	// counts and capacity from it would read as the whole fleet, so they are
+	// left out and Node is reported pending.
 	canReadNodes := s.canRead(r, "", "nodes", "", "list")
+	nodesReady := false
 	if canReadNodes && cache.Nodes() != nil {
-		nodes, _ := cache.Nodes().List(labels.Everything())
-		resp.Nodes = health.CountNodeFleet(nodes, time.Now())
+		nodesReady = cache.KindReadinessFor(k8score.Nodes) == k8s.KindReady
+		if nodesReady {
+			nodes, _ := cache.Nodes().List(labels.Everything())
+			resp.Nodes = health.CountNodeFleet(nodes, time.Now())
+		}
 	} else {
 		restricted = append(restricted, "Node")
 	}
@@ -245,13 +254,21 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 			resp.Completeness.Pending = append(resp.Completeness.Pending, k)
 		}
 	}
+	if canReadNodes && cache.Nodes() != nil && !nodesReady {
+		if cache.KindReadinessFor(k8score.Nodes) == k8s.KindFailed {
+			resp.Completeness.Pending = slices.DeleteFunc(resp.Completeness.Pending, func(k string) bool { return k == "Node" })
+			resp.Completeness.Failed = append(resp.Completeness.Failed, "Node")
+		} else if !slices.Contains(resp.Completeness.Pending, "Node") {
+			resp.Completeness.Pending = append(resp.Completeness.Pending, "Node")
+		}
+	}
 
 	// Capacity + usage — node-derived data, so it sits behind the same node
 	// RBAC gate as the counts (the dashboard computes metrics inside its
 	// canReadNodes branch; a caller denied node list must not learn cluster
 	// capacity here either). Requests/capacity are informer-derived; live
 	// usage is the metrics-server probe, memoized (see vitalsMetricsMemo).
-	if canReadNodes && cache.Nodes() != nil {
+	if nodesReady {
 		// Capacity + requests are informer-derived — computed FRESH on every
 		// call (memoizing them would freeze counts for the TTL). Only the
 		// live metrics-server probe is memoized, keyed by user (the probe
@@ -259,8 +276,6 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 		// Context switches clear the memo wholesale (finalizePostContextSwitch).
 		nodes, _ := cache.Nodes().List(labels.Everything())
 		cr := computeCapacityRequests(nodes, scopedPods)
-		cpuCap, memCapBytes := cr.cpuCapMillis, cr.memCapBytes
-		cpuReq, memReqBytes := cr.cpuReqMillis, cr.memReqBytes
 
 		username := ""
 		if user := auth.UserFromContext(r.Context()); user != nil {
@@ -270,40 +285,34 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 		// the memo, but a request racing the switch window could otherwise
 		// resurrect the previous cluster's usage for this user (same class
 		// of race PermissionCache stamps against).
-		memoKey := k8s.GetContextName() + "\x00" + username
+		memoKey := conn.ContextName() + "\x00" + username
 		usage := s.vitalsMetrics.loadOrFetch(memoKey, func() vitalsMetricsEntry {
-			cpu, mem, avail := s.fetchNodeUsage(r.Context())
-			return vitalsMetricsEntry{cpuMillis: cpu, memBytes: mem, ok: avail}
+			samples, _ := s.fetchNodeUsage(r.Context())
+			return vitalsMetricsEntry{samples: samples}
 		})
-
-		if cpuCap > 0 {
-			resp.CPU = &MetricSummary{
-				UsageMillis:    usage.cpuMillis,
-				RequestsMillis: cpuReq,
-				CapacityMillis: cpuCap,
-				UsagePercent:   int(usage.cpuMillis * 100 / cpuCap),
-				RequestPercent: int(cpuReq * 100 / cpuCap),
-			}
+		// Summed against the nodes read now, under the same rule as the
+		// dashboard (see nodeOwesUsageSample).
+		sum := sumNodeUsage(nodes, usage.samples, time.Now())
+		if sum.ok {
+			resp.CPU, resp.Memory = buildMetricSummaries(cr, sum.cpuMillis, sum.memBytes)
+			resp.UsageUnreportedNodes = sum.unreported
+			resp.UsageMissingNodes = sum.missing
+		} else {
+			resp.CPU, resp.Memory = buildMetricSummaries(cr, 0, 0)
 		}
-		if memCapBytes > 0 {
-			memCapMiB := memCapBytes / (1024 * 1024)
-			memUseMiB := usage.memBytes / (1024 * 1024)
-			memReqMiB := memReqBytes / (1024 * 1024)
-			m := &MetricSummary{
-				UsageMillis:    memUseMiB,
-				RequestsMillis: memReqMiB,
-				CapacityMillis: memCapMiB,
-				UsagePercent:   int(memUseMiB * 100 / memCapMiB),
-				RequestPercent: int(memReqMiB * 100 / memCapMiB),
+		if resp.CPU != nil || resp.Memory != nil {
+			effectiveNS := podNamespaces
+			if !podsReadable {
+				effectiveNS = []string{}
 			}
-			resp.Memory = m
+			resp.RequestsNamespaces = requestsScopeNamespaces(cache, effectiveNS)
 		}
-		resp.MetricsServerAvailable = usage.ok
+		resp.MetricsServerAvailable = sum.ok
 	}
 
 	resp.Completeness.Restricted = restricted
 	resp.Completeness.Complete = !resp.Completeness.AccessRestricted &&
-		len(resp.Completeness.Pending) == 0 && len(restricted) == 0
+		len(resp.Completeness.Pending) == 0 && len(resp.Completeness.Failed) == 0 && len(restricted) == 0
 
 	s.writeJSON(w, resp)
 }

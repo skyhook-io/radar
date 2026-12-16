@@ -262,6 +262,13 @@ func TestDiagnoseStreamUsesRestrictedApplyMount(t *testing.T) {
 	if got, want := agent.spec.mcpURL, "http://localhost:9280/radar/mcp-apply"; got != want {
 		t.Fatalf("URL %q, want %q", got, want)
 	}
+	_, err = diagnoser.DiagnoseStream(context.Background(), Request{Kind: "Pod", Namespace: "lab", Name: "test", MCPAddress: "localhost:9280", MCPBasePath: "/radar", ConnectionID: "a/b+1", Apply: true}, func(StreamEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := agent.spec.mcpURL, "http://localhost:9280/radar/mcp-apply?connection=a%2Fb%2B1"; got != want {
+		t.Fatalf("bound apply URL %q, want %q", got, want)
+	}
 }
 
 func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
@@ -276,7 +283,7 @@ func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
 	var evidenceStep *StepInfo
 	diagnosis, err := diagnoser.DiagnoseStream(context.Background(), Request{
 		Kind: "Pod", Namespace: "shop", Name: "api", MCPAddress: "localhost:9280",
-		MCPBasePath: "/radar", EvidenceScope: scope,
+		MCPBasePath: "/radar", ConnectionID: "a/b+1", EvidenceScope: scope,
 	}, func(event StreamEvent) {
 		if event.Step != nil && event.Step.Status == "done" {
 			evidenceStep = event.Step
@@ -285,7 +292,7 @@ func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantURL := "http://localhost:9280/radar/mcp-investigation?scope=" + scope
+	wantURL := "http://localhost:9280/radar/mcp-investigation?scope=" + scope + "&connection=a%2Fb%2B1"
 	if agent.spec.mcpURL != wantURL {
 		t.Fatalf("mcp URL = %q, want %q", agent.spec.mcpURL, wantURL)
 	}

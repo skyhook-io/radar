@@ -1,12 +1,14 @@
 package k8s
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
@@ -152,5 +154,67 @@ func TestResolveMetricsGVRLimitsForcedRefreshesAfterDiscoveryMiss(t *testing.T) 
 	}
 	if refreshes != 1 {
 		t.Fatalf("forced discovery refreshes = %d, want 1 within cooldown", refreshes)
+	}
+}
+
+func TestMetricsWrappersFollowBoundConnection(t *testing.T) {
+	t.Cleanup(SnapshotTestConnection())
+
+	resources := []APIResource{
+		{Group: "metrics.k8s.io", Version: "v1beta1", Kind: "PodMetrics", Name: "pods", Namespaced: true, Verbs: []string{"get", "list"}},
+		{Group: "metrics.k8s.io", Version: "v1beta1", Kind: "NodeMetrics", Name: "nodes", Namespaced: false, Verbs: []string{"get", "list"}},
+	}
+	listKinds := map[schema.GroupVersionResource]string{
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}:  "PodMetricsList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}: "NodeMetricsList",
+	}
+	podGVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
+	nodeGVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}
+	newMetricsDyn := func(podCPU, nodeCPU string) *dynamicfake.FakeDynamicClient {
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
+		if _, err := dyn.Resource(podGVR).Namespace("default").Create(context.Background(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1",
+			"kind":       "PodMetrics",
+			"metadata":   map[string]any{"name": "pod-a", "namespace": "default"},
+			"containers": []any{map[string]any{"name": "app", "usage": map[string]any{"cpu": podCPU}}},
+		}}, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create pod metrics: %v", err)
+		}
+		if _, err := dyn.Resource(nodeGVR).Create(context.Background(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1",
+			"kind":       "NodeMetrics",
+			"metadata":   map[string]any{"name": "node-a"},
+			"usage":      map[string]any{"cpu": nodeCPU},
+		}}, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create node metrics: %v", err)
+		}
+		return dyn
+	}
+
+	if err := installTestDynamicClient(newMetricsDyn("100m", "500m"), resources); err != nil {
+		t.Fatalf("install A: %v", err)
+	}
+	connA := Current()
+	ctxA := WithConnection(context.Background(), connA)
+
+	if err := installTestDynamicClient(newMetricsDyn("900m", "950m"), resources); err != nil {
+		t.Fatalf("install B: %v", err)
+	}
+
+	podA, err := GetPodMetrics(ctxA, "default", "pod-a")
+	if err != nil || len(podA.Containers) != 1 || podA.Containers[0].Usage.CPU != "100m" {
+		t.Fatalf("GetPodMetrics(ctxA) = %+v, %v; want cpu 100m from bound A", podA, err)
+	}
+	podB, err := GetPodMetrics(context.Background(), "default", "pod-a")
+	if err != nil || len(podB.Containers) != 1 || podB.Containers[0].Usage.CPU != "900m" {
+		t.Fatalf("GetPodMetrics(unbound) = %+v, %v; want cpu 900m from installed B", podB, err)
+	}
+	nodeA, err := GetNodeMetrics(ctxA, "node-a")
+	if err != nil || nodeA.Usage.CPU != "500m" {
+		t.Fatalf("GetNodeMetrics(ctxA) = %+v, %v; want cpu 500m from bound A", nodeA, err)
+	}
+	nodeB, err := GetNodeMetrics(context.Background(), "node-a")
+	if err != nil || nodeB.Usage.CPU != "950m" {
+		t.Fatalf("GetNodeMetrics(unbound) = %+v, %v; want cpu 950m from installed B", nodeB, err)
 	}
 }

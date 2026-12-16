@@ -14,24 +14,30 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/reachability"
 	collector "github.com/skyhook-io/radar/internal/runtimeevidence"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/probe"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
 // diagnoseCommonInput is the non-mutating diagnose contract shared by both MCP
@@ -96,6 +102,11 @@ type diagnoseResponse struct {
 	// ("can't start"), not the subsystem — "scheduling" alone would mislead,
 	// since it also covers admission and post-bind.
 	StartupBlockers []startupBlocker `json:"startupBlockers,omitempty"`
+	// CapacityProvisioning is attached when pending pods of this workload are
+	// waiting on Ready Karpenter NodePool(s). It carries the matched pool(s),
+	// recent launch-failure summaries, and a bounded sample of NodePool/NodeClaim
+	// launch-failure events.
+	CapacityProvisioning *diagnoseCapacityProvisioning `json:"capacityProvisioning,omitempty"`
 	// RelatedIssues is what Radar's issues engine already classified for this
 	// object: the grouped issues whose subject OR an affected member is the
 	// diagnosed resource (crashloop, missing refs, HPA can't-scale, GitOps
@@ -130,6 +141,11 @@ type diagnoseResponse struct {
 	// GitOpsDiagnosis is set only for GitOps reconcilers (Argo Application /
 	// Flux Kustomization / HelmRelease), which have no pods — see gitopsDiagnosis.
 	GitOpsDiagnosis *gitopsDiagnosis `json:"gitopsDiagnosis,omitempty"`
+	// RunningCode and ConfigRevision are get_resource's cache-only summary of
+	// the commits the containers run and the GitOps revision last deployed,
+	// for the diagnosed workload or, for a Pod, the workload that owns it.
+	RunningCode    *mcpRunningCode    `json:"runningCode,omitempty"`
+	ConfigRevision *mcpConfigRevision `json:"configRevision,omitempty"`
 	// Metrics is the workload's cpu/memory/restarts over the diagnose window
 	// for the same pod set the rest of the bundle covers. Omitted when no
 	// Prometheus is configured, the pod set is empty, or the caller cannot get
@@ -208,18 +224,58 @@ type startupBlocker struct {
 	Action   string `json:"action,omitempty"`
 }
 
-type diagnoseDNSContext struct {
-	Signals         []string             `json:"signals,omitempty"`
-	CoreDNSFindings []diagnoseDNSFinding `json:"coreDNSFindings,omitempty"`
+const maxDiagnoseCapacityFailureEvents = 8
+
+type diagnoseCapacityProvisioning struct {
+	TargetPools           []string                       `json:"targetPools"`
+	Pools                 []diagnosePoolLaunchFailure    `json:"pools,omitempty"`
+	RecentEvents          []diagnoseCapacityFailureEvent `json:"recentEvents,omitempty"`
+	RecentEventsTruncated bool                           `json:"recentEventsTruncated,omitempty"`
+	HistoryUnavailable    string                         `json:"historyUnavailable,omitempty"`
+	HistoryTruncated      bool                           `json:"historyTruncated,omitempty"`
 }
 
-type diagnoseDNSFinding struct {
+type diagnosePoolLaunchFailure struct {
+	Pool              string                          `json:"pool"`
+	TotalFailures     int                             `json:"totalFailures"`
+	LaunchFailures    int                             `json:"launchFailures,omitempty"`
+	BlockedProvisions int                             `json:"blockedProvisions,omitempty"`
+	Reasons           []capacityapi.ActionReasonCount `json:"reasons,omitempty"`
+	LatestAt          time.Time                       `json:"latestAt,omitzero"`
+	LatestReason      string                          `json:"latestReason,omitempty"`
+	LatestMessage     string                          `json:"latestMessage,omitempty"`
+}
+
+type diagnoseCapacityFailureEvent struct {
+	At      time.Time                  `json:"at"`
+	Kind    string                     `json:"kind"`
+	Name    string                     `json:"name"`
+	Pool    string                     `json:"pool"`
+	Reason  string                     `json:"reason"`
+	Message string                     `json:"message,omitempty"`
+	Source  capacityapi.EvidenceSource `json:"source,omitempty"`
+}
+
+// diagnoseDNSContext is what diagnose knows about DNS for a workload: the
+// signals observed on it, and the rewrite and template rules in the cluster's
+// CoreDNS ConfigMaps.
+type diagnoseDNSContext struct {
+	Signals      []string          `json:"signals,omitempty"`
+	CoreDNSRules []diagnoseDNSRule `json:"coreDNSRules,omitempty"`
+	// OmittedCoreDNSRules counts stored rules left out of CoreDNSRules by the cap.
+	OmittedCoreDNSRules int `json:"omittedCoreDNSRules,omitempty"`
+}
+
+// diagnoseDNSRule is one rewrite or template rule copied from a stored CoreDNS
+// Corefile, with no verdict attached.
+type diagnoseDNSRule struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	Severity  string `json:"severity"`
-	Reason    string `json:"reason"`
-	Message   string `json:"message,omitempty"`
+	Key       string `json:"key"`
+	Line      int    `json:"line"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // maxDiagnosePods caps the log fan-out so large DaemonSets / Deployments
@@ -334,7 +390,8 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		return nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
 
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, errNotConnected()
 	}
@@ -360,7 +417,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if expectedOwner != nil && !ownedByOperator(obj, *expectedOwner) {
 		return nil, fmt.Errorf("workload no longer has the observed operator owner; retry diagnose")
 	}
-	k8s.SetTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read resource metadata: %w", err)
@@ -382,7 +439,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if podsErr != nil && !podsNotListable && !podsCacheWarming {
 		return nil, podsErr
 	}
-	issueSummary, issueRows, _ := computeMCPIssueContext(ctx, cache, canonicalGroup, canonicalKind, input.Namespace, input.Name, true)
+	issueSummary, issueRows, _ := computeMCPIssueContext(ctx, cache, canonicalGroup, canonicalKind, input.Namespace, input.Name, true, false)
 	resCtx := buildMCPResourceContextWithStaleChecks(
 		ctx,
 		obj,
@@ -490,10 +547,10 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if eventErr != nil {
 		resp.EventsError = eventErr.Error()
 	}
-	resp.StartupBlockers = startupBlockersForWorkload(cache, kindNorm, canonicalGroup, input.Namespace, input.Name, pods)
+	resp.StartupBlockers, resp.CapacityProvisioning = startupBlockersAndProvisioning(ctx, cache, kindNorm, canonicalGroup, input.Namespace, input.Name, pods)
 
 	if len(resp.RelatedIssues) > 0 || len(resp.StartupBlockers) > 0 {
-		if p := issues.NewCacheProvider(); p != nil {
+		if p := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx)); p != nil {
 			resp.ChangeContext = p.ChangeContextForIssue(issues.Issue{
 				Group:     canonicalGroup,
 				Kind:      canonicalKind,
@@ -508,6 +565,8 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		}
 		return gvk.GroupVersion().String()
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	viewer := recentChangeViewer(ctx)
 	changesResult, changesCoverageLimited, changesErr := meaningfulchanges.RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 		ctx,
 		obj,
@@ -518,16 +577,16 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		meaningfulchanges.ResourceLimit,
 		meaningfulchanges.DefaultFieldLimit,
 		func(sourceKind, _ string) bool {
-			return k8s.ChangeReadAllowed(
+			return disc.ChangeReadAllowed(
 				sourceKind,
 				changeSourceAPIVersion(sourceKind),
 				input.Namespace,
 				mcpChangeAuthorizer(ctx),
 			)
 		},
-		recentChangeViewer(ctx),
+		viewer,
 	)
-	resp.RecentChangesCoverageLimited = changesCoverageLimited
+	resp.RecentChangesCoverageLimited = changesCoverageLimited || runningCodeChangesWithheld(gvk.Group, canonicalKind, input.Namespace, viewer)
 	resp.RecentChangesSaturated = changesResult.OutputCapped || changesResult.FetchSaturated
 	if changesErr != nil {
 		resp.RecentChangesError = changesErr.Error()
@@ -538,10 +597,18 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		resp.RecentChanges = filterRecentChangesRBAC(ctx, changesResult.Changes)
 	}
 	if applicationActionsAllowed(ctx) {
-		deps := trace.Deps{Cache: cache, Client: k8s.ClientFromContext(ctx), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), AllowedNamespaces: filterNamespacesForUser(ctx, nil)}
+		deps := trace.Deps{Cache: cache, Client: k8s.ClientFromContext(ctx), Dynamic: conn.DynamicResourceCache(), Discovery: conn.Discovery(), AllowedNamespaces: filterNamespacesForUser(ctx, nil)}
 		candidates := collector.ResolveCandidates(ctx, deps, collector.Subject{Kind: canonicalKind, Group: canonicalGroup, Namespace: input.Namespace, Name: input.Name})
 		if candidates.SubjectUID != "" && candidates.SubjectUID == string(objectMeta.GetUID()) {
 			resp.ApplicationEvidenceActions = applicationActions(ctx, deps, candidates)
+		}
+	}
+	if target, ok := runningCodeTarget(ctx, cache, obj, canonicalGroup, canonicalKind, input.Namespace, input.Name); ok {
+		resp.RunningCode, resp.ConfigRevision = readRunningCode(ctx, cache, target.ref.Kind, target.ref.Group, target.ref.Namespace, target.ref.Name, target.uid)
+		if resp.RunningCode != nil && target.owner {
+			resp.RunningCode.Scope = runningCodeScopeOwningWorkloadCohorts
+			resp.RunningCode.Workload = &target.ref
+			resp.RunningCode.More = runningCodeMoreHint(target.ref)
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)
@@ -652,7 +719,8 @@ func handleGitOpsDiagnose(ctx context.Context, input diagnoseInput, canonicalKin
 	if !canReadInNamespace(ctx, group, resource, input.Namespace, "get") {
 		return nil, nil, fmt.Errorf("forbidden: cannot get %s.%s in namespace %q", resource, group, input.Namespace)
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -684,7 +752,7 @@ func handleGitOpsDiagnose(ctx context.Context, input diagnoseInput, canonicalKin
 	resp := diagnoseResponse{
 		Resource:        minified,
 		GitOpsDiagnosis: gd,
-		RelatedIssues: issues.RelatedIssues(issues.NewCacheProvider(), issues.RelatedIssueOptions{
+		RelatedIssues: issues.RelatedIssues(issues.NewCacheProviderFor(conn), issues.RelatedIssueOptions{
 			Namespaces:           issueNamespacesForResource(input.Namespace),
 			CanReadClusterScoped: issueClusterScopedAccess(ctx),
 			CanReadRelated:       issueRelatedResourceAccess(ctx),
@@ -702,25 +770,28 @@ func dnsContextForDiagnose(ctx context.Context, cache *k8s.ResourceCache, obj an
 		return nil
 	}
 	out := &diagnoseDNSContext{Signals: signals}
-	if canReadInNamespace(ctx, "", "configmaps", "kube-system", "list") {
-		findings := k8s.DetectSuspiciousCoreDNS(cache, time.Now())
-		for _, f := range findings {
-			out.CoreDNSFindings = append(out.CoreDNSFindings, diagnoseDNSFinding{
-				Kind:      f.Kind,
-				Namespace: f.Namespace,
-				Name:      f.Name,
-				Severity:  f.Severity,
-				Reason:    f.Reason,
-				Message:   f.Message,
+	// The rule text is raw kube-system config: the caller needs kube-system in
+	// their allowed namespaces as well as the ConfigMap read itself.
+	if checkNamespaceAccess(ctx, "kube-system") && canReadInNamespace(ctx, "", "configmaps", "kube-system", "list") {
+		rules, omitted := k8s.CoreDNSRuleExcerpts(cache)
+		out.OmittedCoreDNSRules = omitted
+		for _, r := range rules {
+			out.CoreDNSRules = append(out.CoreDNSRules, diagnoseDNSRule{
+				Kind:      "ConfigMap",
+				Namespace: r.Namespace,
+				Name:      r.Name,
+				Key:       r.Key,
+				Line:      r.Line,
+				Text:      r.Text,
+				Truncated: r.Truncated,
 			})
-			if len(out.CoreDNSFindings) >= 5 {
-				break
-			}
 		}
 	}
 	return out
 }
 
+// The failure signals say "failures", the word Radar's UI reads as a failed
+// lookup when it colours the DNS evidence.
 func diagnoseDNSSignals(obj any, pods []*corev1.Pod, current, previous []podLogEntry, events []aicontext.DeduplicatedEvent) []string {
 	seen := map[string]bool{}
 	var signals []string
@@ -731,21 +802,23 @@ func diagnoseDNSSignals(obj any, pods []*corev1.Pod, current, previous []podLogE
 		seen[s] = true
 		signals = append(signals, s)
 	}
+	// Failures go first: the list is capped, and the DNS settings of a
+	// workload and its pods can fill it on their own.
+	if logEntriesContainDNSSymptoms(current) || logEntriesContainDNSSymptoms(previous) {
+		add("pod logs contain DNS resolution failures")
+	}
+	for _, e := range events {
+		if textContainsDNSSymptom(e.Reason + " " + e.Message) {
+			add("warning events contain DNS resolution failures")
+			break
+		}
+	}
 	for _, s := range dnsConfigSignalsForObject(obj) {
 		add(s)
 	}
 	for _, p := range pods {
 		for _, s := range dnsConfigSignalsForPodSpec(p.Name, p.Spec) {
 			add(s)
-		}
-	}
-	if logEntriesContainDNSSymptoms(current) || logEntriesContainDNSSymptoms(previous) {
-		add("pod logs contain DNS resolution errors")
-	}
-	for _, e := range events {
-		if textContainsDNSSymptom(e.Reason + " " + e.Message) {
-			add("warning events contain DNS resolution errors")
-			break
 		}
 	}
 	return signals
@@ -812,18 +885,18 @@ func textContainsDNSSymptom(text string) bool {
 		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
 }
 
-// startupBlockersForWorkload runs the pre-Running detectors over the namespace
-// and keeps the rows relevant to THIS workload: its own pods (bind-time /
-// post-bind) and admission FailedCreate on the workload or its ReplicaSet.
-// Namespace-scoped findings that aren't tied to this workload (the prior
-// blanket "any ResourceQuota" case) are deliberately excluded — attaching a
-// namespace's quota state to an unrelated workload over-attributes failures.
-func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) []startupBlocker {
-	all := k8s.DetectSchedulingProblems(cache, namespace)
+// startupBlockersAndProvisioning runs the pre-Running detectors over the
+// namespace and keeps the rows relevant to THIS workload: its own pods
+// (bind-time / post-bind) and admission FailedCreate on the workload or its
+// ReplicaSet. Any verified Karpenter provisioning matches are projected into a
+// bounded capacityProvisioning payload using the exact same authorized pool
+// summaries that informed the blockers.
+func startupBlockersAndProvisioning(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, pods []*corev1.Pod) ([]startupBlocker, *diagnoseCapacityProvisioning) {
+	all := k8s.DetectSchedulingProblemsForCaller(ctx, cache, namespace, karpenterTimelineEventFilter(ctx))
 	all = append(all, k8s.DetectAdmissionProblems(cache, namespace)...)
 	all = append(all, k8s.DetectPostBindProblems(cache, namespace)...)
 	if len(all) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	podNames := make(map[string]bool, len(pods))
@@ -831,8 +904,10 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 		podNames[p.Name] = true
 	}
 	dispKind := normalizeDisplayKind(kind)
+	canReadEvidence := issueEvidenceAccess(ctx)
 
 	var out []startupBlocker
+	var verifiedProvisionings []*k8s.KarpenterPoolProvisioning
 	for _, p := range all {
 		problemGroup := p.Group
 		if problemGroup == "" {
@@ -853,6 +928,18 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 		if !relevant {
 			continue
 		}
+		if len(p.RequiredReads) > 0 {
+			switch issues.ViewEvidence(p.RequiredReads, p.Degraded, p.ExpectedWhenVerified, canReadEvidence, false) {
+			case issues.EvidenceDegraded:
+				p.Message, p.Cause, p.Action = p.Degraded.Message, p.Degraded.Cause, p.Degraded.Action
+				p.KarpenterPoolProvisioning = nil
+			case issues.EvidenceWithheld, issues.EvidenceExpected:
+				continue
+			}
+		}
+		if p.KarpenterPoolProvisioning != nil && len(p.KarpenterPoolProvisioning.Pools) > 0 {
+			verifiedProvisionings = append(verifiedProvisionings, p.KarpenterPoolProvisioning)
+		}
 		out = append(out, startupBlocker{
 			Kind:     p.Kind,
 			Name:     p.Name,
@@ -863,6 +950,123 @@ func startupBlockersForWorkload(cache *k8s.ResourceCache, kind, group, namespace
 			Action:   p.Action,
 		})
 	}
+	if len(verifiedProvisionings) == 0 {
+		return out, nil
+	}
+	return out, projectCapacityProvisioningForDiagnose(verifiedProvisionings)
+}
+
+func karpenterTimelineEventFilter(ctx context.Context) func(timeline.TimelineEvent) bool {
+	if !canReadInNamespace(ctx, karpenter.Group, "nodepools", "", "list") {
+		return func(timeline.TimelineEvent) bool { return false }
+	}
+	claimAllowed := canReadInNamespace(ctx, karpenter.Group, "nodeclaims", "", "list")
+	clusterEventsAllowed := canReadInNamespace(ctx, "", "events", "", "list")
+	return func(ev timeline.TimelineEvent) bool {
+		group := schema.FromAPIVersionAndKind(ev.APIVersion, ev.Kind).Group
+		switch {
+		case ev.Kind == karpenter.NodePoolKind && group == karpenter.Group:
+		case ev.Kind == karpenter.NodeClaimKind && group == karpenter.Group:
+			if !claimAllowed {
+				return false
+			}
+		default:
+			return false
+		}
+		if ev.Source == timeline.SourceK8sEvent && !clusterEventsAllowed && !canReadInNamespace(ctx, "", "events", ev.Namespace, "list") {
+			return false
+		}
+		return true
+	}
+}
+
+func projectCapacityProvisioningForDiagnose(provisionings []*k8s.KarpenterPoolProvisioning) *diagnoseCapacityProvisioning {
+	targetPoolSet := map[string]bool{}
+	failuresByPool := map[string]capacitymodel.PoolLaunchFailureSummary{}
+	var cov k8s.KarpenterLaunchFailureCoverage
+	for _, prov := range provisionings {
+		for _, poolName := range prov.Pools {
+			if poolName != "" {
+				targetPoolSet[poolName] = true
+			}
+		}
+		for _, summary := range prov.LaunchFailures {
+			if summary.PoolName != "" && summary.TotalFailures > 0 {
+				if _, exists := failuresByPool[summary.PoolName]; !exists {
+					failuresByPool[summary.PoolName] = summary
+				}
+			}
+		}
+		if prov.HistoryCoverage.Unavailable {
+			cov.Unavailable = true
+			if cov.Err == nil && prov.HistoryCoverage.Err != nil {
+				cov.Err = prov.HistoryCoverage.Err
+			}
+		}
+		if prov.HistoryCoverage.Truncated {
+			cov.Truncated = true
+		}
+	}
+	if len(targetPoolSet) == 0 {
+		return nil
+	}
+	targetPools := make([]string, 0, len(targetPoolSet))
+	for poolName := range targetPoolSet {
+		targetPools = append(targetPools, poolName)
+	}
+	sort.Strings(targetPools)
+
+	out := &diagnoseCapacityProvisioning{
+		TargetPools:      targetPools,
+		HistoryTruncated: cov.Truncated,
+	}
+	if cov.Unavailable {
+		if cov.Err != nil {
+			log.Printf("[mcp] karpenter launch failure history query failed: %v", cov.Err)
+			out.HistoryUnavailable = "timeline_query_failed"
+		} else {
+			out.HistoryUnavailable = "timeline_unavailable"
+		}
+	}
+	var allEvents []diagnoseCapacityFailureEvent
+	for _, poolName := range targetPools {
+		summary, ok := failuresByPool[poolName]
+		if !ok || summary.TotalFailures == 0 {
+			continue
+		}
+		out.Pools = append(out.Pools, diagnosePoolLaunchFailure{
+			Pool:              summary.PoolName,
+			TotalFailures:     summary.TotalFailures,
+			LaunchFailures:    summary.LaunchFailures,
+			BlockedProvisions: summary.BlockedProvisions,
+			Reasons:           summary.Reasons,
+			LatestAt:          summary.LatestAt,
+			LatestReason:      summary.LatestReason,
+			LatestMessage:     summary.LatestMessage,
+		})
+		for _, ev := range summary.RecentEvents {
+			allEvents = append(allEvents, diagnoseCapacityFailureEvent{
+				At:      ev.At,
+				Kind:    ev.Kind,
+				Name:    ev.Name,
+				Pool:    ev.Pool,
+				Reason:  ev.Reason,
+				Message: ev.Message,
+				Source:  ev.Source,
+			})
+		}
+	}
+	sort.SliceStable(allEvents, func(i, j int) bool {
+		if !allEvents[i].At.Equal(allEvents[j].At) {
+			return allEvents[i].At.After(allEvents[j].At)
+		}
+		return allEvents[i].Name < allEvents[j].Name
+	})
+	if len(allEvents) > maxDiagnoseCapacityFailureEvents {
+		allEvents = allEvents[:maxDiagnoseCapacityFailureEvents]
+		out.RecentEventsTruncated = true
+	}
+	out.RecentEvents = allEvents
 	return out
 }
 
@@ -949,23 +1153,34 @@ var errPodsCacheWarming = errors.New("the pod cache is still loading")
 // — diagnose surfaces it as EventsError so the agent doesn't read empty
 // events as ground truth.
 func fetchEventsForResource(cache *k8s.ResourceCache, kind, group, namespace, name string, uid, mirrorUID types.UID, pods []*corev1.Pod, limit int) ([]aicontext.DeduplicatedEvent, int, int, error) {
-	eventLister := cache.Events()
-	if eventLister == nil {
+	if cache.Events() == nil {
 		// Mirror attachResourceExtras / get_resource(include=events): surface
 		// "couldn't load" rather than returning empty, so handleDiagnose sets
 		// EventsError and agents don't read silence as "no warnings."
 		return nil, 0, 0, fmt.Errorf("events lister unavailable (insufficient permissions or cache cold)")
-	}
-	events, err := eventLister.Events(namespace).List(labels.Everything())
-	if err != nil {
-		log.Printf("[mcp] diagnose: failed to list events for %s/%s/%s: %v", kind, namespace, name, err)
-		return nil, 0, 0, err
 	}
 	podUIDs := make(map[string]types.UID, len(pods))
 	for _, p := range pods {
 		if p != nil {
 			podUIDs[p.Name] = p.UID
 		}
+	}
+	events, err := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		if ev.Type() != corev1.EventTypeWarning {
+			return false
+		}
+		if ev.InvolvedName() == name {
+			return true
+		}
+		if len(podUIDs) > 0 && strings.EqualFold(ev.InvolvedKind(), "Pod") {
+			_, ok := podUIDs[ev.InvolvedName()]
+			return ok
+		}
+		return false
+	})
+	if err != nil {
+		log.Printf("[mcp] diagnose: failed to list events for %s/%s/%s: %v", kind, namespace, name, err)
+		return nil, 0, 0, err
 	}
 	matched, excluded := filterEventsByInvolvedObject(events, normalizeDisplayKind(kind), group, name, uid, mirrorUID, podUIDs)
 	if len(matched) == 0 {
@@ -1178,15 +1393,16 @@ func handleNetworkTraceDiagnose(ctx context.Context, input diagnoseInput, kind s
 	if !checkNamespaceAccess(ctx, input.Namespace) {
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, nil, fmt.Errorf("not connected to cluster")
 	}
 	deps := trace.Deps{
 		Cache:     cache,
-		Dynamic:   k8s.GetDynamicResourceCache(),
-		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Dynamic:   conn.DynamicResourceCache(),
+		Discovery: conn.Discovery(),
+		Issues:    issues.NewCacheProviderFor(conn),
 		IssueAccess: trace.IssueAccess{
 			CanReadClusterScoped: issueClusterScopedAccess(ctx),
 			CanReadRelated:       issueRelatedResourceAccess(ctx),
@@ -1293,4 +1509,51 @@ func diagnosePodNames(pods []*corev1.Pod) ([]string, bool) {
 		return names[:diagnoseMetricsMaxPods], true
 	}
 	return names, false
+}
+
+type runningCodeWorkload struct {
+	ref   resourceid.Ref
+	uid   types.UID
+	owner bool
+}
+
+// runningCodeTarget is the workload whose running code diagnose reports: the
+// diagnosed workload itself, or for a Pod the workload at the top of its
+// controller chain (a Deployment or Rollout above its ReplicaSet). The chain
+// is read from the cache, and only through a ReplicaSet the caller may get:
+// its controller reference is otherwise not theirs to learn. readRunningCode
+// applies the caller's gates to whatever workload it names.
+func runningCodeTarget(ctx context.Context, cache *k8s.ResourceCache, obj runtime.Object, group, kind, namespace, name string) (runningCodeWorkload, bool) {
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		return runningCodeWorkload{}, false
+	}
+	if kind != "Pod" {
+		return runningCodeWorkload{ref: resourceid.NewRef(group, kind, namespace, name), uid: m.GetUID()}, true
+	}
+	ctrl := metav1.GetControllerOfNoCopy(m)
+	if ctrl == nil {
+		return runningCodeWorkload{}, false
+	}
+	ownerGroup := resourceid.GroupFromAPIVersion(ctrl.APIVersion)
+	target := runningCodeWorkload{ref: resourceid.NewRef(ownerGroup, ctrl.Kind, namespace, ctrl.Name), uid: ctrl.UID, owner: true}
+	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" {
+		if !canReadInNamespace(ctx, "apps", "replicasets", namespace, "get") {
+			return runningCodeWorkload{}, false
+		}
+	}
+	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" && cache != nil && cache.ReplicaSets() != nil {
+		if rs, err := cache.ReplicaSets().ReplicaSets(namespace).Get(ctrl.Name); err == nil && rs.UID == ctrl.UID {
+			if top := metav1.GetControllerOfNoCopy(rs); top != nil {
+				topGroup := resourceid.GroupFromAPIVersion(top.APIVersion)
+				if _, _, ok := server.WorkloadSourceTarget(top.Kind, topGroup); ok {
+					target.ref, target.uid = resourceid.NewRef(topGroup, top.Kind, namespace, top.Name), top.UID
+				}
+			}
+		}
+	}
+	if _, _, ok := server.WorkloadSourceTarget(target.ref.Kind, target.ref.Group); !ok {
+		return runningCodeWorkload{}, false
+	}
+	return target, true
 }

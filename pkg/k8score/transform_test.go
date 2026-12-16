@@ -5,8 +5,12 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // DropUnstructuredManagedFields is the SharedInformer transform used by
@@ -306,21 +310,33 @@ func TestDropManagedFields_TypedStripsLastAppliedConfig(t *testing.T) {
 	}
 }
 
-// Sanity check the asymmetry rule extends to other typed kinds: corev1.Pod is
-// in DropManagedFields' explicit kind list. If the switch ever loses Pod,
-// this test breaks.
-func TestDropManagedFields_TypedStripsLastAppliedFromPod(t *testing.T) {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "x", Namespace: "default",
-			Annotations: map[string]string{
-				"kubectl.kubernetes.io/last-applied-configuration": "{blob}",
-			},
-		},
+// Every typed kind loses last-applied, including the RBAC and policy kinds the
+// cache serves to the RBAC views.
+func TestDropManagedFields_TypedStripsLastAppliedFromEveryKind(t *testing.T) {
+	meta := func() metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: "x", Namespace: "default", Annotations: map[string]string{
+			"kubectl.kubernetes.io/last-applied-configuration": "{blob}",
+			"description": "keep me",
+		}}
 	}
-	out, _ := DropManagedFields(pod)
-	if _, present := out.(*corev1.Pod).Annotations["kubectl.kubernetes.io/last-applied-configuration"]; present {
-		t.Errorf("Pod should also have last-applied stripped")
+	for _, obj := range []metav1.Object{
+		&corev1.Pod{ObjectMeta: meta()},
+		&rbacv1.ClusterRole{ObjectMeta: meta()},
+		&rbacv1.RoleBinding{ObjectMeta: meta()},
+		&networkingv1.NetworkPolicy{ObjectMeta: meta()},
+		&corev1.ResourceQuota{ObjectMeta: meta()},
+	} {
+		out, err := DropManagedFields(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		annotations := out.(metav1.Object).GetAnnotations()
+		if _, present := annotations["kubectl.kubernetes.io/last-applied-configuration"]; present {
+			t.Errorf("%T kept last-applied", obj)
+		}
+		if annotations["description"] != "keep me" {
+			t.Errorf("%T lost other annotations: %v", obj, annotations)
+		}
 	}
 }
 
@@ -476,5 +492,295 @@ func TestDropUnstructuredManagedFields_LonghornEngine(t *testing.T) {
 	other, _ := DropUnstructuredManagedFields(engine("example.com/v1"))
 	if _, ok := other.(*unstructured.Unstructured).Object["status"].(map[string]any)["snapshots"]; !ok {
 		t.Error("an Engine of another group lost its status")
+	}
+}
+
+func trivySBOM(kind, apiVersion string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{"name": "replicaset-api-api", "namespace": "default"},
+		"report": map[string]any{
+			"artifact": map[string]any{"repository": "library/api", "tag": "1.2"},
+			"summary":  map[string]any{"componentsCount": int64(1), "dependenciesCount": int64(1)},
+			"components": map[string]any{
+				"bomFormat": "CycloneDX", "specVersion": "1.5",
+				"components": []any{map[string]any{
+					"name": "openssl", "version": "3.0.13", "type": "library",
+					"purl":       "pkg:apk/alpine/openssl@3.0.13",
+					"licenses":   []any{map[string]any{"license": map[string]any{"id": "Apache-2.0"}}},
+					"bom-ref":    "pkg:apk/alpine/openssl@3.0.13",
+					"properties": []any{map[string]any{"name": "aquasecurity:trivy:PkgType", "value": "alpine"}},
+				}},
+				"dependencies": []any{map[string]any{"ref": "root", "dependsOn": []any{"pkg:apk/alpine/openssl@3.0.13"}}},
+			},
+		},
+	}}
+}
+
+func TestDropUnstructuredManagedFields_TrivySBOMReport(t *testing.T) {
+	for _, kind := range []string{"SbomReport", "ClusterSbomReport"} {
+		u := trivySBOM(kind, "aquasecurity.github.io/v1alpha1")
+		// Watch-list informers run the transform twice on objects present at
+		// startup.
+		for range 2 {
+			if _, err := DropUnstructuredManagedFields(u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "components", "dependencies"); found {
+			t.Errorf("%s kept the dependency graph", kind)
+		}
+		components, _, _ := unstructured.NestedSlice(u.Object, "report", "components", "components")
+		component := components[0].(map[string]any)
+		for _, dropped := range []string{"properties", "bom-ref"} {
+			if _, ok := component[dropped]; ok {
+				t.Errorf("%s component kept %s", kind, dropped)
+			}
+		}
+		for _, kept := range []string{"name", "version", "type", "purl", "licenses"} {
+			if _, ok := component[kept]; !ok {
+				t.Errorf("%s component lost %s", kind, kept)
+			}
+		}
+		if n, _, _ := unstructured.NestedInt64(u.Object, "report", "summary", "dependenciesCount"); n != 1 {
+			t.Errorf("%s lost summary.dependenciesCount", kind)
+		}
+		if format, _, _ := unstructured.NestedString(u.Object, "report", "components", "bomFormat"); format != "CycloneDX" {
+			t.Errorf("%s lost bomFormat", kind)
+		}
+	}
+
+	other := trivySBOM("SbomReport", "example.com/v1")
+	if _, err := DropUnstructuredManagedFields(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(other.Object, "report", "components", "dependencies"); !found {
+		t.Error("an SbomReport of another group lost its dependency graph")
+	}
+}
+
+// A kind the transform trims must be read live, or its detail view and YAML
+// silently miss fields.
+func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
+	cases := []struct {
+		gvr schema.GroupVersionResource
+		obj *unstructured.Unstructured
+	}{
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "sbomreports"}, trivySBOM("SbomReport", "aquasecurity.github.io/v1alpha1")},
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clustersbomreports"}, trivySBOM("ClusterSbomReport", "aquasecurity.github.io/v1alpha1")},
+		{schema.GroupVersionResource{Group: "longhorn.io", Version: "v1beta2", Resource: "engines"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "longhorn.io/v1beta2", "kind": "Engine",
+			"metadata": map[string]any{"name": "e"}, "status": map[string]any{"snapshots": map[string]any{"s1": map[string]any{}}},
+		}}},
+		{schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+			"metadata": map[string]any{"name": "widgets.example.com"},
+			"spec":     map[string]any{"conversion": map[string]any{"strategy": "None"}},
+		}}},
+		{schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "aquasecurity.github.io/v1alpha1", "kind": "VulnerabilityReport",
+			"metadata": map[string]any{"name": "vr-1", "namespace": "default"},
+			"report": map[string]any{
+				"vulnerabilities": []any{
+					map[string]any{"vulnerabilityID": "CVE-2026-1", "severity": "HIGH", "links": []any{"https://example.com"}},
+				},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+			"metadata": map[string]any{"name": "polr-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "pass", "scored": true, "properties": map[string]any{"process": "bg"}},
+			},
+		}}},
+		{schema.GroupVersionResource{Group: "openreports.io", Version: "v1alpha1", Resource: "reports"}, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "openreports.io/v1alpha1", "kind": "Report",
+			"metadata": map[string]any{"name": "rep-1", "namespace": "default"},
+			"results": []any{
+				map[string]any{"policy": "p1", "rule": "r1", "result": "fail", "timestamp": map[string]any{"seconds": int64(1)}},
+			},
+		}}},
+	}
+	for _, tc := range cases {
+		before := tc.obj.DeepCopy()
+		if _, err := DropUnstructuredManagedFields(tc.obj); err != nil {
+			t.Fatal(err)
+		}
+		if equality.Semantic.DeepEqual(before.Object, tc.obj.Object) {
+			t.Fatalf("%s: fixture is not trimmed by the transform", tc.gvr.Resource)
+		}
+		if !TransformOmitsFields(tc.gvr) {
+			t.Errorf("%s is trimmed by the transform but TransformOmitsFields says it is whole", tc.gvr.Resource)
+		}
+	}
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "configauditreports"}) {
+		t.Error("configauditreports are cached whole")
+	}
+	if TransformOmitsFields(schema.GroupVersionResource{Group: "reports.kyverno.io", Version: "v1", Resource: "ephemeralreports"}) {
+		t.Error("ephemeralreports are cached whole")
+	}
+}
+
+func TestDropUnstructuredManagedFields_TrivyVulnerabilityReportKeptKeys(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1",
+		"kind":       "VulnerabilityReport",
+		"metadata":   map[string]any{"name": "vr-1", "namespace": "default"},
+		"report": map[string]any{
+			"vulnerabilities": []any{
+				map[string]any{
+					"vulnerabilityID":  "CVE-2026-1",
+					"severity":         "HIGH",
+					"resource":         "openssl",
+					"installedVersion": "1.1",
+					"fixedVersion":     "1.2",
+					"title":            "OpenSSL issue",
+					"primaryLink":      "https://avd.aquasec.com/nvd/cve-2026-1",
+					"packageType":      "debian",
+					"packagePURL":      "pkg:deb/debian/openssl@1.1",
+					"publishedDate":    "2026-01-01T00:00:00Z",
+					"lastModifiedDate": "2026-01-02T00:00:00Z",
+					"score":            float64(7.5),
+					"cvsssource":       "nvd",
+					"description":      "long prose description",
+					"links":            []any{"https://example.com"},
+					"target":           "usr/lib/openssl",
+					"cvss":             map[string]any{"nvd": map[string]any{"V3Score": float64(7.5), "V3Vector": "CVSS:3.1/AV:N"}},
+				},
+			},
+		},
+	}}
+
+	if _, err := DropUnstructuredManagedFields(u); err != nil {
+		t.Fatal(err)
+	}
+	vulns := u.Object["report"].(map[string]any)["vulnerabilities"].([]any)
+	got := vulns[0].(map[string]any)
+	for _, kept := range trivyVulnerabilityKeptKeys {
+		if _, ok := got[kept]; !ok {
+			t.Errorf("kept key %q was dropped", kept)
+		}
+	}
+	for _, dropped := range []string{"description", "links", "target", "cvss"} {
+		if _, ok := got[dropped]; ok {
+			t.Errorf("dropped key %q was retained", dropped)
+		}
+	}
+}
+
+func TestDropManagedFields_NodeImagesTLSKeyAndHistoricalReplicaSet(t *testing.T) {
+	// Node strips Status.Images while preserving VolumesAttached and VolumesInUse.
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+		Status: corev1.NodeStatus{
+			Images:          []corev1.ContainerImage{{Names: []string{"nginx:latest"}}},
+			VolumesInUse:    []corev1.UniqueVolumeName{"vol-1"},
+			VolumesAttached: []corev1.AttachedVolume{{Name: "vol-1"}},
+		},
+	}
+	out, err := DropManagedFields(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNode := out.(*corev1.Node)
+	if len(gotNode.Status.Images) != 0 {
+		t.Fatalf("expected node images stripped, got %+v", gotNode.Status.Images)
+	}
+	if len(gotNode.Status.VolumesInUse) != 1 || len(gotNode.Status.VolumesAttached) != 1 {
+		t.Fatalf("expected node volume status preserved, got %+v", gotNode.Status)
+	}
+
+	// TLS Secret digests large tls.key (>256B) while keeping tls.crt intact.
+	bigKey := make([]byte, 512)
+	for i := range bigKey {
+		bigKey[i] = 'k'
+	}
+	tlsSec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT-DATA"), "tls.key": bigKey},
+	}
+	out, _ = DropManagedFields(tlsSec)
+	gotTLS := out.(*corev1.Secret)
+	if string(gotTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("tls.crt modified: %q", gotTLS.Data["tls.crt"])
+	}
+	if !HasDigestedSecretValues(gotTLS) || string(gotTLS.Data["tls.key"]) == string(bigKey) {
+		t.Fatalf("large tls.key should be digested")
+	}
+	servedTLS := WithoutHelmReleaseValues(gotTLS)
+	if servedTLS.Data["tls.key"] != nil || string(servedTLS.Data["tls.crt"]) != "CERT-DATA" {
+		t.Fatalf("WithoutHelmReleaseValues should blank tls.key and preserve tls.crt")
+	}
+
+	// Small TLS key (<=256B) stays inline.
+	smallTLS := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "small-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{"tls.crt": []byte("CERT"), "tls.key": []byte("short")},
+	}
+	out, _ = DropManagedFields(smallTLS)
+	if HasDigestedSecretValues(out.(*corev1.Secret)) {
+		t.Fatal("small tls.key should not be digested")
+	}
+
+	// Scaled-to-zero Deployment-owned ReplicaSet trims heavy runtime fields.
+	zero := int32(0)
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "app-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "app"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					ServiceAccountName: "app-sa",
+					Containers: []corev1.Container{{
+						Name:  "app",
+						Image: "app:v1",
+						Args:  []string{"--verbose"},
+						Env: []corev1.EnvVar{
+							{Name: "PLAIN", Value: "plain-val"},
+							{Name: "FROM_CM", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "k"}}},
+						},
+						LivenessProbe: &corev1.Probe{InitialDelaySeconds: 10},
+					}},
+					Volumes: []corev1.Volume{
+						{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+						{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}}}},
+					},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rs)
+	gotRS := out.(*appsv1.ReplicaSet)
+	c := gotRS.Spec.Template.Spec.Containers[0]
+	if c.Name != "app" || c.Image != "app:v1" || c.LivenessProbe != nil || len(c.Args) != 0 || len(c.Env) != 1 || c.Env[0].Name != "FROM_CM" {
+		t.Fatalf("unexpected trimmed RS container: %+v", c)
+	}
+	if len(gotRS.Spec.Template.Spec.Volumes) != 1 || gotRS.Spec.Template.Spec.Volumes[0].Name != "cfg" {
+		t.Fatalf("expected only ConfigMap volume kept, got %+v", gotRS.Spec.Template.Spec.Volumes)
+	}
+
+	// Argo Rollout-owned scaled-to-zero ReplicaSet must stay intact.
+	rolloutRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ro-old", Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Rollout", Name: "ro"}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Replicas: &zero,
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: "app:v1", Args: []string{"--keep"}}},
+				},
+			},
+		},
+	}
+	out, _ = DropManagedFields(rolloutRS)
+	if len(out.(*appsv1.ReplicaSet).Spec.Template.Spec.Containers[0].Args) != 1 {
+		t.Fatal("Rollout-owned ReplicaSet should not be trimmed")
 	}
 }

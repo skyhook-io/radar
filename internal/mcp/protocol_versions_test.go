@@ -17,6 +17,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 )
 
@@ -151,6 +152,8 @@ func checkInstructions(t *testing.T, res connectResult, protocolVersion, want st
 // Every HTTP mount sends the same instructions whether the client connects
 // with initialize or server/discover.
 func TestHTTPInstructionsOnEveryProtocolVersion(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	refs := investigationrefs.NewRegistry()
 	scope := strings.Repeat("d", 26)
 	lease, err := refs.Begin(scope)

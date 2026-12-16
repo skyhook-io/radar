@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -22,7 +23,7 @@ func DeletionPreview(ctx context.Context, obj *unstructured.Unstructured, operat
 		p.UnavailableReason = string(readreason.ConnectionChanged)
 		return p
 	}
-	s, err := ownershipSource.Begin()
+	s, err := ownershipSourceFor(BoundOrCurrent(ctx)).Begin()
 	if err != nil {
 		return p
 	}
@@ -47,13 +48,20 @@ func DeletionClientSnapshot(ctx context.Context) (dynamic.Interface, string, con
 	var name string
 	var client dynamic.Interface
 	var config *rest.Config
+	stillBound := true
 	if !CaptureClusterReads(func() {
+		if stillBound = StillBound(ctx); !stillBound {
+			return
+		}
 		operation = OperationContext()
-		conn := Current()
+		conn := BoundOrCurrent(ctx)
 		client, name = conn.Dynamic(), TimelineClusterContext(conn.ContextName())
 		config = conn.Config()
 	}) {
 		return nil, "", nil, ErrContextConfigurationBusy
+	}
+	if !stillBound {
+		return nil, "", nil, fmt.Errorf("cluster connection changed while preparing deletion: %w", context.Canceled)
 	}
 	if user := pkgauth.UserFromContext(ctx); user != nil {
 		if config == nil {

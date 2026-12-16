@@ -503,13 +503,14 @@ func (s *Server) handleTraefikRoutes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
 	resp := traefikRoutesResponse{Coverage: map[string]integration.KindCoverage{}, Routes: []traefikRouteRow{}, Middlewares: []traefikMiddlewareUse{}}
-	discovery := k8s.GetResourceDiscovery()
+	discovery := conn.Discovery()
 	var groups []string
 	if discovery != nil {
 		for _, g := range traefikRouteGroups {
@@ -541,7 +542,7 @@ func (s *Server) handleTraefikRoutes(w http.ResponseWriter, r *http.Request) {
 	resp.Coverage["services"] = svcAccess.Coverage()
 	resp.Coverage["secrets"] = traefikSecretsCoverage(s.secretReadableNamespaces(r, namespaces), namespaces)
 
-	assessor := k8s.NewTraefikRouteAssessor(cache, k8s.GetDynamicResourceCache(), discovery)
+	assessor := k8s.NewTraefikRouteAssessor(cache, conn.DynamicResourceCache(), discovery)
 	certMemo := map[[2]string]traefikCertAnswer{}
 	canRead := traefikReadGate(s.issueEvidenceAccess(r), func(group, resource, ns, verb string) bool {
 		return s.canRead(r, group, resource, ns, verb)

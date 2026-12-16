@@ -86,13 +86,13 @@ function DiagnoseResourceButton({
           : `Ask ${d.agentLabel} about this resource — reads its spec, events & logs.`
         : problem
           ? `Investigate with your own ${d.agentLabel} — runs locally and reads this resource's spec, events & logs.`
-          : d.questions
+          : d.targetQuestions
             ? `Ask your own ${d.agentLabel} a question about this resource — runs locally, reads its spec, events & logs.`
             : `Ask your own ${d.agentLabel} about this resource — runs locally, reads its spec, events & logs.`;
   // While an investigation is live, the button advertises it (and clicking focuses
   // the existing run rather than starting a new one — openInvestigation dedups).
   const showLabel = problem || running;
-  const asks = d.questions && !problem && !running;
+  const asks = d.targetQuestions && !problem && !running;
   // Asking about a resource with no live problem means saying what to ask; a
   // problem, or a run already live, opens straight away.
   const act = () => {
@@ -328,7 +328,7 @@ function LastInvestigationPopover({
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onPanelKeyDown}
             className={clsx(
-              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-surface p-3 text-left shadow-theme-lg",
+              "fixed z-50 w-80 max-w-[calc(100vw-2rem)] origin-top-right rounded-lg border border-theme-border bg-theme-raised p-3 text-left shadow-theme-lg",
               TRANSITION_MENU,
               isOpen ? "scale-100 opacity-100" : "scale-[0.97] opacity-0",
               !open && "pointer-events-none",
@@ -396,12 +396,14 @@ export function useIssueDiagnoseShown(): boolean {
 // keeps a finger-sized target. A resource investigated recently gets the same
 // marking and panel as the resource view's button.
 export function IssueDiagnoseButton({
+  issueId,
   kind,
   group,
   namespace,
   name,
   size = "default",
 }: {
+  issueId?: string;
   kind: string;
   group?: string;
   namespace: string;
@@ -410,7 +412,8 @@ export function IssueDiagnoseButton({
 }) {
   const d = useDiagnose();
   const shown = useIssueDiagnoseShown();
-  const last = useRecentInvestigation(kind, group, namespace, name);
+  const recent = useRecentInvestigation(kind, group, namespace, name);
+  const last = !issueId || recent?.issueId === issueId ? recent : undefined;
   const [historyOpen, setHistoryOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
   if (historyOpen && !last) setHistoryOpen(false);
@@ -419,7 +422,7 @@ export function IssueDiagnoseButton({
   const investigate = () => {
     recordUsageEvent({ type: "ui", name: "issue_action:investigate" });
     if (ready)
-      d.openInvestigation({ kind, group: group ?? "", namespace, name });
+      d.openInvestigation({ kind, group: group ?? "", namespace, name, issueId });
     else d.openHome();
   };
   const button = (

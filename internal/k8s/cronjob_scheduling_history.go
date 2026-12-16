@@ -6,11 +6,11 @@ import (
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/cronsched"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -32,7 +32,7 @@ type cronJobSchedulingHistory struct {
 	unavailable      bool
 }
 
-func readCronJobSchedulingHistory(namespace string, cronjobs []*batchv1.CronJob, live []*corev1.Event, now time.Time) cronJobSchedulingHistory {
+func readCronJobSchedulingHistory(conn *Connection, namespace string, cronjobs []*batchv1.CronJob, live []*corev1.Event, now time.Time) cronJobSchedulingHistory {
 	const limit = 10000
 	store := timeline.GetStore()
 	if store == nil {
@@ -40,7 +40,7 @@ func readCronJobSchedulingHistory(namespace string, cronjobs []*batchv1.CronJob,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	opts := timeline.QueryOptions{Kinds: []string{"CronJob"}, APIGroups: []string{"batch"}, RequireAPIVersion: true, ClusterContext: ActiveClusterContext(), IncludeManaged: true, IncludeK8sEvents: true, Limit: limit, Sources: []timeline.EventSource{timeline.SourceK8sEvent}, EventTypes: []timeline.EventType{timeline.EventTypeWarning}}
+	opts := timeline.QueryOptions{Kinds: []string{"CronJob"}, APIGroups: []string{"batch"}, RequireAPIVersion: true, ClusterContext: TimelineClusterContext(conn.ContextName()), IncludeManaged: true, IncludeK8sEvents: true, Limit: limit, Sources: []timeline.EventSource{timeline.SourceK8sEvent}, EventTypes: []timeline.EventType{timeline.EventTypeWarning}}
 	if namespace != "" {
 		opts.Namespaces = []string{namespace}
 	}
@@ -214,8 +214,8 @@ func assessCronJobScheduling(cronjobs []*batchv1.CronJob, live []*corev1.Event, 
 
 // GetCronJobSchedulingEvidence uses the same assessment as Issues. It exposes
 // superseded reports as neutral detail without inventing another issue severity.
-func GetCronJobSchedulingEvidence(namespace, name string) *CronJobSchedulingEvidence {
-	cache := GetResourceCache()
+func GetCronJobSchedulingEvidence(conn *Connection, namespace, name string) *CronJobSchedulingEvidence {
+	cache := conn.ResourceCache()
 	if cache == nil || cache.CronJobs() == nil || cache.Events() == nil {
 		return nil
 	}
@@ -223,13 +223,15 @@ func GetCronJobSchedulingEvidence(namespace, name string) *CronJobSchedulingEvid
 	if err != nil {
 		return nil
 	}
-	live, err := cache.Events().Events(namespace).List(labels.Everything())
+	live, err := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		return ev.InvolvedKind() == "CronJob" && ev.InvolvedName() == cj.Name
+	})
 	if err != nil {
 		return nil
 	}
 	now := time.Now()
 	cronjobs := []*batchv1.CronJob{cj}
-	assessment := assessCronJobScheduling(cronjobs, live, readCronJobSchedulingHistory(namespace, cronjobs, live, now), now)
+	assessment := assessCronJobScheduling(cronjobs, live, readCronJobSchedulingHistory(conn, namespace, cronjobs, live, now), now)
 	evidence, ok := assessment.evidence[cj.UID]
 	if !ok {
 		return nil

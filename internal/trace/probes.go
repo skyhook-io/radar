@@ -25,9 +25,16 @@ const (
 	httpTimeout        = time.Second
 )
 
-// detectVantage is an internal alias so the trace package can mock vantage
-// in tests via package-level override without touching pkg/probe's API.
-var detectVantage = probe.DetectVantage
+// detectVantage is where Radar's own probes are sent from. A pod in remote
+// cluster mode sits on another cluster's network, so it probes as a laptop
+// does: Pods and Services through the API server, see also
+// remoteTargetOnPodNetwork.
+func detectVantage() probe.Vantage {
+	if !k8s.MayDialServiceAddresses() {
+		return probe.VantageLocal
+	}
+	return probe.DetectVantage()
+}
 
 // SanitizeHTTPPath normalizes an operator-chosen HTTP request path just enough
 // to be a safe request target: trim surrounding whitespace, strip CR/LF and
@@ -140,7 +147,7 @@ func runProbes(ctx context.Context, t *Trace, opts Options, client kubernetes.In
 	wg.Wait()
 	// A sidecar proxy in Radar's own pod can accept a connection before the
 	// backend does; record it on the results, as for a probe Job.
-	mesh, known := selfPodMesh()
+	mesh, known := selfPodMesh(ctx)
 	t.radarUnmeshed = known && mesh == ""
 	if mesh != "" {
 		for _, hops := range [][]Hop{t.Downstream, t.Upstreams} {
@@ -306,9 +313,9 @@ func unmeshed(results []probe.Result) []probe.Result {
 // in the cache by the chart's downward-API env. known is false when Radar
 // isn't a pod or its pod isn't in the cache (a namespace-scoped install that
 // doesn't cover its own namespace).
-func selfPodMesh() (mesh string, known bool) {
+func selfPodMesh(ctx context.Context) (mesh string, known bool) {
 	name, namespace := os.Getenv("MY_POD_NAME"), os.Getenv("MY_POD_NAMESPACE")
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if name == "" || namespace == "" || cache == nil || cache.Pods() == nil {
 		return "", false
 	}
@@ -593,6 +600,10 @@ func probeExternalName(ctx context.Context, h *Hop, vantage probe.Vantage, path 
 	host := strings.TrimSpace(h.Resource.Name)
 	if host == "" {
 		return nil
+	}
+	if remoteTargetOnPodNetwork(ctx, host) {
+		return []probe.Result{remotePodNetworkSkip(probe.LayerDNS, host, vantage,
+			fmt.Sprintf("kubectl run alias-check --rm -i --restart=Never --image=busybox:1.36 -- nslookup %s", host))}
 	}
 	var out []probe.Result
 
@@ -983,6 +994,28 @@ func hostResolvesInternalOnly(ctx context.Context, host string) bool {
 		}
 	}
 	return true
+}
+
+// remoteTargetOnPodNetwork reports whether host, in remote cluster mode,
+// would resolve or route on the cluster Radar's pod runs in rather than the
+// cluster it reads: a cluster DNS name, a short name the pod's DNS search path
+// completes, or a private address. Public names are probed as from a laptop.
+func remoteTargetOnPodNetwork(ctx context.Context, host string) bool {
+	if k8s.MayDialServiceAddresses() {
+		return false
+	}
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if net.ParseIP(h) == nil && (!strings.Contains(h, ".") || strings.HasSuffix(h, ".svc") ||
+		strings.Contains(h, ".svc.") || strings.HasSuffix(h, ".cluster.local")) {
+		return true
+	}
+	return isInternalAddr(h) || hostResolvesInternalOnly(ctx, h)
+}
+
+func remotePodNetworkSkip(layer probe.Layer, target string, vantage probe.Vantage, cmd string) probe.Result {
+	return classed(probe.SkippedCmd(layer, target, vantage,
+		fmt.Sprintf("Radar runs in a pod on another cluster, where %s would resolve or route to that cluster instead, so Radar didn't test it. Test it from a pod in this cluster.", target),
+		cmd), SkipClassVantage)
 }
 
 // isInternalAddr reports whether addr is a private/internal IP (RFC1918,
@@ -1423,6 +1456,10 @@ func probeIngress(ctx context.Context, h *Hop, vantage probe.Vantage, path strin
 				curlReachCmd("https", strings.Replace(host, "*", "YOUR-SUBDOMAIN", 1))+"   # or http:// for a plain-HTTP listener"))
 			continue
 		}
+		if remoteTargetOnPodNetwork(ctx, host) {
+			out = append(out, remotePodNetworkSkip(probe.LayerDNS, host, vantage, curlReachCmd("https", host)+"   # or http://"))
+			continue
+		}
 		dctx, dcancel := context.WithTimeout(ctx, dnsTimeout)
 		dnsRes := ingressDNSProbe(dctx, host, vantage)
 		dcancel()
@@ -1581,6 +1618,10 @@ func probeGateway(ctx context.Context, h *Hop, vantage probe.Vantage, path strin
 				out = append(out, probe.SkippedCmd(probe.LayerTCP, target, vantage,
 					fmt.Sprintf("listener %q is UDP - TCP reachability doesn't apply; test with a UDP client.", l.Name),
 					fmt.Sprintf("nc -u -vz %s %d   # or: dig @%s", addr, l.Port, addr)))
+				continue
+			}
+			if remoteTargetOnPodNetwork(ctx, addr) {
+				out = append(out, remotePodNetworkSkip(probe.LayerTCP, target, vantage, fmt.Sprintf("nc -vz %s %d", addr, l.Port)))
 				continue
 			}
 			tctx, tcancel := context.WithTimeout(ctx, tcpTimeout)

@@ -10,6 +10,7 @@ import {
   Sun,
   Stethoscope,
   Coins,
+  Cpu,
   Gauge,
   ShieldCheck,
   GitBranch,
@@ -38,6 +39,7 @@ export type MainView =
   | "traffic"
   | "cost"
   | "capacity"
+  | "gpus"
   | "checks"
   | "gitops"
   | "applications";
@@ -134,13 +136,16 @@ export interface CommandItemCallbacks {
   // Present only when release notes exist for this version.
   onShowWhatsNew?: () => void;
   onOpenCommunity?: () => void;
+  // Present only when real GPU evidence is discovered on the cluster.
+  showGPUs?: boolean;
 }
 
 const VIEW_ENTRIES: {
   view: MainView;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  shortcut: string;
+  shortcut?: string;
+  searchTerms?: string[];
 }[] = [
   { view: "home", label: "Home", icon: Home, shortcut: "g h" },
   { view: "resources", label: "Resources", icon: List, shortcut: "g r" },
@@ -153,6 +158,7 @@ const VIEW_ENTRIES: {
   { view: "traffic", label: "Live Traffic", icon: Activity, shortcut: "g f" },
   { view: "checks", label: "Checks", icon: ShieldCheck, shortcut: "g u" },
   { view: "capacity", label: "Capacity", icon: Gauge, shortcut: "g p" },
+  { view: "gpus", label: "GPUs", icon: Cpu, searchTerms: ["gpu", "accelerators", "nvidia", "mig", "dra"] },
   { view: "cost", label: "Cost", icon: Coins, shortcut: "g c" },
 ];
 
@@ -165,12 +171,14 @@ export function useCommandItems(cb: CommandItemCallbacks): CommandItem[] {
     const result: CommandItem[] = [];
 
     for (const v of VIEW_ENTRIES) {
+      if (v.view === "gpus" && !cb.showGPUs) continue;
       result.push({
         id: `view-${v.view}`,
         label: `Go to ${v.label}`,
         category: "Views",
         icon: v.icon,
         shortcut: v.shortcut,
+        searchTerms: v.searchTerms,
         action: () => cb.onNavigateView(v.view),
       });
     }
