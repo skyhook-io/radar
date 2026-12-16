@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -812,7 +811,7 @@ type podLogsInput struct {
 	Name      string `json:"name" jsonschema:"pod name"`
 	Container string `json:"container,omitempty" jsonschema:"container name; optional for single-container pods, specify for multi-container pods"`
 	TailLines int    `json:"tail_lines,omitempty" jsonschema:"number of lines to fetch from the end (default 200)"`
-	Grep      string `json:"grep,omitempty" jsonschema:"optional regex; when set, only matching lines are returned, like kubectl logs | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
+	Grep      string `json:"grep,omitempty" jsonschema:"optional Go RE2 regex (no lookahead/lookbehind like (?!...)); when set, only matching lines are returned, like kubectl logs | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
 	Since     string `json:"since,omitempty" jsonschema:"only return logs newer than this duration (e.g. 30s, 10m, 1h), like kubectl logs --since"`
 	Previous  bool   `json:"previous,omitempty" jsonschema:"return logs from the previous terminated container instance (e.g. for CrashLoopBackOff diagnosis), like kubectl logs -p"`
 }
@@ -1102,8 +1101,11 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 				}
 				return nil, nil, errKindUnknown(conn, kind, group, nil)
 			}
-			return nil, nil, &readError{code: readreason.NamespaceRequired, err: fmt.Errorf("%s live in namespaces, so get_resource needs one.", upperFirst(kind)),
-				next: fmt.Sprintf("Call get_resource again with namespace set. If you don't know it, call search with query %q to find it.", "kind:"+kind+" "+name)}
+			next := fmt.Sprintf("Call get_resource again with namespace set. If you don't know it, call search with query %q to find it.", "kind:"+kind+" "+name)
+			if builtin && k8s.ShouldBypassDynamicInformer(builtinGVR) {
+				next = fmt.Sprintf("Call get_resource again with namespace set. If you don't know it, call %s to find it.", listResourcesCall(builtinGVR.Resource, builtinGVR.Group, ""))
+			}
+			return nil, nil, &readError{code: readreason.NamespaceRequired, err: fmt.Errorf("%s live in namespaces, so get_resource needs one.", upperFirst(kind)), next: next}
 		}
 		if _, err := resolveReadTargetFrom(ctx, started, []string{namespace}); err != nil {
 			return nil, nil, err
@@ -1192,7 +1194,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		} else if _, coded := err.(*readError); coded {
 			return nil, nil, err
 		} else if err != nil {
-			return nil, nil, resourceGetError(ctx, err, kind, namespace, name)
+			return nil, nil, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
 		} else {
 			if rs, ok := obj.(*appsv1.ReplicaSet); ok && k8score.IsHistoricalReplicaSet(rs) {
 				client := k8s.ClientFromContext(ctx)
@@ -2404,10 +2406,8 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	if input.TailLines > 0 {
 		tailLines = int64(input.TailLines)
 	}
-	if strings.TrimSpace(input.Grep) != "" {
-		if _, err := regexp.Compile(input.Grep); err != nil {
-			return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
-		}
+	if err := validateLogGrep(input.Grep); err != nil {
+		return nil, nil, err
 	}
 	sinceSeconds, err := parseLogsSince(input.Since)
 	if err != nil {
@@ -2450,7 +2450,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	rawLines := countLines(string(data))
 	filtered, err := aicontext.FilterLogsByPattern(string(data), input.Grep)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
+		return nil, nil, formatLogGrepError(err)
 	}
 
 	warnings := computePodLogsWarnings(ctx, input.Namespace, input.Name, opts.Container, input.Previous, rawLines)
