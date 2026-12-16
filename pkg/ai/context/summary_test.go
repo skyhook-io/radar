@@ -563,6 +563,20 @@ func TestSummary_Job(t *testing.T) {
 			wantStatus:      "Running",
 			wantCompletions: "1/3",
 		},
+		{
+			name: "scheduling blocked",
+			job: &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "ml"},
+				Spec:       batchv1.JobSpec{Completions: int32Ptr(1)},
+				Status: batchv1.JobStatus{
+					Conditions: []batchv1.JobCondition{
+						{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue, Reason: "SchedulingDependencyNotFound"},
+					},
+				},
+			},
+			wantStatus:      "SchedulingBlocked",
+			wantCompletions: "0/1",
+		},
 	}
 
 	for _, tt := range tests {
@@ -587,6 +601,10 @@ func TestSummary_Job(t *testing.T) {
 	s := raw.(*ResourceSummary)
 	if s.Duration == "" {
 		t.Error("Duration should be populated for complete jobs")
+	}
+	rawBlocked, _ := Minify(tests[3].job, LevelSummary)
+	if blockedSummary := rawBlocked.(*ResourceSummary); blockedSummary.Issue != "SchedulingDependencyNotFound" {
+		t.Errorf("blocked Job Issue = %q, want SchedulingDependencyNotFound", blockedSummary.Issue)
 	}
 }
 

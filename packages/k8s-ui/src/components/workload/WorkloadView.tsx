@@ -87,6 +87,7 @@ import {
   getIngressHosts,
   getServiceExternalIP,
   getWorkloadDisplayStatus,
+  isJobTerminatingOrTerminal,
   isKueueQueuedJob,
 } from '../resources/resource-utils'
 import { ServicePortCards, type ServicePortRenderProps } from '../resources/renderers/ServiceRenderer'
@@ -3160,10 +3161,24 @@ function getReadinessSummary(resource: any, apiKind: string): ReadinessSummary {
     const complete = phase === 'Complete'
     return {
       readyLabel: `${succeeded}/${desired}`,
-      detail: complete ? 'completed successfully' : phase === 'Failed' ? jobConditionMessage(resource) || `${failed} failed` : active > 0 ? `${active} active` : 'waiting for pods',
+      detail: complete
+        ? 'completed successfully'
+        : phase === 'Failed'
+          ? jobConditionMessage(resource) || `${failed} failed`
+          : phase === 'Scheduling blocked'
+            ? jobConditionMessage(resource) || 'scheduling blocked'
+            : active > 0
+              ? `${active} active`
+              : 'waiting for pods',
       healthLabel: phase,
-      healthBadge: phase === 'Failed' ? 'status-unhealthy' : phase === 'Pending' ? 'status-degraded' : complete ? 'status-healthy' : 'status-neutral',
-      hasIssue: phase === 'Failed',
+      healthBadge: phase === 'Failed'
+        ? 'status-unhealthy'
+        : phase === 'Pending' || phase === 'Scheduling blocked'
+          ? 'status-degraded'
+          : complete
+            ? 'status-healthy'
+            : 'status-neutral',
+      hasIssue: phase === 'Failed' || phase === 'Scheduling blocked',
       stats: [
         { label: 'Completions', value: `${succeeded}/${desired}`, tone: complete ? 'good' : 'default' },
         { label: 'Active', value: active },
@@ -3423,20 +3438,30 @@ function extractTemplateImages(resource: any, apiKind: string): Record<string, s
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Running' | 'Pending' {
+export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Scheduling blocked' | 'Running' | 'Pending' {
   const status = job?.status || {}
   const spec = job?.spec || {}
   const conditions = Array.isArray(status.conditions) ? status.conditions : []
   if (conditions.some((condition: any) => condition.type === 'Failed' && condition.status === 'True')) return 'Failed'
   if (conditions.some((condition: any) => condition.type === 'Complete' && condition.status === 'True')) return 'Complete'
   if (spec.suspend) return isKueueQueuedJob(job) ? 'Held by Kueue' : 'Suspended'
+  if (!isJobTerminatingOrTerminal(job) && conditions.some((condition: any) => condition.type === 'SchedulingBlocked' && condition.status === 'True')) return 'Scheduling blocked'
   if ((status.active ?? 0) > 0) return 'Running'
   return 'Pending'
 }
 
-function jobConditionMessage(job: any): string {
+export function jobConditionMessage(job: any, phase: ReturnType<typeof jobPhase> = jobPhase(job)): string {
   const conditions = Array.isArray(job?.status?.conditions) ? job.status.conditions : []
-  const condition = conditions.find((entry: any) => (entry.type === 'Failed' || entry.type === 'Complete') && entry.status === 'True')
+  const targetType = phase === 'Failed'
+    ? 'Failed'
+    : phase === 'Complete'
+      ? 'Complete'
+      : phase === 'Scheduling blocked'
+        ? 'SchedulingBlocked'
+        : null
+  const condition = targetType
+    ? conditions.find((entry: any) => entry.type === targetType && entry.status === 'True')
+    : conditions.find((entry: any) => (entry.type === 'Failed' || entry.type === 'Complete') && entry.status === 'True')
   return condition?.message || condition?.reason || ''
 }
 

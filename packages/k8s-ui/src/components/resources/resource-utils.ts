@@ -1532,6 +1532,22 @@ export function isKueueQueuedJob(job: any): boolean {
   return Boolean(job?.metadata?.labels?.['kueue.x-k8s.io/queue-name'])
 }
 
+/**
+ * Reports whether a Job is deleting or has reached a terminal/finalizing
+ * condition (Complete, Failed, FailureTarget, SuccessCriteriaMet), after which
+ * the controller stops updating SchedulingBlocked.
+ */
+export function isJobTerminatingOrTerminal(job: any): boolean {
+  if (!job) return false
+  if (job.metadata?.deletionTimestamp) return true
+  const conditions = Array.isArray(job.status?.conditions) ? job.status.conditions : []
+  return conditions.some(
+    (c: any) =>
+      c.status === 'True' &&
+      (c.type === 'Complete' || c.type === 'Failed' || c.type === 'FailureTarget' || c.type === 'SuccessCriteriaMet'),
+  )
+}
+
 export function getJobStatus(job: any): StatusBadge {
   const status = job.status || {}
   const conditions = status.conditions || []
@@ -1552,6 +1568,13 @@ export function getJobStatus(job: any): StatusBadge {
   if (job.spec?.suspend) {
     if (isKueueQueuedJob(job)) return { text: 'Held by Kueue', color: healthColors.neutral, level: 'neutral' }
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
+  }
+
+  if (!isJobTerminatingOrTerminal(job)) {
+    const schedulingBlockedCond = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+    if (schedulingBlockedCond) {
+      return { text: 'Scheduling blocked', color: healthColors.degraded, level: 'degraded' }
+    }
   }
 
   if (status.active > 0) {

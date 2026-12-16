@@ -227,6 +227,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'NamespaceFinalizersRemaining',
   // Core K8s — workloads
   'ReplicaFailure',
+  'SchedulingBlocked',
   // NPD — upstream default configs
   'KernelDeadlock',
   'CperHardwareErrorFatal',
@@ -323,6 +324,16 @@ export function defaultConditionTone(cond: { type?: string; status?: string; rea
   if (cond.type === 'PodResizeInProgress') {
     if (cond.status === 'True') return cond.reason === 'Error' ? 'fail' : 'unknown'
     if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'DrainInProgress') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'Drained') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
     return 'unknown'
   }
   if (cond.status !== 'True' && cond.status !== 'False') return 'unknown'

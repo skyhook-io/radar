@@ -1248,6 +1248,12 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				if reason == "" {
 					reason = "Failed"
 				}
+				cause := ""
+				if reason == batchv1.JobReasonPodFailurePolicy {
+					if ruleName := podFailurePolicyRuleName(cond.Message); ruleName != "" {
+						cause = fmt.Sprintf("Job failed because a Pod matched podFailurePolicy rule %q.", ruleName)
+					}
+				}
 				detection := Detection{
 					Kind:              "Job",
 					Namespace:         job.Namespace,
@@ -1256,6 +1262,37 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					Severity:          "critical",
 					Reason:            reason,
 					Message:           cond.Message,
+					Cause:             cause,
+					Age:               timeutil.FormatAgeShort(ageDur),
+					AgeSeconds:        int64(ageDur.Seconds()),
+					ResourceCreatedAt: job.CreationTimestamp.Time,
+				}
+				setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)
+				problems = append(problems, detection)
+				continue
+			}
+			if cond := schedulingBlockedJobCondition(job, now); cond != nil {
+				msg := cond.Message
+				if cond.Reason != "" && msg != "" {
+					msg = cond.Reason + ": " + msg
+				} else if msg == "" {
+					msg = cond.Reason
+				}
+				action := "Check the Job's scheduling.k8s.io/workload-name and scheduling.k8s.io/group-template-name annotations, spec.scheduling configuration, and any existing Workload or PodGroup ownership and structure."
+				if cond.Reason == "SchedulingDependencyNotFound" {
+					action = "Check the Job's scheduling.k8s.io/workload-name and scheduling.k8s.io/group-template-name annotations and ensure the referenced Workload and PodGroupTemplate exist (for delegated Jobs, check the parent controller such as JobSet or TrainJob)."
+				}
+				detection := Detection{
+					Kind:              "Job",
+					Namespace:         job.Namespace,
+					Name:              job.Name,
+					Group:             "batch",
+					Severity:          "high",
+					Reason:            "SchedulingBlocked",
+					Fingerprint:       "job:scheduling-blocked",
+					Message:           msg,
+					Cause:             "The Job controller cannot create Pods because the Job's scheduling objects (Workload or PodGroup) are missing or invalid.",
+					Action:            action,
 					Age:               timeutil.FormatAgeShort(ageDur),
 					AgeSeconds:        int64(ageDur.Seconds()),
 					ResourceCreatedAt: job.CreationTimestamp.Time,
@@ -2685,6 +2722,56 @@ func failedJobCondition(job *batchv1.Job) *batchv1.JobCondition {
 		}
 	}
 	return nil
+}
+
+const jobSchedulingDependencyGrace = time.Minute
+
+func schedulingBlockedJobCondition(job *batchv1.Job, now time.Time) *batchv1.JobCondition {
+	if job == nil || (job.Spec.Suspend != nil && *job.Spec.Suspend) || health.JobHasTerminalState(job) {
+		return nil
+	}
+	var blocked *batchv1.JobCondition
+	for i := range job.Status.Conditions {
+		cond := &job.Status.Conditions[i]
+		if cond.Type == health.JobConditionSchedulingBlocked && cond.Status == corev1.ConditionTrue {
+			blocked = cond
+		}
+	}
+	if blocked == nil {
+		return nil
+	}
+	// Delegated Jobs (e.g. JobSet/TrainJob) can briefly see SchedulingDependencyNotFound
+	// while the parent creates the Workload/PodGroupTemplate. Wait through a short grace
+	// before raising an Issue; InvalidSchedulingObjects fires immediately.
+	if blocked.Reason == "SchedulingDependencyNotFound" && !blocked.LastTransitionTime.IsZero() {
+		elapsed := now.Sub(blocked.LastTransitionTime.Time)
+		if elapsed >= 0 && elapsed < jobSchedulingDependencyGrace {
+			return nil
+		}
+	}
+	return blocked
+}
+
+func podFailurePolicyRuleName(message string) string {
+	const marker = "matching FailJob rule at index "
+	i := strings.Index(message, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := message[i+len(marker):]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 || !strings.HasPrefix(rest[j:], " (") {
+		return ""
+	}
+	rest = rest[j+2:]
+	end := strings.IndexByte(rest, ')')
+	if end <= 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 // deploymentBelowDesiredAvailable reports whether fewer pods are available than

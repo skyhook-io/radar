@@ -382,11 +382,13 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		return issuesapi.CategoryUnknown
 
 	case "Job":
-		// DetectProblems only emits Job problems for a genuine terminal
-		// failure: a JobFailed condition (reason e.g. BackoffLimitExceeded /
-		// DeadlineExceeded, or the "Failed" fallback). It maps to the batch
-		// workload-failure category. (A deleting Job is classified as
-		// terminating earlier, before this switch.)
+		if in.Reason == "SchedulingBlocked" {
+			return issuesapi.CategoryUnschedulable
+		}
+		// DetectProblems emits terminal Job failures (JobFailed condition, e.g.
+		// BackoffLimitExceeded / DeadlineExceeded / PodFailurePolicy, or the
+		// "Failed" fallback) into the batch workload-failure category. (A deleting
+		// Job is classified as terminating earlier, before this switch.)
 		return issuesapi.CategoryJobFailed
 
 	case "CronJob":
