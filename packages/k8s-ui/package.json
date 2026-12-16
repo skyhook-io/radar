@@ -122,7 +122,7 @@
     "diff": "^9.0.0",
     "elkjs": "^0.12.1",
     "jsdom": "^31.0.1",
-    "lucide-react": "^1.48.0",
+    "lucide-react": "^1.91.0",
     "monaco-editor": "0.58.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
