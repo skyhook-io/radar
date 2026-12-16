@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 var argoApplicationGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
@@ -80,6 +83,9 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 		}
 		server, err = fluxTargetServer(r.Context(), obj,
 			func(ctx context.Context, ns, n string) (*corev1.Secret, error) {
+				if k8s.OwnSecretReadBlocked(auth.UserFromContext(ctx)) {
+					return nil, k8s.ErrSecretCollectionDisabled
+				}
 				return client.CoreV1().Secrets(ns).Get(ctx, n, metav1.GetOptions{})
 			},
 			func(ctx context.Context, ns, n string) (*corev1.ConfigMap, error) {
@@ -123,6 +129,8 @@ func gitOpsDestinationGVR(served gitops.FluxGVRResolver, kind, group string) (sc
 
 func (s *Server) writeDestinationError(w http.ResponseWriter, err error, namespace, name string) {
 	switch {
+	case errors.Is(err, k8s.ErrSecretCollectionDisabled):
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), err.Error()+".")
 	case apierrors.IsForbidden(err):
 		s.writeError(w, http.StatusForbidden, err.Error())
 	case apierrors.IsNotFound(err):

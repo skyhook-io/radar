@@ -478,14 +478,14 @@ export function CreateResourceDialog({
                 schemaLoader={schemaLoader}
               />
               {importing && (
-                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border border-theme-border bg-theme-base/85">
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border border-theme-border bg-theme-well/85">
                   <span className="text-sm font-medium text-theme-text-primary">
                     Loading {importing}…
                   </span>
                 </div>
               )}
               {drag !== 'none' && (
-                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border-2 border-dashed border-accent bg-theme-base/85">
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md border-2 border-dashed border-accent bg-theme-well/85">
                   <span className="flex items-center gap-2 text-sm font-medium text-theme-text-primary">
                     <Upload className="h-4 w-4" />
                     {drag === 'multiple-files'
@@ -516,7 +516,7 @@ export function CreateResourceDialog({
                   position="bottom"
                 >
                   <div
-                    className="flex items-center rounded-md border border-theme-border bg-theme-base p-0.5"
+                    className="flex items-center rounded-md border border-theme-border bg-theme-well p-0.5"
                     role="radiogroup"
                     aria-label="Apply mode"
                   >
@@ -550,7 +550,7 @@ export function CreateResourceDialog({
                       type="checkbox"
                       checked={dryRun}
                       onChange={(event) => setDryRun(event.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-theme-border bg-theme-base"
+                      className="h-3.5 w-3.5 rounded border-theme-border bg-theme-field"
                     />
                     Dry run
                   </label>
@@ -570,7 +570,7 @@ export function CreateResourceDialog({
                       checked={mode === 'apply' && force}
                       disabled={mode !== 'apply'}
                       onChange={(event) => setForce(event.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-theme-border bg-theme-base"
+                      className="h-3.5 w-3.5 rounded border-theme-border bg-theme-well"
                     />
                     Force
                   </label>

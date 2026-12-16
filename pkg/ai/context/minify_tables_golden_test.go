@@ -20,8 +20,10 @@ var (
 		"managedFields", "deletionGracePeriodSeconds", "finalizers",
 	}
 	goldenStripPodSpecFields = []string{
-		"tolerations", "dnsPolicy", "schedulerName", "priority",
-		"priorityClassName", "preemptionPolicy", "nodeName", "enableServiceLinks",
+		"dnsPolicy", "priority", "preemptionPolicy", "enableServiceLinks",
+	}
+	goldenStripPodSchedulingFieldsCompact = []string{
+		"tolerations", "schedulerName", "priorityClassName", "nodeName",
 	}
 	goldenStripPodSpecFieldsCompact = []string{
 		"volumes", "serviceAccountName", "serviceAccount", "securityContext",
@@ -62,6 +64,7 @@ func TestGoldenListsMatchDropTables(t *testing.T) {
 	assertSameKeySet(t, "stripMetadataKeys", goldenStripMetadataKeys, stripMetadataKeys)
 	assertSameKeySet(t, "stripPodSpecFields", goldenStripPodSpecFields, stripPodSpecFields)
 	assertSameKeySet(t, "stripPodSpecFieldsCompact", goldenStripPodSpecFieldsCompact, stripPodSpecFieldsCompact)
+	assertSameKeySet(t, "stripPodSchedulingFieldsCompact", goldenStripPodSchedulingFieldsCompact, stripPodSchedulingFieldsCompact)
 	assertSameKeySet(t, "stripContainerFields", goldenStripContainerFields, stripContainerFields)
 	assertSameKeySet(t, "stripContainerFieldsCompact", goldenStripContainerFieldsCompact, stripContainerFieldsCompact)
 	assertSameKeySet(t, "stripPodStatusFields", goldenStripPodStatusFields, stripPodStatusFields)
@@ -101,6 +104,10 @@ func goldenPodSpecFixture() map[string]any {
 	for _, k := range goldenStripPodSpecFieldsCompact {
 		spec[k] = "compact-stripped"
 	}
+	spec["tolerations"] = []any{map[string]any{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}}
+	spec["schedulerName"] = "volcano"
+	spec["priorityClassName"] = "high"
+	spec["nodeName"] = "node-1"
 	return spec
 }
 
@@ -222,8 +229,10 @@ func assertGoldenPodSpec(t *testing.T, spec map[string]any, level VerbosityLevel
 	assertKeysAbsent(t, where, spec, goldenStripPodSpecFields)
 	if level == LevelCompact {
 		assertKeysAbsent(t, where, spec, goldenStripPodSpecFieldsCompact)
+		assertKeysAbsent(t, where, spec, goldenStripPodSchedulingFieldsCompact)
 	} else {
 		assertKeysPresent(t, where, spec, goldenStripPodSpecFieldsCompact)
+		assertKeysPresent(t, where, spec, goldenStripPodSchedulingFieldsCompact)
 	}
 	assertKeysPresent(t, where, spec, []string{"restartPolicy"})
 	for _, listKey := range []string{"containers", "initContainers"} {

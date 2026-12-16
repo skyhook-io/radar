@@ -285,7 +285,8 @@ type Query struct {
 // Viewer gates the Pod and workload names a row carries beyond its own
 // object. Nil fields mean auth is off.
 type Viewer struct {
-	// CanReadPods gates Pod-derived names and stale-env evidence.
+	// CanReadPods gates Pod-derived names, stale-env evidence, and
+	// RunningCodeChanged rows.
 	CanReadPods func(namespace string) bool
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
@@ -293,7 +294,10 @@ type Viewer struct {
 }
 
 func (v Viewer) canReadPods(namespace string) bool {
-	return v.CanReadPods == nil || v.CanReadPods(namespace)
+	if v.CanReadPods == nil {
+		return true
+	}
+	return namespace != "" && v.CanReadPods(namespace)
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -710,6 +714,10 @@ var (
 // readCandidates is queryCandidates over q's window, read in two parts when
 // q.SplitAt falls inside it. Saturation of either part is reported.
 func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
+	return readLiveCandidates(ctx, store, q, kinds, eventTypes, bound)
+}
+
+func readLiveCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
 	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
 		return queryCandidates(ctx, store, q, kinds, eventTypes, bound)
 	}
@@ -886,9 +894,25 @@ func eventGroupMatchesTracked(kind, apiVersion string) bool {
 func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query) ([]issuesapi.RecentChange, bool) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	out := make([]issuesapi.RecentChange, 0, len(events))
+	// A running-code row holds what Pods run (digests, and commits read with
+	// registry credentials): it needs get pods, not only a read of the workload.
+	podReads := map[string]bool{}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
+		}
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			if k8s.RunningCodeReconstructed(e) {
+				continue
+			}
+			allowed, checked := podReads[e.Namespace]
+			if !checked {
+				allowed = q.Viewer.canReadPods(e.Namespace)
+				podReads[e.Namespace] = allowed
+			}
+			if !allowed {
+				continue
+			}
 		}
 		change := fromEvent(cache, e, q.FieldLimit)
 		if change.ChangeCategory == "" {
@@ -1310,6 +1334,11 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 }
 
 func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
+	// Rows rebuilt from ReplicaSet history are template history, not proof an
+	// image ran, so keep them out of ranked runtime changes and correlation.
+	if k8s.RunningCodeReconstructed(e) || k8s.RunningCodeTimeApproximate(e) {
+		return "", ""
+	}
 	if e.Source != timeline.SourceInformer {
 		return "", ""
 	}
@@ -1332,6 +1361,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	}
 	if e.Diff == nil || len(e.Diff.Fields) == 0 {
 		return "", ""
+	}
+	if e.Reason == timeline.ReasonRunningCodeChanged {
+		return issuesapi.ChangeCategoryRuntimeStatus, runningCodeRankReason
 	}
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
@@ -1390,6 +1422,11 @@ func score(c issuesapi.RecentChange) int {
 	if c.ChangeCategory == issuesapi.ChangeCategoryLifecycle && isRBACBindingKind(c.Kind) && c.RankReason != lifecycleRankReason {
 		return 100
 	}
+	// Running-code transitions report an actual container digest change rather
+	// than routine status counter churn, so rank them above generic status rows.
+	if IsRunningCodeChange(c) {
+		return 90
+	}
 	switch c.ChangeCategory {
 	case issuesapi.ChangeCategorySpecConfig:
 		return 100
@@ -1402,7 +1439,17 @@ func score(c issuesapi.RecentChange) int {
 	}
 }
 
-const generationOnlyRankReason = "generation changed; specific fields were not tracked"
+const (
+	generationOnlyRankReason = "generation changed; specific fields were not tracked"
+	runningCodeRankReason    = "running code changed"
+)
+
+// IsRunningCodeChange reports a live running-code transition. Rebuilt
+// ReplicaSet history rows are excluded during classification.
+func IsRunningCodeChange(c issuesapi.RecentChange) bool {
+	return c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus &&
+		c.RankReason == runningCodeRankReason
+}
 
 // secretRankReason states only what the row establishes: a data change when
 // keys changed, references when consumed_by names them, and stale env readers

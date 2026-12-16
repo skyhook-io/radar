@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -140,4 +141,27 @@ func TestECRCredentialRequiresAdvisoryAndRadarGrant(t *testing.T) {
 func isECRKeychain(keychain authn.Keychain) bool {
 	_, ok := keychain.(*ecrFallbackKeychain)
 	return ok
+}
+
+func TestECRRegistriesSettingPrefersNewName(t *testing.T) {
+	t.Setenv(ECRRegistriesEnv, "")
+	if err := os.Unsetenv(ECRRegistriesEnv); err != nil {
+		t.Fatalf("Unsetenv: %v", err)
+	}
+	t.Setenv(LegacyECRRegistriesEnv, "111111111111.dkr.ecr.us-east-1.amazonaws.com")
+	if got := ECRRegistriesSetting(); got != "111111111111.dkr.ecr.us-east-1.amazonaws.com" {
+		t.Fatalf("earlier name only: got %q", got)
+	}
+	t.Setenv(ECRRegistriesEnv, "222222222222.dkr.ecr.eu-west-1.amazonaws.com")
+	if got := ECRRegistriesSetting(); got != "222222222222.dkr.ecr.eu-west-1.amazonaws.com" {
+		t.Fatalf("both set: got %q, want the new name's value", got)
+	}
+}
+
+func TestECRRegistriesSettingExplicitEmptyOverridesLegacy(t *testing.T) {
+	t.Setenv(LegacyECRRegistriesEnv, "111111111111.dkr.ecr.us-east-1.amazonaws.com")
+	t.Setenv(ECRRegistriesEnv, "")
+	if got := ECRRegistriesSetting(); got != "" {
+		t.Fatalf("explicitly empty %s got %q, want empty string overriding %s", ECRRegistriesEnv, got, LegacyECRRegistriesEnv)
+	}
 }

@@ -177,7 +177,7 @@ export function ChartBrowser({ onChartSelect }: ChartBrowserProps) {
             </button>
 
             {repoDropdownOpen && (
-              <div className="absolute top-full left-0 mt-1 w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1 max-h-64 overflow-auto">
+              <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1 max-h-64 overflow-auto">
                 <button
                   onClick={() => { setSelectedRepo('all'); setRepoDropdownOpen(false) }}
                   className={clsx(

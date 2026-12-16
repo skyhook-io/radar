@@ -751,7 +751,7 @@ func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create the debug pod
-	result, err := k8score.CreateNodeDebugPod(r.Context(), client, nodeName, s.resolveDebugImage(req.Image))
+	result, err := k8score.CreateNodeDebugPod(k8s.WithNodeDebugRequest(r.Context()), client, nodeName, s.resolveDebugImage(req.Image))
 	if err != nil {
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, err.Error())
@@ -805,7 +805,7 @@ func (s *Server) handleNodeDebugCleanup(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := k8score.DeleteNodeDebugPod(r.Context(), client, namespace, podName, types.UID(uid)); err != nil {
+	if err := k8score.DeleteNodeDebugPod(k8s.WithNodeDebugRequest(r.Context()), client, namespace, podName, types.UID(uid)); err != nil {
 		if apierrors.IsConflict(err) {
 			s.writeError(w, http.StatusConflict, err.Error())
 			return

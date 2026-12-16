@@ -1,8 +1,11 @@
 suite: Upgrade impact service account RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants source manifest evidence reads
+    templates:
+      - clusterrole.yaml
     documentSelector:
       path: kind
       value: ClusterRole
@@ -63,6 +66,8 @@ tests:
           content: list
 
   - it: omits the role when chart RBAC is disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         create: false
@@ -71,6 +76,8 @@ tests:
           count: 0
 
   - it: grants node runtime evidence only when explicitly enabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         viewNodeRuntime: true

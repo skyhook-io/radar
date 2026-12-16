@@ -38,8 +38,14 @@ func (h Routes) RegisterRoutes(r chi.Router) {
 	r.Get("/prometheus/pvc/{namespace}/{name}", h.handlePVCUsage)
 	r.Get("/prometheus/rightsizing/{kind}/{namespace}/{name}", h.handleRightsizing)
 	r.Get("/prometheus/workload/{kind}/{namespace}/{name}", h.handleWorkloadMetrics)
+	r.Get("/prometheus/workload/{kind}/{namespace}/{name}/http-recovery", h.handleWorkloadHTTPRecovery)
 	r.Get("/prometheus/substrate/workerpools/{namespace}/{name}", h.handleSubstrateWorkerPool)
 	r.Get("/prometheus/substrate/nodes/{name}", h.handleSubstrateNode)
+	r.Get("/prometheus/gpu/cluster", h.handleClusterGPUTelemetry)
+	r.Get("/prometheus/gpu/nodes/{name}", h.handleNodeGPUTelemetry)
+	r.Get("/prometheus/gpu/nodes/{name}/advisory", h.handleNodeGPUAdvisory)
+	r.Get("/prometheus/gpu/workloads/{kind}/{namespace}/{name}", h.handleWorkloadGPUTelemetry)
+	r.Get("/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory", h.handleWorkloadGPUAdvisory)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
@@ -71,16 +77,25 @@ type statusResponse struct {
 
 // handleStatus returns the current Prometheus connection status.
 func (h Routes) handleStatus(w http.ResponseWriter, r *http.Request) {
-	var out statusResponse
+	var st prom.Status
 	if client, connectionErr := h.Capture(r.Context()); connectionErr != nil {
-		out.Status = prom.Status{Available: false, Error: connectionErr.Error()}
+		st = prom.Status{Available: false, Error: connectionErr.Error()}
+	} else if r.URL.Query().Get("check") == "true" {
+		// Settings asks this when it opens, so a metrics relay whose backend
+		// went down while nothing queried it doesn't still read as connected.
+		st = client.CheckStatus(r.Context())
 	} else {
-		out.Status = client.GetStatus()
+		st = client.GetStatus()
 	}
+	writeJSON(w, http.StatusOK, withOpenObservePath(st))
+}
+
+func withOpenObservePath(st prom.Status) statusResponse {
+	out := statusResponse{Status: st}
 	if fn := openObservePath.Load(); fn != nil {
 		out.OpenObserve = (*fn)()
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // checkHubMetricsSource is cloud.CheckMetricsSourceNow; a variable for tests.
@@ -111,7 +126,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if checked && client.relayActive() {
-		writeJSON(w, http.StatusOK, client.GetStatus())
+		writeJSON(w, http.StatusOK, withOpenObservePath(client.GetStatus()))
 		return
 	}
 	if optional {
@@ -134,7 +149,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if optional {
 			status := client.GetStatus()
 			status.Error = "Prometheus connection failed: " + err.Error()
-			writeJSON(w, http.StatusOK, status)
+			writeJSON(w, http.StatusOK, withOpenObservePath(status))
 			return
 		}
 		// Turned-off port-forwarding is the operator's setting, not a failure.
@@ -145,7 +160,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, client.GetStatus())
+	writeJSON(w, http.StatusOK, withOpenObservePath(client.GetStatus()))
 }
 
 var timeRanges = map[string]struct{ duration, step time.Duration }{
@@ -191,6 +206,9 @@ type chartMeasurement struct {
 	Partial      bool              `json:"partial,omitempty"`
 	Query        string            `json:"query,omitempty"`
 	Hint         string            `json:"hint,omitempty"`
+	Start        int64             `json:"start,omitempty"`
+	End          int64             `json:"end,omitempty"`
+	StepSeconds  float64           `json:"stepSeconds,omitempty"`
 }
 
 // ResourceMetricsResponse is the response shape for resource metrics.
@@ -490,11 +508,23 @@ func (d chartDeps) readChart(ctx context.Context, kind, namespace, name string, 
 	if d.gke.fallback && (err != nil || !hasSample(a.Result.Series)) {
 		return conventional, nil
 	}
-	return chartMeasurement{Source: "gke", ClusterScope: &d.gke.scope, Result: a.Result, Partial: a.Partial}, err
+	return chartMeasurement{
+		Source:       "gke",
+		ClusterScope: &d.gke.scope,
+		Result:       a.Result,
+		Partial:      a.Partial,
+		Start:        start.Unix(),
+		End:          end.Unix(),
+		StepSeconds:  step.Seconds(),
+	}, err
 }
 
 func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, name string, category prom.MetricCategory, pods *PodScope, start, end time.Time, step time.Duration) (chartMeasurement, error) {
-	var resp chartMeasurement
+	resp := chartMeasurement{
+		Start:       start.Unix(),
+		End:         end.Unix(),
+		StepSeconds: step.Seconds(),
+	}
 	if err := d.unconnected(ctx); err != nil {
 		return resp, err
 	}
@@ -529,6 +559,18 @@ func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, n
 		resp.Result = emptyChartResult()
 		return resp, nil
 	}
+	// Capture single-Pod identity before querying so a pod recreation mid-query
+	// cannot retroactively drop the original pod's samples.
+	var restartScope *PodScope
+	if category == prom.CategoryRestarts {
+		restartScope = pods
+		if restartScope == nil && strings.EqualFold(kind, "Pod") && d.cache != nil && d.cache.Pods() != nil {
+			if p, err := d.cache.Pods().Pods(namespace).Get(name); err == nil {
+				current := PodScopeFromPods(kind, namespace, name, []*corev1.Pod{p}, 1)
+				restartScope = &current
+			}
+		}
+	}
 	subject := fmt.Sprintf("%q/%q/%q (%q)", kind, namespace, name, category)
 	a, err := QueryScopedChart(ctx, d.q, view, category, build, start, end, step, "Primary query empty for "+subject)
 	if err != nil {
@@ -537,6 +579,11 @@ func (d chartDeps) readConventionalChart(ctx context.Context, kind, namespace, n
 			errorlog.Record("prometheus", "error", "query failed for %s: %v", subject, err)
 		}
 		return resp, errChartQuery{err}
+	}
+	if category == prom.CategoryRestarts {
+		// Conventional restart queries wrap the selector in last_over_time(...[5m]),
+		// bounding lookback to 5m across all backends (including VictoriaMetrics).
+		a.Result = normalizeRestartCounterResult(a.Result, restartScope, start, end, chartRateWindow)
 	}
 	resp.Result, resp.Partial = a.Result, a.Partial
 	if kind != "Cluster" && kind != "Namespace" && len(a.Result.Series) == 0 {

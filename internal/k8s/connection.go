@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -52,6 +53,10 @@ type Connection struct {
 	// a retirement is refused even if the same build is admitted again.
 	id   string
 	done chan struct{}
+	// apiUnreachableSince is when this admission's API server stopped
+	// answering reachability checks; zero while it answers. Written under
+	// connectionStatusMu and reset on each admission.
+	apiUnreachableSince time.Time
 }
 
 type integrationSlot struct {
@@ -95,6 +100,26 @@ func (c *Connection) captureTimeline() *timeline.StoreBinding {
 
 func (c *Connection) InitTimeline(cfg timeline.StoreConfig) error {
 	return c.captureTimeline().InitStore(cfg)
+}
+
+// TimelineStore returns the timeline store owned by this connection's binding.
+// A closed connection returns nil rather than reading a newer connection's
+// process-global store.
+func (c *Connection) TimelineStore() timeline.EventStore {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
+	binding := c.captureTimeline()
+	if binding == nil {
+		return nil
+	}
+	if binding.Retired() {
+		if c.closed.Load() {
+			return nil
+		}
+		return timeline.GetStore()
+	}
+	return binding.Store()
 }
 
 func (c *Connection) Integrations() io.Closer {

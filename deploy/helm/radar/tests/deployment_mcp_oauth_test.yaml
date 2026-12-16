@@ -1,14 +1,19 @@
 suite: MCP OAuth deployment
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: leaves MCP OAuth disabled by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --mcp-oauth
 
   - it: enables MCP OAuth with OIDC and prevents overlapping replicas during rollout
+    templates:
+      - deployment.yaml
     set:
       mcp.oauth.enabled: true
       auth.mode: oidc
@@ -29,15 +34,20 @@ tests:
           value: Recreate
 
   - it: rejects disabled MCP
+    templates:
+      - validate.yaml
     set:
       mcp.enabled: false
       mcp.oauth.enabled: true
       auth.mode: oidc
+      auth.oidc.redirectURL: https://radar.example.com/auth/callback
     asserts:
       - failedTemplate:
           errorMessage: mcp.oauth.enabled requires mcp.enabled=true
 
   - it: rejects unauthenticated deployments
+    templates:
+      - validate.yaml
     set:
       mcp.oauth.enabled: true
     asserts:
@@ -45,6 +55,8 @@ tests:
           errorMessage: mcp.oauth.enabled requires auth.mode=oidc
 
   - it: rejects proxy authentication
+    templates:
+      - validate.yaml
     set:
       mcp.oauth.enabled: true
       auth.mode: proxy
@@ -53,18 +65,23 @@ tests:
           errorMessage: mcp.oauth.enabled requires auth.mode=oidc
 
   - it: rejects Cloud deployments
+    templates:
+      - validate.yaml
     set:
       mcp.oauth.enabled: true
       auth.mode: oidc
       cloud.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: mcp.oauth.enabled is not supported with cloud.enabled=true
+          errorPattern: "mcp.oauth.enabled is not supported with cloud.enabled=true"
 
   - it: rejects multiple replicas without persistence
+    templates:
+      - validate.yaml
     set:
       mcp.oauth.enabled: true
       auth.mode: oidc
+      auth.oidc.redirectURL: https://radar.example.com/auth/callback
       replicaCount: 2
       persistence.enabled: false
     asserts:
@@ -74,6 +91,8 @@ tests:
   # helm upgrade --reuse-values renders with the previous release's values, which
   # predate mcp.oauth; a null here drops the chart default the same way.
   - it: renders values from a release that predates mcp.oauth
+    templates:
+      - deployment.yaml
     set:
       mcp.oauth: null
     asserts:
@@ -82,3 +101,25 @@ tests:
           content: --mcp-oauth
       - notExists:
           path: spec.strategy
+
+  - it: accepts the full https callback under basePath
+    templates:
+      - validate.yaml
+    set:
+      mcp.oauth.enabled: true
+      auth.mode: oidc
+      basePath: /radar
+      auth.oidc.redirectURL: https://example.com/radar/auth/callback
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a callback with an empty query, which Radar reads as none
+    templates:
+      - validate.yaml
+    set:
+      mcp.oauth.enabled: true
+      auth.mode: oidc
+      auth.oidc.redirectURL: "https://radar.example.com/auth/callback?"
+    asserts:
+      - notFailedTemplate: {}
+

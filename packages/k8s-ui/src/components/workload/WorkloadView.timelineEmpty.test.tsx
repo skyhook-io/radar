@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { formatRelativeAgeTime } from '../../utils/format'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { WorkloadView } from './WorkloadView'
 
 const props: ComponentProps<typeof WorkloadView> = {
@@ -117,4 +118,42 @@ it('explains unusable timestamps without claiming that nothing was recorded', ()
   expectSingleEmpty(host)
   expect(host.textContent).toContain('The recorded events have no usable timestamps to display.')
   expect(host.textContent).not.toContain('No changes were found')
+})
+
+it('moves a dated history start from the top note into the list', async () => {
+  const since = new Date(Date.now() - 30 * 60_000).toISOString()
+  const event = (id: string, minutesAgo: number) => ({
+    id, kind: 'ConfigMap', namespace: 'demo', name: 'settings', apiVersion: 'v1',
+    timestamp: new Date(Date.now() - minutesAgo * 60_000).toISOString(), source: 'informer' as const, eventType: 'update' as const,
+  })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // The swimlane above the list measures itself.
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+        <WorkloadView
+          {...props}
+          allEvents={[event('new', 1), event('old', 120)]}
+          historyCoverage={{ incomplete: true, complete_since: since, reasons: ['observation_started_late'] }}
+        />
+      </VirtuosoMockContext.Provider>,
+    ))
+    expect(host.textContent).not.toContain('may be missing: recording started later')
+    const order = [...host.querySelectorAll('[data-event-id], [data-history-boundary]')].map((el) => el.getAttribute('data-event-id') ?? 'divider')
+    expect(order).toEqual(['new', 'divider', 'old'])
+    expect(host.querySelector('[role="separator"][data-history-boundary]')?.textContent).toMatch(/^Recording started at .+ · earlier changes may be missing$/)
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+
+  // Without a time, the note stays on top.
+  const undated = render({
+    allEvents: [event('new', 1)],
+    historyCoverage: { incomplete: true, reasons: ['observation_started_late'] },
+  })
+  expect(undated.textContent).toContain('Earlier changes may be missing: recording started later.')
 })

@@ -44,5 +44,8 @@ export function useAnimatedUnmount(isVisible: boolean, duration = DURATION_NORMA
     }
   }, [isVisible, duration]) // eslint-disable-line react-hooks/exhaustive-deps — shouldRender intentionally omitted to avoid re-triggering cleanup
 
-  return { shouldRender, isOpen }
+  // Closed from the render the caller hides it in, not one render later once
+  // the effect has run: a closing view must not act on the next screen's state
+  // (a drawer's tab fallback rewriting the URL it navigated to).
+  return { shouldRender, isOpen: isOpen && isVisible }
 }

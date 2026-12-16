@@ -118,8 +118,6 @@ func TestLocalLaunchScopeSurvivesSameContextRetry(t *testing.T) {
 	runtime := connectionruntime.New(resolver, connectionruntime.Settings{
 		Scope: prom.WorkloadMetricsScope{ClusterLabels: map[string]string{"cluster": "dev"}},
 	})
-	beforeSwitch := clearLaunchScopeOnContextSwitch(runtime)
-	beforeSwitch("dev")
 	member, _ := runtime.Build(t.Context(), k8s.Current())
 	defer member.Close()
 	metrics, err := member.(*connectionruntime.Set).MetricsClient()
@@ -130,10 +128,36 @@ func TestLocalLaunchScopeSurvivesSameContextRetry(t *testing.T) {
 	if err != nil || matchers != `cluster="dev"` || isolation.Mode != prometheus.SeriesIsolationConfigured {
 		t.Fatalf("scope after same-context Retry = %q, %v, %v", matchers, isolation, err)
 	}
+}
 
-	beforeSwitch("prod")
+func TestLocalLaunchScopeClearsOnAdmissionToAnotherBinding(t *testing.T) {
+	useTempHome(t)
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SetTestLocalMode())
+	t.Cleanup(k8s.SetTestProfileSource("/test/local", "dev", "developer"))
+	k8s.SetTestConfig(&rest.Config{Host: "https://cluster"})
+	target, err := k8s.CurrentProfileTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := connectionruntime.New(connections.NewResolver(config.NewProfileStore(), target, nil), connectionruntime.Settings{
+		Scope: prom.WorkloadMetricsScope{ClusterLabels: map[string]string{"cluster": "dev"}},
+	})
+	k8s.RegisterIntegrationBuilder(runtime.Build)
+	t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
+	k8s.RetireServingConnection()
+	t.Cleanup(k8s.SetTestProfileSource("/test/local", "prod", "developer"))
+	build := k8s.InstallTestConnection("prod", &rest.Config{Host: "https://cluster"}, nil, nil)
+	t.Cleanup(k8s.ResetAllSubsystems)
+	var admitted bool
+	k8s.WithClusterConfiguration(func() {
+		admitted = k8s.Admit(t.Context(), build, k8s.ConnectionStatus{State: k8s.StateConnected, Context: "prod"}, k8s.AdmissionSwitch, "")
+	})
+	if !admitted || build.ContextBinding() == target.Binding {
+		t.Fatal("expected an admission to a different binding")
+	}
 	if scope := runtime.Settings().Scope; scope.SingleCluster || len(scope.ClusterLabels) != 0 {
-		t.Fatalf("scope after choosing a different context = %+v", scope)
+		t.Fatalf("scope after admitting a different binding = %+v", scope)
 	}
 }
 

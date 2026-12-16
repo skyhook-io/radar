@@ -216,6 +216,13 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 		}
 		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: access to its Secrets is denied, which doesn't mean it's missing, and %s. Inspect objects with list_resources or search: %w", input.Namespace, input.Name, why, err)
 	}
+	if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		observed, why := observedHelmReleaseResult(ctx, input)
+		if observed != nil {
+			return toJSONResult(observed)
+		}
+		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: %s. That doesn't mean it's missing, and %s. Inspect objects with list_resources or search", input.Namespace, input.Name, k8s.SecretCollectionDisabledMessage, why)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("release %s/%s not found: %w", input.Namespace, input.Name, err)
 	}
@@ -283,7 +290,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 
 	includes := parseIncludes(input.Include)
 	if includes["chart"] {
-		stored, err := helmClient.StoredChartAsUser(input.Namespace, input.Name, detail.Revision, user)
+		stored, err := helmClient.StoredChartAsUser(ctx, input.Namespace, input.Name, detail.Revision, user)
 		if err != nil {
 			result["chartError"] = err.Error()
 		} else {
@@ -291,7 +298,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 		}
 	}
 	if includes["versions"] {
-		versions, err := helmClient.FreshReleaseVersionsAsUser(input.Namespace, input.Name, user)
+		versions, err := helmClient.FreshReleaseVersionsAsUser(ctx, input.Namespace, input.Name, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to list chart versions for %s/%s: %v", input.Namespace, input.Name, err)
 			result["versionsError"] = err.Error() + "; versions come only from the release's confirmed source; a same-version values change can still use a complete stored chart"
@@ -301,7 +308,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 	if includes["notes"] {
 		// Notes can interpolate plain credentials from values without a key name.
-		values, err := helmClient.GetValuesRevisionAsUser(input.Namespace, input.Name, true, detail.Revision, user)
+		values, err := helmClient.GetValuesRevisionAsUser(ctx, input.Namespace, input.Name, true, detail.Revision, user)
 		if err != nil {
 			result["notesError"] = "could not read release values to redact notes"
 		} else {
@@ -313,7 +320,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 
 	if includes["values"] {
-		values, err := helmClient.GetValuesAsUser(input.Namespace, input.Name, false, user)
+		values, err := helmClient.GetValuesAsUser(ctx, input.Namespace, input.Name, false, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to get values for %s/%s: %v", input.Namespace, input.Name, err)
 			result["valuesError"] = err.Error()
@@ -336,7 +343,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["diffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetManifestDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetManifestDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get manifest diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["diffError"] = err.Error()
@@ -350,7 +357,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["valuesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetValuesDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, false, user)
+			diff, err := helmClient.GetValuesDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, false, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get values diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["valuesDiffError"] = err.Error()
@@ -365,7 +372,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["notesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetRedactedNotesDiffAsUser(input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
+			diff, err := helmClient.GetRedactedNotesDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
 			if err != nil {
 				log.Printf("[mcp] Failed to get notes diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["notesDiffError"] = err.Error()
@@ -379,7 +386,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["resourceDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetResourceDiffAsUser(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetResourceDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get resource diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["resourceDiffError"] = err.Error()

@@ -588,9 +588,7 @@ func dynamicCollectorTarget(conn *k8s.Connection, kind, group, verb string) coll
 // directRead reports a read that goes straight to the API server instead of an
 // informer.
 func directRead(gvr schema.GroupVersionResource, verb string) bool {
-	return k8s.ShouldBypassDynamicInformer(gvr) ||
-		(verb == "get" && ((gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions") ||
-			(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")))
+	return k8s.ShouldBypassDynamicInformer(gvr) || (verb == "get" && k8s.ShouldGetDirect(gvr))
 }
 
 func errKindLoading(resource string) error {
@@ -602,6 +600,9 @@ func errKindLoadFailed(resource string) error {
 }
 
 func errKindNotCollected(resource string) error {
+	if resource == k8score.Secrets && k8s.ForceDisableSecretCollection {
+		return readErrorf(readreason.RadarKindNotCollected, "%s, so it can't list Secrets or say which exist. Whoever runs Radar can turn Secret collection back on with rbac.secretAccess: auto.", k8s.SecretCollectionDisabledMessage)
+	}
 	return readErrorf(readreason.RadarKindNotCollected, "Radar isn't collecting %s, so it can't list them or say which exist. Whoever runs Radar must check that its identity can list/watch %s and that Radar is set to collect them.", resource, resource)
 }
 

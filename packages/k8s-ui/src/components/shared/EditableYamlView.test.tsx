@@ -7,6 +7,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SecretRevealProvider } from "./SecretReveal";
 import { resourceToYaml } from "../../utils/yaml";
 
 vi.mock("../ui/YamlEditor", async () => {
@@ -330,4 +331,73 @@ it("retains raw acknowledged ref-less pause evidence through editor and status-f
   expect(text()).toContain("Server preview keeps the pause request on TaskClaim shop/ref-less");
   expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ yaml: clean }));
   expect(raw.status.conditions[0].reason).toBe("ReconcilePaused");
+});
+
+it("drops revealed YAML when policy blocks access to the same Secret revision", async () => {
+  const reveal = vi.fn().mockResolvedValue({ password: btoa("test") });
+  const secret = {
+    ...data, kind: "Secret", data: { password: null },
+    metadata: { ...data.metadata, uid: "db", resourceVersion: "4" },
+  };
+  const blocked = { error_code: "radar_ceiling", error: "Secret access disabled in this namespace" };
+  const renderSecret = (withheld?: typeof blocked) => act(() => root.render(
+    <SecretRevealProvider value={reveal}>
+      <EditableYamlView resource={{ ...resource, kind: "secrets" } as never} data={secret} onCopy={vi.fn()} copied={false} onSave={vi.fn()} secretValuesWithheld={withheld} />
+    </SecretRevealProvider>
+  ));
+  renderSecret();
+  await click(/Reveal full YAML/);
+  expect(text()).toContain("Hide values");
+  renderSecret(blocked);
+  expect(text()).toContain(blocked.error);
+  expect(text()).toContain("<hidden>");
+  expect(text()).not.toMatch(/Reveal full YAML|Hide values|Edit|Download|Copy|dGVzdA==/);
+  renderSecret();
+  expect(text()).toContain("Reveal full YAML");
+  expect(reveal).toHaveBeenCalledTimes(1);
+});
+
+it("requires a full reveal before editing Secret YAML and never stores a draft", async () => {
+  const reveal = vi.fn().mockResolvedValue({ password: btoa("test") });
+  const secret = {
+    ...data, kind: "Secret", data: { password: null },
+    metadata: { ...data.metadata, uid: "db", resourceVersion: "4" },
+  };
+  const target = { ...resource, kind: "secrets" };
+  act(() => root.render(
+    <SecretRevealProvider value={reveal}>
+      <EditableYamlView resource={target as never} data={secret} onCopy={vi.fn()} copied={false} onSave={vi.fn()} />
+    </SecretRevealProvider>
+  ));
+  expect(host.textContent).toContain("<hidden>");
+  expect(host.textContent).not.toMatch(/Edit|Download|Copy/);
+  expect(reveal).not.toHaveBeenCalled();
+  await click(/Reveal full YAML/);
+  expect(reveal).toHaveBeenCalledWith(secret.metadata, { all: true }, expect.any(AbortSignal));
+  await click(/Edit/);
+  expect(sessionStorage.length).toBe(0);
+  await click(/Hide values/);
+  expect(host.textContent).toContain("<hidden>");
+  expect(host.textContent).not.toContain(btoa("test"));
+});
+
+it("prevents a newer review from overwriting a rotated Secret", async () => {
+  const secret = {
+    ...data, kind: "Secret", data: { password: null },
+    metadata: { ...data.metadata, uid: "db", resourceVersion: "4" },
+  };
+  const save = vi.fn();
+  act(() => root.render(
+    <SecretRevealProvider value={async () => ({ password: btoa("old") })}>
+      <EditableYamlView resource={{ ...resource, kind: "secrets" } as never}
+        data={secret} onCopy={vi.fn()} copied={false} onSave={save}
+        onPreview={async () => reviewed("5")} />
+    </SecretRevealProvider>
+  ));
+  await click(/Reveal full YAML/);
+  await click(/^Edit$/);
+  await click(/Review changes/);
+  expect(text()).toContain("Secret changed");
+  expect(text()).not.toContain("Apply reviewed changes");
+  expect(save).not.toHaveBeenCalled();
 });

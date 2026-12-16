@@ -8,6 +8,7 @@ import (
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	veleropkg "github.com/skyhook-io/radar/pkg/velero"
@@ -15,20 +16,24 @@ import (
 
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
-	FamilyRestart           Family = "restart"
-	FamilyScale             Family = "scale"
-	FamilyDeploymentPause   Family = "deployment-pause"
-	FamilyWorkloadRollback  Family = "workload-rollback"
-	FamilyWorkloadImages    Family = "workload-images"
-	FamilyCronJob           Family = "cronjob"
-	FamilyRolloutDelivery   Family = "rollout-delivery"
-	FamilyArgoWorkflows     Family = "argo-workflows"
+	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyRouting           Family = pkgactions.FamilyRouting
+	FamilyScale             Family = pkgactions.FamilyScale
+	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
+	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
+	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
+	FamilyCronJob           Family = pkgactions.FamilyCronJob
+	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
+	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
-	FamilyFluxCD            Family = "fluxcd"
+	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
-	FamilyNode              Family = "node"
+	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
+	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
+	FamilySecret            Family = "secret"
 	FamilyGenericResource   Family = "generic-resource"
 	FamilyHelm              Family = "helm"
 	FamilyCAPI              Family = "capi"
@@ -45,16 +50,16 @@ func HelmActionID(verb string) ActionID { return ActionID(helmActionPrefix + ver
 // artifacts) derive their IDs from the provider tables directly.
 const (
 	// Deployment pause/resume.
-	ActionDeploymentPause  ActionID = "apps/Deployment/pause"
-	ActionDeploymentResume ActionID = "apps/Deployment/resume"
+	ActionDeploymentPause  ActionID = pkgactions.ActionDeploymentPause
+	ActionDeploymentResume ActionID = pkgactions.ActionDeploymentResume
 
 	// CronJob operations.
-	ActionCronJobTrigger ActionID = "batch/CronJob/trigger"
-	ActionCronJobSuspend ActionID = "batch/CronJob/suspend"
-	ActionCronJobResume  ActionID = "batch/CronJob/resume"
+	ActionCronJobTrigger ActionID = pkgactions.ActionCronJobTrigger
+	ActionCronJobSuspend ActionID = pkgactions.ActionCronJobSuspend
+	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
 	// Argo Workflows.
-	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
+	ActionWorkflowStop           ActionID = pkgactions.ActionWorkflowStop
 	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
 
 	// Argo CD Applications.
@@ -78,9 +83,9 @@ const (
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
 
 	// Node operations.
-	ActionNodeCordon       ActionID = "core/Node/cordon"
-	ActionNodeUncordon     ActionID = "core/Node/uncordon"
-	ActionNodeDrain        ActionID = "core/Node/drain"
+	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
+	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
+	ActionNodeDrain        ActionID = pkgactions.ActionNodeDrain
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"
 
@@ -89,9 +94,11 @@ const (
 	ActionPodDebug             ActionID = "core/Pod/debug"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
+	ActionSecretReveal         ActionID = "core/Secret/reveal"
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       ActionID = "core/Pod/port-forward"
 	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
+	ActionPodEvict             ActionID = pkgactions.ActionPodEvict
 
 	// Generic Kubernetes resource mutations.
 	ActionResourceApply  ActionID = "k8s/Resource/apply"
@@ -196,6 +203,7 @@ func registerExistingCatalog(r *Registry) error {
 	}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
+	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -210,6 +218,8 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
+		catalogEntry(FamilyRouting, svcTarget, "route-to-deployment"),
+
 		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
@@ -222,6 +232,10 @@ func registerExistingCatalog(r *Registry) error {
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
+
+		// Kueue Workload activation (2).
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),
@@ -248,7 +262,7 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyNode, nodeTarget, "debug"),
 		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (7).
+		// Pod interactive, debug, file, env, and port-forward sessions (7) + Pod eviction (1).
 		catalogEntry(FamilyPodSession, podTarget, "exec"),
 		catalogEntry(FamilyPodSession, podTarget, "debug"),
 		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
@@ -256,6 +270,9 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyPodSession, podTarget, "reveal-environment"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop"),
+		catalogEntry(FamilyPodEvict, podTarget, "evict"),
+
+		catalogEntry(FamilySecret, builtinTarget("Secret"), "reveal"),
 
 		// Generic Kubernetes resource mutations (4).
 		catalogEntry(FamilyGenericResource, genericTarget, "apply"),

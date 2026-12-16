@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Play } from 'lucide-react'
-import { ConfirmDialog, Tooltip, VELERO_SERVER_DEFAULT_RETENTION, veleroDeclaredRetention, veleroScheduleReasonText, type ResourceRef } from '@skyhook-io/k8s-ui'
+import { ConfirmDialog, Tooltip, objectActionClass, VELERO_SERVER_DEFAULT_RETENTION, veleroDeclaredRetention, veleroScheduleReasonText, type ResourceRef } from '@skyhook-io/k8s-ui'
 import { showApiSuccess } from '../ui/Toast'
 import { useRadarFeature } from '../../api/client'
 import { useVeleroBackupNow, useVeleroScheduleActivity, useVeleroWorkspace } from '../../api/velero'
@@ -10,8 +10,7 @@ import { selectionText } from './shared'
 // Velero writes the schedule's name into a label on every backup it makes.
 const MAX_LABEL_VALUE = 63
 
-const BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50'
+const BUTTON = objectActionClass('write')
 
 /** The name Velero's CLI gives a backup from a schedule: <schedule>-<UTC timestamp>. */
 function backupNameAt(schedule: string, at: Date): string {

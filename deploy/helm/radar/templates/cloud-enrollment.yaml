@@ -1,3 +1,4 @@
+{{- if not .Values.rbacOnly }}
 {{- if and (include "radar.cloudEnrollmentMode" . | eq "true") .Values.cloud.enrollment.key }}
 apiVersion: v1
 kind: Secret
@@ -22,4 +23,5 @@ metadata:
 data:
   ca.crt: |
     {{- .Values.cloud.caBundle | trimSuffix "\n" | nindent 4 }}
+{{- end }}
 {{- end }}

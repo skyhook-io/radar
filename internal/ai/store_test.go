@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 func testStore(t *testing.T) (RunStore, string) {
@@ -26,7 +27,7 @@ func testStore(t *testing.T) (RunStore, string) {
 func TestStoreRoundtrip(t *testing.T) {
 	st, _ := testStore(t)
 	sum := RunSummary{
-		ID: "run-1", Kind: "Rollout", Group: "argoproj.io", Namespace: "ns", Name: "p", Context: "ctx-a",
+		ID: "run-1", IssueID: "issue-1", IssueSnapshot: &issuesapi.IssueSnapshot{Category: "rollout_stalled"}, Kind: "Rollout", Group: "argoproj.io", Namespace: "ns", Name: "p", Context: "ctx-a",
 		Agent: "claude", Status: "running", SessionID: "sess-1",
 		CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
 		UpdatedAt: time.Now().UTC().Truncate(time.Millisecond),
@@ -45,6 +46,9 @@ func TestStoreRoundtrip(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].ID != "run-1" || runs[0].Status != "done" || runs[0].SessionID != "sess-1" || runs[0].Group != "argoproj.io" {
 		t.Fatalf("LoadRuns = %+v", runs)
+	}
+	if runs[0].IssueID != sum.IssueID || !reflect.DeepEqual(runs[0].IssueSnapshot, sum.IssueSnapshot) {
+		t.Fatalf("original issue lost on reload: %+v", runs[0])
 	}
 	events, err := st.LoadEvents("run-1")
 	if err != nil {

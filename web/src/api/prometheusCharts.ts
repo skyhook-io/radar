@@ -9,6 +9,11 @@ export function metricsSourceUnavailable(status: PrometheusStatus | null | undef
   return status?.source?.kind === 'openobserve' && status.source.unavailable === true
 }
 
+/** Radar is still checking whether OpenObserve has this cluster's metrics. */
+export function metricsSourceChecking(status: PrometheusStatus | null | undefined): boolean {
+  return status?.source?.kind === 'openobserve' && status.source.pending === true && !status.connected
+}
+
 export function hasPrometheusCharts(status: PrometheusStatus | null | undefined): boolean {
   if (metricsSourceUnavailable(status)) return false
   return status?.connected === true || status?.gkeSystemMetrics === true

@@ -1,13 +1,18 @@
 suite: VictoriaMetrics collector RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: does not collect credential-bearing VictoriaMetrics objects by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - notExists:
           path: rules[?(@.apiGroups[0] == "operator.victoriametrics.com")]
 
   - it: grants only three read-only VictoriaMetrics kinds when Secrets reads are enabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.secrets: true
     asserts:
@@ -28,6 +33,8 @@ tests:
           content: "*"
 
   - it: grants only three read-only VictoriaMetrics kinds when Helm reads are enabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.helm: true
     asserts:
@@ -45,6 +52,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: grants only three read-only VictoriaMetrics kinds when OIDC auth is enabled with Secrets and Helm flags off
+    templates:
+      - clusterrole.yaml
     set:
       auth.mode: oidc
       rbac.secrets: false
@@ -67,6 +76,8 @@ tests:
           content: "*"
 
   - it: grants only three read-only VictoriaMetrics kinds when proxy auth is enabled with Secrets and Helm flags off
+    templates:
+      - clusterrole.yaml
     set:
       auth.mode: proxy
       rbac.secrets: false
@@ -89,6 +100,8 @@ tests:
           content: "*"
 
   - it: grants only three read-only VictoriaMetrics kinds when cloud mode is enabled with auth Secrets and Helm flags off
+    templates:
+      - clusterrole.yaml
     set:
       cloud.enabled: true
       cloud.token: dummy
@@ -115,6 +128,8 @@ tests:
           content: "*"
 
   - it: grants only three read-only VictoriaMetrics kinds when wildcard collection and Secrets reads are enabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.all: true
       rbac.secrets: true
@@ -133,6 +148,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: omits the VictoriaMetrics rule when Secrets reads are explicitly off
+    templates:
+      - clusterrole.yaml
     set:
       rbac.secrets: false
       rbac.helm: false
@@ -143,6 +160,8 @@ tests:
           path: rules[?(@.apiGroups[0] == "operator.victoriametrics.com")]
 
   - it: creates no collector role when chart RBAC is disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.create: false
       rbac.secrets: true
@@ -151,6 +170,8 @@ tests:
           count: 0
 
   - it: retains the explicit wildcard override including excluded resources
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.all: true
     asserts:

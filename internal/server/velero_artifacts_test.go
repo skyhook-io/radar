@@ -439,6 +439,41 @@ func TestVeleroArtifactRoutesRefuseLinkLocalDownloads(t *testing.T) {
 	}
 }
 
+// A DownloadRequest the ceiling refuses keeps Radar's own refusal, which names
+// the capability to grant, rather than reading as the person's missing access.
+func TestVeleroArtifactRoutesKeepTheCeilingRefusal(t *testing.T) {
+	setConstrainedImpersonation(t)
+	message := k8s.RadarCeilingMessage + ": needs operate in velero."
+	for _, verb := range []string{"create", "get"} {
+		t.Run(verb, func(t *testing.T) {
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{downloadRequestGVR: "DownloadRequestList"})
+			answerVeleroRun(dyn, "Completed")
+			dyn.PrependReactor("create", "downloadrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if verb == "create" {
+					return true, nil, radarStatus(403, k8s.ErrorCodeRadarCeiling, message)
+				}
+				a.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetName("nightly-generated")
+				return false, nil, nil
+			})
+			dyn.PrependReactor("get", "downloadrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, radarStatus(403, k8s.ErrorCodeRadarCeiling, message)
+			})
+			if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: veleroGroup, Version: "v1", Kind: "DownloadRequest", Name: "downloadrequests", Namespaced: true, IsCRD: true}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(k8s.ResetTestDynamicState)
+			t.Cleanup(k8s.SetTestLocalMode())
+			srv := New(Config{DevMode: true, ListenAddress: "localhost"})
+			t.Cleanup(srv.Stop)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/backups/velero/nightly/log", nil))
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), message) {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestVeleroArtifactsGates(t *testing.T) {
 	for _, artifact := range []string{"contents", "log", "volumes"} {
 		env := newAuthTestServer(t)

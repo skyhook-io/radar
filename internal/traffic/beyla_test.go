@@ -3,6 +3,7 @@ package traffic
 import (
 	"context"
 	"fmt"
+	"k8s.io/apimachinery/pkg/runtime"
 	"math"
 	"strings"
 	"sync"
@@ -584,11 +585,11 @@ func TestBeylaSource_GetFlows_WarnsWhenPortAndTransportAreNotExported(t *testing
 	if resp.Warning == "" {
 		t.Fatal("expected a warning naming the missing attributes")
 	}
-	for _, want := range []string{"dst.port", "transport", "attributes.select"} {
-		if !strings.Contains(resp.Warning, want) {
-			t.Errorf("warning should mention %q so the operator can act on it, got: %q", want, resp.Warning)
-		}
+	if !strings.Contains(resp.Warning, "Beyla isn't reporting ports or protocols") {
+		t.Errorf("warning should say what is missing, got: %q", resp.Warning)
 	}
+	// The settings that fix it live in the docs the warning links to.
+	assertEq(t, "warningDocsUrl", resp.WarningDocsURL, beylaMapDocsURL)
 }
 
 func TestBeylaSource_GetFlows_NoWarningWhenAttributesArePresent(t *testing.T) {
@@ -789,7 +790,7 @@ func beylaNodeProbeFake(probe func() (*prom.QueryResult, error)) promQueryFunc {
 	}
 }
 
-const nodeLabelAdvice = "Flows between two nodes are reported by both nodes' Beyla agents and counted twice here."
+const nodeLabelAdvice = "Traffic between two nodes is counted twice, once by the Beyla on each node."
 
 func TestBeylaSource_GetFlows_WarnsWhenNodeLabelsAreAbsent(t *testing.T) {
 	src := &BeylaSource{k8sClient: fake.NewSimpleClientset()}
@@ -799,11 +800,10 @@ func TestBeylaSource_GetFlows_WarnsWhenNodeLabelsAreAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{nodeLabelAdvice, "k8s.src.node.name and k8s.dst.node.name", "beyla_network_flow_bytes"} {
-		if !strings.Contains(resp.Warning, want) {
-			t.Errorf("warning should contain %q, got: %q", want, resp.Warning)
-		}
+	if !strings.Contains(resp.Warning, nodeLabelAdvice) {
+		t.Errorf("warning should contain %q, got: %q", nodeLabelAdvice, resp.Warning)
 	}
+	assertEq(t, "warningDocsUrl", resp.WarningDocsURL, beylaMapDocsURL)
 	assertEq(t, "warningKind", resp.WarningKind, WarningPartial)
 }
 
@@ -1022,9 +1022,9 @@ func TestBeylaSource_GetFlows_MultiPortHTTPSumsWhenEdgesHaveNoPort(t *testing.T)
 	assertEq(t, "httpPath", f.HTTPPath, "/orders")
 }
 
-func TestBeylaSource_GetFlows_WarningNamesTheClustersOwnMetric(t *testing.T) {
-	// On an OBI install the attributes.select key is obi_network_flow_bytes.
-	// Telling the operator to configure the Beyla spelling would not work.
+func TestBeylaSource_GetFlows_WarningOnOBIInstallLinksTheDocs(t *testing.T) {
+	// On an OBI install the attributes.select key is obi_network_flow_bytes. The
+	// warning names neither spelling; the docs it links to cover both.
 	src := &BeylaSource{k8sClient: fake.NewSimpleClientset()}
 	src.queryFn = func(_ context.Context, query string) (*prom.QueryResult, error) {
 		if strings.Contains(query, `direction="unknown"`) {
@@ -1046,12 +1046,10 @@ func TestBeylaSource_GetFlows_WarningNamesTheClustersOwnMetric(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(resp.Warning, "obi_network_flow_bytes") {
-		t.Errorf("warning must name this cluster's metric, got: %q", resp.Warning)
+	if resp.Warning == "" || strings.Contains(resp.Warning, "beyla_network_flow_bytes") {
+		t.Errorf("want a warning that doesn't send an OBI user to the Beyla spelling, got: %q", resp.Warning)
 	}
-	if strings.Contains(resp.Warning, "beyla_network_flow_bytes") {
-		t.Errorf("warning must not send an OBI user to the Beyla spelling, got: %q", resp.Warning)
-	}
+	assertEq(t, "warningDocsUrl", resp.WarningDocsURL, beylaMapDocsURL)
 }
 
 func TestBeylaSource_GetFlows_PortedEdgesWinOverThePortZeroLeftover(t *testing.T) {
@@ -1756,19 +1754,18 @@ func TestQueryL7DetailCombinesReplicasOnOnePort(t *testing.T) {
 // renders, so the user has to be told it is understated.
 func TestGetFlowsWarnsWhenMostRepliesCannotBeMeasured(t *testing.T) {
 	// Nothing measured as lost, nothing to say.
-	silent := l4LabelPresence{metric: beylaFlowMetric, port: true, transport: true}
-	if w := silent.warning(3); strings.Contains(w, "far lower than the real traffic") {
+	silent := l4LabelPresence{port: true, transport: true}
+	if w := silent.warning(3); strings.Contains(w, "received bytes on these edges are too low") {
 		t.Errorf("no measured loss must produce no warning, got: %s", w)
 	}
 
 	// Most replies unmeasurable: say so, say what is still trustworthy, and say
 	// what to change.
-	p := l4LabelPresence{metric: beylaFlowMetric, port: true, transport: true, replyLossFraction: 0.91}
+	p := l4LabelPresence{port: true, transport: true, replyLossFraction: 0.91}
 	w := p.warning(3)
 	for _, want := range []string{
-		"Received-byte figures",
-		"Bytes sent, request rate, errors and latency are not affected",
-		"Remove dst.port",
+		"Most replies couldn't be measured, so received bytes on these edges are too low",
+		"Bytes sent, request rates, errors and latency aren't affected",
 	} {
 		if !strings.Contains(w, want) {
 			t.Errorf("warning must contain %q, got: %s", want, w)
@@ -1776,25 +1773,20 @@ func TestGetFlowsWarnsWhenMostRepliesCannotBeMeasured(t *testing.T) {
 	}
 
 	// A handful of unmeasurable replies among thousands does not move the figure.
-	quiet := l4LabelPresence{metric: beylaFlowMetric, port: true, transport: true, replyLossFraction: 0.02}
-	if strings.Contains(quiet.warning(3), "far lower than the real traffic") {
+	quiet := l4LabelPresence{port: true, transport: true, replyLossFraction: 0.02}
+	if strings.Contains(quiet.warning(3), "received bytes on these edges are too low") {
 		t.Error("a negligible loss must not raise a warning")
 	}
 
-	// And the advice to enable dst.port must state what it costs, so nobody is
-	// walked into this trade without being told.
-	missing := l4LabelPresence{metric: beylaFlowMetric}
-	if !strings.Contains(missing.warning(3), "received-byte figures would become unreliable") {
-		t.Errorf("recommending dst.port must state its cost, got: %s", missing.warning(3))
-	}
+	missing := l4LabelPresence{}
 
 	// Each attribute has its own consequence and either can be missing alone. Naming
 	// both regardless tells an operator who already fixed one that nothing changed.
-	portOnly := l4LabelPresence{metric: beylaFlowMetric, transport: true}
-	if w := portOnly.warning(3); strings.Contains(w, "UDP is shown as TCP") {
+	portOnly := l4LabelPresence{transport: true}
+	if w := portOnly.warning(3); strings.Contains(w, "UDP shows as TCP") {
 		t.Errorf("transport is exported, so UDP is not shown as TCP: %s", w)
 	}
-	transportOnly := l4LabelPresence{metric: beylaFlowMetric, port: true}
+	transportOnly := l4LabelPresence{port: true}
 	if w := transportOnly.warning(3); strings.Contains(w, "port 0") {
 		t.Errorf("dst.port is exported, so edges are not on port 0: %s", w)
 	}
@@ -2019,11 +2011,52 @@ func TestBeylaSource_GetFlows_PortFromServiceWhenDstPortIsNotExported(t *testing
 	if f.Port != 5432 || f.PortSource != PortSourceService {
 		t.Errorf("got port %d/%q, want 5432 taken from the Service", f.Port, f.PortSource)
 	}
-	if !strings.Contains(resp.Warning, "taken from Service specs, not observed") {
+	if !strings.Contains(resp.Warning, `Ports marked "from Service" come from your Services`) {
 		t.Errorf("warning must say ports are taken from Services: %s", resp.Warning)
 	}
 	agg := AggregateFlows(resp.Flows)
 	if len(agg) != 1 || agg[0].PortSource != PortSourceService {
 		t.Errorf("the aggregate edge must keep the marking: %+v", agg)
+	}
+}
+
+// A running Alloy makes Detect say Prometheus holds no Beyla metrics, but only a
+// Beyla pod or Beyla's build_info proves Beyla is there. Most Alloy installs
+// carry no Beyla, and the setup screen keeps offering Beyla to them.
+func TestBeylaDetectInstalledOnlyForBeylaItself(t *testing.T) {
+	pod := func(name string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "monitoring", Labels: map[string]string{"app.kubernetes.io/name": name}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		pods []runtime.Object
+		want bool
+	}{
+		{name: "alloy only", pods: []runtime.Object{pod("alloy")}, want: false},
+		{name: "beyla pod", pods: []runtime.Object{pod("beyla")}, want: true},
+		{name: "nothing", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := NewBeylaSource(fake.NewSimpleClientset(tt.pods...))
+			src.queryFn = func(context.Context, string) (*prom.QueryResult, error) { return &prom.QueryResult{}, nil }
+			result, err := src.Detect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Available {
+				t.Fatal("no flow metric, so Beyla must not be available")
+			}
+			if got := src.Installed(); got != tt.want {
+				t.Errorf("Installed() = %v, want %v", got, tt.want)
+			}
+			// A running install that Prometheus doesn't scrape links to the
+			// scrape steps; with nothing installed there is nothing to fix.
+			if wantDocs := tt.pods != nil; (result.DocsURL == beylaDocsURL) != wantDocs {
+				t.Errorf("DocsURL = %q, want it set: %v", result.DocsURL, wantDocs)
+			}
+		})
 	}
 }

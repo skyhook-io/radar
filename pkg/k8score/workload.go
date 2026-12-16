@@ -187,6 +187,25 @@ func (m *WorkloadManager) PreviewUpdateResource(ctx context.Context, opts Update
 	}, nil
 }
 
+// A client editing a masked Secret may send back nulls for untouched keys.
+// Applying those would erase data. An intentional empty value is encoded as "".
+func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	if gvr.Group != "" || gvr.Resource != "secrets" {
+		return nil
+	}
+	raw, present := obj.Object["data"]
+	if present && raw == nil {
+		return fmt.Errorf("invalid YAML: Secret data must be a map when present. Null is not allowed")
+	}
+	data, _ := raw.(map[string]any)
+	for _, value := range data {
+		if value == nil {
+			return fmt.Errorf("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
+		}
+	}
+	return nil
+}
+
 func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*unstructured.Unstructured, schema.GroupVersionResource, dynamic.ResourceInterface, error) {
 	if m.discovery == nil {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource discovery not initialized")
@@ -229,6 +248,10 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, schema.GroupVersionResource{}, nil, err
 	}
 
 	if obj.GetName() != opts.Name {
@@ -366,6 +389,10 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	}
 	if !ok {
 		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, err
 	}
 
 	ns := obj.GetNamespace()
@@ -820,60 +847,9 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 		return nil, fmt.Errorf("failed to get cronjob: %w", err)
 	}
 
-	jobTemplate, found, err := unstructured.NestedMap(cronJob.Object, "spec", "jobTemplate")
+	job, err := BuildCronJobJob(cronJob, namespace, name, jobName, CronJobJobOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get job template from cronjob %s/%s: %w", namespace, name, err)
-	}
-	if !found {
-		return nil, fmt.Errorf("cronjob %s/%s has no spec.jobTemplate", namespace, name)
-	}
-	jobSpec, _, _ := unstructured.NestedMap(jobTemplate, "spec")
-	indexRoom := indexSuffixLength(jobSpec)
-	if indexRoom > 0 && strings.Contains(jobName, ".") {
-		return nil, fmt.Errorf("%w %q: an Indexed Job's name becomes its Pods' hostnames, which cannot contain '.'", ErrInvalidJobName, jobName)
-	}
-	if maxLen := validation.LabelValueMaxLength - indexRoom; indexRoom > 0 && len(jobName) > maxLen {
-		return nil, fmt.Errorf("%w %q: must be no more than %d characters, so the Pods' hostnames <job>-<index> fit 63", ErrInvalidJobName, jobName, maxLen)
-	}
-
-	job := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "batch/v1",
-			"kind":       "Job",
-			"metadata": map[string]any{
-				"namespace": namespace,
-				"annotations": map[string]any{
-					"cronjob.kubernetes.io/instantiate": "manual",
-				},
-				"ownerReferences": []any{
-					map[string]any{
-						"apiVersion":         cronJob.GetAPIVersion(),
-						"kind":               cronJob.GetKind(),
-						"name":               cronJob.GetName(),
-						"uid":                string(cronJob.GetUID()),
-						"controller":         true,
-						"blockOwnerDeletion": true,
-					},
-				},
-			},
-		},
-	}
-
-	if jobName != "" {
-		job.SetName(jobName)
-	} else {
-		job.SetGenerateName(manualJobGenerateName(name, indexRoom))
-	}
-
-	if spec, found, _ := unstructured.NestedMap(jobTemplate, "spec"); found {
-		if err := unstructured.SetNestedMap(job.Object, spec, "spec"); err != nil {
-			return nil, fmt.Errorf("failed to set job spec: %w", err)
-		}
-	}
-	if labels, found, _ := unstructured.NestedStringMap(jobTemplate, "metadata", "labels"); found {
-		if err := unstructured.SetNestedStringMap(job.Object, labels, "metadata", "labels"); err != nil {
-			return nil, fmt.Errorf("failed to set job labels: %w", err)
-		}
+		return nil, err
 	}
 
 	jobGVR, ok, err := m.workloadGVR("jobs")
@@ -905,11 +881,7 @@ func (m *WorkloadManager) SetCronJobSuspend(ctx context.Context, namespace, name
 		return fmt.Errorf("cronjobs resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"suspend":%t}}`, suspend)
-	_, err = m.dynClient.Resource(cronJobGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, cronJobGVR, namespace, name, nil, suspend, CronJobSuspendPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch cronjob: %w", err)
 	}
 
@@ -954,10 +926,13 @@ func (m *WorkloadManager) RestartWorkloadWithResult(ctx context.Context, kind, n
 	}
 
 	restartTime := time.Now().Format(time.RFC3339)
-	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"%s"}}}}}`, restartTime)
+	patch, err := BuildNativeRestartMergePatch("", "", restartTime, nil)
+	if err != nil {
+		return workloadrestart.Result{}, fmt.Errorf("failed to build restart patch: %w", err)
+	}
 
 	updated, err := m.dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
+		ctx, name, types.MergePatchType, patch, metav1.PatchOptions{},
 	)
 	if err != nil {
 		return workloadrestart.Result{}, fmt.Errorf("failed to restart workload: %w", err)
@@ -981,10 +956,7 @@ func (m *WorkloadManager) SetDeploymentPaused(ctx context.Context, namespace, na
 		return fmt.Errorf("deployments resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"paused":%t}}`, paused)
-	if _, err := m.dynClient.Resource(deploymentGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, deploymentGVR, namespace, name, nil, paused, DeploymentPausedPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch deployment: %w", err)
 	}
 
@@ -1007,37 +979,42 @@ func SupportsWorkloadRollback(kind string) bool {
 
 // ScaleWorkload scales a Deployment, StatefulSet, or Rollout to the specified replica count.
 func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
+	_, err := m.ScaleWorkloadWithResult(ctx, kind, namespace, name, replicas)
+	return err
+}
+
+// ScaleWorkloadWithResult returns the object from the patch itself. A later
+// GET by name might already describe a replacement.
+func (m *WorkloadManager) ScaleWorkloadWithResult(ctx context.Context, kind, namespace, name string, replicas int32) (*unstructured.Unstructured, error) {
 	if m.dynClient == nil {
-		return fmt.Errorf("dynamic client not initialized")
+		return nil, fmt.Errorf("dynamic client not initialized")
 	}
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 	var gvr schema.GroupVersionResource
 	switch {
 	case !slices.Contains(scalableWorkloadKinds, normalizedKind):
-		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
+		return nil, fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	case normalizedKind == "rollouts":
 		// Fixed, not discovered: the CRD may not be in discovery's cache yet.
 		gvr = rollouts.GVR
 	default:
 		found, ok, err := m.workloadGVR(normalizedKind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return fmt.Errorf("unknown resource kind: %s", kind)
+			return nil, fmt.Errorf("unknown resource kind: %s", kind)
 		}
 		gvr = found
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	if _, err := m.dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
-		return fmt.Errorf("failed to scale workload: %w", err)
+	updated, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scale workload: %w", err)
 	}
 
-	return nil
+	return updated, nil
 }
 
 // ScaleWorkloadDirect scales a Deployment or StatefulSet without requiring a WorkloadManager.
@@ -1059,11 +1036,7 @@ func ScaleWorkloadDirect(ctx context.Context, dynClient dynamic.Interface, kind,
 		return fmt.Errorf("scaling not supported for %s (only deployments and statefulsets)", kind)
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	_, err := dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
 		return fmt.Errorf("failed to scale workload: %w", err)
 	}
 
@@ -1544,87 +1517,17 @@ var deploymentRollbackKeptAnnotations = map[string]bool{
 // instead of being overwritten.
 func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *unstructured.Unstructured, revision int64) error {
 	namespace, name := deployment.GetNamespace(), deployment.GetName()
-	if paused, _, _ := unstructured.NestedBool(deployment.Object, "spec", "paused"); paused {
-		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
-	}
-
-	rsGVR, ok, err := m.workloadGVR("replicasets")
+	plan, err := m.PrepareDeploymentRollbackPlan(ctx, deployment, revision)
 	if err != nil {
+		if errors.Is(err, ErrRollbackRevisionNotFound) {
+			return fmt.Errorf("revision %d not found", revision)
+		}
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("replicasets resource not found")
+	if plan.SameTemplate {
+		return rollbackDeploymentUnchangedError(revision, namespace, name)
 	}
-	rsList, err := m.dynClient.Resource(rsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list replicasets: %w", err)
-	}
-
-	var targetRS *unstructured.Unstructured
-	for i := range rsList.Items {
-		rs := &rsList.Items[i]
-		if !ownedBy(rs, deployment.GetUID()) {
-			continue
-		}
-		revNum, err := strconv.ParseInt(rs.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64)
-		if err == nil && revNum == revision {
-			targetRS = rs
-			break
-		}
-	}
-	if targetRS == nil {
-		return fmt.Errorf("revision %d not found", revision)
-	}
-
-	template, found, err := unstructured.NestedMap(targetRS.Object, "spec", "template")
-	if err != nil || !found {
-		return fmt.Errorf("failed to extract pod template from revision %d", revision)
-	}
-	if labels, found, _ := unstructured.NestedStringMap(template, "metadata", "labels"); found {
-		delete(labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		if len(labels) == 0 {
-			unstructured.RemoveNestedField(template, "metadata", "labels")
-		} else if err := unstructured.SetNestedStringMap(template, labels, "metadata", "labels"); err != nil {
-			return fmt.Errorf("failed to strip pod-template-hash from revision %d: %w", revision, err)
-		}
-	}
-
-	live, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
-	if same, err := podTemplatesEqual(live, template, true); err != nil {
-		return fmt.Errorf("failed to compare revision %d with the current template: %w", revision, err)
-	} else if same {
-		return fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
-	}
-
-	annotations := map[string]string{}
-	for k, v := range deployment.GetAnnotations() {
-		if deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
-	for k, v := range targetRS.GetAnnotations() {
-		if !deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
-
-	patch, err := json.Marshal([]map[string]any{
-		{"op": "replace", "path": "/metadata/resourceVersion", "value": deployment.GetResourceVersion()},
-		{"op": "replace", "path": "/spec/template", "value": template},
-		{"op": "add", "path": "/metadata/annotations", "value": annotations},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
-	}
-
-	deployGVR, ok, err := m.workloadGVR("deployments")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("deployments resource not found")
-	}
-	if _, err := m.dynClient.Resource(deployGVR).Namespace(namespace).Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+	if _, err := m.ApplyDeploymentRollbackPatch(ctx, namespace, name, deployment.GetResourceVersion(), "", plan.TargetTemplate, plan.RestoredAnnotations); err != nil {
 		return rollbackPatchError("Deployment", namespace, name, err)
 	}
 	return nil
@@ -1636,30 +1539,12 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 // replaced rather than merged.
 func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normalizedKind string, workload *unstructured.Unstructured, revision int64) error {
 	namespace, name := workload.GetNamespace(), workload.GetName()
-	crGVR, ok, err := m.workloadGVR("controllerrevisions")
+	crList, err := m.listNamespaceControllerRevisions(ctx, namespace)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("controllerrevisions resource not found")
-	}
-	crList, err := m.dynClient.Resource(crGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list controllerrevisions: %w", err)
-	}
 
-	var targetCR *unstructured.Unstructured
-	for i := range crList.Items {
-		cr := &crList.Items[i]
-		if !ownedBy(cr, workload.GetUID()) {
-			continue
-		}
-		revNum, found, err := unstructured.NestedInt64(cr.Object, "revision")
-		if err == nil && found && revNum == revision {
-			targetCR = cr
-			break
-		}
-	}
+	targetCR, _ := selectOwnedControllerRevision(crList.Items, workload, revision, false)
 	if targetCR == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}
@@ -1681,10 +1566,9 @@ func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normal
 
 	// A resourceVersion in the patch makes the API server reject it with a
 	// conflict if the workload changed after it was read.
-	data["metadata"] = map[string]any{"resourceVersion": workload.GetResourceVersion()}
-	patchBytes, err := json.Marshal(data)
+	patchBytes, err := marshalControllerRevisionRollbackPatch(data, workload.GetResourceVersion(), "")
 	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
+		return err
 	}
 
 	gvr, ok, err := m.workloadGVR(normalizedKind)
@@ -1720,17 +1604,25 @@ func ownedBy(obj *unstructured.Unstructured, uid types.UID) bool {
 // and kubectl do, so equivalent quantities and absent-vs-empty fields are not
 // mistaken for a difference. ignoreDeploymentHash drops pod-template-hash, which
 // is Deployment controller bookkeeping and means nothing to other workloads.
-func podTemplatesEqual(a, b map[string]any, ignoreDeploymentHash bool) (bool, error) {
-	var ta, tb corev1.PodTemplateSpec
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(a, &ta); err != nil {
-		return false, err
-	}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(b, &tb); err != nil {
-		return false, err
+func normalizePodTemplate(m map[string]any, ignoreDeploymentHash bool) (corev1.PodTemplateSpec, error) {
+	var t corev1.PodTemplateSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &t); err != nil {
+		return corev1.PodTemplateSpec{}, err
 	}
 	if ignoreDeploymentHash {
-		delete(ta.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		delete(tb.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+		delete(t.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+	}
+	return t, nil
+}
+
+func podTemplatesEqual(a, b map[string]any, ignoreDeploymentHash bool) (bool, error) {
+	ta, err := normalizePodTemplate(a, ignoreDeploymentHash)
+	if err != nil {
+		return false, err
+	}
+	tb, err := normalizePodTemplate(b, ignoreDeploymentHash)
+	if err != nil {
+		return false, err
 	}
 	return apiequality.Semantic.DeepEqual(ta, tb), nil
 }

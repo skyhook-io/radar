@@ -9,7 +9,14 @@ import (
 	"k8s.io/client-go/rest"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
+
+func userWriteGuardedRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
+	cfg := UserRESTConfig(base, user)
+	cfg.Wrap(k8score.WrapSingleAttemptWrite)
+	return cfg
+}
 
 // ClientFromContext returns a typed client scoped to the user on the context.
 // When a user is attached (auth enabled), returns an impersonated client so
@@ -33,7 +40,7 @@ func ClientFromContext(ctx context.Context) kubernetes.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := kubernetes.NewForConfig(UserRESTConfig(conn.Config(), user))
+		client, err := kubernetes.NewForConfig(BindImpersonationRefusals(ctx, userWriteGuardedRESTConfig(conn.Config(), user)))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
@@ -52,7 +59,7 @@ func DynamicClientFromContext(ctx context.Context) dynamic.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := dynamic.NewForConfig(UserRESTConfig(conn.Config(), user))
+		client, err := dynamic.NewForConfig(BindImpersonationRefusals(ctx, userWriteGuardedRESTConfig(conn.Config(), user)))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
@@ -71,7 +78,7 @@ func ConfigFromContext(ctx context.Context) *rest.Config {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		return UserRESTConfig(conn.Config(), user)
+		return BindImpersonationRefusals(ctx, UserRESTConfig(conn.Config(), user))
 	}
 	return conn.ConfigCopy()
 }

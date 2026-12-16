@@ -109,7 +109,7 @@ func TestApplicationEvidenceCollectContextAndIdentity(t *testing.T) {
 			api := &applicationEvidenceAPI{
 				operationContext: func() context.Context { return operation },
 				snapshot: func(context.Context) (*rest.Config, string) {
-					return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+					return &rest.Config{QPS: -1, Host: "https://unused.invalid"}, "test-context"
 				},
 				currentContext: func(context.Context) string { return active },
 				collect: func(ctx context.Context, _ kubernetes.Interface, _ *rest.Config, a evidence.Adapter, target collector.Target) collector.Result {
@@ -175,7 +175,7 @@ func TestApplicationEvidenceCandidatesDoNotCollect(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: permissionServer.URL}, "test-context"
+			return &rest.Config{QPS: -1, Host: permissionServer.URL}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(_ context.Context, _ trace.Deps, subject collector.Subject) collector.CandidateSet {
@@ -220,7 +220,7 @@ func TestApplicationEvidenceChecksCandidatesConcurrently(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: permissions.URL}, "test-context"
+			return &rest.Config{QPS: -1, Host: permissions.URL}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
@@ -267,7 +267,7 @@ func TestApplicationEvidencePermissionTimeoutCanBeRetried(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: permissions.URL}, "test-context"
+			return &rest.Config{QPS: -1, Host: permissions.URL}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
@@ -299,7 +299,7 @@ func TestApplicationEvidenceCandidatesDiscardSwitchedContext(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: func() context.Context { return operation },
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+			return &rest.Config{QPS: -1, Host: "https://unused.invalid"}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
@@ -351,7 +351,7 @@ func TestApplicationEvidenceRejectsAmbiguousCustomSubject(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+			return &rest.Config{QPS: -1, Host: "https://unused.invalid"}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(_ context.Context, _ trace.Deps, subject collector.Subject) collector.CandidateSet {
@@ -391,7 +391,7 @@ func TestApplicationEvidencePermissionFailuresRemainRetryable(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: permissions.URL}, "test-context"
+			return &rest.Config{QPS: -1, Host: permissions.URL}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
@@ -423,7 +423,7 @@ func TestApplicationEvidenceDoesNotInferAnUndiscoveredSubject(t *testing.T) {
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
 		snapshot: func(context.Context) (*rest.Config, string) {
-			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+			return &rest.Config{QPS: -1, Host: "https://unused.invalid"}, "test-context"
 		},
 		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {

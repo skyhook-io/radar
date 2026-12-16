@@ -82,7 +82,8 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 		input.ServedAPIs = opts.ServedAPIs
 	}
 	if input.ClusterVersion == "" {
-		input.ClusterVersion = k8s.ServerVersionFor(conn)
+		input.ClusterVersion = k8s.EffectiveAPIVersionFor(conn)
+		input.BinaryVersion = k8s.ServerVersionFor(conn)
 	}
 
 	// Crossplane Managed Resources / Composites / Claims live in the dynamic
@@ -478,6 +479,32 @@ type Lister[T any] interface {
 // in ScanResults.MissingInputs, so conflating "none exist" with "couldn't
 // list" would both suppress findings (e.g. missingPDB on a PDB-less cluster)
 // and misreport scan completeness.
+// FilterEventsNamespaced filters cached Events across namespaces (empty means
+// all namespaces) without materializing non-matching Events. Returns nil when
+// the Events informer is unavailable and a non-nil empty slice when readable
+// with zero matches, preserving ListNamespaced's availability contract.
+func FilterEventsNamespaced(cache *k8s.ResourceCache, namespaces []string, match func(k8score.EventView) bool) []*corev1.Event {
+	if cache == nil || cache.Events() == nil {
+		return nil
+	}
+	out := []*corev1.Event{}
+	if len(namespaces) == 0 {
+		items, _ := cache.FilterEvents("", match)
+		out = append(out, items...)
+		return out
+	}
+	seen := make(map[string]struct{}, len(namespaces))
+	for _, ns := range namespaces {
+		if _, dup := seen[ns]; dup {
+			continue
+		}
+		seen[ns] = struct{}{}
+		items, _ := cache.FilterEvents(ns, match)
+		out = append(out, items...)
+	}
+	return out
+}
+
 func ListNamespaced[T any, L Lister[T]](l L, namespaces []string) []*T {
 	var zero L
 	if any(l) == any(zero) {

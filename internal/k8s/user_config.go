@@ -29,14 +29,20 @@ import (
 )
 
 // UserRESTConfig returns the config Radar uses for a user's Kubernetes calls.
-// In impersonate mode it impersonates the user. In user-token mode it never
+// In impersonate mode it impersonates the user; in constrained mode its
+// requests also go through constrainedTransport, which refuses users Radar
+// can't act for. Every impersonated client is built here. In user-token mode it never
 // does: a user with a token gets a config carrying only that token, an
 // allow-listed system identity gets Radar's own credentials behind a
 // SubjectAccessReview of every request, and anyone else gets a config whose
 // every request is refused.
 func UserRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
 	if !pkgauth.UserTokenMode() {
-		return pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
+		cfg := pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
+		if pkgauth.ConstrainedImpersonation() {
+			cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return newConstrainedTransport(rt, base, user) })
+		}
+		return cfg
 	}
 	if user.Token != "" {
 		cfg := rest.AnonymousClientConfig(base)
@@ -69,6 +75,16 @@ var (
 	readVerbs          = sets.NewString("get", "list", "watch")
 )
 
+// authorizationVerb is the verb Kubernetes authorizes info's request with.
+// Exec, attach and port-forward over WebSocket arrive as GET; the API server
+// also requires create for them.
+func authorizationVerb(info *request.RequestInfo) string {
+	if streamSubresources.Has(info.Subresource) {
+		return "create"
+	}
+	return info.Verb
+}
+
 const systemReviewTTL = time.Minute
 
 type systemReviewTransport struct {
@@ -93,15 +109,9 @@ func (t *systemReviewTransport) RoundTrip(req *http.Request) (*http.Response, er
 	// and /version are granted through that group.
 	spec := authv1.SubjectAccessReviewSpec{User: t.user.Username, Groups: append(append([]string(nil), t.user.Groups...), "system:authenticated")}
 	if info.IsResourceRequest {
-		verb := info.Verb
-		if streamSubresources.Has(info.Subresource) {
-			// Exec, attach and port-forward over WebSocket arrive as GET; the
-			// API server also requires create for them.
-			verb = "create"
-		}
 		spec.ResourceAttributes = &authv1.ResourceAttributes{
 			Namespace:   info.Namespace,
-			Verb:        verb,
+			Verb:        authorizationVerb(info),
 			Group:       info.APIGroup,
 			Version:     info.APIVersion,
 			Resource:    info.Resource,

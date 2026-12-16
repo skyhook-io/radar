@@ -196,7 +196,7 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
           />
 
           {/* Search panel */}
-          <div className="relative w-full max-w-lg mx-4 bg-theme-surface border border-theme-border rounded-xl shadow-2xl overflow-hidden">
+          <div className="relative w-full max-w-lg mx-4 bg-theme-raised border border-theme-border rounded-xl shadow-2xl overflow-hidden">
             {/* Search input */}
             <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
               <Search className="w-5 h-5 text-theme-text-secondary" />

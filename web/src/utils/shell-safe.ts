@@ -20,6 +20,15 @@ export function allShellSafe(...values: (string | null | undefined)[]): boolean 
   return values.every(isShellSafeValue)
 }
 
+// Kubeconfig context names may also contain `/`: OpenShift writes
+// namespace/api-server:port/user. Like a path separator, it means nothing to
+// the shell.
+const SHELL_SAFE_CONTEXT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/
+
+export function isShellSafeContextName(value: string | null | undefined): value is string {
+  return typeof value === 'string' && SHELL_SAFE_CONTEXT_NAME.test(value)
+}
+
 // AWS SSO profile names may contain `/` as a path separator
 // (e.g. "myorg/my-account/my-role") — safe in shell arguments since `/`
 // has no special meaning to the shell itself.

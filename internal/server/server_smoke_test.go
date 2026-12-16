@@ -537,29 +537,7 @@ func TestSmokeDashboard(t *testing.T) {
 
 	// Verify helmReleases is NOT in resourceCounts (catches orphaned field regression)
 	if _, hasHelm := rc["helmReleases"]; hasHelm {
-		t.Error("resourceCounts should NOT contain helmReleases (it was moved to /api/dashboard/helm)")
-	}
-}
-
-func TestSmokeDashboardHelm(t *testing.T) {
-	resp, err := http.Get(testServer.URL + "/api/dashboard/helm")
-	if err != nil {
-		t.Fatalf("GET /api/dashboard/helm: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-
-	var body map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-
-	// Should have a releases array (empty is fine)
-	if _, ok := body["releases"]; !ok {
-		t.Error("missing expected field 'releases'")
+		t.Error("resourceCounts should NOT contain helmReleases")
 	}
 }
 
@@ -572,27 +550,6 @@ func TestSmokeDashboardCRDs(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-}
-
-func TestSmokeDashboardHelmRequiresConnection(t *testing.T) {
-	// Temporarily set disconnected
-	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{
-		State: k8s.StateDisconnected,
-	})
-	defer k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{
-		State:   k8s.StateConnected,
-		Context: "fake-test",
-	})
-
-	resp, err := http.Get(testServer.URL + "/api/dashboard/helm")
-	if err != nil {
-		t.Fatalf("GET /api/dashboard/helm: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", resp.StatusCode)
 	}
 }
 
