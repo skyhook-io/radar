@@ -9,10 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/promql/parser"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -23,10 +21,14 @@ type Check struct {
 	Replicas                          int32
 	Since                             time.Time
 
+	// Non-nil for a linked issue, including an unavailable observation. The
+	// host supplies the result of its own authorized recheck, never model text.
+	OriginalIssue *issuesapi.OriginalIssueObservation
+
 	readRef, waitRef               string
 	readGeneration, waitGeneration int64
 	counts                         string
-	symptoms                       map[string]bool
+	otherReads                     map[string]bool
 }
 
 // Instruction is appended to the ordinary read-only verification prompt.
@@ -36,10 +38,8 @@ func (v *Check) Instruction() string {
 	}
 	return fmt.Sprintf("\nThe scale requested %d replicas. Call wait_for with condition=rollout, name=%q, namespace=%q, kind=%q, group=%q, uid=%q and timeout_seconds=45. "+
 		"If still waiting, retry once within the turn budget. Then read the same target with get_resource(include=identity). Cite both results in the verdict. "+
-		"A healthy assessment also requires a separate current citation (role=symptom) that addresses the original problem. "+
-		"Use named workload logs without grep after %s, a complete unfiltered issues list for its namespace or a Prometheus query with numeric samples and exact namespace and workload (or lowercase kind) label matchers on each selector. "+
-		"Use a current query without end, offset or @. The last evaluation must follow the scale. A rate window may include earlier traffic. "+
-		"An empty metric result is not zero. If evidence is missing, report inconclusive.",
+		"Choose a separate read that tests the original symptom after %s. Cite it in evidence with role=symptom and a claim explaining what you checked, what you observed and how it compares to the original problem. "+
+		"A fresh call can return historical data. Check the time window and scope. Missing samples, a quiet workload or partial coverage cannot establish recovery. Report inconclusive if unsure.",
 		v.Replicas, v.Name, v.Namespace, v.Kind, v.Group, v.UID, v.Since.UTC().Format(time.RFC3339Nano))
 }
 
@@ -53,11 +53,9 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 	// evidence for the same target but can never establish a fresh observation.
 	usable = usable && ref != ""
 	var args struct {
-		Name, Kind, Namespace, UID, Group, Condition, Query, End, Include string
-		Filter, Severity, View, Blocker, After, Grep                      string
-		Previous                                                          bool
+		Name, Kind, Namespace, UID, Group, Condition, Include string
 	}
-	if json.Unmarshal([]byte(arguments), &args) != nil {
+	if (tool == "get_resource" || tool == "wait_for") && json.Unmarshal([]byte(arguments), &args) != nil {
 		return
 	}
 	if builtin, ok := resourceid.BuiltinForName(args.Kind); ok {
@@ -65,11 +63,8 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 	}
 	sameKind := strings.EqualFold(args.Kind, v.Kind) || strings.EqualFold(args.Kind, v.Kind+"s")
 	named := args.Namespace == v.Namespace && args.Name == v.Name && (args.Group == "" || args.Group == v.Group) && sameKind
-	switch tool {
-	case "get_resource":
-		if !named {
-			return
-		}
+	switch {
+	case tool == "get_resource" && named:
 		type workload struct {
 			Kind, APIVersion string
 			Metadata         struct {
@@ -120,7 +115,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 		if ready {
 			v.readGeneration = read.Identity.Generation
 		}
-	case "wait_for":
+	case tool == "wait_for":
 		if !named || (args.Condition != "" && args.Condition != "rollout") {
 			return
 		}
@@ -157,127 +152,15 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 			return
 		}
 		v.waitRef, v.waitGeneration = ref, obj.Generation
-	case "get_workload_logs", "issues", "query_prometheus":
-		if !usable || v.Since.IsZero() {
-			return
+	case usable && investigation.IsReadOnlyTool(tool) && strings.TrimSpace(result) != "":
+		// The host authenticates the turn and the response. The agent judges
+		// which signal addresses the symptom. Repeated controller reads above
+		// cannot double as independent evidence.
+		if v.otherReads == nil {
+			v.otherReads = make(map[string]bool)
 		}
-		switch tool {
-		case "query_prometheus":
-			if args.End != "" || !v.currentQuery(args.Query) || !v.hasMetricSamples(result) {
-				return
-			}
-		case "issues":
-			// An empty list is useful only when it covers the whole namespace.
-			var list struct {
-				Issues    []json.RawMessage
-				Total     *int
-				Matched   *int              `json:"total_matched"`
-				Errors    int               `json:"filter_errors"`
-				Unchecked []json.RawMessage `json:"unchecked_sources"`
-			}
-			if args.Namespace != v.Namespace || args.Filter != "" || args.Kind != "" || args.Severity != "" ||
-				args.View != "" || args.Blocker != "" || args.After != "" ||
-				json.Unmarshal([]byte(result), &list) != nil || list.Issues == nil || list.Total == nil || list.Matched == nil ||
-				*list.Total != len(list.Issues) || *list.Matched != len(list.Issues) || list.Errors != 0 || len(list.Unchecked) != 0 {
-				return
-			}
-		default:
-			var bundle struct {
-				Logs []struct {
-					Logs  aicontext.FilteredLogs
-					Error string
-				}
-			}
-			if args.Namespace != v.Namespace || args.Name != v.Name || args.Previous || args.Grep != "" ||
-				json.Unmarshal([]byte(result), &bundle) != nil || len(bundle.Logs) == 0 {
-				return
-			}
-			seen := false
-			for _, stream := range bundle.Logs {
-				if stream.Error != "" {
-					return
-				}
-				// Radar requests kubelet timestamps. A tail of a surviving
-				// pod can contain only lines written before the scale.
-				for _, line := range stream.Logs.Lines {
-					stamp, message, _ := strings.Cut(line, " ")
-					if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil && at.After(v.Since) && strings.TrimSpace(message) != "" {
-						seen = true
-						break
-					}
-				}
-			}
-			if !seen {
-				return
-			}
-		}
-		if args.Kind != "" && !sameKind {
-			return
-		}
-		if tool == "get_workload_logs" && args.Kind == "" && v.Kind != "Deployment" {
-			return
-		}
-		if v.symptoms == nil {
-			v.symptoms = make(map[string]bool)
-		}
-		v.symptoms[ref] = true
+		v.otherReads[ref] = true
 	}
-}
-
-// The agent can revisit the incident window in the same turn. A shifted
-// expression can return today's timestamp for yesterday's value. Check every
-// selector and enclosing subquery, including inside aggregations.
-func (v *Check) currentQuery(query string) bool {
-	expr, err := parser.ParseExpr(query)
-	if err != nil {
-		return false
-	}
-	found, valid := false, true
-	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
-		switch n := node.(type) {
-		case *parser.SubqueryExpr:
-			valid = valid && n.Timestamp == nil && n.StartOrEnd == 0 && n.OriginalOffset == 0 && n.OriginalOffsetExpr == nil
-		case *parser.VectorSelector:
-			found = true
-			var namespace, workload bool
-			for _, m := range n.LabelMatchers {
-				if m.Type != labels.MatchEqual {
-					continue
-				}
-				namespace = namespace || (m.Name == "namespace" && m.Value == v.Namespace)
-				workload = workload || ((m.Name == "workload" || m.Name == strings.ToLower(v.Kind)) && m.Value == v.Name)
-			}
-			valid = valid && namespace && workload && n.Timestamp == nil && n.StartOrEnd == 0 && n.OriginalOffset == 0 && n.OriginalOffsetExpr == nil
-		}
-		return nil
-	})
-	return found && valid
-}
-
-// Radar encodes non-finite samples as null. A numeric zero is evidence,
-// while missing series, partial responses and a gap at the end are not.
-func (v *Check) hasMetricSamples(result string) bool {
-	var response struct {
-		Partial, Truncated bool
-		SeriesCount        int
-		Series             []struct {
-			DataPoints []struct {
-				Timestamp int64
-				Value     *float64
-			}
-		}
-	}
-	if json.Unmarshal([]byte(result), &response) != nil || response.Partial || response.Truncated ||
-		len(response.Series) == 0 || response.SeriesCount != len(response.Series) {
-		return false
-	}
-	for _, series := range response.Series {
-		points := series.DataPoints
-		if len(points) == 0 || points[len(points)-1].Value == nil || points[len(points)-1].Timestamp <= v.Since.Unix() {
-			return false
-		}
-	}
-	return true
 }
 
 // Assessment records which cited evidence supported the scale. Relevance of
@@ -290,7 +173,7 @@ type Assessment struct {
 	Inconclusive investigation.Verdict
 }
 
-// Assess considers only linked citations, never the agent's prose.
+// Assess separates controller state, detector clearance and the agent’s cited observations.
 func (v *Check) Assess(evidence []investigation.EvidenceItem) Assessment {
 	var read, wait, symptom bool
 	for _, e := range evidence {
@@ -299,7 +182,7 @@ func (v *Check) Assess(evidence []investigation.EvidenceItem) Assessment {
 		}
 		read = read || e.Ref == v.readRef
 		wait = wait || e.Ref == v.waitRef
-		symptom = symptom || (e.Role == investigation.RoleSymptom && v.symptoms[e.Ref])
+		symptom = symptom || (e.Role == investigation.RoleSymptom && v.otherReads[e.Ref] && strings.TrimSpace(e.Claim) != "")
 	}
 	confirmed := read && wait && v.readGeneration > 0 && v.readGeneration == v.waitGeneration
 	summary := fmt.Sprintf("Radar could not confirm the requested scale to %d replicas.", v.Replicas)
@@ -312,9 +195,22 @@ func (v *Check) Assess(evidence []investigation.EvidenceItem) Assessment {
 	}
 	if confirmed {
 		summary = fmt.Sprintf("The controller reached %d replicas. Recovery of the original symptom is unconfirmed.", v.Replicas)
-		report = "Check the original alert, workload logs or request metrics for the symptom."
+		report = "Check the original symptom again and cite what the fresh observation shows."
+		if v.OriginalIssue != nil {
+			switch v.OriginalIssue.Status {
+			case "cleared":
+				summary = fmt.Sprintf("The controller reached %d replicas and the original issue cleared.", v.Replicas)
+				report = "Radar could not confirm broader recovery. Check the affected service directly."
+			case "active":
+				summary = fmt.Sprintf("The controller reached %d replicas, but Radar still detects the original issue.", v.Replicas)
+				report = "Review the current issue evidence before taking further action."
+			default:
+				report = "Radar could not confirm the original issue cleared. Review the latest issue status in Findings."
+			}
+		}
 	}
-	a := Assessment{Supported: confirmed && symptom, Inconclusive: investigation.Verdict{
+	cleared := v.OriginalIssue == nil || v.OriginalIssue.Status == "cleared"
+	a := Assessment{Supported: confirmed && cleared && symptom, Inconclusive: investigation.Verdict{
 		Inconclusive: true, Summary: summary, Report: report,
 	}}
 	if read {
