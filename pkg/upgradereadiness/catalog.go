@@ -129,5 +129,6 @@ var (
 	selinuxMountReferences  = []Reference{
 		{Title: "SELinux volume label changes", URL: "https://kubernetes.io/blog/2026/04/22/breaking-changes-in-selinux-volume-labeling/"},
 		{Title: "Graduate SELinuxMount to GA", URL: "https://github.com/kubernetes/kubernetes/pull/139956"},
+		{Title: "Kubernetes 1.38 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
 	}
 )
