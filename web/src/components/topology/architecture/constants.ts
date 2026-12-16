@@ -1,17 +1,14 @@
 import type { ArchEdge, ArchEdgeKind, ArchLayer, ArchNode } from '../architectureTypes'
 
 export const NODE_W = 244
-export const ENTRY_NODE_W = 296
+const ENTRY_NODE_W = 296
 export const NODE_H = 78
-export const DOMAIN_CARD_W = 248
-export const DOMAIN_CARD_H = 92
 export const DOMAIN_PAD_X = 28
 export const DOMAIN_PAD_TOP = 56
 export const DOMAIN_PAD_BOTTOM = 28
 export const MIN_DOMAIN_W = 350
 export const MAX_GRAPH_NODES = 220
 export const MAX_EXPAND_ALL_NODES = 450
-export const MAX_OVERVIEW_DOMAINS = 32
 export const FAST_ELK_NODE_THRESHOLD = 36
 export const MACRO_LOD_ZOOM = 0.42
 

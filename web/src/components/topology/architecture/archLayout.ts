@@ -2,10 +2,8 @@ import { MarkerType, type Edge, type Node } from '@xyflow/react'
 import { assetUrl } from '@skyhook-io/k8s-ui'
 import type { ELK, ElkNode } from 'elkjs/lib/elk.bundled.js'
 import elkWorkerAlgorithm from 'elkjs/lib/elk-worker.min.js?url'
-import type { ArchDomain, ArchDomainEdge, ArchEdge, ArchNode } from '../architectureTypes'
+import type { ArchDomain, ArchEdge, ArchNode } from '../architectureTypes'
 import {
-  DOMAIN_CARD_H,
-  DOMAIN_CARD_W,
   DOMAIN_PAD_BOTTOM,
   DOMAIN_PAD_TOP,
   DOMAIN_PAD_X,
@@ -37,7 +35,7 @@ function loadBundledElk(): Promise<ELK> {
   return bundledElkPromise
 }
 
-export function loadElk(): Promise<ELK> {
+function loadElk(): Promise<ELK> {
   elkPromise ??= (async () => {
     // Run ELK off the main thread in a dedicated Web Worker in browsers so large
     // cluster layouts never freeze pan/zoom or typing. Falls back cleanly to the
@@ -95,7 +93,7 @@ async function runElkLayout(graph: ElkNode): Promise<ElkNode> {
   }
 }
 
-export async function layoutSingleGraph(
+async function layoutSingleGraph(
   nodes: ArchNode[],
   edges: ArchEdge[],
 ): Promise<Map<string, { x: number; y: number }>> {
@@ -635,122 +633,4 @@ export async function computeGroupedLayout(
   })
 
   return { rfNodes, rfEdges, domainGeometries, nodeToDomainId }
-}
-
-export async function computeSystemMapLayout(
-  domains: ArchDomain[],
-  domainEdges: ArchDomainEdge[],
-  backboneNodes: ArchNode[],
-  externalNodes: ArchNode[],
-  domainTechs: Map<string, string[]>,
-  onFocusDomain: (id: string) => void,
-): Promise<{ rfNodes: Node[]; rfEdges: Edge[] }> {
-  const rfNodes: Node[] = []
-  const elkNodes: ElkNode[] = []
-  const presentIds = new Set<string>()
-
-  for (const d of domains) {
-    presentIds.add(d.id)
-    elkNodes.push({
-      id: d.id,
-      width: DOMAIN_CARD_W,
-      height: DOMAIN_CARD_H,
-      layoutOptions: { 'elk.partitioning.partition': '1' },
-    })
-  }
-  for (const b of backboneNodes) {
-    presentIds.add(b.id)
-    elkNodes.push({
-      id: b.id,
-      width: NODE_W,
-      height: NODE_H,
-      layoutOptions: { 'elk.partitioning.partition': '2' },
-    })
-  }
-  for (const x of externalNodes) {
-    presentIds.add(x.id)
-    elkNodes.push({
-      id: x.id,
-      width: NODE_W,
-      height: NODE_H,
-      layoutOptions: { 'elk.layered.layering.layerConstraint': 'LAST' },
-    })
-  }
-
-  const validEdges = domainEdges.filter((e) => presentIds.has(e.source) && presentIds.has(e.target))
-  const laid = await runElkLayout({
-    id: 'sys-root',
-    layoutOptions: {
-      'elk.algorithm': 'layered',
-      'elk.direction': 'RIGHT',
-      'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.spacing.nodeNode': '40',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '140',
-      'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-      'elk.layered.thoroughness': '3',
-      'elk.partitioning.activate': 'true',
-      'elk.separateConnectedComponents': 'true',
-      'elk.spacing.componentComponent': '48',
-    },
-    children: elkNodes,
-    edges: validEdges.map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] })),
-  })
-
-  const pos = new Map<string, { x: number; y: number }>()
-  for (const c of laid.children ?? []) {
-    pos.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 })
-  }
-
-  for (const d of domains) {
-    rfNodes.push({
-      id: d.id,
-      type: 'systemDomain',
-      position: pos.get(d.id) ?? { x: 0, y: 0 },
-      data: { domain: d, techs: domainTechs.get(d.id) ?? [], onFocusDomain },
-    })
-  }
-  for (const n of [...backboneNodes, ...externalNodes]) {
-    rfNodes.push({
-      id: n.id,
-      type: 'archComponent',
-      position: pos.get(n.id) ?? { x: 0, y: 0 },
-      data: { arch: n, dimmed: false, highlighted: false, selected: false },
-    })
-  }
-
-  const rfEdges: Edge[] = validEdges.map((e) => {
-    const isObs = (e.observedCount ?? 0) > 0
-    const stroke =
-      e.health === 'error'
-        ? 'var(--color-error)'
-        : e.health === 'warning'
-          ? 'var(--color-warning)'
-          : isObs
-            ? 'var(--accent)'
-            : 'var(--text-tertiary)'
-    const labelParts = [`${e.linkCount} ${e.linkCount === 1 ? 'link' : 'links'}`]
-    if (e.protocols && e.protocols.length > 0) labelParts.push(e.protocols.slice(0, 2).join('/'))
-    return {
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      type: 'smoothstep',
-      label: validEdges.length <= 16 ? labelParts.join(' · ') : undefined,
-      labelStyle: { fontSize: 10, fontWeight: 500, fill: 'var(--text-secondary)' },
-      labelBgStyle: { fill: 'var(--bg-raised)', fillOpacity: 0.94 },
-      labelBgPadding: [5, 3] as [number, number],
-      labelBgBorderRadius: 4,
-      markerEnd: e.directionUnknown
-        ? undefined
-        : { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
-      style: {
-        stroke,
-        strokeWidth: isObs ? 2.2 : 1.6,
-        strokeDasharray: isObs ? undefined : '5 4',
-        opacity: isObs ? 0.92 : 0.78,
-      },
-    }
-  })
-
-  return { rfNodes, rfEdges }
 }

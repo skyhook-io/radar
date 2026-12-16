@@ -101,7 +101,7 @@ func TestBuild_StaticBoutiqueInference(t *testing.T) {
 	if n := findNode(g, "loadgenerator"); n == nil || n.Layer != LayerWorker {
 		t.Fatalf("expected loadgenerator in worker layer, got %+v", n)
 	}
-	if n := findNode(g, "frontend"); n == nil || n.Layer != LayerService || !n.FirstParty {
+	if n := findNode(g, "frontend"); n == nil || n.Layer != LayerService || !strings.Contains(n.Reason, "Artifact Registry") {
 		t.Fatalf("expected frontend as first-party service, got %+v", n)
 	}
 	if n := findNode(g, "redis-cart"); n == nil || n.Layer != LayerData || n.Tech != "redis" {
@@ -743,11 +743,6 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 						{Name: "PAYMENTS_API_URL", Value: "https://api.stripe.com/v1"},
 					},
 				}},
-				Signals: &NodeSignals{
-					UnhealthyPods: 1,
-					RecentChange:  &RecentChangeInfo{Timestamp: "2026-12-13T10:00:00Z", Summary: "Image updated to v1", EventType: "update"},
-					NetworkPolicy: &NetPolPosture{IngressIsolated: true, PolicyNames: []string{"allow-ingress"}},
-				},
 			},
 			{
 				Kind:            "Deployment",
@@ -835,9 +830,6 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 			{Namespace: "app", Name: "stripe-egress", Hosts: []string{"*.stripe.com"}, Ports: []int{443}, ExportTo: []string{"."}},
 			{Namespace: "other", Name: "hidden-se", Hosts: []string{"*.stripe.com"}, Ports: []int{443}, ExportTo: []string{"."}},
 		},
-		SignalsIncluded:         true,
-		PodsComplete:            true,
-		NetworkPoliciesComplete: true,
 	})
 
 	// ExternalName chain resolved BEFORE Entry routing: db.example.com -> AWS RDS (External).
@@ -899,9 +891,6 @@ func TestBuild_Phase2Enrichment(t *testing.T) {
 	}
 	if apiNode == nil || len(apiNode.ExternalHints) == 0 || apiNode.ExternalHints[0].Provider != "Stripe" {
 		t.Fatalf("expected Stripe ExternalHint on api node, got %+v", apiNode)
-	}
-	if apiNode.Signals == nil || apiNode.Signals.UnhealthyPods != 1 || apiNode.Signals.NetworkPolicy == nil || !apiNode.Signals.NetworkPolicy.IngressIsolated {
-		t.Fatalf("expected NodeSignals propagated to api node, got %+v", apiNode.Signals)
 	}
 	// KEDA ScaledObject wired apps/Deployment/worker -> redis & AWS SQS, NOT Rollout and NOT prometheus.
 	kedaRedis := findEdge(extGraph, "worker", "redis")

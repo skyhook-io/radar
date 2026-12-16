@@ -2,7 +2,6 @@ package architecture
 
 import (
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/packages"
@@ -458,26 +457,23 @@ func isWorkerName(name string) bool {
 }
 
 // classifyWorkload assigns a single architectural layer, optional tech tag,
-// firstParty flag, and a one-sentence human-readable reason.
+// and a one-sentence human-readable reason.
 func classifyWorkload(
 	w WorkloadInput,
 	exposed bool,
 	scraperNamespaces int,
-	layerOverride Layer,
-) (layer Layer, tech string, firstParty bool, reason string) {
-	// 1. Explicit override (UI override or radar.skyhook.io/layer annotation).
-	if layerOverride != "" {
-		return layerOverride, detectTech(w), false, "Set explicitly by user override"
-	}
+) (layer Layer, tech string, reason string) {
+	// 1. Explicit annotation override (radar.skyhook.io/layer).
 	if ann := strings.ToLower(strings.TrimSpace(w.Annotations["radar.skyhook.io/layer"])); ann != "" {
 		switch Layer(ann) {
 		case LayerEntry, LayerService, LayerWorker, LayerData, LayerExternal, LayerPlatform:
-			return Layer(ann), detectTech(w), false, fmt.Sprintf("Declared via annotation radar.skyhook.io/layer=%s", ann)
+			return Layer(ann), detectTech(w), fmt.Sprintf("Declared via annotation radar.skyhook.io/layer=%s", ann)
 		}
 	}
 
 	primary, hasPrimary := primaryContainer(w.Containers)
 	var registry, repo string
+	var firstParty bool
 	if hasPrimary {
 		registry, repo, _ = parseImageParts(primary.Image)
 		fp, _ := isPrivateFirstPartyRegistry(registry, repo, len(w.ImagePullSecrets) > 0)
@@ -486,7 +482,7 @@ func classifyWorkload(
 
 	// 2. System / platform namespaces.
 	if isPlatformNamespace(w.Namespace) {
-		return LayerPlatform, detectTech(w), firstParty, fmt.Sprintf("Runs in platform namespace %s", w.Namespace)
+		return LayerPlatform, detectTech(w), fmt.Sprintf("Runs in platform namespace %s", w.Namespace)
 	}
 
 	// 3. Radar's single-source-of-truth add-on classifier.
@@ -502,33 +498,33 @@ func classifyWorkload(
 		w.Labels["addonmanager.kubernetes.io/mode"],
 		primary.Image,
 	); addon {
-		return LayerPlatform, detectTech(w), false, fmt.Sprintf("Platform add-on (%s)", why)
+		return LayerPlatform, detectTech(w), fmt.Sprintf("Platform add-on (%s)", why)
 	}
 
 	// 4. DaemonSet node agents (almost always CNI / log shippers / telemetry sensors).
 	if w.Kind == "DaemonSet" {
-		return LayerPlatform, detectTech(w), firstParty, "DaemonSet node agent"
+		return LayerPlatform, detectTech(w), "DaemonSet node agent"
 	}
 
 	// 4b. RBAC cluster-scoped operator/controller detection (catches custom internal
 	// operators even in arbitrary namespaces with private images).
 	if w.HasClusterOperatorRBAC {
 		if w.ClusterOperatorRole != "" {
-			return LayerPlatform, detectTech(w), firstParty, fmt.Sprintf("Holds cluster-wide controller RBAC (ClusterRole %s)", w.ClusterOperatorRole)
+			return LayerPlatform, detectTech(w), fmt.Sprintf("Holds cluster-wide controller RBAC (ClusterRole %s)", w.ClusterOperatorRole)
 		}
-		return LayerPlatform, detectTech(w), firstParty, "Holds cluster-wide controller permissions"
+		return LayerPlatform, detectTech(w), "Holds cluster-wide controller permissions"
 	}
 
 	// 5. Known platform/operator image repositories.
 	if hasPrimary {
 		if matched, ok := matchInfraImage(primary.Image); ok {
-			return LayerPlatform, detectTech(w), false, fmt.Sprintf("Uses platform image (%s)", matched)
+			return LayerPlatform, detectTech(w), fmt.Sprintf("Uses platform image (%s)", matched)
 		}
 	}
 
 	// 6. Live traffic fan-out scraper/collector signature (touches >=40% / >=3 namespaces).
 	if scraperNamespaces >= 3 {
-		return LayerPlatform, "monitoring", false, fmt.Sprintf("Scrapes or collects telemetry across %d namespaces", scraperNamespaces)
+		return LayerPlatform, "monitoring", fmt.Sprintf("Scrapes or collects telemetry across %d namespaces", scraperNamespaces)
 	}
 
 	// 6b. Scheduled/batch Jobs and CronJobs are always Workers (e.g. clickhouse-backup
@@ -541,13 +537,13 @@ func classifyWorkload(
 		}
 	}
 	if w.Kind == "CronJob" || w.Kind == "Job" {
-		return LayerWorker, "", firstParty, fmt.Sprintf("Scheduled or batch %s%s", w.Kind, fpNote)
+		return LayerWorker, "", fmt.Sprintf("Scheduled or batch %s%s", w.Kind, fpNote)
 	}
 
 	// 7. Data / state tier (image match first, then data port on non-first-party workload).
 	if hasPrimary {
 		if dt, ok := matchDataImage(primary.Image); ok {
-			return LayerData, dt, false, fmt.Sprintf("Runs %s datastore image", dt)
+			return LayerData, dt, fmt.Sprintf("Runs %s datastore image", dt)
 		}
 	}
 	if !firstParty {
@@ -557,7 +553,7 @@ func classifyWorkload(
 			}
 			for _, p := range c.Ports {
 				if dt, ok := matchDataPort(p); ok {
-					return LayerData, dt, false, fmt.Sprintf("Exposes %s port %d", dt, p)
+					return LayerData, dt, fmt.Sprintf("Exposes %s port %d", dt, p)
 				}
 			}
 		}
@@ -565,15 +561,15 @@ func classifyWorkload(
 
 	// 8. Worker / batch vs request-serving Business Service.
 	if isWorkerName(w.Name) {
-		return LayerWorker, "", firstParty, fmt.Sprintf("Background worker workload%s", fpNote)
+		return LayerWorker, "", fmt.Sprintf("Background worker workload%s", fpNote)
 	}
 	if !exposed {
 		if w.HasPVC && w.Kind == "StatefulSet" {
-			return LayerData, "storage", firstParty, "StatefulSet with persistent storage"
+			return LayerData, "storage", "StatefulSet with persistent storage"
 		}
-		return LayerWorker, "", firstParty, fmt.Sprintf("Unexposed background workload%s", fpNote)
+		return LayerWorker, "", fmt.Sprintf("Unexposed background workload%s", fpNote)
 	}
-	return LayerService, "", firstParty, fmt.Sprintf("Request-serving workload%s", fpNote)
+	return LayerService, "", fmt.Sprintf("Request-serving workload%s", fpNote)
 }
 
 func detectTech(w WorkloadInput) string {
@@ -616,30 +612,4 @@ func splitRoleNamespace(ns string) (prefix string, ok bool) {
 		return "", false
 	}
 	return ns[:idx], true
-}
-
-// matchGlobSimple supports simple "*" glob overrides like "argocd/*".
-func matchOverride(overrides map[string]Layer, ns, kind, name string) Layer {
-	if len(overrides) == 0 {
-		return ""
-	}
-	candidates := []string{
-		ns + "/" + kind + "/" + name,
-		ns + "/" + name,
-		name,
-	}
-	for _, c := range candidates {
-		if l, ok := overrides[c]; ok {
-			return l
-		}
-	}
-	full := ns + "/" + name
-	for pattern, l := range overrides {
-		if strings.ContainsAny(pattern, "*?") {
-			if ok, _ := path.Match(pattern, full); ok {
-				return l
-			}
-		}
-	}
-	return ""
 }

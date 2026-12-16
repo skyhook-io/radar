@@ -10,6 +10,7 @@ import (
 type edgeAcc struct {
 	edge            Edge
 	ev              map[string]bool
+	obsCount        int
 	obsEvCount      int
 	staticEvCount   int
 	hasAcceptedEdge bool
@@ -96,17 +97,13 @@ func Build(snap Snapshot) *Graph {
 		if nodesByID[nodeID] != nil && cr.Group != "" {
 			nodeID = fmt.Sprintf("cr/%s/%s/%s/%s", cr.Group, cr.Namespace, cr.Kind, cr.Name)
 		}
-		override := matchOverride(snap.LayerOverrides, cr.Namespace, cr.Kind, cr.Name)
 		layer := LayerData
 		reason := fmt.Sprintf("Managed %s cluster (%s)", cr.Tech, cr.Kind)
 		isKnativeBroker := cr.Kind == "Broker" && cr.Group == "eventing.knative.dev"
 		if isKnativeBroker {
 			reason = fmt.Sprintf("Knative Eventing Broker (%s)", cr.Name)
 		}
-		if override != "" {
-			layer = override
-			reason = "Set explicitly by user override"
-		} else if isPlatformNamespace(cr.Namespace) {
+		if isPlatformNamespace(cr.Namespace) {
 			layer = LayerPlatform
 			reason = fmt.Sprintf("Runs in platform namespace %s", cr.Namespace)
 		}
@@ -329,8 +326,7 @@ func Build(snap Snapshot) *Graph {
 		sort.Slice(members, func(i, j int) bool { return members[i].Name < members[j].Name })
 		rep := members[0]
 		nodeID := fmt.Sprintf("ch/%s/%s/%s", gk.ns, gk.prefix, gk.install)
-		override := matchOverride(snap.LayerOverrides, gk.ns, rep.Kind, gk.install)
-		layer, tech, firstParty, reason := classifyWorkload(rep, true, 0, override)
+		layer, tech, reason := classifyWorkload(rep, true, 0)
 		if tech == "" {
 			tech = "clickhouse"
 		}
@@ -364,7 +360,6 @@ func Build(snap Snapshot) *Graph {
 			badge = fmt.Sprintf("%d nodes", len(members))
 		}
 		primaryC, _ := primaryContainer(rep.Containers)
-		reg, _, _ := parseImageParts(primaryC.Image)
 		nodesByID[nodeID] = &Node{
 			ID:              nodeID,
 			Name:            gk.install,
@@ -374,18 +369,14 @@ func Build(snap Snapshot) *Graph {
 			Status:          worstStatus,
 			Tech:            tech,
 			Reason:          reason,
-			FirstParty:      firstParty,
 			ReadyReplicas:   ready,
 			DesiredReplicas: desired,
 			Members:         memberRefs,
 			Badges:          []string{badge},
-			Exposed:         true,
 			Provenance: Provenance{
 				ManagedBy: rep.ManagedBy,
 				HelmChart: rep.HelmChart,
-				GitRepo:   rep.GitRepo,
 				Image:     primaryC.Image,
-				Registry:  reg,
 			},
 		}
 		nodeWorkloads[nodeID] = append(nodeWorkloads[nodeID], members...)
@@ -411,14 +402,13 @@ func Build(snap Snapshot) *Graph {
 		if gk.svc != "" && gk.svc != gk.app {
 			nodeID = fmt.Sprintf("app/%s/%s/%s", gk.ns, gk.svc, gk.app)
 		}
-		override := matchOverride(snap.LayerOverrides, gk.ns, rep.Kind, gk.app)
 		scraperNS := 0
 		for _, m := range members {
 			if c := scraperNSCount[m.Namespace+"/"+m.Name]; c > scraperNS {
 				scraperNS = c
 			}
 		}
-		layer, tech, firstParty, reason := classifyWorkload(rep, true, scraperNS, override)
+		layer, tech, reason := classifyWorkload(rep, true, scraperNS)
 
 		var memberRefs []MemberRef
 		var versions []string
@@ -452,7 +442,6 @@ func Build(snap Snapshot) *Graph {
 			badges = append(badges, "HPA")
 		}
 		primaryC, _ := primaryContainer(rep.Containers)
-		reg, _, _ := parseImageParts(primaryC.Image)
 		nodesByID[nodeID] = &Node{
 			ID:              nodeID,
 			Name:            gk.app,
@@ -462,18 +451,14 @@ func Build(snap Snapshot) *Graph {
 			Status:          worstStatus,
 			Tech:            tech,
 			Reason:          reason,
-			FirstParty:      firstParty,
 			ReadyReplicas:   ready,
 			DesiredReplicas: desired,
 			Members:         memberRefs,
 			Badges:          badges,
-			Exposed:         true,
 			Provenance: Provenance{
 				ManagedBy: rep.ManagedBy,
 				HelmChart: rep.HelmChart,
-				GitRepo:   rep.GitRepo,
 				Image:     primaryC.Image,
-				Registry:  reg,
 			},
 		}
 		nodeWorkloads[nodeID] = append(nodeWorkloads[nodeID], members...)
@@ -543,8 +528,7 @@ func Build(snap Snapshot) *Graph {
 		svcs := workloadServices[wFullKey]
 		exposed := len(svcs) > 0 || (snap.ServicesUnavailable && len(w.ExplicitServices) > 0)
 		nodeID := fmt.Sprintf("wl/%s/%s/%s", w.Namespace, w.Kind, w.Name)
-		override := matchOverride(snap.LayerOverrides, w.Namespace, w.Kind, w.Name)
-		layer, tech, firstParty, reason := classifyWorkload(w, exposed, scraperNSCount[w.Namespace+"/"+w.Name], override)
+		layer, tech, reason := classifyWorkload(w, exposed, scraperNSCount[w.Namespace+"/"+w.Name])
 
 		var badges []string
 		if w.Kind == "CronJob" || w.Kind == "Job" {
@@ -557,7 +541,6 @@ func Build(snap Snapshot) *Graph {
 			badges = append(badges, "PVC")
 		}
 		primaryC, _ := primaryContainer(w.Containers)
-		reg, _, _ := parseImageParts(primaryC.Image)
 
 		nodesByID[nodeID] = &Node{
 			ID:              nodeID,
@@ -568,10 +551,8 @@ func Build(snap Snapshot) *Graph {
 			Status:          normalizeStatus(w.Status),
 			Tech:            tech,
 			Reason:          reason,
-			FirstParty:      firstParty,
 			ReadyReplicas:   w.ReadyReplicas,
 			DesiredReplicas: w.DesiredReplicas,
-			Exposed:         exposed,
 			Badges:          badges,
 			Members: []MemberRef{{
 				Group:     workloadGroupForKind(w.Kind),
@@ -583,9 +564,7 @@ func Build(snap Snapshot) *Graph {
 			Provenance: Provenance{
 				ManagedBy: w.ManagedBy,
 				HelmChart: w.HelmChart,
-				GitRepo:   w.GitRepo,
 				Image:     primaryC.Image,
-				Registry:  reg,
 			},
 		}
 		registerWorkload(w.Namespace, w.Kind, w.Name, nodeID)
@@ -665,16 +644,14 @@ func Build(snap Snapshot) *Graph {
 			}
 		}
 		if obs != nil {
+			acc.obsCount++
 			if acc.edge.Observed == nil {
 				cp := *obs
 				acc.edge.Observed = &cp
 			} else {
 				acc.edge.Observed.Connections += obs.Connections
-				acc.edge.Observed.FlowCount += obs.FlowCount
 				acc.edge.Observed.RequestRate += obs.RequestRate
 				acc.edge.Observed.ErrorRate += obs.ErrorRate
-				acc.edge.Observed.BytesSent += obs.BytesSent
-				acc.edge.Observed.BytesRecv += obs.BytesRecv
 				if obs.LatencyP95Ms > acc.edge.Observed.LatencyP95Ms {
 					acc.edge.Observed.LatencyP95Ms = obs.LatencyP95Ms
 				}
@@ -1140,17 +1117,14 @@ func Build(snap Snapshot) *Graph {
 		}
 		addEdge(srcID, dstID, EdgeObserved, proto, f.Port, ev, &ObservedEdgeMetrics{
 			Connections:  f.Connections,
-			FlowCount:    f.FlowCount,
 			RequestRate:  f.RequestRate,
 			ErrorRate:    f.ErrorRate,
-			BytesSent:    f.BytesSent,
-			BytesRecv:    f.BytesRecv,
 			LatencyP95Ms: f.LatencyP95Ms,
 			Health:       health,
 		})
 		if acc := edgesMap[srcID+"->"+dstID]; acc != nil {
 			// Only keep DirectionUnknown if every observed edge on this pair is unoriented.
-			if acc.edge.Observed != nil && acc.edge.Observed.FlowCount == f.FlowCount {
+			if acc.obsCount == 1 {
 				acc.edge.DirectionUnknown = f.DirectionUnknown
 			} else if !f.DirectionUnknown {
 				acc.edge.DirectionUnknown = false
@@ -1376,9 +1350,6 @@ func Build(snap Snapshot) *Graph {
 		for _, w := range workloads {
 			grp := workloadGroupForKind(w.Kind)
 			workloadByGKN[grp+"/"+w.Kind+"/"+w.Namespace+"/"+w.Name] = nid
-			if w.Signals != nil {
-				n.Signals = MergeNodeSignals(n.Signals, w.Signals)
-			}
 		}
 	}
 
@@ -1485,7 +1456,7 @@ func Build(snap Snapshot) *Graph {
 
 	// Stage 3.5: Refine layers using live network traffic (observed-port datastores,
 	// outbound-only workers with metrics Services, inbound-serving promotion, edge-entry).
-	refineLayersFromTraffic(nodesByID, edgesMap, snap.LayerOverrides, nodeWorkloads)
+	refineLayersFromTraffic(nodesByID, edgesMap, nodeWorkloads)
 
 	// Stage 4: Coroot-style Leaf Category Propagation.
 	// If a Data or External node has >=1 inbound edge, 0 outbound edges, and ALL callers
@@ -1502,11 +1473,11 @@ func Build(snap Snapshot) *Graph {
 
 	// Stage 6: Business Domain Grouping (explicit -> GitOps/Helm -> multi-ns prefix -> namespace),
 	// followed by modularity-gated traffic community splitting on large flat namespaces.
-	domains := assignDomains(nodesByID, nodeWorkloads, edgesMap, snap.DomainOverrides)
+	domains := assignDomains(nodesByID, nodeWorkloads, edgesMap)
 	domains = splitFlatNamespacesByTraffic(domains, nodesByID, edgesMap)
 	domainEdges := buildDomainEdges(domains, nodesByID, edgesMap)
 
-	// Stage 7: Assemble deterministic sorted output + PlatformSummary + Stats.
+	// Stage 7: Assemble deterministic sorted output + Stats.
 	nodes := make([]Node, 0, len(nodesByID))
 	for _, n := range nodesByID {
 		sort.Strings(n.Badges)
@@ -1551,7 +1522,6 @@ func Build(snap Snapshot) *Graph {
 	}
 	sort.Slice(edges, func(i, j int) bool { return edges[i].ID < edges[j].ID })
 
-	platSummary := buildPlatformSummary(nodes)
 	for _, n := range nodes {
 		switch n.Layer {
 		case LayerPlatform:
@@ -1584,27 +1554,18 @@ func Build(snap Snapshot) *Graph {
 	}
 
 	return &Graph{
-		Nodes:           nodes,
-		Edges:           edges,
-		Domains:         domains,
-		DomainEdges:     domainEdges,
-		PlatformSummary: platSummary,
-		TrafficSource:   snap.TrafficSource,
-		TrafficActive:   snap.TrafficSource != "" && len(snap.Flows) > 0,
+		Nodes:         nodes,
+		Edges:         edges,
+		Domains:       domains,
+		DomainEdges:   domainEdges,
+		TrafficSource: snap.TrafficSource,
+		TrafficActive: snap.TrafficSource != "" && len(snap.Flows) > 0,
 		Coverage: &GraphCoverage{
-			ServicesComplete:         !snap.ServicesUnavailable,
-			WorkloadsComplete:        !snap.WorkloadsUnavailable,
-			TrafficStatus:            trafficStatus,
-			TruncatedFlows:           snap.TruncatedFlows,
-			PartialReasons:           partialReasons,
-			SignalsIncluded:          snap.SignalsIncluded,
-			PodsComplete:             snap.PodsComplete,
-			NetworkPoliciesComplete:  snap.NetworkPoliciesComplete,
-			CNIPoliciesPresent:       snap.CNIPoliciesPresent,
-			ChangesAvailable:         snap.ChangesAvailable,
-			ChangesSaturated:         snap.ChangesSaturated,
-			ChangesCapped:            snap.ChangesCapped,
-			ChangesHistoryIncomplete: snap.ChangesHistoryIncomplete,
+			ServicesComplete:  !snap.ServicesUnavailable,
+			WorkloadsComplete: !snap.WorkloadsUnavailable,
+			TrafficStatus:     trafficStatus,
+			TruncatedFlows:    snap.TruncatedFlows,
+			PartialReasons:    partialReasons,
 		},
 		Stats:       stats,
 		GeneratedAt: now,
@@ -1695,13 +1656,6 @@ func edgeKindRank(k EdgeKind) int {
 		return 1
 	}
 	return 0
-}
-
-func minEdgeKind(a, b EdgeKind) EdgeKind {
-	if edgeKindRank(a) <= edgeKindRank(b) {
-		return a
-	}
-	return b
 }
 
 func layerOrder(l Layer) int {

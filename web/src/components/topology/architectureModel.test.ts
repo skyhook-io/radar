@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeLensOverlay, deriveArchView, extractEgoSubgraph, selectTopDomainsForMap } from './architectureModel'
+import { computeLensOverlay, deriveArchView, extractEgoSubgraph } from './architectureModel'
 import type { ArchGraph } from './architectureTypes'
 
 const sampleGraph: ArchGraph = {
@@ -29,7 +29,6 @@ const sampleGraph: ArchGraph = {
       status: 'healthy',
     },
   ],
-  platformSummary: { totalNodes: 1, groups: [{ name: 'kube-system', count: 1, nodeIds: ['wl/kube-system/Deployment/coredns'], reason: 'Platform' }] },
   trafficSource: 'istio',
   trafficActive: true,
   stats: { businessNodes: 4, platformNodes: 1, externalNodes: 1, domainCount: 1, observedEdges: 1, configEdges: 1, inferredEdges: 2, rawWorkloads: 4, collapsedCount: 0 },
@@ -133,23 +132,8 @@ describe('deriveArchView', () => {
     expect(view.visibleEdges).toHaveLength(0)
   })
 
-  it('selects top domains by inter-domain connectivity and size for Overview Map', () => {
-    const domains = Array.from({ length: 40 }, (_, i) => ({
-      ...sampleGraph.domains[0],
-      id: `d-${i}`,
-      name: `team-${i}`,
-      nodeIds: Array.from({ length: i === 39 ? 5 : 2 }, (_, j) => `n-${i}-${j}`),
-    }))
-    const domainEdges = [{ source: 'd-38', target: 'd-39', linkCount: 10 }]
-    const res = selectTopDomainsForMap(domains, domainEdges, 10)
-    expect(res.domains).toHaveLength(10)
-    expect(res.omittedCount).toBe(30)
-    expect(res.domains[0].id).toBe('d-39')
-    expect(res.domains[1].id).toBe('d-38')
-  })
-
-  it('handles null/empty domains safely without crashing and marks contracted edges as inferred', () => {
-    const emptyGraph = { ...sampleGraph, nodes: [], edges: [], domains: null as unknown as ArchGraph['domains'] }
+  it('handles empty graphs cleanly and marks contracted edges as inferred', () => {
+    const emptyGraph = { ...sampleGraph, nodes: [], edges: [], domains: [] }
     const emptyView = deriveArchView(emptyGraph, { layers: {}, hiddenIds: [] }, {
       focusedDomainId: null,
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
@@ -222,7 +206,7 @@ describe('deriveArchView', () => {
         status: 'healthy',
         reason: 'Service',
         signals: {
-          recentChange: { timestamp: '2026-12-13T11:45:00Z', summary: 'Image updated', eventType: 'update' },
+          recentChange: { timestamp: '2026-12-13T11:45:00Z', summary: 'Image updated' },
           networkPolicy: { ingressIsolated: true, policyNames: ['allow-api'] },
         },
       },
@@ -247,7 +231,7 @@ describe('deriveArchView', () => {
         status: 'healthy',
         reason: 'Worker',
         signals: {
-          recentChange: { timestamp: '2026-12-13T11:30:00Z', summary: 'Scaled to 3', eventType: 'update' },
+          recentChange: { timestamp: '2026-12-13T11:30:00Z', summary: 'Scaled to 3' },
         },
       },
     ]
@@ -271,7 +255,7 @@ describe('deriveArchView', () => {
       signalsIncluded: true,
       podsComplete: true,
       networkPoliciesComplete: true,
-      cniPoliciesPresent: true,
+      cniPolicyCRDsDetected: true,
       changesAvailable: true,
     }
 
@@ -729,7 +713,7 @@ describe('deriveArchView', () => {
     expect(hiddenWithInfra.domains.some((d) => d.id === 'dom:infra:ops')).toBe(false)
   })
 
-  it('retains directed data -> service edges in focused domain and keeps unmeasured domainEdge health undefined', () => {
+  it('retains directed data -> service edges in focused domain', () => {
     const brokerGraph: ArchGraph = {
       ...sampleGraph,
       nodes: [
@@ -778,10 +762,6 @@ describe('deriveArchView', () => {
     )
     expect(focused.visibleNodes.some((n) => n.id === 'cr/messaging/Broker/events')).toBe(true)
     expect(focused.visibleEdges.some((e) => e.id === 'e-broker-api')).toBe(true)
-
-    const crossDom = focused.domainEdges.find((e) => e.source === 'dom:messaging' && e.target === 'domain/ns/shop')
-    expect(crossDom).toBeDefined()
-    expect(crossDom?.health).toBeUndefined()
   })
 
   it('surfaces hidden rail, standalone, and user-hidden faults in Health & Changes summary', () => {

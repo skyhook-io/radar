@@ -14,9 +14,7 @@ export interface ArchMemberRef {
 export interface ArchProvenance {
   managedBy?: string
   helmChart?: string
-  gitRepo?: string
   image?: string
-  registry?: string
 }
 
 export type ArchLens = 'structure' | 'health' | 'policy' | 'traffic'
@@ -30,7 +28,6 @@ export interface ArchExternalHint {
 export interface ArchRecentChange {
   timestamp: string
   summary: string
-  eventType?: string
 }
 
 export interface ArchNetPolPosture {
@@ -59,13 +56,11 @@ export interface ArchNode {
   status: 'healthy' | 'degraded' | 'unhealthy' | 'neutral'
   tech?: string
   reason: string
-  firstParty?: boolean
   readyReplicas?: number
   desiredReplicas?: number
   members?: ArchMemberRef[]
   badges?: string[]
   provenance?: ArchProvenance
-  exposed?: boolean
   sharedBackbone?: boolean
   callerCount?: number
   externalHints?: ArchExternalHint[]
@@ -74,11 +69,8 @@ export interface ArchNode {
 
 export interface ArchObservedMetrics {
   connections?: number
-  flowCount?: number
   requestRate?: number
   errorRate?: number
-  bytesSent?: number
-  bytesRecv?: number
   latencyP95Ms?: number
   health?: 'ok' | 'warning' | 'error'
 }
@@ -126,18 +118,6 @@ export interface ArchDomain {
   status: 'healthy' | 'degraded' | 'unhealthy' | 'neutral'
 }
 
-export interface ArchPlatformGroup {
-  name: string
-  count: number
-  nodeIds: string[]
-  reason: string
-}
-
-export interface ArchPlatformSummary {
-  totalNodes: number
-  groups: ArchPlatformGroup[]
-}
-
 export interface ArchGraphStats {
   businessNodes: number
   platformNodes: number
@@ -150,21 +130,6 @@ export interface ArchGraphStats {
   collapsedCount: number
 }
 
-export interface ArchDomainEdge {
-  id: string
-  source: string
-  target: string
-  linkCount: number
-  observedCount?: number
-  configCount?: number
-  inferredCount?: number
-  protocols?: string[]
-  requestRate?: number
-  connections?: number
-  health?: 'ok' | 'warning' | 'error'
-  directionUnknown?: boolean
-}
-
 export interface ArchCoverage {
   servicesComplete: boolean
   workloadsComplete: boolean
@@ -174,7 +139,7 @@ export interface ArchCoverage {
   signalsIncluded?: boolean
   podsComplete?: boolean
   networkPoliciesComplete?: boolean
-  cniPoliciesPresent?: boolean
+  cniPolicyCRDsDetected?: boolean
   changesAvailable?: boolean
   changesSaturated?: boolean
   changesCapped?: boolean
@@ -185,8 +150,6 @@ export interface ArchGraph {
   nodes: ArchNode[]
   edges: ArchEdge[]
   domains: ArchDomain[]
-  domainEdges?: ArchDomainEdge[]
-  platformSummary: ArchPlatformSummary
   trafficSource?: string
   trafficActive: boolean
   coverage?: ArchCoverage

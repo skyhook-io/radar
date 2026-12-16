@@ -1,7 +1,6 @@
 import type {
   ArchCoverage,
   ArchDomain,
-  ArchDomainEdge,
   ArchEdge,
   ArchEdgeKind,
   ArchGraph,
@@ -60,7 +59,7 @@ export function infraDomainIdForGroup(groupKey: string): string {
   return `dom:infra:${groupKey}`
 }
 
-export interface DerivedArchView {
+interface DerivedArchView {
   visibleNodes: ArchNode[]
   visibleEdges: ArchEdge[]
   backboneNodes: ArchNode[]
@@ -84,7 +83,6 @@ export interface DerivedArchView {
   /** True when an infrastructure-only scope automatically revealed its infrastructure. */
   autoShownInfra: boolean
   domains: ArchDomain[]
-  domainEdges: ArchDomainEdge[]
   edgeCounts: Record<ArchEdgeKind, number>
 }
 
@@ -123,9 +121,9 @@ export function deriveArchView(
   // 1. Apply layer overrides on cloned nodes and assign stable domain IDs so
   // revealed infrastructure & promoted workloads never become ungrouped extras,
   // while preserving intentionally ungrouped sharedBackbone nodes.
-  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
-  const rawGraphEdges = Array.isArray(graph.edges) ? graph.edges : []
-  const rawDomains = Array.isArray(graph.domains) ? graph.domains : []
+  const rawNodes = graph.nodes
+  const rawGraphEdges = graph.edges
+  const rawDomains = graph.domains
 
   // Lookup unambiguous namespace-level domains by actual namespace membership
   // (never index arbitrary display names or hijack unrelated app groups).
@@ -526,68 +524,6 @@ export function deriveArchView(
       return b.nodeIds.length - a.nodeIds.length || a.name.localeCompare(b.name)
     })
 
-  // Recompute aggregated domainEdges from the effective post-override graph (including
-  // retained server shortcuts against all currently non-suppressed nodes) so Overview
-  // never loses links when infrastructure is toggled.
-  const allUnfocusedVisibleIds = new Set(allNodes.filter((n) => !isNodeSuppressed(n)).map((n) => n.id))
-  const allOverviewEdgeMap = new Map(edgeMap)
-  retainServerContracted(allUnfocusedVisibleIds, allOverviewEdgeMap)
-  const allVisibleEdges = Array.from(allOverviewEdgeMap.values()).filter((e) => options.enabledEdgeKinds[e.kind])
-  const domEdgeAcc = new Map<
-    string,
-    ArchDomainEdge & { protoSet: Set<string>; hasDirected: boolean; hasUnoriented: boolean }
-  >()
-  for (const e of allVisibleEdges) {
-    const src = byId.get(e.source)
-    const dst = byId.get(e.target)
-    if (!src || !dst || isNodeSuppressed(src) || isNodeSuppressed(dst)) continue
-    const srcGroup = src.sharedBackbone || src.layer === 'external' ? src.id : src.domainId
-    const dstGroup = dst.sharedBackbone || dst.layer === 'external' ? dst.id : dst.domainId
-    if (!srcGroup || !dstGroup || srcGroup === dstGroup) continue
-    const key = `${srcGroup}->${dstGroup}`
-    let acc = domEdgeAcc.get(key)
-    if (!acc) {
-      acc = {
-        id: `de:${key}`,
-        source: srcGroup,
-        target: dstGroup,
-        linkCount: 0,
-        observedCount: 0,
-        configCount: 0,
-        inferredCount: 0,
-        protocols: [],
-        requestRate: 0,
-        connections: 0,
-        health: undefined,
-        protoSet: new Set<string>(),
-        hasDirected: false,
-        hasUnoriented: false,
-      }
-      domEdgeAcc.set(key, acc)
-    }
-    acc.linkCount++
-    if (e.directionUnknown) acc.hasUnoriented = true
-    else acc.hasDirected = true
-    if (e.kind === 'observed') acc.observedCount = (acc.observedCount ?? 0) + 1
-    else if (e.kind === 'config') acc.configCount = (acc.configCount ?? 0) + 1
-    else acc.inferredCount = (acc.inferredCount ?? 0) + 1
-    if (e.protocol) acc.protoSet.add(e.protocol)
-    if (e.observed) {
-      acc.requestRate = (acc.requestRate ?? 0) + (e.observed.requestRate ?? 0)
-      acc.connections = (acc.connections ?? 0) + (e.observed.connections ?? 0)
-      if (e.observed.health === 'error') acc.health = 'error'
-      else if (e.observed.health === 'warning' && acc.health !== 'error') acc.health = 'warning'
-      else if (e.observed.health === 'ok' && !acc.health) acc.health = 'ok'
-    }
-  }
-  const domainEdges: ArchDomainEdge[] = Array.from(domEdgeAcc.values()).map(
-    ({ protoSet, hasDirected, hasUnoriented, ...rest }) => ({
-      ...rest,
-      protocols: Array.from(protoSet).sort(),
-      ...(hasUnoriented && !hasDirected ? { directionUnknown: true } : {}),
-    }),
-  )
-
   // Track shared backbones and their callers across visible edges before optional rail extraction
   const backboneNodes = visibleNodes.filter((n) => n.sharedBackbone)
   const backboneIdSet = new Set(backboneNodes.map((n) => n.id))
@@ -620,7 +556,6 @@ export function deriveArchView(
     effectiveById: byId,
     autoShownInfra,
     domains,
-    domainEdges,
     edgeCounts,
   }
 }
@@ -682,35 +617,6 @@ export function extractEgoSubgraph(
   }
 }
 
-/**
- * Selects the top N most relevant domains for the Level-1 Overview Map when a
- * cluster has dozens of namespaces, ranking by inter-domain connectivity + size
- * so the map stays crisp and fast instead of becoming unreadable.
- */
-export function selectTopDomainsForMap(
-  domains: ArchDomain[],
-  domainEdges: Array<{ source: string; target: string; linkCount: number }>,
-  maxDomains: number,
-): { domains: ArchDomain[]; omittedCount: number } {
-  if (domains.length <= maxDomains) {
-    return { domains, omittedCount: 0 }
-  }
-  const edgeScore = new Map<string, number>()
-  for (const e of domainEdges) {
-    edgeScore.set(e.source, (edgeScore.get(e.source) ?? 0) + Math.max(1, e.linkCount))
-    edgeScore.set(e.target, (edgeScore.get(e.target) ?? 0) + Math.max(1, e.linkCount))
-  }
-  const ranked = [...domains].sort((a, b) => {
-    const scoreA = (edgeScore.get(a.id) ?? 0) * 3 + a.nodeIds.length
-    const scoreB = (edgeScore.get(b.id) ?? 0) * 3 + b.nodeIds.length
-    return scoreB - scoreA || a.name.localeCompare(b.name)
-  })
-  return {
-    domains: ranked.slice(0, maxDomains),
-    omittedCount: domains.length - maxDomains,
-  }
-}
-
 export function layerLabel(layer: ArchLayer): string {
   switch (layer) {
     case 'entry':
@@ -728,23 +634,6 @@ export function layerLabel(layer: ArchLayer): string {
   }
 }
 
-export function layerPartition(layer: ArchLayer): number {
-  switch (layer) {
-    case 'entry':
-      return 0
-    case 'worker':
-      return 1
-    case 'service':
-      return 2
-    case 'data':
-      return 3
-    case 'external':
-      return 4
-    case 'platform':
-      return 5
-  }
-}
-
 export interface ArchLensNodeDecoration {
   dimmed?: boolean
   ring?: 'error' | 'warning' | 'info' | 'success' | 'accent'
@@ -755,7 +644,7 @@ export interface ArchLensNodeDecoration {
   }
 }
 
-export interface ArchLensEdgeDecoration {
+interface ArchLensEdgeDecoration {
   dimmed?: boolean
   stroke?: string
   strokeWidth?: number
@@ -782,7 +671,7 @@ export function formatRelativeAge(isoTimestamp: string, nowMs = Date.now()): str
   return `${Math.floor(diffHr / 24)}d ago`
 }
 
-export interface ComputeLensOptions {
+interface ComputeLensOptions {
   nowMs?: number
   signalsLoading?: boolean
   signalsSupported?: boolean
@@ -817,11 +706,11 @@ export function computeLensOverlay(
   nodes: ArchNode[],
   edges: ArchEdge[],
   coverage?: ArchCoverage,
-  options?: ComputeLensOptions | number,
+  options: ComputeLensOptions = {},
 ): ArchLensOverlay | null {
   if (lens === 'structure') return null
 
-  const opts: ComputeLensOptions = typeof options === 'number' ? { nowMs: options } : (options ?? {})
+  const opts = options
   const nowMs = opts.nowMs ?? Date.now()
   const scopeNoun = opts.scopeFiltered ? 'displayed workloads' : 'workloads'
 
@@ -1311,7 +1200,7 @@ export function computeLensOverlay(
           ? 'Kubernetes NetworkPolicy visibility is partial across namespaces in this scope.'
           : 'Kubernetes NetworkPolicies are restricted or still syncing for this scope.',
       )
-    } else if (coverage?.cniPoliciesPresent) {
+    } else if (coverage?.cniPolicyCRDsDetected) {
       caveats.push('Showing core Kubernetes NetworkPolicies only — Cilium or Calico policy CRDs are detected on this cluster.')
     }
     if (opts.hiddenEdgeKinds?.observed) {

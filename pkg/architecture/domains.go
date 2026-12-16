@@ -260,9 +260,9 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 }
 
 // assignDomains groups non-platform, non-external business nodes into bounded Domains.
-// Precedence: explicit override/annotation -> part-of (>=2) -> GitOps/Helm (>=2) ->
+// Precedence: explicit annotation -> part-of (>=2) -> GitOps/Helm (>=2) ->
 // multi-namespace role prefix (e.g. radar-lt-checkout-api/worker/cache -> radar-lt-checkout) -> namespace.
-func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]WorkloadInput, edgesMap map[string]*edgeAcc, domainOverrides map[string]string) []Domain {
+func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]WorkloadInput, edgesMap map[string]*edgeAcc) []Domain {
 	// Pre-scan namespaces to see which role-prefixed namespaces have >=2 siblings.
 	prefixNS := make(map[string]map[string]bool)
 	for _, n := range nodesByID {
@@ -369,11 +369,7 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		if n.Layer == LayerPlatform || n.Layer == LayerExternal {
 			continue
 		}
-		// 1. Explicit override or annotation
-		if ov := domainOverrides[n.Namespace+"/"+n.Name]; ov != "" {
-			assign(n, "domain/override/"+ov, ov, "declaration", "Grouped by user override")
-			continue
-		}
+		// 1. Explicit annotation
 		if ann := nodeAnnotation(nodeWorkloads[id], "radar.skyhook.io/domain"); ann != "" {
 			assign(n, "domain/ann/"+ann, ann, "declaration", "Declared via radar.skyhook.io/domain")
 			continue
@@ -468,40 +464,6 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		return domains[i].ID < domains[j].ID
 	})
 	return domains
-}
-
-func buildPlatformSummary(nodes []Node) PlatformSummary {
-	groups := map[string]*PlatformGroup{}
-	total := 0
-	for _, n := range nodes {
-		if n.Layer != LayerPlatform {
-			continue
-		}
-		total++
-		key := firstNonEmpty(n.Namespace, "cluster")
-		g := groups[key]
-		if g == nil {
-			g = &PlatformGroup{
-				Name:   key,
-				Reason: n.Reason,
-			}
-			groups[key] = g
-		}
-		g.Count++
-		g.NodeIDs = append(g.NodeIDs, n.ID)
-	}
-	list := make([]PlatformGroup, 0, len(groups))
-	for _, g := range groups {
-		sort.Strings(g.NodeIDs)
-		list = append(list, *g)
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].Count != list[j].Count {
-			return list[i].Count > list[j].Count
-		}
-		return list[i].Name < list[j].Name
-	})
-	return PlatformSummary{TotalNodes: total, Groups: list}
 }
 
 // parseClickHouseShardName recognizes Altinity ClickHouse Operator StatefulSets

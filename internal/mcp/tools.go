@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 
+	archsvc "github.com/skyhook-io/radar/internal/architecture"
 	"github.com/skyhook-io/radar/internal/filter"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
@@ -35,7 +36,6 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
-	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/architecture"
@@ -1903,7 +1903,7 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 	if strings.EqualFold(input.View, "architecture") {
 		canReadRBAC := canReadClusterScopedKind(ctx, "clusterrolebindings", "rbac.authorization.k8s.io", "list") &&
 			canReadClusterScopedKind(ctx, "clusterroles", "rbac.authorization.k8s.io", "list")
-		arch, err := server.BuildArchitectureGraph(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil, canReadRBAC)
+		arch, err := archsvc.Build(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil, canReadRBAC)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
 		}
@@ -2050,11 +2050,6 @@ func filterArchitectureForMCP(g *architecture.Graph) *architecture.Graph {
 	out := *g
 	out.Nodes = nodes
 	out.Edges = edges
-	// Strip platform member ID lists from MCP graph output so agents don't receive
-	// dangling IDs pointing to omitted platform nodes (TotalNodes preserves the count).
-	out.PlatformSummary = architecture.PlatformSummary{
-		TotalNodes: g.PlatformSummary.TotalNodes,
-	}
 	return &out
 }
 
@@ -2102,17 +2097,29 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 		line += dirNote + "]"
 		edges = append(edges, line)
 	}
+	const maxMCPDomainEdges = 60
+	domainEdges := append([]architecture.DomainEdge(nil), g.DomainEdges...)
+	if len(domainEdges) > maxMCPDomainEdges {
+		sort.Slice(domainEdges, func(i, j int) bool {
+			if domainEdges[i].LinkCount != domainEdges[j].LinkCount {
+				return domainEdges[i].LinkCount > domainEdges[j].LinkCount
+			}
+			return domainEdges[i].ID < domainEdges[j].ID
+		})
+		domainEdges = domainEdges[:maxMCPDomainEdges]
+	}
 	return struct {
 		topologyScopeMCP
-		Stats          architecture.GraphStats     `json:"stats"`
-		Coverage       *architecture.GraphCoverage `json:"coverage,omitempty"`
-		TrafficSource  string                      `json:"trafficSource,omitempty"`
-		TrafficActive  bool                        `json:"trafficActive"`
-		Domains        []domainSummary             `json:"domains"`
-		DomainEdges    []architecture.DomainEdge   `json:"domainEdges,omitempty"`
-		PlatformFolded int                         `json:"platformFolded"`
-		Connections    []string                    `json:"connections"`
-		TotalEdges     int                         `json:"totalEdges"`
+		Stats            architecture.GraphStats     `json:"stats"`
+		Coverage         *architecture.GraphCoverage `json:"coverage,omitempty"`
+		TrafficSource    string                      `json:"trafficSource,omitempty"`
+		TrafficActive    bool                        `json:"trafficActive"`
+		Domains          []domainSummary             `json:"domains"`
+		DomainEdges      []architecture.DomainEdge   `json:"domainEdges,omitempty"`
+		TotalDomainEdges int                         `json:"totalDomainEdges,omitempty"`
+		PlatformFolded   int                         `json:"platformFolded"`
+		Connections      []string                    `json:"connections"`
+		TotalEdges       int                         `json:"totalEdges"`
 	}{
 		topologyScopeMCP: scope,
 		Stats:            g.Stats,
@@ -2120,8 +2127,9 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 		TrafficSource:    g.TrafficSource,
 		TrafficActive:    g.TrafficActive,
 		Domains:          domains,
-		DomainEdges:      g.DomainEdges,
-		PlatformFolded:   g.PlatformSummary.TotalNodes,
+		DomainEdges:      domainEdges,
+		TotalDomainEdges: len(g.DomainEdges),
+		PlatformFolded:   g.Stats.PlatformNodes,
 		Connections:      edges,
 		TotalEdges:       len(g.Edges),
 	}

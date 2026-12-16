@@ -48,7 +48,7 @@ export interface ArchFlowNodeData extends Record<string, unknown> {
   lensDeco?: ArchLensNodeDecoration
 }
 
-export function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
+function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
   switch (ring) {
     case 'error':
       return 'ring-2 ring-rose-500/75 shadow-theme-md'
@@ -65,7 +65,7 @@ export function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
   }
 }
 
-export function LensPillBadge({ pill }: { pill: NonNullable<ArchLensNodeDecoration['pill']> }) {
+function LensPillBadge({ pill }: { pill: NonNullable<ArchLensNodeDecoration['pill']> }) {
   const severity =
     pill.tone === 'error'
       ? 'error'
@@ -87,7 +87,7 @@ export function LensPillBadge({ pill }: { pill: NonNullable<ArchLensNodeDecorati
   )
 }
 
-export function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
+function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
   const { arch, dimmed, highlighted, selected, lensDeco } = data
   const replicas =
     arch.desiredReplicas && arch.desiredReplicas > 0
@@ -435,7 +435,7 @@ export interface DomainContainerData extends Record<string, unknown> {
   onZoomToDomain?: (id: string) => void
 }
 
-export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
+function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
   const {
     domain,
     width,
@@ -623,56 +623,9 @@ export function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData
   )
 }
 
-export interface SystemDomainNodeData extends Record<string, unknown> {
-  domain: ArchDomain
-  techs: string[]
-  onFocusDomain: (id: string) => void
-  zoomTarget?: boolean
-}
-
-export function SystemDomainNode({ data }: NodeProps<Node<SystemDomainNodeData>>) {
-  const { domain, techs, onFocusDomain, zoomTarget } = data
-  return (
-    <div
-      onClick={() => onFocusDomain(domain.id)}
-      className={clsx(
-        'w-[248px] min-h-[92px] rounded-xl border border-l-[3px] border-l-skyhook-500 bg-theme-surface hover:border-skyhook-500/70 hover:shadow-theme-md px-3.5 py-2.5 shadow-theme-sm transition-all cursor-pointer select-none',
-        zoomTarget ? 'border-skyhook-500 ring-2 ring-skyhook-500/35 shadow-theme-md' : 'border-theme-border',
-      )}
-    >
-      <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-theme-border !border-theme-surface" />
-      <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-theme-border !border-theme-surface" />
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(domain.status))} />
-          <TruncatedText text={domain.name} className="text-xs font-semibold text-theme-text-primary" />
-        </div>
-        <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
-      </div>
-      <div className="mt-1">
-        <TruncatedText
-          text={`${domain.nodeIds.length} ${domain.nodeIds.length === 1 ? 'component' : 'components'}${domainSourceLabel(domain.source) ? ` · ${domainSourceLabel(domain.source)}` : ''}`}
-          tooltip={domain.reason}
-          className="text-[11px] text-theme-text-tertiary"
-        />
-      </div>
-      <div className="mt-2 flex items-center gap-1 flex-wrap">
-        {domain.counts.service > 0 && <Badge tone="accent1" size="sm">{domain.counts.service} svc</Badge>}
-        {domain.counts.worker > 0 && <Badge tone="note" size="sm">{domain.counts.worker} wrk</Badge>}
-        {domain.counts.data > 0 && <Badge tone="accent3" size="sm">{domain.counts.data} data</Badge>}
-        {domain.counts.platform > 0 && <Badge tone="structural" size="sm">{domain.counts.platform} infra</Badge>}
-        {techs.slice(0, 2).map((t) => (
-          <Badge key={t} tone="structural" size="sm">{t}</Badge>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export const NODE_TYPES = {
   archComponent: ArchComponentNode,
   domainBox: DomainContainerNode,
-  systemDomain: SystemDomainNode,
 }
 
 export const describeArchNode: NonNullable<GraphExportButtonProps['describeNode']> = ({ type, data }) => {
@@ -684,18 +637,6 @@ export const describeArchNode: NonNullable<GraphExportButtonProps['describeNode'
       name: d.name,
       tone: 'namespace',
       count: d.nodeIds.length,
-    }
-  }
-  if (type === 'systemDomain') {
-    const d = (data as SystemDomainNodeData).domain
-    return {
-      shape: 'resource',
-      kind: 'Application',
-      name: d.name,
-      kindLabel: domainSourceLabel(d.source) ?? 'Group',
-      detail: `${d.nodeIds.length} ${d.nodeIds.length === 1 ? 'component' : 'components'}`,
-      status: mapExportStatus(d.status),
-      accent: '#4A7CC9',
     }
   }
   if (type === 'archComponent') {

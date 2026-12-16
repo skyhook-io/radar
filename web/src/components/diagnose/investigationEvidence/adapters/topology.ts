@@ -223,7 +223,7 @@ export function adaptTopology(
     return;
   }
   // Architecture view graph format uses edge.kind instead of edge.type
-  const isArchGraph = Array.isArray(value.domains) && Boolean(record(value.platformSummary));
+  const isArchGraph = Array.isArray(value.domains) && Boolean(record(value.stats));
   const nodes = value.nodes
     .map(topologyNode)
     .filter((item): item is InvestigationTopologyNode => Boolean(item));

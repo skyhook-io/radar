@@ -31,7 +31,7 @@ import {
   FreshnessControl,
 } from '@skyhook-io/k8s-ui'
 import type { GroupingMode, TopologyMode, TopologyNode } from '../../types'
-import { fetchJSON, useRadarFeature } from '../../api/client'
+import { fetchJSON, useClusterInfo, useRadarFeature } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import {
   isRadarFeatureUnsupported,
@@ -49,12 +49,9 @@ import {
   layerLabel,
   loadArchOverrides,
   saveArchOverrides,
-  selectTopDomainsForMap,
   type InfraVisibility,
 } from './architectureModel'
 import type {
-  ArchDomain,
-  ArchDomainEdge,
   ArchEdge,
   ArchEdgeKind,
   ArchGraph,
@@ -66,18 +63,17 @@ import type {
 import {
   MAX_EXPAND_ALL_NODES,
   MAX_GRAPH_NODES,
-  MAX_OVERVIEW_DOMAINS,
   domainSourceLabel,
   edgeKindDisplay,
   roleDisplayName,
   statusDotClass,
 } from './architecture/constants'
 import { NodeIcon } from './architecture/ArchNodes'
-import { ArchitectureGraphSurface, SystemMapSurface } from './architecture/ArchSurfaces'
+import { ArchitectureGraphSurface } from './architecture/ArchSurfaces'
 import { ArchBottomOverlays, ArchInspectorPanel } from './architecture/ArchInspector'
 import { MAX_SEMANTIC_MAP_DOMAINS, MAX_SEMANTIC_MAP_NODES } from './architecture/semanticZoom'
 
-export interface ArchitectureCanvasProps {
+interface ArchitectureCanvasProps {
   namespaces: string[]
   topologyMode: TopologyMode
   onTopologyModeChange: (mode: TopologyMode) => void
@@ -131,7 +127,7 @@ export function ArchitectureCanvas({
           if (lens === 'structure') next.delete('lens')
           else next.set('lens', lens)
           if (opts?.openDiagram && lens !== 'structure') {
-            next.set('archView', 'graph')
+            next.set('archView', 'diagram')
           }
           return next
         },
@@ -143,6 +139,7 @@ export function ArchitectureCanvas({
 
   const archFeature = useRadarFeature('architecture')
   const archSignalsFeature = useRadarFeature('architectureSignals')
+  const { error: clusterInfoError, refetch: refetchClusterInfo } = useClusterInfo()
   const apiBase = getApiBase()
   const nsKey = namespaces.join(',')
   const scopeKey = `${apiBase}|${clusterKey ?? ''}|${nsKey}`
@@ -150,8 +147,8 @@ export function ArchitectureCanvas({
 
   const focusedDomainId = searchParams.get('domain') || null
   const archViewParam = searchParams.get('archView')
-  const displayModeOverride: 'domainMap' | 'overview' | 'graph' | null =
-    archViewParam === 'domainMap' || archViewParam === 'overview' || archViewParam === 'graph'
+  const displayModeOverride: 'groups' | 'diagram' | null =
+    archViewParam === 'groups' || archViewParam === 'diagram'
       ? archViewParam
       : null
 
@@ -251,7 +248,7 @@ export function ArchitectureCanvas({
   hasBaseGraphRef.current = Boolean(baseGraphRaw)
 
   // Business-only base derivation drives autoDisplayMode so toggling Infrastructure
-  // visibility never silently kicks the user out of Diagram into Overview/Groups.
+  // visibility never silently kicks the user out of Diagram into Groups.
   const baseDerived = useMemo(() => {
     if (!baseGraphRaw) return null
     return deriveArchView(baseGraphRaw, overrides, {
@@ -267,57 +264,30 @@ export function ArchitectureCanvas({
     infraVisibility.revealedGroups.length > 0 ||
     infraVisibility.revealedIds.length > 0
 
-  // Effective base derivation (including currently revealed infra & standalone filter) validates
-  // explicit user view switches such as Overview when revealed infra supplies cross-group edges.
-  const effectiveBaseDerived = useMemo(() => {
-    if (!baseGraphRaw) return null
-    if (!hasViewFilter && baseDerived) return baseDerived
-    return deriveArchView(baseGraphRaw, overrides, {
-      focusedDomainId,
-      enabledEdgeKinds,
-      infraVisibility,
-      hideStandalone,
-    })
-  }, [
-    baseGraphRaw,
-    hasViewFilter,
-    baseDerived,
-    overrides,
-    focusedDomainId,
-    enabledEdgeKinds,
-    infraVisibility,
-    hideStandalone,
-  ])
-
-  const baseHasDomainEdges = (baseDerived?.domainEdges?.length ?? 0) > 0
-  const effectiveHasDomainEdges = (effectiveBaseDerived?.domainEdges?.length ?? 0) > 0
-  const autoDisplayMode: 'domainMap' | 'overview' | 'graph' = useMemo(() => {
-    if (!baseDerived) return 'graph'
-    if (focusedDomainId || namespaces.length === 1 || baseDerived.domains.length <= 1) return 'graph'
+  const autoDisplayMode: 'groups' | 'diagram' = useMemo(() => {
+    if (!baseDerived) return 'diagram'
+    if (focusedDomainId || namespaces.length === 1 || baseDerived.domains.length <= 1) return 'diagram'
     // Spatial semantic zoom handles multi-domain clusters up to 600 nodes / 120 groups directly
     // on the interactive map (collapsed districts mount zero child nodes until zoomed in).
     if (
       baseDerived.domains.length <= MAX_SEMANTIC_MAP_DOMAINS &&
       baseDerived.visibleNodes.length <= MAX_SEMANTIC_MAP_NODES
     ) {
-      return 'graph'
+      return 'diagram'
     }
-    return baseHasDomainEdges && baseDerived.domains.length <= 36 ? 'domainMap' : 'overview'
-  }, [baseDerived, focusedDomainId, namespaces.length, baseHasDomainEdges])
+    return 'groups'
+  }, [baseDerived, focusedDomainId, namespaces.length])
 
-  // Validate saved URL archView against effective graph capabilities (including revealed infra).
-  const validatedDisplayModeOverride =
-    displayModeOverride === 'domainMap' && !effectiveHasDomainEdges ? null : displayModeOverride
   const displayMode = focusedDomainId
-    ? 'graph'
-    : (validatedDisplayModeOverride ?? autoDisplayMode)
+    ? 'diagram'
+    : (displayModeOverride ?? autoDisplayMode)
 
   const wantsSignals =
     lensNeedsSignals &&
     signalsSupported &&
     !signalsCheckFailed &&
     Boolean(baseDerived) &&
-    displayMode === 'graph'
+    displayMode === 'diagram'
   wantsSignalsRef.current = wantsSignals
 
   // Refresh the base graph when exiting a signals-backed lens (since base polling was paused
@@ -440,8 +410,8 @@ export function ArchitectureCanvas({
   )
 
   const setDisplayModeOverride = useCallback(
-    (mode: 'domainMap' | 'overview' | 'graph' | null, opts?: { replace?: boolean }) => {
-      if (mode && mode !== 'graph') {
+    (mode: 'groups' | 'diagram' | null, opts?: { replace?: boolean }) => {
+      if (mode && mode !== 'diagram') {
         setFocusTarget(null)
       }
       setSearchParams(
@@ -505,7 +475,7 @@ export function ArchitectureCanvas({
 
   const derived = useMemo(() => {
     if (!graph) return null
-    if (graph === baseGraphRaw && effectiveBaseDerived) return effectiveBaseDerived
+    if (graph === baseGraphRaw && !hasViewFilter && baseDerived) return baseDerived
     return deriveArchView(graph, overrides, {
       focusedDomainId,
       enabledEdgeKinds,
@@ -515,7 +485,8 @@ export function ArchitectureCanvas({
   }, [
     graph,
     baseGraphRaw,
-    effectiveBaseDerived,
+    hasViewFilter,
+    baseDerived,
     overrides,
     focusedDomainId,
     enabledEdgeKinds,
@@ -552,49 +523,6 @@ export function ArchitectureCanvas({
   const setSelectedEdge = useCallback((edge: ArchEdge | null) => {
     setSelectedEdgeId(edge?.id ?? null)
   }, [])
-
-  const effectiveDomainEdges = useMemo(() => derived?.domainEdges ?? [], [derived])
-  const hasDomainEdges = effectiveDomainEdges.length > 0
-
-  const overviewMapSelection = useMemo(() => {
-    if (!derived) {
-      return {
-        domains: [] as ArchDomain[],
-        omittedCount: 0,
-        backboneNodes: [] as ArchNode[],
-        externalNodes: [] as ArchNode[],
-        domainEdges: [] as ArchDomainEdge[],
-      }
-    }
-    const sel = selectTopDomainsForMap(derived.domains, effectiveDomainEdges, MAX_OVERVIEW_DOMAINS)
-    const keptDomainIds = new Set(sel.domains.map((d) => d.id))
-    const touchedIds = new Set<string>(keptDomainIds)
-    const filteredEdges = effectiveDomainEdges.filter(
-      (e) => keptDomainIds.has(e.source) || keptDomainIds.has(e.target),
-    )
-    for (const e of filteredEdges) {
-      touchedIds.add(e.source)
-      touchedIds.add(e.target)
-    }
-    // Bound externals and backbones in Overview to only those touching the top domains
-    // (capped at 24 externals so Overview never hands hundreds of external boxes to ELK).
-    const backboneNodes = derived.backboneNodes.filter((b) => touchedIds.has(b.id)).slice(0, 16)
-    const externalNodes = derived.visibleNodes
-      .filter((n) => n.layer === 'external' && touchedIds.has(n.id))
-      .slice(0, 24)
-    const present = new Set<string>([
-      ...sel.domains.map((d) => d.id),
-      ...backboneNodes.map((b) => b.id),
-      ...externalNodes.map((x) => x.id),
-    ])
-    return {
-      domains: sel.domains,
-      omittedCount: sel.omittedCount,
-      backboneNodes,
-      externalNodes,
-      domainEdges: filteredEdges.filter((e) => present.has(e.source) && present.has(e.target)),
-    }
-  }, [derived, effectiveDomainEdges])
 
   // Only extract shared backbones into the top rail when they actually have >= 3 callers
   // in the current visible scope (so focusing a single group shows its DB/queue directly).
@@ -714,7 +642,7 @@ export function ArchitectureCanvas({
 
   const lensOverlay = useMemo(
     () =>
-      displayMode === 'graph' && graph
+      displayMode === 'diagram' && graph
         ? computeLensOverlay(activeLens, graphView.nodes, graphView.edges, graph.coverage, {
             signalsLoading:
               wantsSignals &&
@@ -761,33 +689,10 @@ export function ArchitectureCanvas({
     ],
   )
 
-  const handleSelectSystemNode = useCallback(
-    (n: ArchNode | null) => {
-      setSelectedEdge(null)
-      setSelectedNode(n)
-    },
-    [setSelectedEdge, setSelectedNode],
-  )
-
   const backboneHighlightSet = useMemo(() => {
     if (!hoveredBackboneId || !derived) return null
     return derived.backboneCallers.get(hoveredBackboneId) ?? null
   }, [hoveredBackboneId, derived])
-
-  const domainTechsMap = useMemo(() => {
-    const map = new Map<string, string[]>()
-    if (!graph || !derived) return map
-    const byId = new Map(graph.nodes.map((n) => [n.id, n]))
-    for (const d of derived.domains) {
-      const techs = new Set<string>()
-      for (const id of d.nodeIds) {
-        const n = byId.get(id)
-        if (n?.tech && n.tech !== 'ingress') techs.add(n.tech)
-      }
-      map.set(d.id, Array.from(techs))
-    }
-    return map
-  }, [graph, derived])
 
   const focusedDomain = useMemo(
     () => derived?.domains.find((d) => d.id === focusedDomainId) ?? null,
@@ -894,7 +799,7 @@ export function ArchitectureCanvas({
         const shouldFocusTargetDomain =
           Boolean(targetDomainId) &&
           (Boolean(focusedDomainId) ||
-            (displayMode !== 'graph' && Boolean(derived) && derived!.visibleNodes.length > MAX_GRAPH_NODES))
+            (displayMode !== 'diagram' && Boolean(derived) && derived!.visibleNodes.length > MAX_GRAPH_NODES))
 
         if (shouldFocusTargetDomain && targetDomainId) {
           preserveSelectionOnDomainSwitchRef.current = true
@@ -904,12 +809,12 @@ export function ArchitectureCanvas({
             (prev) => {
               const next = new URLSearchParams(prev)
               next.set('domain', targetDomainId)
-              next.set('archView', 'graph')
+              next.set('archView', 'diagram')
               return next
             },
             { replace: false },
           )
-        } else if (focusedDomainId || displayMode !== 'graph') {
+        } else if (focusedDomainId || displayMode !== 'diagram') {
           preserveSelectionOnDomainSwitchRef.current = true
           setEgoFocalId(eff.id)
           setForceExpandAll(false)
@@ -917,7 +822,7 @@ export function ArchitectureCanvas({
             (prev) => {
               const next = new URLSearchParams(prev)
               next.delete('domain')
-              next.set('archView', 'graph')
+              next.set('archView', 'diagram')
               return next
             },
             { replace: false },
@@ -985,7 +890,7 @@ export function ArchitectureCanvas({
           (prev) => {
             const next = new URLSearchParams(prev)
             next.delete('domain')
-            next.set('archView', 'graph')
+            next.set('archView', 'diagram')
             return next
           },
           { replace: true },
@@ -1029,7 +934,7 @@ export function ArchitectureCanvas({
 
   const handleToggleHideStandalone = useCallback(() => {
     setHideStandalone((prev) => !prev)
-    if (displayMode === 'graph') {
+    if (displayMode === 'diagram') {
       setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
     }
   }, [displayMode])
@@ -1042,12 +947,12 @@ export function ArchitectureCanvas({
         derived.revealedPlatformIds.size === derived.platformNodes.length)
     if (currentlyAllEnabled) {
       setInfraVisibility(EMPTY_INFRA_VISIBILITY)
-      if (displayMode === 'graph') {
+      if (displayMode === 'diagram') {
         setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
       }
     } else {
       setInfraVisibility({ showAll: true, revealedGroups: [], revealedIds: [] })
-      if (displayMode === 'graph' && !focusedDomainId) {
+      if (displayMode === 'diagram' && !focusedDomainId) {
         setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
       }
     }
@@ -1088,16 +993,16 @@ export function ArchitectureCanvas({
             (prev) => {
               const next = new URLSearchParams(prev)
               next.delete('domain')
-              next.set('archView', 'graph')
+              next.set('archView', 'diagram')
               return next
             },
             { replace: false },
           )
         }
-        if (displayMode === 'graph' && (!focusedDomainId || !connectedToCurrent)) {
+        if (displayMode === 'diagram' && (!focusedDomainId || !connectedToCurrent)) {
           setFocusTarget((prev) => ({ domainId: targetDomainId, nonce: (prev?.nonce ?? 0) + 1 }))
         }
-      } else if (displayMode === 'graph') {
+      } else if (displayMode === 'diagram') {
         setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
       }
     },
@@ -1157,13 +1062,13 @@ export function ArchitectureCanvas({
             (prev) => {
               const next = new URLSearchParams(prev)
               next.delete('domain')
-              next.set('archView', 'graph')
+              next.set('archView', 'diagram')
               return next
             },
             { replace: false },
           )
         }
-        if (displayMode === 'graph') {
+        if (displayMode === 'diagram') {
           setFocusTarget((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
         }
       }
@@ -1188,7 +1093,7 @@ export function ArchitectureCanvas({
     (nodeId: string) => {
       handleToggleInfraNode(nodeId, false)
       setSelectedNode(null)
-      if (displayMode === 'graph') {
+      if (displayMode === 'diagram') {
         setFocusTarget((prev) => ({ fitAll: true, nonce: (prev?.nonce ?? 0) + 1 }))
       }
     },
@@ -1213,7 +1118,7 @@ export function ArchitectureCanvas({
           !focusedDomainId ||
           eff.domainId === focusedDomainId ||
           connectsToFocusedDomain(new Set([nodeId]))
-        if (displayMode === 'graph' && visibleInCurrentFocus) {
+        if (displayMode === 'diagram' && visibleInCurrentFocus) {
           setFocusTarget((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
         }
       }
@@ -1544,37 +1449,15 @@ export function ArchitectureCanvas({
                 role="tablist"
                 aria-label="Architecture view level"
               >
-                {hasDomainEdges && (
-                  <Tooltip
-                    content="High-level map of how groups connect to each other and external services"
-                    position="bottom"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={displayMode === 'domainMap'}
-                      onClick={() => setDisplayModeOverride('domainMap')}
-                      className={clsx(
-                        'flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-md transition-colors',
-                        displayMode === 'domainMap'
-                          ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
-                          : 'text-theme-text-secondary hover:text-theme-text-primary',
-                      )}
-                    >
-                      <Boxes className="w-3.5 h-3.5" />
-                      Overview
-                    </button>
-                  </Tooltip>
-                )}
                 <Tooltip content="Browse all application groups as searchable summary cards" position="bottom">
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={displayMode === 'overview'}
-                    onClick={() => setDisplayModeOverride('overview')}
+                    aria-selected={displayMode === 'groups'}
+                    onClick={() => setDisplayModeOverride('groups')}
                     className={clsx(
                       'flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap',
-                      displayMode === 'overview'
+                      displayMode === 'groups'
                         ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
                         : 'text-theme-text-secondary hover:text-theme-text-primary',
                     )}
@@ -1587,11 +1470,11 @@ export function ArchitectureCanvas({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={displayMode === 'graph'}
-                    onClick={() => setDisplayModeOverride('graph')}
+                    aria-selected={displayMode === 'diagram'}
+                    onClick={() => setDisplayModeOverride('diagram')}
                     className={clsx(
                       'flex items-center gap-1.5 px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap',
-                      displayMode === 'graph'
+                      displayMode === 'diagram'
                         ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
                         : 'text-theme-text-secondary hover:text-theme-text-primary',
                     )}
@@ -1604,18 +1487,18 @@ export function ArchitectureCanvas({
             </>
           )}
 
-          {/* Zone 2b: Shared SelectMenu for mutually-exclusive Architecture lenses (accessible from Overview, Groups, and Diagram) */}
+          {/* Zone 2b: Shared SelectMenu for mutually-exclusive Architecture lenses (accessible from Groups and Diagram) */}
           {derived && (
             <>
               <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
               <SelectMenu
                 ariaLabel="Architecture overlay lens"
-                value={displayMode === 'graph' ? activeLens : 'structure'}
+                value={displayMode === 'diagram' ? activeLens : 'structure'}
                 options={lensOptions}
                 onChange={(next) => {
                   const chosen =
                     next === 'health' || next === 'policy' || next === 'traffic' ? next : 'structure'
-                  setActiveLens(chosen, { openDiagram: displayMode !== 'graph' && chosen !== 'structure' })
+                  setActiveLens(chosen, { openDiagram: displayMode !== 'diagram' && chosen !== 'structure' })
                 }}
                 className="w-[10.5rem] shrink-0"
               />
@@ -1624,7 +1507,7 @@ export function ArchitectureCanvas({
 
           {/* Zone 3: Line Filters (only when >=2 line types exist; flat legend-style toggles with line swatches) */}
           {(() => {
-            if (!derived || displayMode !== 'graph') return null
+            if (!derived || displayMode !== 'diagram') return null
             const presentKinds = (['observed', 'config', 'inferred'] as ArchEdgeKind[]).filter(
               (kind) => derived.edgeCounts[kind] > 0,
             )
@@ -1719,7 +1602,7 @@ export function ArchitectureCanvas({
       </div>
 
       {/* Shared Services Rail (keeps high fan-in hubs like auth/kafka from tangling the diagram) */}
-      {derived && displayMode === 'graph' && activeBackboneNodes.length > 0 && (
+      {derived && displayMode === 'diagram' && activeBackboneNodes.length > 0 && (
         <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-theme-border bg-theme-well/80 text-xs flex-wrap">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Tooltip
@@ -1776,7 +1659,7 @@ export function ArchitectureCanvas({
       )}
 
       {/* Active Lens Summary Strip (only shown when a non-default lens is active) */}
-      {derived && displayMode === 'graph' && lensOverlay && (
+      {derived && displayMode === 'diagram' && lensOverlay && (
         <div className="z-10 flex items-center justify-between gap-3 px-4 py-1.5 border-b border-theme-border bg-theme-well/80 text-xs flex-wrap">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Badge tone="accent1" size="sm">
@@ -1810,7 +1693,7 @@ export function ArchitectureCanvas({
       )}
 
       {/* Level-3 Ego Focus Safety Valve Banner (when a single view exceeds MAX_GRAPH_NODES components) */}
-      {derived && displayMode === 'graph' && graphView.egoActive && graphView.activeFocal && (
+      {derived && displayMode === 'diagram' && graphView.egoActive && graphView.activeFocal && (
         <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-theme-border bg-theme-surface text-xs flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <Badge tone="note" size="sm">Large scope ({graphView.totalBeforeEgo} components)</Badge>
@@ -1934,22 +1817,27 @@ export function ArchitectureCanvas({
               </div>
             </div>
           </div>
-        ) : (!isClusterReady || isLoading) && !graph ? (
+        ) : (!isClusterReady && !clusterInfoError && !graph) || (isLoading && !graph) ? (
           <div className="flex-1 flex items-center justify-center">
             <PaneLoader label="Analyzing cluster architecture…" />
           </div>
-        ) : error && !graph ? (
+        ) : (error || (!isClusterReady && clusterInfoError)) && !graph ? (
           <div className="flex-1 flex items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-theme-border bg-theme-surface p-6 text-center">
               <p className="text-sm font-medium text-theme-text-primary mb-1">
                 Could not load architecture
               </p>
               <p className="text-xs text-theme-text-secondary mb-4">
-                {error instanceof Error ? error.message : 'Unknown error'}
+                {(error ?? clusterInfoError) instanceof Error
+                  ? (error ?? clusterInfoError)!.message
+                  : 'Unknown error'}
               </p>
               <button
                 type="button"
-                onClick={handleManualRefresh}
+                onClick={() => {
+                  if (!isClusterReady) void refetchClusterInfo()
+                  handleManualRefresh()
+                }}
                 className="btn-brand px-3 py-1.5 text-xs"
               >
                 Retry
@@ -1998,27 +1886,8 @@ export function ArchitectureCanvas({
               ) : null}
             </div>
           </div>
-        ) : displayMode === 'domainMap' && graph ? (
-          /* LEVEL-1 INTER-DOMAIN SYSTEM MAP (C4 Context Map with aggregated cross-domain arrows) */
-          <ReactFlowProvider>
-            <SystemMapSurface
-              domains={overviewMapSelection.domains}
-              totalDomainCount={derived.domains.length}
-              omittedDomainCount={overviewMapSelection.omittedCount}
-              domainEdges={overviewMapSelection.domainEdges}
-              backboneNodes={overviewMapSelection.backboneNodes}
-              externalNodes={overviewMapSelection.externalNodes}
-              domainTechs={domainTechsMap}
-              onFocusDomain={handleFocusDomain}
-              onShowAllGroups={() => setDisplayModeOverride('overview')}
-              onSelectNode={handleSelectSystemNode}
-              onDownloadBlob={onDownloadBlob}
-              paused={topologyPaused}
-              onTogglePause={onTogglePause}
-            />
-          </ReactFlowProvider>
-        ) : displayMode === 'overview' ? (
-          /* GROUP OVERVIEW GRID (auto-used on large clusters with dozens of namespaces) */
+        ) : displayMode === 'groups' ? (
+          /* GROUP OVERVIEW GRID (auto-used on mega clusters with >120 groups or >600 components) */
           <div className="flex-1 overflow-y-auto p-6 pb-24">
             <div className="max-w-7xl mx-auto space-y-4">
               <div className="flex items-center justify-between gap-4 flex-wrap">

@@ -25,7 +25,6 @@ import (
 func refineLayersFromTraffic(
 	nodesByID map[string]*Node,
 	edgesMap map[string]*edgeAcc,
-	overrides map[string]Layer,
 	nodeWorkloads map[string][]WorkloadInput,
 ) {
 	// Index observed edges per node.
@@ -62,7 +61,7 @@ func refineLayersFromTraffic(
 			continue
 		}
 		// Never override explicit user/annotation declarations.
-		if hasExplicitLayerDeclaration(n, overrides, nodeWorkloads[id]) {
+		if hasExplicitLayerDeclaration(nodeWorkloads[id]) {
 			continue
 		}
 
@@ -146,10 +145,7 @@ func refineLayersFromTraffic(
 	}
 }
 
-func hasExplicitLayerDeclaration(n *Node, overrides map[string]Layer, workloads []WorkloadInput) bool {
-	if matchOverride(overrides, n.Namespace, n.Kind, n.Name) != "" {
-		return true
-	}
+func hasExplicitLayerDeclaration(workloads []WorkloadInput) bool {
 	for _, w := range workloads {
 		if strings.TrimSpace(w.Annotations["radar.skyhook.io/layer"]) != "" {
 			return true

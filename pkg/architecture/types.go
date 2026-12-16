@@ -25,16 +25,15 @@ const (
 
 // Graph is the semantic business-architecture view of a cluster.
 type Graph struct {
-	Nodes           []Node          `json:"nodes"`
-	Edges           []Edge          `json:"edges"`
-	Domains         []Domain        `json:"domains"`
-	DomainEdges     []DomainEdge    `json:"domainEdges,omitempty"`
-	PlatformSummary PlatformSummary `json:"platformSummary"`
-	TrafficSource   string          `json:"trafficSource,omitempty"`
-	TrafficActive   bool            `json:"trafficActive"`
-	Coverage        *GraphCoverage  `json:"coverage,omitempty"`
-	Stats           GraphStats      `json:"stats"`
-	GeneratedAt     time.Time       `json:"generatedAt"` // Base build timestamp (UTC); excluded from HTTP ETag hashing
+	Nodes         []Node         `json:"nodes"`
+	Edges         []Edge         `json:"edges"`
+	Domains       []Domain       `json:"domains"`
+	DomainEdges   []DomainEdge   `json:"domainEdges,omitempty"`
+	TrafficSource string         `json:"trafficSource,omitempty"`
+	TrafficActive bool           `json:"trafficActive"`
+	Coverage      *GraphCoverage `json:"coverage,omitempty"`
+	Stats         GraphStats     `json:"stats"`
+	GeneratedAt   time.Time      `json:"generatedAt"` // Base build timestamp (UTC); excluded from HTTP ETag hashing
 }
 
 // GraphCoverage reports what inputs were complete, partial, or unavailable when
@@ -48,7 +47,7 @@ type GraphCoverage struct {
 	SignalsIncluded          bool     `json:"signalsIncluded,omitempty"`
 	PodsComplete             bool     `json:"podsComplete,omitempty"`
 	NetworkPoliciesComplete  bool     `json:"networkPoliciesComplete,omitempty"`
-	CNIPoliciesPresent       bool     `json:"cniPoliciesPresent,omitempty"`
+	CNIPolicyCRDsDetected    bool     `json:"cniPolicyCRDsDetected,omitempty"`
 	ChangesAvailable         bool     `json:"changesAvailable,omitempty"`
 	ChangesSaturated         bool     `json:"changesSaturated,omitempty"`
 	ChangesCapped            bool     `json:"changesCapped,omitempty"`
@@ -83,13 +82,11 @@ type Node struct {
 	Status          string         `json:"status"` // healthy | degraded | unhealthy | neutral
 	Tech            string         `json:"tech,omitempty"`
 	Reason          string         `json:"reason"`
-	FirstParty      bool           `json:"firstParty,omitempty"`
 	ReadyReplicas   int            `json:"readyReplicas,omitempty"`
 	DesiredReplicas int            `json:"desiredReplicas,omitempty"`
 	Members         []MemberRef    `json:"members,omitempty"`
 	Badges          []string       `json:"badges,omitempty"`
 	Provenance      Provenance     `json:"provenance,omitempty"`
-	Exposed         bool           `json:"exposed,omitempty"`
 	SharedBackbone  bool           `json:"sharedBackbone,omitempty"`
 	CallerCount     int            `json:"callerCount,omitempty"`
 	ExternalHints   []ExternalHint `json:"externalHints,omitempty"`
@@ -119,7 +116,6 @@ type NodeSignals struct {
 type RecentChangeInfo struct {
 	Timestamp string `json:"timestamp"`
 	Summary   string `json:"summary"`
-	EventType string `json:"eventType,omitempty"`
 }
 
 // NetPolPosture reports factual Kubernetes NetworkPolicy selection over a workload's pods.
@@ -144,9 +140,7 @@ type MemberRef struct {
 type Provenance struct {
 	ManagedBy string `json:"managedBy,omitempty"` // e.g. "ArgoCD/boutique", "Flux/apps", "Helm/radar"
 	HelmChart string `json:"helmChart,omitempty"`
-	GitRepo   string `json:"gitRepo,omitempty"`
 	Image     string `json:"image,omitempty"`
-	Registry  string `json:"registry,omitempty"`
 }
 
 // Edge represents a directed dependency between two semantic Nodes.
@@ -171,11 +165,8 @@ type Edge struct {
 // omitted when no request-rate denominator is measured ("ok" <=1%, "warning" >1..5%, "error" >5%).
 type ObservedEdgeMetrics struct {
 	Connections  int64   `json:"connections,omitempty"`
-	FlowCount    int64   `json:"flowCount,omitempty"`
 	RequestRate  float64 `json:"requestRate,omitempty"`
 	ErrorRate    float64 `json:"errorRate,omitempty"`
-	BytesSent    int64   `json:"bytesSent,omitempty"`
-	BytesRecv    int64   `json:"bytesRecv,omitempty"`
 	LatencyP95Ms float64 `json:"latencyP95Ms,omitempty"`
 	Health       string  `json:"health,omitempty"` // "" (unmeasured) | ok | warning | error
 }
@@ -200,20 +191,6 @@ type LayerCounts struct {
 	Data     int `json:"data"`
 	External int `json:"external"`
 	Platform int `json:"platform"`
-}
-
-// PlatformSummary summarizes folded cluster machinery so users can inspect or promote items.
-type PlatformSummary struct {
-	TotalNodes int             `json:"totalNodes"`
-	Groups     []PlatformGroup `json:"groups"`
-}
-
-// PlatformGroup groups folded platform components (by namespace or add-on name).
-type PlatformGroup struct {
-	Name    string   `json:"name"`
-	Count   int      `json:"count"`
-	NodeIDs []string `json:"nodeIds"`
-	Reason  string   `json:"reason"`
 }
 
 // GraphStats provides quick counts and telemetry coverage for the view header.
@@ -248,22 +225,11 @@ type Snapshot struct {
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
 	// Coverage hints set by the server handler when caches or traffic are partial/unavailable.
-	ServicesUnavailable      bool
-	WorkloadsUnavailable     bool
-	TrafficStatus            string // active | none | not_connected | error | truncated
-	TruncatedFlows           bool
-	PartialReasons           []string
-	SignalsIncluded          bool
-	PodsComplete             bool
-	NetworkPoliciesComplete  bool
-	CNIPoliciesPresent       bool
-	ChangesAvailable         bool
-	ChangesSaturated         bool
-	ChangesCapped            bool
-	ChangesHistoryIncomplete bool
-	// Overrides allow per-node layer or domain overrides (keyed by "ns/kind/name" or "ns/name").
-	LayerOverrides  map[string]Layer
-	DomainOverrides map[string]string
+	ServicesUnavailable  bool
+	WorkloadsUnavailable bool
+	TrafficStatus        string // active | none | not_connected | error | truncated
+	TruncatedFlows       bool
+	PartialReasons       []string
 }
 
 // KEDATriggerInput describes a KEDA ScaledObject trigger targeting a workload.
@@ -319,18 +285,12 @@ type WorkloadInput struct {
 	ImagePullSecrets       []string
 	HasPVC                 bool
 	HasHPA                 bool
-	HasServiceMonitor      bool
 	ManagedBy              string // e.g. "ArgoCD/boutique", "Flux/apps"
-	ManagedByKind          string // ArgoCD | Flux | Helm
-	ManagedByName          string
-	GitRepo                string
 	HelmChart              string
-	HelmRelease            string
 	MountedConfigMaps      []string // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
 	ExplicitServices       []string // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
 	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
 	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
-	Signals                *NodeSignals
 }
 
 type EnvFromRef struct {
@@ -372,8 +332,6 @@ type OperatorCRInput struct {
 	Labels             map[string]string
 	Annotations        map[string]string
 	ManagedBy          string
-	ManagedByKind      string
-	ManagedByName      string
 	AssociatedNames    []string // Workloads folded into this CR (e.g. CNPG pooler deployments, Strimzi workloads)
 	AssociatedServices []string // Service names aliased to this CR (never absorbs unrelated workloads)
 }
@@ -439,9 +397,6 @@ type FlowInput struct {
 	L7Protocol         string
 	Port               int
 	Connections        int64
-	FlowCount          int64
-	BytesSent          int64
-	BytesRecv          int64
 	RequestRate        float64
 	ErrorRate          float64
 	LatencyP95Ms       float64

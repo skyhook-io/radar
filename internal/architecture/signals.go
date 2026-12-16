@@ -1,8 +1,7 @@
-package server
+package architecture
 
 import (
 	"context"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -11,44 +10,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
-	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
-	"github.com/skyhook-io/radar/pkg/architecture"
+	archmodel "github.com/skyhook-io/radar/pkg/architecture"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/netpol"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-type archSignalOpts struct {
-	enabled           bool
-	podsClusterWide   bool
-	podsNamespaces    []string
-	netPolClusterWide bool
-	netPolNamespaces  []string
-	changeAllow       func(issuesapi.RecentChange) bool
-	changeViewer      meaningfulchanges.Viewer
-	reqCtx            context.Context
-}
-
-// archPodReadScope mirrors dashboardPolicyReadScope for Pods while requiring both
-// list and get on core/v1 pods so Architecture never reveals pod-derived policy or
-// privileged posture under a weaker gate than Radar's dedicated policy evaluator.
-func (s *Server) archPodReadScope(r *http.Request, namespaces []string) (clusterWide bool, readable []string) {
-	allNamespaces := namespaces == nil || (len(namespaces) == 0 && auth.UserFromContext(r.Context()) == nil)
-	if allNamespaces {
-		return s.canRead(r, "", "pods", "", "list") && s.canRead(r, "", "pods", "", "get"), nil
-	}
-	if len(namespaces) == 0 {
-		return false, nil
-	}
-	for _, ns := range namespaces {
-		if s.canRead(r, "", "pods", ns, "list") && s.canRead(r, "", "pods", ns, "get") {
-			readable = append(readable, ns)
-		}
-	}
-	return false, readable
+// SignalOptions carries per-caller RBAC-authorized lens signal scopes applied
+// onto a shallow copy of the memoized base graph.
+type SignalOptions struct {
+	Enabled           bool
+	PodsClusterWide   bool
+	PodsNamespaces    []string
+	NetPolClusterWide bool
+	NetPolNamespaces  []string
+	ChangeAllow       func(issuesapi.RecentChange) bool
+	ChangeViewer      meaningfulchanges.Viewer
 }
 
 // overlayArchitectureSignals shallow-clones the shared cached Structure graph and
@@ -59,17 +39,17 @@ func overlayArchitectureSignals(
 	ctx context.Context,
 	conn *k8s.Connection,
 	cache *k8s.ResourceCache,
-	base *architecture.Graph,
+	base *archmodel.Graph,
 	namespaces []string,
-	sigOpts archSignalOpts,
-) *architecture.Graph {
+	sigOpts SignalOptions,
+) *archmodel.Graph {
 	if base == nil {
 		return nil
 	}
 	out := *base
-	out.Nodes = make([]architecture.Node, len(base.Nodes))
+	out.Nodes = make([]archmodel.Node, len(base.Nodes))
 	copy(out.Nodes, base.Nodes)
-	var cov architecture.GraphCoverage
+	var cov archmodel.GraphCoverage
 	if base.Coverage != nil {
 		cov = *base.Coverage
 	}
@@ -80,7 +60,7 @@ func overlayArchitectureSignals(
 	wlToNodeIdx := make(map[string][]int, len(out.Nodes))
 	for i := range out.Nodes {
 		n := &out.Nodes[i]
-		if n.Layer == architecture.LayerEntry || n.Layer == architecture.LayerExternal {
+		if n.Layer == archmodel.LayerEntry || n.Layer == archmodel.LayerExternal {
 			continue
 		}
 		if len(n.Members) > 0 {
@@ -97,17 +77,17 @@ func overlayArchitectureSignals(
 	}
 
 	allowedNS := namespaceLookup(namespaces)
-	podsAuthorized := sigOpts.podsClusterWide || len(sigOpts.podsNamespaces) > 0
+	podsAuthorized := sigOpts.PodsClusterWide || len(sigOpts.PodsNamespaces) > 0
 	var podsAllowedNS map[string]bool
-	if !sigOpts.podsClusterWide && len(sigOpts.podsNamespaces) > 0 {
-		podsAllowedNS = make(map[string]bool, len(sigOpts.podsNamespaces))
-		for _, ns := range sigOpts.podsNamespaces {
+	if !sigOpts.PodsClusterWide && len(sigOpts.PodsNamespaces) > 0 {
+		podsAllowedNS = make(map[string]bool, len(sigOpts.PodsNamespaces))
+		for _, ns := range sigOpts.PodsNamespaces {
 			podsAllowedNS[ns] = true
 		}
 	}
 	cachePodsComplete := cache.AssessKindRead("pods", namespaces).Complete && cache.Pods() != nil
 	cov.PodsComplete = cachePodsComplete &&
-		(sigOpts.podsClusterWide || allNamespacesCovered(namespaces, sigOpts.podsNamespaces))
+		(sigOpts.PodsClusterWide || allNamespacesCovered(namespaces, sigOpts.PodsNamespaces))
 
 	// Lightweight discovery-only check for CNI policy CRDs (zero watches).
 	if disc := conn.Discovery(); disc != nil {
@@ -120,7 +100,7 @@ func overlayArchitectureSignals(
 			{"GlobalNetworkPolicy", "projectcalico.org"},
 		} {
 			if _, ok := disc.GetGVRWithGroup(gvk[0], gvk[1]); ok {
-				cov.CNIPoliciesPresent = true
+				cov.CNIPolicyCRDsDetected = true
 				break
 			}
 		}
@@ -176,7 +156,7 @@ func overlayArchitectureSignals(
 			}
 		}
 		if hasRollouts {
-			if items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Rollout", "", "argoproj.io"); err == nil {
+			if items, err := listArchDynamic(ctx, cache, "Rollout", "argoproj.io"); err == nil {
 				for _, ro := range items {
 					if nsAllowed(allowedNS, ro.GetNamespace()) && ro.GetUID() != "" {
 						liveWorkloadUIDs[ro.GetNamespace()+"/Rollout/"+ro.GetName()] = string(ro.GetUID())
@@ -252,11 +232,11 @@ func overlayArchitectureSignals(
 		}
 		var npByNS map[string][]compiledNetPol
 		var npAllowedNS map[string]bool
-		npAuthorized := sigOpts.netPolClusterWide || len(sigOpts.netPolNamespaces) > 0
+		npAuthorized := sigOpts.NetPolClusterWide || len(sigOpts.NetPolNamespaces) > 0
 		if npAuthorized && cache.NetworkPolicies() != nil && cache.AssessKindRead("networkpolicies", namespaces).Complete {
-			if !sigOpts.netPolClusterWide {
-				npAllowedNS = make(map[string]bool, len(sigOpts.netPolNamespaces))
-				for _, ns := range sigOpts.netPolNamespaces {
+			if !sigOpts.NetPolClusterWide {
+				npAllowedNS = make(map[string]bool, len(sigOpts.NetPolNamespaces))
+				for _, ns := range sigOpts.NetPolNamespaces {
 					npAllowedNS[ns] = true
 				}
 			}
@@ -284,17 +264,17 @@ func overlayArchitectureSignals(
 						egress:  pt.Egress,
 					})
 				}
-				if cov.PodsComplete && (sigOpts.netPolClusterWide || allNamespacesCovered(namespaces, sigOpts.netPolNamespaces)) {
+				if cov.PodsComplete && (sigOpts.NetPolClusterWide || allNamespacesCovered(namespaces, sigOpts.NetPolNamespaces)) {
 					cov.NetworkPoliciesComplete = true
 				}
 			}
 		}
 
-		wlSignals := make(map[string]*architecture.NodeSignals)
-		ensureWLSig := func(wKey string) *architecture.NodeSignals {
+		wlSignals := make(map[string]*archmodel.NodeSignals)
+		ensureWLSig := func(wKey string) *archmodel.NodeSignals {
 			s := wlSignals[wKey]
 			if s == nil {
-				s = &architecture.NodeSignals{}
+				s = &archmodel.NodeSignals{}
 				wlSignals[wKey] = s
 			}
 			return s
@@ -406,7 +386,7 @@ func overlayArchitectureSignals(
 					continue
 				}
 				nsPolicies := npByNS[ns]
-				posture := &architecture.NetPolPosture{}
+				posture := &archmodel.NetPolPosture{}
 				policySet := map[string]bool{}
 				firstIng, firstEg := false, false
 				for pi, p := range wPods {
@@ -458,7 +438,7 @@ func overlayArchitectureSignals(
 
 		for wKey, sig := range wlSignals {
 			for _, nodeIdx := range wlToNodeIdx[wKey] {
-				out.Nodes[nodeIdx].Signals = architecture.MergeNodeSignals(out.Nodes[nodeIdx].Signals, sig)
+				out.Nodes[nodeIdx].Signals = archmodel.MergeNodeSignals(out.Nodes[nodeIdx].Signals, sig)
 			}
 		}
 	} else if ctx.Err() != nil {
@@ -467,11 +447,7 @@ func overlayArchitectureSignals(
 	}
 
 	// 2. Recent meaningful workload changes (strict 500ms budget, caller RBAC filtered).
-	baseCtx := sigOpts.reqCtx
-	if baseCtx == nil {
-		baseCtx = ctx
-	}
-	changeCtx, changeCancel := context.WithTimeout(baseCtx, 500*time.Millisecond)
+	changeCtx, changeCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer changeCancel()
 	if res, err := meaningfulchanges.Recent(changeCtx, meaningfulchanges.Query{
 		Namespaces:  namespaces,
@@ -479,8 +455,8 @@ func overlayArchitectureSignals(
 		Since:       24 * time.Hour,
 		Limit:       200,
 		FieldLimit:  1,
-		Allow:       sigOpts.changeAllow,
-		Viewer:      sigOpts.changeViewer,
+		Allow:       sigOpts.ChangeAllow,
+		Viewer:      sigOpts.ChangeViewer,
 		TrackedOnly: true,
 	}); err == nil {
 		cov.ChangesAvailable = true
@@ -496,15 +472,14 @@ func overlayArchitectureSignals(
 			if summary == "" {
 				summary = ch.ChangeType
 			}
-			chSig := &architecture.NodeSignals{
-				RecentChange: &architecture.RecentChangeInfo{
+			chSig := &archmodel.NodeSignals{
+				RecentChange: &archmodel.RecentChangeInfo{
 					Timestamp: ch.Timestamp,
 					Summary:   summary,
-					EventType: ch.ChangeType,
 				},
 			}
 			for _, nodeIdx := range nodeIdxs {
-				out.Nodes[nodeIdx].Signals = architecture.MergeNodeSignals(out.Nodes[nodeIdx].Signals, chSig)
+				out.Nodes[nodeIdx].Signals = archmodel.MergeNodeSignals(out.Nodes[nodeIdx].Signals, chSig)
 			}
 		}
 	}

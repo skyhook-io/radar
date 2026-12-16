@@ -36,12 +36,12 @@ import type {
 import { edgeKindDisplay, roleDisplayName, statusDotClass } from './constants'
 import { NodeIcon } from './ArchNodes'
 
-export interface ArchConnectionEntry {
+interface ArchConnectionEntry {
   edge: ArchEdge
   peer?: ArchNode
 }
 
-export interface ArchSelectedConnections {
+interface ArchSelectedConnections {
   inbound: ArchConnectionEntry[]
   outbound: ArchConnectionEntry[]
   undirected: ArchConnectionEntry[]
@@ -273,7 +273,7 @@ export function ArchInspectorPanel({
                     No live non-hostNetwork pods to evaluate core NetworkPolicy selectors against.
                   </div>
                 )}
-                {graph?.coverage?.cniPoliciesPresent && (
+                {graph?.coverage?.cniPolicyCRDsDetected && (
                   <div className="text-[10px] text-theme-text-tertiary">
                     Cilium or Calico policy CRDs are detected on this cluster and may enforce additional rules.
                   </div>

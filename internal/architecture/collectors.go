@@ -1,4 +1,4 @@
-package server
+package architecture
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/traffic"
-	"github.com/skyhook-io/radar/pkg/architecture"
+	archmodel "github.com/skyhook-io/radar/pkg/architecture"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -26,7 +26,7 @@ func enrichSnapshotWithTraffic(
 	allowedNS map[string]bool,
 	namespaces []string,
 	since time.Duration,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
 	manager := connectionruntime.SetFor(conn).Traffic
 	if manager == nil {
@@ -77,11 +77,8 @@ func enrichSnapshotWithTraffic(
 	if snap.TrafficSource == "" {
 		snap.TrafficSource = active
 	}
-	if resp.Warning != "" {
-		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic (%s): %s", snap.TrafficSource, resp.Warning))
-	}
 
-	flows := resolveFlowWorkloads(conn.ResourceCache(), resp.Flows)
+	flows := traffic.ResolveFlowWorkloads(conn.ResourceCache(), resp.Flows)
 	// Before aggregating for Architecture, distinguish Hubble External ("world") flows
 	// by their DNS attribution or IP on a local copy so distinct external destinations
 	// (e.g. Stripe, Datadog, AWS S3 on :443) do not collapse into one "world" edge.
@@ -141,7 +138,7 @@ func enrichSnapshotWithTraffic(
 		if a.Destination.DNSName != "" {
 			dstName = a.Destination.DNSName
 		}
-		snap.Flows = append(snap.Flows, architecture.FlowInput{
+		snap.Flows = append(snap.Flows, archmodel.FlowInput{
 			SourceKind:         a.Source.Kind,
 			SourceNamespace:    a.Source.Namespace,
 			SourceName:         srcName,
@@ -158,15 +155,19 @@ func enrichSnapshotWithTraffic(
 			L7Protocol:         a.L7Protocol,
 			Port:               a.Port,
 			Connections:        a.Connections,
-			FlowCount:          a.FlowCount,
-			BytesSent:          a.BytesSent,
-			BytesRecv:          a.BytesRecv,
 			RequestRate:        a.RequestRate,
 			ErrorRate:          a.ErrorRate,
 			LatencyP95Ms:       a.LatencyP95Ms,
 			DirectionUnknown:   a.DirectionUnknown,
 			LikelyOverlay:      a.LikelyOverlay,
 		})
+	}
+	// Mirror traffic_handlers.go: suppress partial/cluster warnings when RBAC
+	// namespace filtering removed every flow so excluded traffic isn't disclosed.
+	filteredEverythingOut := len(snap.Flows) == 0 && len(resp.Flows) > 0
+	suppressWarning := (resp.WarningKind == traffic.WarningPartial || resp.WarningKind == traffic.WarningCluster) && filteredEverythingOut
+	if resp.Warning != "" && !suppressWarning {
+		snap.PartialReasons = append(snap.PartialReasons, fmt.Sprintf("Live traffic (%s): %s", snap.TrafficSource, resp.Warning))
 	}
 	// Derive traffic status and truncation from source-reported coverage metadata
 	// (CoveredSince / FlowLimit, e.g. Hubble per-node flow caps) rather than an arbitrary
@@ -190,7 +191,24 @@ func enrichSnapshotWithTraffic(
 
 var reTraefikHost = regexp.MustCompile(`(?i)Host(?:SNI)?\(\s*` + "`" + `([^` + "`" + `]+)` + "`")
 
-func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
+// listArchDynamic enforces Radar's read policy at the architecture dynamic collection
+// boundary: any resource gated behind RequiresExactNamespaceAccess (e.g. Secrets,
+// Roles, protected operator CRs) is refused before touching the dynamic informer cache.
+func listArchDynamic(ctx context.Context, cache *k8s.ResourceCache, kind, group string) ([]*unstructured.Unstructured, error) {
+	if cache == nil {
+		return nil, nil
+	}
+	if conn := k8s.BoundOrCurrent(ctx); conn != nil {
+		if disc := conn.Discovery(); disc != nil {
+			if gvr, ok := disc.GetGVRWithGroup(kind, group); ok && k8s.RequiresExactNamespaceAccess(gvr) {
+				return nil, fmt.Errorf("architecture collector refused exact-access resource %v", gvr)
+			}
+		}
+	}
+	return cache.ListDynamicReadOnlyWithGroup(ctx, kind, "", group)
+}
+
+func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *archmodel.Snapshot) {
 	// 1. Gateway API routes: HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute
 	gatewayRouteProto := map[string]string{
 		"HTTPRoute": "HTTP",
@@ -200,7 +218,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 		"UDPRoute":  "UDP",
 	}
 	for _, routeKind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
-		routes, err := cache.ListDynamicReadOnlyWithGroup(ctx, routeKind, "", "gateway.networking.k8s.io")
+		routes, err := listArchDynamic(ctx, cache, routeKind, "gateway.networking.k8s.io")
 		if err != nil {
 			noteDynamicReadError(routeKind, err, snap)
 			continue
@@ -213,7 +231,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if raw, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "hostnames"); ok {
 				hosts = raw
 			}
-			var targets []architecture.EntryTarget
+			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			for _, ref := range configrefs.GatewayRouteBackendServices(u) {
 				if ref.Ref.Name == "" {
@@ -225,7 +243,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					continue
 				}
 				seenTarget[k] = true
-				targets = append(targets, architecture.EntryTarget{
+				targets = append(targets, archmodel.EntryTarget{
 					ServiceNamespace: ref.Ref.Namespace,
 					ServiceName:      ref.Ref.Name,
 					Port:             port,
@@ -234,7 +252,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			if len(targets) > 0 {
 				routeStatus, routeAccepted, routeRejected := extractGatewayRouteStatusAndRejected(u)
-				snap.Entries = append(snap.Entries, architecture.EntryInput{
+				snap.Entries = append(snap.Entries, archmodel.EntryInput{
 					Group:     "gateway.networking.k8s.io",
 					Kind:      routeKind,
 					Namespace: u.GetNamespace(),
@@ -251,7 +269,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 
 	// 2. Istio VirtualService — ONLY external gateway-bound ones (never internal "mesh"-only rules).
-	if vss, err := cache.ListDynamicReadOnlyWithGroup(ctx, "VirtualService", "", "networking.istio.io"); err == nil {
+	if vss, err := listArchDynamic(ctx, cache, "VirtualService", "networking.istio.io"); err == nil {
 		for _, u := range vss {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
 				continue
@@ -274,7 +292,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					hosts = append(hosts, h)
 				}
 			}
-			var targets []architecture.EntryTarget
+			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			for _, dest := range configrefs.IstioVirtualServiceDestinations(u, "cluster.local") {
 				if dest.Ref.Name == "" {
@@ -285,13 +303,13 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					continue
 				}
 				seenTarget[k] = true
-				targets = append(targets, architecture.EntryTarget{
+				targets = append(targets, archmodel.EntryTarget{
 					ServiceNamespace: dest.Ref.Namespace,
 					ServiceName:      dest.Ref.Name,
 				})
 			}
 			if len(targets) > 0 {
-				snap.Entries = append(snap.Entries, architecture.EntryInput{
+				snap.Entries = append(snap.Entries, archmodel.EntryInput{
 					Group:     "networking.istio.io",
 					Kind:      "VirtualService",
 					Namespace: u.GetNamespace(),
@@ -308,7 +326,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	// Also index TraefikService objects so weighted/mirroring routes expand to their backing Services.
 	traefikServices := map[string]*unstructured.Unstructured{}
 	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
-		if tsvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "TraefikService", "", group); err == nil {
+		if tsvcs, err := listArchDynamic(ctx, cache, "TraefikService", group); err == nil {
 			for _, ts := range tsvcs {
 				if !nsAllowed(allowedNS, ts.GetNamespace()) {
 					continue
@@ -328,7 +346,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	seenTraefik := map[string]bool{}
 	for _, group := range []string{"traefik.io", "traefik.containo.us"} {
 		for _, routeKind := range []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"} {
-			routes, err := cache.ListDynamicReadOnlyWithGroup(ctx, routeKind, "", group)
+			routes, err := listArchDynamic(ctx, cache, routeKind, group)
 			if err != nil {
 				continue
 			}
@@ -360,7 +378,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						}
 					}
 				}
-				var targets []architecture.EntryTarget
+				var targets []archmodel.EntryTarget
 				seenTarget := map[string]bool{}
 				visitedTS := map[string]bool{}
 				var expandTraefik func(obj *unstructured.Unstructured, depth int)
@@ -388,7 +406,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 							continue
 						}
 						seenTarget[k] = true
-						targets = append(targets, architecture.EntryTarget{
+						targets = append(targets, archmodel.EntryTarget{
 							ServiceNamespace: ref.Ref.Namespace,
 							ServiceName:      ref.Ref.Name,
 							Protocol:         traefikRouteProto[routeKind],
@@ -398,7 +416,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 				expandTraefik(u, 0)
 				if len(targets) > 0 {
-					snap.Entries = append(snap.Entries, architecture.EntryInput{
+					snap.Entries = append(snap.Entries, archmodel.EntryInput{
 						Group:     group,
 						Kind:      routeKind,
 						Namespace: u.GetNamespace(),
@@ -415,7 +433,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	// 4. Contour HTTPProxy (projectcontour.io): emit Public Entries only for root
 	// HTTPProxies (those with spec.virtualhost.fqdn) and recursively expand spec.includes
 	// delegated child HTTPProxies so cross-namespace routes stay attached to their host.
-	if proxies, err := cache.ListDynamicReadOnlyWithGroup(ctx, "HTTPProxy", "", "projectcontour.io"); err == nil {
+	if proxies, err := listArchDynamic(ctx, cache, "HTTPProxy", "projectcontour.io"); err == nil {
 		proxyByKey := make(map[string]*unstructured.Unstructured, len(proxies))
 		for _, u := range proxies {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
@@ -431,7 +449,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if fqdn == "" {
 				continue
 			}
-			var targets []architecture.EntryTarget
+			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			visitedProxy := map[string]bool{u.GetNamespace() + "/" + u.GetName(): true}
 			var expandProxy func(obj *unstructured.Unstructured, depth int)
@@ -459,7 +477,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						continue
 					}
 					seenTarget[k] = true
-					targets = append(targets, architecture.EntryTarget{
+					targets = append(targets, archmodel.EntryTarget{
 						ServiceNamespace: ref.Ref.Namespace,
 						ServiceName:      ref.Ref.Name,
 						NonServiceRef:    nonSvc,
@@ -468,7 +486,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			expandProxy(u, 0)
 			if len(targets) > 0 {
-				snap.Entries = append(snap.Entries, architecture.EntryInput{
+				snap.Entries = append(snap.Entries, archmodel.EntryInput{
 					Group:     "projectcontour.io",
 					Kind:      "HTTPProxy",
 					Namespace: u.GetNamespace(),
@@ -484,9 +502,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	// 5. Knative Serving (Service + DomainMapping): emit a Public Entry only when externally
 	// exposed (not cluster-local, or explicitly mapped by a DomainMapping), pointing to the
 	// active revision's private Service so it links cleanly to the underlying revision Deployment.
-	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err == nil && len(ksvcs) > 0 {
+	if ksvcs, err := listArchDynamic(ctx, cache, "Service", "serving.knative.dev"); err == nil && len(ksvcs) > 0 {
 		domainMappings := map[string][]string{}
-		if dms, err := cache.ListDynamicReadOnlyWithGroup(ctx, "DomainMapping", "", "serving.knative.dev"); err == nil {
+		if dms, err := listArchDynamic(ctx, cache, "DomainMapping", "serving.knative.dev"); err == nil {
 			for _, dm := range dms {
 				if !nsAllowed(allowedNS, dm.GetNamespace()) {
 					continue
@@ -522,15 +540,15 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					hosts = append(hosts, parsed.Hostname())
 				}
 			}
-			var targets []architecture.EntryTarget
+			var targets []archmodel.EntryTarget
 			for _, revSvc := range knativeServingRevisionServices(ksvc) {
-				targets = append(targets, architecture.EntryTarget{
+				targets = append(targets, archmodel.EntryTarget{
 					ServiceNamespace: ns,
 					ServiceName:      revSvc,
 				})
 			}
 			if len(targets) > 0 {
-				snap.Entries = append(snap.Entries, architecture.EntryInput{
+				snap.Entries = append(snap.Entries, archmodel.EntryInput{
 					Group:     "serving.knative.dev",
 					Kind:      "Service",
 					Namespace: ns,
@@ -700,7 +718,7 @@ func countMatchingReadyPods(selector map[string]string, pods []*corev1.Pod) int 
 	return count
 }
 
-func noteDynamicReadError(kind string, err error, snap *architecture.Snapshot) {
+func noteDynamicReadError(kind string, err error, snap *archmodel.Snapshot) {
 	if err == nil {
 		return
 	}
@@ -718,9 +736,9 @@ func collectArgoRollouts(
 	allowedNS map[string]bool,
 	hpaTargets map[string]bool,
 	saOpCheck *saOperatorChecker,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
-	rollouts, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Rollout", "", "argoproj.io")
+	rollouts, err := listArchDynamic(ctx, cache, "Rollout", "argoproj.io")
 	if err != nil {
 		noteDynamicReadError("Rollout", err, snap)
 		return
@@ -747,7 +765,7 @@ func collectArgoRollouts(
 		if len(podLabels) == 0 {
 			podLabels, _, _ = unstructured.NestedStringMap(r.Object, "spec", "selector", "matchLabels")
 		}
-		var containers []architecture.ContainerInput
+		var containers []archmodel.ContainerInput
 		parseRolloutContainers := func(path []string, isInitList bool) {
 			rawCs, ok, _ := unstructured.NestedSlice(r.Object, path...)
 			if !ok {
@@ -772,7 +790,7 @@ func collectArgoRollouts(
 						}
 					}
 				}
-				var envs []architecture.EnvInput
+				var envs []archmodel.EnvInput
 				if rawEnvs, ok, _ := unstructured.NestedSlice(cm, "env"); ok {
 					for _, re := range rawEnvs {
 						em, ok := re.(map[string]any)
@@ -781,7 +799,7 @@ func collectArgoRollouts(
 						}
 						ename, _, _ := unstructured.NestedString(em, "name")
 						eval, _, _ := unstructured.NestedString(em, "value")
-						ei := architecture.EnvInput{Name: ename, Value: eval}
+						ei := archmodel.EnvInput{Name: ename, Value: eval}
 						if cmName, _, _ := unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "name"); cmName != "" {
 							ei.ConfigMapRef = cmName
 							ei.ConfigMapKey, _, _ = unstructured.NestedString(em, "valueFrom", "configMapKeyRef", "key")
@@ -793,7 +811,7 @@ func collectArgoRollouts(
 						envs = append(envs, ei)
 					}
 				}
-				var envCMs, envSecs []architecture.EnvFromRef
+				var envCMs, envSecs []archmodel.EnvFromRef
 				if rawEF, ok, _ := unstructured.NestedSlice(cm, "envFrom"); ok {
 					for _, ref := range rawEF {
 						efm, ok := ref.(map[string]any)
@@ -802,13 +820,13 @@ func collectArgoRollouts(
 						}
 						prefix, _, _ := unstructured.NestedString(efm, "prefix")
 						if cmName, _, _ := unstructured.NestedString(efm, "configMapRef", "name"); cmName != "" {
-							envCMs = append(envCMs, architecture.EnvFromRef{
+							envCMs = append(envCMs, archmodel.EnvFromRef{
 								Name:   cmName,
 								Prefix: prefix,
 							})
 						}
 						if secName, _, _ := unstructured.NestedString(efm, "secretRef", "name"); secName != "" {
-							envSecs = append(envSecs, architecture.EnvFromRef{
+							envSecs = append(envSecs, archmodel.EnvFromRef{
 								Name:   secName,
 								Prefix: prefix,
 							})
@@ -817,7 +835,7 @@ func collectArgoRollouts(
 				}
 				cmd, _, _ := unstructured.NestedStringSlice(cm, "command")
 				args, _, _ := unstructured.NestedStringSlice(cm, "args")
-				containers = append(containers, architecture.ContainerInput{
+				containers = append(containers, archmodel.ContainerInput{
 					Name:              cname,
 					Image:             cimg,
 					IsSidecar:         isNativeSidecar,
@@ -848,8 +866,8 @@ func collectArgoRollouts(
 		}
 		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
 		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
-		managedBy, mKind, mName := extractManagedBy(r)
-		snap.Workloads = append(snap.Workloads, architecture.WorkloadInput{
+		managedBy := extractManagedBy(r)
+		snap.Workloads = append(snap.Workloads, archmodel.WorkloadInput{
 			Kind:                   "Rollout",
 			Namespace:              ns,
 			Name:                   r.GetName(),
@@ -863,18 +881,16 @@ func collectArgoRollouts(
 			Containers:             containers,
 			HasHPA:                 hpaTargets[ns+"/Rollout/"+r.GetName()],
 			ManagedBy:              managedBy,
-			ManagedByKind:          mKind,
-			ManagedByName:          mName,
 			HasClusterOperatorRBAC: hasOpRBAC,
 			ClusterOperatorRole:    opRole,
 		})
 	}
 }
 
-func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *architecture.Snapshot) {
+func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allowedNS map[string]bool, snap *archmodel.Snapshot) {
 	// CloudNativePG Clusters + Poolers
 	poolersByCluster := map[string][]string{}
-	if poolers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Pooler", "", "postgresql.cnpg.io"); err == nil {
+	if poolers, err := listArchDynamic(ctx, cache, "Pooler", "postgresql.cnpg.io"); err == nil {
 		for _, p := range poolers {
 			if !nsAllowed(allowedNS, p.GetNamespace()) {
 				continue
@@ -885,7 +901,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			}
 		}
 	}
-	if clusters, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Cluster", "", "postgresql.cnpg.io"); err == nil {
+	if clusters, err := listArchDynamic(ctx, cache, "Cluster", "postgresql.cnpg.io"); err == nil {
 		for _, c := range clusters {
 			if !nsAllowed(allowedNS, c.GetNamespace()) {
 				continue
@@ -903,11 +919,11 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			if strings.Contains(strings.ToLower(phase), "healthy") && ready >= inst {
 				status = "healthy"
 			}
-			managedBy, mKind, mName := extractManagedBy(c)
+			managedBy := extractManagedBy(c)
 			assoc := append([]string(nil), poolersByCluster[c.GetNamespace()+"/"+c.GetName()]...)
 			// Also associate standard CNPG pooler deployment names "<name>-pooler-rw" / "<name>-pooler-ro"
 			assoc = append(assoc, c.GetName()+"-pooler-rw", c.GetName()+"-pooler-ro")
-			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+			snap.OperatorCRs = append(snap.OperatorCRs, archmodel.OperatorCRInput{
 				Group:           "postgresql.cnpg.io",
 				Kind:            "Cluster",
 				Namespace:       c.GetNamespace(),
@@ -919,15 +935,13 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Labels:          c.GetLabels(),
 				Annotations:     c.GetAnnotations(),
 				ManagedBy:       managedBy,
-				ManagedByKind:   mKind,
-				ManagedByName:   mName,
 				AssociatedNames: assoc,
 			})
 		}
 	}
 
 	// Strimzi Kafka
-	if kafkas, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Kafka", "", "kafka.strimzi.io"); err == nil {
+	if kafkas, err := listArchDynamic(ctx, cache, "Kafka", "kafka.strimzi.io"); err == nil {
 		for _, k := range kafkas {
 			if !nsAllowed(allowedNS, k.GetNamespace()) {
 				continue
@@ -958,8 +972,8 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 					}
 				}
 			}
-			managedBy, mKind, mName := extractManagedBy(k)
-			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+			managedBy := extractManagedBy(k)
+			snap.OperatorCRs = append(snap.OperatorCRs, archmodel.OperatorCRInput{
 				Group:          "kafka.strimzi.io",
 				Kind:           "Kafka",
 				Namespace:      k.GetNamespace(),
@@ -971,8 +985,6 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Labels:         k.GetLabels(),
 				Annotations:    k.GetAnnotations(),
 				ManagedBy:      managedBy,
-				ManagedByKind:  mKind,
-				ManagedByName:  mName,
 				AssociatedNames: []string{
 					k.GetName() + "-kafka",
 					k.GetName() + "-zookeeper",
@@ -1027,7 +1039,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 		},
 	}
 	for _, op := range extraOps {
-		items, err := cache.ListDynamicReadOnlyWithGroup(ctx, op.kind, "", op.group)
+		items, err := listArchDynamic(ctx, cache, op.kind, op.group)
 		if err != nil {
 			noteDynamicReadError(op.kind, err, snap)
 			continue
@@ -1040,7 +1052,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			// Real observed ready/desired counts are rolled up from owned StatefulSets in builder.go
 			// rather than guessing from CR spec fields or boolean conditions.
 			status := readyConditionStatus(item)
-			managedBy, mKind, mName := extractManagedBy(item)
+			managedBy := extractManagedBy(item)
 			name := item.GetName()
 			assocSvcs := make([]string, 0, len(op.svcSuffix)+len(op.svcPrefix))
 			for _, suf := range op.svcSuffix {
@@ -1049,7 +1061,7 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 			for _, pref := range op.svcPrefix {
 				assocSvcs = append(assocSvcs, pref+name)
 			}
-			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
+			snap.OperatorCRs = append(snap.OperatorCRs, archmodel.OperatorCRInput{
 				Group:              op.group,
 				Kind:               op.kind,
 				Namespace:          ns,
@@ -1059,8 +1071,6 @@ func collectOperatorDataCRs(ctx context.Context, cache *k8s.ResourceCache, allow
 				Labels:             item.GetLabels(),
 				Annotations:        item.GetAnnotations(),
 				ManagedBy:          managedBy,
-				ManagedByKind:      mKind,
-				ManagedByName:      mName,
 				AssociatedServices: assocSvcs,
 			})
 		}
@@ -1134,9 +1144,9 @@ func collectKEDAScaledObjects(
 	ctx context.Context,
 	cache *k8s.ResourceCache,
 	allowedNS map[string]bool,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
-	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ScaledObject", "", "keda.sh")
+	items, err := listArchDynamic(ctx, cache, "ScaledObject", "keda.sh")
 	if err != nil {
 		noteDynamicReadError("ScaledObject", err, snap)
 		return
@@ -1164,7 +1174,7 @@ func collectKEDAScaledObjects(
 				continue
 			}
 			tType, _, _ := unstructured.NestedString(tm, "type")
-			if !architecture.IsAllowedKEDAConsumerTrigger(tType) {
+			if !archmodel.IsAllowedKEDAConsumerTrigger(tType) {
 				continue
 			}
 			meta, _, _ := unstructured.NestedStringMap(tm, "metadata")
@@ -1175,7 +1185,7 @@ func collectKEDAScaledObjects(
 					break
 				}
 			}
-			snap.KEDATriggers = append(snap.KEDATriggers, architecture.KEDATriggerInput{
+			snap.KEDATriggers = append(snap.KEDATriggers, archmodel.KEDATriggerInput{
 				ScaledObjectName: so.GetName(),
 				Namespace:        ns,
 				TargetGroup:      targetGroup,
@@ -1194,9 +1204,9 @@ func collectIstioServiceEntries(
 	ctx context.Context,
 	cache *k8s.ResourceCache,
 	allowedNS map[string]bool,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
-	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ServiceEntry", "", "networking.istio.io")
+	items, err := listArchDynamic(ctx, cache, "ServiceEntry", "networking.istio.io")
 	if err != nil {
 		noteDynamicReadError("ServiceEntry", err, snap)
 		return
@@ -1221,7 +1231,7 @@ func collectIstioServiceEntries(
 				}
 			}
 		}
-		snap.ServiceEntries = append(snap.ServiceEntries, architecture.ServiceEntryInput{
+		snap.ServiceEntries = append(snap.ServiceEntries, archmodel.ServiceEntryInput{
 			Namespace: ns,
 			Name:      se.GetName(),
 			Hosts:     hosts,
@@ -1238,13 +1248,13 @@ func collectKnativeEventing(
 	ctx context.Context,
 	cache *k8s.ResourceCache,
 	allowedNS map[string]bool,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
 	// Index active revision private Services for Knative Serving Services so Triggers and
 	// SinkBindings targeting serving.knative.dev/Service wire directly to the active revision
 	// workload rather than the public ExternalName Service (kourier-internal / knative-local-gateway).
 	ksvcRevs := make(map[string][]string)
-	if ksvcs, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Service", "", "serving.knative.dev"); err != nil {
+	if ksvcs, err := listArchDynamic(ctx, cache, "Service", "serving.knative.dev"); err != nil {
 		noteDynamicReadError("Service", err, snap)
 	} else {
 		for _, ksvc := range ksvcs {
@@ -1277,7 +1287,7 @@ func collectKnativeEventing(
 		return []resourceid.Ref{ref}
 	}
 
-	if brokers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Broker", "", configrefs.KnativeEventingGroup); err != nil {
+	if brokers, err := listArchDynamic(ctx, cache, "Broker", configrefs.KnativeEventingGroup); err != nil {
 		noteDynamicReadError("Broker", err, snap)
 	} else {
 		for _, b := range brokers {
@@ -1285,24 +1295,22 @@ func collectKnativeEventing(
 			if !nsAllowed(allowedNS, ns) {
 				continue
 			}
-			managedBy, mKind, mName := extractManagedBy(b)
-			snap.OperatorCRs = append(snap.OperatorCRs, architecture.OperatorCRInput{
-				Group:         configrefs.KnativeEventingGroup,
-				Kind:          "Broker",
-				Namespace:     ns,
-				Name:          b.GetName(),
-				Tech:          "queue",
-				Status:        readyConditionStatus(b),
-				Labels:        b.GetLabels(),
-				Annotations:   b.GetAnnotations(),
-				ManagedBy:     managedBy,
-				ManagedByKind: mKind,
-				ManagedByName: mName,
+			managedBy := extractManagedBy(b)
+			snap.OperatorCRs = append(snap.OperatorCRs, archmodel.OperatorCRInput{
+				Group:       configrefs.KnativeEventingGroup,
+				Kind:        "Broker",
+				Namespace:   ns,
+				Name:        b.GetName(),
+				Tech:        "queue",
+				Status:      readyConditionStatus(b),
+				Labels:      b.GetLabels(),
+				Annotations: b.GetAnnotations(),
+				ManagedBy:   managedBy,
 			})
 		}
 	}
 
-	if triggers, err := cache.ListDynamicReadOnlyWithGroup(ctx, "Trigger", "", configrefs.KnativeEventingGroup); err != nil {
+	if triggers, err := listArchDynamic(ctx, cache, "Trigger", configrefs.KnativeEventingGroup); err != nil {
 		noteDynamicReadError("Trigger", err, snap)
 	} else {
 		for _, tr := range triggers {
@@ -1319,7 +1327,7 @@ func collectKnativeEventing(
 					continue
 				}
 				for _, resolvedDest := range expandEventRef(dest.Ref) {
-					snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+					snap.KnativeEventLinks = append(snap.KnativeEventLinks, archmodel.KnativeEventLinkInput{
 						Kind:            "Trigger",
 						Namespace:       ns,
 						Name:            tr.GetName(),
@@ -1337,7 +1345,7 @@ func collectKnativeEventing(
 		}
 	}
 
-	if bindings, err := cache.ListDynamicReadOnlyWithGroup(ctx, "SinkBinding", "", configrefs.KnativeSourcesGroup); err != nil {
+	if bindings, err := listArchDynamic(ctx, cache, "SinkBinding", configrefs.KnativeSourcesGroup); err != nil {
 		noteDynamicReadError("SinkBinding", err, snap)
 	} else {
 		for _, sb := range bindings {
@@ -1359,7 +1367,7 @@ func collectKnativeEventing(
 				}
 				for _, resolvedSubj := range expandEventRef(subjRef) {
 					for _, resolvedDest := range expandEventRef(dest.Ref) {
-						snap.KnativeEventLinks = append(snap.KnativeEventLinks, architecture.KnativeEventLinkInput{
+						snap.KnativeEventLinks = append(snap.KnativeEventLinks, archmodel.KnativeEventLinkInput{
 							Kind:            "SinkBinding",
 							Namespace:       ns,
 							Name:            sb.GetName(),
@@ -1386,9 +1394,9 @@ func collectExternalSecretKeys(
 	ctx context.Context,
 	cache *k8s.ResourceCache,
 	allowedNS map[string]bool,
-	snap *architecture.Snapshot,
+	snap *archmodel.Snapshot,
 ) {
-	items, err := cache.ListDynamicReadOnlyWithGroup(ctx, "ExternalSecret", "", "external-secrets.io")
+	items, err := listArchDynamic(ctx, cache, "ExternalSecret", "external-secrets.io")
 	if err != nil {
 		noteDynamicReadError("ExternalSecret", err, snap)
 		return
