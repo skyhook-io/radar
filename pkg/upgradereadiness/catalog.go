@@ -1,6 +1,6 @@
 package upgradereadiness
 
-const ReviewedThrough = "1.37"
+const ReviewedThrough = "1.38"
 
 var (
 	versionSkewReferences = []Reference{{
@@ -51,9 +51,21 @@ var (
 	strictIPReferences                = []Reference{{Title: "KEP-4858: stricter validation of IP and CIDR fields", URL: "https://github.com/kubernetes/enhancements/tree/master/keps/sig-network/4858-ip-cidr-validation"}}
 	gkeExecProbeReferences            = []Reference{{Title: "GKE exec probe timeout behavior", URL: "https://cloud.google.com/kubernetes-engine/docs/deprecations/exec-probe-timeouts"}}
 	changelog137References            = []Reference{{Title: "Kubernetes 1.37 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/CHANGELOG/CHANGELOG-1.37.md"}}
+	changelog138References            = []Reference{{Title: "Kubernetes 1.38 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/CHANGELOG/CHANGELOG-1.38.md"}}
 	featureGateLifecycleReferences137 = []Reference{
 		{Title: "Kubernetes 1.36 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.36/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
 		{Title: "Kubernetes 1.37 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+	}
+	featureGateLifecycleReferences138 = []Reference{
+		{Title: "Kubernetes 1.37 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.37/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+		{Title: "Kubernetes 1.38 versioned feature lifecycle", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/test/compatibility_lifecycle/reference/versioned_feature_list.yaml"},
+	}
+	watchListClientGateReferences138 = []Reference{
+		{Title: "Kubernetes 1.38 client-go feature gates", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/staging/src/k8s.io/client-go/features/known_features.go"},
+	}
+	podLevelInitLimitsReferences138 = []Reference{
+		{Title: "Validate init container limits against pod-level limits", URL: "https://github.com/kubernetes/kubernetes/pull/143998"},
+		{Title: "Kubernetes 1.38 release notes", URL: "https://github.com/kubernetes/kubernetes/blob/release-1.38/CHANGELOG/CHANGELOG-1.38.md"},
 	}
 	removedFeatureGateReferences137 = map[string][]Reference{
 		"AnonymousAuthConfigurableEndpoints":    append([]Reference(nil), featureGateLifecycleReferences137...),

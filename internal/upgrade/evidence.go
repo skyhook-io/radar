@@ -163,6 +163,10 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 	if err != nil {
 		return nil, err
 	}
+	collect138Evidence, err := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.38")
+	if err != nil {
+		return nil, err
+	}
 	collect135Evidence, err := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.35")
 	if err != nil {
 		return nil, err
@@ -228,7 +232,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 			schedulingV1Alpha2Objects, schedulingV1Alpha2Installed, schedulingV1Alpha2DiscoveryAvailable, schedulingV1Alpha2UnavailableKinds = collectSchedulingV1Alpha2Evidence(ctx, authz, namespaces)
 			persistentVolumeClaimNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "persistentvolumeclaims", namespaces)
 		}
-		if collect137Evidence || collectKubeProxyModeEvidence {
+		if collect137Evidence || collect138Evidence || collectKubeProxyModeEvidence {
 			configMapNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "configmaps", namespaces)
 		}
 		if collect135Evidence || collect137Evidence {
@@ -238,7 +242,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 			nodes, _ := cache.Nodes().List(labels.Everything())
 			nodeRuntimeCtx, cancelNodeRuntimeCollection := context.WithTimeout(ctx, upgradeNodeRuntimeCollectionTimeout)
 			var observedForbidden bool
-			nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence)
+			nodeRuntimeEvidence, observedForbidden, nodeProxyRadarCeiling = collectUpgradeNodeRuntimeEvidence(nodeRuntimeCtx, nodes, collect137Evidence || collect138Evidence)
 			nodeProxyForbidden = nodeProxyForbidden || observedForbidden
 			cancelNodeRuntimeCollection()
 		}
