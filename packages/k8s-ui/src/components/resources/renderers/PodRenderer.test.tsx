@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
-import { getPodAggregateUsage, getPodRestartSummary } from './PodDetailHelpers'
+import { describeVolumeSource, formatProbeSummary, getPodAggregateUsage, getPodRestartSummary, PodContainerSpecsSection } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
@@ -31,7 +31,7 @@ describe('PodRenderer completed readiness conditions', () => {
     { type: 'ContainersReady', status: 'False', reason: 'PodCompleted' },
     { type: 'PodScheduled', status: 'True' },
   ]
-  const renderConditions = (phase: string | undefined, conditions = completionConditions) => renderToString(
+  const renderConditions = (phase: string | undefined, conditions: any[] = completionConditions) => renderToString(
     <PodRenderer
       data={{ ...pod, status: { phase, conditions } }}
       onCopy={() => undefined}
@@ -88,6 +88,58 @@ describe('PodRenderer completed readiness conditions', () => {
     expect(html).toContain('1<!-- --> failing')
     expect(html).toContain('example.com/controller-ready')
     expect(html).toContain('ControllerFailed')
+  })
+
+  it('surfaces PodResizePending Infeasible as failing and Deferred as warning', () => {
+    const infeasibleHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory' },
+    ])
+    expect(infeasibleHtml).toContain('Conditions (2)')
+    expect(infeasibleHtml).toContain('1<!-- --> failing')
+    expect(infeasibleHtml).not.toContain('All 2 conditions healthy')
+
+    const deferredHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Deferred', message: 'Waiting for node headroom' },
+    ])
+    expect(deferredHtml).toContain('Conditions (2)')
+    expect(deferredHtml).toContain('1<!-- --> <!-- -->warning')
+    expect(deferredHtml).not.toContain('All 2 conditions healthy')
+  })
+})
+
+describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
+  it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP1' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, service: 'health', mode: 'TLS' } })?.action).toBe('gRPC (TLS) :50051/health')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, mode: 'Plaintext' } })?.action).toBe('gRPC :50051')
+  })
+
+  it('formats emptyDir.mode as octal permissions', () => {
+    expect(describeVolumeSource({ name: 'tmp', emptyDir: { medium: 'Memory', sizeLimit: '64Mi', mode: 493 } }).detail).toBe('Memory · 64Mi · mode 0755')
+    expect(describeVolumeSource({ name: 'sticky', emptyDir: { mode: 1023 } }).detail).toBe('mode 01777')
+    expect(describeVolumeSource({ name: 'plain', emptyDir: {} }).detail).toBeUndefined()
+  })
+
+  it('renders container lifecycle.stopSignal in Pod spec details', () => {
+    const html = renderToString(
+      <PodContainerSpecsSection
+        data={{
+          metadata: { name: 'graceful', namespace: 'default' },
+          spec: {
+            os: { name: 'linux' },
+            containers: [{ name: 'app', image: 'nginx:1.27', lifecycle: { stopSignal: 'SIGQUIT' } }],
+          },
+          status: { phase: 'Running' },
+        }}
+      />,
+    )
+    expect(html).toContain('Stop signal:')
+    expect(html).toContain('SIGQUIT')
+    expect(html).not.toContain('Uses image defaults')
   })
 })
 

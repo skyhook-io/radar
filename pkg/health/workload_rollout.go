@@ -116,6 +116,27 @@ func statefulSetRollout(s *appsv1.StatefulSet) WorkloadRolloutActivity {
 		}
 		return base.withAction(RolloutWaiting, true, "Waiting for Pod restart", fmt.Sprintf("OnDelete strategy · %d/%d updated", updated, desired))
 	}
+	if s.Spec.UpdateStrategy.Type == appsv1.RecreateStatefulSetStrategyType {
+		pendingRevision := s.Status.CurrentRevision != "" && s.Status.UpdateRevision != "" && s.Status.CurrentRevision != s.Status.UpdateRevision
+		old := s.Status.Replicas - updated
+		if old < 0 {
+			old = 0
+		}
+		if updated >= desired && !pendingRevision {
+			return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
+		}
+		if pendingRevision && updated == 0 && old > 0 {
+			return base.with(RolloutWaiting, true, "Replacing replicas", fmt.Sprintf("Waiting for old replicas to stop · %d/%d ready", ready, desired))
+		}
+		if pendingRevision && updated == 0 {
+			return base.with(RolloutWaiting, true, "Waiting for new revision", fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
+		}
+		label := "Scaling"
+		if pendingRevision {
+			label = "Replacing replicas"
+		}
+		return base.with(RolloutProgressing, true, label, fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
+	}
 	partition := int32(0)
 	if s.Spec.UpdateStrategy.RollingUpdate != nil && s.Spec.UpdateStrategy.RollingUpdate.Partition != nil {
 		partition = *s.Spec.UpdateStrategy.RollingUpdate.Partition

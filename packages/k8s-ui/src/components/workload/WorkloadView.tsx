@@ -4217,7 +4217,7 @@ function rolloutProgress(resource: any, apiKind: string, state: ReplicatedWorklo
   }
 
   const configuredDesired = spec.replicas ?? 1
-  const desired = k === 'statefulsets'
+  const desired = k === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
     ? Math.max(0, configuredDesired - (spec.updateStrategy?.rollingUpdate?.partition ?? 0))
     : configuredDesired
   const updated = status.updatedReplicas ?? 0

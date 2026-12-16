@@ -111,9 +111,11 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
     if (cond.status === 'True' && cond.type === 'ReplicaFailure' && cond.message) {
       problems.push(cond.message)
     }
-    // Show condition failures, but skip Available=False during active rollout (that's expected)
+    // Show condition failures, skipping Available=False during active rollout
+    // and StatefulSet Progressing=False with RecreateCompleted (normal completion).
     if (cond.status === 'False' && cond.message) {
       if (rolloutExplainsShortfall && cond.type === 'Available') continue
+      if (cond.type === 'Progressing' && cond.reason === 'RecreateCompleted') continue
       problems.push(`${cond.type}: ${cond.message}`)
     }
   }
@@ -194,7 +196,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   // (richer, with cause/action), so the workload-status problems would duplicate.
   const operationalIssuesShown = useOperationalIssuesShown()
   const rolloutActivity = getWorkloadRolloutActivity(data, kind, workloadPods)
-  const rolloutExplainsShortfall = rolloutActivity.phase === 'applying' || rolloutActivity.phase === 'progressing'
+  const isRecreate =
+    spec.updateStrategy?.type === 'Recreate' ||
+    spec.strategy?.type === 'Recreate'
+  const rolloutExplainsShortfall =
+    rolloutActivity.phase === 'applying' ||
+    rolloutActivity.phase === 'progressing' ||
+    (rolloutActivity.phase === 'waiting' && !rolloutActivity.manual && isRecreate)
   const problems = operationalIssuesShown ? [] : getWorkloadProblems(status, spec, kind, rolloutExplainsShortfall)
   const hasProblems = problems.length > 0
   const displayedActivity = scaledTo !== null && rolloutActivity.phase === 'idle'
