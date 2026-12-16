@@ -86,9 +86,12 @@ func Scan(input *Input, currentVersion, targetVersion string) (*ScanResults, err
 		)
 	}
 
+	if target.AtLeast(utilversion.MustParseGeneric("1.36")) {
+		result.Checks = append(result.Checks, scanContainerRuntimeSupport(input, target))
+	}
+
 	if crossesRelease(current, target, "1.36") {
 		result.Checks = append(result.Checks,
-			scanContainerRuntimeSupport(input, target),
 			scanGitRepo(input, index),
 			scanFlexVolume(input, index),
 			scanServiceExternalIPs(input),
