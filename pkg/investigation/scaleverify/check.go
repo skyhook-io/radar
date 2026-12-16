@@ -46,9 +46,12 @@ func (v *Check) Instruction() string {
 // Observe takes a completed tool call from this verification turn. A failed
 // or truncated repeat invalidates the preceding observation of that target.
 func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
-	if ref == "" || v.UID == "" {
+	if v.UID == "" {
 		return
 	}
+	// A transport failure can lack a reference. It may withdraw earlier
+	// evidence for the same target but can never establish a fresh observation.
+	usable = usable && ref != ""
 	var args struct {
 		Name, Kind, Namespace, UID, Group, Condition, Query, End, Include string
 		Filter, Severity, View, Blocker, After, Grep                      string
@@ -60,8 +63,8 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 	if builtin, ok := resourceid.BuiltinForName(args.Kind); ok {
 		args.Kind = builtin.Kind
 	}
-	named := args.Namespace == v.Namespace && args.Name == v.Name && (args.Group == "" || args.Group == v.Group) &&
-		(strings.EqualFold(args.Kind, v.Kind) || strings.EqualFold(args.Kind, v.Kind+"s"))
+	sameKind := strings.EqualFold(args.Kind, v.Kind) || strings.EqualFold(args.Kind, v.Kind+"s")
+	named := args.Namespace == v.Namespace && args.Name == v.Name && (args.Group == "" || args.Group == v.Group) && sameKind
 	switch tool {
 	case "get_resource":
 		if !named {
@@ -208,7 +211,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 				return
 			}
 		}
-		if args.Kind != "" && !strings.EqualFold(args.Kind, v.Kind) {
+		if args.Kind != "" && !sameKind {
 			return
 		}
 		if tool == "get_workload_logs" && args.Kind == "" && v.Kind != "Deployment" {
