@@ -85,6 +85,18 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 	}
 	read := step("get_resource", `{"kind":"Deployment","namespace":"shop","name":"checkout","include":"identity"}`, fixture("read"))
 	wait := step("wait_for", `{"kind":"Deployment","namespace":"shop","name":"checkout","uid":"uid","condition":"rollout"}`, fixture("wait"))
+	t.Run("wait on a dependent job is an independent signal", func(t *testing.T) {
+		v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5}
+		v.Observe(wait.tool, wait.args, wait.result, wait.ref, true)
+		v.Observe(read.tool, read.args, read.result, read.ref, true)
+		v.Observe("wait_for", `{"kind":"Job","name":"order-import","namespace":"shop","condition":"complete"}`, "complete", "job", true)
+		if !v.Assess([]investigation.EvidenceItem{
+			{Status: investigation.Linked, Ref: read.ref}, {Status: investigation.Linked, Ref: wait.ref},
+			{Status: investigation.Linked, Ref: "job", Role: investigation.RoleSymptom, Claim: "The blocked import job has now finished."},
+		}).Supported {
+			t.Fatal("a different resource's wait should qualify without replacing the scale rollout")
+		}
+	})
 	t.Run("context reads preserve only consistent identity evidence", func(t *testing.T) {
 		v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5, Since: time.Unix(1779999900, 0)}
 		for _, s := range []*observation{wait, read} {
