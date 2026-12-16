@@ -364,17 +364,24 @@ export function ArchitectureCanvas({
       setFrozenSnapshot(liveGraph ? { scopeKey: snapshotKey, graph: liveGraph } : undefined)
     } else if (!topologyPaused && prevPausedRef.current) {
       setFrozenSnapshot(undefined)
-      void refetch()
+      if (isClusterReady && archFeature.support !== 'unsupported') {
+        void refetch()
+      }
     } else if (topologyPaused && liveGraphExact && frozenSnapshot?.scopeKey !== snapshotKey) {
       setFrozenSnapshot({ scopeKey: snapshotKey, graph: liveGraphExact })
     }
     prevPausedRef.current = topologyPaused
-  }, [topologyPaused, liveGraph, liveGraphExact, snapshotKey, frozenSnapshot?.scopeKey, refetch])
+  }, [topologyPaused, liveGraph, liveGraphExact, snapshotKey, frozenSnapshot?.scopeKey, isClusterReady, archFeature.support, refetch])
 
   const handleManualRefresh = useCallback(() => {
     if (archSignalsFeature.capabilitiesFailed) {
       void archSignalsFeature.refetchCapabilities()
     }
+    if (!isClusterReady) {
+      void refetchClusterInfo()
+      return
+    }
+    if (archFeature.support === 'unsupported') return
     const reqScope = snapshotKey
     const reqEpoch = scopeEpochRef.current
     void refetch().then((res) => {
@@ -389,7 +396,7 @@ export function ArchitectureCanvas({
         setFrozenSnapshot({ scopeKey: reqScope, graph: res.data })
       }
     })
-  }, [refetch, snapshotKey, archSignalsFeature])
+  }, [isClusterReady, refetchClusterInfo, archFeature.support, refetch, snapshotKey, archSignalsFeature])
 
   const activeFrozen = frozenSnapshot?.scopeKey === snapshotKey ? frozenSnapshot.graph : undefined
   const graph = topologyPaused ? (activeFrozen ?? liveGraph) : liveGraph
@@ -1834,13 +1841,7 @@ export function ArchitectureCanvas({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  if (!isClusterReady) {
-                    void refetchClusterInfo()
-                    return
-                  }
-                  handleManualRefresh()
-                }}
+                onClick={handleManualRefresh}
                 className="btn-brand px-3 py-1.5 text-xs"
               >
                 Retry
