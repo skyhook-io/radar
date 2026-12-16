@@ -1835,7 +1835,10 @@ export function ArchitectureCanvas({
               <button
                 type="button"
                 onClick={() => {
-                  if (!isClusterReady) void refetchClusterInfo()
+                  if (!isClusterReady) {
+                    void refetchClusterInfo()
+                    return
+                  }
                   handleManualRefresh()
                 }}
                 className="btn-brand px-3 py-1.5 text-xs"
