@@ -24,6 +24,8 @@ func TestScaleAutomaticVerification(t *testing.T) {
 		{"replacement", "replacement", "current", false},
 		{"controller only", "written", "", false},
 		{"failed repeat without a reference", "written", "failed", false},
+		{"truncated retry with issued ref", "written", "truncated", false},
+		{"altered error with issued ref", "written", "altered", false},
 		{"different server namespace on workload read", "written", "different", false},
 		{"linked issue cleared", "written", "cleared", true},
 		{"linked issue active", "written", "active", false},
@@ -95,6 +97,15 @@ func TestScaleAutomaticVerification(t *testing.T) {
 					delete(issued, ref)
 				}
 				items += fmt.Sprintf(`,{"role":"symptom","ref":%q,"claim":"no pending pods"}`, ref)
+			}
+			if tc.issueRef == "truncated" || tc.issueRef == "altered" {
+				ref := investigation.NewRef(scope)
+				issued[ref] = "full response"
+				retry := issuedCalls[read]
+				retry.IsError = tc.issueRef == "altered"
+				issuedCalls[ref] = retry
+				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "retry", Tool: retry.Name, Status: "done", IsError: &retry.IsError,
+					EvidenceRef: ref, Result: "partial", Truncated: !retry.IsError, RadarEvidence: !retry.IsError}})
 			}
 			if tc.issueRef == "failed" {
 				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "retry", Tool: "get_resource", Status: "running", Summary: `{"kind":"Deployment","namespace":"prod","name":"api","include":"identity"}`}})

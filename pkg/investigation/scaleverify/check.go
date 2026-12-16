@@ -115,8 +115,8 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 		if ready {
 			v.readGeneration = read.Identity.Generation
 		}
-	case tool == "wait_for":
-		if !named || (args.Condition != "" && args.Condition != "rollout") {
+	case tool == "wait_for" && named:
+		if args.Condition != "" && args.Condition != "rollout" {
 			return
 		}
 		v.waitRef, v.waitGeneration = "", 0

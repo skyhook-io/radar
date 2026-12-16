@@ -59,12 +59,14 @@ func checkScaleToolResults(t *testing.T, count int32) {
 	}
 	observe("wait_for", w, extractText(t, wait), "wait")
 	observe("get_resource", g, extractText(t, read), "read")
-	g.Include, g.Context = "", "none"
-	contextRead, _, err := handleGetResource(t.Context(), nil, g)
-	if err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"", "none"} {
+		g.Include, g.Context = "", mode
+		contextRead, _, err := handleGetResource(t.Context(), nil, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observe("get_resource", g, extractText(t, contextRead), "context-"+mode)
 	}
-	observe("get_resource", g, extractText(t, contextRead), "context")
 	observe("get_events", map[string]string{"namespace": "shop"}, "New pods scheduled", "events")
 	got := v.Assess([]investigation.EvidenceItem{
 		{Status: investigation.Linked, Ref: "wait"},

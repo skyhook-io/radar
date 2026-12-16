@@ -1180,11 +1180,12 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			!step.Truncated && strings.TrimSpace(step.Result) != ""
 		// A normal assessment may cite the whole run. Proving a scale needs
 		// fresh observations from this verification turn alone.
-		if current && diag.scale != nil && diag.Healthy && authenticated && step.RadarEvidence && !tool.conflicts && step.Status == "done" {
-			// A CLI summary may omit or rewrite filters. Use only the private
-			// MCP request that produced this exact result.
-			call := diag.issuedCalls[step.EvidenceRef]
-			diag.scale.Observe(call.Name, call.Arguments, step.Result, step.EvidenceRef, candidate.valid && !call.IsError && call.Name == tool.name)
+		if current && diag.scale != nil && diag.Healthy && step.Status == "done" {
+			// Even a truncated or mismatched result can withdraw earlier
+			// proof for the exact request. Only a fully bound result can add it.
+			if call, issued := diag.issuedCalls[step.EvidenceRef]; issued {
+				diag.scale.Observe(call.Name, call.Arguments, step.Result, step.EvidenceRef, candidate.valid && !call.IsError && call.Name == tool.name)
+			}
 		}
 		matches[step.EvidenceRef] = candidate
 	}
