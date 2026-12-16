@@ -1305,7 +1305,7 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		phase = "Failed"
 	case jobIsSuspended(job):
 		phase = "Suspended"
-	case blocked:
+	case blocked && !health.JobHasTerminalState(job):
 		phase = "Scheduling blocked"
 	case job.Status.Active > 0:
 		phase = "Running"
@@ -1332,7 +1332,7 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		Name:         job.Name,
 		Phase:        phase,
 		Deleting:     job.DeletionTimestamp != nil,
-		Active:       phase == "Running" || phase == "Pending" || phase == "Scheduling blocked" || job.Status.Active > 0,
+		Active:       phase == "Running" || phase == "Pending" || job.Status.Active > 0,
 		StartedAt:    formatMetaTime(job.Status.StartTime),
 		ScheduledAt:  scheduledAt,
 		Trigger:      trigger,

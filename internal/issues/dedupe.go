@@ -188,12 +188,6 @@ func dedupeWorkloadDegradedOverChild(in []Issue) []Issue {
 	out := in[:0]
 	for _, i := range in {
 		if parentRollupCategories[i.Category] {
-			// A podFailurePolicy FailJob rule explains why the Job stopped instead of
-			// retrying (distinct from the child Pod's own crash/OOM); keep it visible.
-			if i.Category == issuesapi.CategoryJobFailed && i.Reason == "PodFailurePolicy" {
-				out = append(out, i)
-				continue
-			}
 			// Suppress only when a child at least as severe exists — never
 			// downgrade a critical rollup to a warning child.
 			k := subjectKeyOf(subjectRef(i))

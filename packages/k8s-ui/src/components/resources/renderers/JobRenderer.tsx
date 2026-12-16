@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
-import { formatDuration, isKueueQueuedJob } from '../resource-utils'
+import { formatDuration, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
 
 interface JobRendererProps {
   data: any
@@ -66,7 +66,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   // them, or the drawer would read red while the table badge is calm neutral.
   const completeCondition = conditions.find((c: any) => c.type === 'Complete' && c.status === 'True')
   const schedulingBlocked = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
-  if (!failedCondition && !completeCondition && spec.suspend !== true && schedulingBlocked && !operationalIssuesShown) {
+  if (!isJobTerminatingOrTerminal(data) && spec.suspend !== true && schedulingBlocked && !operationalIssuesShown) {
     problems.push(
       `Job scheduling blocked${schedulingBlocked.reason ? ` (${schedulingBlocked.reason})` : ''}${schedulingBlocked.message ? ': ' + schedulingBlocked.message : ''}`,
     )

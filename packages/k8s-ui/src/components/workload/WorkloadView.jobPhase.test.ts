@@ -38,5 +38,8 @@ describe('jobPhase', () => {
     }
     expect(jobPhase(failedAfterBlocked)).toBe('Failed')
     expect(jobConditionMessage(failedAfterBlocked)).toBe('Job was active longer than specified deadline')
+    expect(jobPhase({ ...blocked, status: { active: 1, conditions: [...blocked.status.conditions, { type: 'FailureTarget', status: 'True' }] } })).toBe('Running')
+    expect(jobPhase({ ...blocked, status: { active: 1, conditions: [...blocked.status.conditions, { type: 'SuccessCriteriaMet', status: 'True' }] } })).toBe('Running')
+    expect(jobPhase({ ...blocked, metadata: { deletionTimestamp: '2026-12-16T10:00:00Z' }, status: { active: 1, conditions: blocked.status.conditions } })).toBe('Running')
   })
 })

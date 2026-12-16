@@ -319,8 +319,30 @@ func TestJobRunInfoSchedulingBlocked(t *testing.T) {
 		},
 	}
 	run := jobRunInfo(job)
-	if run.Phase != "Scheduling blocked" || !run.Active || run.FinishedAt != "" || run.Message != `Workload "train" not found` {
+	if run.Phase != "Scheduling blocked" || run.Active || run.FinishedAt != "" || run.Message != `Workload "train" not found` {
 		t.Fatalf("unexpected SchedulingBlocked run: %#v", run)
+	}
+	// Finalizing and deleting Jobs stop updating SchedulingBlocked, so they must not report blocked.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*batchv1.Job)
+	}{
+		{"FailureTarget", func(j *batchv1.Job) {
+			j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue})
+		}},
+		{"SuccessCriteriaMet", func(j *batchv1.Job) {
+			j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue})
+		}},
+		{"Deleting", func(j *batchv1.Job) {
+			now := metav1.Now()
+			j.DeletionTimestamp = &now
+		}},
+	} {
+		j := job.DeepCopy()
+		tc.mutate(j)
+		if got := jobRunInfo(j); got.Phase == "Scheduling blocked" {
+			t.Fatalf("%s Job should not report Scheduling blocked: %#v", tc.name, got)
+		}
 	}
 }
 

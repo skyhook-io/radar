@@ -945,34 +945,8 @@ export function NodeRenderer({
       ) : isCordoned && quarantinedByNVSentinel ? (
         <AlertBanner
           variant="warning"
-          title={drainInProgressCond ? 'Cordoned by NVSentinel · Draining' : drainedCond ? 'Cordoned by NVSentinel · Drained' : drainFailedCond ? 'Cordoned by NVSentinel · Drain did not finish' : 'Cordoned by NVSentinel'}
-          message={drainInProgressCond
-            ? "New pods won't be scheduled here while a drain is in progress. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
-            : drainedCond
-              ? "New pods won't be scheduled here; the node also reports Drained. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
-              : drainFailedCond
-                ? "New pods won't be scheduled here; kubectl drain also exited with an error. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
-                : "New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."}
-        />
-      ) : isCordoned && drainInProgressCond ? (
-        <AlertBanner
-          variant="warning"
-          title="Draining"
-          message={drainInProgressCond.message
-            ? `${trimTrailingPeriods(drainInProgressCond.message)}. New pods won't be scheduled here while existing pods are evicted.`
-            : "A drain is in progress on this node. New pods won't be scheduled here while existing pods are evicted."}
-        />
-      ) : isCordoned && drainedCond ? (
-        <AlertBanner
-          variant="warning"
-          title="Drained"
-          message="This node was drained and remains cordoned. New pods won't be scheduled here until it is uncordoned."
-        />
-      ) : isCordoned && drainFailedCond ? (
-        <AlertBanner
-          variant="warning"
-          title="Drain did not finish"
-          message="kubectl drain exited with an error. This node remains cordoned and new pods won't be scheduled here; check remaining pods, disruption budgets, and events before retrying or uncordoning."
+          title="Cordoned by NVSentinel"
+          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
         />
       ) : isCordoned ? (
         <AlertBanner
@@ -981,6 +955,37 @@ export function NodeRenderer({
           message="New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."
         />
       ) : null}
+
+      {!lifecycle.removing && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
+        const formatCondTime = (cond: any) =>
+          cond?.lastTransitionTime ? `reported ${formatRelativeAgeTime(cond.lastTransitionTime)}` : 'timestamp not reported'
+        if (drainInProgressCond) {
+          const detail = drainInProgressCond.message ? `${trimTrailingPeriods(drainInProgressCond.message)}. ` : ''
+          return (
+            <AlertBanner
+              variant="info"
+              title="Drain condition reported in progress"
+              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). An interrupted drain can leave this condition set; check remaining pods before assuming eviction is still active.`}
+            />
+          )
+        }
+        if (drainedCond) {
+          return (
+            <AlertBanner
+              variant="info"
+              title="Drain condition reported completed"
+              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; an earlier uncordon outside kubectl can leave Drained=True set.`}
+            />
+          )
+        }
+        return (
+          <AlertBanner
+            variant="warning"
+            title="Last kubectl drain did not finish"
+            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying or uncordoning.`}
+          />
+        )
+      })()}
 
       <Section title="Capacity" icon={HardDrive} defaultExpanded contentClassName="">
         <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-1 @[380px]/node-detail:grid-cols-2 @[720px]/node-detail:grid-cols-4' : 'grid-cols-2')}>

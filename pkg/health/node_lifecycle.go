@@ -101,22 +101,10 @@ type NodeLifecycleState struct {
 func NodeLifecycle(node *corev1.Node, now time.Time) NodeLifecycleState {
 	s := NodeLifecycleState{Label: "Unknown", Level: LevelUnknown}
 	var ready *corev1.NodeCondition
-	var drainInProgress, drained bool
 	for i := range node.Status.Conditions {
-		c := &node.Status.Conditions[i]
-		switch c.Type {
-		case corev1.NodeReady:
-			if ready == nil {
-				ready = c
-			}
-		case corev1.NodeDrainInProgress:
-			if c.Status == corev1.ConditionTrue {
-				drainInProgress = true
-			}
-		case corev1.NodeDrained:
-			if c.Status == corev1.ConditionTrue {
-				drained = true
-			}
+		if node.Status.Conditions[i].Type == corev1.NodeReady {
+			ready = &node.Status.Conditions[i]
+			break
 		}
 	}
 	validTime := func(t time.Time) time.Time {
@@ -185,11 +173,7 @@ func NodeLifecycle(node *corev1.Node, now time.Time) NodeLifecycleState {
 		s.Label, s.Level = "NotReady", LevelUnhealthy
 	} else if ready != nil && ready.Status == corev1.ConditionTrue {
 		s.Label, s.Level = "Ready", LevelHealthy
-		if node.Spec.Unschedulable && drainInProgress {
-			s.Label, s.Level = "Draining", LevelDegraded
-		} else if node.Spec.Unschedulable && drained {
-			s.Label, s.Level = "Drained", LevelDegraded
-		} else if node.Spec.Unschedulable {
+		if node.Spec.Unschedulable {
 			s.Label, s.Level = "Cordoned", LevelDegraded
 		} else if candidate {
 			s.Label, s.Level = "Scale-down candidate", LevelNeutral

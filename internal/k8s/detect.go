@@ -2727,15 +2727,12 @@ func failedJobCondition(job *batchv1.Job) *batchv1.JobCondition {
 const jobSchedulingDependencyGrace = time.Minute
 
 func schedulingBlockedJobCondition(job *batchv1.Job, now time.Time) *batchv1.JobCondition {
-	if job == nil || (job.Spec.Suspend != nil && *job.Spec.Suspend) {
+	if job == nil || (job.Spec.Suspend != nil && *job.Spec.Suspend) || health.JobHasTerminalState(job) {
 		return nil
 	}
 	var blocked *batchv1.JobCondition
 	for i := range job.Status.Conditions {
 		cond := &job.Status.Conditions[i]
-		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-			return nil
-		}
 		if cond.Type == health.JobConditionSchedulingBlocked && cond.Status == corev1.ConditionTrue {
 			blocked = cond
 		}

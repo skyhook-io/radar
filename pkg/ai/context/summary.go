@@ -475,7 +475,7 @@ func summarizeJob(job *batchv1.Job) *ResourceSummary {
 			s.Status = "Suspended"
 		}
 	}
-	if !terminal && s.Status != "Suspended" {
+	if !terminal && s.Status != "Suspended" && !health.JobHasTerminalState(job) {
 		for _, c := range job.Status.Conditions {
 			if c.Type == health.JobConditionSchedulingBlocked && c.Status == corev1.ConditionTrue {
 				s.Status = "SchedulingBlocked"
