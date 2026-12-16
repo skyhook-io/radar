@@ -711,11 +711,15 @@ export function InvestigationView({
             updateTurns((prev) => [
               ...prev,
               {
-                // The initial run time is available even on an older host. A
-                // follow-up must never inherit the original investigation age.
+                // On Hub streams without event times, updatedAt records the
+                // claim of the running turn. Local runs update it per event.
                 startedAtMs:
                   eventTime ??
-                  (!prev.length ? Date.parse(run.createdAt) : undefined),
+                  (!prev.length
+                    ? Date.parse(run.createdAt)
+                    : run.agent === "hub" && run.status === "running"
+                      ? Date.parse(run.updatedAt)
+                      : undefined),
                 question: ev.question,
                 actor: ev.actor,
                 explainAssessment: ev.explainAssessment,
@@ -834,6 +838,27 @@ export function InvestigationView({
             // Anchor both clocks to the server, even if this device is ahead.
             if (Number.isFinite(recordedAt))
               serverOffsetMs.current = recordedAt - Date.now();
+            // A crashed writer can leave an unfinished transcript even after
+            // the server has marked the run failed. A newer turn always wins
+            // over a stale run summary fetched before the stream opened.
+            if (
+              run.status === "error" &&
+              replayTurnsRef.current.at(-1)?.status === "running" &&
+              lastProgressAt.current !== undefined &&
+              lastProgressAt.current < Date.parse(run.updatedAt)
+            ) {
+              streamInFlightRef.current = false;
+              updateLast((turn) =>
+                investigationTurnWithTerminalEvent(
+                  turn,
+                  {
+                    type: "error",
+                    error: "The investigation ended without a saved result.",
+                  },
+                  false,
+                ),
+              );
+            }
             turnsRef.current = replayTurnsRef.current;
             setTurns(replayTurnsRef.current);
             if (!paneSelectionTouchedRef.current) {
@@ -1883,15 +1908,16 @@ export function InvestigationView({
     turnRunning && lastProgressAt.current
       ? Math.max(0, now - lastProgressAt.current)
       : 0;
-  const calls = lastTurn?.timeline.filter((item) => item.kind === "tool") ?? [];
-  const latestItem = lastTurn?.timeline.at(-1);
+  const calls = turnRunning
+    ? lastTurn.timeline.filter((item) => item.kind === "tool")
+    : [];
   const investigatingLabel = investigationRunningLabel({
     lastTool:
       calls
         .slice()
         .reverse()
-        .find((call) => call.status === "running") ??
-      (latestItem?.kind === "tool" ? latestItem : undefined),
+        .find((call) => call.status === "running") ?? calls.at(-1),
+    reasoning: lastTurn?.timeline.at(-1)?.kind === "thinking",
     calls: calls.length,
     quietFor,
     elapsedSeconds,

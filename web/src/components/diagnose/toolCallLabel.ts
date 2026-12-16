@@ -146,11 +146,13 @@ export function prettyTool(tool: string): string {
 // Silence is not evidence that the model is thinking or that a job failed.
 export function investigationRunningLabel({
   lastTool,
+  reasoning,
   calls,
   quietFor,
   elapsedSeconds,
 }: {
   lastTool?: { tool?: string; status?: string; summary?: string };
+  reasoning?: boolean;
   calls: number;
   quietFor: number;
   elapsedSeconds: number;
@@ -160,7 +162,7 @@ export function investigationRunningLabel({
       ? `No update for ${formatDuration(quietFor, true)}`
       : undefined;
   const current = lastTool?.tool
-    ? lastTool.status === "running" || quietFor < 8000
+    ? lastTool.status === "running" || (!reasoning && quietFor < 8000)
       ? describeToolCall(lastTool.tool, lastTool.summary)
       : "Waiting for an update"
     : "Investigating";

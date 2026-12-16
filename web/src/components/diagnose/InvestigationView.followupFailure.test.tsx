@@ -126,6 +126,73 @@ it("does not give back a follow-up when the network failed, since the server may
   expect(box.value).toBe("");
 });
 
+async function mountStream(run: typeof EXAMPLE_INVESTIGATION_RUN) {
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <InvestigationView run={run} agentLabel="Radar" maximized />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  });
+}
+
+it("closes a replay that the server marked failed without an error frame, but respects a newer turn", async () => {
+  await mountStream({
+    ...EXAMPLE_INVESTIGATION_RUN,
+    id: "interrupted",
+    status: "error",
+    updatedAt: "2026-12-01T10:30:00Z",
+  });
+  await act(async () => {
+    stream.onReplayStart?.();
+    stream.onEvent({ type: "turn", recordedAt: "2026-12-01T10:00:00Z" });
+    stream.onEvent({
+      type: "replay_complete",
+      recordedAt: "2026-12-01T10:31:00Z",
+    });
+  });
+  expect(container.textContent).toContain(
+    "The investigation ended without a saved result.",
+  );
+  expect(container.textContent).not.toContain("elapsed");
+  await act(async () => {
+    stream.onReplayStart?.();
+    stream.onEvent({
+      type: "turn",
+      recordedAt: "2026-12-01T10:32:00Z",
+      question: "Check again",
+    });
+    stream.onEvent({
+      type: "replay_complete",
+      recordedAt: "2026-12-01T10:32:05Z",
+    });
+  });
+  expect(container.textContent).toContain("5s elapsed");
+});
+
+it("uses the hosted turn claim for a replayed follow-up without event timestamps", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-01T10:30:09Z"));
+  await mountStream({
+    ...EXAMPLE_INVESTIGATION_RUN,
+    id: "hosted",
+    agent: "hub",
+    status: "running",
+    createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T10:30:00Z",
+  });
+  await act(async () => {
+    stream.onReplayStart?.();
+    stream.onEvent({ type: "turn" });
+    stream.onEvent({ type: "done" });
+    stream.onEvent({ type: "turn", question: "Check again" });
+    stream.onEvent({ type: "replay_complete" });
+  });
+  expect(container.textContent).toContain("9s elapsed");
+});
+
 it("keeps the turn and silence clocks through refresh and reconnect, then resets only on new activity", async () => {
   vi.useFakeTimers();
   const at = (seconds: number) =>
@@ -137,20 +204,17 @@ it("keeps the turn and silence clocks through refresh and reconnect, then resets
     createdAt: at(0),
     status: "running" as const,
   };
-  await act(async () => {
-    root.render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <InvestigationView run={run} agentLabel="Radar" maximized />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-  });
+  await mountStream(run);
   const search = { id: "first", tool: "search", status: "done" as const };
   await act(async () => {
     stream.onReplayStart?.();
     stream.onEvent({ type: "turn", recordedAt: at(0) });
-    stream.onEvent({ type: "step", recordedAt: at(10), step: search });
+    stream.onEvent({ type: "step", recordedAt: at(9), step: search });
+    stream.onEvent({
+      type: "thinking",
+      recordedAt: at(10),
+      token: "Checking results.",
+    });
     stream.onEvent({ type: "replay_complete", recordedAt: at(183) });
   });
   expect(container.textContent).toContain("3m 3s elapsed");
