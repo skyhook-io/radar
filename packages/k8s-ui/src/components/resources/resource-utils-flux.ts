@@ -82,6 +82,11 @@ export function getFluxHelmReleaseStatus(hr: any): StatusBadge {
     }
     return { text: 'Failed', color: healthColors.unhealthy, level: 'unhealthy' }
   }
+  // Ready=Unknown is an install or upgrade in flight; Released still describes
+  // the previous revision then, so it only stands in when Ready is absent.
+  if (readyCondition?.status === 'Unknown') {
+    return { text: readyCondition.reason || 'Reconciling', color: healthColors.unknown, level: 'unknown' }
+  }
   if (releasedCondition?.status === 'True') {
     return { text: 'Released', color: healthColors.healthy, level: 'healthy' }
   }

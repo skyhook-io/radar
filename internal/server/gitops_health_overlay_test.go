@@ -15,6 +15,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/argocd"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
@@ -143,6 +144,30 @@ func TestOverlayArgoAPIHealth_AppliesVerdictsAndClearsRadarFill(t *testing.T) {
 	}
 }
 
+// A nested GitOps object's health read from its own CR stays when Argo has no
+// verdict for it; an API verdict still wins.
+func TestOverlayArgoAPIHealth_KeepsNestedObjectsOwnHealth(t *testing.T) {
+	tree := overlayTree(gitopstree.HealthModeAppTree, false)
+	for _, i := range []int{1, 2} {
+		tree.Nodes[i].Health, tree.Nodes[i].HealthSource, tree.Nodes[i].OwnStatus = "Suspended", gitopstree.HealthSourceController, true
+	}
+	app := overlayApp("Degraded")
+	app.SetUID("app-uid")
+	health := &argoapi.ApplicationHealth{UID: "app-uid", Resources: []argoapi.ResourceHealth{
+		{Group: "external-secrets.io", Kind: "ClusterSecretStore", Name: "platform", Health: "Degraded"},
+	}}
+	var calls int
+	if !overlayArgoAPIHealth(context.Background(), tree, app, apiHealthFetch(health, &calls)) {
+		t.Fatal("expected the API answer to be applied")
+	}
+	if n := tree.Nodes[1]; n.Health != "Degraded" || n.HealthSource != gitopstree.HealthSourceControllerAPI {
+		t.Errorf("API verdict must win, got %+v", n)
+	}
+	if n := tree.Nodes[2]; n.Health != "Suspended" || n.HealthSource != gitopstree.HealthSourceController {
+		t.Errorf("own health must stay without an API verdict, got %+v", n)
+	}
+}
+
 // TestOverlayArgoAPIHealth_HealthlessAnswerIsStillArgos: a tree in which
 // Argo has no check for anything is an answer — every node is cleared,
 // including a value the CR still carried from before, and no Radar read
@@ -250,10 +275,6 @@ func TestArgoAPIHealthFailure_SpeaksToTheUser(t *testing.T) {
 }
 
 func TestArgoAPIHealth_SavedSettingsFailureNamesSettings(t *testing.T) {
-	t.Cleanup(func() { connections.RegisterRefresh(nil) })
-	t.Cleanup(func() { argocd.SetConfig("", "", false, true) })
-	argocd.SetConfig("", "", false, true)
-	s := &Server{}
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -264,8 +285,8 @@ func TestArgoAPIHealth_SavedSettingsFailureNamesSettings(t *testing.T) {
 		{"not configured", errors.New("cluster disconnected"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			connections.RegisterRefresh(func(config.Integration) error { return tc.err })
-			health, err := s.argoAPIHealth(context.Background(), "argocd", "web")
+			serverWithTestIntegrations(t, connectionruntime.Settings{ArgoError: tc.err})
+			health, err := argoAPIHealth(context.Background(), currentTestIntegrations(), "argocd", "web")
 			got := ""
 			if err != nil {
 				got = err.Error()
@@ -275,6 +296,10 @@ func TestArgoAPIHealth_SavedSettingsFailureNamesSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+func fetchTestArgoAPIHealth(ctx context.Context, namespace, name string) (*argoapi.ApplicationHealth, error) {
+	return argoAPIHealth(ctx, currentTestIntegrations(), namespace, name)
 }
 
 // hungArgoServer accepts requests and never answers until the test ends.
@@ -287,7 +312,7 @@ func hungArgoServer(t *testing.T) *httptest.Server {
 		}
 	}))
 	t.Cleanup(func() {
-		argocd.SetConfig("", "", false, true) // stop any probe before the server goes
+		currentTestIntegrations().ArgoCD.SetConfig("", "", false, true) // stop any probe before the server goes
 		close(release)
 		srv.Close()
 	})
@@ -297,14 +322,14 @@ func hungArgoServer(t *testing.T) *httptest.Server {
 // While Radar connects to argocd-server the page gets an answer at once:
 // the notice says so, and the page is told to ask again.
 func TestArgoAPIHealth_SaysItIsStillConnecting(t *testing.T) {
-	s := setupArgoCDTest(t)
+	setupArgoCDTest(t)
 	srv := hungArgoServer(t)
-	argocd.SetConfig(srv.URL, "argo-secret", false, true)
+	currentTestIntegrations().ArgoCD.SetConfig(srv.URL, "argo-secret", false, true)
 
 	app := overlayApp("Degraded")
 	tree := overlayTree(gitopstree.HealthModeAppTree, false)
 	start := time.Now()
-	if overlayArgoAPIHealth(context.Background(), tree, app, s.argoAPIHealth) {
+	if overlayArgoAPIHealth(context.Background(), tree, app, fetchTestArgoAPIHealth) {
 		t.Fatal("no answer yet must not count as Argo's answer")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -335,24 +360,24 @@ func TestOverlayArgoAPIHealth_RetryingShowsTheFailureAndAsksAgain(t *testing.T) 
 // connections first answers "connecting", then, once that connect failed,
 // the failure with the page told to keep asking while Radar retries.
 func TestArgoAPIHealth_RetryingAfterAFailedConnect(t *testing.T) {
-	s := setupArgoCDTest(t)
-	argocd.SetConfig("http://127.0.0.1:1", "argo-secret", false, true)
+	setupArgoCDTest(t)
+	currentTestIntegrations().ArgoCD.SetConfig("http://127.0.0.1:1", "argo-secret", false, true)
 	app := overlayApp("Degraded")
 
 	tree := overlayTree(gitopstree.HealthModeAppTree, false)
-	overlayArgoAPIHealth(context.Background(), tree, app, s.argoAPIHealth)
+	overlayArgoAPIHealth(context.Background(), tree, app, fetchTestArgoAPIHealth)
 	if !tree.HealthAPIPending {
 		t.Fatalf("first load: pending %v, error %q; want pending", tree.HealthAPIPending, tree.HealthAPIError)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for argocd.LastProbeError() == nil {
+	for currentTestIntegrations().ArgoCD.LastProbeError() == nil {
 		if time.Now().After(deadline) {
 			t.Fatal("the background connect never failed")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	tree = overlayTree(gitopstree.HealthModeAppTree, false)
-	overlayArgoAPIHealth(context.Background(), tree, app, s.argoAPIHealth)
+	overlayArgoAPIHealth(context.Background(), tree, app, fetchTestArgoAPIHealth)
 	if !tree.HealthAPIRetrying || tree.HealthAPIPending || tree.HealthAPIError != "the server couldn't be reached" {
 		t.Fatalf("after the failure: retrying %v, pending %v, error %q; want retrying with the failure", tree.HealthAPIRetrying, tree.HealthAPIPending, tree.HealthAPIError)
 	}
@@ -378,7 +403,7 @@ func TestOverlayArgoAPIHealth_PendingWithoutConfigurationIsQuiet(t *testing.T) {
 // the shared failure meanwhile, a page served that cached timeout must still
 // be told to ask again, or it would never fetch the recovered health.
 func TestArgoAPIHealth_CachedTimeoutKeepsThePageAsking(t *testing.T) {
-	s := setupArgoCDTest(t)
+	setupArgoCDTest(t)
 	release := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +424,7 @@ func TestArgoAPIHealth_CachedTimeoutKeepsThePageAsking(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() {
-		argocd.SetConfig("", "", false, true)
+		currentTestIntegrations().ArgoCD.SetConfig("", "", false, true)
 		close(release)
 		srv.Close()
 	})
@@ -407,16 +432,16 @@ func TestArgoAPIHealth_CachedTimeoutKeepsThePageAsking(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := s.argoAPIHealth(ctx, "argocd", "slow"); err == nil {
+	if _, err := fetchTestArgoAPIHealth(ctx, "argocd", "slow"); err == nil {
 		t.Fatal("the slow app's read must fail")
 	}
 	// Another app's server answer clears the shared failure flag.
-	_, _ = s.argoAPIHealth(context.Background(), "argocd", "fast")
-	if argocd.Retrying() {
+	_, _ = fetchTestArgoAPIHealth(context.Background(), "argocd", "fast")
+	if currentTestIntegrations().ArgoCD.Retrying() {
 		t.Fatal("setup: another app's answer should have cleared the shared failure")
 	}
 
-	_, err := s.argoAPIHealth(context.Background(), "argocd", "slow")
+	_, err := fetchTestArgoAPIHealth(context.Background(), "argocd", "slow")
 	var pending *argoHealthPending
 	if !errors.As(err, &pending) || !pending.retrying {
 		t.Fatalf("cached timeout = %v; want the page told to ask again", err)

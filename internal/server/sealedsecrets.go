@@ -361,13 +361,14 @@ func (s *Server) handleSealedSecretsController(w http.ResponseWriter, r *http.Re
 		s.writeError(w, http.StatusBadRequest, "invalid namespace")
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
 	resp := sealedSecretsControllerResponse{ControllerState: "notFound", KeysState: "unknown"}
-	if d := k8s.GetResourceDiscovery(); d != nil {
+	if d := conn.Discovery(); d != nil {
 		_, resp.Installed = d.GetGVRWithGroup("SealedSecret", "bitnami.com")
 	}
 	if !resp.Installed {

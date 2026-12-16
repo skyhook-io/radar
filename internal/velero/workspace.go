@@ -33,6 +33,27 @@ const (
 
 var groups = []string{domain.Group}
 
+// RunKind identifies a Velero Backup or Restore run kind that exposes run artifacts.
+type RunKind struct {
+	Resource string
+	Kind     string
+}
+
+var (
+	runKinds         = []RunKind{{Resource: "backups", Kind: "Backup"}, {Resource: "restores", Kind: "Restore"}}
+	runArtifactVerbs = []string{"messages", "contents", "log", "volumes"}
+)
+
+// RunKinds returns the Velero run kinds that expose run artifacts.
+func RunKinds() []RunKind {
+	return append([]RunKind(nil), runKinds...)
+}
+
+// RunArtifactVerbs returns the Velero DownloadRequest-backed artifact verbs.
+func RunArtifactVerbs() []string {
+	return append([]string(nil), runArtifactVerbs...)
+}
+
 // WorkspaceKinds are the Velero kinds the views read.
 func WorkspaceKinds() []integration.WorkspaceKind {
 	return append([]integration.WorkspaceKind(nil), workspaceKinds...)

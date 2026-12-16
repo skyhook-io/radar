@@ -21,12 +21,16 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // A release a Flux HelmRelease owns is refused for every write, before Helm
 // runs, including when the controller reference is hidden.
 func TestManageHelmRefusesFluxManagedRelease(t *testing.T) {
+	helm.Initialize(nil)
+	t.Cleanup(helm.ResetTestClient)
 	setupFakeCacheForFilterTests(t)
 	gvr := schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
 	owner := &unstructured.Unstructured{Object: map[string]any{
@@ -82,11 +86,11 @@ func TestManageHelmRefusesFluxManagedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldClient, oldConfig, oldStatus := k8s.SetTestClient(client), k8s.SetTestConfig(cfg), k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
 	defer func() {
 		k8s.SetTestClient(oldClient)
 		k8s.SetTestConfig(oldConfig)
-		k8s.SetConnectionStatus(oldStatus)
+		k8s.PublishTestConnectionStatus(oldStatus)
 	}()
 
 	for _, caller := range []struct {
@@ -98,6 +102,7 @@ func TestManageHelmRefusesFluxManagedRelease(t *testing.T) {
 		{"admin", nil, true},
 	} {
 		ctx := withTestUserPerms(t, "helm-mcp-flux-"+caller.name, nil, caller.namespaces)
+		k8s.PermissionCacheFor(k8s.CaptureConnection(ctx), getPermCache()).Set("helm-mcp-flux-"+caller.name, nil, &pkgauth.UserPermissions{AllowedNamespaces: caller.namespaces})
 		for _, in := range []manageHelmInput{
 			{Action: "upgrade", Namespace: "team-a", Name: "demo", Values: map[string]any{"replicas": 2}},
 			{Action: "upgrade", Namespace: "team-a", Name: "demo", Values: map[string]any{"replicas": 2}, DryRun: true},

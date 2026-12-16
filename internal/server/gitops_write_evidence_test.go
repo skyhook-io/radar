@@ -495,7 +495,7 @@ func TestWriteEvidenceControllerOwnerAndMetadataOwner(t *testing.T) {
 	controller := true
 	target.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "pg", Controller: &controller}})
 	target.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": "argocd_api:apps/Deployment:prod/api"})
-	owner := resolveWriteEvidenceOwner(gitOpsWriteEvidenceRequest{writeEvidenceRef: deploymentRef}, target)
+	owner := resolveWriteEvidenceOwner(k8s.ServedGVR, gitOpsWriteEvidenceRequest{writeEvidenceRef: deploymentRef}, target)
 	if owner == nil || owner.Kind != "Application" || owner.Name != "api" || owner.Namespace != "argocd" {
 		t.Fatalf("owner from tracking metadata: %+v", owner)
 	}
@@ -734,5 +734,48 @@ func TestGitOpsWriteEvidenceUsesServerManager(t *testing.T) {
 				t.Fatalf("manager state = %s", resp.Manager.State)
 			}
 		})
+	}
+}
+
+func TestWriteEvidenceFluxPluralOwnerPolicy(t *testing.T) {
+	ksOwner := &topology.ResourceRef{Kind: "kustomizations", Group: "kustomize.toolkit.fluxcd.io", Namespace: "flux-system", Name: "apps"}
+	if _, ok := gitOpsOwnerGVR(nil, ksOwner); !ok {
+		t.Fatal("gitOpsOwnerGVR rejected plural kustomizations")
+	}
+	ksObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+		"kind":       "Kustomization",
+		"metadata":   map[string]any{"namespace": "flux-system", "name": "apps"},
+		"spec":       map[string]any{"prune": true, "suspend": false, "interval": "5m"},
+	}}
+	ksResp := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas"}, ksOwner, ksObj, nil)
+	if ksResp.Policy == nil || ksResp.Policy.Tool != "fluxcd" ||
+		ksResp.Policy.Auto == nil || !*ksResp.Policy.Auto ||
+		ksResp.Policy.SelfHeal == nil || !*ksResp.Policy.SelfHeal ||
+		ksResp.Policy.Prune == nil || !*ksResp.Policy.Prune ||
+		ksResp.Policy.Suspended == nil || *ksResp.Policy.Suspended ||
+		ksResp.Policy.Interval != "5m" {
+		t.Fatalf("plural kustomizations policy = %+v", ksResp.Policy)
+	}
+
+	hrOwner := &topology.ResourceRef{Kind: "helmreleases", Group: "helm.toolkit.fluxcd.io", Namespace: "flux-system", Name: "api"}
+	if _, ok := gitOpsOwnerGVR(nil, hrOwner); !ok {
+		t.Fatal("gitOpsOwnerGVR rejected plural helmreleases")
+	}
+	hrObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "helm.toolkit.fluxcd.io/v2",
+		"kind":       "HelmRelease",
+		"metadata":   map[string]any{"namespace": "flux-system", "name": "api"},
+		"spec":       map[string]any{"suspend": false, "interval": "10m", "driftDetection": map[string]any{"mode": "enabled"}},
+	}}
+	hrResp := buildGitOpsWriteEvidence(evidenceTarget(t, nil, nil), deploymentRef, []string{"spec.replicas"}, hrOwner, hrObj, nil)
+	if hrResp.Policy == nil || hrResp.Policy.Tool != "fluxcd" ||
+		hrResp.Policy.Auto == nil || !*hrResp.Policy.Auto ||
+		hrResp.Policy.SelfHeal == nil || !*hrResp.Policy.SelfHeal ||
+		hrResp.Policy.Prune != nil ||
+		hrResp.Policy.Suspended == nil || *hrResp.Policy.Suspended ||
+		hrResp.Policy.DriftDetection != "enabled" ||
+		hrResp.Policy.Interval != "10m" {
+		t.Fatalf("plural helmreleases policy = %+v", hrResp.Policy)
 	}
 }

@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { Virtuoso } from 'react-virtuoso'
-import type { TrafficFlow, TrafficEndpoint } from '../../types'
+import type { TrafficFlow, TrafficEndpoint, TrafficPolicyRef } from '../../types'
 import { clsx } from 'clsx'
 import { dedupeHTTPPairs } from './trafficFilters'
 import { ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react'
@@ -8,7 +8,7 @@ import { SEVERITY_BADGE, SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-co
 import { pluralize, StatusDot } from '@skyhook-io/k8s-ui'
 import type { StatusTone } from '@skyhook-io/k8s-ui'
 import { useFlowSearch } from './TrafficFlowListContext'
-import { isPolicyDropReason, protocolLabel } from './trafficFilters'
+import { isPolicyDropReason, portLabel, protocolLabel } from './trafficFilters'
 import { useQuery } from '@tanstack/react-query'
 import { fetchJSON } from '../../api/client'
 import { Tooltip } from '../ui/Tooltip'
@@ -49,6 +49,10 @@ const VERDICT_BADGE: Record<string, string> = {
   error: SEVERITY_BADGE.warning,
 }
 
+// Literal class names, so Tailwind's scanner finds them.
+const GRID_WITH_L7 = 'grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem]'
+const GRID_WITHOUT_L7 = 'grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_5.5rem]'
+
 type SortField = 'time' | 'latency' | 'status' | 'method' | 'source' | 'destination'
 type SortDir = 'asc' | 'desc'
 
@@ -74,6 +78,10 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
   }
 
   const deduped = useMemo(() => dedupeHTTPPairs(flows, responsesCallerOriented), [flows, responsesCallerOriented])
+  // Status and Latency hold only HTTP and DNS figures. Without any, every cell
+  // would be a dash, so the columns go.
+  const showL7Columns = useMemo(() => flows.some(f => f.l7Protocol), [flows])
+  const gridCols = showL7Columns ? GRID_WITH_L7 : GRID_WITHOUT_L7
 
   const filtered = useMemo(() => {
     if (!search) return deduped
@@ -119,13 +127,13 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
   return (
     <div className="absolute inset-0 flex flex-col">
       {/* Table header */}
-      <div className="grid grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem] items-center gap-x-3 px-3 py-1 border-b border-theme-border text-[10px] text-theme-text-tertiary uppercase tracking-wider font-medium">
+      <div className={clsx('grid items-center gap-x-3 px-3 py-1 border-b border-theme-border text-[10px] text-theme-text-tertiary uppercase tracking-wider font-medium', gridCols)}>
         <SortHeader field="time" label="Time" />
         <SortHeader field="source" label="Source" />
         <SortHeader field="destination" label="Destination" />
         <span>Request</span>
-        <SortHeader field="status" label="Status" className="justify-end" />
-        <SortHeader field="latency" label="Latency" className="justify-end" />
+        {showL7Columns && <SortHeader field="status" label="Status" className="justify-end" />}
+        {showL7Columns && <SortHeader field="latency" label="Latency" className="justify-end" />}
         <span className="text-right">Verdict</span>
       </div>
 
@@ -151,7 +159,8 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                 <button
                   onClick={() => setExpandedIdx(isExpanded ? null : i)}
                   className={clsx(
-                    'w-full grid grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem] items-center gap-x-3 px-3 py-1.5 text-xs text-left hover:bg-theme-hover transition-colors border-b border-theme-border/50',
+                    'w-full grid items-center gap-x-3 px-3 py-1.5 text-xs text-left hover:bg-theme-hover transition-colors border-b border-theme-border/50',
+                    gridCols,
                     isExpanded && 'bg-theme-elevated',
                     flow.verdict === 'dropped' && 'bg-red-500/5',
                     flow.httpStatus && flow.httpStatus >= 500 && 'bg-red-500/5',
@@ -208,21 +217,21 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                       </>
                     )}
                     {!isHTTP && !isDNS && (
-                      <span className="text-theme-text-tertiary uppercase">{flow.port ? `${flow.protocol}:${flow.port}` : flow.protocol}</span>
+                      <span className="text-theme-text-tertiary"><span className="uppercase">{flow.protocol}</span>{portLabel(flow.port, flow.portSource) && `:${portLabel(flow.port, flow.portSource)}`}</span>
                     )}
                   </div>
 
                   {/* Status */}
-                  <span className={clsx('text-right tabular-nums font-medium whitespace-nowrap',
+                  {showL7Columns && <span className={clsx('text-right tabular-nums font-medium whitespace-nowrap',
                     isHTTP && flow.httpStatus ? statusColor(flow.httpStatus) : 'text-theme-text-tertiary'
                   )}>
                     {isHTTP && flow.httpStatus ? flow.httpStatus : isDNS && flow.dnsRCode != null ? (DNS_RCODES[flow.dnsRCode] ?? flow.dnsRCode) : '—'}
-                  </span>
+                  </span>}
 
                   {/* Latency */}
-                  <span className="text-right tabular-nums text-theme-text-secondary whitespace-nowrap">
+                  {showL7Columns && <span className="text-right tabular-nums text-theme-text-secondary whitespace-nowrap">
                     {flow.latencyNs && flow.latencyNs > 0 ? formatLatency(flow.latencyNs) : '—'}
-                  </span>
+                  </span>}
 
                   {/* Verdict: sources that only observe traffic (Beyla) report none */}
                   {flow.verdict ? (
@@ -255,10 +264,10 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                         <span className="text-theme-text-primary">{protocolLabel(flow.l7Protocol, flow.protocol)}</span>
                         {flow.httpProtocol && <span className="text-theme-text-tertiary"> ({flow.httpProtocol})</span>}
                       </div>
-                      {flow.port !== 0 && (
+                      {portLabel(flow.port, flow.portSource) && (
                         <div>
                           <span className="text-theme-text-tertiary">Port: </span>
-                          <span className="text-theme-text-primary">{flow.port}</span>
+                          <span className="text-theme-text-primary">{portLabel(flow.port, flow.portSource)}</span>
                         </div>
                       )}
                       {flow.trafficDirection && (
@@ -410,8 +419,12 @@ function endpointNote(ep: TrafficEndpoint): string {
   return ep.ip ? 'not identified' : ''
 }
 
-function policyRef(p: { kind: string; namespace?: string; name: string }): string {
-  return p.namespace ? `${p.namespace}/${p.name}` : p.name
+/** Kind and name as the reader would look the policy up. Calico's own
+ *  NetworkPolicy shares its kind with the Kubernetes one, so it is named. */
+function policyLabel(p: TrafficPolicyRef): string {
+  const kind = p.group === 'projectcalico.org' && p.kind === 'NetworkPolicy' ? 'Calico NetworkPolicy' : p.kind
+  const name = p.namespace ? `${p.namespace}/${p.name}` : p.name
+  return `${kind} ${name}${p.tierDefault ? " (no rule matched; its tier's default deny)" : ''}`
 }
 
 function PolicyCorrelation({ flow }: { flow: TrafficFlow }) {
@@ -440,7 +453,7 @@ function PolicyCorrelation({ flow }: { flow: TrafficFlow }) {
       if (src?.name) params.set('sourcePodName', src.name)
       if (src?.kind) params.set('sourceKind', src.kind)
       if (src?.ip) params.set('sourceIP', src.ip)
-      if (flow.port) params.set('port', String(flow.port))
+      if (flow.port && !flow.portSource) params.set('port', String(flow.port))
       if (flow.protocol) params.set('protocol', flow.protocol)
       return fetchJSON(`/network-policies/evaluate?${params}`)
     },
@@ -475,12 +488,12 @@ function PolicyCorrelation({ flow }: { flow: TrafficFlow }) {
   // allow on a dropped flow — at another layer (L3 allowed, then dropped at
   // L7) or at the other end — and that is not why the packet was dropped.
   const attribution = hubbleDenied.length > 0
-    ? { text: `Blocked by ${hubbleDenied.map((p) => `${p.kind} ${policyRef(p)}`).join(', ')}`, tone: 'unhealthy' as StatusTone }
+    ? { text: `Blocked by ${hubbleDenied.map(policyLabel).join(', ')}`, tone: 'unhealthy' as StatusTone }
     : withheld > 0
       ? { text: `Blocked by ${withheld === 1 ? 'a policy' : `${withheld} policies`} you don't have permission to read`, tone: 'unhealthy' as StatusTone }
       : null
   const alsoAllowed = hubbleAllowed.length > 0
-    ? `The plugin also recorded ${hubbleAllowed.map((p) => `${p.kind} ${policyRef(p)}`).join(', ')} allowing this flow at another layer or at the other end — not the reason for the drop.`
+    ? `The plugin also recorded ${hubbleAllowed.map(policyLabel).join(', ')} allowing this flow at another layer or at the other end. That is not the reason for the drop.`
     : ''
 
   if (!canQuery && !attribution) {

@@ -5,6 +5,8 @@
 export { IssueRow, IssuesView, issueRowKey } from './IssuesView';
 export type { IssueDiagnosisSource, IssueRowProps, IssueRowSlotContext, IssuesViewProps } from './IssuesView';
 export { ResourceIssuesSection } from './ResourceIssuesSection';
+export { SchedulingBlockerRow } from './SchedulingBlockerRow';
+export type { SchedulingBlockerSummary } from './types';
 export { issueFirstSeenTitle, issueResourceCreatedTitle, issueTiming, issueTimingForDisplay } from './issue-timing';
 export type { IssueTimingDisplay, IssueTimingDisplayKind } from './issue-timing';
 export {
@@ -18,7 +20,7 @@ export {
   compareIssues,
   issueOccurrence,
 } from './types';
-export type { Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
+export type { Issue, IssueConditionalCleanup, IssueFinalizerRemoval, IssueReviewedAction, IssueSeverity, IssueAffected, IssueResourceRef, IssueDiagnosticContext, IssueDiagnosticFact, IssueDiagnosticConfidence, IssueDiagnosticIssueRef, IssueDiagnosticRole, IssueIncidentParent, IssueChangeContext, IssueChangeCorrelation, IssueCorrelationUnknown, IssueCorrelationUnknownReason, IssueNoRecentChanges, IssueRecentChange, IssueRecentChangeField, IssueRowChange, IssueRunningPreviousValue, IssueWithheld } from './types';
 export {
   ISSUE_SEVERITY_LABEL,
   ISSUE_SEVERITY_BADGE_CLASS,
@@ -33,3 +35,6 @@ export {
 export { IssueRecentChanges, groupRecentChanges, recentChangesAnchor, recentChangeTimelineTarget } from './IssueRecentChanges';
 export type { IssueExpansion, IssueRecentChangesState, IssueTimelineEventTarget, IssueTimelineLinks } from './IssueRecentChanges';
 export { changeVerb, rowChangeVerb } from './change-verb';
+export { AppIssueList } from './AppIssueList';
+export { buildIssueAppIndex } from './issue-app-index';
+export type { IssueAppInventoryRow } from './issue-app-index';

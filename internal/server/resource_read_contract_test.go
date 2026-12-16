@@ -133,7 +133,7 @@ func TestResourceListScopeProvenance(t *testing.T) {
 	)
 	useTestResourceCache(t, client)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("scoped", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	env.srv.seedUserPerms("scoped", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	decode := func(resp *http.Response) testResourceListEnvelope {
 		t.Helper()
 		var body testResourceListEnvelope
@@ -183,7 +183,7 @@ func TestResourceGetDenialsAreCoded(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("get", "", "secrets", "alpha", false)
-	env.srv.permCache.Set("scoped", nil, perms)
+	env.srv.seedUserPerms("scoped", nil, perms)
 	for _, tc := range []struct {
 		path   string
 		status int
@@ -222,7 +222,7 @@ func TestAIListRefusesWhatABareArrayCantQualify(t *testing.T) {
 	client := fake.NewClientset(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "alpha", Name: "a"}})
 	useTestResourceCache(t, client)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("scoped", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	env.srv.seedUserPerms("scoped", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	resp := env.authGet(t, "/api/ai/resources/services?namespaces=alpha,hidden", "scoped", "")
 	defer resp.Body.Close()
 	assertResourceReadError(t, resp, http.StatusForbidden, "user_namespace_not_visible")
@@ -266,7 +266,7 @@ func TestAIGetReadsSyncedNamespaceWhileNeighborLoads(t *testing.T) {
 func TestTypedFailureRetainsNarrowedCollection(t *testing.T) {
 	useLoadingConfigMaps(t)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"gamma", "outside"}})
+	env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"gamma", "outside"}})
 	resp := env.authGet(t, "/api/resources/configmaps", "reader", "")
 	defer resp.Body.Close()
 	var body resourceapi.ReadError

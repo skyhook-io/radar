@@ -653,6 +653,20 @@ func TestResolveViewScopePinnedTimesDoNotShareDecisions(t *testing.T) {
 	}
 }
 
+func TestRecoveryScopeUsesExactRecentEvaluationTime(t *testing.T) {
+	store := &viewScopeStore{answer: func(string) []byte { return attributionEvidence([]prom.Series{viewRow(cpuMetric.Name, nil)}, "") }}
+	c := newViewScopeClient(t, store)
+	for _, at := range []time.Time{time.Now().Add(-35 * time.Second), time.Now().Add(-30 * time.Second)} {
+		req := ViewScopeRequest{View: "deployment_http_recovery", Metrics: []ViewMetric{cpuMetric}, Span: 5 * time.Minute, At: at}
+		if _, err := c.resolveViewScope(context.Background(), req, nil, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := store.count(); got != 2 {
+		t.Fatalf("expected distinct evidence for each endpoint, got %d queries", got)
+	}
+}
+
 func TestResolveViewScopeSupersededConnectionIsUnknown(t *testing.T) {
 	release := make(chan struct{})
 	store := &viewScopeStore{answer: func(string) []byte {

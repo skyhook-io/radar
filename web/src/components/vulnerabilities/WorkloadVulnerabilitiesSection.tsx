@@ -7,6 +7,7 @@ import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
 import { useAPIResources } from '../../api/apiResources'
 import { useRadarFeature } from '../../api/client'
 import { hasVulnerabilityReports, useVulnerabilities, workloadParam } from '../../api/vulnerabilities'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { ClearedCount, FixVersion, ImageName, SeverityCounts } from './parts'
 
 interface Props {
@@ -18,9 +19,10 @@ interface Props {
 export function WorkloadVulnerabilitiesSection({ kind, namespace, name }: Props) {
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const checksDisabled = useIsFeatureDisabled('checks')
   const { data: resources } = useAPIResources()
   const { support } = useRadarFeature('vulnerabilities')
-  const available = hasVulnerabilityReports(resources) && support !== 'unsupported'
+  const available = !checksDisabled && hasVulnerabilityReports(resources) && support !== 'unsupported'
   const workload = { kind, namespace, name }
   const { data } = useVulnerabilities({ view: 'image', workload }, available && !!namespace && !!name)
   const images = data?.images ?? []

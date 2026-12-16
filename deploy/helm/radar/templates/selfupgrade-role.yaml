@@ -1,4 +1,5 @@
-{{- if .Values.rbac.selfUpgrade -}}
+{{- if not .Values.rbacOnly }}
+{{- if and .Values.rbac.create .Values.rbac.selfUpgrade (not .Values.disableSelfUpgrade) -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -14,4 +15,5 @@ rules:
     resources: ["deployments"]
     resourceNames: ["{{ include "radar.fullname" . }}"]
     verbs: ["get", "patch"]
+{{- end }}
 {{- end }}

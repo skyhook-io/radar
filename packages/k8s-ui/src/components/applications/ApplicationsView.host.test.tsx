@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 //
-// Hosts can add an action next to an app and move selected apps to the top.
+// Hosts can add an action next to an app, a control before the search box, and move
+// selected apps to the top.
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
-import { buildSingleAppEntry, type AppRow } from '../../utils/applications'
+import { buildSingleAppEntry, type AppEntry, type AppRow } from '../../utils/applications'
 import { ApplicationsView } from './ApplicationsView'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
-const app = (name: string, identityKey?: string): AppRow => ({
+const app = (name: string, identityKey?: string) => buildSingleAppEntry({
   key: `shop/${name}`,
   name,
   namespace: 'shop',
@@ -20,14 +21,14 @@ const app = (name: string, identityKey?: string): AppRow => ({
 })
 
 let root: Root | undefined
-function show(rows: AppRow[], props: Partial<Parameters<typeof ApplicationsView>[0]> = {}) {
+function show(entries: AppEntry[], props: Partial<Parameters<typeof ApplicationsView>[0]> = {}) {
   const onSelect = vi.fn()
   const host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
   act(() => root!.render(
     <KeyboardShortcutProvider>
-      <ApplicationsView entries={rows.map((row) => buildSingleAppEntry(row))} variant="single" onSelect={onSelect} {...props} />
+      <ApplicationsView entries={entries} variant="single" onSelect={onSelect} {...props} />
     </KeyboardShortcutProvider>,
   ))
   return { host, onSelect }
@@ -37,7 +38,7 @@ const star = (onPress: (name: string) => void = () => {}) => (entry: { row: AppR
     star
   </button>
 )
-const rowOf = (host: Element, name: string) => [...host.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.includes(name)) as HTMLElement
+const rowOf = (host: Element, name: string) => [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')].find((tr) => tr.textContent?.includes(name))!
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
@@ -131,6 +132,29 @@ describe('ApplicationsView renderRowLeading', () => {
   })
 })
 
+describe('ApplicationsView provenance', () => {
+  it('badges a folded family only when every member is managed, and each expanded member by its own source', () => {
+    const { host } = show([
+      { ...app('billing-dev', 'billing'), source: 'skyhook' },
+      { ...app('billing-prod', 'billing'), source: 'skyhook' },
+      { ...app('checkout-dev', 'checkout'), source: 'skyhook' },
+      app('checkout-prod', 'checkout'),
+      app('orders-dev', 'orders'),
+      app('orders-prod', 'orders'),
+    ])
+    expect(host.querySelectorAll('tbody tr[aria-expanded="false"]')).toHaveLength(3)
+    expect(rowOf(host, 'billing').cells[0].textContent).toContain('Skyhook')
+    expect(rowOf(host, 'orders').cells[0].textContent).not.toMatch(/Skyhook|ungrouped/i)
+    const mixed = rowOf(host, 'checkout')
+    expect(mixed.cells[0].textContent).not.toMatch(/Skyhook|ungrouped/i)
+    act(() => mixed.click())
+    const instances = [...host.querySelectorAll<HTMLTableRowElement>('tbody tr:not([aria-expanded])')]
+    expect(instances).toHaveLength(2)
+    expect(instances.find((row) => row.textContent?.includes('checkout-dev'))?.cells[0].textContent).toContain('Skyhook')
+    expect(instances.find((row) => row.textContent?.includes('checkout-prod'))?.cells[0].textContent).toContain('ungrouped')
+  })
+})
+
 describe('ApplicationsView pinned section', () => {
   const pinnedSection = { title: 'Following', predicate: (entry: { row: AppRow }) => entry.row.name.startsWith('z') }
 
@@ -164,9 +188,83 @@ describe('ApplicationsView pinned section', () => {
     ])
   })
 
+  it('names the remaining rows with restTitle', () => {
+    const { host } = show([app('alpha'), app('zulu')], { pinnedSection: { ...pinnedSection, restTitle: 'Not following' } })
+    const rows = [...host.querySelectorAll('tbody tr')].map((row) => row.textContent)
+    expect(rows).toEqual(['Following', expect.stringContaining('zulu'), 'Not following', expect.stringContaining('alpha')])
+  })
+
   it('omits empty sections', () => {
     const { host } = show([app('alpha')], { pinnedSection })
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
     expect(host.querySelector('tbody')?.textContent).toContain('alpha')
+  })
+})
+
+describe('ApplicationsView toolbarLeading', () => {
+  it('keeps focus in a field while the user types j or presses an arrow', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: (
+        <>
+          <input data-testid="field" />
+          <select data-testid="choice"><option>a</option><option>b</option></select>
+        </>
+      ),
+    })
+    for (const id of ['field', 'choice']) {
+      const control = host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+      act(() => control.focus())
+      for (const key of ['j', 'ArrowDown']) {
+        act(() => { control.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+        expect(document.activeElement).toBe(control)
+      }
+    }
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(0)
+  })
+
+  it('lets the search box shrink below its minimum in a narrow pane', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button">Following</button> })
+    expect(host.querySelector('input')!.closest('.relative')!.className).toContain('min-w-[min(12rem,100%)]')
+  })
+
+  const toolbar = (host: Element) => host.querySelector('input[type="text"], input:not([type])')!.closest('div.border-b')!
+
+  it('renders before the search box in the toolbar row', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following">Following</button> })
+    const control = host.querySelector('[data-testid="following"]')!
+    const search = host.querySelector('input')!
+    expect(toolbar(host).contains(control)).toBe(true)
+    expect(control.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('leaves the toolbar as it was when the host passes nothing', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: null })
+    const withNull = toolbar(host).innerHTML
+    act(() => root?.unmount())
+    document.body.innerHTML = ''
+    const { host: plain } = show([app('checkout')])
+    expect(withNull).toBe(toolbar(plain).innerHTML)
+    expect(toolbar(plain).children).toHaveLength(1)
+  })
+
+  it('keeps Enter on the control instead of opening the highlighted row', () => {
+    const pressed = vi.fn()
+    const { host, onSelect } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following" onClick={pressed}>Following</button> })
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })) })
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(1)
+    act(() => { host.querySelector('[data-testid="following"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus on a toolbar button when a modifier key is held with a row-move key', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: <button type="button" data-testid="following">Following</button>,
+    })
+    const btn = host.querySelector<HTMLElement>('[data-testid="following"]')!
+    act(() => btn.focus())
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
   })
 })

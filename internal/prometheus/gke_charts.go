@@ -24,11 +24,9 @@ func (g *gkeMetrics) chart(ctx context.Context, kind, namespace, name string, ca
 		return ChartAnswer{}, errChartQuery{err}
 	}
 	if pods != nil {
-		trimGKEPodHistory(r, pods.Created, category)
+		trimGKEPodHistory(r, pods.Created)
 		if category == prom.CategoryRestarts {
-			if err := g.addYoungPodRestarts(ctx, r, *pods, start, end, step); err != nil {
-				return ChartAnswer{}, errChartQuery{err}
-			}
+			r = normalizeRestartCounterResult(r, pods, start, end, 5*time.Minute)
 		}
 	}
 	if g.owner != nil && g.owner.gkeChartStore() != g {
@@ -37,73 +35,11 @@ func (g *gkeMetrics) chart(ctx context.Context, kind, namespace, name string, ca
 	return ChartAnswer{Result: r, Query: q, Partial: incompleteResult(r)}, nil
 }
 
-// Before a Pod has lived an hour, its current cumulative counter already
-// covers the entire part of the rolling hour during which it existed. Reading
-// the counter avoids mixing in a previous incarnation and losing early crashes.
-func (g *gkeMetrics) addYoungPodRestarts(ctx context.Context, r *prom.QueryResult, scope PodScope, start, end time.Time, step time.Duration) error {
-	young := scope
-	young.CurrentPods = nil
-	first, last := end, start
-	for _, pod := range scope.CurrentPods {
-		created := scope.Created[pod]
-		if !created.IsZero() && created.Before(end) && !created.Add(time.Hour).Before(start) {
-			young.CurrentPods = append(young.CurrentPods, pod)
-			if created.Before(first) {
-				first = created
-			}
-			if until := created.Add(time.Hour); until.After(last) {
-				last = until
-			}
-		}
-	}
-	if len(young.CurrentPods) == 0 {
-		return nil
-	}
-	q := g.chartQuery(scope.Kind, scope.Namespace, scope.Name, gkeRestartsSinceCreation, &young)
-	if len(q) > prom.MaxWorkloadQueryBytes {
-		return prom.ErrWorkloadQueryTooLarge
-	}
-	if first.After(start) {
-		start = start.Add(first.Sub(start).Truncate(step))
-	}
-	if last.Before(end) {
-		end = last
-	}
-	early, err := g.store.QueryRange(ctx, q, start, end, step)
-	if err != nil {
-		return err
-	}
-	r.Annotations.Partial = incompleteResult(r) || incompleteResult(early)
-	byPod := map[string]int{}
-	for i, s := range r.Series {
-		byPod[s.Labels["pod"]] = i
-	}
-	for _, s := range early.Series {
-		created := young.Created[s.Labels["pod"]]
-		if created.IsZero() {
-			continue
-		}
-		points := slices.DeleteFunc(s.DataPoints, func(p prom.DataPoint) bool {
-			return p.Timestamp <= created.Add(time.Minute).Unix() || p.Timestamp > created.Add(time.Hour).Unix()
-		})
-		if len(points) == 0 {
-			continue
-		}
-		if i, ok := byPod[s.Labels["pod"]]; ok {
-			r.Series[i].DataPoints = append(points, r.Series[i].DataPoints...)
-		} else {
-			s.DataPoints = points
-			r.Series = append(r.Series, s)
-		}
-	}
-	return nil
-}
-
 const gkeCurrentPodHistory = "GKE system metrics cover the workload’s current Pods. Samples from before each Pod’s creation and its first five minutes are excluded."
 
 func (g *gkeMetrics) workloadPanel(ctx context.Context, scope PodScope, category prom.MetricCategory, start, end time.Time, step time.Duration) workloadMetricPanel {
 	query := g.chartQuery(scope.Kind, scope.Namespace, scope.Name, category, &scope)
-	panel := queryWorkloadPanel(ctx, gkePodReader{g, scope.Created, category}, query, nil, prom.CategoryUnit(category), start, end, step, true)
+	panel := queryWorkloadPanel(ctx, gkePodReader{g, scope.Created}, query, nil, prom.CategoryUnit(category), start, end, step, true)
 	if panel.State == "available" && len(panel.Series) < scope.CurrentTotal {
 		panel.State = "partial"
 		panel.Reason = fmt.Sprintf("GKE reported %d of %d current Pod names in this time range.", len(panel.Series), scope.CurrentTotal)
@@ -147,11 +83,8 @@ func (g *gkeMetrics) workload(ctx context.Context, scope PodScope, start, end ti
 
 // A range evaluation can carry forward an old gauge or include earlier counter
 // samples. Exclude its entire lookback after a Pod name is reused.
-func trimGKEPodHistory(r *prom.QueryResult, created map[string]time.Time, category prom.MetricCategory) {
+func trimGKEPodHistory(r *prom.QueryResult, created map[string]time.Time) {
 	lookback := 5 * time.Minute
-	if category == prom.CategoryRestarts {
-		lookback = time.Hour
-	}
 	for i, series := range r.Series {
 		at := created[series.Labels["pod"]]
 		if at.IsZero() {
@@ -166,8 +99,7 @@ func trimGKEPodHistory(r *prom.QueryResult, created map[string]time.Time, catego
 
 type gkePodReader struct {
 	*gkeMetrics
-	created  map[string]time.Time
-	category prom.MetricCategory
+	created map[string]time.Time
 }
 
 func (g gkePodReader) QueryRange(ctx context.Context, q string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
@@ -176,7 +108,7 @@ func (g gkePodReader) QueryRange(ctx context.Context, q string, start, end time.
 		return nil, prom.ErrPartialResponse
 	}
 	if err == nil {
-		trimGKEPodHistory(r, g.created, g.category)
+		trimGKEPodHistory(r, g.created)
 	}
 	return r, err
 }

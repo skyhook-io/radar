@@ -270,13 +270,22 @@ type ResourceInfo struct {
 	Name      string `json:"name"`
 }
 
-// GetDiagnosis diagnoses why events for a resource might be missing. `allow`, when
-// non-nil, authorizes each timeline row / drop by (kind, apiVersion, namespace)
-// BEFORE the recommendations are derived from them — so a caller who can't read
-// some of the matched rows gets neither those rows nor tips computed from them.
-// nil `allow` (auth off) returns everything. Rows are also scoped to the active
-// clusterContext (store query + stamped drop provenance).
-func GetDiagnosis(kind, namespace, name, clusterContext string, allow func(kind, apiVersion, namespace string) bool) DiagnoseResponse {
+// DiagnosisFilter authorizes timeline rows and drop records before GetDiagnosis
+// computes recommendations. A nil filter (auth off) returns everything; a
+// non-nil filter fails closed if a callback is omitted (when FilterEvents is
+// nil, Allow is used for timeline rows too).
+type DiagnosisFilter struct {
+	Allow        func(kind, apiVersion, namespace string) bool
+	FilterEvents func([]TimelineEvent) []TimelineEvent
+}
+
+// GetDiagnosis diagnoses why events for a resource might be missing. `filter`,
+// when non-nil, authorizes timeline rows and drops BEFORE recommendations are
+// derived from them — so a caller who can't read some of the matched rows gets
+// neither those rows nor tips computed from them. nil `filter` (auth off)
+// returns everything. Rows are also scoped to the active clusterContext (store
+// query + stamped drop provenance).
+func GetDiagnosis(kind, namespace, name, clusterContext string, filter *DiagnosisFilter) DiagnoseResponse {
 	resp := DiagnoseResponse{
 		Resource: ResourceInfo{
 			Kind:      kind,
@@ -323,26 +332,39 @@ func GetDiagnosis(kind, namespace, name, clusterContext string, allow func(kind,
 	}
 	metrics.mu.RUnlock()
 
-	// Per-kind RBAC: drop rows the caller can't read BEFORE deriving any
-	// recommendation, so tips can't describe a filtered-out event/drop. Drops
-	// carry no apiVersion, so they resolve group-less (a Kind colliding with a
-	// cluster-scoped builtin is the one documented residue).
-	if allow != nil {
-		events := resp.TimelineEvents[:0]
-		for _, e := range resp.TimelineEvents {
-			if allow(e.Kind, e.APIVersion, e.Namespace) {
-				events = append(events, e)
+	// Per-kind and per-reason RBAC: drop rows the caller can't read BEFORE
+	// deriving any recommendation, so tips can't describe a filtered-out
+	// event/drop. Drops carry no apiVersion, so they resolve group-less (a Kind
+	// colliding with a cluster-scoped builtin is the one documented residue).
+	if filter != nil {
+		if filter.FilterEvents != nil {
+			resp.TimelineEvents = filter.FilterEvents(resp.TimelineEvents)
+			if resp.TimelineEvents == nil {
+				resp.TimelineEvents = []TimelineEvent{}
 			}
+		} else if filter.Allow != nil {
+			events := resp.TimelineEvents[:0]
+			for _, e := range resp.TimelineEvents {
+				if filter.Allow(e.Kind, e.APIVersion, e.Namespace) {
+					events = append(events, e)
+				}
+			}
+			resp.TimelineEvents = events
+		} else {
+			resp.TimelineEvents = []TimelineEvent{}
 		}
-		resp.TimelineEvents = events
 
-		drops := resp.DropHistory[:0]
-		for _, d := range resp.DropHistory {
-			if allow(d.Kind, "", d.Namespace) {
-				drops = append(drops, d)
+		if filter.Allow != nil {
+			drops := resp.DropHistory[:0]
+			for _, d := range resp.DropHistory {
+				if filter.Allow(d.Kind, "", d.Namespace) {
+					drops = append(drops, d)
+				}
 			}
+			resp.DropHistory = drops
+		} else {
+			resp.DropHistory = []DropRecord{}
 		}
-		resp.DropHistory = drops
 	}
 
 	// Generate recommendations

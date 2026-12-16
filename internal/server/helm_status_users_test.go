@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 // A release stored in default whose manifest also places a Deployment in the
@@ -69,8 +70,10 @@ metadata:
 	}
 	devA.SetCanI("list", "", "secrets", "", false)
 	admin.SetCanI("list", "", "secrets", "", true)
-	env.srv.permCache.Set("dev-a", nil, devA)
-	env.srv.permCache.Set("admin", nil, admin)
+
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("dev-a", nil, devA)
+
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("admin", nil, admin)
 
 	get := func(t *testing.T, path, user string) string {
 		t.Helper()
@@ -88,7 +91,6 @@ metadata:
 		"/api/helm/releases/default/payments",
 		"/api/helm/releases?namespace=default",
 		"/api/helm/inventory?namespace=default",
-		"/api/dashboard/helm?namespace=default",
 		"/api/packages?namespace=default",
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -106,12 +108,12 @@ metadata:
 		})
 	}
 
-	// The list, detail and Home card say how many objects dev-a's health left
+	// The lists and detail say how many objects dev-a's health left
 	// out; admin's say nothing.
 	for _, path := range []string{
 		"/api/helm/releases/default/payments",
 		"/api/helm/releases?namespace=default",
-		"/api/dashboard/helm?namespace=default",
+		"/api/helm/inventory?namespace=default",
 	} {
 		if body := get(t, path, "dev-a"); !strings.Contains(body, `"statusUnreadCount":1`) {
 			t.Fatalf("%s as dev-a has no not-checked count: %s", path, body)

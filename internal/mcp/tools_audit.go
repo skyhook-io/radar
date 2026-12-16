@@ -53,7 +53,7 @@ func handleGetAudit(ctx context.Context, req *mcp.CallToolRequest, input auditIn
 		return nil, nil, err
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}

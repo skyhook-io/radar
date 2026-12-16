@@ -11,7 +11,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
-// The MCP issues and dashboard tools drop CloudNativePG's expected primary
+// The MCP issues tool and get_cluster_overview drop CloudNativePG's expected primary
 // budget only for a caller who can make each exact read behind it; anyone else
 // gets the same warning as an unrecognised budget, in the list and the counts.
 func TestCNPGPrimaryPDBFollowsTheCallersEvidence(t *testing.T) {
@@ -29,7 +29,7 @@ func TestCNPGPrimaryPDBFollowsTheCallersEvidence(t *testing.T) {
 			perms.SetCanI("list", "", "pods", ns, deny != "pods")
 			perms.SetCanI("list", "", "nodes", "", deny != "nodes")
 			user := "db-reader-" + deny
-			getPermCache().Set(user, nil, perms)
+			seedTestPermCache(user, nil, perms)
 			t.Cleanup(getPermCache().Invalidate)
 			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: user})
 			verified := deny == ""
@@ -54,33 +54,22 @@ func TestCNPGPrimaryPDBFollowsTheCallersEvidence(t *testing.T) {
 				t.Fatalf("restricted caller can tell the budgets apart: %+v vs %+v", got, rows["plain"])
 			}
 
-			result, _, err = handleGetDashboard(ctx, nil, dashboardInput{Namespace: ns})
+			// The overview summarizes the same issues for the same caller.
+			result, _, err = handleGetClusterOverview(ctx, nil, clusterOverviewInput{Namespace: ns})
 			if err != nil {
 				t.Fatal(err)
 			}
-			var dash mcpDashboard
-			if err := json.Unmarshal([]byte(extractText(t, result)), &dash); err != nil {
+			var overview clusterOverview
+			if err := json.Unmarshal([]byte(extractText(t, result)), &overview); err != nil {
 				t.Fatal(err)
 			}
-			pdbs := map[string]mcpProblem{}
-			for _, p := range dash.Problems {
-				if p.Kind == "PodDisruptionBudget" {
-					pdbs[p.Name] = p
+			if overview.Issues.Total != issuesResp.Total {
+				t.Fatalf("overview counts %d issues, issues returned %d", overview.Issues.Total, issuesResp.Total)
+			}
+			for _, h := range overview.Issues.Top {
+				if _, ok := rows[h.Name]; !ok {
+					t.Fatalf("overview names %s, which issues did not return for this caller", h.Name)
 				}
-			}
-			_, onDash := pdbs["pg-primary"]
-			if _, ok := pdbs["plain"]; !ok || onDash == verified {
-				t.Fatalf("dashboard problems=%+v verified=%v", pdbs, verified)
-			}
-			total := 0
-			for _, n := range dash.ProblemsBySeverity {
-				total += n
-			}
-			if dash.TotalProblems != len(dash.Problems) || total != dash.TotalProblems {
-				t.Fatalf("dashboard counts disagree with its list: total=%d bySeverity=%v problems=%d", dash.TotalProblems, dash.ProblemsBySeverity, len(dash.Problems))
-			}
-			if onDash && pdbs["pg-primary"].Message != pdbs["plain"].Message {
-				t.Fatalf("dashboard rows differ: %+v", pdbs)
 			}
 		})
 	}
@@ -103,7 +92,7 @@ func TestCNPGBlockingPDBCopyFollowsTheCallersEvidence(t *testing.T) {
 			perms.SetCanI("list", "", "pods", ns, true)
 			perms.SetCanI("list", "", "nodes", "", deny != "nodes")
 			user := "blocking-reader-" + deny
-			getPermCache().Set(user, nil, perms)
+			seedTestPermCache(user, nil, perms)
 			t.Cleanup(getPermCache().Invalidate)
 			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: user})
 			result, _, err := handleIssuesTool(ctx, nil, issuesInput{Namespace: ns, Kind: "PodDisruptionBudget"})

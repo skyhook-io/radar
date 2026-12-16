@@ -300,7 +300,7 @@ func TestNodeCertificateHistoryUsesSharedStore(t *testing.T) {
 	if err := timeline.GetStore().AppendBatch(t.Context(), []timeline.TimelineEvent{row, other, noise}); err != nil {
 		t.Fatal(err)
 	}
-	history := readNodeCertificateHistory([]*corev1.Node{node})
+	history := readNodeCertificateHistory(Current(), []*corev1.Node{node})
 	if history.unavailable || len(history.rows) != 1 || history.rows[0].ID != row.ID {
 		t.Fatalf("wrong history scope: %+v", history)
 	}
@@ -311,7 +311,7 @@ func TestNodeCertificateHistoryUsesSharedStore(t *testing.T) {
 	// A later recovery can be missing even after the store starts reading again.
 	timeline.CaptureStore().RecordDrop("K8sEvent:Node", "", node.Name, timeline.DropReasonStoreFailed, "create", ActiveClusterContext())
 	t.Cleanup(func() { timeline.GetMetrics().Reset() })
-	history = readNodeCertificateHistory([]*corev1.Node{node})
+	history = readNodeCertificateHistory(Current(), []*corev1.Node{node})
 	got = assessNodeCertificates([]*corev1.Node{node}, nil, history, true, time.Now())
 	if len(got.detections) != 1 || got.detections[0].Severity != "warning" || got.reports[node.Name].State != "unverified" || !got.reports[node.Name].HistoryIncomplete {
 		t.Fatalf("known lost recovery hid uncertainty or asserted current urgency: %+v", got)

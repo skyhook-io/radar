@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +23,12 @@ import (
 	"github.com/skyhook-io/radar/internal/imageutil"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
+
+// selfUpgradeDisabledCode is the error_code of the refusal under
+// --disable-self-upgrade.
+const selfUpgradeDisabledCode = "self_upgrade_disabled"
 
 var radarImageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 
@@ -66,6 +72,22 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The operator's switch wins over RBAC: refuse even when Radar's
+	// ServiceAccount could patch its own Deployment.
+	if k8s.ForceDisableSelfUpgrade {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, selfUpgradeDisabledCode,
+			"Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm.")
+		return
+	}
+
+	// The apply body comes from the Helm release manifest, which Helm keeps
+	// in Secrets that Radar may not read under --secret-access=none.
+	if k8s.ForceDisableSecretCollection {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected),
+			"Radar can't upgrade itself on this cluster, because the upgrade reads Radar's Helm release from Secrets. "+k8s.SecretCollectionDisabledMessage+". Upgrade Radar with helm upgrade instead.")
+		return
+	}
+
 	// Identity ships on every install (read-only self-description needs it), so
 	// its presence no longer implies self-upgrade RBAC. Deliberately NOT gated
 	// on a chart-set marker env: Hub's self-upgrade patches only the container
@@ -104,7 +126,8 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	// The SA has patch rights on its own Deployment; a hub-forwarded user
 	// identity is a Cloud user ID, not a K8s principal, so impersonation
 	// would fail anyway.
-	client := k8s.GetClient()
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	client := k8s.ConnectionFrom(r.Context()).Client()
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "k8s client not available")
 		return
@@ -134,7 +157,7 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	patch, err := selfUpgradeApplyPatch(ns, releaseName, deployment, targetImage)
+	patch, err := selfUpgradeApplyPatch(r.Context(), ns, releaseName, deployment, targetImage)
 	if err != nil {
 		log.Printf("[self-upgrade] failed to build apply patch: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
 		s.writeError(w, http.StatusServiceUnavailable, "helm release manifest not available")
@@ -195,8 +218,8 @@ func selfUpgradeImage(containers []corev1.Container, tag string) (string, error)
 	return "", errors.New("Radar container not found")
 }
 
-func selfUpgradeApplyPatch(namespace, releaseName, deployment, image string) ([]byte, error) {
-	helmClient := helm.GetClient()
+func selfUpgradeApplyPatch(ctx context.Context, namespace, releaseName, deployment, image string) ([]byte, error) {
+	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		return nil, fmt.Errorf("helm client not initialized")
 	}

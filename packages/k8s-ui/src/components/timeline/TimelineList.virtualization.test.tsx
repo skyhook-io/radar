@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TimelineEvent } from '../../types'
 import { TimelineList, type TimelineListProps } from './TimelineList'
@@ -43,10 +42,39 @@ const scrollTo = vi.fn(scrollToImpl)
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  vi.stubGlobal('ResizeObserver', class {
+    private readonly cb: ResizeObserverCallback
+    private readonly mutations = new Map<Element, MutationObserver>()
+    constructor(cb: ResizeObserverCallback) { this.cb = cb }
+    observe(target: Element) {
+      this.unobserve(target)
+      const fire = () => this.cb([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+      fire()
+      const mo = new MutationObserver(fire)
+      mo.observe(target, { childList: true })
+      this.mutations.set(target, mo)
+    }
+    unobserve(target: Element) {
+      this.mutations.get(target)?.disconnect()
+      this.mutations.delete(target)
+    }
+    disconnect() {
+      this.mutations.forEach((mo) => mo.disconnect())
+      this.mutations.clear()
+    }
+  })
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.isConnected ? document.body : null
+  })
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(250)
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(250)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-index') ? 100 : 250
+  })
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(5_000_100)
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 250, height: 250 } as DOMRect)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const height = this.hasAttribute('data-index') ? 100 : 250
+    return { top: 0, bottom: height, height } as DOMRect
+  })
   originalScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo')
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: scrollTo })
   container = document.createElement('div')
@@ -61,14 +89,16 @@ afterEach(async () => {
   scrollTo.mockClear()
   scrollTo.mockImplementation(scrollToImpl)
   scrollToIndexCalls.length = 0
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-const render = (props: Partial<TimelineListProps> = {}) => act(async () => root.render(
-  <VirtuosoMockContext.Provider value={{ viewportHeight: 250, itemHeight: 100 }}>
-    <TimelineList events={events} isLoading={false} {...props} />
-  </VirtuosoMockContext.Provider>,
-))
+const flushFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()) })
+const render = async (props: Partial<TimelineListProps> = {}) => {
+  await act(async () => { root.render(<TimelineList events={events} isLoading={false} {...props} />) })
+  await act(flushFrame)
+  await act(flushFrame)
+}
 const scroller = () => container.querySelector<HTMLElement>('[data-virtuoso-scroller]')!
 const scroll = (top: number) => act(async () => {
   scroller().scrollTop = top
@@ -176,9 +206,9 @@ it('does not feed back indefinitely when the host stores the reported lens in st
     const [window, setWindow] = useState<{ fromMs: number; toMs: number } | null>(null)
     return <><output>{window?.fromMs}</output><TimelineList events={events} isLoading={false} onVisibleWindowChange={setWindow} /></>
   }
-  await act(async () => root.render(
-    <VirtuosoMockContext.Provider value={{ viewportHeight: 250, itemHeight: 100 }}><Host /></VirtuosoMockContext.Provider>,
-  ))
+  await act(async () => { root.render(<Host />) })
+  await act(flushFrame)
+  await act(flushFrame)
   expect(container.querySelector('output')?.textContent).toBe(String(now - 1))
 })
 

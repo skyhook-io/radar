@@ -4,6 +4,7 @@ templates:
   - cloud-enrollment.yaml
   - clusterrole.yaml
   - NOTES.txt
+  - validate.yaml
 release:
   name: radar
   namespace: radar
@@ -15,6 +16,11 @@ tests:
           count: 0
 
   - it: a configured token wins over an enrollment key
+    templates:
+      - deployment.yaml
+      - cloud-enrollment.yaml
+      - clusterrole.yaml
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -110,6 +116,11 @@ tests:
           value: radar-cloud-enrollment-key
 
   - it: an existingSecret key is mounted, and no key Secret is rendered
+    templates:
+      - deployment.yaml
+      - cloud-enrollment.yaml
+      - clusterrole.yaml
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -143,6 +154,11 @@ tests:
           count: 0
 
   - it: a CA bundle is mounted and passed to Radar
+    templates:
+      - deployment.yaml
+      - cloud-enrollment.yaml
+      - clusterrole.yaml
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -175,7 +191,8 @@ tests:
           name: radar-cloud-ca
 
   - it: refuses more than one replica
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       replicaCount: 2
       cloud:
@@ -188,7 +205,8 @@ tests:
           errorPattern: "replicaCount must be 1"
 
   - it: refuses an image older than enrollment support
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       image:
         tag: 1.18.0
@@ -215,6 +233,11 @@ tests:
       - notFailedTemplate: {}
 
   - it: a CA bundle is not used in token mode
+    templates:
+      - deployment.yaml
+      - cloud-enrollment.yaml
+      - clusterrole.yaml
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -234,7 +257,8 @@ tests:
         hasDocuments:
           count: 0
   - it: refuses insecureSkipVerify with an enrollment key
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -247,7 +271,8 @@ tests:
           errorPattern: "cannot be used with cloud.enrollment"
 
   - it: refuses both an inline key and an existingSecret
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -259,8 +284,9 @@ tests:
       - failedTemplate:
           errorPattern: "mutually exclusive"
 
-  - it: refuses user-token mode over a plaintext Hub URL
-    template: clusterrole.yaml
+  - it: accepts user-token mode with a plaintext Hub on loopback, as Radar does
+    templates:
+      - validate.yaml
     set:
       auth:
         kubernetesCredentials: user-token
@@ -272,11 +298,29 @@ tests:
         enrollment:
           existingSecret: hub-enrollment
     asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses user-token mode over a plaintext Hub URL off loopback
+    templates:
+      - validate.yaml
+    set:
+      auth:
+        kubernetesCredentials: user-token
+      cloud:
+        enabled: true
+        hubURL: http://hub.example.com
+        defaultRbac:
+          create: false
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
       - failedTemplate:
-          errorPattern: "needs a verified tunnel"
+          errorMessage: "1. auth.kubernetesCredentials=user-token needs a verified tunnel: people's tokens travel over it, so cloud.insecureSkipVerify must be false, cloud.url must be wss:// and cloud.hubURL https://. Give the control plane a certificate the cluster trusts.\n2. cloud.hubURL must use https:// unless the host is localhost or a loopback address"
 
   - it: without a token or key, cloud.enabled still fails
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -299,7 +343,8 @@ tests:
           pattern: "kubectl -n radar logs deploy/radar"
 
   - it: a key that is not an enrollment key says where keys come from
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -311,7 +356,8 @@ tests:
           errorPattern: "An owner creates one in Radar Hub under Settings > Enrollment keys"
 
   - it: refuses cloud.hubURL https://hub.example.com/api
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -323,7 +369,8 @@ tests:
           errorPattern: "must not include a path"
 
   - it: refuses cloud.hubURL http://hub.example.com
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -335,7 +382,8 @@ tests:
           errorPattern: "must use https:// unless the host is localhost or a loopback address"
 
   - it: refuses cloud.hubURL https://hub.example.com?x=1
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true
@@ -347,7 +395,8 @@ tests:
           errorPattern: "must not include a query string or fragment"
 
   - it: refuses cloud.hubURL https://
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       cloud:
         enabled: true

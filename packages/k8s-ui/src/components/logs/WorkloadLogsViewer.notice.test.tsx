@@ -59,6 +59,29 @@ it('clears the unreadable-sources notice when the stream ends', async () => {
   expect(element.textContent).not.toContain(notice)
 })
 
+it('keeps saying why the stream stopped when its cluster connection closed', async () => {
+  const notice = 'This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh).'
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <WorkloadLogsViewer
+          name="web"
+          fetchAll={async () => ({ pods: [], logs: [] })}
+          createStream={() => new EventSource('/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  const source = FakeEventSource.last
+  if (!source) throw new Error('stream was not opened')
+
+  await act(async () => source.emit('connected', { pods: [{ name: 'web-0', containers: ['app'] }] }))
+  await act(async () => source.emit('notice', { notice, notice_code: 'connection_closed' }))
+  await act(async () => source.emit('end', { reason: 'connection_closed' }))
+  expect(element.textContent).toContain(notice)
+})
+
 // Renders the viewer streaming from a fake source, with the virtualized list
 // mocked so lines render in jsdom.
 async function mountViewer() {

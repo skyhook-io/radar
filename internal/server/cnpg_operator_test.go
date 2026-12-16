@@ -287,7 +287,7 @@ func TestCNPGOperator_IgnoresNamespaceViewFilter(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"cnpg-system", "default"}}
 	allow(perms, "apps", "deployments", "", true)
 	allow(perms, "", "services", "", true)
-	env.srv.permCache.Set("viewer", nil, perms)
+	env.srv.seedUserPerms("viewer", nil, perms)
 	authed, _ := readCNPGOperator(t, env.authGet(t, "/api/cnpg/operator?namespaces=default", "viewer", ""))
 	if len(authed.Components) == 0 || authed.Components[0].Namespace != "cnpg-system" {
 		t.Errorf("auth components = %+v, want the operator despite the view filter", authed.Components)
@@ -305,7 +305,7 @@ func TestCNPGOperator_ConfigMapDataNeedsGet(t *testing.T) {
 		allow(perms, "apps", "deployments", "", true)
 		allow(perms, "", "services", "", true)
 		perms.SetCanI("get", "", "configmaps", "cnpg-system", u.getCM)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	got, _ := readCNPGOperator(t, env.authGet(t, "/api/cnpg/operator", "reads-cm", ""))
@@ -338,7 +338,7 @@ func TestCNPGOperatorComponentPodsDenied(t *testing.T) {
 	allow(perms, "apps", "deployments", "", true)
 	allow(perms, "", "services", "", true)
 	allow(perms, "", "pods", "cnpg-system", false)
-	env.srv.permCache.Set("no-pods", nil, perms)
+	env.srv.seedUserPerms("no-pods", nil, perms)
 	got, body := readCNPGOperator(t, env.authGet(t, "/api/cnpg/operator", "no-pods", ""))
 	if len(got.Components) != 2 {
 		t.Fatalf("components = %+v, want both despite the Pods denial", got.Components)
@@ -366,7 +366,7 @@ func TestCNPGOperator_DeniedDeploymentsWithholdComponents(t *testing.T) {
 	allow(partial, "apps", "deployments", "cnpg-system", false)
 	allow(partial, "apps", "deployments", "default", true)
 	allow(partial, "", "services", "", true)
-	env.srv.permCache.Set("partial", nil, partial)
+	env.srv.seedUserPerms("partial", nil, partial)
 
 	got, _ := readCNPGOperator(t, env.authGet(t, "/api/cnpg/operator", "partial", ""))
 	cov := got.Coverage["deployments"]
@@ -387,7 +387,7 @@ func TestCNPGOperator_DeniedDeploymentsWithholdComponents(t *testing.T) {
 	allow(none, "apps", "deployments", "cnpg-system", false)
 	allow(none, "", "services", "", false)
 	allow(none, "", "services", "cnpg-system", false)
-	env.srv.permCache.Set("none", nil, none)
+	env.srv.seedUserPerms("none", nil, none)
 
 	got, _ = readCNPGOperator(t, env.authGet(t, "/api/cnpg/operator", "none", ""))
 	if got.Coverage["deployments"].State != integration.KindCoverageDenied || got.Coverage["services"].State != integration.KindCoverageDenied {

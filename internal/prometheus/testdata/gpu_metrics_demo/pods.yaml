@@ -1,0 +1,175 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: train-uid
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: exclusive-uid
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: infer-name
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: exclusive-name
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: idle-zero
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: fresh-zero
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-a
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: time-sliced
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker2
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-b
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: time-sliced
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker2
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mig-slice
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: mig
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker3
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/mig-1g.5gb: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hami-vgpu
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: hami
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+    hami.io/vgpu-node: radar-gpu-metrics-demo-worker4
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker4
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-exporter
+  namespace: radar-gpu-demo
+  labels:
+    radar.skyhook.io/synthetic: "true"
+    radar.skyhook.io/gpu-demo-case: no-exporter
+  annotations:
+    radar.skyhook.io/synthetic: "Fake GPU workload for the gpu-metrics demo. It runs a pause container; its GPU readings come from a static DCGM fixture."
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: radar-gpu-metrics-demo-worker5
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: main
+      image: registry.k8s.io/pause:3.10
+      resources:
+        limits:
+          nvidia.com/gpu: "1"

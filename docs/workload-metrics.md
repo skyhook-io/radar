@@ -13,7 +13,7 @@ when a supported Beyla or Istio source has usable observations.
 Radar Hub offers a Datadog beta for CPU and memory history, with CPU throttling
 when Datadog reports both sets of quota periods for the same containers. An
 organization owner can open Integrations from an empty Metrics tab when a running Datadog Agent is visible under the user’s Pod permissions. The owner connects Datadog once and discovers matching clusters by the
-Kubernetes UID. The connected Radar agent checks workload access and cluster
+Kubernetes UID. Radar in the connected cluster checks workload access and cluster
 identity for each chart read. When both sources are connected, Datadog workload totals appear alongside Prometheus traffic, resource, network and storage charts. Request and limit lines stay on the current-Pod charts where their units and scope match.
 
 ### Google Kubernetes Engine system metrics
@@ -54,29 +54,29 @@ The sizing policy, headroom and staged reductions are shared with Prometheus
 rightsizing. P95 CPU usage supplies the demand estimate. When P99 is unavailable, a proposed CPU cut needs review. Missing restart history can
 withhold a memory reduction. Each container shows its current request, measured demand, coverage and suggested next step when available. Low-confidence reductions, changes that could affect Guaranteed QoS, and proposals without verifiable HPA settings require manual review and are excluded from fleet totals. An evidenced shortage remains a priority even when its proposed increase needs review. The table, workload details and MCP use the same per-resource decision. When Kubernetes metadata identifies a workload manager, Radar displays the tool, its name when available, and the identifying signal.
 
-Radar Hub asks the connected agent for the workload as the signed-in user.
+Radar Hub requests the workload from Radar in the connected cluster as the signed-in user.
 Access requires a named workload GET and permission to list Pods, plus ReplicaSets
 for Deployments or ControllerRevisions for DaemonSets. Fleet discovery additionally
-requires listing workloads of the corresponding kind. Its fleet inventory excludes controllers confirmed at zero desired replicas. The agent reads HPAs as
+requires listing workloads of the corresponding kind. Its fleet inventory excludes controllers confirmed at zero desired replicas. Radar reads HPAs as
 the same user. Unavailable HPA evidence withholds request changes governed by
 that evidence. A rollout, partition, unready replica or a Pod from another
 revision prevents a recommendation. Pod names alone cannot establish ownership.
 When only Datadog charts are enabled, an existing Prometheus connection still supplies rightsizing. Metrics and Cost use the same selected rightsizing provider. An unavailable Datadog mapping or a failed provider lookup leaves sizing unavailable until it recovers. Usage charts can still come from the connected Prometheus backend. The MCP `get_rightsizing` tool uses the cluster’s Prometheus connection.
 
 For Prometheus-backed fleet scans and workload details, Hub shows measurements
-when the agent verifies the cluster, an operator configures exact cluster labels
+when Radar verifies the cluster, an operator configures exact cluster labels
 for a shared store, or an operator explicitly identifies a dedicated backend as
 single-cluster. Those options include history from replaced Pods. On an unlabeled
-store, agents that support current-Pod attribution can instead match cAdvisor
+store, Radar versions that support current-Pod attribution can instead match cAdvisor
 measurements to the Kubernetes UIDs of this cluster's live Pods. That path uses
 only intervals with data from every current replica and excludes replaced Pods.
 Recent rollouts or a store that drops the cAdvisor `id` label can therefore
 leave too little history for a recommendation. Hub withholds measurements it
-cannot attribute to the cluster. Upgrade agents that do not report cluster scope.
+cannot attribute to the cluster. Update Radar on clusters that do not report scope.
 See [Prometheus scope configuration](#optional-operator-override) for the shared
 and dedicated backend examples.
 
-The agent returns container requests and limits without transferring literal
+Radar returns container requests and limits without transferring literal
 environment variables, command arguments or a raw Pod template.
 
 <p align="center">
@@ -120,6 +120,8 @@ Prometheus, Mimir, VictoriaMetrics and Thanos can expose a compatible query API;
 collector configuration, labels, retention and histogram format determine which
 panels work. See [what each chart needs](#what-each-chart-needs) for exact series
 and [live-tested coverage](#live-tested-coverage) for tested configurations.
+Local Radar can also read a cluster's metrics from an OpenObserve organization
+that many clusters write to; see [OpenObserve (local)](configuration.md#openobserve-local).
 
 Radar discovers common in-cluster query Services and checks workload identity
 automatically. Hosted URLs, authentication and tenant headers still require
@@ -767,6 +769,37 @@ slice. Existing network/filesystem/restart charts have separate identity limits
 described in [Historical Pods and existing resource queries](#historical-pods-and-existing-resource-queries).
 See [what each chart needs](#what-each-chart-needs) before
 treating backend compatibility as automatic chart availability.
+
+## HTTP responses before and after a fix
+
+`GET /api/prometheus/workload/Deployment/{namespace}/{name}/http-recovery?fixedAt=<RFC3339>`
+reads `http_requests_total` by HTTP status from a single Prometheus scrape job on
+the Deployment's pods. This read uses the same Deployment and pod permissions
+as workload metrics. The job name in the response identifies the observer.
+Application, probe, and in-cluster traffic can all contribute. An ingress or
+external endpoint has a different observation point.
+
+The baseline covers the five minutes ending at `fixedAt` (within the past 24
+hours). The second window covers the latest five full minutes after the fix,
+with 30 seconds for scrapes to arrive. An early check returns `pending` and the
+earliest `availableAt`. Running the query again later keeps the same baseline
+and measures a fresh window.
+
+An available response includes the Deployment UID, both observation intervals,
+and estimated requests and 5xx responses from Prometheus counter increases.
+Both intervals require verified cluster scope, historical controller ownership,
+a single consistent scrape source, and controller ownership and counter samples in each
+minute for each pod throughout that window. The two windows may contain different stable
+pod sets after a rollout. If a window includes active pod churn, evidence is withheld.
+A later recheck can move past a changing post window. Churn inside the original baseline
+continues to limit every comparison for that fix time. A new pod can omit a
+5xx counter until its first error. Replacement pods must expose the same
+error-counter dimensions, including any route or method labels. If a previously
+failing counter disappears,
+the response includes the observed request totals and leaves the post-fix
+error count unknown. Missing series, gaps, or a different observer return
+`unavailable` with a reason. This read reports counts. The consumer decides
+whether the measured change meets its recovery criterion.
 
 ## Reproduce the validation
 

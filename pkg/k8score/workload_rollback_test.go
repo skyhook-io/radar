@@ -210,6 +210,39 @@ func TestRollbackDeploymentPatchPinsResourceVersion(t *testing.T) {
 	if ops[0]["op"] != "replace" || ops[0]["path"] != "/metadata/resourceVersion" || ops[0]["value"] != "42" {
 		t.Fatalf("first op does not pin resourceVersion 42: %v", ops[0])
 	}
+	if len(ops) != 3 {
+		t.Fatalf("legacy rollback patch should omit /metadata/uid when pinUID is empty, got %d ops: %v", len(ops), ops)
+	}
+}
+
+func TestBuildDeploymentRollbackPatchUsesUIDReplaceAndExactMaps(t *testing.T) {
+	ann := map[string]string{"kubernetes.io/change-cause": "deploy v1"}
+	body, err := BuildDeploymentRollbackPatch("42", types.UID("dep-uid-1"), podTemplateV1(), ann)
+	if err != nil {
+		t.Fatalf("BuildDeploymentRollbackPatch: %v", err)
+	}
+	var ops []map[string]any
+	if err := json.Unmarshal(body, &ops); err != nil {
+		t.Fatalf("unmarshal patch: %v", err)
+	}
+	if len(ops) != 4 {
+		t.Fatalf("ops count = %d, want 4: %v", len(ops), ops)
+	}
+	if ops[0]["op"] != "replace" || ops[0]["path"] != "/metadata/resourceVersion" || ops[0]["value"] != "42" {
+		t.Fatalf("op[0] = %v", ops[0])
+	}
+	if ops[1]["op"] != "replace" || ops[1]["path"] != "/metadata/uid" || ops[1]["value"] != "dep-uid-1" {
+		t.Fatalf("op[1] = %v, want replace /metadata/uid (never test)", ops[1])
+	}
+	if ops[2]["op"] != "replace" || ops[2]["path"] != "/spec/template" {
+		t.Fatalf("op[2] = %v, want exact replace /spec/template", ops[2])
+	}
+	if ops[3]["op"] != "add" || ops[3]["path"] != "/metadata/annotations" {
+		t.Fatalf("op[3] = %v, want exact add /metadata/annotations", ops[3])
+	}
+	if !reflect.DeepEqual(ops[2]["value"], podTemplateV1()) {
+		t.Fatalf("template value = %#v, want %#v", ops[2]["value"], podTemplateV1())
+	}
 }
 
 func TestRollbackDeploymentConflictSaysTheWorkloadChanged(t *testing.T) {
@@ -464,4 +497,392 @@ func TestRollbackControllerRevisionToCurrentTemplateIsRefused(t *testing.T) {
 	if n := len(patchActions(client)); n != 0 {
 		t.Fatalf("issued %d patches for a no-op rollback", n)
 	}
+}
+
+func TestLegacyRollbackDeploymentMissingRevisionRestoresFrozenMessage(t *testing.T) {
+	client := newAppsClient(
+		deploymentObject(podTemplateV2(), nil, nil),
+		deploymentReplicaSet("web-h1", "1", "h1", podTemplateV1(), nil),
+	)
+	m := NewWorkloadManager(client, appsDiscovery())
+	err := m.RollbackWorkload(context.Background(), "Deployment", "prod", "web", 42)
+	if err == nil || err.Error() != "revision 42 not found" {
+		t.Fatalf("legacy RollbackWorkload missing revision = %v, want exact %q", err, "revision 42 not found")
+	}
+
+	// Shared plan builder still returns sentinel ErrRollbackRevisionNotFound for generic callers.
+	_, planErr := m.PrepareDeploymentRollbackPlan(context.Background(), deploymentObject(podTemplateV2(), nil, nil), 42)
+	if !errors.Is(planErr, ErrRollbackRevisionNotFound) {
+		t.Fatalf("PrepareDeploymentRollbackPlan missing revision = %v, want ErrRollbackRevisionNotFound", planErr)
+	}
+}
+
+func TestConfirmDeploymentRollbackStoredChecksKnownAndUnknownFields(t *testing.T) {
+	baseTemplate := func(image, cpu, unknownSpec, unknownContainer string) map[string]any {
+		container := map[string]any{
+			"name":  "app",
+			"image": image,
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": cpu},
+			},
+		}
+		if unknownContainer != "" {
+			container["xFutureContainerField"] = unknownContainer
+		}
+		spec := map[string]any{"containers": []any{container}}
+		if unknownSpec != "" {
+			spec["xUnknownField"] = unknownSpec
+		}
+		return map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+			"spec":     spec,
+		}
+	}
+	ann := map[string]string{
+		"deployment.kubernetes.io/revision": "3",
+		"kubernetes.io/change-cause":        "deploy v1",
+	}
+	expectedTpl := baseTemplate("web:v1", "500m", "preserved", "beta-1")
+	makeUpdated := func(uid types.UID, tpl map[string]any, updatedAnn map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "prod", "name": "web", "uid": string(uid), "annotations": updatedAnn},
+			"spec":     map[string]any{"template": tpl},
+		}}
+	}
+	okAnn := map[string]any{
+		"deployment.kubernetes.io/revision": "4",
+		"kubernetes.io/change-cause":        "deploy v1",
+	}
+
+	// Known-only templates preserve typed semantic equality ("0.5" == "500m") and ignore pod-template-hash.
+	knownOnlyExpected := baseTemplate("web:v1", "500m", "", "")
+	if !ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", withHash(baseTemplate("web:v1", "0.5", "", ""), "h9"), okAnn), "dep-uid", knownOnlyExpected, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored rejected semantically equivalent known-only template")
+	}
+	// Templates with unknown fields succeed when raw content matches after ignoring pod-template-hash.
+	if !ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", withHash(baseTemplate("web:v1", "500m", "preserved", "beta-1"), "h9"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored rejected exact matching template with unknown fields")
+	}
+	// Conservative fallback: when unknown fields are present and known formatting also differs, report uncertainty.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "0.5", "preserved", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored should conservatively reject mixed unknown fields and reformatted quantity")
+	}
+	// Altered known field fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:mutated", "500m", "preserved", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered known image field")
+	}
+	// Stripped or altered unknown top-level spec field (which typed normalization drops) fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted stripped unknown spec field")
+	}
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "mutated", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered unknown spec field")
+	}
+	// Stripped unknown field nested inside containers slice fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "preserved", ""), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted stripped unknown container field")
+	}
+	// Wrong UID or altered non-kept annotation fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("other-uid", expectedTpl, okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted wrong UID")
+	}
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", expectedTpl, map[string]any{"kubernetes.io/change-cause": "other"}), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered non-kept annotation")
+	}
+}
+
+func TestRollbackUnknownFieldDiffersGenericNoopWhilePreservingLegacyComparison(t *testing.T) {
+	liveTpl := podTemplateV1()
+	liveTpl["spec"].(map[string]any)["xUnknownField"] = "live-val"
+	targetTpl := podTemplateV1()
+	targetTpl["spec"].(map[string]any)["xUnknownField"] = "target-val"
+
+	dep := deploymentObject(liveTpl, nil, nil)
+	rs := deploymentReplicaSet("web-h1", "1", "h1", targetTpl, nil)
+	client := newAppsClient(dep, rs)
+	m := NewWorkloadManager(client, appsDiscovery())
+
+	plan, err := m.PrepareDeploymentRollbackPlan(context.Background(), dep, 1)
+	if err != nil {
+		t.Fatalf("PrepareDeploymentRollbackPlan: %v", err)
+	}
+	if !plan.SameTemplate {
+		t.Fatal("plan.SameTemplate = false, want true (preserve legacy typed comparison)")
+	}
+	if plan.SameTemplateExact {
+		t.Fatal("plan.SameTemplateExact = true, want false when unknown unstructured field differs")
+	}
+
+	// Legacy rollback preserves typed comparison and refuses as unchanged with zero writes.
+	if err := m.RollbackWorkload(context.Background(), "Deployment", "prod", "web", 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
+		t.Fatalf("legacy RollbackWorkload = %v, want ErrTemplateUnchanged", err)
+	}
+	if n := len(patchActions(client)); n != 0 {
+		t.Fatalf("legacy rollback issued %d patches, want 0", n)
+	}
+}
+
+func TestPrepareDeploymentRollbackPlanReportsPodSpecAlongsideAnnotations(t *testing.T) {
+	templateWithSecretEnv := func(image string, mutateSpec func(map[string]any)) map[string]any {
+		spec := map[string]any{
+			"containers": []any{map[string]any{
+				"name":  "app",
+				"image": image,
+				"env":   []any{map[string]any{"name": "API_SECRET", "value": "SECRET_ENV_VALUE"}},
+			}},
+		}
+		if mutateSpec != nil {
+			mutateSpec(spec)
+		}
+		return map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+			"spec":     spec,
+		}
+	}
+
+	cases := []struct {
+		name              string
+		liveTpl           map[string]any
+		targetTpl         map[string]any
+		wantSame          bool
+		wantSameExact     bool
+		wantSections      []string
+		wantAnnKeys       []string
+		forbiddenInOutput []string
+	}{
+		{
+			name: "known_unsummarized_template_field_with_annotation_change",
+			liveTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["hostNetwork"] = true
+			}),
+			targetTpl:         templateWithSecretEnv("web:v1", nil),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "hostNetwork"},
+		},
+		{
+			name: "unknown_template_field_with_annotation_change",
+			liveTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          true,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField"},
+		},
+		{
+			name: "specific_template_section_with_other_podspec_and_annotation_change_includes_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["hostNetwork"] = true
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField", "hostNetwork"},
+		},
+		{
+			name: "specific_template_section_with_unknown_field_only_includes_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField"},
+		},
+		{
+			name: "specific_template_section_only_with_normalized_other_field_omits_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["terminationGracePeriodSeconds"] = int64(30)
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["terminationGracePeriodSeconds"] = float64(30)
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE"},
+		},
+		{
+			name:              "annotation_only_change_omits_podspec",
+			liveTpl:           withHash(templateWithSecretEnv("web:v1", nil), "h-live"),
+			targetTpl:         templateWithSecretEnv("web:v1", nil),
+			wantSame:          true,
+			wantSameExact:     true,
+			wantSections:      []string{"annotations"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := deploymentObject(tc.liveTpl, map[string]any{
+				"deployment.kubernetes.io/revision": "2",
+				"kubernetes.io/change-cause":        "SECRET_LIVE_CAUSE",
+			}, nil)
+			rs := deploymentReplicaSet("web-h1", "1", "h1", tc.targetTpl, map[string]any{
+				"kubernetes.io/change-cause": "SECRET_TARGET_CAUSE",
+			})
+			client := newAppsClient(dep, rs)
+			m := NewWorkloadManager(client, appsDiscovery())
+
+			plan, err := m.PrepareDeploymentRollbackPlan(context.Background(), dep, 1)
+			if err != nil {
+				t.Fatalf("PrepareDeploymentRollbackPlan: %v", err)
+			}
+			if plan.SameTemplate != tc.wantSame || plan.SameTemplateExact != tc.wantSameExact {
+				t.Fatalf("same=(%v,%v), want (%v,%v)", plan.SameTemplate, plan.SameTemplateExact, tc.wantSame, tc.wantSameExact)
+			}
+			if !reflect.DeepEqual(plan.Diff.ChangedSections, tc.wantSections) {
+				t.Fatalf("ChangedSections = %v, want %v", plan.Diff.ChangedSections, tc.wantSections)
+			}
+			if !reflect.DeepEqual(plan.Diff.ChangedAnnotationKeys, tc.wantAnnKeys) {
+				t.Fatalf("ChangedAnnotationKeys = %v, want %v", plan.Diff.ChangedAnnotationKeys, tc.wantAnnKeys)
+			}
+			rawDiff, err := json.Marshal(plan.Diff)
+			if err != nil {
+				t.Fatalf("marshal diff: %v", err)
+			}
+			for _, forbidden := range tc.forbiddenInOutput {
+				if strings.Contains(string(rawDiff), forbidden) {
+					t.Fatalf("diff leaked %q: %s", forbidden, rawDiff)
+				}
+			}
+		})
+	}
+}
+
+func TestControllerRevisionRollbackPlanPatchAndConfirm(t *testing.T) {
+	t.Run("normalizes missing $patch to replace and deletes stale fields on SMP", func(t *testing.T) {
+		cr := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ControllerRevision",
+			"metadata": map[string]any{
+				"namespace": "prod", "name": "db-1", "uid": "cr-uid-1",
+				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "db-uid", "controller": true}},
+			},
+			"revision": int64(1),
+			"data":     map[string]any{"spec": map[string]any{"template": podTemplateV1()}},
+		}}
+		sts := controllerWorkload("StatefulSet", "db", podTemplateV2())
+		m := NewWorkloadManager(newAppsClient(sts, cr), appsDiscovery())
+
+		plan, err := m.PrepareControllerRevisionRollbackPlan(context.Background(), sts, 1)
+		if err != nil {
+			t.Fatalf("PrepareControllerRevisionRollbackPlan: %v", err)
+		}
+		if plan.ControllerRevisionName != "db-1" || plan.ControllerRevisionUID != "cr-uid-1" || plan.SameTemplateExact {
+			t.Fatalf("unexpected plan metadata/noop: %+v", plan)
+		}
+		patchBytes, err := BuildControllerRevisionRollbackPatch(plan.TargetTemplate, "7", "db-uid")
+		if err != nil {
+			t.Fatalf("BuildControllerRevisionRollbackPatch: %v", err)
+		}
+		if _, mutated := plan.TargetTemplate["$patch"]; mutated {
+			t.Fatalf("BuildControllerRevisionRollbackPatch mutated caller TargetTemplate: %#v", plan.TargetTemplate)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(patchBytes, &body); err != nil {
+			t.Fatalf("unmarshal patch: %v", err)
+		}
+		if uid, _, _ := unstructured.NestedString(body, "metadata", "uid"); uid != "db-uid" {
+			t.Fatalf("patch missing pinned metadata.uid: %s", patchBytes)
+		}
+		if rv, _, _ := unstructured.NestedString(body, "metadata", "resourceVersion"); rv != "7" {
+			t.Fatalf("patch missing pinned metadata.resourceVersion: %s", patchBytes)
+		}
+		if directive, _, _ := unstructured.NestedString(body, "spec", "template", "$patch"); directive != "replace" {
+			t.Fatalf("patch missing $patch=replace: %s", patchBytes)
+		}
+		// Legacy caller marshals raw historical ControllerRevision data with RV only (no metadata.uid, no injected $patch).
+		rawData := map[string]any{"spec": map[string]any{"template": podTemplateV1()}, "xRaw": "preserved"}
+		legacyPatch, err := marshalControllerRevisionRollbackPatch(rawData, "7", "")
+		if err != nil {
+			t.Fatalf("marshalControllerRevisionRollbackPatch(legacy): %v", err)
+		}
+		if _, mutated := rawData["metadata"]; mutated {
+			t.Fatalf("marshalControllerRevisionRollbackPatch mutated caller rawData: %#v", rawData)
+		}
+		var legacyBody map[string]any
+		if err := json.Unmarshal(legacyPatch, &legacyBody); err != nil {
+			t.Fatalf("unmarshal legacy patch: %v", err)
+		}
+		wantLegacy := map[string]any{
+			"metadata": map[string]any{"resourceVersion": "7"},
+			"spec":     map[string]any{"template": podTemplateV1()},
+			"xRaw":     "preserved",
+		}
+		if !reflect.DeepEqual(legacyBody, wantLegacy) {
+			t.Fatalf("legacy patch = %#v, want %#v", legacyBody, wantLegacy)
+		}
+
+		liveJSON, _ := json.Marshal(sts.Object)
+		merged, err := strategicpatch.StrategicMergePatch(liveJSON, patchBytes, &appsv1.StatefulSet{})
+		if err != nil {
+			t.Fatalf("StrategicMergePatch: %v", err)
+		}
+		var updated unstructured.Unstructured
+		if err := json.Unmarshal(merged, &updated.Object); err != nil {
+			t.Fatal(err)
+		}
+		if !ConfirmRollbackTemplateStored(&updated, "db-uid", plan.TargetTemplate) {
+			t.Fatalf("ConfirmRollbackTemplateStored rejected merged template: %s", merged)
+		}
+		if ConfirmRollbackTemplateStored(&updated, "other-uid", plan.TargetTemplate) {
+			t.Fatal("ConfirmRollbackTemplateStored accepted wrong UID")
+		}
+	})
+
+	t.Run("rejects malformed ControllerRevision data shapes", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data any
+		}{
+			{"missing_data", nil},
+			{"extra_top_level_key", map[string]any{"metadata": map[string]any{"labels": map[string]any{"a": "b"}}, "spec": map[string]any{"template": podTemplateV1()}}},
+			{"extra_spec_key", map[string]any{"spec": map[string]any{"replicas": int64(5), "template": podTemplateV1()}}},
+			{"missing_template", map[string]any{"spec": map[string]any{}}},
+			{"empty_template_only_patch", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "replace"}}}},
+			{"non_replace_patch", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "delete", "spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "web:v1"}}}}}}},
+			{"nested_patch_directive", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "replace", "spec": map[string]any{"containers": []any{map[string]any{"$patch": "delete"}}}}}}},
+		}
+		sts := controllerWorkload("StatefulSet", "db", podTemplateV2())
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				crObj := map[string]any{
+					"apiVersion": "apps/v1", "kind": "ControllerRevision",
+					"metadata": map[string]any{
+						"namespace": "prod", "name": "db-1", "uid": "cr-uid-1",
+						"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "db-uid", "controller": true}},
+					},
+					"revision": int64(1),
+				}
+				if tc.data != nil {
+					crObj["data"] = tc.data
+				}
+				m := NewWorkloadManager(newAppsClient(sts, &unstructured.Unstructured{Object: crObj}), appsDiscovery())
+				_, err := m.PrepareControllerRevisionRollbackPlan(context.Background(), sts, 1)
+				if !errors.Is(err, ErrMalformedControllerRevisionData) {
+					t.Fatalf("PrepareControllerRevisionRollbackPlan(%s) err = %v, want ErrMalformedControllerRevisionData", tc.name, err)
+				}
+			})
+		}
+	})
 }

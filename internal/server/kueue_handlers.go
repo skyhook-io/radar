@@ -61,12 +61,13 @@ func (s *Server) handleKueueAdmission(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "no access to this workload")
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if discovery == nil || dynamic == nil || dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 		s.writeError(w, http.StatusServiceUnavailable, "Admission discovery is not ready; retry shortly")
 		return
@@ -126,7 +127,7 @@ func (s *Server) handleKueueAdmission(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	unchanged := func() bool {
-		return operation.Err() == nil && cache == k8s.GetResourceCache() && dynamic == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery()
+		return operation.Err() == nil && cache == conn.ResourceCache() && dynamic == conn.DynamicResourceCache() && !dynamic.IsStopped()
 	}
 	respond := func(response KueueAdmissionResponse) {
 		if !unchanged() {
@@ -161,7 +162,7 @@ type kueueReferenceChecker struct{ checker *requestScopedChecker }
 func (c kueueReferenceChecker) CanRead(ctx context.Context, group, kind, namespace string) bool {
 	// A Workload can reference optional Kueue CRDs that this cluster does not serve.
 	// Unlike the topology caller, this projection cannot assume every ref is known.
-	if _, resource := k8s.LookupResourceGVR(kind, group); resource == "" {
+	if _, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group); resource == "" {
 		return false
 	}
 	return c.checker.CanRead(ctx, group, kind, namespace)
@@ -242,8 +243,9 @@ func (s *Server) handleKueueProvisioning(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusForbidden, "no access to this Kueue Workload")
 		return
 	}
-	cache := k8s.GetResourceCache()
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if cache == nil || discovery == nil || dynamic == nil || dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 		s.writeError(w, http.StatusServiceUnavailable, "Provisioning discovery is not ready; retry shortly")
 		return

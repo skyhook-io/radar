@@ -26,7 +26,7 @@ func TestApplicationSourcesAreWithheldFromCallersWhoCannotReadThem(t *testing.T)
 		permissions := &auth.UserPermissions{AllowedNamespaces: []string{"apps"}}
 		permissions.SetCanI("get", "argoproj.io", "applications", "argocd", allowed[0])
 		permissions.SetCanI("get", "helm.toolkit.fluxcd.io", "helmreleases", "flux-system", allowed[1])
-		s.permCache.Set("viewer", nil, permissions)
+		s.seedUserPerms("viewer", nil, permissions)
 		r := httptest.NewRequest(http.MethodGet, "/api/applications", nil)
 		r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "viewer"}))
 		resp := s.filterApplicationsForUser(r, shared)

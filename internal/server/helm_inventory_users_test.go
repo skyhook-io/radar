@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 func helmStamped(namespace, name, release string) metav1.ObjectMeta {
@@ -45,8 +46,10 @@ func TestHelmInventoryObservedRowsFollowEachCallersAccess(t *testing.T) {
 	}
 	alice.SetCanI("list", "rbac.authorization.k8s.io", "roles", "team-b", true)
 	bob.SetCanI("list", "rbac.authorization.k8s.io", "roles", "team-b", false)
-	env.srv.permCache.Set("alice", nil, alice)
-	env.srv.permCache.Set("bob", nil, bob)
+
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("alice", nil, alice)
+
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("bob", nil, bob)
 
 	read := func(user string) map[string]int {
 		t.Helper()
@@ -59,7 +62,7 @@ func TestHelmInventoryObservedRowsFollowEachCallersAccess(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&inventory); err != nil {
 			t.Fatal(err)
 		}
-		if inventory.StorageDenied == nil || len(inventory.Releases) != 0 {
+		if inventory.StorageDenied == nil || !inventory.StorageReadNowhere || len(inventory.Releases) != 0 {
 			t.Fatalf("%s: want every namespace's storage denied and no Helm rows, got %+v", user, inventory)
 		}
 		rows := map[string]int{}

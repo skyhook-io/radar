@@ -27,8 +27,6 @@ func TestClassify(t *testing.T) {
 		{"volume mount", classifyInput{Source: SourceScheduling, Kind: "Pod", Reason: "VolumeMount"}, issuesapi.CategoryVolumeMountFailed},
 		{"terminating pod", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: "Terminating stuck"}, issuesapi.CategoryTerminationStuck},
 		{"terminating namespace", classifyInput{Source: SourceProblem, Kind: "Namespace", Reason: "Namespace terminating stuck"}, issuesapi.CategoryTerminationStuck},
-		{"coredns nxdomain override", classifyInput{Source: SourceProblem, Kind: "ConfigMap", Reason: "CoreDNS NXDOMAIN override"}, issuesapi.CategoryDNSFailure},
-		{"coredns service rewrite", classifyInput{Source: SourceProblem, Kind: "ConfigMap", Reason: "CoreDNS service DNS rewrite"}, issuesapi.CategoryDNSFailure},
 		{"env missing service", classifyInput{Source: SourceProblem, Kind: "Deployment", Reason: "Missing referenced Service"}, issuesapi.CategoryMissingConfigRef},
 		{"env service port mismatch", classifyInput{Source: SourceProblem, Kind: "Deployment", Reason: "Service port mismatch"}, issuesapi.CategoryMissingConfigRef},
 		{"networkpolicy denies all ingress", classifyInput{Source: SourceProblem, Kind: "NetworkPolicy", APIGroup: "networking.k8s.io", Reason: k8s.NetworkPolicyDenyAllIngressReason}, issuesapi.CategoryNetworkPolicyDenied},
@@ -114,6 +112,10 @@ func TestClassify(t *testing.T) {
 
 		// problem / batch (Job/CronJob)
 		{"job failed condition", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded"}, issuesapi.CategoryJobFailed},
+		{"job scheduling blocked", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "SchedulingBlocked"}, issuesapi.CategoryUnschedulable},
+		{"device reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodDeviceUnhealthyReason, Message: `Container trainer: claim:gpu/single device gpu.example.com/pool/gpu-0 is Unhealthy (resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:driver:default" cannot list resource "resourceslices").`}, issuesapi.CategoryDeviceUnhealthy},
+		{"pod resize infeasible", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodResizeInfeasibleReason}, issuesapi.CategoryPodResizeFailed},
+		{"pod resize error", classifyInput{Source: SourceProblem, Kind: "Pod", Reason: k8s.PodResizeErrorReason}, issuesapi.CategoryPodResizeFailed},
 		{"job failure reason beats embedded forbidden message", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "BackoffLimitExceeded", Message: `workflowtaskresults.argoproj.io is forbidden: User "system:serviceaccount:ci:default" cannot create resource "workflowtaskresults"`}, issuesapi.CategoryJobFailed},
 		{"job failed fallback", classifyInput{Source: SourceProblem, Kind: "Job", Reason: "Failed"}, issuesapi.CategoryJobFailed},
 		{"cronjob stale", classifyInput{Source: SourceProblem, Kind: "CronJob", Reason: "stale"}, issuesapi.CategoryCronJobFailed},

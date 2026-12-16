@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -429,7 +430,7 @@ func TestGuidanceExplainsClampedReductions(t *testing.T) {
 }
 
 func TestRightsizingUnavailableCarriesRemediation(t *testing.T) {
-	resp := rightsizingUnavailable("cluster", "prometheus_unavailable")
+	resp := rightsizingUnavailable(context.Background(), "cluster", "prometheus_unavailable")
 	if resp.State != prometheuspkg.RightsizingScanUnavailable {
 		t.Errorf("unexpected state %q", resp.State)
 	}
@@ -459,7 +460,7 @@ func TestRightsizingScanKindsComeFromTheSharedCatalogue(t *testing.T) {
 func TestRightsizingRemediationCoversTheScanDeadline(t *testing.T) {
 	// The scan budget covers authorization as well as the queries, so a blown
 	// deadline is reachable on the authorization path too.
-	if rightsizingRemediation("cluster", "scan_deadline_exceeded") == "" {
+	if rightsizingRemediation(context.Background(), "cluster", "scan_deadline_exceeded") == "" {
 		t.Error("a blown scan budget reaches the model with no remediation")
 	}
 }
@@ -476,11 +477,11 @@ func TestRightsizingRemediationCoversScanFailureReasons(t *testing.T) {
 		"workload_kinds_unavailable",
 		"access_denied",
 	} {
-		if rightsizingRemediation("cluster", reason) == "" {
+		if rightsizingRemediation(context.Background(), "cluster", reason) == "" {
 			t.Errorf("reason %q reaches the model with no remediation", reason)
 		}
 	}
-	if rightsizingRemediation("cluster", "something_new") != "" {
+	if rightsizingRemediation(context.Background(), "cluster", "something_new") != "" {
 		t.Error("unknown reasons should get no invented remediation")
 	}
 }
@@ -552,7 +553,7 @@ func TestNarrowedClusterScanGuidanceRefusesClusterWideFraming(t *testing.T) {
 func TestNarrowedClusterScopeRemediationNamesTheRealCause(t *testing.T) {
 	// Unpinned, the only cause left is RBAC — attributing it to --namespace
 	// would send the reader to a flag that was never passed.
-	remediation := rightsizingRemediation("cluster", reasonNamespaceScopeLimited)
+	remediation := rightsizingRemediation(context.Background(), "cluster", reasonNamespaceScopeLimited)
 	if !strings.Contains(remediation, "cluster-wide") {
 		t.Errorf("remediation must state what the scan could not reach: %q", remediation)
 	}
@@ -561,7 +562,7 @@ func TestNarrowedClusterScopeRemediationNamesTheRealCause(t *testing.T) {
 	}
 
 	// The pin is a startup flag, not a permissions problem.
-	pinned := rightsizingRemediation("cluster", ReasonOutsideNamespacePin)
+	pinned := rightsizingRemediation(context.Background(), "cluster", ReasonOutsideNamespacePin)
 	if !strings.Contains(pinned, "--namespace") || !strings.Contains(pinned, "not a permissions problem") {
 		t.Errorf("a pin-excluded scope must be attributed to the flag: %q", pinned)
 	}
@@ -767,7 +768,7 @@ func TestGuardedRequestCompleteness(t *testing.T) {
 			var qos rightsizing.PodQoS
 			qos.Observe(tc.qos)
 			rightsizing.Finalize(rows, nil, qos, false)
-			out := workloadScopeResponse(prometheuspkg.RightsizingResponse{Rows: rows, Replicas: 1, SampleAvailable: true}, getRightsizingInput{})
+			out := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{Rows: rows, Replicas: 1, SampleAvailable: true}, getRightsizingInput{})
 			expected := prometheuspkg.RightsizingScanComplete
 			if tc.wantPartial {
 				expected = prometheuspkg.RightsizingScanPartial
@@ -834,7 +835,7 @@ func TestEveryScanReasonCarriesRemediation(t *testing.T) {
 	)
 
 	for _, reason := range engineReasons {
-		if rightsizingRemediation("cluster", reason) == "" {
+		if rightsizingRemediation(context.Background(), "cluster", reason) == "" {
 			t.Errorf("reason %q reaches the agent with no remediation", reason)
 		}
 	}
@@ -1187,7 +1188,7 @@ func TestScanGuidanceNamesNamespaceGapsDaemonSetsAndOwnership(t *testing.T) {
 	if strings.Contains(got, "not the whole cluster") {
 		t.Errorf("a namespace list is what was asked, not a narrowed cluster scan: %q", got)
 	}
-	if rightsizingRemediation("cluster", reasonNamespacesExcluded) == "" {
+	if rightsizingRemediation(context.Background(), "cluster", reasonNamespacesExcluded) == "" {
 		t.Error("the excluded-namespaces reason needs remediation")
 	}
 }
@@ -1226,7 +1227,7 @@ func TestNamespacesTheCacheDoesNotHoldAreExcludedAsNotCached(t *testing.T) {
 		!reflect.DeepEqual(excludedWithReason(uncached, reasonNamespaceNotCached), []excludedNamespace{{Name: "staging", Reason: reasonNamespaceNotCached}}) {
 		t.Errorf("kept=%v uncached=%v", kept, uncached)
 	}
-	if !strings.Contains(rightsizingRemediation("cluster", reasonNamespacesExcluded), reasonNamespaceNotCached) {
+	if !strings.Contains(rightsizingRemediation(context.Background(), "cluster", reasonNamespacesExcluded), reasonNamespaceNotCached) {
 		t.Error("the excluded-namespaces remediation must explain the not_cached reason")
 	}
 }
@@ -1267,7 +1268,7 @@ func TestSkippedDaemonSetGuidanceKeepsTheScaledDownPoolCase(t *testing.T) {
 	if strings.Contains(got, "still has history") {
 		t.Errorf("the hint must not promise history a workload read may not find: %q", got)
 	}
-	if remediation := rightsizingRemediation("cluster", reasonOnlyDaemonSetsWithoutNodes); !strings.Contains(remediation, "holds workloads") {
+	if remediation := rightsizingRemediation(context.Background(), "cluster", reasonOnlyDaemonSetsWithoutNodes); !strings.Contains(remediation, "holds workloads") {
 		t.Errorf("remediation must not say no workloads were found: %q", remediation)
 	}
 }
@@ -1324,7 +1325,7 @@ func TestShortHistoryPastTheLimitIsNamedAsACause(t *testing.T) {
 }
 
 func TestEarlyUnavailableResponsesCarryGuidance(t *testing.T) {
-	out := rightsizingUnavailable("workload", "prometheus_unavailable")
+	out := rightsizingUnavailable(context.Background(), "workload", "prometheus_unavailable")
 	if !strings.Contains(strings.Join(out.Guidance, " "), "State is unavailable") {
 		t.Errorf("every response explains its state in guidance, got %q", out.Guidance)
 	}
@@ -1445,14 +1446,14 @@ func TestWorkloadQueryFailureIsNotDescribedAsAMissingRow(t *testing.T) {
 		t.Errorf("guidance must point at the warnings that name the failed query: %q", guidance)
 	}
 
-	remediation := rightsizingRemediation("workload", prometheuspkg.ReasonSomeEvidenceUnavailable)
+	remediation := rightsizingRemediation(context.Background(), "workload", prometheuspkg.ReasonSomeEvidenceUnavailable)
 	for _, scanOnly := range []string{"coverage.restrictedKinds", "unavailableKinds", "partiallyCachedKinds", "The scan ran"} {
 		if strings.Contains(remediation, scanOnly) {
 			t.Errorf("a workload response carries no %s: %q", scanOnly, remediation)
 		}
 	}
 	// The scan keeps its own wording.
-	if scan := rightsizingRemediation("cluster", prometheuspkg.ReasonSomeEvidenceUnavailable); !strings.Contains(scan, "coverage.restrictedKinds") {
+	if scan := rightsizingRemediation(context.Background(), "cluster", prometheuspkg.ReasonSomeEvidenceUnavailable); !strings.Contains(scan, "coverage.restrictedKinds") {
 		t.Errorf("scan remediation must still name its coverage fields: %q", scan)
 	}
 }
@@ -1536,7 +1537,7 @@ func TestWorkloadReasonCodesHaveRemediation(t *testing.T) {
 		if got := rightsizingReasonCode(prose); got != code {
 			t.Errorf("reason=%q want %q", got, code)
 		}
-		if remediation := rightsizingRemediation("workload", code); remediation == "" {
+		if remediation := rightsizingRemediation(context.Background(), "workload", code); remediation == "" {
 			t.Errorf("no recovery guidance for %s", code)
 		}
 	}
@@ -1647,7 +1648,7 @@ func TestRunningScanGuidanceSuppliesExactContinuation(t *testing.T) {
 // agent never reports it as workloads needing no change.
 func TestWorkloadScopeCarriesWithheldClusterScope(t *testing.T) {
 	scope := &prometheuspkg.ClusterScope{State: prometheuspkg.ViewScopeSeveralClusters, Note: "This metrics store holds several clusters"}
-	out := workloadScopeResponse(prometheuspkg.RightsizingResponse{
+	out := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{
 		Kind: "Deployment", Namespace: "payments", Name: "api", Window: "7d", Source: "radar",
 		Rows: []prometheuspkg.RightsizingRow{}, Reason: prometheuspkg.ReasonClusterScopeWithheld, ClusterScope: scope,
 	}, getRightsizingInput{Scope: "workload", Kind: "Deployment", Namespace: "payments", Name: "api"})
@@ -1662,11 +1663,59 @@ func TestWorkloadScopeCarriesWithheldClusterScope(t *testing.T) {
 		t.Errorf("wire: %s err=%v", raw, err)
 	}
 
-	partial := workloadScopeResponse(prometheuspkg.RightsizingResponse{Rows: []prometheuspkg.RightsizingRow{}, Reason: prometheuspkg.ReasonRightsizingPartialData}, getRightsizingInput{})
+	partial := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{Rows: []prometheuspkg.RightsizingRow{}, Reason: prometheuspkg.ReasonRightsizingPartialData}, getRightsizingInput{})
 	if partial.Reason != "partial_data" || partial.Remediation == "" {
 		t.Errorf("partial data: reason=%q remediation=%q", partial.Reason, partial.Remediation)
 	}
-	if rightsizingRemediation("cluster", prometheuspkg.ScanReasonClusterScopeWithheld) == "" {
+	if rightsizingRemediation(context.Background(), "cluster", prometheuspkg.ScanReasonClusterScopeWithheld) == "" {
 		t.Error("withheld scan has no remediation")
+	}
+}
+
+func TestWorkloadScopePodResizeReasonsDoNotClaimQueryFailure(t *testing.T) {
+	row := rightsizingRow(prometheuspkg.FitOversized, 1.0, 0.25)
+	row.Decision = rightsizing.Decision{Status: rightsizing.DecisionActionable}
+
+	// A brief Deferred resize must report its own pod_resize_pending reason rather
+	// than some_evidence_unavailable / "A supporting query failed".
+	deferred := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{
+		Kind: "Deployment", Namespace: "apps", Name: "api", Window: "7d", Source: "radar",
+		Replicas: 2, SampleAvailable: true, Rows: []prometheuspkg.RightsizingRow{row},
+		Warnings: []prometheuspkg.RightsizingScanWarning{{
+			Code:    prometheuspkg.ReasonPodResizePending,
+			Message: "At least one live Pod has a pending or in-progress in-place resource resize.",
+		}},
+	}, getRightsizingInput{Scope: "workload", Kind: "Deployment", Namespace: "apps", Name: "api"})
+	if deferred.State != prometheuspkg.RightsizingScanPartial || deferred.Reason != prometheuspkg.ReasonPodResizePending {
+		t.Fatalf("deferred state=%s reason=%q, want partial/%s", deferred.State, deferred.Reason, prometheuspkg.ReasonPodResizePending)
+	}
+	if strings.Contains(deferred.Remediation, "query") || strings.Contains(strings.Join(deferred.Guidance, " "), "query failed") {
+		t.Fatalf("deferred resize should not claim a Prometheus query failed: remediation=%q guidance=%v", deferred.Remediation, deferred.Guidance)
+	}
+
+	// Blocked (Infeasible / Error) resizes carry their own distinct reasons and
+	// exclude manual-review proposals from requestDelta.
+	for _, code := range []string{prometheuspkg.ReasonPodResizeInfeasible, prometheuspkg.ReasonPodResizeError} {
+		t.Run(code, func(t *testing.T) {
+			rows := []prometheuspkg.RightsizingRow{row}
+			rightsizing.MarkResizeReview(rows, code)
+			out := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{
+				Kind: "Deployment", Namespace: "apps", Name: "api", Window: "7d", Source: "radar",
+				Replicas: 2, SampleAvailable: true, Rows: rows,
+				Warnings: []prometheuspkg.RightsizingScanWarning{{Code: code, Message: "resize warning"}},
+			}, getRightsizingInput{Scope: "workload", Kind: "Deployment", Namespace: "apps", Name: "api"})
+			if out.State != prometheuspkg.RightsizingScanPartial || out.Reason != code {
+				t.Fatalf("state=%s reason=%q, want partial/%s", out.State, out.Reason, code)
+			}
+			if out.Workloads[0].Classification != prometheuspkg.ClassReview {
+				t.Fatalf("classification = %s, want review", out.Workloads[0].Classification)
+			}
+			if out.Workloads[0].RequestDelta.CPU != "" || out.Workloads[0].RequestDelta.Memory != "" {
+				t.Fatalf("blocked resize proposal must not contribute to requestDelta, got %+v", out.Workloads[0].RequestDelta)
+			}
+			if !out.Workloads[0].Rows[0].NeedsManualReview || !slices.Contains(out.Workloads[0].Rows[0].ReviewReasons, code) {
+				t.Fatalf("row must require manual review with %q, got %+v", code, out.Workloads[0].Rows[0])
+			}
+		})
 	}
 }

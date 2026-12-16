@@ -47,7 +47,8 @@ type getHelmReleaseInput struct {
 // Helm tool handlers
 
 func handleListHelmReleases(ctx context.Context, req *mcp.CallToolRequest, input listHelmReleasesInput) (*mcp.CallToolResult, any, error) {
-	helmClient := helm.GetClient()
+	ctx = k8s.CaptureConnection(ctx)
+	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		// The Helm client is set up once the cluster has connected; before
 		// that, "no releases found" would be a false absence.
@@ -93,18 +94,20 @@ type partialHelmList struct {
 // mcpHelmObjectScope is Server.helmObjectScope for MCP: the same gates as the
 // search tool.
 func mcpHelmObjectScope(ctx context.Context, namespace string) *helm.ObjectScope {
-	provider := search.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(ctx)
+	provider := search.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil
 	}
 	ceiling, checkFailed := filterNamespacesForUserWithStatus(ctx, nil)
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := conn.NamespaceScopeTarget()
 		pin = &target
 	}
 	kindRBAC := mcpSearchKindRBAC(ctx)
 	access := search.ScanAccess{
+		Discovery:            conn.Discovery(),
 		Selection:            search.SelectNamespaces(provider, search.Query{}, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !checkFailed}, pin),
 		NamespaceCheckFailed: checkFailed,
 		TypedKindAccess:      kindRBAC,
@@ -117,7 +120,7 @@ func mcpHelmObjectScope(ctx context.Context, namespace string) *helm.ObjectScope
 	if namespace != "" {
 		named = []string{namespace}
 	}
-	return &helm.ObjectScope{Provider: provider, Access: access, Requested: helm.RequestedNamespaces(named, pin)}
+	return &helm.ObjectScope{Pin: pin, Provider: provider, Access: access, Requested: helm.RequestedNamespaces(named, pin)}
 }
 
 func resolveHelmListNamespaces(ctx context.Context, namespace string) []string {
@@ -169,7 +172,8 @@ func handleGetHelmChart(ctx context.Context, req *mcp.CallToolRequest, input get
 	if input.Repository == "" || input.Chart == "" {
 		return nil, nil, fmt.Errorf("repository and chart are required")
 	}
-	helmClient := helm.GetClient()
+	ctx = k8s.CaptureConnection(ctx)
+	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		if err := requireConnected(); err != nil {
 			return nil, nil, err
@@ -192,7 +196,8 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	if input.ChartPath != "" && (!parseIncludes(input.Include)["chart"] || !strings.HasPrefix(input.ChartPath, "/")) {
 		return nil, nil, fmt.Errorf("chart_path requires include=chart and a JSON pointer starting with /")
 	}
-	helmClient := helm.GetClient()
+	ctx = k8s.CaptureConnection(ctx)
+	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		// The Helm client is set up once the cluster has connected; before
 		// that, "no releases found" would be a false absence.
@@ -210,6 +215,13 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			return toJSONResult(observed)
 		}
 		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: access to its Secrets is denied, which doesn't mean it's missing, and %s. Inspect objects with list_resources or search: %w", input.Namespace, input.Name, why, err)
+	}
+	if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		observed, why := observedHelmReleaseResult(ctx, input)
+		if observed != nil {
+			return toJSONResult(observed)
+		}
+		return nil, nil, fmt.Errorf("can't read Helm's records for release %s/%s: %s. That doesn't mean it's missing, and %s. Inspect objects with list_resources or search", input.Namespace, input.Name, k8s.SecretCollectionDisabledMessage, why)
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("release %s/%s not found: %w", input.Namespace, input.Name, err)
@@ -278,7 +290,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 
 	includes := parseIncludes(input.Include)
 	if includes["chart"] {
-		stored, err := helmClient.StoredChartAsUser(input.Namespace, input.Name, detail.Revision, user)
+		stored, err := helmClient.StoredChartAsUser(ctx, input.Namespace, input.Name, detail.Revision, user)
 		if err != nil {
 			result["chartError"] = err.Error()
 		} else {
@@ -286,7 +298,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 		}
 	}
 	if includes["versions"] {
-		versions, err := helmClient.FreshReleaseVersionsAsUser(input.Namespace, input.Name, user)
+		versions, err := helmClient.FreshReleaseVersionsAsUser(ctx, input.Namespace, input.Name, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to list chart versions for %s/%s: %v", input.Namespace, input.Name, err)
 			result["versionsError"] = err.Error() + "; versions come only from the release's confirmed source; a same-version values change can still use a complete stored chart"
@@ -296,7 +308,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 	if includes["notes"] {
 		// Notes can interpolate plain credentials from values without a key name.
-		values, err := helmClient.GetValuesRevisionAsUser(input.Namespace, input.Name, true, detail.Revision, user)
+		values, err := helmClient.GetValuesRevisionAsUser(ctx, input.Namespace, input.Name, true, detail.Revision, user)
 		if err != nil {
 			result["notesError"] = "could not read release values to redact notes"
 		} else {
@@ -308,7 +320,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 	}
 
 	if includes["values"] {
-		values, err := helmClient.GetValuesAsUser(input.Namespace, input.Name, false, user)
+		values, err := helmClient.GetValuesAsUser(ctx, input.Namespace, input.Name, false, user)
 		if err != nil {
 			log.Printf("[mcp] Failed to get values for %s/%s: %v", input.Namespace, input.Name, err)
 			result["valuesError"] = err.Error()
@@ -331,7 +343,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["diffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetManifestDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetManifestDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get manifest diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["diffError"] = err.Error()
@@ -345,7 +357,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["valuesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetValuesDiffAsUserRedacted(input.Namespace, input.Name, rev1, rev2, false, user)
+			diff, err := helmClient.GetValuesDiffAsUserRedacted(ctx, input.Namespace, input.Name, rev1, rev2, false, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get values diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["valuesDiffError"] = err.Error()
@@ -360,7 +372,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["notesDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetRedactedNotesDiffAsUser(input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
+			diff, err := helmClient.GetRedactedNotesDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user, redactHelmNotes)
 			if err != nil {
 				log.Printf("[mcp] Failed to get notes diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["notesDiffError"] = err.Error()
@@ -374,7 +386,7 @@ func handleGetHelmRelease(ctx context.Context, req *mcp.CallToolRequest, input g
 			result["resourceDiffError"] = errMsg
 		} else {
 			rev1, rev2 := diffRevisions(input, detail.Revision)
-			diff, err := helmClient.GetResourceDiffAsUser(input.Namespace, input.Name, rev1, rev2, user)
+			diff, err := helmClient.GetResourceDiffAsUser(ctx, input.Namespace, input.Name, rev1, rev2, user)
 			if err != nil {
 				log.Printf("[mcp] Failed to get resource diff for %s/%s: %v", input.Namespace, input.Name, err)
 				result["resourceDiffError"] = err.Error()

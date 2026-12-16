@@ -29,8 +29,8 @@ type strimziContextReader struct {
 // association cannot be established or read consistently, never an all-clear.
 // canRead applies the host's curated-issue policy (nil allows all); ownerAccess
 // must provide the host's separate ownership-read policy.
-func CachedStrimziEvidence(obj any, canRead func(Ref) bool, ownerAccess func(*ownership.Catalog) ownership.Access) []issuesapi.RelatedFindingsGroup {
-	typed, dynamic, discovery := k8s.GetResourceCache(), k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()
+func CachedStrimziEvidence(conn *k8s.Connection, obj any, canRead func(Ref) bool, ownerAccess func(*ownership.Catalog) ownership.Access) []issuesapi.RelatedFindingsGroup {
+	typed, dynamic, discovery := conn.ResourceCache(), conn.DynamicResourceCache(), conn.Discovery()
 	if dynamic == nil || discovery == nil || obj == nil {
 		return nil
 	}
@@ -45,7 +45,7 @@ func CachedStrimziEvidence(obj any, canRead func(Ref) bool, ownerAccess func(*ow
 	if !ok || fetched.UID == "" {
 		return nil
 	}
-	session, err := k8s.BeginOwnershipRead(typed)
+	session, err := k8s.BeginOwnershipReadFor(conn, typed)
 	if err != nil {
 		return nil
 	}
@@ -93,7 +93,7 @@ func CachedStrimziEvidence(obj any, canRead func(Ref) bool, ownerAccess func(*ow
 			return nil
 		}
 	}
-	if session.ValidateCaches() != nil || dynamic != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery() || dynamic.IsStopped() {
+	if session.ValidateCaches() != nil || dynamic != conn.DynamicResourceCache() || discovery != conn.Discovery() || dynamic.IsStopped() {
 		return nil
 	}
 	if out == nil {

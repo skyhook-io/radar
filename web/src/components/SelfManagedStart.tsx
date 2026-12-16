@@ -8,8 +8,18 @@ import { SELF_HOSTED_DOCS_URL, signupUrlFor } from './cloudConnectHandoff'
 // it themselves. The link carries intent=self-hosting: the Hub's sign-in page
 // repeats the steps and, after sign-up or sign-in, continues on its
 // Self-hosting page, where the trial, the license and the install command are.
-export function SelfManagedStart({ appUrl, onBack }: { appUrl: string; onBack: () => void }) {
-  const signupUrl = `${signupUrlFor(appUrl, 'self-managed-signup')}&intent=self-hosting`
+export function SelfManagedStart({
+  appUrl,
+  tagUrl = (url) => url,
+  onBack,
+}: {
+  appUrl: string
+  // The dialog's own link tagging (which hint opened it), so this link says
+  // the same as the pitch's.
+  tagUrl?: (url: string) => string
+  onBack: () => void
+}) {
+  const signupUrl = tagUrl(`${signupUrlFor(appUrl, 'self-managed-signup')}&intent=self-hosting`)
   const steps = [
     {
       title: 'Create your Radar Cloud account',

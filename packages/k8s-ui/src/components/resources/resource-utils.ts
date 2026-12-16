@@ -11,7 +11,7 @@ import { FLUX_OPERATOR_GROUP, getFluxOperatorColumnValue, getFluxOperatorStatus 
 
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
 import { effectivePolicyTypeNames } from '../../utils/network-policy'
-import { formatCPUString, formatMemoryString, formatBytes, formatCompactAge } from '../../utils/format'
+import { formatCPUString, formatMemoryString, formatBytes, formatCompactAge, splitCamelCase } from '../../utils/format'
 import { pluralize } from '../../utils/pluralize'
 import type { WorkloadPodInfo } from '../../types/core'
 import { getArgoRolloutStepNumber, getObservedGeneration, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
@@ -34,6 +34,7 @@ import { getInferencePoolStatus as _getInferencePoolStatus, getInferenceObjectiv
 import { getVolcanoJobStatus as _getVolcanoJobStatus, getVolcanoQueueStatus as _getVolcanoQueueStatus, getVolcanoPodGroupStatus as _getVolcanoPodGroupStatus, getJobFlowStatus as _getJobFlowStatus, getJobTemplateStatus as _getJobTemplateStatus } from './resource-utils-volcano'
 import { getKaiQueueStatus as _getKaiQueueStatus, getKaiPodGroupStatus as _getKaiPodGroupStatus } from './resource-utils-kai'
 import { getKaitoWorkspaceStatus as _getKaitoWorkspaceStatus, getRAGEngineStatus as _getRAGEngineStatus } from './resource-utils-kaito'
+import { getKagentColumnValue } from './resource-utils-kagent'
 import { getAgentRuntimeColumnValue, getSandboxClaimStatus as _getSandboxClaimStatus, getSandboxStatus as _getSandboxStatus, getSandboxWarmPoolStatus as _getSandboxWarmPoolStatus, getWorkerPoolStatus as _getWorkerPoolStatus } from './resource-utils-agent-runtimes'
 import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getNIMCacheStatus, getNIMPipelineStatus as _getNIMPipelineStatus } from './resource-utils-nim'
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
@@ -158,10 +159,69 @@ export const SEVERITY_DOT_COLOR: Record<PodProblem['severity'], string> = {
   medium: 'bg-yellow-400',
 }
 
-/** Check whether a pod's problems match a given problem category (filter chip label) */
-export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string): boolean {
+/**
+ * The level the dashboard's pod health counts give a pod (pkg/health Pod),
+ * which differs from the badge in four places: a pod on a lost node (phase Unknown) is
+ * unknown whatever its stale container states say; a Pending pod inside the
+ * startup grace is not yet a problem, even when the scheduler has refused it;
+ * a deletion in progress doesn't change the count; and a container back up
+ * after an OOM kill stays unhealthy through the settle window unless a
+ * readiness probe vouches for it, which the badge says only beside a gate.
+ */
+function podHealthCountLevel(pod: any): HealthLevel {
+  if (pod.status?.phase === 'Unknown') return 'unknown'
+  if (pod.status?.phase !== 'Succeeded' && readinessGateOOMRecovery(pod)) return 'unhealthy'
+  const live = pod.metadata?.deletionTimestamp ? { ...pod, metadata: { ...pod.metadata, deletionTimestamp: undefined } } : pod
+  const status = getPodStatus(live)
+  const level = status.level
+  // The badge marks any unready container; the count waits for a readiness
+  // probe failing five minutes, or a container still restarting.
+  if (level === 'degraded' && pod.status?.phase === 'Running' && status.text.startsWith('Running (')) {
+    return runningPodNotReadyCounts(pod) ? 'degraded' : 'healthy'
+  }
+  if (level === 'degraded' && pod.status?.phase === 'Pending' && pod.metadata?.creationTimestamp && minutesSince(pod.metadata.creationTimestamp) < PENDING_STUCK_MINUTES) return 'healthy'
+  return level
+}
+
+const HIGH_RESTART_THRESHOLD = 3
+
+// pkg/health's podHasReadinessProbeFailure and podActiveThrashContainer.
+function runningPodNotReadyCounts(pod: any): boolean {
+  const now = Date.now()
+  const containers: any[] = pod.spec?.containers || []
+  const statuses: any[] = pod.status?.containerStatuses || []
+  const notReadyCondition = (pod.status?.conditions || []).find((c: any) => (c.type === 'Ready' || c.type === 'ContainersReady') && c.status === 'False')
+  const since = Date.parse(notReadyCondition?.lastTransitionTime || pod.metadata?.creationTimestamp)
+  const notReadyLongEnough = !!notReadyCondition && (!Number.isFinite(since) || now - since >= CRASH_SETTLE_MS)
+  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe))
+  const thrashing = statuses.some((cs) => {
+    if ((cs.restartCount ?? 0) <= HIGH_RESTART_THRESHOLD || cs.ready) return false
+    if (cs.state?.waiting) return true
+    const finished = Date.parse(cs.lastState?.terminated?.finishedAt)
+    return Number.isFinite(finished) && now - finished <= CRASH_SETTLE_MS
+  })
+  return probeFailing || thrashing
+}
+
+/**
+ * Check whether a pod's problems match a given problem category (filter chip label).
+ * `Degraded` reads the pod's own health badge (degraded, or unknown on a lost
+ * node) rather than its problem list, which has nothing to say about a pod
+ * pending past its grace.
+ */
+export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string, pod?: any): boolean {
   const msgs = problems.map(p => p.message)
   switch (category) {
+    case 'Degraded': {
+      if (!pod) return false
+      const level = podHealthCountLevel(pod)
+      return level === 'degraded' || level === 'unknown'
+    }
+    // The dashboard's failing-pod count: the badge's unhealthy level, which covers every
+    // fatal waiting reason (Config Error, CreateContainerError, …) and not only
+    // the ones with a chip of their own.
+    case 'Failing':
+      return !!pod && podHealthCountLevel(pod) === 'unhealthy'
     case 'CrashLoopBackOff':
       return msgs.includes('CrashLoopBackOff')
     case 'ImagePullBackOff':
@@ -1090,7 +1150,9 @@ export function getWorkloadStatus(resource: any, kind: string): StatusBadge {
   if (ready >= desired && available >= desired) {
     return { text: `${Math.min(ready, desired)}/${desired}`, color: healthColors.healthy, level: 'healthy' }
   }
-  const partition = kind === 'statefulsets' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
+  const partition = kind === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
+    ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0)
+    : 0
   const updateTarget = Math.max(0, desired - partition)
   if (updated < updateTarget && updated > 0) {
     return { text: `Updating ${updated}/${updateTarget}`, color: healthColors.degraded, level: 'degraded' }
@@ -1470,6 +1532,22 @@ export function isKueueQueuedJob(job: any): boolean {
   return Boolean(job?.metadata?.labels?.['kueue.x-k8s.io/queue-name'])
 }
 
+/**
+ * Reports whether a Job is deleting or has reached a terminal/finalizing
+ * condition (Complete, Failed, FailureTarget, SuccessCriteriaMet), after which
+ * the controller stops updating SchedulingBlocked.
+ */
+export function isJobTerminatingOrTerminal(job: any): boolean {
+  if (!job) return false
+  if (job.metadata?.deletionTimestamp) return true
+  const conditions = Array.isArray(job.status?.conditions) ? job.status.conditions : []
+  return conditions.some(
+    (c: any) =>
+      c.status === 'True' &&
+      (c.type === 'Complete' || c.type === 'Failed' || c.type === 'FailureTarget' || c.type === 'SuccessCriteriaMet'),
+  )
+}
+
 export function getJobStatus(job: any): StatusBadge {
   const status = job.status || {}
   const conditions = status.conditions || []
@@ -1490,6 +1568,13 @@ export function getJobStatus(job: any): StatusBadge {
   if (job.spec?.suspend) {
     if (isKueueQueuedJob(job)) return { text: 'Held by Kueue', color: healthColors.neutral, level: 'neutral' }
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
+  }
+
+  if (!isJobTerminatingOrTerminal(job)) {
+    const schedulingBlockedCond = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+    if (schedulingBlockedCond) {
+      return { text: 'Scheduling blocked', color: healthColors.degraded, level: 'degraded' }
+    }
   }
 
   if (status.active > 0) {
@@ -1629,7 +1714,7 @@ export function getNodeConditions(node: any): { problems: string[]; healthy: boo
     // Other conditions are problems when True
     if (lifecycle.problems.includes(cond.type) && cond.status === 'True') {
       // Format: "DiskPressure" -> "Disk Pressure"
-      const formatted = cond.type.replace(/([A-Z])/g, ' $1').trim()
+      const formatted = splitCamelCase(cond.type)
       problems.push(formatted)
     }
   }
@@ -2148,18 +2233,36 @@ const GATEWAY_API_GROUP = 'gateway.networking.k8s.io'
  * gateway.networking.k8s.io, Gateway, and the route's own namespace.
  */
 function isReportForParentRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return isSameParent(ref, reported, routeNamespace) &&
+    ref?.sectionName === reported?.sectionName && ref?.port === reported?.port
+}
+
+function isSameParent(a: any, b: any, routeNamespace: string): boolean {
   const norm = (r: any) => ({
     group: r?.group ?? GATEWAY_API_GROUP,
     kind: r?.kind ?? 'Gateway',
     namespace: r?.namespace ?? routeNamespace,
     name: r?.name,
-    sectionName: r?.sectionName,
-    port: r?.port,
   })
-  const a = norm(ref)
-  const b = norm(reported)
-  return a.group === b.group && a.kind === b.kind && a.namespace === b.namespace &&
-    a.name === b.name && a.sectionName === b.sectionName && a.port === b.port
+  const x = norm(a)
+  const y = norm(b)
+  return x.group === y.group && x.kind === y.kind && x.namespace === y.namespace && x.name === y.name
+}
+
+const isListenerScoped = (ref: any) => (ref?.sectionName ?? '') !== '' || ref?.port != null
+
+/**
+ * Whether a listener-scoped report belongs to a Gateway parentRef that names no
+ * listener. NGINX Gateway Fabric reports a single-listener Gateway this way.
+ * Widening a scoped parentRef to an unscoped one leaves the old report behind
+ * in the same shape, so the caller only lets such a report speak through
+ * conditions written for the route's current generation.
+ */
+function isListenerReportForUnscopedRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return !isListenerScoped(ref) && isListenerScoped(reported) &&
+    (reported?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
+    (reported?.kind ?? 'Gateway') === 'Gateway' &&
+    isSameParent(ref, reported, routeNamespace)
 }
 
 // All Gateway API route types share the same status/parents/rules/hostnames structure
@@ -2189,8 +2292,16 @@ function routeParentEvidence(route: any) {
   // parent can carry reports from two controllers while one replaces the other.
   // All of them count: reading a single report would make the verdict depend on
   // their order in the array.
+
+  // A listener report for an unscoped parentRef has nothing else showing it
+  // describes the current spec, so only its conditions written for the current
+  // generation count, and without any it is not this parent's report at all.
+  const isProvenCurrent = (c: any) => generation !== undefined && c?.observedGeneration === generation
+  const isInferredReportFor = (ref: any, p: any) =>
+    isListenerReportForUnscopedRef(ref, p?.parentRef, routeNamespace) &&
+    (p?.conditions || []).some(isProvenCurrent)
   const reportsFor = (ref: any) =>
-    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace))
+    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace) || isInferredReportFor(ref, p))
   const perRef = refs.map(reportsFor)
 
   // A route can also attach to default Gateways without naming them, in which
@@ -2208,6 +2319,10 @@ function routeParentEvidence(route: any) {
   const isDefaultGatewayReport = (p: any) =>
     (p?.parentRef?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
     (p?.parentRef?.kind ?? 'Gateway') === 'Gateway'
+  // A Gateway report on a route attached by default counts in full anyway.
+  const inferred = new Set(attachedByDefault ? [] : reports.filter((p: any) =>
+    !refs.some((ref: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace)) &&
+    refs.some((ref: any) => isInferredReportFor(ref, p))))
   const considered = attachedByDefault
     ? [...perRef.flat(), ...reports.filter((p: any) => !claimed.has(p) && isDefaultGatewayReport(p))]
     : perRef.flat()
@@ -2218,7 +2333,9 @@ function routeParentEvidence(route: any) {
   const isCurrent = (c: any) =>
     c?.observedGeneration === undefined || generation === undefined || c.observedGeneration === generation
   const conditionOf = (report: any, type: string) =>
-    (report?.conditions || []).filter((c: any) => c?.type === type && isCurrent(c)).pop()
+    (report?.conditions || [])
+      .filter((c: any) => c?.type === type && (inferred.has(report) ? isProvenCurrent(c) : isCurrent(c)))
+      .pop()
   const statusOf = (report: any, type: string) => conditionOf(report, type)?.status
 
   // A report whose conditions all describe a superseded spec says nothing about
@@ -2632,6 +2749,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (k3sValue !== undefined) return k3sValue
   const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)
   if (agentRuntimeValue !== undefined) return agentRuntimeValue
+  const kagentValue = getKagentColumnValue(resource, column)
+  if (kagentValue !== undefined) return String(kagentValue)
   const planValue = getUpgradePlanColumnValue(resource, column)
   if (planValue !== undefined) return planValue
   if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {

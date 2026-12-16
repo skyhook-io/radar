@@ -64,7 +64,7 @@ func BenchmarkConfigMapAnswerWithUnrelatedDeployments(b *testing.B) {
 			cache, cm := configMapAnswerFixture(b, n)
 			b.ReportAllocs()
 			for b.Loop() {
-				if rel, _, _ := AnswerRelationships(cache, cm, access, access); rel == nil {
+				if rel, _, _ := AnswerRelationships(Current(), cache, cm, access, access); rel == nil {
 					b.Fatal("no answer")
 				}
 			}

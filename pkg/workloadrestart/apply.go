@@ -88,7 +88,7 @@ func Apply(ctx context.Context, resource dynamic.ResourceInterface, name string,
 			continue
 		}
 		if err != nil {
-			if isImmutableUID(err) {
+			if IsImmutableUID(err) {
 				return Result{}, ErrChanged
 			}
 			return Result{}, err
@@ -101,7 +101,9 @@ func Apply(ctx context.Context, resource dynamic.ResourceInterface, name string,
 	}
 }
 
-func isImmutableUID(err error) bool {
+// IsImmutableUID reports whether Kubernetes rejected a patch because the target's
+// metadata.uid did not match the caller's precondition.
+func IsImmutableUID(err error) bool {
 	var status apierrors.APIStatus
 	if !apierrors.IsInvalid(err) || !errors.As(err, &status) || status.Status().Details == nil {
 		return false
