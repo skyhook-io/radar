@@ -24,10 +24,11 @@ type nkpAPIMemo struct {
 }
 
 type serverVersionMemo struct {
-	mu       sync.Mutex
-	cached   string
-	inFlight *serverVersionRead
-	failedAt time.Time
+	mu              sync.Mutex
+	cached          string
+	cachedEmulation string
+	inFlight        *serverVersionRead
+	failedAt        time.Time
 }
 
 // serverVersionRetryAfter answers "" without a new read for a while after a
@@ -35,9 +36,10 @@ type serverVersionMemo struct {
 const serverVersionRetryAfter = 5 * time.Second
 
 type serverVersionRead struct {
-	done        chan struct{}
-	version     string
-	invalidated bool // guarded by serverVersionMemo.mu
+	done             chan struct{}
+	version          string
+	emulationVersion string
+	invalidated      bool // guarded by serverVersionMemo.mu
 }
 
 // GetServerVersion returns the installed connection's Kubernetes server
@@ -58,19 +60,32 @@ func GetServerVersion() string {
 }
 
 func (c *Connection) serverVersion() string {
+	v, _ := c.serverVersions()
+	return v
+}
+
+func (c *Connection) effectiveAPIVersion() string {
+	v, emulation := c.serverVersions()
+	if emulation != "" {
+		return emulation
+	}
+	return v
+}
+
+func (c *Connection) serverVersions() (string, string) {
 	if c == nil {
-		return ""
+		return "", ""
 	}
 	m := &c.serverVersionMemo
 	m.mu.Lock()
 	if m.cached != "" {
-		v := m.cached
+		v, emu := m.cached, m.cachedEmulation
 		m.mu.Unlock()
-		return v
+		return v, emu
 	}
 	if time.Since(m.failedAt) < serverVersionRetryAfter {
 		m.mu.Unlock()
-		return ""
+		return "", ""
 	}
 	if read := m.inFlight; read != nil {
 		m.mu.Unlock()
@@ -84,6 +99,9 @@ func (c *Connection) serverVersion() string {
 	if client := c.Client(); client != nil && client.DiscoveryClient != nil {
 		if v, err := client.Discovery().ServerVersion(); err == nil {
 			read.version = v.GitVersion
+			if maj, min := strings.TrimSpace(v.EmulationMajor), strings.TrimRight(strings.TrimSpace(v.EmulationMinor), "+"); maj != "" && min != "" {
+				read.emulationVersion = "v" + maj + "." + min + ".0"
+			}
 		}
 	}
 
@@ -92,6 +110,7 @@ func (c *Connection) serverVersion() string {
 	if m.inFlight == read {
 		m.inFlight = nil
 		m.cached = read.version
+		m.cachedEmulation = read.emulationVersion
 		if read.version == "" {
 			m.failedAt = time.Now()
 		}
@@ -103,14 +122,14 @@ func (c *Connection) serverVersion() string {
 
 // serverVersionOrRetry asks again on the same connection when an invalidation
 // retired the read (e.g. Retry/rescope re-admitting the connection).
-func (c *Connection) serverVersionOrRetry(read *serverVersionRead) string {
+func (c *Connection) serverVersionOrRetry(read *serverVersionRead) (string, string) {
 	c.serverVersionMemo.mu.Lock()
 	invalidated := read.invalidated
 	c.serverVersionMemo.mu.Unlock()
 	if invalidated {
-		return c.serverVersion()
+		return c.serverVersions()
 	}
-	return read.version
+	return read.version, read.emulationVersion
 }
 
 func (c *Connection) invalidateServerVersion() {
@@ -121,6 +140,7 @@ func (c *Connection) invalidateServerVersion() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cached = ""
+	m.cachedEmulation = ""
 	if m.inFlight != nil {
 		m.inFlight.invalidated = true
 	}
@@ -186,6 +206,13 @@ func (cache *ResourceCache) LastClusterInfo() (ClusterInfo, time.Time) {
 // wait for it instead of starting their own.
 func ServerVersionFor(conn *Connection) string {
 	return conn.serverVersion()
+}
+
+// EffectiveAPIVersionFor returns the API server's emulated Kubernetes version
+// when /version reports emulationMajor/emulationMinor (e.g. a 1.38 binary
+// emulating 1.37), falling back to ServerVersionFor otherwise.
+func EffectiveAPIVersionFor(conn *Connection) string {
+	return conn.effectiveAPIVersion()
 }
 
 // GetClusterInfo returns detected cluster information
