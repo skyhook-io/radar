@@ -447,7 +447,7 @@ func TestBuildIssueIndexDoesNotCountClusterIncidentOnNamespacedRun(t *testing.T)
 		}
 	}
 	ref := issuesapi.Ref{Group: "kueue.x-k8s.io", Kind: "Workload", Namespace: "team", Name: "waiting"}
-	p := issues.NewCacheProvider()
+	p := issues.NewCacheProviderFor(k8s.Current())
 	allow := func(issues.Ref) bool { return true }
 	allowEvidence := func(issues.EvidenceRead) bool { return true }
 	for _, namespaces := range [][]string{nil, {"team"}} {
@@ -459,5 +459,27 @@ func TestBuildIssueIndexDoesNotCountClusterIncidentOnNamespacedRun(t *testing.T)
 		if len(namespaces) == 0 && idx.Count("kueue.x-k8s.io", "ClusterQueue", "", "gpu") != 1 {
 			t.Fatal("cluster incident lost its own count")
 		}
+	}
+}
+
+// Every run of a Job series counts the series issue, as its own page shows it,
+// including a run whose only row folded into the series' crash loop.
+func TestBuildIssueIndex_JobSeries(t *testing.T) {
+	jobA := "repo-maintain-job-1796082323462"
+	jobB := "repo-maintain-job-1796082623462"
+	p := &fakeIssuesProvider{problems: []k8s.Detection{
+		{Kind: "Pod", Namespace: "velero", Name: jobA + "-x7k2b", Reason: "CrashLoopBackOff", Severity: "warning", OwnerKind: "Job", OwnerGroup: "batch", OwnerName: jobA},
+		{Kind: "Job", Group: "batch", Namespace: "velero", Name: jobB, Reason: "BackoffLimitExceeded", Severity: "warning"},
+	}}
+	idx := BuildIssueIndex(p, issues.Filters{})
+	for _, name := range []string{jobA, jobB, "repo-maintain-job-1796082923462"} {
+		for _, kind := range []string{"Job", "jobs"} {
+			if got := idx.Count("batch", kind, "velero", name); got != 1 {
+				t.Errorf("%s %s count = %d, want 1", kind, name, got)
+			}
+		}
+	}
+	if got := idx.Count("batch", "Job", "velero", "repo-maintain-job"); got != 0 {
+		t.Errorf("plain Job named like the series: count = %d, want 0", got)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 // TestSelfUpgradePatchOptions is a tripwire: handleSelfUpgrade must use
@@ -250,4 +252,59 @@ func nestedFloat(t *testing.T, obj map[string]any, fields ...string) float64 {
 		t.Fatalf("path %v: value is %T, want number", fields, current)
 	}
 	return value
+}
+
+// With --secret-access=none the owner's request is refused with the policy
+// reason before the handler reads its configuration, body or the cluster.
+func TestSelfUpgradeRefusedWhenSecretCollectionDisabled(t *testing.T) {
+	previous := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = previous })
+	t.Setenv("MY_POD_NAMESPACE", "radar")
+	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:1.9.0"}`))
+	req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+	rec := httptest.NewRecorder()
+
+	(&Server{}).handleSelfUpgrade(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["error_code"] != string(readreason.RadarKindNotCollected) || !strings.Contains(body["error"], k8s.SecretCollectionDisabledMessage) {
+		t.Fatalf("body = %v, want %s with the Secret collection message", body, readreason.RadarKindNotCollected)
+	}
+}
+
+// With --disable-self-upgrade an owner's request is refused before the handler
+// reads its configuration, body or the cluster, so Radar's RBAC can't matter.
+func TestSelfUpgradeRefusedWhenDisabled(t *testing.T) {
+	previous := k8s.ForceDisableSelfUpgrade
+	k8s.ForceDisableSelfUpgrade = true
+	t.Cleanup(func() { k8s.ForceDisableSelfUpgrade = previous })
+	t.Setenv("MY_POD_NAMESPACE", "radar")
+	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:1.9.0"}`))
+	req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+	rec := httptest.NewRecorder()
+
+	(&Server{}).handleSelfUpgrade(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := "Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm."
+	if body["error_code"] != selfUpgradeDisabledCode || body["error"] != want {
+		t.Fatalf("body = %v, want %s with %q", body, selfUpgradeDisabledCode, want)
+	}
 }

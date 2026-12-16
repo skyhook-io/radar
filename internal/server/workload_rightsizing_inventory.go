@@ -39,13 +39,14 @@ func (s *Server) handleWorkloadRightsizingInventory(w http.ResponseWriter, r *ht
 	if !s.sizingCaller(w, r) {
 		return
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	requested := parseNamespaces(r.URL.Query())
 	for _, ns := range requested {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
 			s.writeError(w, 400, "Invalid Kubernetes namespace")
 			return
 		}
-		if outsideNamespacePin(ns) != nil {
+		if outsideNamespacePin(conn, ns) != nil {
 			s.writeError(w, 403, "Namespace is outside the rightsizing scope")
 			return
 		}
@@ -53,7 +54,6 @@ func (s *Server) handleWorkloadRightsizingInventory(w http.ResponseWriter, r *ht
 	if !s.requireConnected(w) {
 		return
 	}
-	gen := k8s.Current().ClientGeneration()
 	client, caller := s.getDynamicClientForRequest(r), s.getClientForRequest(r)
 	if client == nil || caller == nil {
 		s.writeError(w, 503, "Kubernetes is unavailable")
@@ -63,11 +63,7 @@ func (s *Server) handleWorkloadRightsizingInventory(w http.ResponseWriter, r *ht
 	defer cancel()
 	out := s.sizingInventoryForRequest(r.WithContext(ctx), requested, client, caller)
 	var err error
-	out.ClusterUID, err = cloud.DiscoverClusterUID(r.Context(), k8s.GetClientInterface())
-	if k8s.Current().ClientGeneration() != gen {
-		s.writeError(w, 409, "Kubernetes connection changed. Retry the request")
-		return
-	}
+	out.ClusterUID, err = cloud.DiscoverClusterUID(r.Context(), conn.ClientInterface())
 	if err != nil || out.ClusterUID == "" {
 		s.writeError(w, 503, "Cluster identity is unavailable")
 		return
@@ -95,7 +91,7 @@ func (s *Server) sizingInventoryForRequest(r *http.Request, requested []string, 
 		return readSizingInventory(ctx, client, caller, requested)
 	}
 	if k8s.ForceNamespaceScope {
-		if pin := k8s.GetNamespaceScopeTarget(); pin != "" {
+		if pin := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget(); pin != "" {
 			return readSizingInventory(ctx, client, caller, []string{pin})
 		}
 		return sizingInventory{Gaps: []readreason.Code{readreason.RadarNamespaceNotCollected}}

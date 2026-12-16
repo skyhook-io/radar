@@ -184,7 +184,7 @@ func findStaleConfigMapEnv(ctx context.Context, cache *ResourceCache, namespace 
 		Since:          staleSecretEnvHistorySince(consumers, now),
 		Sources:        []timeline.EventSource{timeline.SourceInformer},
 		EventTypes:     []timeline.EventType{timeline.EventTypeUpdate},
-		ClusterContext: ActiveClusterContext(),
+		ClusterContext: TimelineClusterContext(cache.connection().ContextName()),
 		IncludeManaged: true,
 		Limit:          maxSecretDataHistoryEvents,
 	})

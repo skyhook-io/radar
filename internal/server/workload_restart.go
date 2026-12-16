@@ -97,9 +97,7 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	switch normalizedKind {
-	case "deployments", "statefulsets", "daemonsets", "rollouts":
-	default:
+	if !k8score.SupportsWorkloadRestart(normalizedKind) {
 		s.writeError(w, http.StatusBadRequest, k8score.ErrUnsupportedRestartKind.Error())
 		return
 	}

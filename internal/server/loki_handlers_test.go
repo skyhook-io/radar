@@ -16,6 +16,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/loki"
@@ -57,7 +58,6 @@ func TestLokiSaveThenProbe(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "false")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	s := setupLocalProfileTest(t)
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
 
 	// Discovery saved no URL or headers to check.
@@ -82,11 +82,12 @@ func TestLokiSaveThenProbe(t *testing.T) {
 }
 
 func TestLokiStatusRedacts(t *testing.T) {
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
-	loki.Configure("http://user:pw@"+strings.TrimPrefix(srv.URL, "http://"), map[string]string{"Authorization": "Bearer zzz"})
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{Loki: prom.Connection{
+		URL: "http://user:pw@" + strings.TrimPrefix(srv.URL, "http://"), Headers: map[string]string{"Authorization": "Bearer zzz"},
+	}})
 	rec := httptest.NewRecorder()
-	(&Server{}).handleLokiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/loki/status", nil))
+	s.handleLokiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/loki/status", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":true`) {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -104,7 +105,6 @@ func TestLokiSettingsOnSharedLocalListener(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	s := setupLocalProfileTest(t)
 	s.listenAddress = "0.0.0.0:9280"
-	t.Cleanup(func() { loki.Retire(nil) })
 	srv := fakeLokiServer(t)
 	if rec, _ := putLoki(t, s, srv.URL, map[string]string{"X-Scope-OrgID": "tenant-a"}); rec.Code != http.StatusOK {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
@@ -150,6 +150,7 @@ type lokiRecorder struct {
 	seriesCalls []url.Values
 	// byQuery, when set, answers query_range by its LogQL instead of body.
 	byQuery func(query string) string
+	client  *loki.Client
 }
 
 func streamLabelSets(body string) string {
@@ -212,10 +213,10 @@ func newLokiRecorderWithLabels(t *testing.T, labelNames, streams string) *lokiRe
 		}
 	}))
 	t.Cleanup(rec.srv.Close)
-	t.Cleanup(func() { loki.Retire(nil) })
 	allowRadarPodLogs(t)
-	loki.Configure(rec.srv.URL, map[string]string{"X-Scope-OrgID": "tenant-secret"})
-	if err := loki.EnsureConnected(t.Context()); err != nil {
+	rec.client = loki.NewClient(nil, prom.Connection{URL: rec.srv.URL, Headers: map[string]string{"X-Scope-OrgID": "tenant-secret"}}, nil)
+	t.Cleanup(k8s.SetTestIntegrations(&connectionruntime.Set{Loki: rec.client}))
+	if err := rec.client.EnsureConnected(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return rec
@@ -306,7 +307,7 @@ func TestLokiPodLogsWindowRejected(t *testing.T) {
 
 func TestLokiPodLogsNotConnected(t *testing.T) {
 	allowRadarPodLogs(t)
-	loki.Retire(nil)
+	t.Cleanup(k8s.SetTestIntegrations(&connectionruntime.Set{}))
 	if resp, raw := lokiPodLogs(t, ""); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s", resp.StatusCode, raw)
 	}
@@ -392,10 +393,9 @@ func TestLokiPodLogsTooLargeKeepsTheConnection(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(raw, "shorter window") {
 		t.Fatalf("%d %.200s", resp.StatusCode, raw)
 	}
-	if !loki.CurrentStatus().Connected {
+	if !rec.client.Status().Connected {
 		t.Fatal("a large answer dropped the connection")
 	}
-	_ = rec
 }
 
 // allowRadarPodLogs stands in for Radar's own access review, which the fake

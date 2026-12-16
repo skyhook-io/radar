@@ -111,7 +111,7 @@ func (t *RewritingTransport) checkLegacyScopable(ctx context.Context, exprs []st
 	var pairs []pair
 	seen := map[pair]bool{}
 	for _, q := range exprs {
-		expr, err := parser.ParseExpr(q)
+		expr, err := promqlParser.ParseExpr(q)
 		if err != nil {
 			return fmt.Errorf("openobserve: rewritten query does not parse: %w", err)
 		}

@@ -43,7 +43,7 @@ func TestResourceAvailabilityHead(t *testing.T) {
 
 func TestResourceAvailabilityHeadDenied(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 	seedServerSecretGetCanI(t, env, "alice", nil, []string{"default"})
 	for _, name := range []string{"nginx-tls", "missing-secret"} {
 		req, err := http.NewRequest(http.MethodHead, env.ts.URL+"/api/resources/secrets/default/"+name, nil)
@@ -67,7 +67,7 @@ func TestResourceAvailabilityHeadDenied(t *testing.T) {
 
 func TestResourceAvailabilityHeadAllowed(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 	seedServerSecretGetCanI(t, env, "bob", []string{"default"}, nil)
 	req, err := http.NewRequest(http.MethodHead, env.ts.URL+"/api/resources/secrets/default/nginx-tls", nil)
 	if err != nil {

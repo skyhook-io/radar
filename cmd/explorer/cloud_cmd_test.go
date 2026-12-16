@@ -116,13 +116,58 @@ func TestAdoptionRollbackGuidanceIncludesHubCleanup(t *testing.T) {
 
 func TestPreparedInstallPlanUsesDeploymentNeutralOwnerCopy(t *testing.T) {
 	var out bytes.Buffer
-	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false, false)
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
 	got := out.String()
 	if !strings.Contains(got, "enabled for organization owners") {
 		t.Fatalf("install plan omitted the self-upgrade authorization boundary:\n%s", got)
 	}
 	if strings.Contains(got, "Radar Cloud") {
 		t.Fatalf("install plan hard-codes the hosted product name:\n%s", got)
+	}
+}
+
+func TestPreparedInstallPlanSaysHowSecretsAreRead(t *testing.T) {
+	var out bytes.Buffer
+	printPreparedInstallPlan(&out, &cloudinstall.PreparedProvision{}, false)
+	if got := out.String(); !strings.Contains(got, "Secrets: read wherever the chart's RBAC grants it") || !strings.Contains(got, "rbac.secretAccess none or manual limits") {
+		t.Fatalf("fresh install plan does not say how Secrets are read or limited:\n%s", got)
+	}
+	for access, want := range map[string]string{
+		"":       "cluster-wide by default",
+		"auto":   "cluster-wide by default",
+		"none":   "none collected (the release sets rbac.secretAccess: none)",
+		"manual": "the release sets rbac.secretAccess: manual",
+	} {
+		if got := secretsPlan(access); !strings.Contains(got, want) {
+			t.Errorf("secretsPlan(%q) = %q, want it to contain %q", access, got, want)
+		}
+	}
+}
+
+func TestPreparedInstallPlanNamesARetainedExecGrant(t *testing.T) {
+	if got := retainedExecPlan(false); got != "" {
+		t.Fatalf("no retained rule = %q, want no line", got)
+	}
+	got := retainedExecPlan(true)
+	for _, want := range []string{"rbac.podExec: true is kept", "set rbac.podExec=false"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("retained exec line %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "Radar Cloud") {
+		t.Errorf("retained exec line hard-codes the hosted product name: %q", got)
+	}
+}
+
+func TestPreparedInstallPlanSaysWhySelfUpgradeStaysOff(t *testing.T) {
+	if got := selfUpgradePlan(true, "rbac.secretAccess: none"); got != "disabled because the existing release sets rbac.secretAccess: none" {
+		t.Fatalf("default off = %q, want it to name the release setting", got)
+	}
+	if got := selfUpgradePlan(true, "rbac.create: false"); !strings.HasPrefix(got, "not granted by the chart") || strings.Contains(got, "disabled") {
+		t.Fatalf("rbac.create false plan = %q, want it not to claim self-upgrade is disabled", got)
+	}
+	if got := selfUpgradePlan(true, ""); got != "disabled by --no-self-upgrade" {
+		t.Fatalf("explicit off = %q", got)
 	}
 }
 
@@ -472,7 +517,7 @@ func TestTunnelConfirmationFailurePreservesExistingInstall(t *testing.T) {
 		"Radar was provisioned", "clus_existing", "five-minute confirmation window",
 		"Do not rerun", "deployment/prod-radar", "logs deployment/prod-radar",
 		"Open: https://app.example/c/clus_existing",
-		"outbound WSS/HTTPS access to wss://api.example/agent", "Only if you deliberately abandon",
+		"outbound WSS/HTTPS access to api.example.", "Only if you deliberately abandon",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("guidance missing %q:\n%s", want, got)

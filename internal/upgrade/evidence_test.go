@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 type fakeUpgradeAuthorizer struct {
@@ -13,6 +14,7 @@ type fakeUpgradeAuthorizer struct {
 	canList           map[string]bool
 	listDecisions     map[string]EvidenceAuthorizationDecision
 	nodeProxyDecision *EvidenceAuthorizationDecision
+	subresourceCalls  int
 	filterCalls       []string
 	filtered          []string
 	// filterUnchecked makes the per-namespace filter report a check it
@@ -29,6 +31,7 @@ func (f *fakeUpgradeAuthorizer) CanList(group, resource, namespace string) Evide
 	return EvidenceAuthorizationDecision{Allowed: f.canList[key], Authoritative: true}
 }
 func (f *fakeUpgradeAuthorizer) CanGetSubresource(group, resource, subresource string) EvidenceAuthorizationDecision {
+	f.subresourceCalls++
 	if f.nodeProxyDecision != nil {
 		return *f.nodeProxyDecision
 	}
@@ -103,14 +106,14 @@ func TestResolveHelmNamespacesForAuthorizerDecisions(t *testing.T) {
 func TestResolveCachedEvidenceNamespaces(t *testing.T) {
 	t.Run("cluster-wide grant preserves cluster-wide scope", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/configmaps/": true}}
-		if got := resolveCachedEvidenceNamespaces(authz, "", "configmaps", nil); got != nil {
+		if got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "configmaps", nil); got != nil {
 			t.Fatalf("scope = %v, want nil cluster-wide scope", got)
 		}
 	})
 
 	t.Run("cluster-wide scan narrows to resource-specific grants", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/configmaps/": false}, filtered: []string{"team-a"}}
-		if got := resolveCachedEvidenceNamespaces(authz, "", "configmaps", nil); !slices.Equal(got, []string{"team-a"}) {
+		if got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "configmaps", nil); !slices.Equal(got, []string{"team-a"}) {
 			t.Fatalf("scope = %v, want [team-a]", got)
 		}
 		if !slices.Contains(authz.filterCalls, "/configmaps") {
@@ -120,9 +123,38 @@ func TestResolveCachedEvidenceNamespaces(t *testing.T) {
 
 	t.Run("no resource grant remains explicitly empty", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/persistentvolumeclaims/": false}}
-		got := resolveCachedEvidenceNamespaces(authz, "", "persistentvolumeclaims", []string{"team-a"})
+		got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "persistentvolumeclaims", []string{"team-a"})
 		if got == nil || len(got) != 0 {
 			t.Fatalf("scope = %#v, want explicit empty scope", got)
 		}
 	})
+}
+
+// Constrained mode never grants nodes/proxy, so Radar asks for no kubelet
+// evidence and reports it as not collected; legacy mode asks as before.
+func TestNodeRuntimeAccess(t *testing.T) {
+	allowed := EvidenceAuthorizationDecision{Allowed: true, Authoritative: true}
+	denied := EvidenceAuthorizationDecision{Authoritative: true}
+
+	authz := &fakeUpgradeAuthorizer{nodeProxyDecision: &allowed}
+	if collect, forbidden, constrained := nodeRuntimeAccess(authz, false, true, true); collect || !forbidden || !constrained || authz.subresourceCalls != 0 {
+		t.Fatalf("constrained = (%v, %v, %v), %d checks; want no request, reported as constrained", collect, forbidden, constrained, authz.subresourceCalls)
+	}
+	if collect, forbidden, constrained := nodeRuntimeAccess(authz, false, false, true); collect || forbidden || constrained {
+		t.Fatalf("constrained without Node access = (%v, %v, %v), want nothing to report", collect, forbidden, constrained)
+	}
+
+	for _, tc := range []struct {
+		decision                EvidenceAuthorizationDecision
+		wantCollect, wantDenied bool
+	}{{allowed, true, false}, {denied, false, true}} {
+		authz := &fakeUpgradeAuthorizer{nodeProxyDecision: &tc.decision}
+		collect, forbidden, constrained := nodeRuntimeAccess(authz, false, true, false)
+		if collect != tc.wantCollect || forbidden != tc.wantDenied || constrained || authz.subresourceCalls != 1 {
+			t.Fatalf("legacy %+v = (%v, %v, %v), %d checks", tc.decision, collect, forbidden, constrained, authz.subresourceCalls)
+		}
+	}
+	if collect, forbidden, _ := nodeRuntimeAccess(&fakeUpgradeAuthorizer{}, true, true, false); collect || forbidden {
+		t.Fatal("no access must request and report nothing")
+	}
 }

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -27,7 +29,7 @@ func setupOpenObserveTest(t *testing.T) *Server {
 	s.listenAddress = "127.0.0.1"
 	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(ooSetupUID)}})
 	previous := openObserveKubeClient
-	openObserveKubeClient = func() kubernetes.Interface { return client }
+	openObserveKubeClient = func(context.Context) kubernetes.Interface { return client }
 	t.Cleanup(func() { openObserveKubeClient = previous })
 	return s
 }
@@ -228,6 +230,27 @@ func TestOpenObserveSetupSavesAndNeverReturnsTheToken(t *testing.T) {
 	}
 }
 
+func TestOpenObserveSetupResaveRebuildsMetrics(t *testing.T) {
+	s := setupOpenObserveTest(t)
+	backend := oofake.Start(t, &oofake.Server{IDs: map[string]string{ooSetupUID: "dev"}})
+	const path = "/api/integrations/openobserve/setup"
+	if w := ooRequest(s, http.MethodPost, path, `{"baseUrl":"`+backend.URL+`","org":"default","user":"test","token":"oo-token"}`); w.Code != http.StatusOK {
+		t.Fatalf("initial setup = %d %s", w.Code, w.Body.String())
+	}
+	before := currentTestIntegrations()
+	saved := config.Load().OpenObserve
+	if w := ooRequest(s, http.MethodPost, path, `{"useSaved":true}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outcome":"saved"`) {
+		t.Fatalf("re-save = %d %s", w.Code, w.Body.String())
+	}
+	if !reflect.DeepEqual(saved, config.Load().OpenObserve) {
+		t.Fatal("re-save changed the stored settings")
+	}
+	after := currentTestIntegrations()
+	if before.Metrics == after.Metrics || !before.Metrics.Closed() || after.ArgoCD != before.ArgoCD {
+		t.Fatal("re-save did not replace Metrics while preserving Argo CD")
+	}
+}
+
 // TestOpenObserveWaitsOutAContextSwitch: while a context switch runs, the
 // current context and its client can't be read together, so nothing reads
 // the cluster ID (which the activator would remember under the wrong
@@ -239,7 +262,7 @@ func TestOpenObserveWaitsOutAContextSwitch(t *testing.T) {
 	previousCapture, previousClient := captureClusterReads, openObserveKubeClient
 	captureClusterReads = func(func()) bool { return false }
 	clientReads := 0
-	openObserveKubeClient = func() kubernetes.Interface { clientReads++; return previousClient() }
+	openObserveKubeClient = func(ctx context.Context) kubernetes.Interface { clientReads++; return previousClient(ctx) }
 	t.Cleanup(func() { captureClusterReads, openObserveKubeClient = previousCapture, previousClient })
 
 	if v := decodeOOView(t, ooRequest(s, http.MethodGet, "/api/integrations/openobserve", "")); !strings.Contains(v.Cluster.Error, "is changing") || v.Cluster.UID != "" {

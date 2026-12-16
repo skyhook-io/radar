@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/pkg/prune"
@@ -19,6 +20,11 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 	if secret, ok := obj.(*corev1.Secret); ok {
 		return minifySecretDetail(secret), nil
 	}
+	// A dynamic object read through the typed path still needs the CRD
+	// redaction, which only the unstructured path runs.
+	if u, ok := obj.(*unstructured.Unstructured); ok {
+		return minifyDetailUnstructured(u.DeepCopy().Object), nil
+	}
 
 	data, err := json.Marshal(obj)
 	if err != nil {
@@ -30,13 +36,14 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 		return nil, err
 	}
 
-	pruneMapDetail(m)
+	_, pod := obj.(*corev1.Pod)
+	pruneMapDetail(m, pod)
 	return m, nil
 }
 
 // minifyDetailUnstructured applies Detail-level pruning to an unstructured resource.
 func minifyDetailUnstructured(obj map[string]any) map[string]any {
-	pruneMapDetail(obj)
+	pruneMapDetail(obj, isCorePod(obj))
 	redactUnstructuredSecrets(obj)
 	return obj
 }
@@ -48,6 +55,12 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
 	redactUpgradePlanEnvs(obj)
+	redactCredentialCRDs(obj)
+	apiVersion, _ := obj["apiVersion"].(string)
+	if resourceid.GroupFromAPIVersion(apiVersion) == kagentGroup {
+		kind, _ := obj["kind"].(string)
+		RedactKagentLiterals(obj, kind)
+	}
 	if spec, ok := obj["spec"]; ok {
 		RedactInlineSecrets(spec)
 	}
@@ -142,11 +155,15 @@ func redactSecretFindings(obj map[string]any) {
 	}
 }
 
-func pruneMapDetail(m map[string]any) {
+func pruneMapDetail(m map[string]any, pod bool) {
 	// Metadata/spec/container key drops via the shared profiles (annotations
 	// NOT filtered at Detail level). Per-container conditional pruning
 	// (imagePullPolicy rule, env redaction) can't be a path drop — below.
 	prune.ApplyInPlace(m, detailBaseProfile)
+	if pod {
+		prune.ApplyInPlace(m, detailPodProfile)
+	}
+	prunePodSchedulingDefaults(m, pod)
 	pruneSpecElements(m)
 
 	kind, _ := m["kind"].(string)

@@ -21,6 +21,7 @@ import {
 } from "./target";
 import { Tooltip } from "../ui/Tooltip";
 import { QuestionComposer } from "./QuestionComposer";
+import { isPrivateRunReviewer } from "./investigationState";
 import { plainVerdictText } from "./verdictText";
 import { ExampleInvestigationLink } from "./ExampleInvestigationLink";
 
@@ -148,17 +149,20 @@ export function InvestigationHome({
   onBrowseIssues,
   onOpenExample,
   questions = false,
+  requireResource = false,
 }: {
   agentLabel: string;
   onBrowseIssues?: () => void;
   onOpenExample?: () => void;
   /** The backend opens a run from a question; offer the composer. */
   questions?: boolean;
+  requireResource?: boolean;
 }) {
   if (questions) {
     return (
       <div className="flex min-h-full w-full items-start justify-center px-4 py-10 sm:px-6">
         <QuestionComposer
+          requireResource={requireResource}
           onBrowseIssues={onBrowseIssues}
           onOpenExample={onOpenExample}
         />
@@ -252,13 +256,19 @@ export function RecentList({
     groups.add(groupQualifiesLaneId(r.group) ? r.group : "");
     groupsByKind.set(kind, groups);
   }
+  const reviewRuns = runs.filter(isPrivateRunReviewer);
   const organizationRuns = runs.filter(
-    (r) => r.trigger === "background" || r.ownedByMe === false,
+    (r) =>
+      !isPrivateRunReviewer(r) &&
+      (r.trigger === "background" || r.ownedByMe === false),
   );
-  const yourRuns = runs.filter((r) => !organizationRuns.includes(r));
-  const collections = organizationRuns.length
+  const yourRuns = runs.filter(
+    (r) => r.trigger !== "background" && r.ownedByMe !== false,
+  );
+  const collections = reviewRuns.length || organizationRuns.length
     ? [
         { label: "Your investigations", runs: yourRuns },
+        { label: "Shared with you for review", runs: reviewRuns },
         { label: "Organization", runs: organizationRuns },
       ].filter((collection) => collection.runs.length > 0)
     : [{ label: "", runs }];

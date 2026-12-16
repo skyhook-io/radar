@@ -35,7 +35,7 @@ func TestVeleroRoutesRefuseNamespacesOutsideThePin(t *testing.T) {
 		env := newAuthTestServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 		perms.SetCanI("get", "velero.io", "backups", "velero", true)
-		env.srv.permCache.Set("alice", nil, perms)
+		env.srv.seedUserPerms("alice", nil, perms)
 
 		resp := env.authPost(t, "/api/velero/backups/velero/nightly/messages", "alice", "", "")
 		defer resp.Body.Close()
@@ -46,7 +46,7 @@ func TestVeleroRoutesRefuseNamespacesOutsideThePin(t *testing.T) {
 		env := newAuthTestServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 		perms.SetCanI("list", "velero.io", "backups", "velero", true)
-		env.srv.permCache.Set("alice", nil, perms)
+		env.srv.seedUserPerms("alice", nil, perms)
 
 		resp := env.authGet(t, "/api/velero/backupstoragelocations/velero/default/backups", "alice", "")
 		defer resp.Body.Close()

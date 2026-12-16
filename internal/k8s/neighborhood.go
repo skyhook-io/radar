@@ -40,7 +40,7 @@ func AnswerNeighborhood(ctx context.Context, cache *ResourceCache, root topology
 }
 
 func answerNeighborhood(ctx context.Context, cache *ResourceCache, root topology.ResourceRef, opts topology.NeighborhoodOptions) (*topology.Subgraph, cachesource.Caches, error) {
-	session, err := BeginOwnershipRead(cache)
+	session, err := BeginOwnershipReadFor(BoundOrCurrent(ctx), cache)
 	if err != nil {
 		return nil, cachesource.Caches{}, err
 	}

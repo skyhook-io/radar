@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  isConnectionQuery,
   costSourceApplyLabel,
   prometheusHeadersFromRows,
   pendingSections,
+  showsSubstrateSection,
   shouldShowSettingsFooter,
 } from "./settings-state";
 
@@ -25,8 +25,8 @@ describe("Prometheus header edits", () => {
 });
 
 describe("Integration settings state", () => {
-  it.each(['prometheus', 'loki', 'cost', 'argocd'] as const)("offers discard for a %s draft", (section) => {
-    expect(pendingSections({ prometheus: false, loki: false, cost: false, argocd: false, ai: false, [section]: true })).toEqual([section]);
+  it.each(['prometheus', 'loki', 'cost', 'argocd', 'substrate'] as const)("offers discard for a %s draft", (section) => {
+    expect(pendingSections({ prometheus: false, loki: false, cost: false, argocd: false, substrate: false, ai: false, [section]: true })).toEqual([section]);
     expect(
       shouldShowSettingsFooter({
         canEditConfig: true,
@@ -40,7 +40,7 @@ describe("Integration settings state", () => {
   });
 
   it("offers review from other sections and retains the close guard", () => {
-    expect(pendingSections({ prometheus: true, loki: true, cost: true, argocd: true, ai: true })).toEqual(['prometheus', 'loki', 'cost', 'argocd', 'ai']);
+    expect(pendingSections({ prometheus: true, loki: true, cost: true, argocd: true, substrate: true, ai: true })).toEqual(['prometheus', 'loki', 'cost', 'argocd', 'substrate', 'ai']);
     expect(
       shouldShowSettingsFooter({
         canEditConfig: true,
@@ -67,12 +67,19 @@ describe("Integration settings state", () => {
   });
 });
 
-describe("isConnectionQuery", () => {
-  it("refreshes every integration's status after a connection save, Loki included", () => {
-    for (const key of ["prometheus-status", "opencost-summary", "gitops-tree", "argo-status", "loki-status"]) {
-      expect(isConnectionQuery([key]), key).toBe(true);
-    }
-    expect(isConnectionQuery(["resources"])).toBe(false);
-    expect(isConnectionQuery([1])).toBe(false);
-  });
-});
+describe('showsSubstrateSection', () => {
+  const base = { supported: true, discovered: false, saved: false, dirty: false }
+  it('hides on a cluster that doesn’t serve Substrate', () => {
+    expect(showsSubstrateSection(base)).toBe(false)
+  })
+  it('shows where Substrate is served, or a connection to remove is still saved', () => {
+    expect(showsSubstrateSection({ ...base, discovered: true })).toBe(true)
+    expect(showsSubstrateSection({ ...base, saved: true })).toBe(true)
+  })
+  it('hides against a Radar that predates the Substrate views', () => {
+    expect(showsSubstrateSection({ ...base, supported: false, discovered: true })).toBe(false)
+  })
+  it('keeps a section holding a draft, even after a switch to a cluster without Substrate', () => {
+    expect(showsSubstrateSection({ ...base, supported: false, dirty: true })).toBe(true)
+  })
+})

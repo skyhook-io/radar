@@ -257,7 +257,7 @@ func TestCanReadInNamespaceDecision_NewEntryNeverJoinsAnOldReview(t *testing.T) 
 
 	revoked.Store(true)
 	getPermCache().Invalidate()
-	getPermCache().Set("reader", []string{"viewers"}, &pkgauth.UserPermissions{})
+	seedTestPermCache("reader", []string{"viewers"}, &pkgauth.UserPermissions{})
 	after := make(chan [2]bool, 1)
 	go func() {
 		allowed, decided := canReadInNamespaceDecision(ctx, "", "secrets", "team", "get")
@@ -301,7 +301,7 @@ func TestCanReadInNamespaceDecision_ReconnectStartsANewReview(t *testing.T) {
 	fresh := newReviewServer(t, func(authorizationv1.ResourceAttributes) bool { return false })
 	t.Cleanup(k8s.ReconnectTestClient(fresh.client))
 	getPermCache().Invalidate()
-	getPermCache().Set("reader", []string{"viewers"}, &pkgauth.UserPermissions{})
+	seedTestPermCache("reader", []string{"viewers"}, &pkgauth.UserPermissions{})
 
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

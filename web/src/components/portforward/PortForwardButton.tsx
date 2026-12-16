@@ -132,7 +132,7 @@ function KubectlCommandDialog({
                 aria-invalid={portError ? true : undefined}
                 aria-describedby="local-port-help"
                 className={clsx(
-                  'w-24 bg-theme-base border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
+                  'w-24 bg-theme-well border rounded px-2 py-1 text-sm text-theme-text-primary font-mono text-center',
                   portError
                     ? 'border-red-500/60 focus:outline-none focus:ring-2 focus:ring-red-500'
                     : 'border-theme-border',
@@ -151,7 +151,7 @@ function KubectlCommandDialog({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <code ref={commandRef} className="flex-1 text-sm bg-theme-base rounded px-3 py-2 text-blue-400 font-mono select-all">
+            <code ref={commandRef} className="flex-1 text-sm bg-theme-well rounded px-3 py-2 text-blue-400 font-mono select-all">
               {command}
             </code>
             <button
@@ -185,7 +185,7 @@ export function PortForwardButton({
   const dropdownRef = useRef<HTMLDivElement>(null)
 
   const isLocal = useIsLocalDeployment()
-  const { data, isLoading } = useAvailablePorts(type, namespace, name)
+  const { data, isLoading, isError, error } = useAvailablePorts(type, namespace, name)
   const startPortForward = useStartPortForward()
 
   const ports = data?.ports || []
@@ -227,12 +227,15 @@ export function PortForwardButton({
     // kubectl port-forward is TCP-only — never offer UDP/SCTP ports as targets.
     const forwardable = ports.filter((p) => isPortForwardable(p.protocol))
 
-    // No forwardable ports: disabled button. Distinguish "no ports at all" from
-    // "ports exist but are all UDP" so the operator isn't left guessing.
-    if (!isLoading && forwardable.length === 0) {
-      const udpOnly = ports.length > 0
+    // Wait until ports load so pods with no ports don't flash a spinner button.
+    if (isLoading) return null
+
+    // Surface port discovery errors explicitly when nothing has ever loaded,
+    // without clobbering cached ports during a transient background refetch failure.
+    if (isError && !data) {
+      const reason = error instanceof Error ? error.message : 'Unable to check forwardable ports'
       return (
-        <Tooltip content={udpOnly ? "kubectl port-forward doesn't support UDP" : 'No ports available'}>
+        <Tooltip content={`Port discovery failed: ${reason}`}>
         <button
           disabled
           className={clsx(
@@ -241,7 +244,28 @@ export function PortForwardButton({
           )}
         >
           <Plug className="w-4 h-4" />
-          {udpOnly ? 'No TCP Ports' : 'No Ports'}
+          Forward
+        </button>
+        </Tooltip>
+      )
+    }
+
+    // No ports defined on this resource: omit the button instead of taking up
+    // action-bar space with a disabled "No Ports" placeholder. Keep "No TCP Ports"
+    // only when non-TCP (UDP/SCTP) ports exist so the user knows why Forward is off.
+    if (forwardable.length === 0) {
+      if (ports.length === 0) return null
+      return (
+        <Tooltip content="kubectl port-forward doesn't support UDP">
+        <button
+          disabled
+          className={clsx(
+            'flex items-center gap-2 px-3 py-2 bg-theme-elevated text-theme-text-primary text-sm rounded-lg opacity-50 cursor-not-allowed disabled:pointer-events-none',
+            className
+          )}
+        >
+          <Plug className="w-4 h-4" />
+          No TCP Ports
         </button>
         </Tooltip>
       )
@@ -291,7 +315,7 @@ export function PortForwardButton({
         </button>
 
         {isOpen && (
-          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50 py-1">
+          <div className="absolute top-full left-0 mt-1 w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50 py-1">
             {/* Listen address toggle - only for local mode */}
             {!inCluster && (
               <div className="px-3 py-2 border-b border-theme-border">

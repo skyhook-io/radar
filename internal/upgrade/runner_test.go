@@ -237,7 +237,8 @@ func TestUpgradeCacheScopeResourcesFollowCrossedReleases(t *testing.T) {
 		{name: "crosses 1.35", current: "1.34", target: "1.36", wantEvents: true},
 		{name: "crosses only 1.36", current: "1.35", target: "1.36"},
 		{name: "crosses 1.37", current: "1.36", target: "1.37", wantEvents: true, wantConfigMaps: true, wantPVCs: true},
-		{name: "kube-proxy review persists after 1.37", current: "1.37", target: "1.38", wantConfigMaps: true},
+		{name: "crosses 1.38", current: "1.37", target: "1.38", wantConfigMaps: true},
+		{name: "kube-proxy review persists after 1.38", current: "1.38", target: "1.39", wantConfigMaps: true},
 		{name: "kube-proxy review ends at 1.40", current: "1.40", target: "1.41"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

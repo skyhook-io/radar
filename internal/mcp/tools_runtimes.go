@@ -34,7 +34,7 @@ type runtimeVersionsResponse struct {
 const runtimeVersionsBasis = "Versions an image declares in its config (Docker official images and images built FROM them), read for the digest each Pod runs. Declared, not proof of the binary; runtimes installed from distro packages declare nothing here. resolvedFrom spec or tag means the kubelet reported no registry digest. These images and assumed platforms get no fix verdict. Missing declarations remain unknown, not absent. Unsupported or distro version formats are unparsed. Node registry credentials are not used; private images pulled only with node identity may remain unreadable."
 
 func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input runtimeVersionsInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -60,7 +60,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 	pods, denied := runtimePods(ctx, cache, input.Namespace)
 	user, _ := resolveUserPerms(ctx)
 
-	inv := images.DefaultRuntimeInventory(k8s.IsInCluster()).Inventory(ctx, images.PodSource{
+	inv := images.DefaultRuntimeInventory(k8s.RunsAsServer()).Inventory(ctx, images.PodSource{
 		Pods: pods,
 		Workload: func(pod *corev1.Pod) (string, string) {
 			if w, ok := k8s.PodWorkload(cache, pod); ok {
@@ -94,7 +94,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 		// Radar's own registry credentials are the user's own only when
 		// Radar runs on their machine with auth off; in-cluster they belong
 		// to Radar's ServiceAccount, even without auth.
-		RadarCredentials: user == nil && !k8s.IsInCluster(),
+		RadarCredentials: user == nil && !k8s.RunsAsServer(),
 	})
 
 	return toJSONResult(runtimeVersionsResponse{Inventory: inv, Basis: runtimeVersionsBasis, NamespacesWithoutPodAccess: denied})

@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/portforward"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
@@ -282,7 +285,7 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 	}
 
 	if pinExcludesVisible(ctx, []string{namespace}) {
-		return toJSONResult(rightsizingUnavailable("workload", ReasonOutsideNamespacePin))
+		return toJSONResult(rightsizingUnavailable(ctx, "workload", ReasonOutsideNamespacePin))
 	}
 
 	// The informer cache reads under Radar's ServiceAccount, so without this
@@ -293,11 +296,17 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 		return nil, nil, fmt.Errorf("forbidden: no access to %s %s/%s", kind, namespace, name)
 	}
 
-	resp, err := prometheuspkg.RightsizingForWorkload(ctx, kind, namespace, name)
+	client, err := connectionruntime.CaptureMetrics(ctx)
+	var resp prometheuspkg.RightsizingResponse
+	if err == nil {
+		resp, err = client.RightsizingForWorkload(ctx, kind, namespace, name)
+	}
 	if err != nil {
 		switch {
+		case portforward.IsMemberClosed(ctx, err):
+			return nil, nil, errMetricsConnectionClosed
 		case errors.Is(err, prometheuspkg.ErrPrometheusUnavailable):
-			return toJSONResult(rightsizingUnavailable("workload", "prometheus_unavailable"))
+			return toJSONResult(rightsizingUnavailable(ctx, "workload", "prometheus_unavailable"))
 		case errors.Is(err, prometheuspkg.ErrRightsizingKindUnsupported):
 			return nil, nil, errUnsupportedRightsizingKind(kind)
 		default:
@@ -305,10 +314,10 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 		}
 	}
 
-	return toJSONResult(workloadScopeResponse(resp, input))
+	return toJSONResult(workloadScopeResponse(ctx, resp, input))
 }
 
-func workloadScopeResponse(resp prometheuspkg.RightsizingResponse, input getRightsizingInput) rightsizingResponse {
+func workloadScopeResponse(ctx context.Context, resp prometheuspkg.RightsizingResponse, input getRightsizingInput) rightsizingResponse {
 	// keepAll: the caller named one workload, so every row is the answer it
 	// asked for — a handful of rows, and omitting any of them invites the agent
 	// to report the remainder as the whole container set.
@@ -346,7 +355,7 @@ func workloadScopeResponse(resp prometheuspkg.RightsizingResponse, input getRigh
 	if filtered.omitted.total() > 0 {
 		out.Omitted = &filtered.omitted
 	}
-	out.Remediation = rightsizingRemediation("workload", out.Reason)
+	out.Remediation = rightsizingRemediation(ctx, "workload", out.Reason)
 	out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 		state:             out.State,
 		includeAll:        input.IncludeAll,
@@ -377,11 +386,15 @@ func workloadScopeState(sampleAvailable, incompleteEvidence bool, warnings []pro
 		return prometheuspkg.RightsizingScanUnavailable, reason
 	case incompleteEvidence:
 		return prometheuspkg.RightsizingScanPartial, fallback(reasonRowEvidenceIncomplete)
-	case len(warnings) > 0:
+	case prometheuspkg.HasNonPodResizeWarning(warnings):
 		// The rows are intact, so row_evidence_incomplete would send the reader
 		// hunting for an incomplete row that does not exist. The failure sits
 		// behind them, and the warnings name it.
 		return prometheuspkg.RightsizingScanPartial, fallback(prometheuspkg.ReasonSomeEvidenceUnavailable)
+	case prometheuspkg.PrimaryPodResizeWarningCode(warnings) != "":
+		// Active in-place Pod resize conditions do not mean a Prometheus query failed;
+		// name the resize condition directly instead of some_evidence_unavailable.
+		return prometheuspkg.RightsizingScanPartial, fallback(prometheuspkg.PrimaryPodResizeWarningCode(warnings))
 	}
 	return prometheuspkg.RightsizingScanComplete, reason
 }
@@ -408,8 +421,8 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	scanCtx, cancel := context.WithTimeout(ctx, rightsizingScanBudget)
 	defer cancel()
 
-	manager := prometheuspkg.RightsizingScans()
-	generation := manager.Generation()
+	set := connectionruntime.Capture(scanCtx)
+	manager := set.RightsizingScans()
 	allowed := scopedNamespacesForUser(scanCtx, requested)
 	if scanCtx.Err() != nil {
 		return nil, nil, fmt.Errorf("could not authorize scan scope within the request budget: %w", scanCtx.Err())
@@ -419,7 +432,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		excluded = excludedRequestedNamespaces(ctx, requested, allowed)
 	}
 	if allowed != nil && len(allowed) == 0 {
-		out := rightsizingScanUnavailable(scope, namespace, deniedScopeReason(ctx, requested))
+		out := rightsizingScanUnavailable(ctx, scope, namespace, deniedScopeReason(ctx, requested))
 		out.ExcludedNamespaces = excluded
 		setRightsizingScanGuidance(&out, input)
 		return toJSONResult(out)
@@ -430,11 +443,23 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	if scanCtx.Err() != nil {
 		return nil, nil, fmt.Errorf("could not authorize scan scope within the request budget: %w", scanCtx.Err())
 	}
+	if manager == nil {
+		if input.ScanID != "" {
+			return nil, nil, prometheuspkg.ErrRightsizingScanNotFound
+		}
+		out := rightsizingScanUnavailable(ctx, scope, namespace, "prometheus_unavailable")
+		out.ExcludedNamespaces = excluded
+		setRightsizingScanGuidance(&out, input)
+		return toJSONResult(out)
+	}
 	snapshot, err := manager.Resolve(scanCtx, prometheuspkg.RightsizingScanRequest{
-		Generation: generation, Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
+		Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
 		Start: input.ScanID == "", Refresh: input.Refresh, Wait: rightsizingScanBudget,
 	})
 	if err != nil {
+		if portforward.IsMemberClosed(scanCtx, err) {
+			return nil, nil, errMetricsConnectionClosed
+		}
 		return nil, nil, err
 	}
 	scan := *snapshot
@@ -490,7 +515,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	out.SkippedDaemonSets, out.SkippedDaemonSetsTruncated = truncateRows(scan.Coverage.SkippedDaemonSets, skippedDaemonSetsMax)
 	out.Warnings = scan.Warnings
 	if scan.State == prometheuspkg.RightsizingScanUnavailable {
-		out.Remediation = rightsizingRemediation(scope, scan.Reason)
+		out.Remediation = rightsizingRemediation(ctx, scope, scan.Reason)
 		out.Workloads = []rightsizingWorkloadDTO{}
 		out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 			state:               out.State,
@@ -548,7 +573,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	}
 	// Remediation travels with the reason on every path, not only the
 	// unavailable one — it is the field the tool description points agents at.
-	out.Remediation = rightsizingRemediation(scope, out.Reason)
+	out.Remediation = rightsizingRemediation(ctx, scope, out.Reason)
 	out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 		state:                      out.State,
 		includeAll:                 input.IncludeAll || input.Classification != "",
@@ -973,20 +998,20 @@ func (a mcpScanAuthorizer) FilterNamespaces(resource string, namespaces []string
 	return filterNamespacesByCanRead(a.ctx, "apps", resource, "list", namespaces)
 }
 
-func rightsizingScanUnavailable(scope, namespace, reason string) rightsizingResponse {
-	out := rightsizingUnavailable(scope, reason)
+func rightsizingScanUnavailable(ctx context.Context, scope, namespace, reason string) rightsizingResponse {
+	out := rightsizingUnavailable(ctx, scope, reason)
 	out.Namespace = namespace
 	return out
 }
 
-func rightsizingUnavailable(scope, reason string) rightsizingResponse {
+func rightsizingUnavailable(ctx context.Context, scope, reason string) rightsizingResponse {
 	return rightsizingResponse{
 		Scope:       scope,
 		ScannedAt:   time.Now().UTC().Format(time.RFC3339),
 		State:       prometheuspkg.RightsizingScanUnavailable,
 		Window:      "7d",
 		Reason:      reason,
-		Remediation: rightsizingRemediation(scope, reason),
+		Remediation: rightsizingRemediation(ctx, scope, reason),
 		Workloads:   []rightsizingWorkloadDTO{},
 		Guidance: rightsizingGuidance(rightsizingGuidanceInput{
 			state: prometheuspkg.RightsizingScanUnavailable, scope: scope, reason: reason,
@@ -1015,7 +1040,7 @@ func rightsizingReasonCode(reason string) string {
 	}
 }
 
-func rightsizingRemediation(scope, reason string) string {
+func rightsizingRemediation(ctx context.Context, scope, reason string) string {
 	// A workload answer is not a scan and carries no coverage block, so the
 	// scan's wording would point at fields this response does not have.
 	if scope == "workload" && reason == prometheuspkg.ReasonSomeEvidenceUnavailable {
@@ -1049,6 +1074,12 @@ func rightsizingRemediation(scope, reason string) string {
 		return "The scope holds workloads, but every one is a DaemonSet whose node selector matches no node right now, so none was scanned. A node pool scaled to zero may still have history for them: read one with scope=\"workload\", which reports state=unavailable when it does not."
 	case "no_workloads":
 		return "The scan covered the requested scope and found no Deployment, StatefulSet or DaemonSet in it."
+	case prometheuspkg.ReasonPodResizeInfeasible:
+		return "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy. Resolve the resize or recreate the Pod before changing workload requests; affected proposals are marked for manual review."
+	case prometheuspkg.ReasonPodResizeError:
+		return "At least one live Pod encountered a runtime error while applying an in-place resource resize. Check kubelet logs and Pod events before changing workload requests; affected proposals are marked for manual review."
+	case prometheuspkg.ReasonPodResizePending:
+		return "At least one live Pod has a pending or in-progress in-place resource resize. Wait for the resize to settle before acting on recommendations."
 	case prometheuspkg.ReasonSomeEvidenceUnavailable:
 		// This reason also fires when nothing failed and the scope was merely
 		// narrowed by RBAC or informer coverage, so it must not assert that a
@@ -1071,7 +1102,7 @@ func rightsizingRemediation(scope, reason string) string {
 	case reasonNamespacesExcluded:
 		return "Some requested namespaces were not scanned. excludedNamespaces names each one: access_denied means this identity cannot list workloads there; outside_namespace_pin means radar is pinned with --namespace-scope; not_cached means radar's informer cache does not hold workloads for that namespace (see coverage.partiallyCachedKinds), which is a limit of radar's own access, not this identity's. The rows cover effectiveNamespaces only."
 	case reasonNamespaceScopeLimited:
-		if pinned, ok := NamespacePinned(); ok {
+		if pinned, ok := NamespacePinned(ctx); ok {
 			return fmt.Sprintf("The scan succeeded but reached only namespace %s, which radar is pinned to with --namespace-scope. Report it as that scope; this identity's permissions are not the limit.", pinned)
 		}
 		return "The scan succeeded but reached only the namespaces in effectiveNamespaces — scope was resolved from this identity's per-namespace access rather than a cluster-wide grant, so namespaces outside that list were not scanned."
@@ -1175,10 +1206,18 @@ func rightsizingGuidance(in rightsizingGuidanceInput) []string {
 // causes are row-level evidence and a narrowed namespace scope, not kinds.
 func partialGuidance(in rightsizingGuidanceInput) []string {
 	if in.scope == "workload" {
-		if in.reason == prometheuspkg.ReasonSomeEvidenceUnavailable {
+		switch in.reason {
+		case prometheuspkg.ReasonSomeEvidenceUnavailable:
 			return []string{"A supporting query failed. Read warnings to identify the missing signal and reviewReasons on any proposal that needs review."}
+		case prometheuspkg.ReasonPodResizeInfeasible:
+			return []string{"At least one live Pod has an infeasible in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta; resolve the resize or recreate the Pod before changing requests."}
+		case prometheuspkg.ReasonPodResizeError:
+			return []string{"At least one live Pod encountered a runtime error while applying an in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta; inspect kubelet logs and Pod events before changing requests."}
+		case prometheuspkg.ReasonPodResizePending:
+			return []string{"At least one live Pod has a pending or in-progress in-place resource resize (see warnings). Wait for the resize to settle before acting on recommendations."}
+		default:
+			return []string{"Some rows lack usage or supporting evidence. Check recommendationReason and reviewReasons to see which request changes could be evaluated."}
 		}
-		return []string{"Some rows lack usage or supporting evidence. Check recommendationReason and reviewReasons to see which request changes could be evaluated."}
 	}
 
 	var causes []string
@@ -1251,6 +1290,14 @@ func partialGuidance(in rightsizingGuidanceInput) []string {
 		// agent distrust recommendations that are complete for what they cover.
 		if scopeOnlyPartial(in.reason) {
 			return nil
+		}
+		switch in.reason {
+		case prometheuspkg.ReasonPodResizeInfeasible:
+			return []string{"At least one live Pod in the scanned workloads has an infeasible in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta."}
+		case prometheuspkg.ReasonPodResizeError:
+			return []string{"At least one live Pod in the scanned workloads encountered a runtime error while applying an in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta."}
+		case prometheuspkg.ReasonPodResizePending:
+			return []string{"At least one live Pod in the scanned workloads has a pending or in-progress in-place resource resize (see warnings). Wait for the resize to settle before acting on recommendations."}
 		}
 		return []string{fmt.Sprintf("State is partial (reason %q) — some evidence is missing. Do not describe partial rows as cluster-wide.", in.reason)}
 	}

@@ -65,7 +65,7 @@ func TestSecretReadableNamespaces(t *testing.T) {
 
 	t.Run("cluster-wide namespaces, cluster-scope secrets denied -> none", func(t *testing.T) {
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("broad", nil, &auth.UserPermissions{AllowedNamespaces: nil})
+		env.srv.seedUserPerms("broad", nil, &auth.UserPermissions{AllowedNamespaces: nil})
 		env.srv.permCache.Get("broad", nil).SetCanI("list", "", "secrets", "", false)
 
 		got := env.srv.secretReadableNamespaces(clusterWideReq("broad"), nil)
@@ -76,7 +76,7 @@ func TestSecretReadableNamespaces(t *testing.T) {
 
 	t.Run("cluster-wide namespaces, cluster-scope secrets allowed -> all (nil)", func(t *testing.T) {
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("admin", nil, &auth.UserPermissions{AllowedNamespaces: nil})
+		env.srv.seedUserPerms("admin", nil, &auth.UserPermissions{AllowedNamespaces: nil})
 		env.srv.permCache.Get("admin", nil).SetCanI("list", "", "secrets", "", true)
 
 		if got := env.srv.secretReadableNamespaces(clusterWideReq("admin"), nil); got != nil {
@@ -86,7 +86,7 @@ func TestSecretReadableNamespaces(t *testing.T) {
 
 	t.Run("namespace-restricted -> per-namespace subset", func(t *testing.T) {
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "kube-system"}})
+		env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "kube-system"}})
 		perms := env.srv.permCache.Get("alice", nil)
 		perms.SetCanI("list", "", "secrets", "default", true)
 		perms.SetCanI("list", "", "secrets", "kube-system", false)
@@ -111,7 +111,7 @@ func TestProxyAuth_NamespaceGatedReadPaths(t *testing.T) {
 			env := newAuthTestServer(t)
 			// carol can see "other", never "default" — getUserNamespaces
 			// intersects requested(default) with allowed(other) -> empty.
-			env.srv.permCache.Set("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
+			env.srv.seedUserPerms("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
 
 			resp := env.authGet(t, p, "carol", "")
 			defer resp.Body.Close()
@@ -146,7 +146,7 @@ func TestProxyAuth_PodBackedReadsRequireExactAccess(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := newAuthTestServer(t)
-			env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+			env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 			permissions := env.srv.permCache.Get("alice", nil)
 			permissions.SetCanI("get", "apps", "deployments", "default", tt.parentAllowed)
 			permissions.SetCanI("list", "", "pods", "default", tt.podsAllowed)
@@ -170,7 +170,7 @@ func TestProxyAuth_ReplicaSetLogsRequireEachReadPermission(t *testing.T) {
 				for i, g := range grants {
 					permissions.SetCanI(g.verb, g.group, g.resource, "default", i != denied)
 				}
-				env.srv.permCache.Set("alice", nil, permissions)
+				env.srv.seedUserPerms("alice", nil, permissions)
 				resp := env.authGet(t, "/api/workloads/replicasets/default/revision/"+path, "alice", "")
 				defer resp.Body.Close()
 				if resp.StatusCode != http.StatusForbidden {
@@ -192,7 +192,7 @@ func TestProxyAuth_JobSetMembersRequireParentAndJobsAccess(t *testing.T) {
 			permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 			permissions.SetCanI("get", "jobset.x-k8s.io", "jobsets", "default", test.parent)
 			permissions.SetCanI("list", "batch", "jobs", "default", test.jobs)
-			env.srv.permCache.Set("alice", nil, permissions)
+			env.srv.seedUserPerms("alice", nil, permissions)
 			resp := env.authGet(t, "/api/workloads/jobsets/default/training/runs", "alice", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != test.wantStatus {
@@ -221,7 +221,7 @@ func TestProxyAuth_JobSetEvidenceRequiresEachReadPermission(t *testing.T) {
 				for i, target := range targets {
 					permissions.SetCanI(target.verb, target.group, target.resource, "default", i != denied)
 				}
-				env.srv.permCache.Set("alice", nil, permissions)
+				env.srv.seedUserPerms("alice", nil, permissions)
 				resp := env.authGet(t, "/api/jobsets/default/training/"+endpoint, "alice", "")
 				defer resp.Body.Close()
 				if resp.StatusCode != http.StatusForbidden {

@@ -98,6 +98,12 @@ export function BatchSignalChip({ signal }: { signal: BatchSignal | null }) {
 /** The version display: appVersion when the workloads agree on one upstream
  *  version, the single image tag, or "N versions" (amber only on real skew).
  *  `cell` = table chip styling, `fact` = the detail context strip. */
+// A few short tags read better listed than counted.
+export function versionListLabel(versions: string[]): string {
+  if (versions.length === 1) return versions[0]
+  return versions.length <= 3 && versions.every((v) => v.length <= 16) ? versions.join(' · ') : `${versions.length} versions`
+}
+
 export function VersionInfo({ app, variant }: { app: AppRow; variant: 'cell' | 'fact' }) {
   const versions = Array.from(new Set((app.versions || []).filter(Boolean)))
   const workloads = app.workloads ?? []
@@ -128,7 +134,7 @@ export function VersionInfo({ app, variant }: { app: AppRow; variant: 'cell' | '
       {variant === 'cell' ? (
         <span className={`${CHIP} ${app.versionSkew ? CHIP_TONE.amber : CHIP_TONE.neutral}`}>{versions.length} versions</span>
       ) : (
-        <span className={mono}>{versions.length} versions</span>
+        <span className={mono}>{versionListLabel(versions)}</span>
       )}
     </Tooltip>
   )

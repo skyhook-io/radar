@@ -25,6 +25,7 @@ var flagsWithoutUpgradeNote = map[string]bool{
 	"workloadImages":           true,
 	"clusterScopedPlaceholder": true,
 	"podSidecarMarks":          true,
+	"resourceActions":          true,
 }
 
 // TestFeatureFlagsHaveFrontendGates fails when FeatureCapabilities and the

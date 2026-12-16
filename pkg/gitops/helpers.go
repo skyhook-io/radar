@@ -298,6 +298,54 @@ func ToolOf(obj *unstructured.Unstructured) string {
 	return ToolFor(resourceid.GroupFromAPIVersion(obj.GetAPIVersion()), obj.GetKind())
 }
 
+// SyncPolicy holds the reconcile policy flags of an Argo CD Application or
+// Flux Kustomization/HelmRelease. Nil pointers mean the flag does not apply.
+type SyncPolicy struct {
+	Auto      *bool
+	SelfHeal  *bool
+	Prune     *bool
+	Suspended *bool
+}
+
+// ControllerSyncPolicy reads the reconcile policy flags of a supported GitOps
+// controller object (Argo CD Application, Flux Kustomization or HelmRelease).
+func ControllerSyncPolicy(group, kind string, obj *unstructured.Unstructured) (SyncPolicy, bool) {
+	if obj == nil {
+		return SyncPolicy{}, false
+	}
+	boolPtr := func(b bool) *bool { return &b }
+	switch {
+	case group == "argoproj.io" && strings.EqualFold(kind, "Application"):
+		automated, _, _ := unstructured.NestedMap(obj.Object, "spec", "syncPolicy", "automated")
+		auto := ArgoAutoSyncEnabled(obj)
+		selfHeal, _ := automated["selfHeal"].(bool)
+		prune, _ := automated["prune"].(bool)
+		return SyncPolicy{
+			Auto:     boolPtr(auto),
+			SelfHeal: boolPtr(auto && selfHeal),
+			Prune:    boolPtr(auto && prune),
+		}, true
+	case group == "kustomize.toolkit.fluxcd.io" && strings.EqualFold(kind, "Kustomization"):
+		suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend")
+		prune, _, _ := unstructured.NestedBool(obj.Object, "spec", "prune")
+		return SyncPolicy{
+			Auto:      boolPtr(!suspended),
+			SelfHeal:  boolPtr(!suspended),
+			Prune:     boolPtr(prune),
+			Suspended: boolPtr(suspended),
+		}, true
+	case group == "helm.toolkit.fluxcd.io" && strings.EqualFold(kind, "HelmRelease"):
+		suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend")
+		mode, _, _ := unstructured.NestedString(obj.Object, "spec", "driftDetection", "mode")
+		return SyncPolicy{
+			Auto:      boolPtr(!suspended),
+			SelfHeal:  boolPtr(!suspended && mode == "enabled"),
+			Suspended: boolPtr(suspended),
+		}, true
+	}
+	return SyncPolicy{}, false
+}
+
 // FluxHelmTarget names the Helm release a Flux HelmRelease's spec implies: the
 // release name helm-controller defaults to, the namespace it deploys into, and
 // the namespace Helm stores it in. status.history and status.storageNamespace

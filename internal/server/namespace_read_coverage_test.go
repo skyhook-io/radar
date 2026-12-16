@@ -33,7 +33,7 @@ func TestNamespaceGapsPartitionBeyondResponseNameLimit(t *testing.T) {
 		names = append(names, ns)
 		perms.SetCanI("list", "", "secrets", ns, false)
 	}
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 	query := "?namespaces=" + strings.Join(names, ",")
 	var list testResourceListEnvelope
 	assertOK(t, env.authGet(t, "/api/resources/secrets"+query, "reader", ""), &list)
@@ -77,7 +77,7 @@ func TestEmptyNamespaceListMatchesOmittedFilter(t *testing.T) {
 	for user, namespaces := range map[string][]string{
 		"restricted": {"default"}, "unrestricted": nil, "no-access": {},
 	} {
-		env.srv.permCache.Set(user, nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
+		env.srv.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 	}
 	for _, pinned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pinned=%v", pinned), func(t *testing.T) {

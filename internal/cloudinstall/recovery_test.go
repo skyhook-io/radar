@@ -45,3 +45,14 @@ func TestRecoveryGuidanceInspectHoldsOnlyRunnableCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelConfirmationGuidanceNamesOnlyTheTunnelHost(t *testing.T) {
+	g := TunnelConfirmationGuidance(errors.New("boom"), "clus_1", "wss://hub.example:8443/agent/SECRETPATH?token=SECRETQUERY", "https://hub/c/clus_1", helm.DeploymentRef{Namespace: "radar", Name: "radar"}, CommandTarget{})
+	all := g.Summary + strings.Join(g.Lines, "\n") + strings.Join(g.Inspect, "\n")
+	if strings.Contains(all, "SECRET") {
+		t.Fatalf("guidance prints the tunnel URL's path or query: %s", all)
+	}
+	if !strings.Contains(all, "hub.example:8443") {
+		t.Fatalf("guidance doesn't name the tunnel host: %s", all)
+	}
+}

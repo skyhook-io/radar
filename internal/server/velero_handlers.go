@@ -93,14 +93,14 @@ func (s *Server) handleVeleroStoredBackups(w http.ResponseWriter, r *http.Reques
 		s.writeError(w, http.StatusBadRequest, "storage location namespace and name are required")
 		return
 	}
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	if !s.canRead(r, veleroGroup, "backups", namespace, "list") {
 		s.writeError(w, http.StatusForbidden, "no access to Velero backups")
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

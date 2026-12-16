@@ -13,7 +13,7 @@ Settings > Privacy shows the exact report before anything is sent.
   the What's New dialog after an upgrade (it opens by itself only for releases
   with enough to show; otherwise from the nav rail). "No thanks" is final. If you close
   the question without answering, Radar asks again after three months.
-- **A shared Radar** never asks; its operator decides. See
+- **A shared Radar** leaves the choice to whoever runs it. See
   [Shared Radar](#shared-radar).
 
 You can change your answer any time in Settings > Privacy.
@@ -33,7 +33,8 @@ Once a day, and only if Radar was used:
   is in use, from a fixed list.
 - How often each view, action and MCP tool was used, how often the command
   palette and search were opened, which buttons on an issue were used (such as
-  Investigate), which requests failed, and which screens crashed. Actions are
+  Investigate), how often a link was copied or Radar Cloud was opened from the
+  share menu, which requests failed, and which screens crashed. Actions are
   named by Radar's own route, never by what they acted on, for example
   `POST /api/helm/releases/{namespace}/{name}/rollback`. A failed request
   carries its status code when it is a common one, such as `403` or `503`, and
@@ -62,21 +63,30 @@ groups Radar doesn't recognize, since they may be your own.
 
 Straight to `usage.radarhq.io`. Radar has no third-party trackers. The
 receiver rejects anything that isn't a report like the one above, and stores
-each report in our product analytics (PostHog) under a new random ID, without
+each report in our product analytics under a new random ID, without
 your IP address or its location. It is not used for sales.
+
+The same host has one other address, `usage.radarhq.io/poll`, for the in-app
+feedback poll. That is not usage stats: it sends only the answers you give,
+each time you move to the next screen. An email you add at the end, to set up
+a call, goes to our CRM so we can reach you. Blocking `usage.radarhq.io` blocks both. See
+[What Radar sends](configuration.md#what-radar-sends).
 
 ## Turning it off
 
 | Where | How |
 |-------|-----|
 | Settings > Privacy | Turn the switch off. This also deletes the pending report, `~/.radar/usage-report.json`. |
-| Helm | `usageReporting.enabled: false` (or `true`) decides for everyone using that Radar. |
+| Helm | `usageReporting.enabled: false` (or `true`) sets it for everyone using that Radar. |
 
 ## Shared Radar
 
 A shared Radar (in a cluster, behind sign-in, or on an address others can
-reach) reports how the team uses it, so its configuration decides for
-everyone and nobody is asked: `usageReporting.enabled: true` in the Helm
-chart. Settings > Privacy shows the current state read-only. In a cluster,
-Radar also sends what it has when its pod stops, since the pending report
-doesn't outlive the pod.
+reach) is used by a whole team, so the choice belongs to whoever runs it
+rather than to each viewer. Usage stats stay off unless the operator turns
+them on with `usageReporting.enabled: true` in the Helm chart. The chart
+passes this to Radar as the `RADAR_USAGE_REPORTING` environment variable on
+its Deployment, not through the operator settings ConfigMap. Settings >
+Privacy shows the current setting. When stats are on in a cluster, Radar
+sends the pending report when its pod stops, since that report doesn't
+outlive the pod.

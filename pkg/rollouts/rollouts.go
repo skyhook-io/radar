@@ -36,16 +36,22 @@ const (
 	// The Rollouts analogue of deployment.kubernetes.io/revision.
 	RevisionAnnotation = "rollout.argoproj.io/revision"
 
+	// Recorded on a ReplicaSet by the Argo Rollouts controller when ephemeral
+	// metadata (canary/stable labels or annotations) was injected into its pods.
+	EphemeralMetadataAnnotation = "rollout.argoproj.io/ephemeral-metadata"
+
 	// Must be stripped from any template written back into a Rollout's spec: the
 	// controller derives the hash from template contents, so a stale hash makes
 	// it compute a different one than the ReplicaSet it's matching against.
 	PodTemplateHashLabel = "rollouts-pod-template-hash"
 
+	AbortField     = "abort"
 	RestartAtField = "restartAt"
 )
 
 var (
-	ErrRevisionNotFound = errors.New("revision not found")
+	ErrRevisionNotFound  = errors.New("revision not found")
+	ErrRevisionAmbiguous = errors.New("multiple controller-owned ReplicaSets match the requested revision")
 
 	// Undo target already matches the live template; the write would be a no-op.
 	ErrTemplateUnchanged = errors.New("pod template already matches the requested revision")
@@ -53,7 +59,10 @@ var (
 	ErrWorkloadRefUnsupported = errors.New("unsupported workloadRef kind")
 	ErrNoSteps                = errors.New("rollout has no canary steps")
 	ErrAlreadyAtLastStep      = errors.New("rollout is already at its last step")
-	ErrResourceTerminating    = errors.New("rollout is pending deletion")
+	// ErrPauseChanged means a promote confirmed for one pause found the
+	// Rollout no longer waiting there; nothing was changed.
+	ErrPauseChanged        = errors.New("rollout no longer waits at the pause that was confirmed")
+	ErrResourceTerminating = errors.New("rollout is pending deletion")
 
 	// ErrControllerNotCaughtUp means the Argo Rollouts controller has not reconciled the
 	// change yet: a lagging dependency, not a bad request.

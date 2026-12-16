@@ -50,7 +50,7 @@ export function openInTerminal(command: string, title: string) {
 // buildLaunchCommand resumes the investigation's ACTUAL agent session interactively
 // (not a re-seeded prompt), so the full transcript — every tool call, finding, and
 // the agent's reasoning — carries over. Returns null when there's no resumable
-// session yet (first turn still running) or the run is stale (different cluster).
+// session yet (first turn still running) or the run is stale (its connection closed).
 // The MCP server is re-attached on resume (it's configured per-launch, not stored
 // in the session).
 export function buildLaunchCommand(

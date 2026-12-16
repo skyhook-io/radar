@@ -23,7 +23,7 @@ import (
 // kind separately. Pod visibility is optional and never gates the operations.
 func (s *Server) handleVeleroVolumeOperations(w http.ResponseWriter, r *http.Request) {
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -61,7 +61,7 @@ func (s *Server) handleVeleroVolumeOperations(w http.ResponseWriter, r *http.Req
 	}
 	resp := reader.VolumeOperations(r.Context(), run, kind == "restores")
 	if slices.ContainsFunc(resp.Operations, func(row velerosvc.VolumeOperation) bool { return row.LongRunning }) {
-		cache := k8s.GetResourceCache()
+		cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 		if cache != nil {
 			access, _ := s.typedKindScope(r, cache, []string{namespace}, "", "pods")
 			if access.Covers(namespace) && cache.Pods() != nil {
@@ -82,7 +82,7 @@ func (s *Server) veleroVolumeReader(r *http.Request) (*velerosvc.Reader, bool) {
 	if !ok {
 		return nil, false
 	}
-	discovery := k8s.GetResourceDiscovery()
+	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
 	read := reader.Observations.WorkspaceRead
 	reader.Observations.WorkspaceRead = func(ctx context.Context, k integration.WorkspaceKind, namespaces []string) (integration.KindAccess, []*unstructured.Unstructured) {
 		if discovery == nil {

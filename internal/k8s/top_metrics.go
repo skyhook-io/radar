@@ -122,26 +122,27 @@ func NormalizeTopMetricsOptions(opts TopMetricsOptions) TopMetricsOptions {
 	return opts
 }
 
-func BuildTopMetrics(opts TopMetricsOptions) TopMetricsResponse {
+func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsResponse {
 	opts = NormalizeTopMetricsOptions(opts)
 	resp := TopMetricsResponse{
 		Kind:      opts.Kind,
 		Sort:      opts.Sort,
 		Namespace: opts.Namespace,
 	}
-	store := GetMetricsHistory()
+	store := conn.MetricsHistory()
 	if store == nil {
 		resp.Reason = "metrics history is not initialized"
 		return resp
 	}
+	cache := conn.ResourceCache()
 
 	switch opts.Kind {
 	case TopMetricsKindNodes:
-		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store)
+		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache)
 	case TopMetricsKindWorkloads:
-		resp.Workloads = buildTopWorkloadItems(store, opts.Namespace)
+		resp.Workloads = buildTopWorkloadItems(store, cache, opts.Namespace)
 	case TopMetricsKindPods:
-		resp.Items, resp.SkippedNoMetrics = buildTopPodItems(store, opts.Namespace)
+		resp.Items, resp.SkippedNoMetrics = buildTopPodItems(store, cache, opts.Namespace)
 	default:
 		resp.Reason = "unsupported kind"
 		return resp
@@ -166,13 +167,12 @@ func hasTopMetrics(resp TopMetricsResponse) bool {
 	return len(resp.Items) > 0 || len(resp.Workloads) > 0
 }
 
-func buildTopPodItems(store *MetricsHistoryStore, namespace string) (items []TopMetricsItem, skippedNoMetrics int) {
+func buildTopPodItems(store *MetricsHistoryStore, cache *ResourceCache, namespace string) (items []TopMetricsItem, skippedNoMetrics int) {
 	metricsMap := map[string]TopPodMetrics{}
 	for _, m := range store.GetAllPodMetricsLatest() {
 		metricsMap[m.Namespace+"/"+m.Name] = m
 	}
 
-	cache := GetResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		// Metrics-only path: every emitted row came from a metricsMap entry,
 		// so nothing was skipped by definition.
@@ -226,14 +226,13 @@ func buildTopPodItems(store *MetricsHistoryStore, namespace string) (items []Top
 	return items, skippedNoMetrics
 }
 
-func buildTopNodeItems(store *MetricsHistoryStore) (items []TopMetricsItem, skippedNoMetrics int) {
+func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache) (items []TopMetricsItem, skippedNoMetrics int) {
 	metricsMap := map[string]TopNodeMetrics{}
 	for _, m := range store.GetAllNodeMetricsLatest() {
 		metricsMap[m.Name] = m
 	}
-	podCounts := nodePodCounts()
+	podCounts := nodePodCounts(cache)
 
-	cache := GetResourceCache()
 	if cache == nil || cache.Nodes() == nil {
 		out := make([]TopMetricsItem, 0, len(metricsMap))
 		for _, m := range metricsMap {
@@ -286,11 +285,11 @@ func buildTopNodeItems(store *MetricsHistoryStore) (items []TopMetricsItem, skip
 	return items, skippedNoMetrics
 }
 
-func buildTopWorkloadItems(store *MetricsHistoryStore, namespace string) []TopWorkloadMetrics {
+func buildTopWorkloadItems(store *MetricsHistoryStore, cache *ResourceCache, namespace string) []TopWorkloadMetrics {
 	// Workload aggregation already drops no-metrics pods at the per-pod
 	// layer (buildTopPodItems filters them out), so we don't need to track
 	// a per-workload skipped count separately.
-	pods, _ := buildTopPodItems(store, namespace)
+	pods, _ := buildTopPodItems(store, cache, namespace)
 	workloads := map[string]*TopWorkloadMetrics{}
 	for _, pod := range pods {
 		if pod.Owner == nil {
@@ -545,9 +544,8 @@ func applyPodUsage(item *TopMetricsItem, m TopPodMetrics) {
 	item.MemoryMi = bytesToMi(m.Memory)
 }
 
-func nodePodCounts() map[string]int {
+func nodePodCounts(cache *ResourceCache) map[string]int {
 	counts := map[string]int{}
-	cache := GetResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return counts
 	}
@@ -653,24 +651,68 @@ func controllerTopOwner(refs []metav1.OwnerReference) (group, kind, name string)
 // the object itself. Returns empty strings when there is no controller owner or
 // the object can't be resolved.
 func workloadControllerOwner(cache *ResourceCache, kind, namespace, name string) (group, ownerKind, ownerName string) {
-	if cache == nil {
+	if kind != "ReplicaSet" && kind != "Job" {
 		return "", "", ""
+	}
+	refs, _ := cachedOwnerRefs(cache, kind, namespace, name)
+	return controllerTopOwner(refs)
+}
+
+// CachedWorkloadTopOwner resolves a ReplicaSet, StatefulSet, DaemonSet or Job
+// held in the cache to the workload its pods belong to, the way TopOwnerForPod
+// does for a pod: a ReplicaSet or Job to its controller (a Deployment, a
+// CronJob) when it has one, anything else to itself. ok is false when the
+// object is not in the cache.
+func CachedWorkloadTopOwner(cache *ResourceCache, kind, namespace, name string) (*TopOwnerInfo, bool) {
+	refs, ok := cachedOwnerRefs(cache, kind, namespace, name)
+	if !ok {
+		return nil, false
+	}
+	if kind == "ReplicaSet" || kind == "Job" {
+		if group, ownerKind, ownerName := controllerTopOwner(refs); ownerKind != "" {
+			return &TopOwnerInfo{Group: group, Kind: ownerKind, Name: ownerName}, true
+		}
+	}
+	group := "apps"
+	if kind == "Job" {
+		group = "batch"
+	}
+	return &TopOwnerInfo{Group: group, Kind: kind, Name: name}, true
+}
+
+// cachedOwnerRefs returns the owner references of a cached workload object,
+// and whether the cache holds it.
+func cachedOwnerRefs(cache *ResourceCache, kind, namespace, name string) ([]metav1.OwnerReference, bool) {
+	if cache == nil {
+		return nil, false
 	}
 	switch kind {
 	case "ReplicaSet":
 		if l := cache.ReplicaSets(); l != nil {
 			if rs, err := l.ReplicaSets(namespace).Get(name); err == nil && rs != nil {
-				return controllerTopOwner(rs.OwnerReferences)
+				return rs.OwnerReferences, true
+			}
+		}
+	case "StatefulSet":
+		if l := cache.StatefulSets(); l != nil {
+			if ss, err := l.StatefulSets(namespace).Get(name); err == nil && ss != nil {
+				return ss.OwnerReferences, true
+			}
+		}
+	case "DaemonSet":
+		if l := cache.DaemonSets(); l != nil {
+			if ds, err := l.DaemonSets(namespace).Get(name); err == nil && ds != nil {
+				return ds.OwnerReferences, true
 			}
 		}
 	case "Job":
 		if l := cache.Jobs(); l != nil {
 			if job, err := l.Jobs(namespace).Get(name); err == nil && job != nil {
-				return controllerTopOwner(job.OwnerReferences)
+				return job.OwnerReferences, true
 			}
 		}
 	}
-	return "", "", ""
+	return nil, false
 }
 
 func topOwnerForPod(pod *corev1.Pod) *TopOwnerInfo {

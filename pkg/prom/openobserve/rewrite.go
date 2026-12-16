@@ -75,6 +75,8 @@ const (
 	collectorClusterLabel = "k8s_cluster"
 )
 
+var promqlParser = parser.NewParser(parser.Options{})
+
 type scope struct {
 	forced         []*labels.Matcher
 	collector      bool
@@ -125,7 +127,7 @@ func Rewrite(q string, opts RewriteOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	expr, err := parser.ParseExpr(q)
+	expr, err := promqlParser.ParseExpr(q)
 	if err != nil {
 		return "", fmt.Errorf("openobserve: unparseable query: %w", err)
 	}
@@ -154,7 +156,7 @@ func RewriteSeriesSelector(sel string, opts RewriteOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	expr, err := parser.ParseExpr(sel)
+	expr, err := promqlParser.ParseExpr(sel)
 	if err != nil {
 		return "", fmt.Errorf("openobserve: unparseable series selector: %w", err)
 	}
@@ -443,7 +445,7 @@ func stringArg(e parser.Expr) (string, bool) {
 // FilterResponse would otherwise drop. An instant query keeps its scalar
 // result type, which FilterResponse leaves alone.
 func rangeScalarAsVector(q string) string {
-	expr, err := parser.ParseExpr(q)
+	expr, err := promqlParser.ParseExpr(q)
 	if err != nil || expr.Type() != parser.ValueTypeScalar {
 		return q
 	}
@@ -710,7 +712,7 @@ func lowerLabelArgs(c *parser.Call) {
 // verifyScoped re-parses the output so that a printer quirk can never let an
 // unscoped selector through.
 func verifyScoped(out string, s *scope) error {
-	expr, err := parser.ParseExpr(out)
+	expr, err := promqlParser.ParseExpr(out)
 	if err != nil {
 		return fmt.Errorf("openobserve: rewritten query does not parse: %w", err)
 	}

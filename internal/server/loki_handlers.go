@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -26,12 +27,14 @@ import (
 // When Loki is configured but not connected, it starts a connection attempt
 // in the background (discovery may open a port-forward with Radar's
 // identity), at most once per cooldown after a failure, so polling never
-// becomes repeated discovery; the response is always the cached state. The address names the discovered Service, like the metrics status;
+// becomes repeated discovery; the response is always the cached state. The
+// address names the discovered Service, like the metrics status;
 // on a shared listener without auth that is visible to anyone who can reach
 // Radar, and a cross-site page is refused by requireSameOrigin.
 func (s *Server) handleLokiStatus(w http.ResponseWriter, r *http.Request) {
-	loki.Kick()
-	s.writeJSON(w, loki.CurrentStatus())
+	client := connectionruntime.Capture(r.Context()).Loki
+	client.Kick()
+	s.writeJSON(w, client.Status())
 }
 
 type lokiWindow struct {
@@ -147,7 +150,8 @@ func (s *Server) handleLokiPodLogs(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	labels, err := s.lokiLabels(r)
+	client := connectionruntime.Capture(r.Context()).Loki
+	labels, err := lokiLabels(r.Context(), client)
 	if err != nil {
 		s.writeLokiError(w, err)
 		return
@@ -156,7 +160,7 @@ func (s *Server) handleLokiPodLogs(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, reason)
 		return
 	}
-	lines, err := loki.ReadPod(r.Context(), labels, namespace, podName, q.Get("container"), window, limit)
+	lines, err := client.ReadPod(r.Context(), labels, namespace, podName, q.Get("container"), window, limit)
 	if err != nil {
 		s.writeLokiError(w, err)
 		return
@@ -201,16 +205,16 @@ func lokiLimit(raw string) (int, error) {
 }
 
 // lokiLabels connects if needed and returns the detected stream labels.
-func (s *Server) lokiLabels(r *http.Request) (loki.StreamLabels, error) {
-	if labels, ok := loki.Labels(); ok {
+func lokiLabels(ctx context.Context, client *loki.Client) (loki.StreamLabels, error) {
+	if labels, ok := client.Labels(); ok {
 		return labels, nil
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := loki.EnsureConnected(ctx); err != nil {
+	if err := client.EnsureConnected(ctx); err != nil {
 		return loki.StreamLabels{}, err
 	}
-	labels, _ := loki.Labels()
+	labels, _ := client.Labels()
 	return labels, nil
 }
 

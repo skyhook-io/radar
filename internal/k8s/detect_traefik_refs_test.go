@@ -729,7 +729,7 @@ func TestTraefikIngressRouteTLSJoinsPool(t *testing.T) {
 	initTraefikFixture(t, traefikPod("traefik", true, "--providers.kubernetescrd"),
 		ingressRoute("shop", "tls-route", map[string]any{"tls": map[string]any{"secretName": "route-tls"}}, svcRef("web"), nil))
 	idx := &tlsServingIndex{referenced: map[string]map[string]map[string]bool{}, uncertain: map[string]bool{}}
-	addTraefikIngressRouteTLSReferences(idx)
+	addTraefikIngressRouteTLSReferences(GetResourceCache(), idx)
 	if !idx.referenced[traefikIngressController]["shop/route-tls"][""] || idx.uncertain[traefikIngressController] {
 		t.Fatalf("index = %+v, want shop/route-tls referenced for any host", idx)
 	}

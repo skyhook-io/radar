@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { TimelineEvent } from '../../types'
@@ -38,10 +38,13 @@ it('scrolls the marker of an event opened from a link into view', () => {
   expect(scrolled[0].hasAttribute('data-selected-event')).toBe(true)
 })
 
+function SelectionHost() {
+  const [selected, setSelected] = useState<string | null>(null)
+  return <TimelineSwimlanes events={events} grouping="flat" selectedEventId={selected} onSelectedEventChange={setSelected} />
+}
+
 it('does not scroll when the user opens an event by clicking its marker', () => {
-  act(() => root.render(
-    <TimelineSwimlanes events={events} grouping="flat" selectedEventId={null} onSelectedEventChange={() => {}} />,
-  ))
+  act(() => root.render(<SelectionHost />))
   const marker = host.querySelector<HTMLButtonElement>('button[aria-label^="● Modified"]')
   expect(marker).not.toBeNull()
   act(() => marker!.click())

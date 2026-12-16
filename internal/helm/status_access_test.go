@@ -90,7 +90,7 @@ func TestReleaseListHealthCoversOnlyWhatEachCallerCanRead(t *testing.T) {
 	client := fake.NewSimpleClientset(helmReleaseSecret(t, "team-a", crossNamespaceRelease(), false))
 	list := func(scope *ObjectScope) HelmRelease {
 		t.Helper()
-		rows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, "", []string{"team-a"}, true, scope)
+		rows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, []string{"team-a"}, true, scope)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("rows = %+v, %v", rows, err)
 		}
@@ -121,7 +121,7 @@ func TestReleaseDetailWithholdsStatusOfObjectsTheCallerCantRead(t *testing.T) {
 	}
 	detail := func(scope *ObjectScope) (*HelmReleaseDetail, map[string]OwnedResource) {
 		t.Helper()
-		d, err := getReleaseWith(context.Background(), k8s.Current(), cfg, "", "team-a", "payments", scope)
+		d, err := NewUninstallMemo().getReleaseWith(context.Background(), k8s.Current(), cfg, "team-a", "payments", scope)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,6 +162,7 @@ func TestHealthDoesNotClaimHealthyOverWithheldWorkloads(t *testing.T) {
 		{"withheld Deployment", []OwnedResource{running, {Kind: "Deployment", APIVersion: "apps/v1", Name: "w", StatusUnread: readreason.UserPermissionCheckFailed}}, "unknown", "1/1 ready"},
 		{"withheld ConfigMap", []OwnedResource{running, {Kind: "ConfigMap", APIVersion: "v1", Name: "c", StatusUnread: readreason.UserForbidden}}, "healthy", "1/1 ready"},
 		{"readable failure", []OwnedResource{{Kind: "Pod", APIVersion: "v1", Name: "app", Status: "ImagePullBackOff", Issue: "ImagePullBackOff"}, {Kind: "Pod", APIVersion: "v1", Name: "w", StatusUnread: readreason.UserForbidden}}, "unhealthy", "0/1 ImagePullBackOff"},
+		{"DaemonSet matching no nodes", []OwnedResource{{Kind: "Deployment", APIVersion: "apps/v1", Name: "controller", Status: "Running", Ready: "2/2"}, {Kind: "DaemonSet", APIVersion: "apps/v1", Name: "node-windows", Status: "No matching nodes", Ready: "0/0"}}, "healthy", "2/2 ready"},
 		{"custom kind named Pod", []OwnedResource{running, {Kind: "Pod", APIVersion: "example.com/v1", Name: "lookalike"}}, "healthy", "1/1 ready"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,7 +217,7 @@ func TestReleaseListKeepsHealthAlignedAcrossNamespaces(t *testing.T) {
 	unhealthy.Manifest = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: payments-worker\n  namespace: shared\n"
 	client := fake.NewSimpleClientset(helmReleaseSecret(t, "team-a", healthy, false), helmReleaseSecret(t, "shared", unhealthy, false))
 	for _, namespaces := range [][]string{{"team-a", "shared"}, {"shared", "team-a"}} {
-		rows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, "", namespaces, true, adminCaller())
+		rows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, namespaces, true, adminCaller())
 		if err != nil || len(rows) != 2 {
 			t.Fatalf("rows=%d err=%v", len(rows), err)
 		}
@@ -377,7 +378,7 @@ metadata:
 			},
 		}}
 	}
-	rows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, "", []string{"team-a"}, true, devA())
+	rows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, []string{"team-a"}, true, devA())
 	if err != nil || len(rows) != 12 {
 		t.Fatalf("rows = %d, %v", len(rows), err)
 	}
@@ -387,7 +388,7 @@ metadata:
 	}
 
 	for name, scope := range map[string]func() *ObjectScope{"dev-a": devA, "admin": adminCaller} {
-		rows, err := listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, "", []string{"team-a"}, true, scope())
+		rows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), client, []string{"team-a"}, true, scope())
 		if err != nil {
 			t.Fatal(err)
 		}

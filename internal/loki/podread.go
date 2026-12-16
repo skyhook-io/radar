@@ -17,7 +17,7 @@ import (
 // container's lines and whole-pod lines are kept (Truncated still describes
 // the whole read). Each line's container comes from the alias its stream
 // carries.
-func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container string, w Window, limit int) (Lines, error) {
+func (c *Client) ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container string, w Window, limit int) (Lines, error) {
 	if reason := l.HistoryReason(); reason != "" {
 		return Lines{}, errors.New(reason)
 	}
@@ -33,7 +33,7 @@ func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container stri
 	if err != nil {
 		return Lines{}, err
 	}
-	series, err := seriesIn(ctx, []string{whole}, w)
+	series, err := c.seriesIn(ctx, []string{whole}, w)
 	if err != nil {
 		return Lines{}, err
 	}
@@ -62,7 +62,7 @@ func ReadPod(ctx context.Context, l StreamLabels, namespace, pod, container stri
 		}
 		return ""
 	}
-	lines, err := queryRange(ctx, l, containerOf, selector, w, limit)
+	lines, err := c.queryRange(ctx, l, containerOf, selector, w, limit)
 	if err != nil {
 		return Lines{}, err
 	}
@@ -89,8 +89,8 @@ func containerAlias(stream map[string]string) string {
 }
 
 // seriesIn is the label sets of the streams matching any of matches in w.
-func seriesIn(ctx context.Context, matches []string, w Window) ([]map[string]string, error) {
-	body, err := Get(ctx, "/loki/api/v1/series", url.Values{
+func (c *Client) seriesIn(ctx context.Context, matches []string, w Window) ([]map[string]string, error) {
+	body, err := c.Get(ctx, "/loki/api/v1/series", url.Values{
 		"match[]": matches,
 		"start":   {strconv.FormatInt(w.Start.UnixNano(), 10)},
 		"end":     {strconv.FormatInt(w.End.UnixNano(), 10)},

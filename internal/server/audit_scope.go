@@ -9,19 +9,20 @@ import (
 )
 
 func (s *Server) auditOptions(r *http.Request) *audit.RunOptions {
+	conn := k8s.BoundOrCurrent(r.Context())
 	if auth.UserFromContext(r.Context()) == nil {
-		return nil
+		return &audit.RunOptions{Connection: conn}
 	}
 	namespaces := s.getUserNamespaces(r, nil)
 	secrets := namespaces
 	if secrets == nil && !s.canRead(r, "", "secrets", "", "list") {
-		candidates := k8s.AllNamespaceNames()
+		candidates := conn.AllNamespaceNames()
 		if len(candidates) == 0 {
 			candidates, _ = k8s.GetAccessibleNamespaces(r.Context())
 		}
 		secrets = append([]string{}, candidates...)
 	}
 	secrets = s.secretReadableNamespaces(r, secrets)
-	scope := audit.ResolveReadScope(namespaces, secrets, func(group, resource, ns string) bool { return s.canRead(r, group, resource, ns, "list") })
-	return &audit.RunOptions{Scope: scope}
+	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return s.canRead(r, group, resource, ns, "list") })
+	return &audit.RunOptions{Scope: scope, Connection: conn}
 }

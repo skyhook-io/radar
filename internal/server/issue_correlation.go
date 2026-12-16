@@ -36,7 +36,7 @@ func (s *Server) correlationAccess(r *http.Request, helmReleases []helm.HelmRele
 		return access
 	}
 	access.Check = func(kind, group, namespace string) issuecorrelation.Decision {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := k8s.BoundOrCurrent(ctx).Discovery().ResolveChangeGVR(kind, group)
 		if !ok {
 			return issuecorrelation.CheckFailed
 		}
@@ -79,7 +79,7 @@ func (s *Server) correlateResourceIssue(r *http.Request, related []issues.Issue,
 	opts := issuecorrelation.Options{Window: window, Selection: issuecorrelation.SelectAroundFirstSeen, PolicyOnlyAbsence: true, EventIDs: true}
 	access := s.correlationAccess(r, helmReleases)
 	var result issuecorrelation.Result
-	if err := withTimelineIdentity(func() {
+	if err := withTimelineIdentity(r.Context(), func() {
 		result = issuecorrelation.Correlate(r.Context(), *iss, opts, access)
 	}); err != nil {
 		return "", history, err
@@ -128,10 +128,10 @@ func helmCorrelationStatus(unchecked issuesapi.UncheckedSource) string {
 // withTimelineIdentity runs read and fails when the timeline store or the
 // cluster it records changed meanwhile: rows read across a context switch can
 // belong to the previous cluster.
-func withTimelineIdentity(read func()) error {
-	store, cluster := timeline.GetStore(), k8s.ActiveClusterContext()
+func withTimelineIdentity(ctx context.Context, read func()) error {
+	store, cluster := timeline.GetStore(), k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName())
 	read()
-	if timeline.GetStore() != store || k8s.ActiveClusterContext() != cluster {
+	if timeline.GetStore() != store || !k8s.StillBound(ctx) || k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName()) != cluster {
 		return errReadHandlesChanged
 	}
 	return nil

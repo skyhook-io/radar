@@ -1,8 +1,11 @@
 suite: Proxy logout
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: joins logout cookie names into one flag
+    templates:
+      - deployment.yaml
     set:
       auth:
         mode: proxy
@@ -16,6 +19,8 @@ tests:
           content: --auth-proxy-logout-cookies=_oauth2_proxy*,authelia_session
 
   - it: omits the flag when no cookies are listed
+    templates:
+      - deployment.yaml
     set:
       auth:
         mode: proxy
@@ -26,6 +31,8 @@ tests:
         any: true
 
   - it: passes the logout URL alongside the cookies
+    templates:
+      - deployment.yaml
     set:
       auth:
         mode: proxy
@@ -42,6 +49,8 @@ tests:
           content: --auth-proxy-logout-cookies=_oauth2_proxy*
 
   - it: rejects a name with a comma at install time
+    templates:
+      - deployment.yaml
     set:
       auth:
         mode: proxy
@@ -52,6 +61,8 @@ tests:
       - failedTemplate: {}
 
   - it: rejects a malformed pattern at install time instead of crash-looping Radar
+    templates:
+      - deployment.yaml
     set:
       auth:
         mode: proxy

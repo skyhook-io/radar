@@ -135,7 +135,7 @@ func TestProxyAuth_KueueAdmissionRejectsUnsupportedAndUnreadableRoot(t *testing.
 	env := newAuthTestServer(t)
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	permissions.SetCanI("get", "jobset.x-k8s.io", "jobsets", "default", false)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 	for _, tc := range []struct {
 		path   string
 		status int
@@ -300,7 +300,7 @@ func TestProxyAuth_KueueProvisioningPermissions(t *testing.T) {
 			permissions := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 			permissions.SetCanI("get", kueueGroup, "workloads", tc.namespace, tc.root)
 			permissions.SetCanI("list", provisioningGroup, "provisioningrequests", tc.namespace, tc.list)
-			env.srv.permCache.Set("alice", nil, permissions)
+			env.srv.seedUserPerms("alice", nil, permissions)
 			response := env.authGet(t, "/api/kueue/provisioning/"+tc.namespace+"/training", "alice", "")
 			defer response.Body.Close()
 			if response.StatusCode != tc.status {
@@ -443,7 +443,7 @@ func TestProxyAuth_JobAdmissionEndpoint(t *testing.T) {
 			permissions.SetCanI("get", "batch", "jobs", tc.namespace, tc.root)
 			permissions.SetCanI("list", kueueGroup, "workloads", tc.namespace, tc.list)
 			permissions.SetCanI("get", kueueGroup, "workloads", tc.namespace, false)
-			env.srv.permCache.Set("alice", nil, permissions)
+			env.srv.seedUserPerms("alice", nil, permissions)
 			response := env.authGet(t, "/api/kueue/admission/jobs/"+tc.namespace+"/"+tc.jobName+"?group=batch", "alice", "")
 			defer response.Body.Close()
 			if response.StatusCode != tc.status {
@@ -509,7 +509,7 @@ func TestProxyAuth_RayJobAdmissionEndpoint(t *testing.T) {
 			permissions.SetCanI("get", "ray.io", "rayjobs", "default", tc.rootAccess)
 			permissions.SetCanI("list", kueueGroup, "workloads", "default", tc.listAccess)
 			permissions.SetCanI("get", kueueGroup, "workloads", "default", false)
-			env.srv.permCache.Set("alice", nil, permissions)
+			env.srv.seedUserPerms("alice", nil, permissions)
 			response := env.authGet(t, "/api/kueue/admission/rayjobs/default/training?group=ray.io", "alice", "")
 			defer response.Body.Close()
 			if response.StatusCode != tc.status {

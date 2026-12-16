@@ -54,7 +54,8 @@ import { useRadarFeature } from '../../api/client'
 import { useVeleroRuns, useVeleroScheduleActivity, useVeleroWorkspace, type VeleroRestoreRow, type VeleroRunRow, type VeleroRunsResponse } from '../../api/velero'
 import { useVeleroStoredBackups } from '../../api/policy'
 import { useNavCustomization } from '../../context/NavCustomization'
-import { currentPageLabel, issuesPathForSubject } from '../../utils/page-links'
+import { issuesPathForSubject } from '../../utils/page-links'
+import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { Notice, RefreshFailedNotice, Segments, SectionTable } from '../workspace/layout'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
@@ -118,10 +119,11 @@ function TabLink({ tab, children }: { tab: string; children: ReactNode }) {
   const location = useLocation()
   const place = useContext(SummaryPlaceContext)
   const navigate = useWorkspaceNavigate()
+  const drawerState = useFromDrawerState()
   const open = () => {
     // The page pins its context itself.
     if (place?.drawer) {
-      navigate(veleroDetailPath({ plural: place.plural, namespace: place.namespace, name: place.name }, undefined, tab), { state: { returnLabel: currentPageLabel() } })
+      navigate(veleroDetailPath({ plural: place.plural, namespace: place.namespace, name: place.name }, undefined, tab), { state: drawerState() })
       return
     }
     const next = new URLSearchParams(params)

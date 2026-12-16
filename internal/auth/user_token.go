@@ -19,7 +19,7 @@ import (
 // carry the Hub role and nothing else.
 func userTokenIdentity(w http.ResponseWriter, r *http.Request, cfg Config, username string, groups []string) (*User, bool) {
 	if !ForwardedIdentityAllowed(username, groups, false) {
-		rejectDisallowedIdentity(w, username, true)
+		rejectDisallowedIdentity(w, username, groups, true)
 		return nil, false
 	}
 	hubGroups := []string{}

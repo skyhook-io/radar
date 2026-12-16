@@ -790,3 +790,35 @@ spec:
 		t.Fatalf("Warnings = %v, want retained nodeSelector warning", result.Warnings)
 	}
 }
+
+func TestRejectMaskedSecretBeforeWrite(t *testing.T) {
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	mgr := NewWorkloadManager(dyn, stubDiscovery(t, "Secret", gvr))
+	const body = `apiVersion: v1
+kind: Secret
+metadata:
+  name: db
+  namespace: shop
+data:
+  user: dXNlcg==
+  password: null
+`
+	_, updateErr := mgr.UpdateResource(t.Context(), UpdateResourceOptions{Kind: "Secret", Name: "db", Namespace: "shop", YAML: body})
+	_, applyErr := mgr.ApplyResource(t.Context(), ApplyResourceOptions{YAML: body})
+	for _, err := range []error{updateErr, applyErr} {
+		if err == nil || !strings.Contains(err.Error(), "hidden or null") {
+			t.Errorf("expected masked Secret rejection, got %v", err)
+		}
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatal("masked Secret reached Kubernetes")
+	}
+	if err := rejectMaskedSecret(&unstructured.Unstructured{Object: map[string]any{"data": nil}}, gvr); err == nil {
+		t.Fatal("allowed null Secret data")
+	}
+	empty := &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"password": ""}}}
+	if err := rejectMaskedSecret(empty, gvr); err != nil {
+		t.Fatal(err)
+	}
+}

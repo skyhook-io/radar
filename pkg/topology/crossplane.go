@@ -8,6 +8,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Crossplane relationships are spec-shape detected, not kind-enumerated:
@@ -221,6 +222,25 @@ func crossplaneIndexKey(group, kind, namespace, name string) string {
 // It runs before enrollGenericCRDNodes so the XR nodes exist first; nodes already
 // present are not duplicated. Only resources whose informers are already
 // watched are seen (same trade-off as the generic CRD pass and the audit walker).
+// cachedObjectLister is a DynamicProvider that can hand out its cached
+// objects without copying them. The caller may only read them, and only for
+// the build in progress.
+type cachedObjectLister interface {
+	ListWatchedReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
+}
+
+// listForShapeScan lists a kind whose objects are inspected only to find the
+// Crossplane-shaped ones. That means every object of every watched custom
+// kind on every build, so a copy per object is most of a build's garbage on a
+// cluster with many custom resources. The namespace filter is applied by the
+// caller either way.
+func listForShapeScan(dynamic DynamicProvider, gvr schema.GroupVersionResource, namespaces []string) ([]*unstructured.Unstructured, error) {
+	if cached, ok := dynamic.(cachedObjectLister); ok {
+		return cached.ListWatchedReadOnly(gvr)
+	}
+	return dynamic.ListNamespaces(gvr, namespaces)
+}
+
 func (b *Builder) addCrossplaneNodes(nodes []Node, edges []Edge, opts BuildOptions) ([]Node, []Edge) {
 	dynamicCache := b.dynamic
 	if dynamicCache == nil {
@@ -245,7 +265,7 @@ func (b *Builder) addCrossplaneNodes(nodes []Node, edges []Edge, opts BuildOptio
 		if kind == "" || !isCRDGVR(dynamicCache, gvr, kind) {
 			continue
 		}
-		resources, err := dynamicCache.ListNamespaces(gvr, opts.Namespaces)
+		resources, err := listForShapeScan(dynamicCache, gvr, opts.Namespaces)
 		if err != nil {
 			log.Printf("WARNING [topology] Failed to list %s resources for Crossplane edges: %v", kind, err)
 			continue

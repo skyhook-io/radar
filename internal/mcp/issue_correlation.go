@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/issuecorrelation"
@@ -126,14 +127,19 @@ func applyCorrelation(iss *issuesapi.Issue, result issuecorrelation.Result, wind
 func correlationAccess(ctx context.Context) issuecorrelation.Access {
 	access := issuecorrelation.Access{
 		HelmHistory: func(ctx context.Context, storageNamespace, name string, window issuecorrelation.Window) ([]issuesapi.RecentChange, error) {
-			return helmRecentChangesForContext(ctx, getChangesInput{Namespace: storageNamespace, Kind: "HelmRelease", Name: name}, window.To.Sub(window.From))
+			changes, unread, err := helmRecentChangesForContext(ctx, getChangesInput{Namespace: storageNamespace, Kind: "HelmRelease", Name: name}, window.To.Sub(window.From))
+			if err == nil && len(unread) > 0 {
+				err = errors.New(helmUnreadNote(unread))
+			}
+			return changes, err
 		},
 	}
 	if pkgauth.UserFromContext(ctx) == nil {
 		return access
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	access.Check = func(kind, group, namespace string) issuecorrelation.Decision {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := disc.ResolveChangeGVR(kind, group)
 		if !ok {
 			return issuecorrelation.CheckFailed
 		}

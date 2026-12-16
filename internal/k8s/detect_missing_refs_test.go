@@ -99,15 +99,23 @@ func TestDetectMissingRefs(t *testing.T) {
 			},
 			Containers: []corev1.Container{{
 				Name: "app",
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "cm-vol", MountPath: "/config"},
+					{Name: "cm-opt", MountPath: "/optional-config"},
+				},
 				EnvFrom: []corev1.EnvFromSource{
 					{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "missing-cm-envfrom"}}},
 					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "missing-sec-envfrom"}}},
 				},
 			}},
+			InitContainers: []corev1.Container{{
+				Name:         "init",
+				VolumeMounts: []corev1.VolumeMount{{Name: "sec-vol", MountPath: "/secrets"}},
+			}},
 		},
 	}
 
-	// Pod referencing only existing things — must produce zero rows.
+	// Pod referencing existing objects and unused volumes — must produce zero rows.
 	podHealthy := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "ok", Namespace: "prod", CreationTimestamp: now},
 		Spec: corev1.PodSpec{
@@ -115,13 +123,20 @@ func TestDetectMissingRefs(t *testing.T) {
 			Volumes: []corev1.Volume{
 				{Name: "pv", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "real-pvc"}}},
 				{Name: "cm-vol", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "real-cm"}}}},
+				{Name: "cm-unused", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "missing-cm"}}}},
+				{Name: "sec-unused", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "missing-secret"}}},
 			},
 			Containers: []corev1.Container{{
-				Name: "app",
+				Name:         "app",
+				VolumeMounts: []corev1.VolumeMount{{Name: "cm-vol", MountPath: "/config"}},
 				EnvFrom: []corev1.EnvFromSource{
 					{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "real-secret"}}},
 				},
 			}},
+		},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
 		},
 	}
 
@@ -376,6 +391,8 @@ func TestDetectMissingRefs(t *testing.T) {
 	assertProblemActionOrder(t, problems, "Pod", "prod", "broken", "Missing PVC", "missing-pvc", "existing PVC", "create PVC")
 	assertProblemActionContains(t, problems, "Pod", "prod", "broken", "Missing PVC", "pod template")
 	assertProblemActionContains(t, problems, "Pod", "prod", "broken", "Missing PVC", "recreate this Pod")
+	assertProblemActionContains(t, problems, "Pod", "prod", "broken", "Missing ConfigMap", "missing-cm-vol")
+	assertProblemActionContains(t, problems, "Pod", "prod", "broken", "Missing Secret", "missing-sec-vol")
 	assertProblemActionOrder(t, problems, "Pod", "prod", "broken", "Missing ServiceAccount", "missing-sa", "existing ServiceAccount", "create ServiceAccount")
 	assertProblemActionContains(t, problems, "Pod", "prod", "broken", "Missing ServiceAccount", "pod template")
 	assertProblemActionOrder(t, problems, "Pod", "prod", "broken", "Missing imagePullSecret", "missing-pull", "existing pull Secret", "create pull Secret")
@@ -443,6 +460,10 @@ func TestDetectMissingEnvKeysClassifiesCurrentImpact(t *testing.T) {
 	healthy := pod("healthy", env("present", "present", false), runningStatus)
 	runningSourceRisk := pod("running-source-risk", nil, runningStatus)
 	runningSourceRisk.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "missing-source"}}}}
+	runningSourceRisk.Spec.Volumes = []corev1.Volume{{
+		Name:         "unused",
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "missing-source"}},
+	}}
 	mixedImpact := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "mixed-impact", Namespace: "prod", CreationTimestamp: created},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{
@@ -1531,6 +1552,13 @@ func TestDetectMissingRefsRespectsCacheCoverage(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "stg-pod", Namespace: "staging", CreationTimestamp: now},
 		Spec: corev1.PodSpec{
 			ServiceAccountName: "stg-sa-missing",
+			Containers: []corev1.Container{{
+				Name: "app",
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "cm", MountPath: "/config"},
+					{Name: "sec", MountPath: "/secrets"},
+				},
+			}},
 			Volumes: []corev1.Volume{
 				{Name: "cm", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app-config"}}}},
 				{Name: "sec", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "stg-secret-missing"}}},
@@ -1573,6 +1601,13 @@ func TestDetectMissingRefsRespectsCacheCoverage(t *testing.T) {
 	prodPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "prod-pod", Namespace: "prod", CreationTimestamp: now},
 		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "app"}},
+			EphemeralContainers: []corev1.EphemeralContainer{{
+				EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+					Name:         "debug",
+					VolumeMounts: []corev1.VolumeMount{{Name: "cm", MountPath: "/config"}},
+				},
+			}},
 			Volumes: []corev1.Volume{
 				{Name: "cm", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "really-missing-cm"}}}},
 			},
@@ -1760,7 +1795,11 @@ func TestDetectMissingRefsWaitsForTargetSync(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod", CreationTimestamp: now},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: "absent-sa",
-					Volumes:            []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "absent-secret"}}}},
+					Containers: []corev1.Container{{
+						Name:         "app",
+						VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/secrets"}},
+					}},
+					Volumes: []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "absent-secret"}}}},
 				},
 				Status: corev1.PodStatus{Phase: corev1.PodRunning},
 			},

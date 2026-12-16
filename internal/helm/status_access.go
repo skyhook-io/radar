@@ -70,7 +70,7 @@ func (s NamespaceStatusScope) statusDecision(discovery *k8s.ResourceDiscovery, k
 	if clusterScoped, _, _ := discovery.ClassifyKindScope(kind, group); clusterScoped {
 		return false, ""
 	}
-	if _, resource := k8s.ExactNamespaceAccessResource(kind, group); resource != "" {
+	if _, resource := k8s.ExactNamespaceAccessResource(discovery, kind, group); resource != "" {
 		return false, ""
 	}
 	if !s.Checked {

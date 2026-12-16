@@ -97,7 +97,7 @@ export function NamespaceCollectionChip({
           tabIndex={-1}
           inert={!open}
           className={clsx(
-            'absolute left-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-1rem)] origin-top-left overflow-y-auto overscroll-contain rounded-lg border border-theme-border bg-theme-surface p-3 text-xs shadow-theme-lg focus:outline-none',
+            'absolute left-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-1rem)] origin-top-left overflow-y-auto overscroll-contain rounded-lg border border-theme-border bg-theme-raised p-3 text-xs shadow-theme-lg focus:outline-none',
             TRANSITION_MENU,
             isOpen ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.97]',
             !open && 'pointer-events-none',

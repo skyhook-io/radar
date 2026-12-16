@@ -7,6 +7,7 @@ import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 vi.mock('../../api/client', () => ({
   usePrometheusStatus: () => ({}),
   useOpenCostSummary: () => ({}),
+  useMetricsRelayChecking: () => false,
 }))
 const loki = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
 vi.mock('../../api/loki', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../api/loki')>()), useLokiStatus: () => loki.value }))

@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
-
-	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 const (
@@ -98,15 +96,11 @@ func parseCapacityPage(query url.Values, opts capacityPageOptions) (capacityPage
 		return capacityPageRequest{}, err
 	}
 
-	clusterContext := opts.ClusterContext
-	if clusterContext == "" {
-		clusterContext = k8s.ActiveClusterContext()
-	}
 	request := capacityPageRequest{
 		limit:             limit,
 		scope:             opts.Scope,
 		filterFingerprint: capacityFilterFingerprint(opts.Filters),
-		clusterContext:    clusterContext,
+		clusterContext:    opts.ClusterContext,
 	}
 	cursors := query["cursor"]
 	if len(cursors) > 1 {

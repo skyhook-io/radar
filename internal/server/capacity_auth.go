@@ -12,7 +12,7 @@ import (
 func (s *Server) capacityNamespacesForUser(r *http.Request) []string {
 	requested := parseNamespaces(r.URL.Query())
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		switch {
 		case target == "":
 			return []string{}
@@ -35,7 +35,7 @@ func (s *Server) capacityNamespacesForSource(r *http.Request, namespaces []strin
 		if s.canRead(r, group, resource, "", "list") {
 			return nil
 		}
-		return s.filterNamespacesByCanRead(r, group, resource, "list", allNamespaceNames())
+		return s.filterNamespacesByCanRead(r, group, resource, "list", namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache()))
 	}
 	return s.filterNamespacesByCanRead(r, group, resource, "list", namespaces)
 }
