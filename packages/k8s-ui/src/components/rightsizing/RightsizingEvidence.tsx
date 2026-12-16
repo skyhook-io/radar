@@ -36,12 +36,26 @@ export function RightsizingEvidence({
       {managerLabel && ` (${managerLabel})`} · {manager.signal}
     </p>
   )
+  const resizeWarning = data.warnings?.find(
+    (w) => w.code === 'pod_resize_infeasible' || w.code === 'pod_resize_pending',
+  )
+  const resizeWarningBadge = resizeWarning && (
+    <Badge severity={resizeWarning.code === 'pod_resize_infeasible' ? 'error' : 'warning'} size="sm">
+      {resizeWarning.code === 'pod_resize_infeasible' ? 'In-place resize infeasible' : 'In-place resize pending'}
+    </Badge>
+  )
   if (data.rows.length === 0 || (!data.sampleAvailable && data.source === 'radar')) {
     return (
-      <>
+      <div className="space-y-2">
         {managerEvidence}
+        {resizeWarning && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-theme-text-secondary">
+            {resizeWarningBadge}
+            {resizeWarning.message !== data.reason && <span>{resizeWarning.message}</span>}
+          </div>
+        )}
         <RightsizingEmptyState text={data.reason ?? 'No rightsizing evidence is available.'} />
-      </>
+      </div>
     )
   }
 
@@ -53,6 +67,12 @@ export function RightsizingEvidence({
   if (compact) {
     return (
       <div className="space-y-2">
+        {resizeWarning && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-theme-text-secondary">
+            {resizeWarningBadge}
+            <span>{resizeWarning.message}</span>
+          </div>
+        )}
         {Array.from(byContainer.entries()).map(([container, rows]) => (
           <div key={container}>
             <div className="mb-1 text-xs font-medium text-theme-text-secondary">{container}</div>
@@ -71,8 +91,9 @@ export function RightsizingEvidence({
     <div className="@container/rightsizing space-y-4">
       {managerEvidence}
       {data.reason && <p className="text-sm text-theme-text-secondary">{data.reason}</p>}
-      {(data.scaledToZero || data.ownerCoverage === 'current_pods') && (
-        <div className="flex flex-wrap gap-2">
+      {(data.scaledToZero || data.ownerCoverage === 'current_pods' || resizeWarning) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {resizeWarningBadge}
           {data.scaledToZero && (
             <Badge severity="neutral" size="sm">
               No current replicas · showing retained evidence
@@ -84,6 +105,9 @@ export function RightsizingEvidence({
             </Badge>
           )}
         </div>
+      )}
+      {resizeWarning && !data.reason && (
+        <p className="text-xs text-theme-text-secondary">{resizeWarning.message}</p>
       )}
       {Array.from(byContainer.entries()).map(([container, rows]) => (
         <div key={container}>

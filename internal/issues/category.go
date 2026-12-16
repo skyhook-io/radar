@@ -279,6 +279,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		if in.Reason == k8s.PodDeviceUnhealthyReason {
 			return issuesapi.CategoryDeviceUnhealthy
 		}
+		if in.Reason == k8s.PodResizeInfeasibleReason || in.Reason == k8s.PodResizeErrorReason {
+			return issuesapi.CategoryPodResizeFailed
+		}
 		switch in.Reason {
 		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError":
 			return issuesapi.CategoryImagePullFailed

@@ -282,6 +282,31 @@ func TestTunnelScanWithNoReadyCohortReportsWhyWithoutReadingUnattributedHistory(
 	if detail.SampleAvailable || !strings.Contains(detail.Reason, "ready Pods") || len(client.queries)+len(client.rangeQueries) != 0 {
 		t.Fatalf("unexpected detail or store reads: %+v, %+v", detail, client)
 	}
+
+	infeasible := currentSizingWorkload()
+	infeasible.workload.podIdentityEligibleCount = infeasible.replicas
+	infeasible.workload.podIdentityIncomplete = true
+	infeasible.workload.podResizeInfeasible = true
+	infeasibleResp := computeRightsizingScanProgress(ctx, client, func(context.Context, []scanWorkload) (ViewScope, error) {
+		return ViewScope{State: ViewScopeUnlabeled}, nil
+	}, []scanWorkload{infeasible}, newRightsizingScanResponse(time.Now(), RightsizingScanScope{}), func(RightsizingScanResponse) {})
+	if len(infeasibleResp.Warnings) == 0 || infeasibleResp.Warnings[0].Code != reasonPodResizeInfeasible {
+		t.Fatalf("want infeasible resize warning, got %+v", infeasibleResp.Warnings)
+	}
+	if infeasibleResp.Workloads[0].Rows[0].RecommendationReason != reasonPodResizeInfeasible {
+		t.Fatalf("want row reason %q, got %+v", reasonPodResizeInfeasible, infeasibleResp.Workloads[0].Rows[0])
+	}
+	infeasibleDetail := currentPodRightsizingDetail(ctx, client, infeasible)
+	if infeasibleDetail.SampleAvailable || !strings.Contains(infeasibleDetail.Reason, "infeasible") || len(infeasibleDetail.Warnings) == 0 || infeasibleDetail.Warnings[0].Code != reasonPodResizeInfeasible {
+		t.Fatalf("want infeasible resize detail reason and warning, got %+v", infeasibleDetail)
+	}
+
+	// Non-resize cohort issues (rollout/unready/terminating) take precedence over resize state.
+	mixed := infeasible
+	mixed.workload.podIdentityNonResizeIncomplete = true
+	if got := unverifiedCohortReason(mixed); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("unverifiedCohortReason with non-resize incomplete = %q, want %q", got, reasonCurrentReplicasUnverified)
+	}
 }
 
 func TestCurrentPodRangeSplitsOversizedReplyWithoutLosingReplicas(t *testing.T) {

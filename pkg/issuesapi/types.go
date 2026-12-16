@@ -96,6 +96,7 @@ const (
 	CategoryBackupStalled            Category = "backup_stalled"
 	CategoryRolloutStalled           Category = "rollout_stalled"
 	CategoryHPALimitedOrFailed       Category = "hpa_limited_or_failed"
+	CategoryPodResizeFailed          Category = "pod_resize_failed"
 	CategoryRBACForbidden            Category = "rbac_forbidden"
 	CategoryCertificateNotReady      Category = "certificate_not_ready"
 	CategoryCertificateRenewalFailed Category = "certificate_renewal_failed"
@@ -186,6 +187,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryBackupStalled:            GroupStorage,
 	CategoryRolloutStalled:           GroupScaling,
 	CategoryHPALimitedOrFailed:       GroupScaling,
+	CategoryPodResizeFailed:          GroupScaling,
 	CategoryRBACForbidden:            GroupSecurity,
 	CategoryCertificateNotReady:      GroupSecurity,
 	CategoryCertificateRenewalFailed: GroupSecurity,

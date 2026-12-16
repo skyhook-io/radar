@@ -225,3 +225,45 @@ func TestUIDHistoryDeadlineHasItsOwnReason(t *testing.T) {
 		t.Fatalf("upstream timeout: %+v", result)
 	}
 }
+
+func TestControllerNotReadyBeatsPodResizeReason(t *testing.T) {
+	one := int32(1)
+	owner := scopeOwner("StatefulSet", "db")
+	pod := sizingIdentityPod()
+	pod.Namespace = "apps"
+	pod.OwnerReferences = []metav1.OwnerReference{owner}
+	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+		Type:    corev1.PodResizePending,
+		Status:  corev1.ConditionTrue,
+		Reason:  corev1.PodReasonInfeasible,
+		Message: "Node didn't have enough resource: memory",
+	})
+	ss := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: owner.Name, UID: owner.UID, Generation: 2},
+		Spec:       appsv1.StatefulSetSpec{Replicas: &one, Template: corev1.PodTemplateSpec{Spec: *pod.Spec.DeepCopy()}},
+		Status: appsv1.StatefulSetStatus{
+			ObservedGeneration: 2,
+			Replicas:           1,
+			UpdatedReplicas:    0,
+			ReadyReplicas:      1,
+		},
+	}
+	cache := scopeTestCache(t, map[string]bool{k8score.StatefulSets: true, k8score.Pods: true}, ss, &pod)
+	ctx := sizingTunnelTestContext(context.Background())
+
+	workloads, _, _ := snapshotScanWorkloads(ctx, cache, map[string][]string{"StatefulSet": {"apps"}}, time.Now())
+	if len(workloads) != 1 {
+		t.Fatalf("expected 1 StatefulSet workload, got %d", len(workloads))
+	}
+	if got := unverifiedCohortReason(workloads[0]); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("scan unverifiedCohortReason = %q, want %q when controller updatedReplicas=0", got, reasonCurrentReplicasUnverified)
+	}
+
+	detail, err := loadRightsizingWorkload(ctx, cache, "StatefulSet", "apps", owner.Name)
+	if err != nil {
+		t.Fatalf("loadRightsizingWorkload: %v", err)
+	}
+	if got := unverifiedCohortReason(scanWorkload{replicas: detail.replicas, workload: detail}); got != reasonCurrentReplicasUnverified {
+		t.Fatalf("detail unverifiedCohortReason = %q, want %q when controller updatedReplicas=0", got, reasonCurrentReplicasUnverified)
+	}
+}

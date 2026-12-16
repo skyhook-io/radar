@@ -102,6 +102,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   batch_run_stopped: 'Run stopped by Kueue',
   rollout_stalled: 'Rollout stalled',
   hpa_limited_or_failed: 'Autoscaling limited',
+  pod_resize_failed: 'Pod resize failed',
   rbac_forbidden: 'Permission denied',
   certificate_not_ready: 'Certificate not ready',
   certificate_renewal_failed: 'Certificate renewal failed',

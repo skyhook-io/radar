@@ -538,6 +538,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				problems = append(problems, det)
 				continue
 			}
+			problems = append(problems, podResizeProblems(cache, pod, now)...)
 			podHealth := health.Pod(pod, now)
 			healthStr := podHealth.LegacyString()
 			earlyProbeTargetProblem, hasEarlyProbeTargetProblem := activeProbeTargetProblem(pod, "")
@@ -2648,6 +2649,83 @@ func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
 		return true
 	}
 	return dc.IsNamespaceSynced(gvr, namespace)
+}
+
+const (
+	PodResizeInfeasibleReason = "PodResizeInfeasible"
+	PodResizeErrorReason      = "PodResizeError"
+
+	// Grace windows before surfacing failed in-place resize conditions.
+	// Infeasible allows VPA / resize controllers that evict-and-recreate to act;
+	// Error gives kubelet's retry loop a short window to clear transient runtime errors.
+	podResizeInfeasibleGrace = time.Minute
+	podResizeErrorGrace      = 2 * time.Minute
+)
+
+func podResizeProblems(cache *ResourceCache, pod *corev1.Pod, now time.Time) []Detection {
+	if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return nil
+	}
+	active := ActivePodResizeConditions(pod)
+	if len(active) == 0 {
+		return nil
+	}
+	var out []Detection
+	ageDur := now.Sub(pod.CreationTimestamp.Time)
+	ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
+	for _, cond := range active {
+		if cond.State != "infeasible" && cond.State != "error" {
+			continue
+		}
+		grace := podResizeInfeasibleGrace
+		if cond.State == "error" {
+			grace = podResizeErrorGrace
+		}
+		if !cond.TransitionTime.IsZero() && now.Sub(cond.TransitionTime) < grace {
+			continue
+		}
+		det := Detection{
+			Kind:              "Pod",
+			Namespace:         pod.Namespace,
+			Name:              pod.Name,
+			Severity:          "high",
+			Age:               timeutil.FormatAgeShort(ageDur),
+			AgeSeconds:        int64(ageDur.Seconds()),
+			ResourceCreatedAt: pod.CreationTimestamp.Time,
+			OwnerGroup:        ownerGroup,
+			OwnerKind:         ownerKind,
+			OwnerName:         ownerName,
+		}
+		msg := cond.Message
+		if cond.State == "infeasible" {
+			det.Reason = PodResizeInfeasibleReason
+			det.Fingerprint = "pod:resize-infeasible"
+			if msg == "" {
+				msg = "In-place resource resize is infeasible on the current node"
+				det.MessageSource = issuesapi.MessageSourceRadar
+			}
+			det.Message = msg
+			det.Cause = "Kubelet rejected the requested in-place resource resize because the current node cannot satisfy the new requests, limits, or node resource policy."
+			if ownerKind != "" {
+				det.Action = "Adjust the workload template or VPA / resize automation to fit the node, or roll/recreate the Pod so the scheduler can place it on a node with enough capacity."
+			} else {
+				det.Action = "Lower the requested resize to fit the node, or recreate the Pod so the scheduler can place it on a node with enough capacity."
+			}
+		} else {
+			det.Reason = PodResizeErrorReason
+			det.Fingerprint = "pod:resize-error"
+			if msg == "" {
+				msg = "Kubelet encountered an error while applying the in-place resource resize"
+				det.MessageSource = issuesapi.MessageSourceRadar
+			}
+			det.Message = msg
+			det.Cause = "Kubelet failed while applying the allocated in-place resource resize in the container runtime (for example, a memory limit below current usage or a runtime constraint); kubelet will keep retrying."
+			det.Action = "Check node kubelet logs and Pod events, raise the target limit if it is below current usage, or recreate the Pod if the runtime cannot apply the resize."
+		}
+		setDetectionOnset(&det, now, cond.TransitionTime)
+		out = append(out, det)
+	}
+	return out
 }
 
 func isPodReadyForProblem(pod *corev1.Pod) bool {

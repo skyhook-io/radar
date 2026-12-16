@@ -466,14 +466,30 @@ func computeRightsizingScanProgress(ctx context.Context, client rightsizingScanQ
 			resp.Coverage.WorkloadsEvaluated++
 			if workloadHasData(out) {
 				resp.Coverage.WorkloadsWithData++
+				if workload.workload.podResizeInfeasible {
+					appendScanWarning(&resp, reasonPodResizeInfeasible, "At least one live Pod has an infeasible or failed in-place resource resize.")
+				} else if workload.workload.podResizePending {
+					appendScanWarning(&resp, reasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
+				}
 			} else if scope.State == ViewScopeCurrentPodUIDs && len(evidence.errors) == 0 {
 				if out.ScaledToZero {
 					appendScanWarning(&resp, "scaled_to_zero", "Some workloads have no current replicas to measure. Configure the Prometheus cluster scope to use retained workload history.")
 				} else if !hasCurrentPodSizingCohort(workload) {
-					appendScanWarning(&resp, reasonCurrentReplicasUnverified, "Some workloads could not be measured because Radar could not verify a complete set of ready Pods matching their current template.")
+					switch unverifiedCohortReason(workload) {
+					case reasonPodResizeInfeasible:
+						appendScanWarning(&resp, reasonPodResizeInfeasible, "Some workloads could not be measured because at least one live Pod has an infeasible or failed in-place resource resize.")
+					case reasonPodResizePending:
+						appendScanWarning(&resp, reasonPodResizePending, "Some workloads could not be measured because at least one live Pod has a pending or in-progress in-place resource resize.")
+					default:
+						appendScanWarning(&resp, reasonCurrentReplicasUnverified, "Some workloads could not be measured because Radar could not verify a complete set of ready Pods matching their current template.")
+					}
 				} else {
 					appendScanWarning(&resp, reasonCurrentPodSamplesMissing, "For some workloads, no CPU or memory interval matched every current replica. Check that cAdvisor retains Pod UIDs in the id label, or configure the scope of your Prometheus store to use workload history.")
 				}
+			} else if workload.workload.podResizeInfeasible {
+				appendScanWarning(&resp, reasonPodResizeInfeasible, "At least one live Pod has an infeasible or failed in-place resource resize.")
+			} else if workload.workload.podResizePending {
+				appendScanWarning(&resp, reasonPodResizePending, "At least one live Pod has a pending or in-progress in-place resource resize.")
 			}
 			if workloadHasUnavailableOOMEvidence(out) {
 				appendScanWarning(&resp, ReasonOOMEvidenceUnavailable, "Restart history was incomplete for some memory recommendations.")
@@ -767,7 +783,23 @@ func scanSeriesKey(labels map[string]string) (scanKey, bool) {
 const (
 	reasonCurrentReplicasUnverified = "current_replicas_unverified"
 	reasonCurrentPodSamplesMissing  = "current_pod_samples_missing"
+	reasonPodResizeInfeasible       = "pod_resize_infeasible"
+	reasonPodResizePending          = "pod_resize_pending"
 )
+
+func unverifiedCohortReason(input scanWorkload) string {
+	w := input.workload
+	if w.liveInventoryUnavailable || w.podIdentityNonResizeIncomplete || w.podIdentityEligibleCount != input.replicas {
+		return reasonCurrentReplicasUnverified
+	}
+	if w.podResizeInfeasible {
+		return reasonPodResizeInfeasible
+	}
+	if w.podResizePending {
+		return reasonPodResizePending
+	}
+	return reasonCurrentReplicasUnverified
+}
 
 func buildScanWorkload(input scanWorkload, evidence scanBatchEvidence) RightsizingScanWorkload {
 	out := RightsizingScanWorkload{Kind: input.kind, Namespace: input.namespace, Name: input.name, Replicas: input.replicas, ScaledToZero: input.workload.scaledToZero, ManagedBy: input.workload.managedBy, Rows: make([]RightsizingRow, 0, len(input.workload.containers)*2)}
@@ -778,7 +810,7 @@ func buildScanWorkload(input scanWorkload, evidence scanBatchEvidence) Rightsizi
 		if out.ScaledToZero {
 			missingReason = "scaled_to_zero"
 		} else if !hasCurrentPodSizingCohort(input) {
-			missingReason = reasonCurrentReplicasUnverified
+			missingReason = unverifiedCohortReason(input)
 		}
 	}
 	for _, container := range input.workload.containers {
@@ -1026,7 +1058,7 @@ func snapshotScanWorkloads(ctx context.Context, cache *k8s.ResourceCache, scopes
 		key := workloadIdentity(kind, obj.GetNamespace(), obj.GetName())
 		workloads[key] = &scanWorkload{uid: obj.GetUID(), kind: kind, namespace: obj.GetNamespace(), name: obj.GetName(), replicas: replicas, workload: rightsizingWorkload{
 			podSpec: podSpec, containers: extractRuntimeContainers(podSpec), currentPodOOM: map[string]bool{}, hpaManaged: map[string]bool{}, scaledToZero: scaledToZero,
-			managedBy: DetectWorkloadManager(obj), podIdentityIncomplete: !cohortReady,
+			managedBy: DetectWorkloadManager(obj), podIdentityIncomplete: !cohortReady, podIdentityNonResizeIncomplete: !cohortReady,
 		}}
 	}
 
@@ -1319,6 +1351,7 @@ func enrichScanCurrentOOM(ctx context.Context, cache *k8s.ResourceCache, scopes 
 		if collectPodIdentities {
 			workload.workload.observeSizingPodIdentity(ctx, cache, pod)
 		}
+		workload.workload.observePodResize(pod)
 		workload.workload.qos.Observe(pod.Status.QOSClass)
 		workload.workload.observePodTerminations(pod, windowEnd)
 	}

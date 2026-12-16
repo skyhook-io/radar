@@ -11,6 +11,7 @@ import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
 import { getKindColorClass } from '../ui/Badge'
+import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 
 // ============================================================================
@@ -635,10 +636,21 @@ function ContainerResourcesLine({ resources }: { resources: any }) {
 
 // Pod-level budget (spec.resources) is shared by all containers, so it stays
 // its own row rather than being merged into the container rows.
-export function PodAggregateResources({ resources }: { resources: any }) {
+export function PodAggregateResources({
+  resources,
+  statusResources,
+}: {
+  resources: any
+  statusResources?: any
+}) {
   const hasRequests = Object.keys(resources?.requests ?? {}).length > 0
   const hasLimits = Object.keys(resources?.limits ?? {}).length > 0
   if (!hasRequests && !hasLimits) return null
+
+  const hasStatusRequests = Object.keys(statusResources?.requests ?? {}).length > 0
+  const hasStatusLimits = Object.keys(statusResources?.limits ?? {}).length > 0
+  const statusDiffers = hasResourceRequirementsDiff(resources, statusResources)
+
   return (
     <div className="rounded-[10px] border border-dashed border-theme-border p-3">
       <div className="flex items-baseline justify-between gap-2 mb-2">
@@ -646,8 +658,14 @@ export function PodAggregateResources({ resources }: { resources: any }) {
         <span className="text-xs text-theme-text-tertiary">Shared by all containers</span>
       </div>
       <div className="text-xs text-theme-text-secondary space-y-1">
-        {hasRequests && <div>Requests: {formatResources(resources.requests)}</div>}
-        {hasLimits && <div>Limits: {formatResources(resources.limits)}</div>}
+        {hasRequests && <div>{statusDiffers ? 'Desired requests' : 'Requests'}: {formatResources(resources.requests)}</div>}
+        {hasLimits && <div>{statusDiffers ? 'Desired limits' : 'Limits'}: {formatResources(resources.limits)}</div>}
+        {statusDiffers && hasStatusRequests && (
+          <div className="text-theme-text-tertiary">Applied requests: {formatResources(statusResources.requests)}</div>
+        )}
+        {statusDiffers && hasStatusLimits && (
+          <div className="text-theme-text-tertiary">Applied limits: {formatResources(statusResources.limits)}</div>
+        )}
       </div>
     </div>
   )

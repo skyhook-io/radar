@@ -29,16 +29,27 @@ type sizingPodRestarts struct {
 	restarts  int
 }
 
+// observePodResize records active in-place resize conditions on live, non-deleting
+// Pods across all rightsizing modes (including retained KSM history and local OSS).
+func (w *rightsizingWorkload) observePodResize(p *corev1.Pod) {
+	if p == nil || p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+		return
+	}
+	if resizeState, _, _ := k8s.PodResizeState(p); resizeState == "infeasible" || resizeState == "error" {
+		w.podResizeInfeasible = true
+	} else if resizeState == "deferred" || resizeState == "in_progress" {
+		w.podResizePending = true
+	}
+}
+
 // Only Pods already resolved through this workload's controller UID reach this method.
 func (w *rightsizingWorkload) observeSizingPodIdentity(ctx context.Context, cache *k8s.ResourceCache, p *corev1.Pod) {
 	if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 		return
 	}
-	if w.podIdentityIncomplete {
-		return
-	}
 	ready := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue })
-	if p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !ready || w.podSpec == nil || !SizingPodMatches(p, *w.podSpec) {
+	if p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !ready || w.podSpec == nil {
+		w.podIdentityNonResizeIncomplete = true
 		w.podIdentityIncomplete = true
 		return
 	}
@@ -52,6 +63,7 @@ func (w *rightsizingWorkload) observeSizingPodIdentity(ctx context.Context, cach
 		for _, container := range expected {
 			j := slices.IndexFunc(actual, func(c corev1.Container) bool { return c.Name == container.Name })
 			if j < 0 {
+				w.podIdentityNonResizeIncomplete = true
 				w.podIdentityIncomplete = true
 				return
 			}
@@ -59,12 +71,31 @@ func (w *rightsizingWorkload) observeSizingPodIdentity(ctx context.Context, cach
 			rewritten = rewritten || actual[j].Image != container.Image
 		}
 	}
-	if (len(w.podIdentities) > 0 && !slices.Equal(w.admittedImages, images)) || (rewritten && !w.podRevisionMatches(ctx, cache, p)) {
+	if (len(w.admittedImages) > 0 && !slices.Equal(w.admittedImages, images)) || (rewritten && !w.podRevisionMatches(ctx, cache, p)) {
+		w.podIdentityNonResizeIncomplete = true
 		w.podIdentityIncomplete = true
 		return
 	}
-	if len(w.podIdentities) == 0 {
+	if len(w.admittedImages) == 0 {
 		w.admittedImages = images
+	}
+	w.podIdentityEligibleCount++
+	if resizeState, _, _ := k8s.PodResizeState(p); resizeState == "infeasible" || resizeState == "error" {
+		w.podResizeInfeasible = true
+		w.podIdentityIncomplete = true
+		return
+	} else if resizeState == "deferred" || resizeState == "in_progress" {
+		w.podResizePending = true
+		w.podIdentityIncomplete = true
+		return
+	}
+	if !SizingPodMatches(p, *w.podSpec) {
+		w.podIdentityNonResizeIncomplete = true
+		w.podIdentityIncomplete = true
+		return
+	}
+	if w.podIdentityIncomplete {
+		return
 	}
 	w.podIdentities = append(w.podIdentities, prom.WorkloadPodIdentity{Name: p.Name, UID: string(p.UID)})
 	if w.podRestartEvidence == nil {
