@@ -200,7 +200,7 @@ function OperationRow({ op }: { op: CNPGTrackedOperation }) {
     else showError('Could not copy the handoff')
   }
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base p-2 text-xs">
+    <div className="rounded-md border border-theme-border bg-theme-well p-2 text-xs">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-medium text-theme-text-primary">{op.label}</span>
         <Badge severity={STATE_SEVERITY[op.state]} size="sm">

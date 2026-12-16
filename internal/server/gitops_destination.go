@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 var argoApplicationGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
@@ -47,7 +50,8 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	gvr, err := gitOpsDestinationGVR(kind, r.URL.Query().Get("group"))
+	conn := k8s.BoundOrCurrent(r.Context())
+	gvr, err := gitOpsDestinationGVR(conn.ServedGVR, kind, r.URL.Query().Get("group"))
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -67,7 +71,10 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 			s.writeDestinationError(w, err, namespace, name)
 			return
 		}
-		server = argoDestinationServer(app, argoClusterServers)
+		cache := conn.ResourceCache()
+		server = argoDestinationServer(app, func(appNamespace, name string) []string {
+			return argoClusterServers(cache, appNamespace, name)
+		})
 	} else {
 		obj, err := dyn.Resource(gvr).Namespace(namespace).Get(r.Context(), name, metav1.GetOptions{})
 		if err != nil {
@@ -76,6 +83,9 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 		}
 		server, err = fluxTargetServer(r.Context(), obj,
 			func(ctx context.Context, ns, n string) (*corev1.Secret, error) {
+				if k8s.OwnSecretReadBlocked(auth.UserFromContext(ctx)) {
+					return nil, k8s.ErrSecretCollectionDisabled
+				}
 				return client.CoreV1().Secrets(ns).Get(ctx, n, metav1.GetOptions{})
 			},
 			func(ctx context.Context, ns, n string) (*corev1.ConfigMap, error) {
@@ -100,7 +110,7 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 
 // A missing group retains the controller-specific routes used by older UIs.
 // An explicit identity must never resolve a same-named object in another group.
-func gitOpsDestinationGVR(kind, group string) (schema.GroupVersionResource, error) {
+func gitOpsDestinationGVR(served gitops.FluxGVRResolver, kind, group string) (schema.GroupVersionResource, error) {
 	if strings.EqualFold(kind, "applications") || strings.EqualFold(kind, "application") {
 		if group == "" || group == argoApplicationGVR.Group {
 			return argoApplicationGVR, nil
@@ -111,7 +121,7 @@ func gitOpsDestinationGVR(kind, group string) (schema.GroupVersionResource, erro
 			return schema.GroupVersionResource{}, err
 		}
 		if group == "" || group == entry.GVR.Group {
-			return entry.Served(k8s.ServedGVR).GVR, nil
+			return entry.Served(served).GVR, nil
 		}
 	}
 	return schema.GroupVersionResource{}, fmt.Errorf("GitOps destination lookup is not supported for %s in API group %q", kind, group)
@@ -119,6 +129,8 @@ func gitOpsDestinationGVR(kind, group string) (schema.GroupVersionResource, erro
 
 func (s *Server) writeDestinationError(w http.ResponseWriter, err error, namespace, name string) {
 	switch {
+	case errors.Is(err, k8s.ErrSecretCollectionDisabled):
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), err.Error()+".")
 	case apierrors.IsForbidden(err):
 		s.writeError(w, http.StatusForbidden, err.Error())
 	case apierrors.IsNotFound(err):
@@ -153,8 +165,7 @@ func argoDestinationServer(app *unstructured.Unstructured, clusterServers func(a
 
 // argoClusterServers returns the servers registered under a destination
 // name, from the cached Argo cluster Secrets.
-func argoClusterServers(appNamespace, name string) []string {
-	cache := k8s.GetResourceCache()
+func argoClusterServers(cache *k8s.ResourceCache, appNamespace, name string) []string {
 	if cache == nil {
 		return nil
 	}

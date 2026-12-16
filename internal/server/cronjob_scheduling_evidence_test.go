@@ -21,7 +21,7 @@ func TestCronJobSchedulingEvidenceCoverageEnvelope(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"ci"}}
 	permissions.SetCanI("list", "", "events", "ci", true)
-	s.permCache.Set("pg-user", nil, permissions)
+	s.seedUserPerms("pg-user", nil, permissions)
 	path := "/api/issues/resource/CronJob/ci/nightly?group=batch&coverage=1"
 	w := resourceIssuesRequest(t, s, path)
 	if w.Code != http.StatusOK {

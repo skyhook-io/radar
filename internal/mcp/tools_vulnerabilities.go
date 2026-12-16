@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
@@ -21,6 +22,7 @@ type listVulnerabilitiesInput struct {
 	Severity  string `json:"severity,omitempty" jsonschema:"comma-separated: critical, high, medium, low, unknown"`
 	Fixable   bool   `json:"fixable,omitempty" jsonschema:"keep only findings with a fixed version"`
 	Exposed   bool   `json:"exposed,omitempty" jsonschema:"keep only rows with an exposed workload"`
+	KEV       bool   `json:"kev,omitempty" jsonschema:"keep only CISA Known Exploited CVEs"`
 	Query     string `json:"query,omitempty" jsonschema:"image, CVE ID, package or workload substring"`
 	Workload  string `json:"workload,omitempty" jsonschema:"Kind/namespace/name, e.g. Deployment/shop/checkout"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max rows (default 10, max 100)"`
@@ -46,7 +48,7 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if err != nil {
 		return nil, nil, err
 	}
-	filter := vulnerabilities.Filter{Severities: severities, FixableOnly: input.Fixable, ExposedOnly: input.Exposed, Query: input.Query}
+	filter := vulnerabilities.Filter{Severities: severities, FixableOnly: input.Fixable, ExposedOnly: input.Exposed, KEVOnly: input.KEV, Query: input.Query}
 	if input.Workload != "" {
 		parts := strings.Split(input.Workload, "/")
 		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
@@ -60,7 +62,7 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	}
 	limit = min(limit, maxVulnerabilityRows)
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -68,14 +70,14 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
 	}
-	requested, inPin := clampToNamespacePin(requested)
+	requested, inPin := clampToNamespacePin(ctx, requested)
 	if !inPin {
 		return nil, nil, readErrorf(readreason.OutsideNamespacePin, "namespace %q is outside the namespace Radar is scoped to", input.Namespace)
 	}
 	namespaces, checkFailed := filterNamespacesForUserWithStatus(ctx, requested)
 	// Gateways and routes are read across the caller's whole ceiling: a
 	// shared Gateway sits outside the namespace asked about.
-	routeCeiling, _ := clampToNamespacePin(nil)
+	routeCeiling, _ := clampToNamespacePin(ctx, nil)
 	routeNamespaces, routeCheckFailed := filterNamespacesForUserWithStatus(ctx, routeCeiling)
 	kindRBAC := mcpSearchKindRBAC(ctx)
 	// The inventory of what runs is a Pod list, as get_runtime_versions reads
@@ -92,6 +94,7 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		RouteCeiling:         !routeCheckFailed,
 		CanRead:              clusterWideFirst(ctx, summaryRefReader(ctx)),
 		CanListPods:          canListPods,
+		OwnerAccess:          func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) },
 		View:                 view,
 		Filter:               filter,
 	})
@@ -100,6 +103,8 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		return nil, nil, readErrorf(readreason.KindUnknown, "%s", err.Error())
 	case errors.Is(err, vulnerabilities.ErrNotReady):
 		return nil, nil, readErrorf(readreason.KindSyncPending, "%s", err.Error())
+	case errors.Is(err, vulnerabilities.ErrKEVLoading), errors.Is(err, vulnerabilities.ErrKEVUnavailable):
+		return nil, nil, err
 	case errors.Is(err, vulnerabilities.ErrConnectionChanged):
 		return nil, nil, readErrorf(readreason.ConnectionChanged, "%s", err.Error())
 	case err != nil:
@@ -123,7 +128,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 		key := group + "/" + kind
 		allowed, seen := wide[key]
 		if !seen {
-			gvrGroup, resource := k8s.LookupResourceGVR(kind, group)
+			gvrGroup, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group)
 			allowed = resource != "" && canReadInNamespace(ctx, gvrGroup, resource, "", "get")
 			wide[key] = allowed
 		}
@@ -138,7 +143,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 func hideVulnerabilitiesWithoutTrivy(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)
-		if method != "tools/list" || err != nil || vulnerabilities.Served() {
+		if method != "tools/list" || err != nil || vulnerabilities.Served(ctx) {
 			return res, err
 		}
 		if list, ok := res.(*mcp.ListToolsResult); ok {
@@ -209,7 +214,9 @@ func trimVulnerabilities(resp vulnerabilities.Response, limit int) vulnerabiliti
 	for i := range resp.Images {
 		resp.Images[i].Workloads = resp.Images[i].Workloads[:min(len(resp.Images[i].Workloads), vulnerabilityDetailsPerRow)]
 	}
+	resp.KeepNamedRisks()
 	resp.Coverage.RowsOmitted += omitted
+	resp.PruneOwners()
 	if c := resp.Coverage; c.RowsOmitted > 0 || c.CleanOmitted > 0 || c.UnscannedOmitted > 0 {
 		resp.Coverage.Complete = false
 	}

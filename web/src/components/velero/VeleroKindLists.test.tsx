@@ -39,7 +39,7 @@ it.each([
   try {
     act(() => root.render(<List namespaces={['application']} inspected={null} onClearNamespaces={() => {}} onInspect={() => {}} onCreate={create} />))
     if (pick) click(pick)
-    click(`Create ${kind}`)
+    click(`Create ${kind.toLowerCase()}`)
     expect(create).toHaveBeenCalledOnce()
     expect(parse(create.mock.calls[0][1])).toMatchObject({ apiVersion: 'velero.io/v1', kind, metadata: { namespace: target } })
   } finally {

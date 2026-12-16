@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestLoggingOutputNeverReachesAIContext(t *testing.T) {
+func TestLoggingOutputSummaryNamesTypeOnly(t *testing.T) {
 	out := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "logging.banzaicloud.io/v1beta1", "kind": "ClusterOutput",
 		"metadata": map[string]any{"name": "loki", "namespace": "logging-system"},
@@ -20,7 +20,7 @@ func TestLoggingOutputNeverReachesAIContext(t *testing.T) {
 		}},
 		"status": map[string]any{"active": true},
 	}}
-	for _, level := range []VerbosityLevel{LevelSummary, LevelDetail, LevelCompact} {
+	for _, level := range []VerbosityLevel{LevelSummary} {
 		b, err := json.Marshal(MinifyUnstructured(out, level))
 		if err != nil {
 			t.Fatal(err)
@@ -40,10 +40,8 @@ func TestLoggingOutputNeverReachesAIContext(t *testing.T) {
 		"metadata": map[string]any{"name": "es", "namespace": "team"},
 		"spec":     map[string]any{"elasticsearch": map[string]any{"host": "elastic:changeme@es.local:9200"}},
 	}}
-	for _, level := range []VerbosityLevel{LevelSummary, LevelDetail, LevelCompact} {
-		if b, _ := json.Marshal(MinifyUnstructured(es, level)); strings.Contains(string(b), "changeme") {
-			t.Errorf("level %v leaks a scheme-less credential: %s", level, b)
-		}
+	if b, _ := json.Marshal(MinifyUnstructured(es, LevelSummary)); strings.Contains(string(b), "changeme") {
+		t.Errorf("summary leaks a scheme-less credential: %s", b)
 	}
 	flow := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "logging.banzaicloud.io/v1beta1", "kind": "ClusterFlow",

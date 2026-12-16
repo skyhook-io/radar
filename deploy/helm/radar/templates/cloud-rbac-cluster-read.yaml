@@ -47,7 +47,9 @@ only an explicit false disables a tier. toString-comparison also keeps a
 string "false" (possible only via --set-string + --skip-schema-validation)
 from being truthy.
 */}}
-{{- $csr := .Values.cloud.defaultRbac.clusterScopedRead | default dict }}
+{{- /* validate.yaml refuses a non-map wherever this template renders; where
+       it doesn't, the value must not crash the render. */}}
+{{- $csr := ternary .Values.cloud.defaultRbac.clusterScopedRead dict (kindIs "map" .Values.cloud.defaultRbac.clusterScopedRead) }}
 {{- $csrOn := dict }}
 {{- range $tier := list "viewer" "member" "owner" }}
 {{- $_ := set $csrOn $tier (ne (toString (index $csr $tier)) "false") }}

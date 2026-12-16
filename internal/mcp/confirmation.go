@@ -50,7 +50,7 @@ type mutationConfirmation struct {
 func confirmationBinding(ctx context.Context, action, target string) mutationConfirmation {
 	cluster, captured := ctx.Value(confirmationContextKey{}).(string)
 	if !captured {
-		cluster = k8s.ActiveClusterContext()
+		cluster = k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName())
 	}
 	caller := struct {
 		Username string

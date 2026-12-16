@@ -63,7 +63,7 @@ func nodeCertificateProgram(node *corev1.Node) string {
 	}
 }
 
-func readNodeCertificateHistory(nodes []*corev1.Node) nodeCertificateHistory {
+func readNodeCertificateHistory(conn *Connection, nodes []*corev1.Node) nodeCertificateHistory {
 	const limit = 10000
 	h := nodeCertificateHistory{incompleteBefore: timeline.ObservationStart()}
 	store := timeline.GetStore()
@@ -80,7 +80,7 @@ func readNodeCertificateHistory(nodes []*corev1.Node) nodeCertificateHistory {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	opts := timeline.QueryOptions{
-		Kinds: []string{"Node"}, APIGroups: []string{""}, ClusterContext: ActiveClusterContext(),
+		Kinds: []string{"Node"}, APIGroups: []string{""}, ClusterContext: TimelineClusterContext(conn.ContextName()),
 		Sources: []timeline.EventSource{timeline.SourceK8sEvent}, IncludeK8sEvents: true, IncludeManaged: true, Limit: limit,
 		Reasons: []string{nodeCertificateWarningReason, nodeCertificateOKReason},
 	}
@@ -104,8 +104,7 @@ func readNodeCertificateHistory(nodes []*corev1.Node) nodeCertificateHistory {
 func nodeCertificateReports(cache *ResourceCache, scope *DetectScope, now time.Time) nodeCertificateAssessment {
 	return scope.get("node-certificate-reports", func() any {
 		empty := nodeCertificateAssessment{}
-		conn := Current()
-		clusterContext := ActiveClusterContext()
+		conn := cache.connection()
 		if cache == nil || cache != conn.ResourceCache() || cache.Nodes() == nil || !cache.IsKindReady(k8score.Nodes) {
 			return empty
 		}
@@ -122,19 +121,21 @@ func nodeCertificateReports(cache *ResourceCache, scope *DetectScope, now time.T
 		if len(applicable) == 0 {
 			return empty
 		}
-		history := readNodeCertificateHistory(applicable)
+		history := readNodeCertificateHistory(conn, applicable)
 		var live []*corev1.Event
 		liveComplete := false
 		if cache.Events() == nil || !cache.IsKindReady(k8score.Events) {
 			history.unavailable = true
 		} else {
-			live, err = cache.Events().Events(metav1.NamespaceDefault).List(labels.Everything())
+			live, err = cache.FilterEvents(metav1.NamespaceDefault, func(ev k8score.EventView) bool {
+				return ev.InvolvedKind() == "Node"
+			})
 			liveComplete = err == nil && cache.KindCoversNamespace(k8score.Events, metav1.NamespaceDefault)
 			if !liveComplete {
 				history.unavailable = true
 			}
 		}
-		if !conn.cacheIsCurrent() || clusterContext != ActiveClusterContext() {
+		if !conn.cacheIsCurrent() || conn.ResourceCache() != cache {
 			return empty
 		}
 		return assessNodeCertificates(applicable, live, history, liveComplete, now)

@@ -208,7 +208,7 @@ func TestResourceCountsMarksDeniedClusterTrustBundleForbidden(t *testing.T) {
 	user := &auth.User{Username: "alice"}
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "certificates.k8s.io", "clustertrustbundles", "", false)
-	s.permCache.Set(user.Username, user.Groups, perms)
+	s.seedUserPerms(user.Username, user.Groups, perms)
 	req := requestWithUser(http.MethodGet, "/api/resource-counts", user)
 
 	rec := httptest.NewRecorder()
@@ -355,7 +355,7 @@ func TestResourceCountsOmitsClusterScopedCRDWhenCanReadDenies(t *testing.T) {
 	user := &auth.User{Username: "alice"}
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "karpenter.sh", "nodepools", "", false)
-	s.permCache.Set(user.Username, nil, perms)
+	s.seedUserPerms(user.Username, nil, perms)
 	req := requestWithUser(http.MethodGet, "/api/resource-counts", user)
 
 	rec := httptest.NewRecorder()
@@ -383,7 +383,7 @@ func TestResourceCountsSurfacesDeniedCoreClusterScopedKindAsForbidden(t *testing
 	user := &auth.User{Username: "alice"}
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "nodes", "", false)
-	s.permCache.Set(user.Username, nil, perms)
+	s.seedUserPerms(user.Username, nil, perms)
 	req := requestWithUser(http.MethodGet, "/api/resource-counts", user)
 
 	rec := httptest.NewRecorder()
@@ -522,7 +522,7 @@ func TestResourceCountsCountsCustomResourceDefinitionsFromTheirInformer(t *testi
 	user := &auth.User{Username: "alice"}
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "apiextensions.k8s.io", "customresourcedefinitions", "", false)
-	s.permCache.Set(user.Username, nil, perms)
+	s.seedUserPerms(user.Username, nil, perms)
 	rec = httptest.NewRecorder()
 	s.handleResourceCounts(rec, requestWithUser(http.MethodGet, "/api/resource-counts", user))
 	denied := decode(rec)

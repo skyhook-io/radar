@@ -28,7 +28,9 @@ import (
 // would disclose namespaces the caller was never shown; partial then carries
 // the fact without the names.
 func (s *Server) listScope(r *http.Request, namespaces []string, group, resource string) (allowed, denied []string, partial, any bool) {
-	return s.listScopeWithCandidates(r, namespaces, group, resource, allNamespaceNames)
+	return s.listScopeWithCandidates(r, namespaces, group, resource, func() []string {
+		return namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache())
+	})
 }
 
 func (s *Server) listScopeWithCandidates(r *http.Request, namespaces []string, group, resource string, knownNamespaces func() []string) (allowed, denied []string, partial, any bool) {
@@ -118,11 +120,12 @@ func newSyncBudget(ctx context.Context) *syncBudget {
 	return &syncBudget{ctx: ctx, deadline: time.Now().Add(dynamicSyncWait)}
 }
 
-func (b *syncBudget) dynamicDependencies() (*k8s.ResourceDiscovery, *k8s.DynamicResourceCache) {
+func (b *syncBudget) dynamicDependencies(ctx context.Context) (*k8s.ResourceDiscovery, *k8s.DynamicResourceCache) {
 	if b != nil && b.bound {
 		return b.discovery, b.dynamicCache
 	}
-	return k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	return conn.Discovery(), conn.DynamicResourceCache()
 }
 
 // listBlocking is ListBlocking within the budget; a nil budget waits
@@ -177,7 +180,7 @@ func readWorkspaceKindEverywhere(ctx context.Context, cache *k8s.ResourceCache, 
 	if !errors.Is(err, integration.ErrDynamicNotSynced) && !radarDenied {
 		return kindAccessFromListError(k, err), nil
 	}
-	dc, gvr, watched, ok := dynamicNamespaceWatches(k, budget)
+	dc, gvr, watched, ok := dynamicNamespaceWatches(ctx, k, budget)
 	if !ok {
 		if radarDenied {
 			return integration.KindAccess{State: integration.KindCoverageUncached}, nil
@@ -262,8 +265,8 @@ func kindAccessFromListError(k integration.WorkspaceKind, err error) integration
 
 // dynamicNamespaceWatches returns the namespaces Radar's identity watches k in
 // when it holds no cluster-wide informer for it.
-func dynamicNamespaceWatches(k integration.WorkspaceKind, budget *syncBudget) (*k8s.DynamicResourceCache, schema.GroupVersionResource, []string, bool) {
-	discovery, dc := budget.dynamicDependencies()
+func dynamicNamespaceWatches(ctx context.Context, k integration.WorkspaceKind, budget *syncBudget) (*k8s.DynamicResourceCache, schema.GroupVersionResource, []string, bool) {
+	discovery, dc := budget.dynamicDependencies(ctx)
 	if discovery == nil || dc == nil {
 		return nil, schema.GroupVersionResource{}, nil, false
 	}

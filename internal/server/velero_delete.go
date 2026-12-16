@@ -76,7 +76,7 @@ func (s *Server) handleVeleroDeleteBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	var req VeleroDeleteBackupRequest
@@ -132,7 +132,7 @@ func (s *Server) handleVeleroDeleteBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if deployments, read := s.veleroDeployments(r, k8s.GetResourceCache(), namespace); read {
+	if deployments, read := s.veleroDeployments(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), namespace); read {
 		server := veleropkg.ServerConfigFromDeployments(deployments, true)
 		if server.Down() {
 			s.writeError(w, http.StatusConflict, "The Velero server is stopped; start it before deleting a backup.")
@@ -189,7 +189,7 @@ func (s *Server) handleVeleroBackupDeletion(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusBadRequest, "uid is required")
 		return
 	}
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	client := s.getDynamicClientForRequest(r)
@@ -228,7 +228,7 @@ func (s *Server) handleVeleroBackupDeletion(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if resp.State == veleropkg.DeletionWaiting {
-		if deployments, read := s.veleroDeployments(r, k8s.GetResourceCache(), namespace); read {
+		if deployments, read := s.veleroDeployments(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), namespace); read {
 			resp.ServerStopped = veleropkg.ServerConfigFromDeployments(deployments, true).Down()
 		}
 	}

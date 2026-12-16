@@ -3,14 +3,16 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 const (
-	defaultRuntimeAuthRecoveryInitialInterval = 30 * time.Second
+	defaultRuntimeAuthRecoveryInitialInterval = 5 * time.Second
 	defaultRuntimeAuthRecoveryMaxInterval     = 5 * time.Minute
 	// A hung exec plugin leaks a blocked goroutine per probe (client-go
 	// serializes plugin invocations process-wide, so at most one child
@@ -39,7 +41,50 @@ var (
 	// nil selects the production reconnect path; tests replace it to isolate
 	// recovery-loop timing and retry behavior.
 	runtimeAuthReconnect func(string, uint64) error
+
+	// Zero means retry forever. The desktop app sets a limit: someone is at
+	// the screen to click Retry, and each retry re-runs the credential
+	// plugin, which for a browser sign-in opens a new tab.
+	runtimeAuthRecoveryRetryLimit atomic.Int32
+	// Guards the two counters below. A reset and the counting of a failure
+	// must not interleave, or a Retry could land between the generation
+	// check and the increment.
+	runtimeAuthRecoveryCountMu sync.Mutex
+	// Failed automatic retries since the last connect, Retry, or switch.
+	runtimeAuthRecoveryFailures int32
+	// Bumped by each reset, so a probe that started before a Retry or
+	// switch doesn't count against the next attempt's budget.
+	runtimeAuthRecoveryResets uint64
 )
+
+// SetAutomaticRetryLimit stops automatic reconnects after limit consecutive
+// failures, until the user retries or switches context. Desktop only. It
+// applies only to contexts that use an exec credential plugin: retrying a
+// static token or certificate runs nothing, and keeps picking up a re-login
+// that rewrites the kubeconfig (oc login).
+func SetAutomaticRetryLimit(limit int) {
+	runtimeAuthRecoveryRetryLimit.Store(int32(limit))
+}
+
+func automaticRetriesStopped() bool {
+	runtimeAuthRecoveryCountMu.Lock()
+	defer runtimeAuthRecoveryCountMu.Unlock()
+	return automaticRetriesStoppedLocked()
+}
+
+func automaticRetriesStoppedLocked() bool {
+	limit := runtimeAuthRecoveryRetryLimit.Load()
+	return limit > 0 && runtimeAuthRecoveryFailures >= limit
+}
+
+// resetAutomaticRetries is called when the user retries or switches context,
+// and on every successful connect.
+func resetAutomaticRetries() {
+	runtimeAuthRecoveryCountMu.Lock()
+	defer runtimeAuthRecoveryCountMu.Unlock()
+	runtimeAuthRecoveryResets++
+	runtimeAuthRecoveryFailures = 0
+}
 
 // startRuntimeAuthRecovery keeps a headless deployment (MCP-only, no browser
 // tab) from wedging permanently after an auth failure: nothing else would
@@ -48,6 +93,9 @@ var (
 // surfaces through SSE and the status poll. The worker reads its target from
 // the live connection status, so one worker serves consecutive episodes.
 func startRuntimeAuthRecovery() {
+	if automaticRetriesStopped() {
+		return
+	}
 	if !runtimeAuthRecoveryActive.CompareAndSwap(false, true) {
 		select {
 		case runtimeAuthRecoveryNudge <- struct{}{}:
@@ -111,6 +159,9 @@ func runRuntimeAuthRecovery() {
 			continue
 		}
 		contextName := status.Context
+		runtimeAuthRecoveryCountMu.Lock()
+		observedResets := runtimeAuthRecoveryResets
+		runtimeAuthRecoveryCountMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), connectionTestOperationTimeout())
 		err := getRuntimeAuthProbe()(ctx)
 		cancel()
@@ -130,6 +181,9 @@ func runRuntimeAuthRecovery() {
 			}
 		}
 		if err != nil {
+			if recordAutomaticRetryFailure(observedResets) {
+				return
+			}
 			interval = nextRuntimeAuthRecoveryInterval(interval, err, maxInterval, hungInterval)
 			continue
 		}
@@ -142,6 +196,9 @@ func runRuntimeAuthRecovery() {
 		}
 		if switchErr != nil {
 			log.Printf("[k8s] Automatic reconnect failed for context %q: %v", SanitizeForLog(contextName), switchErr)
+			if recordAutomaticRetryFailure(observedResets) {
+				return
+			}
 			interval = nextRuntimeAuthRecoveryInterval(interval, switchErr, maxInterval, hungInterval)
 			continue
 		}
@@ -149,6 +206,29 @@ func runRuntimeAuthRecovery() {
 		// the debt) while still holding contextOpMu.
 		return
 	}
+}
+
+// recordAutomaticRetryFailure counts a failed automatic retry and reports
+// whether automatic retries have now stopped.
+func recordAutomaticRetryFailure(observedResets uint64) bool {
+	if !UsesExecAuth() {
+		return false
+	}
+	runtimeAuthRecoveryCountMu.Lock()
+	if runtimeAuthRecoveryResets != observedResets {
+		runtimeAuthRecoveryCountMu.Unlock()
+		return false
+	}
+	runtimeAuthRecoveryFailures++
+	failures := runtimeAuthRecoveryFailures
+	stopped := automaticRetriesStoppedLocked()
+	runtimeAuthRecoveryCountMu.Unlock()
+	if !stopped {
+		return false
+	}
+	log.Printf("[k8s] Stopped automatic reconnects after %d failed attempts; waiting for Retry", failures)
+	publishAutomaticRetriesStopped()
+	return true
 }
 
 func runtimeAuthRecoveryStillOwed() bool {
@@ -208,9 +288,58 @@ func getRuntimeAuthReconnect() func(string, uint64) error {
 
 func reconnectRuntimeAuth(contextName string, observedOperationGen uint64) error {
 	if IsInCluster() {
-		return reinitializeCurrentContextIfOperationCurrent(contextName, observedOperationGen, InitAllSubsystems)
+		return reconnectInCluster(contextName, observedOperationGen, (*Connection).InitSubsystems)
 	}
 	return PerformContextSwitchIfOperationCurrent(contextName, observedOperationGen)
+}
+
+func reconnectInCluster(contextName string, observedOperationGen uint64, initialize func(*Connection, context.Context, func(string)) error) error {
+	reconnectStart := time.Now()
+	activeContextOperations.Add(1)
+	contextOpMu.Lock()
+	defer func() {
+		activeContextOperations.Add(-1)
+		contextOpMu.Unlock()
+	}()
+
+	operation := OperationContext()
+	if currentOperationGen() != observedOperationGen || !IsInCluster() || GetContextName() != contextName {
+		return ErrReconnectSuperseded
+	}
+
+	reportProgress("Restoring cluster caches...")
+	ResetAllSubsystems()
+	clientMu.RLock()
+	scopeOverride := namespaceScopeOverride
+	clientMu.RUnlock()
+	build := newCandidateOnCurrentClients(scopeOverride)
+
+	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
+	defer initCancel()
+	err := openCandidate(operation, build, AdmissionSwitch, "", func() error {
+		if err := initialize(build, initCtx, reportProgress); err != nil {
+			if currentOperationGen() != observedOperationGen {
+				return ErrReconnectSuperseded
+			}
+			return fmt.Errorf("subsystem init failed: %w", err)
+		}
+		return nil
+	}, func() error {
+		if currentOperationGen() != observedOperationGen {
+			return ErrReconnectSuperseded
+		}
+		reportProgress("Building topology...")
+		return nil
+	})
+	if err != nil {
+		build.Close()
+		if err == context.Canceled {
+			return ErrReconnectSuperseded
+		}
+		return err
+	}
+	log.Printf("[ops] In-cluster reconnect to %q COMPLETE (%v total)", contextName, time.Since(reconnectStart))
+	return nil
 }
 
 func setRuntimeAuthReconnect(fn func(string, uint64) error) {

@@ -299,7 +299,7 @@ func TestMCPUpgradePreflightIsNotPartialMutation(t *testing.T) {
 	if !errors.As(err, &preflight) || !strings.Contains(err.Error(), "expected 1") {
 		t.Fatalf("stale refusal not classified: %v", err)
 	}
-	if _, err := getReleaseWith(context.Background(), k8s.Current(), cfg, "", "default", "demo", nil); err == nil || !strings.Contains(err.Error(), "no usable") {
+	if _, err := NewUninstallMemo().getReleaseWith(context.Background(), k8s.Current(), cfg, "default", "demo", nil); err == nil || !strings.Contains(err.Error(), "no usable") {
 		t.Fatalf("corrupt release not safely refused: %v", err)
 	}
 }
@@ -478,7 +478,7 @@ func TestMCPNotesDiffRedactsBeforeAddingLinePrefixes(t *testing.T) {
 	}))
 	defer api.Close()
 	client := NewStandaloneClient(&rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
-	result, err := client.GetRedactedNotesDiffAsUser("default", "demo", 1, 2, nil, func(notes string, values map[string]any) string {
+	result, err := client.GetRedactedNotesDiffAsUser(context.Background(), "default", "demo", 1, 2, nil, func(notes string, values map[string]any) string {
 		secret, _ := values["password"].(string)
 		if secret != "" {
 			return strings.ReplaceAll(notes, secret, "[REDACTED]")

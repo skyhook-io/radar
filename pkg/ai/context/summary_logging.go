@@ -14,7 +14,7 @@ func isLoggingOutput(obj *unstructured.Unstructured) bool {
 }
 
 // summarizeLoggingOutput names the output type only: the rest of an output
-// block (hosts, tenants, token files, inline secrets) never reaches AI context.
+// block (hosts, tenants, token files, inline secrets) stays out of list summaries.
 func summarizeLoggingOutput(obj *unstructured.Unstructured) *ResourceSummary {
 	out := logging.OutputFrom(obj)
 	s := &ResourceSummary{Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace(), Age: age(obj.GetCreationTimestamp().Time), Type: out.Type, Status: "Not reported"}
@@ -27,28 +27,4 @@ func summarizeLoggingOutput(obj *unstructured.Unstructured) *ResourceSummary {
 		s.Status = "Inactive"
 	}
 	return s
-}
-
-// projectLoggingOutput replaces the output block under spec with its redacted
-// address, keeping the block's key (the output type) and the common keys.
-func projectLoggingOutput(obj map[string]any) {
-	out := logging.OutputFrom(&unstructured.Unstructured{Object: obj})
-	spec, ok := obj["spec"].(map[string]any)
-	if !ok {
-		return
-	}
-	projected := map[string]any{}
-	for _, k := range []string{"loggingRef", "protected", "enabledNamespaces"} {
-		if v, ok := spec[k]; ok {
-			projected[k] = v
-		}
-	}
-	if out.Type != "" {
-		block := map[string]any{}
-		if out.Address != "" {
-			block["address"] = out.Address
-		}
-		projected[out.Type] = block
-	}
-	obj["spec"] = projected
 }

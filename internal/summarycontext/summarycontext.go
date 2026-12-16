@@ -164,13 +164,14 @@ func StatusBuilderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *Is
 }
 
 func builderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *IssueIndex, canRead func(group, kind, namespace string) bool, owners *k8s.AgentOwnership, navigation bool) Builder {
+	conn := k8s.BoundOrCurrent(ctx)
 	return func(obj runtime.Object, u *unstructured.Unstructured, group, kind, namespace, name string) *resourcecontext.ResourceSummaryContext {
 		var source runtime.Object = obj
 		if source == nil && u != nil {
 			source = u
 		}
 		idx := namespacedIdx
-		if clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group); clusterScoped {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); clusterScoped {
 			idx = clusterIdx
 		}
 		if !navigation {
@@ -189,7 +190,7 @@ func builderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *IssueInd
 				omitted = append(omitted, resourcecontext.OmittedField{Field: "scanned", Reason: resourcecontext.OmittedBudgetExceeded})
 			}
 		} else if u != nil && group == aicontext.TrivyGroup {
-			managedBy, scanned = trivyScanTarget(k8s.GetResourceCache(), u, canRead)
+			managedBy, scanned = trivyScanTarget(conn.ResourceCache(), u, canRead)
 		} else if m, ok := source.(metav1.Object); ok && owners != nil {
 			ref := resourceid.Ref{Group: group, Kind: kind, Namespace: namespace, Name: name}
 			chain := owners.Of(m, ref).ToManager()
@@ -295,7 +296,14 @@ func (i *IssueIndex) omissions(group, kind, namespace, name string) []resourceco
 }
 
 func issueIndexKey(group, kind, namespace, name string) string {
-	return group + "|" + strings.ToLower(CanonicalSingular(kind)) + "|" + namespace + "|" + name
+	kind = strings.ToLower(CanonicalSingular(kind))
+	// Every run of a Job series shares the series issue, as its own page does.
+	if kind == "job" {
+		if series, ok := issues.JobSeriesName(name); ok {
+			kind, name = "jobseries", series
+		}
+	}
+	return group + "|" + kind + "|" + namespace + "|" + name
 }
 
 // CanonicalSingular collapses common plural forms back to the singular

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Clock, Pause } from 'lucide-react'
 import { Section, PropertyList, Property, AlertBanner, ResourceLink } from '../../ui/drawer-components'
 import { cronToHuman } from '../resource-utils'
@@ -23,9 +24,10 @@ interface CronJobRendererProps {
     }
   }
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  sourceSection?: ReactNode
 }
 
-export function CronJobRenderer({ data, onNavigate }: CronJobRendererProps) {
+export function CronJobRenderer({ data, onNavigate, sourceSection }: CronJobRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
 
@@ -77,6 +79,8 @@ export function CronJobRenderer({ data, onNavigate }: CronJobRendererProps) {
           <Property label="Active Jobs" value={status.active?.length || 0} />
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       <Section title="Configuration">
         <PropertyList>

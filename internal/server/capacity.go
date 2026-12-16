@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"net/url"
@@ -39,10 +40,8 @@ const (
 // nodes from the new one, or cluster-A metadata over cluster-B data.
 //
 // Membership rule: the tuple must CHANGE whenever the cluster behind the
-// process globals changes. Every context switch or reconnect runs
-// ResetAllSubsystems, which constructs new objects for each pointer member
-// here — so the members are the reset-swapped singletons (SAR client, the
-// three caches, metrics history, timeline store) plus the naming stamp.
+// process globals changes. A context switch or reconnect replaces the cache,
+// metrics history and timeline handles even on the same context name.
 // Globals a loader reads that are NOT members (connection status, the
 // timeline observation start, the namespace-scope target) are still covered:
 // nothing changes what they describe without a reset that swaps the members,
@@ -71,27 +70,27 @@ type capacityClusterIdentity struct {
 // the only deterministic way to exercise what the gate is for.
 var capacityClusterIdentityNow = liveCapacityClusterIdentity
 
-func liveCapacityClusterIdentity() capacityClusterIdentity {
-	conn := k8s.Current()
+func liveCapacityClusterIdentity(ctx context.Context) capacityClusterIdentity {
+	conn := k8s.BoundOrCurrent(ctx)
 	return capacityClusterIdentity{
 		contextName:          conn.ContextName(),
 		activeClusterContext: k8s.TimelineClusterContext(conn.ContextName()),
 		clusterName:          conn.ClusterName(),
 		client:               conn.Client(),
-		resource:             k8s.GetResourceCache(),
-		dynamic:              k8s.GetDynamicResourceCache(),
+		resource:             conn.ResourceCache(),
+		dynamic:              conn.DynamicResourceCache(),
 		discovery:            conn.Discovery(),
-		metrics:              k8s.GetMetricsHistory(),
-		timeline:             internaltimeline.GetStore(),
+		metrics:              conn.MetricsHistory(),
+		timeline:             conn.TimelineStore(),
 	}
 }
 
-func currentCapacityClusterIdentity() capacityClusterIdentity {
-	return capacityClusterIdentityNow()
+func currentCapacityClusterIdentity(ctx context.Context) capacityClusterIdentity {
+	return capacityClusterIdentityNow(ctx)
 }
 
-func (identity capacityClusterIdentity) stillCurrent() bool {
-	live := capacityClusterIdentityNow()
+func (identity capacityClusterIdentity) stillCurrent(ctx context.Context) bool {
+	live := capacityClusterIdentityNow(ctx)
 	// A timeline store that was unavailable at startup is installed later
 	// without a subsystem reset, when its database starts answering. A
 	// response read without it describes the same cluster, so that one change
@@ -103,6 +102,7 @@ func (identity capacityClusterIdentity) stillCurrent() bool {
 }
 
 type capacityLoadResult struct {
+	ctx      context.Context
 	state    capacityapi.IntegrationState
 	meta     capacityapi.ResponseMeta
 	model    *capacitymodel.Model
@@ -129,14 +129,13 @@ type capacityLoadResult struct {
 //     binding are stamped from it, never re-read from the globals.
 //  3. FINAL EQUALITY. Pointer identity is what proves the reads were
 //     consistent. The loaders do re-fetch globals rather than thread the
-//     captured handles, but any switch or reconnect runs ResetAllSubsystems,
-//     which constructs NEW objects for every pointer member — so a loader that
-//     fetched across one implies the live tuple no longer equals the captured
+//     captured handles. A switch or reconnect replaces the cache handles, so
+//     a loader that fetched across one implies the live tuple differs from the captured
 //     one, and this check fires. Recycled addresses cannot forge a match: the
 //     captured tuple itself keeps the old objects alive, so no later reset can
 //     allocate at a captured address.
 func (s *Server) writeCapacityResponse(w http.ResponseWriter, result capacityLoadResult, response any) {
-	if !result.identity.stillCurrent() {
+	if !result.identity.stillCurrent(result.ctx) {
 		// The kubeconfig context switched while this response was being
 		// assembled. Its sources describe a cluster that is no longer connected;
 		// serving the mixture would be worse than serving nothing.
@@ -147,7 +146,7 @@ func (s *Server) writeCapacityResponse(w http.ResponseWriter, result capacityLoa
 }
 
 func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) {
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
@@ -217,6 +216,26 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.attachCapacityGroups(r, result, &response)
+	if nodePoolsObserved {
+		launchAction, ok, cov := s.capacityLaunchFailureAction(r, result)
+		if cov.Unavailable {
+			if cov.Err != nil {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = errorCoverage("timeline_query_failed", []string{"summary.actions"})
+			} else {
+				response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = unavailableCoverage("timeline_unavailable", []string{"summary.actions"})
+			}
+		} else if cov.Truncated {
+			partial := availableClusterCoverage(result.meta.GeneratedAt, 0, []string{"summary.actions"})
+			partial.Status = capacityapi.CoveragePartial
+			partial.ReasonCode = "timeline_query_bounded"
+			partial.ItemCount = nil
+			response.ResponseMeta.Coverage[capacityapi.CoverageTimeline] = partial
+		}
+		if ok {
+			response.Summary.Actions = append(response.Summary.Actions, launchAction)
+		}
+	}
+	s.attachCapacityKueue(r, result, &response)
 	response.Summary.Actions = append(response.Summary.Actions, capacityActions(*result.model, issueProjection.available)...)
 	summaries := result.model.Summaries()
 	if len(summaries) > capacityOverviewPoolLimit {
@@ -228,7 +247,7 @@ func (s *Server) handleCapacityOverview(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleCapacityPools(w http.ResponseWriter, r *http.Request) {
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
@@ -269,7 +288,7 @@ func (s *Server) handleCapacityPools(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCapacityPool(w http.ResponseWriter, r *http.Request) {
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
@@ -303,7 +322,7 @@ func (s *Server) handleCapacityPool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCapacityPoolMembers(w http.ResponseWriter, r *http.Request) {
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
@@ -396,11 +415,12 @@ func capacityNodePoolDenialMessage(reasonCode string) string {
 // the handler's cursor parsing and authorization.
 func (s *Server) loadCapacityModel(w http.ResponseWriter, r *http.Request, identity capacityClusterIdentity, softKarpenterDenial bool) (capacityLoadResult, bool) {
 	now := time.Now().UTC()
-	result := capacityLoadResult{meta: newCapacityResponseMeta(now, identity), identity: identity}
+	conn := k8s.BoundOrCurrent(r.Context())
+	result := capacityLoadResult{ctx: r.Context(), meta: newCapacityResponseMeta(now, identity), identity: identity}
 	if !s.requireNodeVisibility(w, r) {
 		return capacityLoadResult{}, false
 	}
-	capability := s.karpenterCapability(r, k8s.BoundOrCurrent(r.Context()))
+	capability := s.karpenterCapability(r, conn)
 	result.state = capability.State
 	if capability.State == capacityapi.IntegrationDenied {
 		if !softKarpenterDenial {
@@ -415,8 +435,8 @@ func (s *Server) loadCapacityModel(w http.ResponseWriter, r *http.Request, ident
 		return result, true
 	}
 
-	discovery := k8s.GetResourceDiscovery()
-	dynamicCache := k8s.GetDynamicResourceCache()
+	discovery := conn.Discovery()
+	dynamicCache := conn.DynamicResourceCache()
 	if discovery == nil || dynamicCache == nil {
 		result.meta.Coverage[capacityapi.CoverageNodePools] = unavailableCoverage("nodepool_cache_unavailable", []string{"summary", "pools"})
 		return result, true
@@ -449,7 +469,7 @@ func (s *Server) loadCapacityModel(w http.ResponseWriter, r *http.Request, ident
 	nodeUsage := s.loadCapacityNodeUsage(r, &result.meta)
 	applyCapacityPoolAttributionCoverage(result.meta.Coverage)
 	result.meta.Provider = capacityProvider(result.meta.Provider, nodePools, nodeClaims, nodeClasses, result.meta.Coverage)
-	resourceCache := k8s.GetResourceCache()
+	resourceCache := conn.ResourceCache()
 	ownerResolutionAllowed, workloadAttributionPartial := capacityOwnerResolutionPermissions(pods, func(group, resource, namespace string) bool {
 		return resourceCache != nil && s.canRead(r, group, resource, namespace, "list") && resourceCache.AssessKindRead(resource, []string{namespace}).Complete
 	})
@@ -691,7 +711,7 @@ func (s *Server) loadCapacityNodes(r *http.Request, meta *capacityapi.ResponseMe
 		meta.Coverage[capacityapi.CoverageNodes] = deniedCoverage("nodes_list_denied", []string{"nodes", "allocatable", "composition", "actualUsage"})
 		return nil
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil || cache.Nodes() == nil {
 		meta.Coverage[capacityapi.CoverageNodes] = unavailableCoverage("node_cache_unavailable", []string{"nodes", "allocatable", "composition", "actualUsage"})
 		return nil
@@ -726,7 +746,7 @@ func (s *Server) loadCapacityPods(r *http.Request, meta *capacityapi.ResponseMet
 		meta.Coverage[capacityapi.CoverageWorkloads] = meta.Coverage[capacityapi.CoveragePods]
 		return nil
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		meta.Coverage[capacityapi.CoveragePods] = unavailableCoverage("pod_cache_unavailable", []string{"scheduledRequests", "aggregateDemand", "workloads", "summary.actions", "demand.summary"})
 		meta.Coverage[capacityapi.CoverageWorkloads] = meta.Coverage[capacityapi.CoveragePods]
@@ -810,7 +830,8 @@ func (s *Server) loadCapacityNodeUsage(r *http.Request, meta *capacityapi.Respon
 		meta.Coverage[capacityapi.CoverageNodeMetrics] = deniedCoverage("node_metrics_list_denied", []string{"actualUsage"})
 		return map[string]capacitymodel.NodeUsageSample{}
 	}
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		meta.Coverage[capacityapi.CoverageNodeMetrics] = unavailableCoverage("node_metrics_unavailable", []string{"actualUsage"})
 		return map[string]capacitymodel.NodeUsageSample{}
@@ -899,6 +920,102 @@ func capacityProvider(provider capacityapi.Provider, pools, claims []*unstructur
 	}
 	_ = nodeClasses
 	return provider
+}
+
+func (s *Server) capacityLaunchFailureAction(r *http.Request, result capacityLoadResult) (capacityapi.ActionSummary, bool, k8s.KarpenterLaunchFailureCoverage) {
+	if result.model == nil || len(result.model.Pools) == 0 || result.identity.resource == nil {
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
+	currentPools := make(map[string]capacitymodel.PoolIdentity, len(result.model.Pools))
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		if name == "" {
+			continue
+		}
+		currentPools[name] = capacitymodel.PoolIdentity{
+			UID: pool.Observation.Resource.UID,
+		}
+	}
+	if result.snapshot != nil {
+		for _, pool := range result.snapshot.NodePools {
+			if pool == nil || pool.GetName() == "" {
+				continue
+			}
+			id := currentPools[pool.GetName()]
+			if id.UID == "" {
+				id.UID = string(pool.GetUID())
+			}
+			id.CreatedAt = pool.GetCreationTimestamp().Time
+			currentPools[pool.GetName()] = id
+		}
+	}
+	visibility := s.newCapacityActivityVisibility(r)
+	// pool_launches_failing requires repeated NodeClaim launch failures; skip
+	// querying the timeline when this caller cannot read NodeClaims.
+	if !visibility.claimAllowed {
+		return capacityapi.ActionSummary{}, false, k8s.KarpenterLaunchFailureCoverage{}
+	}
+	failures, cov := k8s.KarpenterPoolLaunchFailuresWithContext(
+		r.Context(),
+		result.identity.resource,
+		result.identity.timeline,
+		result.meta.GeneratedAt,
+		capacitymodel.DefaultLaunchFailureWindow,
+		currentPools,
+		visibility.allows,
+	)
+	if len(failures) == 0 {
+		return capacityapi.ActionSummary{}, false, cov
+	}
+	type failingPool struct {
+		identity capacityapi.ResourceIdentity
+		summary  capacitymodel.PoolLaunchFailureSummary
+	}
+	var failing []failingPool
+	for _, pool := range result.model.Pools {
+		name := pool.Observation.Resource.Ref.Name
+		summary, ok := failures[name]
+		if !ok || !summary.Repeated() {
+			continue
+		}
+		failing = append(failing, failingPool{
+			identity: pool.Observation.Resource,
+			summary:  summary,
+		})
+	}
+	if len(failing) == 0 {
+		return capacityapi.ActionSummary{}, false, cov
+	}
+	action := capacityapi.NewActionSummary()
+	action.Code = "pool_launches_failing"
+	action.HighestSeverity = "warning"
+	action.Count = len(failing)
+	reasonCounts := map[string]*capacityapi.ActionReasonCount{}
+	for _, item := range failing {
+		if len(action.Pools) < capacityActionSubjectLimit {
+			action.Pools = append(action.Pools, item.identity)
+		} else {
+			action.Truncated = true
+		}
+		for _, r := range item.summary.Reasons {
+			key := strings.ToLower(r.Reason)
+			entry := reasonCounts[key]
+			if entry == nil {
+				entry = &capacityapi.ActionReasonCount{Reason: r.Reason}
+				reasonCounts[key] = entry
+			}
+			entry.Count += r.Count
+		}
+	}
+	if len(reasonCounts) > 0 {
+		reasons := make([]capacityapi.ActionReasonCount, 0, len(reasonCounts))
+		for _, entry := range reasonCounts {
+			reasons = append(reasons, *entry)
+		}
+		capacitymodel.SortActionReasons(reasons)
+		action.Reasons = reasons
+	}
+	return action, true, cov
 }
 
 func capacityActions(model capacitymodel.Model, canonicalIssuesAvailable bool) []capacityapi.ActionSummary {

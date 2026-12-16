@@ -109,7 +109,7 @@ func TestHandleSearch_TrivyReportsFollowPerKindRBAC(t *testing.T) {
 	bob.SetCanI("list", vulnReportGVR.Group, vulnReportGVR.Resource, "", false)
 	bob.SetCanI("list", vulnReportGVR.Group, vulnReportGVR.Resource, "team-a", false)
 	bob.SetCanI("list", vulnReportGVR.Group, vulnReportGVR.Resource, "team-b", true)
-	getPermCache().Set("bob", nil, bob)
+	seedTestPermCache("bob", nil, bob)
 	if got := searchHitNamespaces(t, ctx, q); !slices.Equal(got, []string{"team-b"}) {
 		t.Fatalf("cluster-wide pod reader with report RBAC in team-b: hits in %v", got)
 	}

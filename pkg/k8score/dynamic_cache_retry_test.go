@@ -1137,13 +1137,13 @@ func TestFailedOpenWatchKeepsNamespaceWatches(t *testing.T) {
 	if err := d.startWatching(gvr, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.startWatchingScope(gvr, "", true); !errors.Is(err, errNamespaceWatchesKept) {
+	if err := d.startWatchingScope(gvr, "", true, ""); !errors.Is(err, errNamespaceWatchesKept) {
 		t.Fatalf("failed-open cluster-wide watch = %v", err)
 	}
 	if !d.HasCoveringInformer(gvr, "a") || d.HasCoveringInformer(gvr, "elsewhere") {
 		t.Fatal("the namespace watch was replaced")
 	}
-	if err := d.startWatchingScope(gvr, "", false); err != nil || !d.HasCoveringInformer(gvr, "elsewhere") {
+	if err := d.startWatchingScope(gvr, "", false, ""); err != nil || !d.HasCoveringInformer(gvr, "elsewhere") {
 		t.Fatalf("a passed cluster-wide check must still replace namespace watches: %v", err)
 	}
 }

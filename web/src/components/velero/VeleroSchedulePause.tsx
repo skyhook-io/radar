@@ -8,6 +8,7 @@ import {
   gitOpsRouteForOwner,
   veleroNextRunText,
   type GitOpsWrite,
+  objectActionClass,
 } from '@skyhook-io/k8s-ui'
 import { showApiSuccess } from '../ui/Toast'
 import { useRadarFeature } from '../../api/client'
@@ -16,8 +17,7 @@ import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { VELERO_GROUP } from './routes'
 
-const BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50'
+const BUTTON = objectActionClass('write')
 
 const GUARDED_WRITES: GitOpsWrite[] = [{ scope: 'spec', paths: ['spec.paused', 'spec.skipImmediately'] }]
 

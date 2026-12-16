@@ -383,7 +383,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 			permissions.SetCanI("list", kueueGroup, "workloads", ns, g.workloads[ns])
 			permissions.SetCanI("list", kueueGroup, "localqueues", ns, g.localQueues[ns])
 		}
-		env.srv.permCache.Set("alice", nil, permissions)
+		env.srv.seedUserPerms("alice", nil, permissions)
 		return env
 	}
 
@@ -451,7 +451,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 		bob.SetCanI("list", kueueGroup, "localqueues", "", false)
 		bob.SetCanI("list", kueueGroup, "workloads", "team-a", true)
 		bob.SetCanI("list", kueueGroup, "localqueues", "team-a", true)
-		env.srv.permCache.Set("bob", nil, bob)
+		env.srv.seedUserPerms("bob", nil, bob)
 		alice := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "alice", ""), http.StatusOK)
 		bobs := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "bob", ""), http.StatusOK)
 		if want := []string{"team-b/hidden", "team-c/reserved-only"}; !slices.Equal(memberNames(alice.Workloads), want) || alice.Workloads.Counts.Members != 2 {
@@ -479,12 +479,12 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 		permissions.SetCanI("get", kueueGroup, "clusterqueues", "", true)
 		permissions.SetCanI("list", kueueGroup, "workloads", "team-a", true)
 		permissions.SetCanI("list", kueueGroup, "localqueues", "team-a", true)
-		env.srv.permCache.Set("carol", nil, permissions)
 		var reviews atomic.Int32
 		fakeSARServer(t, func(authv1.ResourceAttributes) bool {
 			reviews.Add(1)
 			return false
 		})
+		env.srv.seedUserPerms("carol", nil, permissions)
 		got := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "carol", ""), http.StatusOK)
 		if n := reviews.Load(); n > readscope.MaxAccessChecks {
 			t.Fatalf("%d fresh reviews, budget %d", n, readscope.MaxAccessChecks)
@@ -525,7 +525,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 			permissions.SetCanI("list", kueueGroup, resource, "team-b", false)
 			permissions.SetCanI("list", kueueGroup, resource, "team-c", false)
 		}
-		env.srv.permCache.Set("dave", nil, permissions)
+		env.srv.seedUserPerms("dave", nil, permissions)
 		got := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "dave", ""), http.StatusOK)
 		if want := []string{"team-a/both", "team-a/deleting", "team-a/submitted", "team-a/finished"}; !slices.Equal(memberNames(got.Workloads), want) {
 			t.Fatalf("members = %v, want %v", memberNames(got.Workloads), want)
@@ -546,7 +546,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 		for _, ns := range []string{"team-a", "team-b", "team-c"} {
 			permissions.SetCanI("list", kueueGroup, "localqueues", ns, false)
 		}
-		env.srv.permCache.Set("erin", nil, permissions)
+		env.srv.seedUserPerms("erin", nil, permissions)
 		got := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "erin", ""), http.StatusOK)
 		if got.LocalQueuesError == nil || got.LocalQueues != nil {
 			t.Fatalf("local queues = %+v, error %+v", got.LocalQueues, got.LocalQueuesError)
@@ -599,7 +599,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 			return attrs.Namespace != "" || attrs.Resource == "clusterqueues"
 		})
 		fresh := &auth.UserPermissions{AllowedNamespaces: []string{"team-a", "team-b", "team-c"}}
-		env.srv.permCache.Set("alice", nil, fresh)
+		env.srv.seedUserPerms("alice", nil, fresh)
 		decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/cq/workloads?limit=1&cursor="+url.QueryEscape(first.Workloads.Next), "alice", ""), http.StatusOK)
 	})
 
@@ -613,7 +613,7 @@ func TestProxyAuth_KueueQueueWorkloads(t *testing.T) {
 		for _, ns := range []string{"team-a", "team-b", "team-c"} {
 			permissions.SetCanI("list", kueueGroup, "localqueues", ns, true)
 		}
-		env.srv.permCache.Set("frank", nil, permissions)
+		env.srv.seedUserPerms("frank", nil, permissions)
 		got := decodeQueueWorkloads(t, env.authGet(t, "/api/kueue/clusterqueues/other/workloads", "frank", ""), http.StatusOK)
 		if got.Workloads.SubmissionUnresolved != nil {
 			t.Fatalf("submission unresolved = %+v, want none", got.Workloads.SubmissionUnresolved)
@@ -665,7 +665,7 @@ func TestKueueQueueWorkloadsConnectionChangedMidRead(t *testing.T) {
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	permissions.SetCanI("get", kueueGroup, "clusterqueues", "", true)
 	permissions.SetCanI("list", kueueGroup, "localqueues", "", true)
-	env.srv.permCache.Set("alice", nil, permissions)
+	env.srv.seedUserPerms("alice", nil, permissions)
 	response := env.authGet(t, "/api/kueue/clusterqueues/cq/workloads", "alice", "")
 	defer response.Body.Close()
 	var body resourceapi.ReadError

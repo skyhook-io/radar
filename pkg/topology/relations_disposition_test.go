@@ -38,7 +38,7 @@ func TestEveryFamilyProjectsExactlyItsDeclaredFields(t *testing.T) {
 					if len(src.Targets) > 0 && !slices.Contains(src.Targets, dst) {
 						continue
 					}
-					checkDispositionPair(t, f.Name, f.Projection, src.Kind, dst, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f.Name, s, d) })
+					checkDispositionPair(t, f.Name, f.Projection, src.Kind, dst, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f, s, d) })
 				}
 			}
 			requireRuleHits(t, hits)
@@ -198,7 +198,7 @@ func TestRelationshipFamilyInventoryHasBothDirections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wantFamilies = 74
+	const wantFamilies = 76
 	if len(rows)-1 != wantFamilies {
 		t.Fatalf("inventory has %d families; want %d", len(rows)-1, wantFamilies)
 	}

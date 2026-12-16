@@ -8,6 +8,7 @@ import { launchNoticeHoldsCorner, resolveLaunch } from '../product-hunt/launchWi
 import { UsageDataAnswered, UsageDataBlurb } from './UsageDataAsk'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
+import { useNudgeVisible } from '../nudges/activeNudges'
 
 // Long enough that the first thing a new user sees is their cluster, not a
 // question about it.
@@ -90,6 +91,7 @@ export function UsageDataPrompt({ status }: { status: UsageDataStatus | undefine
   }, [answer])
 
   const show = latched && !dismissed && cardStillAsking(status, answer)
+  useNudgeVisible('usage-prompt', show)
   useEffect(() => {
     if (!show) return
     promptOnScreen = true
@@ -114,7 +116,7 @@ export function UsageDataPrompt({ status }: { status: UsageDataStatus | undefine
       aria-label="Help improve Radar"
       inert={!show || undefined}
       className={clsx(
-        'fixed bottom-4 right-4 z-40 w-[21rem] max-w-[calc(100vw-2rem)] rounded-xl border border-theme-border bg-theme-surface shadow-theme-lg overflow-hidden origin-bottom-right',
+        'fixed bottom-4 right-4 z-40 w-[21rem] max-w-[calc(100vw-2rem)] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg overflow-hidden origin-bottom-right',
         TRANSITION_MENU,
         isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1 scale-[0.97]',
         !show && 'pointer-events-none',

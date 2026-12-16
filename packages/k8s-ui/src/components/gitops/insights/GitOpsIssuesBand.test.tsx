@@ -35,6 +35,17 @@ describe('GitOpsIssuesBand headline', () => {
     expect(html.indexOf(guard.action!)).toBeLessThan(html.indexOf(drift.action!))
   })
 
+  it('offers a keyboard-operable disclosure for the single headline and its raw message', () => {
+    const message = 'Back-off pulling image example.test/storefront:v9'
+    const rawMessage = 'Resolver returned NotFound for example.test/storefront:v9'
+    const html = renderToString(
+      <GitOpsIssuesBand issues={[{ severity: 'critical', scope: 'resource', reason: 'ImagePullBackOff', message, rawMessage }]} />,
+    )
+    expect(html).toMatch(/<button type="button"[^>]+aria-controls="[^"]+"[^>]*>.*Error details<\/button>/)
+    expect(html).toContain(rawMessage)
+    expect(html).not.toContain('Image tag not found')
+  })
+
   it('renders no next-step line when the top issue has none', () => {
     const html = renderToString(
       <GitOpsIssuesBand issues={[{ severity: 'warning', scope: 'condition', reason: 'X', message: 'only a message' }]} />,

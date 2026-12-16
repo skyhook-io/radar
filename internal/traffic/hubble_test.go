@@ -223,7 +223,7 @@ func TestHubbleClosedForwardManagerSkipsDirectDial(t *testing.T) {
 			if timeout, ok := acceptErr.(net.Error); !ok || !timeout.Timeout() {
 				t.Fatal(acceptErr)
 			}
-			if ctx.Err() != nil || err != nil || info == nil || info.Connected || !strings.Contains(info.Error, portforward.ErrClosed.Error()) {
+			if ctx.Err() != nil || info != nil || !errors.Is(err, portforward.ErrClosed) {
 				t.Fatalf("Connect did not promptly report the closed manager: info=%+v err=%v context=%v", info, err, ctx.Err())
 			}
 		})
@@ -777,6 +777,25 @@ func TestConnectHungEndpointIsNotARelay(t *testing.T) {
 	port := startRelayServer(t, nil, func(*grpc.Server) {}, hang)
 	if _, info := connectTo(t, port, nil); info.Connected {
 		t.Fatal("an endpoint that never answers must not count as a Relay")
+	}
+}
+
+func TestConnectFailureKeepsEachAttemptsReason(t *testing.T) {
+	shortStatusTimeout(t)
+	hang := grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	})
+	port := startRelayServer(t, nil, func(*grpc.Server) {}, hang)
+
+	_, info := connectTo(t, port, &tls.Config{ServerName: "hubble-relay.kube-system.svc.cluster.local", MinVersion: tls.VersionTLS12})
+	if info.Connected {
+		t.Fatal("an endpoint that never answers must not count as a Relay")
+	}
+	for _, want := range []string{"plaintext gRPC: rpc error: code = DeadlineExceeded", "TLS gRPC: rpc error: code = Unavailable"} {
+		if !strings.Contains(info.Error, want) {
+			t.Errorf("error %q missing %q", info.Error, want)
+		}
 	}
 }
 

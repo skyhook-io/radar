@@ -57,7 +57,7 @@ func NewInspector() *Inspector {
 
 	i := &Inspector{
 		cacheDir: cacheDir,
-		newGuard: func() *guardedTransport { return newLayerTransport(k8s.IsInCluster()) },
+		newGuard: func() *guardedTransport { return newLayerTransport(k8s.RunsAsServer()) },
 	}
 
 	// Clean cache directory on startup
@@ -437,7 +437,7 @@ func (i *Inspector) fetchImageBruteForce(ctx context.Context, req InspectRequest
 
 	keychain := req.keychain
 	if keychain == nil {
-		keychain = GetAuthenticatedKeychain(req.Image, req.Namespace, req.PullSecretNames)
+		keychain = GetAuthenticatedKeychain(k8s.BoundOrCurrent(ctx).ResourceCache(), req.Image, req.Namespace, req.PullSecretNames)
 	}
 	img, err = remote.Image(ref,
 		remote.WithContext(ctx),

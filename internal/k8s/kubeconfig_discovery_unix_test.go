@@ -165,9 +165,12 @@ func TestContextSwitchRejectsSourceThatBecomesFIFOBeforeTeardown(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	t.Cleanup(SnapshotTestConnection())
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("remove target kubeconfig: %v", err)
 	}
@@ -182,8 +185,8 @@ func TestContextSwitchRejectsSourceThatBecomesFIFOBeforeTeardown(t *testing.T) {
 		if !errors.Is(err, ErrContextSwitchPreflight) {
 			t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 		}
-		if stopped {
-			t.Fatal("sessions were stopped for a non-regular context source")
+		if admissionRetired(admission) {
+			t.Fatal("admission retired for a non-regular context source")
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("context-switch preflight blocked while opening a FIFO")

@@ -39,6 +39,10 @@ type RewritingTransport struct {
 	// (DetectStoreBehaviour): their answers are plain strings that
 	// FilterResponse can't check.
 	LabelValuesUnscoped bool
+	// StoreVersion is the version DetectStoreBehaviour read, when it read
+	// one, so a refused label lookup names it rather than saying the version
+	// couldn't be confirmed.
+	StoreVersion string
 }
 
 var _ prom.Transport = (*RewritingTransport)(nil)
@@ -96,6 +100,10 @@ var ErrRulesUnscoped = errors.New("alerting and recording rules aren't available
 // ErrLabelLookupsUnscoped refuses label lookups on a store that may ignore
 // their cluster filter (RewritingTransport.LabelValuesUnscoped).
 var ErrLabelLookupsUnscoped = errors.New("label lookups aren't available from this OpenObserve: Radar couldn't confirm its version limits them to one cluster (OpenObserve before v1.1 ignores the filter). Query the metric with the label in a by() clause instead, for example count by (pod) (kube_pod_info{namespace=\"x\"})")
+
+// labelLookupsTooOld is ErrLabelLookupsUnscoped's message for a store whose
+// version was read.
+const labelLookupsTooOld = "label lookups aren't available from this OpenObserve: OpenObserve %s answers them for every cluster, whatever the filter (fixed in v1.1). Upgrade OpenObserve, or query the metric with the label in a by() clause instead, for example count by (pod) (kube_pod_info{namespace=\"x\"})"
 
 // ErrMetadataUnscoped refuses metric metadata: OpenObserve answers it with
 // every metric name (and its help text) in the organization, whichever
@@ -159,7 +167,11 @@ func (t *RewritingTransport) Do(ctx context.Context, method, path string, params
 		return nil, &prom.RefusedError{Message: ErrMetricNamesUnscoped.Error(), Err: ErrMetricNamesUnscoped}
 	}
 	if kind == pathLabels && t.LabelValuesUnscoped {
-		return nil, &prom.RefusedError{Message: ErrLabelLookupsUnscoped.Error(), Err: ErrLabelLookupsUnscoped}
+		msg := ErrLabelLookupsUnscoped.Error()
+		if t.StoreVersion != "" {
+			msg = fmt.Sprintf(labelLookupsTooOld, t.StoreVersion)
+		}
+		return nil, &prom.RefusedError{Message: msg, Err: ErrLabelLookupsUnscoped}
 	}
 
 	// Old stores answer a label-name listing from every series of the named

@@ -67,13 +67,9 @@ func RunInClusterTests(ctx context.Context, tr *trace.Trace, namespace string) (
 // REST handler passes the operator's custom probe path through here).
 func RunInClusterTestsWithOptions(ctx context.Context, tr *trace.Trace, namespace string, testOpts InClusterTestOptions) ([]InClusterTestResult, map[string][]probe.Result) {
 	typed := k8s.ClientFromContext(ctx)
-	// Self-read uses radar's OWN service-account client (k8s.GetClient), not the
-	// caller's impersonated one - the deployed image is radar's knowledge. Guard
-	// the typed-nil interface so a nil base client falls through to RADAR_IMAGE.
-	var selfClient kubernetes.Interface
-	if base := k8s.GetClient(); base != nil {
-		selfClient = base
-	}
+	// Self-read uses radar's OWN service-account client on the bound connection,
+	// not the caller's impersonated one - the deployed image is radar's knowledge.
+	selfClient := k8s.BoundOrCurrent(ctx).ClientInterface()
 	image := ResolveImage(ctx, selfClient, "")
 	return runInClusterTests(ctx, typed, image, tr, namespace, testOpts)
 }

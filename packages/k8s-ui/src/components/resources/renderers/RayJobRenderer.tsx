@@ -128,7 +128,7 @@ function ControllerMessage({ message }: { message: string }) {
   return <div className="min-w-0 space-y-2">
     <p className="max-w-3xl whitespace-pre-wrap break-words">{lines.slice(0, 2).join('\n').slice(0, 240)}{'\n…\n'}{text.slice(-240).split('\n').slice(-1)[0]}</p>
     <Disclosure summary="Full controller message" summaryClassName="text-xs text-accent-text">
-      <pre tabIndex={0} className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded border border-theme-border bg-theme-base p-3 font-mono text-xs">{message}</pre>
+      <pre tabIndex={0} className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded border border-theme-border bg-theme-well p-3 font-mono text-xs">{message}</pre>
     </Disclosure>
   </div>
 }

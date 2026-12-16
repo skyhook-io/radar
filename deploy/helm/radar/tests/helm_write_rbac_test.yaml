@@ -1,9 +1,12 @@
 suite: Helm write RBAC for the ServiceAccount
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   # Helm runs as the ServiceAccount only when nobody is signed in.
   - it: grants the ServiceAccount write on every resource in no-auth installs
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         helm: true
@@ -20,6 +23,8 @@ tests:
   # Under cloud mode Helm runs as the impersonated user; the wizard sets
   # rbac.helm=true, which must not hand the ServiceAccount cluster-wide write.
   - it: grants the ServiceAccount no write in cloud mode
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         helm: true
@@ -37,6 +42,8 @@ tests:
             verbs: ["create", "update", "patch", "delete"]
 
   - it: grants the ServiceAccount no write under auth
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         helm: true
@@ -51,6 +58,8 @@ tests:
             verbs: ["create", "update", "patch", "delete"]
 
   - it: grants the ServiceAccount no write without rbac.helm
+    templates:
+      - clusterrole.yaml
     set:
       rbac:
         helm: false

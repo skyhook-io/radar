@@ -20,7 +20,7 @@ import (
 // in that mode nothing outside the target namespace may be served.
 func (s *Server) traceNamespaceCeiling(r *http.Request) []string {
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		if target == "" {
 			return []string{}
 		}
@@ -72,11 +72,12 @@ func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	deps := trace.Deps{
-		Cache:     k8s.GetResourceCache(),
-		Dynamic:   k8s.GetDynamicResourceCache(),
-		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Cache:     conn.ResourceCache(),
+		Dynamic:   conn.DynamicResourceCache(),
+		Discovery: conn.Discovery(),
+		Issues:    issues.NewCacheProviderFor(conn),
 		IssueAccess: trace.IssueAccess{
 			CanReadClusterScoped: s.issueClusterScopedAccess(r),
 			CanReadRelated:       s.issueRelatedResourceAccess(r),

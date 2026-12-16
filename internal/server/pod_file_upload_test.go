@@ -75,14 +75,14 @@ func uploadServer(t *testing.T, enabled bool, respond func(ctx context.Context, 
 	t.Helper()
 
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	apiserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(apiserver.Close)
-	config := &rest.Config{Host: apiserver.URL}
+	config := &rest.Config{QPS: -1, Host: apiserver.URL}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		t.Fatalf("build clientset: %v", err)

@@ -48,3 +48,31 @@ it('says OpenObserve unavailable once', async () => {
   act(() => root.unmount())
   vi.unstubAllGlobals()
 })
+
+it('keeps the generic heading when OpenObserve is an option and adds the reason beneath it', async () => {
+  const client = new QueryClient()
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const render = (status: PrometheusStatus) => root.render(
+    <QueryClientProvider client={client}><NavCustomizationProvider value={{}}>
+      <MetricsNotConnected status={status} isWorkload={false} />
+    </NavCustomizationProvider></QueryClientProvider>,
+  )
+  const lines = () => [...container.querySelectorAll('p')].map((p) => p.textContent)
+  const generic = ['No metrics source connected', 'Radar can read metrics from Prometheus or OpenObserve.']
+
+  await act(async () => render({ available: false, connected: false }))
+  expect(lines()[0]).toBe('Prometheus not connected')
+  expect(container.textContent).not.toContain('OpenObserve')
+
+  await act(async () => render({ available: false, connected: false, openobserve: 'local' }))
+  expect(lines()).toEqual(generic)
+
+  const reason = "Couldn't read this cluster's ID to find it in OpenObserve: forbidden"
+  await act(async () => render({ available: false, connected: false, openobserve: 'local', source: { kind: 'openobserve', via: 'local', error: reason } }))
+  expect(lines().slice(0, 3)).toEqual([...generic, reason])
+
+  await act(async () => render({ available: false, connected: false, openobserve: 'local', error: 'Prometheus connection failed: no service' }))
+  expect(lines().slice(0, 3)).toEqual([...generic, 'Prometheus connection failed: no service'])
+  act(() => root.unmount())
+})

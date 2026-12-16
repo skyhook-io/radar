@@ -17,10 +17,12 @@ import (
 )
 
 func TestInvestigationWorksWithoutFullMCP(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
 	if err := k8s.InitTestResourceCache(fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "readonly-investigation"}})); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetResourceCache)
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	refs := investigationrefs.NewRegistry()
 	scope := strings.Repeat("a", 26)
 	lease, err := refs.Begin(scope)

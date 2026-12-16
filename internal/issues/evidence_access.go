@@ -1,6 +1,11 @@
 package issues
 
-import "time"
+import (
+	"time"
+
+	"github.com/skyhook-io/radar/pkg/issuesapi"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
 
 // EvidenceView is how a finding that rests on RequiredReads reaches a caller.
 type EvidenceView int
@@ -69,18 +74,42 @@ func ForEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 // degradeIssue tells the finding without its evidence. Evidence-derived onset
 // goes too; a detector can retain timing owned by the readable subject itself.
 func degradeIssue(issue Issue) Issue {
+	if issue.Group == "api.kagent.dev" {
+		issue = stripKagentImpact(issue)
+	}
 	d := issue.Degraded
 	issue.Message, issue.Cause, issue.Action = d.Message, d.Cause, d.Action
-	if issue.RawMessage != "" {
+	if d.ClearRawMessage {
+		issue.RawMessage = ""
+	} else if issue.RawMessage != "" {
 		issue.RawMessage = d.Message
 	}
 	issue.ActionPrimary, issue.ActionSecondaryTitle, issue.ActionSecondary = "", "", nil
 	issue.Hazard = ""
+	if issue.DiagnosticContext != nil {
+		kept := make([]issuesapi.DiagnosticFact, 0, len(issue.DiagnosticContext.Facts))
+		for _, fact := range issue.DiagnosticContext.Facts {
+			if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
+				continue
+			}
+			kept = append(kept, fact)
+		}
+		if len(kept) == 0 {
+			issue.DiagnosticContext = nil
+		} else {
+			copyCtx := *issue.DiagnosticContext
+			copyCtx.Facts = kept
+			issue.DiagnosticContext = &copyCtx
+		}
+	}
 	if !d.KeepSubjectOnset {
 		issue.FirstSeen, issue.OnsetUnknown, issue.OnsetCoverage = time.Time{}, true, nil
 		issue.IssueTiming, issue.IssueTimingBasis = "", ""
 	}
 	issue.RequiredReads, issue.Degraded = nil, nil
+	issue.SuppressSchedulingBlockerWhenVerified = false
+	issue.KarpenterSchedulingKey = ""
+	issue.MixedSchedulingGroup = false
 	return issue
 }
 
@@ -100,10 +129,31 @@ func applyEvidenceAccess(list []Issue, canRead func(EvidenceRead) bool, allowUnf
 }
 
 func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered bool) (Issue, EvidenceView) {
+	if issue.SchedulingBlocker != nil && !canReadSchedulingBlocker(issue, canRead, allowUnfiltered) {
+		issue.SchedulingBlocker = nil
+	}
 	view := ViewEvidence(issue.RequiredReads, issue.Degraded, issue.ExpectedWhenVerified, canRead, allowUnfiltered)
+	if view == EvidenceFull && issue.SuppressSchedulingBlockerWhenVerified && !(canRead == nil && allowUnfiltered) {
+		issue.SchedulingBlocker = nil
+	}
 	if view == EvidenceDegraded {
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false
 	}
 	return issue, view
+}
+
+func canReadSchedulingBlocker(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered bool) bool {
+	reads := []EvidenceRead{
+		{Resource: "nodes", Verb: "list"},
+		{Resource: "pods", Namespace: issue.Namespace, Verb: "list", Exact: true},
+	}
+	if issue.Owner.Kind != "" {
+		owner, ok := resourceid.BuiltinForKind(issue.Owner.Kind)
+		if !ok || owner.Group != issue.Owner.Group {
+			return false
+		}
+		reads = append(reads, EvidenceRead{Group: owner.Group, Resource: owner.Resource, Namespace: issue.Owner.Namespace, Verb: "get", Exact: true})
+	}
+	return ViewEvidence(reads, nil, false, canRead, allowUnfiltered) == EvidenceFull
 }

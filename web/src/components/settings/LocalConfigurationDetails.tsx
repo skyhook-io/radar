@@ -12,6 +12,7 @@ import {
   type IntegrationProfiles,
   type StoredConnection,
 } from './LocalConnectionSettings'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import type { SettingsSectionId } from './settings-state'
 
 // Dismissal reports only that the global notice flag is set; replacing the
@@ -23,7 +24,9 @@ export function PreviousIntegrationSettingsNotice({ profiles, onNavigate, onDism
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const costDisabled = useIsFeatureDisabled('cost')
   const available = (['metrics', 'argocd', 'cost'] as const).filter(kind => {
+    if (kind === 'cost' && costDisabled) return false
     const legacy = profiles[kind].legacy
     return profiles[kind].state === 'auto' && legacy && !legacy.error && !legacy.noticeDismissed
   })
