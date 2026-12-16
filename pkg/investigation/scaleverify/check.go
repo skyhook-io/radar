@@ -67,33 +67,54 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 		if !named {
 			return
 		}
-		v.readGeneration, v.readRef, v.counts = 0, "", ""
-		if !usable {
-			return
+		type workload struct {
+			Kind, APIVersion string
+			Metadata         struct {
+				Name, Namespace string
+				Generation      int64
+			}
+			Spec   struct{ Replicas *int32 }
+			Status struct{ ReadyReplicas, Replicas int32 }
 		}
+		// context=none without includes returns a bare resource. Other reads
+		// wrap it in resource and may supply a separate identity.
 		var read struct {
+			workload
+			Resource *workload
 			Identity struct {
 				Generation int64
 				UID        string
 			}
-			Resource struct {
-				Kind, APIVersion string
-				Metadata         struct{ Name, Namespace string }
-				Spec             struct{ Replicas *int32 }
-				Status           struct{ ReadyReplicas, Replicas int32 }
-			}
 		}
-		if !slices.ContainsFunc(strings.Split(args.Include, ","), func(token string) bool { return strings.TrimSpace(token) == "identity" }) ||
-			json.Unmarshal([]byte(result), &read) != nil || read.Resource.Spec.Replicas == nil ||
-			v.UID == "" || read.Identity.UID != v.UID || read.Resource.Kind != v.Kind ||
-			resourceid.GroupFromAPIVersion(read.Resource.APIVersion) != v.Group ||
-			read.Resource.Metadata.Name != v.Name || read.Resource.Metadata.Namespace != v.Namespace {
+		previousGeneration, previousRef, previousCounts := v.readGeneration, v.readRef, v.counts
+		v.readGeneration, v.readRef, v.counts = 0, "", ""
+		if !usable || json.Unmarshal([]byte(result), &read) != nil {
+			return
+		}
+		obj := read.Resource
+		if obj == nil {
+			obj = &read.workload
+		}
+		if obj.Spec.Replicas == nil || obj.Kind != v.Kind || resourceid.GroupFromAPIVersion(obj.APIVersion) != v.Group ||
+			obj.Metadata.Name != v.Name || obj.Metadata.Namespace != v.Namespace {
+			return
+		}
+		want, status := *obj.Spec.Replicas, obj.Status
+		ready := want == v.Replicas && status.Replicas == want && status.ReadyReplicas == want
+		if !slices.ContainsFunc(strings.Split(args.Include, ","), func(token string) bool { return strings.TrimSpace(token) == "identity" }) {
+			// A follow-up read for context cannot establish identity. Keep an
+			// existing receipt only if this observation still agrees with it.
+			if ready && obj.Metadata.Generation == previousGeneration && (read.Identity.UID == "" || read.Identity.UID == v.UID) {
+				v.readGeneration, v.readRef, v.counts = previousGeneration, previousRef, previousCounts
+			}
+			return
+		}
+		if read.Identity.UID != v.UID {
 			return
 		}
 		v.readRef = ref
-		want, status := *read.Resource.Spec.Replicas, read.Resource.Status
 		v.counts = fmt.Sprintf("The workload requests %d replicas. %d of %d current replicas are ready.", want, status.ReadyReplicas, status.Replicas)
-		if want == v.Replicas && status.Replicas == want && status.ReadyReplicas == want {
+		if ready {
 			v.readGeneration = read.Identity.Generation
 		}
 	case "wait_for":

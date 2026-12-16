@@ -93,6 +93,26 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 	metricArgs := `{"query":"sum(rate(requests{namespace=\"shop\",deployment=\"checkout\",code=~\"5..\"}[5m]))"}`
 	issuesArgs := `{"namespace":"shop"}`
 	logArgs := `{"name":"checkout","namespace":"shop"}`
+	t.Run("context reads preserve only consistent identity evidence", func(t *testing.T) {
+		v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5, Since: time.Unix(1779999900, 0)}
+		for _, s := range []*observation{wait, read, logs} {
+			v.Observe(s.tool, s.args, s.result, s.ref, true)
+		}
+		const args = `{"name":"checkout","namespace":"shop","kind":"Deployment","context":"none"}`
+		var body struct{ Resource json.RawMessage }
+		if err := json.Unmarshal([]byte(read.result), &body); err != nil {
+			t.Fatal(err)
+		}
+		bare := string(body.Resource)
+		v.Observe(read.tool, args, bare, "more-context", true)
+		if v.readRef != read.ref || v.readGeneration != 7 {
+			t.Fatal("context read erased or replaced the cited identity")
+		}
+		v.Observe(read.tool, args, strings.Replace(bare, `"readyReplicas":5`, `"readyReplicas":4`, 1), "regression", true)
+		if v.readRef != "" || v.readGeneration != 0 {
+			t.Fatal("readiness regression left the previous read valid")
+		}
+	})
 	for _, tc := range []struct {
 		name                           string
 		symptom                        *observation
