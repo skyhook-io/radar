@@ -1,13 +1,14 @@
 import { Cpu } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { objectReferenceToResourceRef } from '../../../utils/navigation'
 import type { ResourceRef } from '../../../types'
-import { CORE_RESOURCES } from '../../../utils/api-resources'
+import { vpaTargetRef, type ContainerRequests } from '../../../utils/vpa'
 
 interface VPARendererProps {
   data: any
   onNavigate?: (ref: ResourceRef) => void
+  /** Declared requests of the target's containers; undefined while unknown. */
+  targetRequests?: ContainerRequests
 }
 
 function formatResource(value: string | undefined): string {
@@ -15,20 +16,17 @@ function formatResource(value: string | undefined): string {
   return value
 }
 
-export function VPARenderer({ data, onNavigate }: VPARendererProps) {
+function requested(requests: ContainerRequests, container: string, resource: 'cpu' | 'memory'): string {
+  const declared = requests[container]
+  if (!declared) return '-'
+  return declared[resource] ?? 'not set'
+}
+
+export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const targetRef = spec.targetRef || {}
-  const namespace = data.metadata?.namespace
-  const builtin = !targetRef.apiVersion ? CORE_RESOURCES.find(resource => resource.kind === targetRef.kind) : undefined
-  const builtinAPIVersion = builtin
-    ? (builtin.group ? `${builtin.group}/${builtin.version}` : builtin.version)
-    : targetRef.kind === 'ReplicationController' ? 'v1' : undefined
-  const target = objectReferenceToResourceRef({
-    ...targetRef,
-    apiVersion: targetRef.apiVersion || builtinAPIVersion,
-    namespace,
-  })
+  const target = vpaTargetRef(data)
   const updatePolicy = spec.updatePolicy || {}
   const resourcePolicy = spec.resourcePolicy || {}
   const containerPolicies = resourcePolicy.containerPolicies || []
@@ -114,6 +112,13 @@ export function VPARenderer({ data, onNavigate }: VPARendererProps) {
                       </tr>
                     </thead>
                     <tbody>
+                      {targetRequests && (
+                        <tr>
+                          <td className="py-1 pr-3 text-theme-text-secondary">Requested</td>
+                          <td className="text-right py-1 px-2 text-theme-text-primary">{requested(targetRequests, rec.containerName, 'cpu')}</td>
+                          <td className="text-right py-1 px-2 text-theme-text-primary">{requested(targetRequests, rec.containerName, 'memory')}</td>
+                        </tr>
+                      )}
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Target</td>
                         <td className="text-right py-1 px-2 text-green-400 font-medium">{formatResource(rec.target?.cpu)}</td>

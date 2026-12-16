@@ -35,6 +35,7 @@ import { RoleBindingRenderer } from '../components/resources/renderers/RoleBindi
 import { NamespaceRenderer } from '../components/resources/renderers/NamespaceRenderer'
 import { CAPIClusterRenderer } from '../components/resources/renderers/CAPIClusterRenderer'
 import { HPARenderer } from '../components/resources/renderers/HPARenderer'
+import { VPARenderer } from '../components/resources/renderers/VPARenderer'
 import { PVCRenderer } from '../components/resources/renderers/PVCRenderer'
 import { HTTPRouteRenderer } from '../components/resources/renderers/HTTPRouteRenderer'
 import { RolloutRenderer } from '../components/resources/renderers/RolloutRenderer'
@@ -56,7 +57,7 @@ import {
 } from '../components/resources/renderers/AdmissionPolicyRenderers'
 
 export const resourceHosts: readonly ResourceHost[] = [
-  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, PVCRenderer } },
+  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, VPARenderer, PVCRenderer } },
   { id: 'gateway-api', renderers: { HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },
   { id: 'sealed-secrets', renderers: { SealedSecretRenderer } },
