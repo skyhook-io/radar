@@ -137,7 +137,8 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 		Unrouted:  logUnrouted{Pods: []logPodRef{}},
 		Coverage:  logPipelineCoverage{Gaps: []logReadError{}, Namespaces: namespaces},
 	}
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "API discovery not ready")
 		return
@@ -146,7 +147,7 @@ func (s *Server) handleLoggingPipeline(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, resp)
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

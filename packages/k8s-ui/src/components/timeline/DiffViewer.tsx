@@ -2,13 +2,18 @@ import { memo } from 'react'
 import { clsx } from 'clsx'
 import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
+import { codeSideUnknownText, parseRunningCodeField, type GitOpsManager, type RunningCodeFieldChange } from '../../utils/app-code'
+import { formatRepoDisplayName } from '../../utils/git-provider-urls'
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 
 interface DiffViewerProps {
   diff: DiffInfo
   compact?: boolean
+  /** The workload's GitOps manager (see CodeSetterNote). */
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
-export const DiffViewer = memo(function DiffViewer({ diff, compact = false }: DiffViewerProps) {
+export const DiffViewer = memo(function DiffViewer({ diff, compact = false, gitopsManager }: DiffViewerProps) {
   if (!diff || diff.fields.length === 0) {
     return null
   }
@@ -37,6 +42,8 @@ export const DiffViewer = memo(function DiffViewer({ diff, compact = false }: Di
         {diffRows(diff.fields).map((row, idx) =>
           row.kind === 'keys' ? (
             <KeyListRow key={`${row.field}-${idx}`} row={row} />
+          ) : row.kind === 'running' ? (
+            <RunningCodeRow key={`${row.field.path}-${idx}`} change={row.change} gitopsManager={gitopsManager} />
           ) : (
             <FieldChangeRow key={`${row.field.path}-${idx}`} field={row.field} />
           ),
@@ -62,7 +69,10 @@ interface KeyListDiffRow {
   keys: Record<KeyChange, string[]>
 }
 
-type DiffRow = KeyListDiffRow | { kind: 'field'; field: FieldChange }
+type DiffRow =
+  | KeyListDiffRow
+  | { kind: 'field'; field: FieldChange }
+  | { kind: 'running'; field: FieldChange; change: RunningCodeFieldChange }
 
 function keyNames(value: unknown): string[] | null {
   if (value === null || value === undefined) return []
@@ -73,6 +83,11 @@ function diffRows(fields: FieldChange[]): DiffRow[] {
   const rows: DiffRow[] = []
   const byField = new Map<string, KeyListDiffRow>()
   for (const field of fields) {
+    const running = parseRunningCodeField(field)
+    if (running) {
+      rows.push({ kind: 'running', field, change: running })
+      continue
+    }
     const match = KEY_LIST_PATH.exec(field.path)
     const oldKeys = keyNames(field.oldValue)
     const newKeys = keyNames(field.newValue)
@@ -226,6 +241,48 @@ function formatValue(value: unknown): string {
     }
   }
   return String(value)
+}
+
+// A recorded change of a container's running code: the same badge the
+// application's Deploys tab shows, who set the image, and why a side names no
+// verified commit.
+function RunningCodeRow({ change, gitopsManager }: { change: RunningCodeFieldChange; gitopsManager?: GitOpsManager | 'fluxcd' }) {
+  // The badge shows the first old side and a count; expanded, every recorded
+  // old side is named, with why its commit isn't known.
+  const several = change.from.length > 1
+  const reasons: Array<{ which: string; text: string | null }> = change.from.map((side) => ({
+    which: several ? `Old image ${codeSideText(side).text}` : 'Old image',
+    text: codeSideUnknownText(side),
+  })).filter((r) => several || r.text !== null)
+  const newReason = codeSideUnknownText(change.to)
+  if (newReason) reasons.push({ which: 'New image', text: newReason })
+  if (change.omittedFrom > 0) {
+    reasons.push({ which: `${change.omittedFrom} more old ${change.omittedFrom === 1 ? 'image' : 'images'}`, text: null })
+  }
+  return (
+    <div className="rounded bg-theme-surface/50 border border-theme-border px-3 py-2">
+      <div className="mb-1 text-xs text-theme-text-tertiary break-words [overflow-wrap:anywhere]">
+        Running code · <span className="font-mono">{change.container}</span>
+      </div>
+      {/* Inside a clickable timeline card: following a link must not toggle it. */}
+      <div onClick={(e) => e.stopPropagation()} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+        {change.to.repository && (
+          <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>
+        )}
+        {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
+        {change.reconstructed && <span className="text-xs text-theme-text-tertiary">from ReplicaSet history</span>}
+        {change.approximateTime && <ApproximateTimeMarker />}
+      </div>
+      {reasons.length > 0 && (
+        <ul className="mt-1 space-y-0.5 text-xs text-theme-text-tertiary">
+          {reasons.map((r, i) => (
+            <li key={`${i}:${r.which}`}>{r.text ? `${r.which}: ${r.text}` : r.which}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 // Inline diff badge for use in event cards

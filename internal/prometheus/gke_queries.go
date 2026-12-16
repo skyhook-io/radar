@@ -28,8 +28,6 @@ func (g *gkeMetrics) series(resource, metric string, selectors ...string) string
 	return "kubernetes_io:" + metric + "{" + strings.Join(all, ",") + "}"
 }
 
-const gkeRestartsSinceCreation prom.MetricCategory = "restarts_since_creation"
-
 func (g *gkeMetrics) chartQuery(kind, namespace, name string, category prom.MetricCategory, pods *PodScope) string {
 	kind = strings.ToLower(kind)
 	if kind == "node" {
@@ -76,10 +74,11 @@ func (g *gkeMetrics) chartQuery(kind, namespace, name string, category prom.Metr
 			// Keep the gauge lookback within the lifetime guard even at coarse evaluation steps.
 			expression = "last_over_time(" + expression + "[5m])"
 		}
-	case gkeRestartsSinceCreation:
-		expression = "last_over_time(" + g.series("k8s_container", "container_restart_count", selectors...) + "[1m])"
 	case prom.CategoryRestarts:
-		expression = "round(increase(" + g.series("k8s_container", "container_restart_count", selectors...) + "[1h]))"
+		// Read the cumulative restart counter with a 5m lookback bound (matching
+		// memory's lifetime guard). gkeMetrics.chart normalizes per container
+		// into monotonic in-window deltas.
+		expression = "last_over_time(" + g.series("k8s_container", "container_restart_count", selectors...) + "[5m])"
 	case prom.CategoryNetworkRX, prom.CategoryNetworkTX:
 		metric := "pod_network_received_bytes_count"
 		if category == prom.CategoryNetworkTX {
@@ -90,6 +89,9 @@ func (g *gkeMetrics) chartQuery(kind, namespace, name string, category prom.Metr
 		return ""
 	}
 	if pods != nil {
+		if category == prom.CategoryRestarts {
+			return `max by (pod,namespace,container) (label_replace(label_replace(label_replace(max by (pod_name,namespace_name,container_name) (` + expression + `),"pod","$1","pod_name","(.+)"),"namespace","$1","namespace_name","(.+)"),"container","$1","container_name","(.+)"))`
+		}
 		return `sum by (pod,namespace) (label_replace(label_replace(sum by (pod_name,namespace_name) (` + expression + `),"pod","$1","pod_name","(.+)"),"namespace","$1","namespace_name","(.+)"))`
 	}
 	return "sum(" + expression + ")"

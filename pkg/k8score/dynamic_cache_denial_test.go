@@ -333,3 +333,17 @@ func TestConcurrentWalkKeepsCandidateOrder(t *testing.T) {
 		t.Fatalf("scopes %v complete %v err %v, want %v", scopes, complete, err, namespaces)
 	}
 }
+
+// A walk cut short by the cache stopping is not a denial: logs and warnings
+// that say "no access" send whoever reads them after a cluster switch to
+// check permissions that are fine.
+func TestScopeErrorTellsAStoppedWalkFromADenial(t *testing.T) {
+	stopped := scopeError(deniedWidgets, fmt.Errorf("list: %w", context.Canceled))
+	if strings.Contains(stopped.Error(), "no access") || !errors.Is(stopped, context.Canceled) {
+		t.Fatalf("stopped walk: %v", stopped)
+	}
+	denied := scopeError(deniedWidgets, apierrors.NewForbidden(deniedWidgets.GroupResource(), "", errors.New("rbac")))
+	if !strings.Contains(denied.Error(), "no access to widgets.example.io/v1") || !apierrors.IsForbidden(denied) {
+		t.Fatalf("denied walk: %v", denied)
+	}
+}

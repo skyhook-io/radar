@@ -25,7 +25,7 @@ func (s *Server) handleMetricsClusterIdentity(w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 		return
 	}
-	uid, err := cloud.DiscoverClusterUID(r.Context(), k8s.GetClientInterface())
+	uid, err := cloud.DiscoverClusterUID(r.Context(), k8s.BoundOrCurrent(r.Context()).ClientInterface())
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster identity is unavailable")
 		return
@@ -53,11 +53,11 @@ func (s *Server) handleWorkloadMetricsScope(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusBadRequest, "Expected a Deployment, StatefulSet, or DaemonSet with a namespace and name")
 		return
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
 		s.writeError(w, http.StatusForbidden, "Workload is outside Radar's namespace scope")
 		return
 	}
-	generation := k8s.Current().ClientGeneration()
 	client := s.getDynamicClientForRequest(r)
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Kubernetes is unavailable")
@@ -68,11 +68,7 @@ func (s *Server) handleWorkloadMetricsScope(w http.ResponseWriter, r *http.Reque
 	var uid string
 	var identityErr error
 	if err == nil {
-		uid, identityErr = cloud.DiscoverClusterUID(r.Context(), k8s.GetClientInterface())
-	}
-	if k8s.Current().ClientGeneration() != generation {
-		s.writeError(w, http.StatusConflict, "Kubernetes connection changed. Retry the request")
-		return
+		uid, identityErr = cloud.DiscoverClusterUID(r.Context(), conn.ClientInterface())
 	}
 	switch {
 	case apierrors.IsUnauthorized(err), apierrors.IsForbidden(err):

@@ -232,7 +232,7 @@ func TestSealedSecretsControllerPerUser(t *testing.T) {
 	allow(perms, "bitnami.com", "sealedsecrets", "team", true)
 	allow(perms, "", "secrets", "kube-system", false)
 	perms.SetCanI("get", "apps", "deployments", "kube-system", false)
-	env.srv.permCache.Set("dana", nil, perms)
+	env.srv.seedUserPerms("dana", nil, perms)
 
 	got, raw := getSealedSecretsController(t, env.authGet(t, "/api/sealedsecrets/controller", "dana", ""))
 	if got.ControllerState != "denied" || got.Controller != nil {
@@ -311,7 +311,7 @@ func TestSealedSecretsControllerMixedAccess(t *testing.T) {
 	allow(perms, "bitnami.com", "sealedsecrets", "team", true)
 	allow(perms, "", "secrets", "kube-system", true)
 	perms.SetCanI("get", "apps", "deployments", "kube-system", false)
-	env.srv.permCache.Set("erin", nil, perms)
+	env.srv.seedUserPerms("erin", nil, perms)
 
 	got, raw := getSealedSecretsController(t, env.authGet(t, "/api/sealedsecrets/controller", "erin", ""))
 	if got.ControllerState != "denied" || got.Controller != nil || strings.Contains(raw, "kube-system") {

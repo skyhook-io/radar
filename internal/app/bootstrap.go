@@ -4,13 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -28,17 +26,19 @@ import (
 	internalopencost "github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
 	"github.com/skyhook-io/radar/internal/portforward"
-	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/static"
 	"github.com/skyhook-io/radar/internal/timeline"
-	"github.com/skyhook-io/radar/internal/traffic"
 	versionpkg "github.com/skyhook-io/radar/internal/version"
+	"github.com/skyhook-io/radar/pkg/argoapi"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
 var clusterConnectionProbe = k8s.TestClusterConnection
+
+// Replaced in tests to observe when boot starts subsystem init.
+var initSubsystems = (*k8s.Connection).InitSubsystems
 
 // AppConfig holds all parsed configuration for the Radar application.
 type AppConfig struct {
@@ -64,8 +64,11 @@ type AppConfig struct {
 	HistoryLimit                int
 	DebugEvents                 bool
 	FakeInCluster               bool
+	RemoteCluster               bool // --remote-cluster: Kubeconfig names a cluster this pod is not part of
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	DisableSelfUpgrade          bool
+	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
 	DisableLocalTerminal        bool
 	PodShellDefault             string
@@ -95,7 +98,8 @@ type AppConfig struct {
 	PrometheusEnvHeaderFlag     bool
 	PrometheusSavedURL          string
 	LocalConnections            *connections.Resolver
-	LocalRuntime                *connectionruntime.Runtime
+	IntegrationRuntime          *connectionruntime.Runtime
+	recordLastContext           func(string)
 	operatorSettingsLoaded      bool
 	BeylaJobSelector            string
 	WorkloadMetricsScope        prom.WorkloadMetricsScope
@@ -111,6 +115,8 @@ type AppConfig struct {
 	HubAPIURL                   string // Hub API origin override ("" = hosted default)
 	HubAppURL                   string // Hub frontend origin override ("" = derived)
 	CloudTunnelConfigured       bool   // --cloud-url was set on this process
+	JoinedHubOrigin             string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit           bool   // RADAR_HUB_APP_URL was set, so HubAppURL is the browser address to use
 }
 
 // SetGlobals applies debug/test flags to global state.
@@ -124,9 +130,22 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
+	// In remote cluster mode Radar's own Deployment is not in the cluster it
+	// reads, so an upgrade would patch the wrong cluster.
+	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
+	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
+	if k8s.ForceDisableSecretCollection {
+		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")
+	}
+	k8s.ManualSecretAccess = cfg.SecretAccess == k8s.SecretAccessManual
+	if k8s.ManualSecretAccess {
+		log.Printf("[secrets] --secret-access=manual: Radar reads Secrets only where a cluster admin granted its ServiceAccount access")
+		k8s.StartManualSecretWatch()
+	}
+	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost and Argo CD discovery will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -201,9 +220,13 @@ func InitializeK8s(cfg AppConfig) error {
 		KubeconfigPath:   cfg.Kubeconfig,
 		KubeconfigDirs:   cfg.KubeconfigDirs,
 		PreferredContext: preferredContext,
+		RemoteCluster:    cfg.RemoteCluster,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to initialize K8s client: %w", err)
+	}
+	if cfg.RemoteCluster {
+		log.Printf("[k8s] Remote cluster mode: reading %q only through its API server. Service addresses, the local terminal, port-forward listeners and context switching are off", k8s.GetContextName())
 	}
 
 	if len(cfg.RBACNamespaces) > 0 {
@@ -330,165 +353,67 @@ func BuildTimelineStoreConfig(cfg AppConfig) (timeline.StoreConfig, error) {
 	}
 }
 
-// RegisterCallbacks initializes Helm repository settings and registers timeline, traffic, and Prometheus reset/reinit
-// functions used for both initial cluster initialization and context switching,
-// and prepares local per-context integration settings. Must be called before
-// InitializeCluster; callers pass the returned config to CreateServer.
+func validateStartupWorkloadMetricsScope(scope prom.WorkloadMetricsScope) error {
+	if !scope.SingleCluster && len(scope.ClusterLabels) == 0 {
+		return nil
+	}
+	_, err := scope.Matchers()
+	return err
+}
+
+// RegisterCallbacks configures Helm repositories, timeline hooks and the integration builder.
+// Call it before InitializeCluster and pass the returned config to CreateServer.
 func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) AppConfig {
 	var err error
 	cfg, err = preparePrometheusConfiguration(cfg)
 	if err != nil {
 		log.Fatalf("Invalid startup configuration: %v", err)
 	}
-	helm.Initialize()
+	helm.Initialize(connectionruntime.HelmMemoFor)
+	if k8s.RunsAsServer() && config.Load().OpenObserve != nil {
+		log.Print(openobserve.IgnoredInClusterMessage)
+	}
 
-	RegisterLastContextMemory(cfg)
+	cfg.recordLastContext = RegisterLastContextMemory(cfg)
 
-	k8s.RegisterTimelineFuncs(timeline.ResetStore, func() error {
-		if err := timeline.ReinitStore(timelineStoreCfg); err != nil {
+	k8s.RegisterTimelineInit(func(binding *timeline.StoreBinding) error {
+		if err := binding.InitStore(timelineStoreCfg); err != nil {
 			log.Printf("Warning: timeline init failed, continuing degraded: %v", err)
 		}
 		return nil
 	})
 
-	// Initialize Prometheus metrics client (must come before SetManualURL)
-	conn := k8s.Current()
-	prometheuspkg.Initialize(conn.ClientInterface(), conn.Config(), conn.ContextName(), conn.PortForwards())
-	prometheuspkg.RegisterRediscoverySignals()
-
 	if cfg.PrometheusURL != "" {
 		if err := validateStartupPrometheusURL(cfg.PrometheusURL); err != nil {
 			log.Fatalf("Invalid --prometheus-url: %v", err)
 		}
-		traffic.SetMetricsURL(cfg.PrometheusURL)
-		prometheuspkg.SetManualURL(cfg.PrometheusURL)
 	}
-	if len(cfg.PrometheusHeaders) > 0 {
-		traffic.SetMetricsHeaders(cfg.PrometheusHeaders)
-		prometheuspkg.SetHeaders(cfg.PrometheusHeaders)
-		if prom.HeadersRequireURL(cfg.PrometheusURL, cfg.PrometheusHeaders) {
-			log.Printf("[prometheus] Warning: %v", prom.ErrHeadersRequireURL)
-		}
+	if err := validateStartupWorkloadMetricsScope(cfg.WorkloadMetricsScope); err != nil {
+		log.Fatalf("Invalid workload metrics scope: %v", err)
+	}
+	startup := connectionruntime.Settings{
+		Metrics:  prom.Connection{URL: cfg.PrometheusURL, Headers: cfg.PrometheusHeaders},
+		Currency: cfg.OpenCostCurrency, Scope: cfg.WorkloadMetricsScope, BeylaSelector: cfg.BeylaJobSelector,
 	}
 	if cfg.LocalConnections == nil {
 		cfg = persistKubecostContextBindings(cfg)
-		if err := internalopencost.ConfigureStartup(internalopencost.ManagerConfig{
-			Source:           internalopencost.Source(cfg.CostSource),
-			URL:              cfg.KubecostURL,
-			APIKey:           cfg.KubecostAPIKey,
-			APIKeyContext:    cfg.KubecostAPIKeyContext,
-			ClusterID:        cfg.KubecostClusterID,
-			ClusterIDContext: cfg.KubecostClusterIDContext,
-		}); err != nil {
-			log.Printf("[opencost] Invalid cost source configuration: %v", err)
+		startup.Cost, startup.CostEnv, startup.CostError = internalopencost.ResolveEnvironmentConfig(internalopencost.ManagerConfig{
+			Source: internalopencost.Source(cfg.CostSource), URL: cfg.KubecostURL,
+			APIKey: cfg.KubecostAPIKey, APIKeyContext: cfg.KubecostAPIKeyContext,
+			ClusterID: cfg.KubecostClusterID, ClusterIDContext: cfg.KubecostClusterIDContext,
+		})
+		startup.ArgoCD, startup.ArgoEnv, startup.ArgoError = argocd.EnvironmentConfiguration()
+		if startup.ArgoError != nil {
+			log.Printf("[argocd] ERROR: ignoring the environment Argo CD config: %v", startup.ArgoError)
+		}
+		if !startup.ArgoEnv {
+			file := config.Load()
+			startup.ArgoCD = argoapi.Connection{URL: file.ArgoCDURL, Token: file.ArgoCDToken, InsecureTLS: file.ArgoCDInsecureTLS}
+			startup.ArgoTokenContext, startup.ArgoTokenBinding = file.ArgoCDTokenContext, file.ArgoCDTokenBinding
 		}
 	}
-	if cfg.BeylaJobSelector != "" {
-		traffic.SetBeylaJobSelector(cfg.BeylaJobSelector)
-	}
-	if cfg.WorkloadMetricsScope.SingleCluster || len(cfg.WorkloadMetricsScope.ClusterLabels) > 0 {
-		if err := prometheuspkg.SetWorkloadMetricsScope(cfg.WorkloadMetricsScope, cfg.BeylaJobSelector); err != nil {
-			log.Fatalf("Invalid workload metrics scope: %v", err)
-		}
-	}
-	if cfg.LocalConnections != nil {
-		if _, err := resolveLocalPrometheus(cfg.LocalConnections); err != nil {
-			prometheuspkg.Retire()
-			traffic.SetMetricsConfig("", nil)
-		}
-	}
-
-	k8s.RegisterTrafficFuncs(traffic.Reset, func() error {
-		if cfg.LocalConnections != nil {
-			selection, err := resolveLocalPrometheus(cfg.LocalConnections)
-			if err != nil {
-				traffic.SetMetricsConfig("", nil)
-			} else {
-				traffic.SetMetricsConfig(selection.Settings.Prometheus.URL, selection.Settings.Prometheus.Headers)
-			}
-		}
-		conn := k8s.Current()
-		traffic.ReinitializeWithPortForwards(conn.ClientInterface(), conn.PortForwards(), conn.ContextName())
-		return nil
-	})
-
-	// Shared installations: Reinitialize carries the current manual URL + headers
-	// forward (including any applied live via /integrations/prometheus).
-	// Re-applying the captured startup cfg would revert a live change on context
-	// switch. Local installations resolve the new context's own settings instead.
-	resetPrometheus := prometheuspkg.Reset
-	if cfg.LocalConnections != nil {
-		resetPrometheus = func() { prometheuspkg.Retire(); traffic.SetMetricsConfig("", nil) }
-	}
-	k8s.RegisterPrometheusFuncs(resetPrometheus, func() error {
-		if cfg.LocalConnections != nil {
-			selection, err := resolveLocalPrometheus(cfg.LocalConnections)
-			if err != nil {
-				prometheuspkg.Retire()
-				return err
-			}
-			if cfg.LocalConnections.HasLaunchOverride(config.IntegrationMetrics) && selection.View.State != "launch" {
-				log.Printf("[prometheus] --prometheus-url applies only to the context Radar was launched on; %q uses its own metrics settings", k8s.SanitizeForLog(k8s.GetContextName()))
-			}
-			conn := k8s.Current()
-			prometheuspkg.Reinitialize(conn.ClientInterface(), conn.Config(), conn.ContextName(), conn.PortForwards())
-			url, headers := prometheuspkg.CurrentConfig()
-			if url != strings.TrimRight(selection.Settings.Prometheus.URL, "/") || !maps.Equal(headers, selection.Settings.Prometheus.Headers) {
-				prometheuspkg.Configure(selection.Settings.Prometheus.URL, selection.Settings.Prometheus.Headers)
-			}
-			return nil
-		}
-		conn := k8s.Current()
-		prometheuspkg.Reinitialize(conn.ClientInterface(), conn.Config(), conn.ContextName(), conn.PortForwards())
-		return nil
-	})
-	k8s.RegisterCostResetFunc(internalopencost.Reset)
-	// The automatic cost source was chosen against the metrics backend; an
-	// OpenObserve relay starting, changing or ending makes it choose again,
-	// as a metrics settings change does.
-	prometheuspkg.OnRelayChange(func() {
-		internalopencost.Reset()
-		internalopencost.InvalidateCurrency()
-	})
-	openobserve.Default.LogIfIgnored()
-	if cfg.LocalConnections != nil {
-		cfg.LocalRuntime = connectionruntime.New(cfg.LocalConnections, k8s.RestartTrafficSubsystem)
-		argocd.SetConfig("", "", false, true)
-		internalopencost.DisableLocal("Connect to Kubernetes to load this context's cost connection")
-		connections.RegisterRefresh(cfg.LocalRuntime.Refresh)
-		if target, err := k8s.CurrentProfileTarget(); err == nil {
-			cfg.LocalRuntime.Apply(target, false)
-		} else {
-			log.Printf("[connections] Local integration settings not applied: %v", err)
-		}
-		runtime := cfg.LocalRuntime
-		activate := func(_ string) {
-			if target, err := k8s.CurrentProfileTarget(); err == nil {
-				runtime.ActivateSwitch(target)
-			} else {
-				log.Printf("[connections] Local integration settings not applied: %v", err)
-			}
-		}
-		k8s.OnContextSwitch(activate)
-		k8s.OnNamespaceRescope(activate)
-	}
-	// Context-switch callbacks run before Connected is published. Discovery
-	// must wait until the new integration clients are activated and readable.
-	localRuntime := cfg.LocalRuntime
-	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
-		if status.State == k8s.StateConnected {
-			// The first connection has no switch callback, and Apply above ran
-			// before it, so activate this context's saved settings here.
-			if localRuntime != nil {
-				if target, err := k8s.CurrentProfileTarget(); err == nil {
-					localRuntime.Apply(target, false)
-				}
-			}
-			prometheuspkg.Prewarm()
-			argocd.Prewarm()
-		}
-	})
-	k8s.OnNamespaceRescope(func(_ string) { prometheuspkg.Prewarm() })
+	cfg.IntegrationRuntime = connectionruntime.New(cfg.LocalConnections, startup)
+	k8s.RegisterIntegrationBuilder(cfg.IntegrationRuntime.Build)
 	return cfg
 }
 
@@ -540,8 +465,8 @@ func CreateServer(cfg AppConfig) *server.Server {
 	kubecostAPIKeyContext := cfg.KubecostAPIKeyContext
 	kubecostClusterID := cfg.KubecostClusterID
 	kubecostClusterIDContext := cfg.KubecostClusterIDContext
-	if internalopencost.IsEnvManaged() {
-		costConfig := internalopencost.ConfigSnapshot()
+	if cfg.IntegrationRuntime != nil && cfg.IntegrationRuntime.Settings().CostEnv {
+		costConfig := cfg.IntegrationRuntime.Settings().Cost
 		costSource = string(costConfig.Source)
 		kubecostURL = costConfig.URL
 		kubecostAPIKey = costConfig.APIKey
@@ -597,7 +522,8 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusURLFlag:     cfg.PrometheusURLFlag,
 		PrometheusHeaderFlags: cfg.PrometheusHeaderFlags,
 		LocalConnections:      cfg.LocalConnections,
-		LocalRuntime:          cfg.LocalRuntime,
+		IntegrationRuntime:    cfg.IntegrationRuntime,
+		RecordLastContext:     cfg.recordLastContext,
 		OpenCostCurrency:      cfg.OpenCostCurrency,
 		OpenCostManaged:       cfg.OpenCostFlagSet,
 		DiagConfig: &server.DiagConfig{
@@ -620,6 +546,8 @@ func CreateServer(cfg AppConfig) *server.Server {
 			HubAppURL:             cfg.HubAppURL,
 			Kubeconfig:            cfg.Kubeconfig,
 			CloudTunnelConfigured: cfg.CloudTunnelConfigured,
+			JoinedHubOrigin:       cfg.JoinedHubOrigin,
+			HubAppURLExplicit:     cfg.HubAppURLExplicit,
 		},
 	}
 
@@ -656,9 +584,10 @@ func CreateServer(cfg AppConfig) *server.Server {
 		evidenceRefs := investigationrefs.NewRegistry()
 		serverCfg.InvestigationRefs = evidenceRefs
 		if !cfg.MCPReadOnly {
-			serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			if !cfg.AuthConfig.Enabled() && !cfg.CloudTunnelConfigured {
 				serverCfg.MCPHandler = mcppkg.NewHandler()
+			} else {
+				serverCfg.MCPHandler = mcppkg.NewHandlerWithoutApplicationEvidence()
 			}
 			serverCfg.MCPApplyHandler = mcppkg.NewApplyHandler()
 		}
@@ -674,15 +603,18 @@ func CreateServer(cfg AppConfig) *server.Server {
 // Progress is broadcast via SSE so the browser can show updates.
 // Callbacks must be registered via RegisterCallbacks before calling this.
 //
-// The /version connectivity check runs in parallel with subsystem init
-// (RBAC checks + informer sync) so neither blocks the other. If the
-// connectivity check fails, subsystem init is canceled immediately.
+// The /version connectivity check runs first, as a context switch does.
+// Subsystem init (discovery, RBAC checks, informers) starts only after it
+// passes: each of those calls runs the exec credential plugin, so starting
+// them alongside a failing check ran a broken or browser-based plugin dozens
+// of times at once.
 func InitializeCluster() {
 	log.Printf("── Kubernetes initialization · %s ─────────────────────────", k8s.SanitizeForLog(k8s.GetContextName()))
 
 	// Cancel any in-flight API calls from previous attempts (e.g., browser
 	// polling /api/capabilities with RBAC checks through a broken exec plugin).
 	operation, _ := k8s.CancelOngoingOperations()
+	build := k8s.Current()
 
 	clusterStart := time.Now()
 
@@ -692,19 +624,10 @@ func InitializeCluster() {
 		ProgressMsg: "Testing cluster connectivity...",
 	})
 
-	// Run connectivity check and subsystem init in parallel.
-	// Subsystem init (RBAC + informers) makes API calls that implicitly
-	// verify connectivity, so starting them together saves ~1-2s.
-	// If /version fails, we cancel subsystem init via context.
 	// Derived from the operation context so a context switch or retry
-	// cancels our goroutines immediately.
+	// cancels this attempt immediately.
 	ctx, cancel := context.WithCancel(operation)
 	defer cancel()
-
-	// Gate: subsystem progress messages only update the UI after /version
-	// confirms connectivity. Before that the user sees "Testing cluster
-	// connectivity..." / "Retrying cluster connectivity..." from CheckClusterAccess.
-	var connected atomic.Bool
 
 	// Exec credential plugins (EKS, GKE) may need 7-10s on first invocation
 	// to refresh SSO/OAuth tokens. Give them a longer deadline so the retry
@@ -715,34 +638,17 @@ func InitializeCluster() {
 		versionDeadline = 25 * time.Second
 	}
 	versionCtx, versionCancel := context.WithTimeout(ctx, versionDeadline)
-
-	versionErr := make(chan error, 1)
-	go func() {
-		defer versionCancel()
-		versionErr <- CheckClusterAccess(versionCtx)
-	}()
-
-	subsystemErr := make(chan error, 1)
-	go func() {
-		subsystemErr <- k8s.InitAllSubsystems(ctx, func(msg string) {
-			if connected.Load() {
-				k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
-					State:       k8s.StateConnecting,
-					Context:     k8s.GetContextName(),
-					ProgressMsg: msg,
-				})
-			}
-		})
-	}()
-
-	// Wait for connectivity check first
-	if err := <-versionErr; err != nil {
-		cancel() // Cancel subsystem init — RBAC goroutines will see ctx.Err()
-
-		// Update status IMMEDIATELY so the UI shows the error page.
-		// Don't wait for subsystem drain — exec credential plugins serialize
-		// API calls, so draining 20+ RBAC checks can take 30+ seconds.
+	err := CheckClusterAccess(versionCtx)
+	versionCancel()
+	if err != nil {
 		errorType := k8s.ClassifyError(err)
+		// A plugin waiting on a sign-in nobody finished times out like a slow
+		// network. With the endpoint answering, it is the plugin: report it as
+		// a sign-in failure so the server's reconnect loop owns the retries
+		// instead of the page re-running the plugin on its own schedule.
+		if k8s.CurrentCredentialPluginStuck(ctx, err) {
+			errorType = "auth-plugin-stuck"
+		}
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -751,14 +657,9 @@ func InitializeCluster() {
 		})
 		log.Printf("[ops] InitializeCluster FAILED: %v (errorType=%s, %v elapsed)", err, errorType, time.Since(clusterStart))
 
-		// Drain subsystem goroutine in background to prevent goroutine leak.
-		// Cleanup is handled by the next context switch or retry.
-		go func() {
-			<-subsystemErr
-		}()
+		build.Close()
 		return
 	}
-	connected.Store(true)
 	k8s.LogTiming(" Cluster access check: %v", time.Since(clusterStart))
 
 	// Connectivity confirmed — kick off progress updates for remaining init
@@ -768,8 +669,14 @@ func InitializeCluster() {
 		ProgressMsg: "Loading workloads...",
 	})
 
-	// Connectivity confirmed — wait for subsystem init to finish
-	if err := <-subsystemErr; err != nil {
+	if err := initSubsystems(build, ctx, func(msg string) {
+		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
+			State:       k8s.StateConnecting,
+			Context:     k8s.GetContextName(),
+			ProgressMsg: msg,
+		})
+	}); err != nil {
+		build.Close()
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -781,15 +688,11 @@ func InitializeCluster() {
 	}
 	k8s.LogTiming(" Total cluster init: %v", time.Since(clusterStart))
 
-	if !k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
+	k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
 		State:       k8s.StateConnected,
-		Context:     k8s.GetContextName(),
-		ClusterName: k8s.GetClusterName(),
-	}) {
-		return
-	}
-
-	prometheuspkg.Prewarm()
+		Context:     build.ContextName(),
+		ClusterName: build.ClusterName(),
+	})
 }
 
 // mcpPortFileDisabled suppresses port-file writes AND removals — an ephemeral
@@ -854,10 +757,15 @@ func mcpPortFilePath() string {
 func Shutdown(srv *server.Server) {
 	log.Println("Shutting down...")
 	RemoveMCPPortFile()
+	srv.StopInvestigations()
 	// Closed first, so nothing stopped below can admit a connection.
 	k8s.CloseConnectionAdmissions()
+	k8s.CancelOngoingOperations()
 	srv.Stop()
 	k8s.ResetAllSubsystems()
+	// A switch may still be closing the previous connection's timeline store;
+	// waiting here keeps the process from exiting mid-flush.
+	timeline.ResetStore()
 }
 
 // CheckClusterAccess verifies connectivity to the Kubernetes cluster.

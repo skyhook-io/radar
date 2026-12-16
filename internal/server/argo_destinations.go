@@ -97,7 +97,7 @@ func (s *Server) handleArgoDestinations(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster cache not ready")
 		return

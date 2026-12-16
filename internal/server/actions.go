@@ -157,7 +157,7 @@ func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	key := g.Resource + "/" + g.Subresource
 	var perms *auth.UserPermissions
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
-		perms = s.permCache.Get(user.Username, user.Groups)
+		perms = k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	}
 	if perms != nil {
 		if v, ok := perms.CanI(g.Verb, g.Group, key, g.Namespace); ok {
@@ -191,15 +191,12 @@ func localCanI(ctx context.Context, g Grant) (bool, bool) {
 	if g.Subresource != "" {
 		resource += "/" + g.Subresource
 	}
-	var contextName string
-	var client *kubernetes.Clientset
-	if !k8s.CaptureClusterReads(func() {
-		conn := k8s.Current()
-		contextName, client = conn.ContextName(), conn.Client()
-	}) || client == nil {
+	conn := k8s.BoundOrCurrent(ctx)
+	client := conn.Client()
+	if client == nil {
 		return false, false
 	}
-	key := strings.Join([]string{contextName, g.Verb, g.Group, resource, g.Namespace}, "\x00")
+	key := strings.Join([]string{conn.ContextName(), g.Verb, g.Group, resource, g.Namespace}, "\x00")
 	now := time.Now()
 	localCanIMu.Lock()
 	if e, ok := localCanIMemo[key]; ok && e.client == client && now.Before(e.expires) {

@@ -46,7 +46,7 @@ function getBarColor(percent: number, scheme: ColorScheme): string {
 
 function getMarkerColor(markerPercent: number, scheme: ColorScheme): string {
   if (scheme === 'quiet' && markerPercent >= 95) return 'bg-amber-500'
-  return 'bg-theme-text-primary/70'
+  return 'bg-theme-text-primary/85'
 }
 
 export function ResourceBar({
@@ -59,18 +59,27 @@ export function ResourceBar({
   layout = 'stacked',
   label,
 }: ResourceBarProps) {
+  const clampedPercent = Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
+  const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
+
   const track = (
     <div className={clsx('relative', layout === 'inline' && 'min-w-16 flex-1')}>
       <div className={clsx('rounded-full border border-theme-border bg-theme-elevated overflow-hidden', layout === 'inline' ? 'h-1' : 'h-1.5')}>
         <div
-          className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(percent, colorScheme))}
-          style={{ width: `${Math.min(percent, 100)}%` }}
+          className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(clampedPercent, colorScheme))}
+          style={{ width: `${clampedPercent}%` }}
         />
       </div>
-      {markerPercent != null && markerPercent > 0 && markerPercent <= 100 && (
+      {hasMarker && (
         <div
-          className={clsx('absolute -top-[1px] h-[calc(100%+2px)] w-[2px]', getMarkerColor(markerPercent, colorScheme))}
-          style={{ left: `${markerPercent}%` }}
+          aria-hidden="true"
+          data-marker-percent={markerPercent}
+          className={clsx(
+            'pointer-events-none absolute w-[2px] rounded-full ring-1 ring-theme-surface/80',
+            layout === 'inline' ? '-top-[1px] h-[calc(100%+2px)]' : '-top-[2px] h-[calc(100%+4px)]',
+            getMarkerColor(markerPercent, colorScheme),
+          )}
+          style={{ left: `clamp(0px, calc(${markerPercent}% - 1px), calc(100% - 2px))` }}
         />
       )}
     </div>

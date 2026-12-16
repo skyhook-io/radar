@@ -1,12 +1,17 @@
+import type { ReactNode } from 'react'
 import { Server } from 'lucide-react'
-import { Section, PropertyList, Property, LabelSelectorDisplay, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, LabelSelectorDisplay, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 
 interface ReplicaSetRendererProps {
   data: any
+  sourceSection?: ReactNode
 }
 
-// Extract problems from ReplicaSet status
-function getReplicaSetProblems(data: any): string[] {
+// Extract problems from ReplicaSet status. When Operational Issues already
+// owns problem presentation (e.g. grouped Pod issues on a standalone RS),
+// suppress pod-readiness shortfalls while preserving RS-level condition failures
+// such as ReplicaFailure (quota/admission rejections with no pods).
+function getReplicaSetProblems(data: any, operationalIssuesShown = false): string[] {
   const problems: string[] = []
   const status = data.status || {}
   const spec = data.spec || {}
@@ -16,13 +21,15 @@ function getReplicaSetProblems(data: any): string[] {
   const desired = spec.replicas || 0
   const available = status.availableReplicas || 0
 
-  // Check replica counts
-  if (desired > 0 && ready < desired) {
-    problems.push(`${desired - ready} of ${desired} pods are not ready`)
-  }
+  if (!operationalIssuesShown) {
+    // Check replica counts
+    if (desired > 0 && ready < desired) {
+      problems.push(`${desired - ready} of ${desired} pods are not ready`)
+    }
 
-  if (desired > 0 && available < desired) {
-    problems.push(`${desired - available} pods are not available`)
+    if (desired > 0 && available < desired) {
+      problems.push(`${desired - available} pods are not available`)
+    }
   }
 
   // Check conditions
@@ -38,9 +45,10 @@ function getReplicaSetProblems(data: any): string[] {
   return problems
 }
 
-export function ReplicaSetRenderer({ data }: ReplicaSetRendererProps) {
+export function ReplicaSetRenderer({ data, sourceSection }: ReplicaSetRendererProps) {
+  const operationalIssuesShown = useOperationalIssuesShown()
   const ownerRef = data.metadata?.ownerReferences?.[0]
-  const problems = getReplicaSetProblems(data)
+  const problems = getReplicaSetProblems(data, operationalIssuesShown)
   const hasProblems = problems.length > 0
 
   return (
@@ -60,6 +68,8 @@ export function ReplicaSetRenderer({ data }: ReplicaSetRendererProps) {
           <Property label="Revision" value={data.metadata?.annotations?.['deployment.kubernetes.io/revision']} />
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       <Section title="Selector">
         <LabelSelectorDisplay selector={data.spec?.selector} />

@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 var argoWorkflowGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}
@@ -50,7 +51,7 @@ func (s *Server) handleWorkflowStop(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	if req.Strategy != "Terminate" && req.Strategy != "Stop" {
+	if req.Strategy != k8score.WorkflowShutdownTerminate && req.Strategy != k8score.WorkflowShutdownStop {
 		s.writeError(w, http.StatusBadRequest, "strategy must be Terminate or Stop")
 		return
 	}
@@ -66,6 +67,7 @@ func (s *Server) handleWorkflowStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	workflows := client.Resource(argoWorkflowGVR).Namespace(namespace)
+	shutdownPath := k8score.WorkflowShutdownPatchPath()
 	const maxPatchAttempts = 4
 	for attempt := 1; attempt <= maxPatchAttempts; attempt++ {
 		wf, err := workflows.Get(r.Context(), name, metav1.GetOptions{})
@@ -81,8 +83,8 @@ func (s *Server) handleWorkflowStop(w http.ResponseWriter, r *http.Request) {
 			s.writeErrorCode(w, http.StatusConflict, "workflow_finished", "the workflow has already finished")
 			return
 		}
-		current, _, _ := unstructured.NestedString(wf.Object, "spec", "shutdown")
-		if current == "Terminate" || current == req.Strategy {
+		current, _, _ := unstructured.NestedString(wf.Object, shutdownPath...)
+		if current == k8score.WorkflowShutdownTerminate || current == req.Strategy {
 			s.writeJSON(w, WorkflowStopResponse{Shutdown: current})
 			return
 		}
@@ -90,9 +92,12 @@ func (s *Server) handleWorkflowStop(w http.ResponseWriter, r *http.Request) {
 			s.writeErrorCode(w, http.StatusConflict, "workflow_changed", "the workflow changed before stopping it; look again")
 			return
 		}
-		updated, err := integration.ApplyVersionedMergePatch(r.Context(), client, argoWorkflowGVR, wf, map[string]any{
-			"spec": map[string]any{"shutdown": req.Strategy},
-		})
+		patch := map[string]any{}
+		if err := unstructured.SetNestedField(patch, req.Strategy, shutdownPath...); err != nil {
+			s.writeWorkflowStopError(w, err, namespace, name, "patch")
+			return
+		}
+		updated, err := integration.ApplyVersionedMergePatch(r.Context(), client, argoWorkflowGVR, wf, patch)
 		if apierrors.IsConflict(err) && req.ResourceVersion == "" && attempt < maxPatchAttempts {
 			continue
 		}
@@ -100,7 +105,7 @@ func (s *Server) handleWorkflowStop(w http.ResponseWriter, r *http.Request) {
 			s.writeWorkflowStopError(w, err, namespace, name, "patch")
 			return
 		}
-		shutdown, _, _ := unstructured.NestedString(updated.Object, "spec", "shutdown")
+		shutdown, _, _ := unstructured.NestedString(updated.Object, shutdownPath...)
 		s.writeJSON(w, WorkflowStopResponse{Shutdown: shutdown, Changed: shutdown != current})
 		return
 	}

@@ -123,7 +123,7 @@ func (f *fakeCertAPIServer) certRequests() []*http.Request {
 func useFakeAPIServer(t *testing.T, f *fakeCertAPIServer) {
 	t.Helper()
 	t.Cleanup(k8s.SetTestLocalMode())
-	cfg := &rest.Config{Host: f.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	cfg := &rest.Config{QPS: -1, Host: f.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
 	prevCfg := k8s.SetTestConfig(cfg)
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {

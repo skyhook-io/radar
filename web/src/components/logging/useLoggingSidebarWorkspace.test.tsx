@@ -12,10 +12,10 @@ import { useLoggingSidebarWorkspace } from './useLoggingSidebarWorkspace'
 
 const logging = [{ group: 'logging.banzaicloud.io', version: 'v1beta1', kind: 'Flow', name: 'flows', namespaced: true, verbs: ['list'] }]
 
-function probe(apiResources: unknown[], group?: string) {
+function probe(apiResources: unknown[], withCount?: boolean) {
   let out: Record<string, SidebarCategoryWorkspace> | undefined
   function Probe() {
-    out = useLoggingSidebarWorkspace({ apiResources: apiResources as never, namespaces: [], selectedKind: group ? { group } : null })
+    out = useLoggingSidebarWorkspace({ apiResources: apiResources as never, namespaces: [], withCount })
     return null
   }
   renderToStaticMarkup(<Probe />)
@@ -32,7 +32,7 @@ describe('useLoggingSidebarWorkspace', () => {
     expect(pipeline.enabled).toBe(false)
     expect(away?.Logging.destinations.map(d => d.label)).toEqual(['Pipeline'])
     expect(away?.Logging.destinations[0].count).toBeUndefined()
-    const there = probe(logging, 'logging.banzaicloud.io')
+    const there = probe(logging, true)
     expect(pipeline.enabled).toBe(true)
     expect(there?.Logging.destinations[0]).toMatchObject({ count: 7, countLowerBound: true })
   })

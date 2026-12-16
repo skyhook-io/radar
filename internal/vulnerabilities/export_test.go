@@ -41,7 +41,7 @@ func exportRows(t *testing.T, resp Response, f Filter) []map[string]string {
 	if err != nil {
 		t.Fatalf("not valid CSV: %v\n%s", err, body)
 	}
-	if !slices.Equal(records[0], ExportColumns[resp.View]) {
+	if !slices.Equal(records[0], ExportHeader(resp.View, resp.Intel)) {
 		t.Fatalf("header %.200v", records[0])
 	}
 	rows := make([]map[string]string, 0, len(records)-1)

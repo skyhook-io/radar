@@ -249,7 +249,7 @@ func applyDocDesiredObject(doc string) *unstructured.Unstructured {
 }
 
 func preReadApplyMutationTarget(ctx context.Context, dynClient dynamic.Interface, target applyMutationTarget) (schema.GroupVersionResource, *unstructured.Unstructured, string) {
-	gvr, namespaced, err := resolveMutationGVR(target.Kind, target.Group)
+	gvr, namespaced, err := resolveMutationGVR(ctx, target.Kind, target.Group)
 	if err != nil {
 		return schema.GroupVersionResource{}, nil, err.Error()
 	}

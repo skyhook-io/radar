@@ -209,7 +209,7 @@ func TestVeleroWorkspace_DeniedBackupsLeaveRunsUnknownAndWithholdTheirIssues(t *
 	allow(perms, veleroGroup, "backupstoragelocations", "", true)
 	allow(perms, veleroGroup, "backups", "", false)
 	allow(perms, veleroGroup, "backups", "velero", false)
-	env.srv.permCache.Set("no-backups", nil, perms)
+	env.srv.seedUserPerms("no-backups", nil, perms)
 
 	got := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "no-backups", ""))
 	if got.Coverage["backups"].State != integration.KindCoverageDenied {
@@ -247,7 +247,7 @@ func TestVeleroWorkspace_PartialInstallationsDiscloseNoNames(t *testing.T) {
 		allow(perms, veleroGroup, resource, "velero", true)
 		allow(perms, veleroGroup, resource, "kommander", false)
 	}
-	env.srv.permCache.Set("velero-only", nil, perms)
+	env.srv.seedUserPerms("velero-only", nil, perms)
 
 	got := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "velero-only", ""))
 	cov := got.Coverage["schedules"]
@@ -321,10 +321,10 @@ func TestVeleroScheduleActivity(t *testing.T) {
 	for _, resource := range []string{"schedules", "backups", "backupstoragelocations", "restores", "backuprepositories"} {
 		allow(reader, veleroGroup, resource, "velero", true)
 	}
-	env.srv.permCache.Set("reader", nil, reader)
+	env.srv.seedUserPerms("reader", nil, reader)
 	denied := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 	allow(denied, veleroGroup, "schedules", "velero", false)
-	env.srv.permCache.Set("denied", nil, denied)
+	env.srv.seedUserPerms("denied", nil, denied)
 
 	resp := env.authGet(t, "/api/velero/schedules/velero/hourly/activity", "reader", "")
 	defer resp.Body.Close()
@@ -395,7 +395,7 @@ func TestVeleroWorkspace_ServerConfigFollowsDeploymentAccess(t *testing.T) {
 			allow(perms, veleroGroup, resource, "velero", true)
 		}
 		allow(perms, "apps", "deployments", "velero", u.deployments)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	with := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "with-deployments", ""))
@@ -428,7 +428,7 @@ func TestVeleroWorkspace_RestrictedCallerCheckedOnlyWhereVeleroIs(t *testing.T) 
 		allow(perms, veleroGroup, resource, "velero", true)
 		allow(perms, veleroGroup, resource, "app-00", true)
 	}
-	env.srv.permCache.Set("velero-reader", nil, perms)
+	env.srv.seedUserPerms("velero-reader", nil, perms)
 
 	got := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "velero-reader", ""))
 	if scheduleNamed(got, "velero", "hourly") == nil {
@@ -452,7 +452,7 @@ func TestVeleroWorkspace_RestrictedCallerWithoutNamespaceListing(t *testing.T) {
 		allow(perms, veleroGroup, resource, "", false)
 		allow(perms, veleroGroup, resource, "velero", true)
 	}
-	env.srv.permCache.Set("velero-reader", nil, perms)
+	env.srv.seedUserPerms("velero-reader", nil, perms)
 
 	got := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "velero-reader", ""))
 	if scheduleNamed(got, "velero", "hourly") == nil {
@@ -476,7 +476,7 @@ func TestVeleroWorkspace_RestrictedCallerBeforeTheFirstBackup(t *testing.T) {
 		allow(perms, veleroGroup, resource, "", false)
 		allow(perms, veleroGroup, resource, "velero", true)
 	}
-	env.srv.permCache.Set("velero-reader", nil, perms)
+	env.srv.seedUserPerms("velero-reader", nil, perms)
 
 	got := getVeleroWorkspace(t, env.authGet(t, "/api/velero/workspace", "velero-reader", ""))
 	if cov := got.Coverage["backups"]; cov.State == integration.KindCoverageDenied {
@@ -503,7 +503,7 @@ func TestVeleroRuns_VeleroOnlyReader(t *testing.T) {
 			allow(perms, veleroGroup, resource, ns, ns == "velero")
 		}
 	}
-	env.srv.permCache.Set("velero-only", nil, perms)
+	env.srv.seedUserPerms("velero-only", nil, perms)
 
 	resp := env.authGet(t, "/api/velero/runs/backups", "velero-only", "")
 	defer resp.Body.Close()

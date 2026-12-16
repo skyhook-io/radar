@@ -16,17 +16,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 func TestInitAllSubsystemsPropagatesTimelineInitFailure(t *testing.T) {
 	timelineErr := errors.New("timeline init failed")
-	RegisterTimelineFuncs(nil, func() error {
+	RegisterTimelineInit(func(*timeline.StoreBinding) error {
 		return timelineErr
 	})
 	t.Cleanup(func() {
-		RegisterTimelineFuncs(nil, nil)
+		RegisterTimelineInit(nil)
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -97,7 +98,7 @@ func TestTrackedSwitchDiscoveryWaitHasOwnBudget(t *testing.T) {
 			defer cancel()
 			const budget = 100 * time.Millisecond
 			done := make(chan error, 1)
-			go func() { done <- initAllSubsystems(ctx, func(string) {}, budget, nil) }()
+			go func() { done <- Current().initAllSubsystems(ctx, func(string) {}, budget, nil) }()
 			select {
 			case <-started:
 			case <-time.After(3 * time.Second):

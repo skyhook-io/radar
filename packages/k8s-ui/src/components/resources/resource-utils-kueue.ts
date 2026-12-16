@@ -270,6 +270,8 @@ const kueueAdmissionLabels: Record<string, string> = {
   requeue_backoff: 'Waiting to requeue',
   dra_resources_unresolved: 'DRA resources unresolved',
   invalid_workload: 'Invalid workload',
+  assignment_error: 'Assignment error',
+  scheduling_simulation_failed: 'Scheduling simulation failed',
   unrecognized: 'Unclassified reason',
   preempted: 'Preempted',
   pods_ready_timeout: 'Pods not ready in time',

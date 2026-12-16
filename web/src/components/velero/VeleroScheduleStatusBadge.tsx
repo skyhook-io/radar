@@ -1,7 +1,10 @@
 import clsx from 'clsx'
-import { VeleroScheduleStateBadge, getResourceStatus } from '@skyhook-io/k8s-ui'
+import type { ReactNode } from 'react'
+import { VeleroScheduleStateBadge, getResourceStatus, veleroScheduleBadge } from '@skyhook-io/k8s-ui'
 import { useRadarFeature } from '../../api/client'
 import { useVeleroScheduleActivity } from '../../api/velero'
+import type { RenderDiagnoseAction } from '../../context/DiagnoseCustomization'
+import { diagnoseHealthForTone } from '../diagnose/diagnoseHealth'
 
 /**
  * A Velero Schedule's header chip: what the schedule is doing (late, held, on
@@ -18,4 +21,12 @@ export function VeleroScheduleStatusBadge({ resource }: { resource: any }) {
   if (reading) return <VeleroScheduleStateBadge reading={reading} />
   const phase = getResourceStatus('schedules', resource)
   return phase ? <span className={clsx('badge', phase.color)}>{phase.text}</span> : null
+}
+
+/** A schedule's Investigate button reads the same state as its header chip, not Velero's phase. */
+export function VeleroScheduleDiagnose({ render, context }: { render: RenderDiagnoseAction; context: Parameters<RenderDiagnoseAction>[0] }): ReactNode {
+  const { support } = useRadarFeature('veleroWorkspace')
+  const activity = useVeleroScheduleActivity(context.namespace, context.name, { enabled: support === 'supported' })
+  const reading = activity.data?.reading
+  return render(reading ? { ...context, health: diagnoseHealthForTone(veleroScheduleBadge(reading).tone) } : context)
 }

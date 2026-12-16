@@ -78,11 +78,13 @@ type Client struct {
 	*repositorySettings
 	conn       *k8s.Connection
 	restConfig *rest.Config
+	uninstall  *UninstallMemo
 }
 
 type repositorySettings struct {
-	mu       sync.RWMutex
-	settings *cli.EnvSettings
+	mu           sync.RWMutex
+	settings     *cli.EnvSettings
+	uninstallFor func(*k8s.Connection) *UninstallMemo
 	// chartPathLocator is a test seam for chart transport. Production callers
 	// leave it nil and use locateChartPath, which wires Helm's registry client
 	// for OCI references.
@@ -138,11 +140,11 @@ func isDirWritable(dir string) bool {
 }
 
 // Initialize sets up the global Helm client
-func Initialize() {
+func Initialize(uninstallFor func(*k8s.Connection) *UninstallMemo) {
 	clientOnce.Do(func() {
 		ensureHelmWritablePaths()
 		settings := cli.New()
-		globalClient = &Client{repositorySettings: &repositorySettings{settings: settings}}
+		globalClient = &Client{repositorySettings: &repositorySettings{settings: settings, uninstallFor: uninstallFor}}
 		log.Printf("Helm client initialized (cache=%s, config=%s, data=%s)",
 			settings.RepositoryCache, settings.RepositoryConfig, settings.PluginsDirectory)
 	})
@@ -159,6 +161,7 @@ func InitializeWithRESTConfig(restCfg *rest.Config) error {
 		globalClient = &Client{
 			repositorySettings: &repositorySettings{settings: cli.New()},
 			restConfig:         restCfg,
+			uninstall:          NewUninstallMemo(),
 		}
 	})
 	return nil
@@ -183,7 +186,18 @@ func GetClient(ctx context.Context) *Client {
 }
 
 func (c *Client) forConnection(conn *k8s.Connection) *Client {
-	return &Client{repositorySettings: c.repositorySettings, conn: conn}
+	var memo *UninstallMemo
+	if c.repositorySettings != nil && c.uninstallFor != nil {
+		memo = c.uninstallFor(conn)
+	}
+	return &Client{repositorySettings: c.repositorySettings, conn: conn, uninstall: memo}
+}
+
+func (c *Client) memo() *UninstallMemo {
+	if c.uninstall != nil {
+		return c.uninstall
+	}
+	return NewUninstallMemo()
 }
 
 func (c *Client) capture(ctx context.Context) (*Client, context.Context) {
@@ -232,19 +246,36 @@ func (c *Client) getActionConfig(namespace string) (*action.Configuration, error
 // getActionConfigForUser creates an action configuration with K8s impersonation set.
 // Used for write operations when auth is enabled.
 func (c *Client) getActionConfigForUser(namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	return c.actionConfigForRequest(context.Background(), namespace, user)
+}
+
+// actionConfigForRequest is getActionConfigForUser for a request that
+// records Radar's impersonation refusals in ctx.
+func (c *Client) actionConfigForRequest(ctx context.Context, namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	if err := k8s.ImpersonationBlockError(ctx, user); err != nil {
+		return nil, err
+	}
 	cfg := c.config()
 	if cfg == nil {
 		return nil, fmt.Errorf("helm: no resolved rest.Config available")
 	}
-	return initActionConfig(newRESTConfigGetter(cfg, namespace, user), namespace, user)
+	getter := newRESTConfigGetter(cfg, namespace, user)
+	getter.bindRefusals = func(cfg *rest.Config) *rest.Config { return k8s.BindImpersonationRefusals(ctx, cfg) }
+	return initActionConfig(getter, namespace, user)
 }
 
 func (c *Client) actionConfigForWrite(ctx context.Context, namespace string) (*action.Configuration, error) {
 	c, _ = c.capture(ctx)
-	return c.getActionConfigForUser(namespace, pkgauth.UserFromContext(ctx))
+	return c.actionConfigForRequest(ctx, namespace, pkgauth.UserFromContext(ctx))
 }
 
+// initActionConfig builds an action configuration whose release storage is
+// Helm's Secrets. With Secret collection turned off it refuses Radar's own
+// identities, since every action reads that storage.
 func initActionConfig(getter genericclioptions.RESTClientGetter, namespace string, user *pkgauth.User) (*action.Configuration, error) {
+	if k8s.OwnSecretReadBlocked(user) {
+		return nil, k8s.ErrSecretCollectionDisabled
+	}
 	actionConfig := new(action.Configuration)
 	if err := actionConfig.Init(getter, namespace, "secrets", log.Printf); err != nil {
 		if user != nil {
@@ -276,23 +307,21 @@ func (c *Client) ListReleasesAsUser(ctx context.Context, namespace string, user 
 	if user == nil {
 		return c.ListReleases(ctx, namespace, access)
 	}
-	contextName := c.conn.ContextName()
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
-	return c.listReleasesWith(ctx, actionConfig, contextName, namespace, user, access)
+	return c.listReleasesWith(ctx, actionConfig, namespace, user, access)
 }
 
 // ListReleases returns all Helm releases, optionally filtered by namespace
 func (c *Client) ListReleases(ctx context.Context, namespace string, access StatusAccess) ([]HelmRelease, error) {
 	c, ctx = c.capture(ctx)
-	contextName := c.conn.ContextName()
 	actionConfig, err := c.getActionConfig(namespace)
 	if err != nil {
 		return nil, err
 	}
-	return c.listReleasesWith(ctx, actionConfig, contextName, namespace, nil, access)
+	return c.listReleasesWith(ctx, actionConfig, namespace, nil, access)
 }
 
 // ListReleasesAcrossNamespaces lists releases for an explicit set of namespaces
@@ -310,15 +339,15 @@ func (c *Client) ListReleases(ctx context.Context, namespace string, access Stat
 // "Access Restricted" rather than a misleading empty list.
 func (c *Client) ListReleasesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User, access StatusAccess) ([]HelmRelease, error) {
 	c, ctx = c.capture(ctx)
+	namespaces, _ = ceilingStorageScope(ctx, namespaces, user)
 	if namespaces != nil && len(namespaces) == 0 {
 		return []HelmRelease{}, nil
 	}
-	contextName := c.conn.ContextName()
 	client, err := c.storageClient(user)
 	if err != nil {
 		return nil, err
 	}
-	return listReleasesAcrossNamespacesWithClient(ctx, client, contextName, namespaces, true, access)
+	return c.memo().listReleasesAcrossNamespacesWithClient(ctx, client, namespaces, true, access)
 }
 
 // ListReleasesRecordingAccess is ListReleasesAcrossNamespaces that also says
@@ -335,13 +364,37 @@ func (c *Client) ListReleasesRecordingAccess(ctx context.Context, namespaces []s
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return listReleasesRecordingAccess(ctx, client, c.conn.ContextName(), namespaces, access)
+	namespaces, refused := ceilingStorageScope(ctx, namespaces, user)
+	rows, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, namespaces, access)
+	return rows, read, append(denied, refused...), err
 }
 
-// contextName is the cluster context the read started on; a release history
-// analysed after a switch away from it records no uninstall start.
-func listReleasesAcrossNamespacesWithClient(ctx context.Context, client kubernetes.Interface, contextName string, namespaces []string, includeResourceHealth bool, access StatusAccess) ([]HelmRelease, error) {
-	rows, err := listReleaseRows(ctx, contextName, namespaces, includeResourceHealth, access, false, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
+// ceilingStorageScope narrows a cluster-wide read of release storage under
+// constrained impersonation. The ceiling grants Secrets per namespace, so a
+// cluster-wide list as the person is refused even for a cluster admin: read
+// the namespaces the ceiling allows, or whose check failed so Kubernetes
+// decides, and return the refused ones without sending them. With nothing to
+// read it keeps the cluster-wide read, whose refusal carries Radar's reason.
+var splitSecretListsByCeiling = func(ctx context.Context) (allowed, refused, unchecked []string) {
+	all := slices.Sorted(slices.Values(k8s.BoundOrCurrent(ctx).AllNamespaceNames()))
+	return k8s.PartitionNamespacesByCeiling(ctx, "", "secrets", "list", all)
+}
+
+func ceilingStorageScope(ctx context.Context, namespaces []string, user *pkgauth.User) (scope, refused []string) {
+	if namespaces != nil || user == nil || !pkgauth.ConstrainedImpersonation() {
+		return namespaces, nil
+	}
+	allowed, refused, unchecked := splitSecretListsByCeiling(ctx)
+	scope = append(allowed, unchecked...)
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	slices.Sort(scope)
+	return scope, refused
+}
+
+func (m *UninstallMemo) listReleasesAcrossNamespacesWithClient(ctx context.Context, client kubernetes.Interface, namespaces []string, includeResourceHealth bool, access StatusAccess) ([]HelmRelease, error) {
+	rows, err := m.listReleaseRows(ctx, namespaces, includeResourceHealth, access, false, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
 		return helmReleaseStorageSnapshotWithClient(ctx, client, namespace)
 	})
 	if err != nil {
@@ -373,7 +426,7 @@ func (e *PartialReadError) Unwrap() error { return e.Err }
 // failure fails the whole read, unless keepGoing is set: then the remaining
 // namespaces are still read, and when at least one namespace was read the
 // rows come back with a *PartialReadError naming the namespaces that failed.
-func listReleaseRows(ctx context.Context, contextName string, namespaces []string, includeResourceHealth bool, access StatusAccess, keepGoing bool, denied func(error) bool, read func(context.Context, string) (*helmReleaseStorageSnapshot, error)) ([]HelmRelease, error) {
+func (m *UninstallMemo) listReleaseRows(ctx context.Context, namespaces []string, includeResourceHealth bool, access StatusAccess, keepGoing bool, denied func(error) bool, read func(context.Context, string) (*helmReleaseStorageSnapshot, error)) ([]HelmRelease, error) {
 	scopes := namespaces
 	if scopes == nil {
 		scopes = []string{""}
@@ -403,7 +456,7 @@ func listReleaseRows(ctx context.Context, contextName string, namespaces []strin
 		snapshot, err := read(ctx, ns)
 		if err == nil {
 			var rows []HelmRelease
-			rows, err = helmReleaseRowsFromStorageSnapshot(ctx, snapshot, fluxMap, k3sMap, contextName, access)
+			rows, err = m.helmReleaseRowsFromStorageSnapshot(ctx, snapshot, fluxMap, k3sMap, access)
 			if err == nil {
 				authorized = true
 				all = append(all, rows...)
@@ -465,25 +518,31 @@ func sortHelmReleases(releases []HelmRelease) {
 // ListManifestResourcesAcrossNamespaces returns resource declarations from the
 // latest stored manifest of each visible Helm release. It follows the same
 // namespace and impersonation rules as ListReleasesAcrossNamespaces.
-func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) ([]ReleaseManifestResource, []string, int, error) {
+// ceilingRefused is the subset of unavailable that Radar's constrained
+// impersonation ceiling refused, rather than the person's own access or a
+// failure; a cluster-wide read reports its refusal through err.
+func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) (resources []ReleaseManifestResource, unavailable, ceilingRefused []string, parseErrors int, err error) {
 	c, ctx = c.capture(ctx)
+	namespaces, ceilingRefused = ceilingStorageScope(ctx, namespaces, user)
+	unavailable = slices.Clone(ceilingRefused)
 	if namespaces == nil {
 		resources, parseErrors, err := c.listManifestResourcesAsUser(ctx, "", user)
-		return resources, nil, parseErrors, err
+		return resources, nil, nil, parseErrors, err
 	}
 	all := []ReleaseManifestResource{}
-	var unavailable []string
 	var firstError error
-	parseErrors := 0
 	for index, namespace := range namespaces {
 		if err := ctx.Err(); err != nil {
 			unavailable = append(unavailable, namespaces[index:]...)
-			return all, unavailable, parseErrors, err
+			return all, unavailable, ceilingRefused, parseErrors, err
 		}
 		resources, namespaceParseErrors, err := c.listManifestResourcesAsUser(ctx, namespace, user)
 		parseErrors += namespaceParseErrors
 		if err != nil {
 			unavailable = append(unavailable, namespace)
+			if code, _, _ := k8s.RadarRefusal(err); code == k8s.ErrorCodeRadarCeiling {
+				ceilingRefused = append(ceilingRefused, namespace)
+			}
 			if IsForbiddenError(err) {
 				continue
 			}
@@ -509,7 +568,7 @@ func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, name
 			Name: all[j].Resource.Name, Namespace: all[j].Resource.Namespace,
 		})
 	})
-	return all, unavailable, parseErrors, firstError
+	return all, unavailable, ceilingRefused, parseErrors, firstError
 }
 
 func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace string, user *pkgauth.User) ([]ReleaseManifestResource, int, error) {
@@ -518,7 +577,7 @@ func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace stri
 	if user == nil {
 		actionConfig, err = c.getActionConfig(namespace)
 	} else {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -556,7 +615,7 @@ func (c *Client) listManifestResourcesAsUser(ctx context.Context, namespace stri
 	return resources, parseErrors, nil
 }
 
-func (c *Client) listReleasesWith(ctx context.Context, actionConfig *action.Configuration, contextName, namespace string, user *pkgauth.User, access StatusAccess) ([]HelmRelease, error) {
+func (c *Client) listReleasesWith(ctx context.Context, actionConfig *action.Configuration, namespace string, user *pkgauth.User, access StatusAccess) ([]HelmRelease, error) {
 	if err := actionConfig.KubeClient.IsReachable(); err != nil {
 		return nil, fmt.Errorf("failed to list helm releases: %w", err)
 	}
@@ -565,10 +624,10 @@ func (c *Client) listReleasesWith(ctx context.Context, actionConfig *action.Conf
 	if err != nil {
 		return nil, err
 	}
-	return listReleasesAcrossNamespacesWithClient(ctx, client, contextName, []string{namespace}, true, access)
+	return c.memo().listReleasesAcrossNamespacesWithClient(ctx, client, []string{namespace}, true, access)
 }
 
-func helmReleaseRowsFromStorageSnapshot(ctx context.Context, snapshot *helmReleaseStorageSnapshot, fluxMap map[string]string, k3sMap map[string]k3sOwner, contextName string, access StatusAccess) ([]HelmRelease, error) {
+func (m *UninstallMemo) helmReleaseRowsFromStorageSnapshot(ctx context.Context, snapshot *helmReleaseStorageSnapshot, fluxMap map[string]string, k3sMap map[string]k3sOwner, access StatusAccess) ([]HelmRelease, error) {
 	if snapshot == nil {
 		return nil, nil
 	}
@@ -587,7 +646,7 @@ func helmReleaseRowsFromStorageSnapshot(ctx context.Context, snapshot *helmRelea
 			effectiveStorage = rel.Namespace
 		}
 		historyKey := releaseHistoryKey(rel)
-		analysis := analyzeReleaseHistory(contextName, effectiveStorage, rel.Name, rel.Version, snapshot.histories[historyKey], helmhistory.Options{MaxOperations: releaseListMaxOperations})
+		analysis := m.analyzeReleaseHistory(effectiveStorage, rel.Name, rel.Version, snapshot.histories[historyKey], helmhistory.Options{MaxOperations: releaseListMaxOperations})
 		hr.LastOperation = analysis.LastOperation
 		hr.Operations = analysis.Operations
 		hr.ManagedByFlux, hr.ManagedByFluxHelmRelease = scopedFluxOwnership(k8s.ConnectionFrom(ctx).Discovery(), rel.Name, effectiveStorage, fluxMap, access)
@@ -604,27 +663,25 @@ func (c *Client) GetReleaseAsUser(ctx context.Context, namespace, name string, u
 	if user == nil {
 		return c.GetRelease(ctx, namespace, name, access)
 	}
-	contextName := c.conn.ContextName()
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
-	return getReleaseWith(ctx, c.conn, actionConfig, contextName, namespace, name, access)
+	return c.memo().getReleaseWith(ctx, c.conn, actionConfig, namespace, name, access)
 }
 
 // GetRelease returns details for a specific release. Its resources carry live
 // status only where access allows; see StatusAccess.
 func (c *Client) GetRelease(ctx context.Context, namespace, name string, access StatusAccess) (*HelmReleaseDetail, error) {
 	c, ctx = c.capture(ctx)
-	contextName := c.conn.ContextName()
 	actionConfig, err := c.getActionConfig(namespace)
 	if err != nil {
 		return nil, err
 	}
-	return getReleaseWith(ctx, c.conn, actionConfig, contextName, namespace, name, access)
+	return c.memo().getReleaseWith(ctx, c.conn, actionConfig, namespace, name, access)
 }
 
-func getReleaseWith(ctx context.Context, conn *k8s.Connection, actionConfig *action.Configuration, contextName, namespace, name string, access StatusAccess) (*HelmReleaseDetail, error) {
+func (m *UninstallMemo) getReleaseWith(ctx context.Context, conn *k8s.Connection, actionConfig *action.Configuration, namespace, name string, access StatusAccess) (*HelmReleaseDetail, error) {
 	// Get the latest release
 	getAction := action.NewGet(actionConfig)
 	rel, err := getAction.Run(name)
@@ -660,7 +717,7 @@ func getReleaseWith(ctx context.Context, conn *k8s.Connection, actionConfig *act
 	if effectiveStorage == "" {
 		effectiveStorage = rel.Namespace
 	}
-	analysis := analyzeReleaseHistory(contextName, effectiveStorage, rel.Name, rel.Version, revisions, helmhistory.Options{})
+	analysis := m.analyzeReleaseHistory(effectiveStorage, rel.Name, rel.Version, revisions, helmhistory.Options{})
 
 	resources := parseManifestResources(conn, rel.Manifest, rel.Namespace)
 	health, issue, summary := readReleaseStatus(conn, resources, access)
@@ -726,11 +783,11 @@ func (c *Client) GetManifest(namespace, name string, revision int) (string, erro
 }
 
 // GetManifestAsUser is GetManifest with K8s impersonation.
-func (c *Client) GetManifestAsUser(namespace, name string, revision int, user *pkgauth.User) (string, error) {
+func (c *Client) GetManifestAsUser(ctx context.Context, namespace, name string, revision int, user *pkgauth.User) (string, error) {
 	if user == nil {
 		return c.GetManifest(namespace, name, revision)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return "", err
 	}
@@ -766,16 +823,16 @@ func (c *Client) GetValuesRevision(namespace, name string, allValues bool, revis
 }
 
 // GetValuesAsUser is GetValues with K8s impersonation.
-func (c *Client) GetValuesAsUser(namespace, name string, allValues bool, user *pkgauth.User) (*HelmValues, error) {
-	return c.GetValuesRevisionAsUser(namespace, name, allValues, 0, user)
+func (c *Client) GetValuesAsUser(ctx context.Context, namespace, name string, allValues bool, user *pkgauth.User) (*HelmValues, error) {
+	return c.GetValuesRevisionAsUser(ctx, namespace, name, allValues, 0, user)
 }
 
 // GetValuesRevisionAsUser is GetValuesRevision with K8s impersonation.
-func (c *Client) GetValuesRevisionAsUser(namespace, name string, allValues bool, revision int, user *pkgauth.User) (*HelmValues, error) {
+func (c *Client) GetValuesRevisionAsUser(ctx context.Context, namespace, name string, allValues bool, revision int, user *pkgauth.User) (*HelmValues, error) {
 	if user == nil {
 		return c.GetValuesRevision(namespace, name, allValues, revision)
 	}
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -812,26 +869,26 @@ func getValuesWith(actionConfig *action.Configuration, name string, allValues bo
 
 // GetValuesDiff returns a values diff between two revisions.
 func (c *Client) GetValuesDiff(namespace, name string, revision1, revision2 int, allValues bool) (*ValuesDiff, error) {
-	return c.getValuesDiff(namespace, name, revision1, revision2, allValues, nil, false)
+	return c.getValuesDiff(context.Background(), namespace, name, revision1, revision2, allValues, nil, false)
 }
 
 // GetValuesDiffAsUser is GetValuesDiff with K8s impersonation.
-func (c *Client) GetValuesDiffAsUser(namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User) (*ValuesDiff, error) {
-	return c.getValuesDiff(namespace, name, revision1, revision2, allValues, user, false)
+func (c *Client) GetValuesDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User) (*ValuesDiff, error) {
+	return c.getValuesDiff(ctx, namespace, name, revision1, revision2, allValues, user, false)
 }
 
 // GetValuesDiffAsUserRedacted redacts credential values in both revisions before
 // diffing for AI callers. The REST/UI diff retains the user's own values.
-func (c *Client) GetValuesDiffAsUserRedacted(namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User) (*ValuesDiff, error) {
-	return c.getValuesDiff(namespace, name, revision1, revision2, allValues, user, true)
+func (c *Client) GetValuesDiffAsUserRedacted(ctx context.Context, namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User) (*ValuesDiff, error) {
+	return c.getValuesDiff(ctx, namespace, name, revision1, revision2, allValues, user, true)
 }
 
-func (c *Client) getValuesDiff(namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User, redact bool) (*ValuesDiff, error) {
-	values1, err := c.GetValuesRevisionAsUser(namespace, name, allValues, revision1, user)
+func (c *Client) getValuesDiff(ctx context.Context, namespace, name string, revision1, revision2 int, allValues bool, user *pkgauth.User, redact bool) (*ValuesDiff, error) {
+	values1, err := c.GetValuesRevisionAsUser(ctx, namespace, name, allValues, revision1, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get values for revision %d: %w", revision1, err)
 	}
-	values2, err := c.GetValuesRevisionAsUser(namespace, name, allValues, revision2, user)
+	values2, err := c.GetValuesRevisionAsUser(ctx, namespace, name, allValues, revision2, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get values for revision %d: %w", revision2, err)
 	}
@@ -849,28 +906,28 @@ func (c *Client) getValuesDiff(namespace, name string, revision1, revision2 int,
 
 // GetManifestDiff returns the diff between two revisions
 func (c *Client) GetManifestDiff(namespace, name string, revision1, revision2 int) (*ManifestDiff, error) {
-	return c.getManifestDiff(namespace, name, revision1, revision2, nil, false)
+	return c.getManifestDiff(context.Background(), namespace, name, revision1, revision2, nil, false)
 }
 
 // GetManifestDiffAsUser is GetManifestDiff with K8s impersonation.
-func (c *Client) GetManifestDiffAsUser(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ManifestDiff, error) {
-	return c.getManifestDiff(namespace, name, revision1, revision2, user, false)
+func (c *Client) GetManifestDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ManifestDiff, error) {
+	return c.getManifestDiff(ctx, namespace, name, revision1, revision2, user, false)
 }
 
 // GetManifestDiffAsUserRedacted is GetManifestDiffAsUser with Secret values
 // removed, for callers that hand the diff to an AI model. The REST/UI diff
 // stays unredacted: it is the user's own view.
-func (c *Client) GetManifestDiffAsUserRedacted(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ManifestDiff, error) {
-	return c.getManifestDiff(namespace, name, revision1, revision2, user, true)
+func (c *Client) GetManifestDiffAsUserRedacted(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ManifestDiff, error) {
+	return c.getManifestDiff(ctx, namespace, name, revision1, revision2, user, true)
 }
 
-func (c *Client) getManifestDiff(namespace, name string, revision1, revision2 int, user *pkgauth.User, redact bool) (*ManifestDiff, error) {
-	manifest1, err := c.GetManifestAsUser(namespace, name, revision1, user)
+func (c *Client) getManifestDiff(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User, redact bool) (*ManifestDiff, error) {
+	manifest1, err := c.GetManifestAsUser(ctx, namespace, name, revision1, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get manifest for revision %d: %w", revision1, err)
 	}
 
-	manifest2, err := c.GetManifestAsUser(namespace, name, revision2, user)
+	manifest2, err := c.GetManifestAsUser(ctx, namespace, name, revision2, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get manifest for revision %d: %w", revision2, err)
 	}
@@ -892,38 +949,38 @@ func (c *Client) getManifestDiff(namespace, name string, revision1, revision2 in
 
 // GetNotesDiff returns a release notes diff between two revisions.
 func (c *Client) GetNotesDiff(namespace, name string, revision1, revision2 int) (*NotesDiff, error) {
-	return c.getNotesDiff(namespace, name, revision1, revision2, nil, nil)
+	return c.getNotesDiff(context.Background(), namespace, name, revision1, revision2, nil, nil)
 }
 
 // GetNotesDiffAsUser is GetNotesDiff with K8s impersonation.
-func (c *Client) GetNotesDiffAsUser(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*NotesDiff, error) {
-	return c.getNotesDiff(namespace, name, revision1, revision2, user, nil)
+func (c *Client) GetNotesDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*NotesDiff, error) {
+	return c.getNotesDiff(ctx, namespace, name, revision1, revision2, user, nil)
 }
 
 // GetRedactedNotesDiffAsUser masks each revision before adding diff prefixes.
 // redact must mask known sensitive values from a notes string; nil is refused.
 // It receives raw values, first computed then user-supplied for each revision,
 // and must accept already-masked text. A values-read error returns no diff.
-func (c *Client) GetRedactedNotesDiffAsUser(namespace, name string, revision1, revision2 int, user *pkgauth.User, redact func(string, map[string]any) string) (*NotesDiff, error) {
+func (c *Client) GetRedactedNotesDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User, redact func(string, map[string]any) string) (*NotesDiff, error) {
 	if redact == nil {
 		return nil, fmt.Errorf("notes redactor is required")
 	}
-	return c.getNotesDiff(namespace, name, revision1, revision2, user, redact)
+	return c.getNotesDiff(ctx, namespace, name, revision1, revision2, user, redact)
 }
 
-func (c *Client) getNotesDiff(namespace, name string, revision1, revision2 int, user *pkgauth.User, redact func(string, map[string]any) string) (*NotesDiff, error) {
-	rel1, err := c.getReleaseRevisionAsUser(namespace, name, revision1, user)
+func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User, redact func(string, map[string]any) string) (*NotesDiff, error) {
+	rel1, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision1, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision1, err)
 	}
-	rel2, err := c.getReleaseRevisionAsUser(namespace, name, revision2, user)
+	rel2, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision2, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision2, err)
 	}
 	notes := []string{releaseNotes(rel1), releaseNotes(rel2)}
 	if redact != nil {
 		for i, rel := range []*release.Release{rel1, rel2} {
-			values, err := c.GetValuesRevisionAsUser(namespace, name, true, rel.Version, user)
+			values, err := c.GetValuesRevisionAsUser(ctx, namespace, name, true, rel.Version, user)
 			if err != nil {
 				return nil, fmt.Errorf("could not read revision %d values to redact notes: %w", rel.Version, err)
 			}
@@ -1059,20 +1116,20 @@ func releaseNotes(rel *release.Release) string {
 
 // GetHooksDiff returns a hook metadata diff between two revisions.
 func (c *Client) GetHooksDiff(namespace, name string, revision1, revision2 int) (*HooksDiff, error) {
-	return c.getHooksDiff(namespace, name, revision1, revision2, nil)
+	return c.getHooksDiff(context.Background(), namespace, name, revision1, revision2, nil)
 }
 
 // GetHooksDiffAsUser is GetHooksDiff with K8s impersonation.
-func (c *Client) GetHooksDiffAsUser(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*HooksDiff, error) {
-	return c.getHooksDiff(namespace, name, revision1, revision2, user)
+func (c *Client) GetHooksDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*HooksDiff, error) {
+	return c.getHooksDiff(ctx, namespace, name, revision1, revision2, user)
 }
 
-func (c *Client) getHooksDiff(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*HooksDiff, error) {
-	rel1, err := c.getReleaseRevisionAsUser(namespace, name, revision1, user)
+func (c *Client) getHooksDiff(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*HooksDiff, error) {
+	rel1, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision1, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision1, err)
 	}
-	rel2, err := c.getReleaseRevisionAsUser(namespace, name, revision2, user)
+	rel2, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision2, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision2, err)
 	}
@@ -1096,20 +1153,20 @@ func nonNilHelmHooks(hooks []HelmHook) []HelmHook {
 
 // GetResourceDiff returns added/removed rendered resources between two revisions.
 func (c *Client) GetResourceDiff(namespace, name string, revision1, revision2 int) (*ResourceDiff, error) {
-	return c.getResourceDiff(namespace, name, revision1, revision2, nil)
+	return c.getResourceDiff(context.Background(), namespace, name, revision1, revision2, nil)
 }
 
 // GetResourceDiffAsUser is GetResourceDiff with K8s impersonation.
-func (c *Client) GetResourceDiffAsUser(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ResourceDiff, error) {
-	return c.getResourceDiff(namespace, name, revision1, revision2, user)
+func (c *Client) GetResourceDiffAsUser(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ResourceDiff, error) {
+	return c.getResourceDiff(ctx, namespace, name, revision1, revision2, user)
 }
 
-func (c *Client) getResourceDiff(namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ResourceDiff, error) {
-	rel1, err := c.getReleaseRevisionAsUser(namespace, name, revision1, user)
+func (c *Client) getResourceDiff(ctx context.Context, namespace, name string, revision1, revision2 int, user *pkgauth.User) (*ResourceDiff, error) {
+	rel1, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision1, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision1, err)
 	}
-	rel2, err := c.getReleaseRevisionAsUser(namespace, name, revision2, user)
+	rel2, err := c.getReleaseRevisionAsUser(ctx, namespace, name, revision2, user)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get release revision %d: %w", revision2, err)
 	}
@@ -1142,7 +1199,7 @@ func nonNilResourceChanges(changes []ResourceChange) []ResourceChange {
 	return changes
 }
 
-func (c *Client) getReleaseRevisionAsUser(namespace, name string, revision int, user *pkgauth.User) (*release.Release, error) {
+func (c *Client) getReleaseRevisionAsUser(ctx context.Context, namespace, name string, revision int, user *pkgauth.User) (*release.Release, error) {
 	var (
 		actionConfig *action.Configuration
 		err          error
@@ -1150,7 +1207,7 @@ func (c *Client) getReleaseRevisionAsUser(namespace, name string, revision int, 
 	if user == nil {
 		actionConfig, err = c.getActionConfig(namespace)
 	} else {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	}
 	if err != nil {
 		return nil, err
@@ -1711,8 +1768,12 @@ type helmReleaseStorageSnapshot struct {
 
 // storageClient reads Helm release Secrets on the same cluster as c's action
 // configurations: the explicit rest.Config when c has one, else Radar's
-// captured connection.
+// captured connection. With Secret collection turned off it refuses Radar's
+// own identities.
 func (c *Client) storageClient(user *pkgauth.User) (kubernetes.Interface, error) {
+	if k8s.OwnSecretReadBlocked(user) {
+		return nil, k8s.ErrSecretCollectionDisabled
+	}
 	if c.restConfig == nil && user == nil {
 		if client := c.conn.ClientInterface(); client != nil {
 			return client, nil
@@ -2393,20 +2454,20 @@ func extractDependencies(rel *release.Release) []ChartDependency {
 
 // CheckForUpgrade checks if a newer version of the chart is available in configured repos
 func (c *Client) CheckForUpgrade(namespace, name string) (*UpgradeInfo, error) {
-	return c.checkForUpgrade(namespace, name, nil)
+	return c.checkForUpgrade(context.Background(), namespace, name, nil)
 }
 
 // CheckForUpgradeAsUser is CheckForUpgrade with K8s impersonation on the
 // release read.
-func (c *Client) CheckForUpgradeAsUser(namespace, name string, user *pkgauth.User) (*UpgradeInfo, error) {
-	return c.checkForUpgrade(namespace, name, user)
+func (c *Client) CheckForUpgradeAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) (*UpgradeInfo, error) {
+	return c.checkForUpgrade(ctx, namespace, name, user)
 }
 
-func (c *Client) checkForUpgrade(namespace, name string, user *pkgauth.User) (*UpgradeInfo, error) {
+func (c *Client) checkForUpgrade(ctx context.Context, namespace, name string, user *pkgauth.User) (*UpgradeInfo, error) {
 	var actionConfig *action.Configuration
 	var err error
 	if user != nil {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	} else {
 		actionConfig, err = c.getActionConfig(namespace)
 	}
@@ -2442,7 +2503,7 @@ func markUpgradeSourceIssue(info *UpgradeInfo, issue UpgradeSourceIssue, message
 
 // AvailableVersions is AvailableVersionsAsUser without impersonation.
 func (c *Client) AvailableVersions(namespace, name string) ([]string, error) {
-	return c.availableVersions(namespace, name, nil)
+	return c.availableVersions(context.Background(), namespace, name, nil)
 }
 
 // AvailableVersionsAsUser returns the newest-first list of chart versions a
@@ -2451,15 +2512,15 @@ func (c *Client) AvailableVersions(namespace, name string) ([]string, error) {
 // the upgrade dialog offer a specific target version instead of only "latest".
 // Returns an empty list (not an error) when the source can't be determined; the
 // dialog then falls back to latest-only.
-func (c *Client) AvailableVersionsAsUser(namespace, name string, user *pkgauth.User) ([]string, error) {
-	return c.availableVersions(namespace, name, user)
+func (c *Client) AvailableVersionsAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) ([]string, error) {
+	return c.availableVersions(ctx, namespace, name, user)
 }
 
-func (c *Client) availableVersions(namespace, name string, user *pkgauth.User) ([]string, error) {
+func (c *Client) availableVersions(ctx context.Context, namespace, name string, user *pkgauth.User) ([]string, error) {
 	var actionConfig *action.Configuration
 	var err error
 	if user != nil {
-		actionConfig, err = c.getActionConfigForUser(namespace, user)
+		actionConfig, err = c.actionConfigForRequest(ctx, namespace, user)
 	} else {
 		actionConfig, err = c.getActionConfig(namespace)
 	}
@@ -2586,8 +2647,8 @@ func (c *Client) rollbackWith(actionConfig *action.Configuration, name string, r
 }
 
 // UninstallAsUser removes a release with K8s impersonation.
-func (c *Client) UninstallAsUser(namespace, name string, user *pkgauth.User) error {
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) UninstallAsUser(ctx context.Context, namespace, name string, user *pkgauth.User) error {
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return err
 	}
@@ -3177,10 +3238,17 @@ func (c *Client) locateChartPath(actionConfig *action.Configuration, chartURL, v
 		return c.chartPathLocator(actionConfig, chartURL, version)
 	}
 	if actionConfig == nil {
-		var err error
-		actionConfig, err = c.getActionConfig("")
-		if err != nil {
-			return "", err
+		if k8s.ForceDisableSecretCollection {
+			// Finding and downloading a chart never touches release storage,
+			// so it doesn't need the storage-backed configuration Radar can't
+			// build for itself with Secret collection off.
+			actionConfig = new(action.Configuration)
+		} else {
+			var err error
+			actionConfig, err = c.getActionConfig("")
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	locator := action.NewInstall(actionConfig)
@@ -3298,8 +3366,8 @@ func (c *Client) PreviewValuesChange(namespace, name string, newValues map[strin
 	return c.previewValuesChangeWith(actionConfig, name, newValues, targetVersion, repositoryName)
 }
 
-func (c *Client) PreviewValuesChangeAsUser(namespace, name string, newValues map[string]any, targetVersion, repositoryName string, user *pkgauth.User) (*ValuesPreviewResponse, error) {
-	actionConfig, err := c.getActionConfigForUser(namespace, user)
+func (c *Client) PreviewValuesChangeAsUser(ctx context.Context, namespace, name string, newValues map[string]any, targetVersion, repositoryName string, user *pkgauth.User) (*ValuesPreviewResponse, error) {
+	actionConfig, err := c.actionConfigForRequest(ctx, namespace, user)
 	if err != nil {
 		return nil, err
 	}

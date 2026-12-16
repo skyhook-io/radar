@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react'
+import { useCollapseToDrawer } from '../workspace/useCollapseToDrawer'
 import { useQueryClient } from '@tanstack/react-query'
 import { refetchCNPGDetail } from './refresh'
 import { useLocation, useSearchParams } from 'react-router-dom'
@@ -20,7 +21,7 @@ import { CNPG_CLUSTER_TAB_ORDER, cnpgDimensionTab } from './paths'
 import { currentPageLabel } from '../../utils/page-links'
 import { CNPGOperatorBanner } from './CNPGOperatorBanner'
 import { ScreenEmptyState } from '../workspace/layout'
-import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import { useCNPGNavigate } from './useCNPGNavigate'
 
 // Set by drill-downs; Esc then goes back to that page instead of the home view.
 interface ReturnState {
@@ -47,7 +48,8 @@ export function CNPGDetailPage({
   onOpenResource: (resource: SelectedResource) => void
 }) {
   const location = useLocation()
-  const navigate = useWorkspaceNavigate()
+  const navigate = useCNPGNavigate()
+  const collapseToDrawer = useCollapseToDrawer()
   const [searchParams, setSearchParams] = useSearchParams()
   const { connection } = useConnection()
   const queryClient = useQueryClient()
@@ -215,8 +217,9 @@ export function CNPGDetailPage({
           expanded
           onBack={() => (returnLabel ? navigate(-1) : navigate(home.path))}
           hideBackButton
+          onCollapseToDrawer={collapseToDrawer}
           titlePrefix={titlePrefix}
-          inlineBadges
+          workspaceHeader
           namespaceNote={namespaceNote}
           hideKindBadge={cnpgViewNamedForKind(target.plural)}
           onNavigateToResource={openRelated}
@@ -256,7 +259,7 @@ function NotInContext({
   homeLabel: string
   homePath: string
 }) {
-  const navigate = useWorkspaceNavigate()
+  const navigate = useCNPGNavigate()
   const { data: contexts } = useContexts()
   const { requestSwitch, confirmDialog } = useContextSwitchFlow()
   const pinned = contexts?.find((c) => c.name === pinnedContext)

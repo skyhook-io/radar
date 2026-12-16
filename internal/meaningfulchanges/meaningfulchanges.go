@@ -285,7 +285,8 @@ type Query struct {
 // Viewer gates the Pod and workload names a row carries beyond its own
 // object. Nil fields mean auth is off.
 type Viewer struct {
-	// CanReadPods gates Pod-derived names and stale-env evidence.
+	// CanReadPods gates Pod-derived names, stale-env evidence, and
+	// RunningCodeChanged rows.
 	CanReadPods func(namespace string) bool
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
@@ -293,7 +294,10 @@ type Viewer struct {
 }
 
 func (v Viewer) canReadPods(namespace string) bool {
-	return v.CanReadPods == nil || v.CanReadPods(namespace)
+	if v.CanReadPods == nil {
+		return true
+	}
+	return namespace != "" && v.CanReadPods(namespace)
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -332,7 +336,8 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 	if store == nil {
 		return RecentResult{}, timeline.StoreMissingError()
 	}
-	q = normalizeQuery(q)
+	conn := k8s.BoundOrCurrent(ctx)
+	q = normalizeQuery(conn.Discovery(), q)
 	bound := FetchBound
 	if q.Name != "" {
 		bound = NamedFetchBound
@@ -370,7 +375,7 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 		Changes:        changes,
 		OutputCapped:   capped,
 		FetchSaturated: saturated,
-		History:        historyCoverage(q.start, q.Namespaces),
+		History:        historyCoverage(conn.ResourceCache(), q.start, q.Namespaces),
 	}, nil
 }
 
@@ -378,16 +383,15 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 // namespaces. A namespace created after the boundary holds its whole history,
 // since nothing in it can predate it; an answer scoped to such namespaces is
 // complete.
-func historyCoverage(windowStart time.Time, namespaces []string) issuesapi.HistoryCoverage {
+func historyCoverage(cache *k8s.ResourceCache, windowStart time.Time, namespaces []string) issuesapi.HistoryCoverage {
 	coverage := HistoryCoverageSince(windowStart)
-	if coverage.Incomplete && namespacesCreatedAfter(namespaces, coverage.CompleteSince) {
+	if coverage.Incomplete && namespacesCreatedAfter(cache, namespaces, coverage.CompleteSince) {
 		return issuesapi.HistoryCoverage{}
 	}
 	return coverage
 }
 
-func namespacesCreatedAfter(namespaces []string, t time.Time) bool {
-	cache := k8s.GetResourceCache()
+func namespacesCreatedAfter(cache *k8s.ResourceCache, namespaces []string, t time.Time) bool {
 	if len(namespaces) == 0 || cache == nil || cache.Namespaces() == nil {
 		return false
 	}
@@ -472,7 +476,7 @@ func RecentForResource(ctx context.Context, kind, namespace, name string, since 
 func RecentForResourceDetailed(ctx context.Context, kind, namespace, name string, since time.Duration, limit, fieldLimit int, viewer Viewer) (RecentResult, error) {
 	return Recent(ctx, Query{
 		Namespaces:  []string{namespace},
-		Kinds:       []string{canonicalKind(kind)},
+		Kinds:       []string{CanonicalKind(ctx, kind)},
 		Name:        name,
 		Since:       since,
 		Limit:       limit,
@@ -521,7 +525,7 @@ func RecentForWorkloadSources(
 	q Query,
 	includeSource func(kind, name string) bool,
 ) (result RecentResult, coverageLimited bool, err error) {
-	return RecentForWorkloadSourceRefs(ctx, DirectConfigReferences(obj), kind, namespace, name, q, includeSource)
+	return RecentForWorkloadSourceRefs(ctx, DirectConfigReferences(k8s.BoundOrCurrent(ctx).ResourceCache(), obj), kind, namespace, name, q, includeSource)
 }
 
 // RecentForWorkloadSourceRefs is RecentForWorkloadSources over references the
@@ -538,11 +542,13 @@ func RecentForWorkloadSourceRefs(
 	if store == nil {
 		return RecentResult{}, false, timeline.StoreMissingError()
 	}
+	conn := k8s.BoundOrCurrent(ctx)
+	disc := conn.Discovery()
 	q.Namespaces, q.Kinds, q.Name = []string{namespace}, nil, ""
-	q = normalizeQuery(q)
+	q = normalizeQuery(disc, q)
 	var events []timeline.TimelineEvent
 	fetch := func(resourceKind, resourceName string) error {
-		canonicalResourceKind := canonicalKind(resourceKind)
+		canonicalResourceKind := canonicalKindWithDiscovery(disc, resourceKind)
 		if includeSource != nil && !includeSource(canonicalResourceKind, resourceName) {
 			coverageLimited = true
 			return nil
@@ -572,9 +578,9 @@ func RecentForWorkloadSourceRefs(
 			return RecentResult{}, coverageLimited, err
 		}
 	}
-	result.History = historyCoverage(q.start, q.Namespaces)
+	result.History = historyCoverage(conn.ResourceCache(), q.start, q.Namespaces)
 	// These are explicitly scoped sources: retain every update, as for a name query.
-	q.Kinds = []string{canonicalKind(kind)}
+	q.Kinds = []string{canonicalKindWithDiscovery(disc, kind)}
 	result.Changes, result.OutputCapped = rankedChanges(ctx, coalesceRecreatePairs(dedupeEvents(events)), q)
 	return result, coverageLimited, nil
 }
@@ -629,8 +635,8 @@ func WorkloadKind(kind string) bool { return isWorkloadKind(kind) }
 
 // DirectConfigReferences returns env and native volume references, excluding
 // image-pull and volume-driver credentials.
-func DirectConfigReferences(obj any) []configrefs.Ref {
-	spec, ok := podSpecForObject(obj)
+func DirectConfigReferences(cache *k8s.ResourceCache, obj any) []configrefs.Ref {
+	spec, ok := podSpecForObject(cache, obj)
 	if !ok {
 		return nil
 	}
@@ -664,7 +670,7 @@ func DirectConfigReferences(obj any) []configrefs.Ref {
 	return out
 }
 
-func normalizeQuery(q Query) Query {
+func normalizeQuery(disc *k8s.ResourceDiscovery, q Query) Query {
 	if q.Since <= 0 {
 		q.Since = DefaultSince
 	}
@@ -681,7 +687,7 @@ func normalizeQuery(q Query) Query {
 		q.FieldLimit = 50
 	}
 	for i, kind := range q.Kinds {
-		q.Kinds[i] = canonicalKind(kind)
+		q.Kinds[i] = canonicalKindWithDiscovery(disc, kind)
 	}
 	if q.start.IsZero() {
 		q.start = q.From
@@ -708,6 +714,10 @@ var (
 // readCandidates is queryCandidates over q's window, read in two parts when
 // q.SplitAt falls inside it. Saturation of either part is reported.
 func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
+	return readLiveCandidates(ctx, store, q, kinds, eventTypes, bound)
+}
+
+func readLiveCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
 	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
 		return queryCandidates(ctx, store, q, kinds, eventTypes, bound)
 	}
@@ -726,7 +736,8 @@ func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kin
 }
 
 func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
-	queryKinds := compactKinds(kinds)
+	conn := k8s.BoundOrCurrent(ctx)
+	queryKinds := compactKinds(conn.Discovery(), kinds)
 	includeCustom := !q.TrackedOnly && (len(q.Kinds) > 0 || q.Name != "")
 	trackedGroups := commonTrackedAPIGroups(queryKinds)
 	skipTracked := false
@@ -749,10 +760,10 @@ func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, ki
 		Until:             q.To,
 		Sources:           []timeline.EventSource{timeline.SourceInformer},
 		EventTypes:        eventTypes,
-		// Changes are root-cause evidence for the CURRENT cluster — the
+		// Changes are root-cause evidence for the request's cluster — the
 		// persistent store retains other contexts' events across switches,
 		// and serving those here hands agents phantom changes.
-		ClusterContext:   k8s.ActiveClusterContext(),
+		ClusterContext:   k8s.TimelineClusterContext(conn.ContextName()),
 		Limit:            bound + 1,
 		IncludeManaged:   false,
 		IncludeK8sEvents: false,
@@ -881,12 +892,29 @@ func eventGroupMatchesTracked(kind, apiVersion string) bool {
 }
 
 func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query) ([]issuesapi.RecentChange, bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	out := make([]issuesapi.RecentChange, 0, len(events))
+	// A running-code row holds what Pods run (digests, and commits read with
+	// registry credentials): it needs get pods, not only a read of the workload.
+	podReads := map[string]bool{}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
 		}
-		change := fromEvent(e, q.FieldLimit)
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			if k8s.RunningCodeReconstructed(e) {
+				continue
+			}
+			allowed, checked := podReads[e.Namespace]
+			if !checked {
+				allowed = q.Viewer.canReadPods(e.Namespace)
+				podReads[e.Namespace] = allowed
+			}
+			if !allowed {
+				continue
+			}
+		}
+		change := fromEvent(cache, e, q.FieldLimit)
 		if change.ChangeCategory == "" {
 			continue
 		}
@@ -935,7 +963,7 @@ type configConsumers struct {
 }
 
 func annotateConfigConsumers(ctx context.Context, changes []issuesapi.RecentChange, q Query) (map[string]configConsumers, map[string][]*corev1.Pod) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil
 	}
@@ -971,7 +999,7 @@ func configConsumerIndex(ctx context.Context, cache *k8s.ResourceCache, namespac
 		return allowed
 	}
 	add := func(namespace, kind, name string, obj any, showName bool) {
-		for _, ref := range DirectConfigReferences(obj) {
+		for _, ref := range DirectConfigReferences(cache, obj) {
 			key := resourceKey(ref.Kind, namespace, ref.Name)
 			entry := index[key]
 			entry.referenced = true
@@ -1235,7 +1263,7 @@ func RankAndCap(changes *[]issuesapi.RecentChange, limit int) {
 	}
 }
 
-func fromEvent(e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange {
+func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange {
 	category, reason := classify(e)
 	if category == "" {
 		return issuesapi.RecentChange{}
@@ -1251,7 +1279,7 @@ func fromEvent(e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange 
 		ChangeCategory: category,
 		RankReason:     reason,
 	}
-	grant := bindingGrantReason(e)
+	grant := bindingGrantReason(cache, e)
 	if grant != "" {
 		change.RankReason = grant
 	}
@@ -1306,6 +1334,11 @@ func fromEvent(e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange 
 }
 
 func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
+	// Rows rebuilt from ReplicaSet history are template history, not proof an
+	// image ran, so keep them out of ranked runtime changes and correlation.
+	if k8s.RunningCodeReconstructed(e) || k8s.RunningCodeTimeApproximate(e) {
+		return "", ""
+	}
 	if e.Source != timeline.SourceInformer {
 		return "", ""
 	}
@@ -1328,6 +1361,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	}
 	if e.Diff == nil || len(e.Diff.Fields) == 0 {
 		return "", ""
+	}
+	if e.Reason == timeline.ReasonRunningCodeChanged {
+		return issuesapi.ChangeCategoryRuntimeStatus, runningCodeRankReason
 	}
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
@@ -1386,6 +1422,11 @@ func score(c issuesapi.RecentChange) int {
 	if c.ChangeCategory == issuesapi.ChangeCategoryLifecycle && isRBACBindingKind(c.Kind) && c.RankReason != lifecycleRankReason {
 		return 100
 	}
+	// Running-code transitions report an actual container digest change rather
+	// than routine status counter churn, so rank them above generic status rows.
+	if IsRunningCodeChange(c) {
+		return 90
+	}
 	switch c.ChangeCategory {
 	case issuesapi.ChangeCategorySpecConfig:
 		return 100
@@ -1398,7 +1439,17 @@ func score(c issuesapi.RecentChange) int {
 	}
 }
 
-const generationOnlyRankReason = "generation changed; specific fields were not tracked"
+const (
+	generationOnlyRankReason = "generation changed; specific fields were not tracked"
+	runningCodeRankReason    = "running code changed"
+)
+
+// IsRunningCodeChange reports a live running-code transition. Rebuilt
+// ReplicaSet history rows are excluded during classification.
+func IsRunningCodeChange(c issuesapi.RecentChange) bool {
+	return c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus &&
+		c.RankReason == runningCodeRankReason
+}
 
 // secretRankReason states only what the row establishes: a data change when
 // keys changed, references when consumed_by names them, and stale env readers
@@ -1572,11 +1623,11 @@ func eventSummary(e timeline.TimelineEvent) string {
 	return string(e.EventType)
 }
 
-func compactKinds(kinds []string) []string {
+func compactKinds(disc *k8s.ResourceDiscovery, kinds []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(kinds))
 	for _, kind := range kinds {
-		kind = canonicalKind(kind)
+		kind = canonicalKindWithDiscovery(disc, kind)
 		if kind == "" || seen[kind] {
 			continue
 		}
@@ -1697,14 +1748,20 @@ func isWorkloadKind(kind string) bool {
 
 // CanonicalKind is the Kind a change query matches for kind: a kind, its
 // plural or a short name, as get_changes accepts them.
-func CanonicalKind(kind string) string { return canonicalKind(kind) }
+func CanonicalKind(ctx context.Context, kind string) string {
+	return canonicalKindWithDiscovery(k8s.BoundOrCurrent(ctx).Discovery(), kind)
+}
 
 func canonicalKind(kind string) string {
+	return canonicalKindWithDiscovery(nil, kind)
+}
+
+func canonicalKindWithDiscovery(d *k8s.ResourceDiscovery, kind string) string {
 	// Discovery is the authority: lowercase-keyed by kind AND plural, yields
 	// the exact PascalCase Kind for everything on the cluster, CRDs included.
 	// The static table below only covers the window before discovery exists
 	// (cold start, context switch) and kinds not installed on this cluster.
-	if d := k8s.GetResourceDiscovery(); d != nil {
+	if d != nil {
 		if res, ok := d.GetResource(strings.TrimSpace(kind)); ok && res.Kind != "" {
 			return res.Kind
 		}
@@ -1807,7 +1864,7 @@ func canonicalKind(kind string) string {
 	}
 }
 
-func podSpecForObject(obj any) (corev1.PodSpec, bool) {
+func podSpecForObject(cache *k8s.ResourceCache, obj any) (corev1.PodSpec, bool) {
 	switch o := obj.(type) {
 	case *corev1.Pod:
 		return o.Spec, true
@@ -1830,7 +1887,7 @@ func podSpecForObject(obj any) (corev1.PodSpec, bool) {
 					return spec, true
 				}
 			}
-			return rolloutWorkloadRefPodSpec(o)
+			return rolloutWorkloadRefPodSpec(cache, o)
 		}
 	}
 	return corev1.PodSpec{}, false
@@ -1838,9 +1895,8 @@ func podSpecForObject(obj any) (corev1.PodSpec, bool) {
 
 // rolloutWorkloadRefPodSpec reads the pod template of the Deployment or
 // ReplicaSet a Rollout's spec.workloadRef names, from the informer cache.
-func rolloutWorkloadRefPodSpec(rollout *unstructured.Unstructured) (corev1.PodSpec, bool) {
+func rolloutWorkloadRefPodSpec(cache *k8s.ResourceCache, rollout *unstructured.Unstructured) (corev1.PodSpec, bool) {
 	target, err := rollouts.ResolveTemplateTarget(rollout)
-	cache := k8s.GetResourceCache()
 	if err != nil || target.GVR == rollouts.GVR || cache == nil {
 		return corev1.PodSpec{}, false
 	}
@@ -1889,8 +1945,8 @@ func RolloutTemplateSource(obj any) (group, kind string, ok bool) {
 
 // ConfigReferencesKnown reports whether obj's pod template could be read, so
 // its referenced ConfigMaps and Secrets are known.
-func ConfigReferencesKnown(obj any) bool {
-	_, ok := podSpecForObject(obj)
+func ConfigReferencesKnown(cache *k8s.ResourceCache, obj any) bool {
+	_, ok := podSpecForObject(cache, obj)
 	return ok
 }
 

@@ -134,22 +134,7 @@ importing integration screens.
 
 `workspaceRoutes.ts` owns route metadata (title, navigation placement, namespace
 view scope and context-switch query policy); `workspaceScreens.tsx` mounts the
-integration screen. Two more registries keep `ResourcesView` and `App.tsx` free of
-per-integration code:
-
-- `sidebarWorkspaces.ts` calls each integration's sidebar hook (a fixed list, so
-  hook order is stable) and merges their `categoryWorkspaces`. A hook lives in its
-  integration's folder, returns `undefined` when the integration isn't discovered,
-  and keeps partial and denied counts honest (a lower-bound zero is unknown, not
-  none). A count that needs an expensive read should load only while its
-  category is open; the sidebar renders on every Resources page.
-- `workspaceInvalidations.ts` maps live resource changes (by group or kind) to the
-  query keys they make stale; `App.tsx` invalidates each due key once per fast
-  batch, and only mounted queries refetch.
-
-Adding a workspace is one folder plus one line in each registry: route, screen,
-sidebar hook, invalidation entry (and the view name in `App.tsx`'s
-`ExtendedMainView`). CNPG and Logging are the worked examples. Capacity remains cluster-wide. Shared workspace notices, empty
+integration screen. Capacity remains cluster-wide. Shared workspace notices, empty
 states and table styles live in `web/src/components/workspace/`; certainty glyphs
 live in k8s-ui's `components/facts/certainty.tsx`.
 
@@ -305,7 +290,13 @@ A workspace is a set of screens for several related kinds (CloudNativePG at
 spans objects: fleet health, a chain such as Backup → ObjectStore → Cluster, or
 actions that need facts from more than one object. With fewer kinds, or no
 cross-object question, a renderer plus Issues plus the detail slots is enough.
-The batch kinds, for example, use only the detail seams.
+The batch kinds, for example, use only the detail seams. Agent Substrate
+(`/substrate`, [substrate.md](substrate.md)) is the example of a workspace whose
+main objects live outside Kubernetes. A private local Radar reads them from
+the project's API with the context's saved identity. When enabled on a managed
+installation, the same reads use `ate-client` after the signed-in caller's
+Kubernetes access proves it can mint the token. The workspace labels where
+each value came from.
 
 The pieces below are shared and should be imported, not copied. Read
 [DESIGN.md](../DESIGN.md#unknown-partial-and-denied-values) for the rules on
@@ -316,7 +307,12 @@ unknown, partial and denied values first: every piece here exists to keep them.
   `api-resources.ts`), or a top-level page when the subject is cluster-wide.
   A category workspace is listed under **Integrations**: give it a `label`
   naming the job it does (the category name, the tool, shows beneath), an
-  `icon`, and a `count` for its row that counts each problem once. A
+  `icon`, and a `count` for its row that counts each problem once. Tools
+  doing one job share a category and so one row: Agent Substrate and Agent
+  Sandbox both return a workspace for "Agents", naming themselves in `tools`
+  and their destinations' `section`; `useMergedSidebarWorkspaces`
+  (`web/src/components/workspace/sidebar.ts`) lists both tools beneath, their
+  destinations under a heading each, and adds up their counts. A
   destination that is a kind's list names that `kind`, so the kind is
   highlighted and pinned through it and not listed again under Other kinds.
   Say whether the namespace filter applies, and why.
@@ -440,6 +436,13 @@ integration contributions. A kind-list replacement uses one `table / wait / view
 decision for both fetching and rendering, keyed by exact API group and plural.
 Keep data hooks in mounted integration components and gate new contracts with
 capabilities.
+
+Two host seams need another concrete consumer before choosing a common shape:
+
+| Seam | Location | Constraint |
+|---|---|---|
+| Category-workspace counts and coverage | `ResourcesView.tsx`'s `useCNPGSidebarWorkspace` and `sidebarCategoryWorkspaces` | Reuse the sidebar props and preserve partial/denied coverage; mount data hooks in integration-owned components. |
+| Event-driven workspace invalidation | `App.tsx`'s CNPG pending flag and batched invalidation | Contribute query keys to the existing batches and connection lifetime. |
 
 Operation tracking, fixed-path proxy reads, integration-specific log streaming,
 report bundles and operator diagnosis remain integration-owned. Read CNPG's

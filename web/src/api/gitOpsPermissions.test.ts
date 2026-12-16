@@ -88,3 +88,12 @@ it.each(['buckets', 'helmcharts'])('probes %s only in its exact Flux API group',
   expect(isGitOpsActionTarget(kind, 'vendor.source.toolkit.fluxcd.io')).toBe(false)
   expect(isGitOpsActionTarget(kind, 'helm.toolkit.fluxcd.io')).toBe(false)
 })
+
+it('explains a denial by the Radar ceiling instead of listing grants', () => {
+  const reasons = gitOpsDisabledReasons('supported', { actions: {
+    sync: { allowed: false, reasonCode: 'radar_ceiling', denied: [{ ...gitRepository, verb: 'patch' }] },
+    refresh: { allowed: false, reasonCode: 'user_denied', denied: [{ ...gitRepository, verb: 'patch' }] },
+  } }, false)
+  expect(reasons.sync).toBe('Not enabled for Radar on this cluster')
+  expect(reasons.refresh).toContain('sources/repo')
+})

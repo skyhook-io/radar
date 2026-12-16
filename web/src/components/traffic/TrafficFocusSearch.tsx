@@ -106,7 +106,7 @@ export function TrafficFocusSearch({ endpoints, onFocus, isRateBased, overlayCon
       {isOpen && portalTarget && createPortal(
         <div className={clsx(overlayContainer ? 'absolute' : 'fixed', 'inset-0 z-50 flex items-start justify-center pt-[10vh]')}>
           <div className="absolute inset-0 bg-theme-base/60 backdrop-blur-sm" onClick={close} />
-          <div role="dialog" aria-label="Focus on a workload" className="relative w-full max-w-lg mx-4 bg-theme-surface border border-theme-border rounded-xl shadow-theme-lg overflow-hidden">
+          <div role="dialog" aria-label="Focus on a workload" className="relative w-full max-w-lg mx-4 bg-theme-raised border border-theme-border rounded-xl shadow-theme-lg overflow-hidden">
             <div className="flex items-center gap-3 px-4 py-3 border-b border-theme-border">
               <Crosshair className="w-5 h-5 text-theme-text-secondary" />
               <Input

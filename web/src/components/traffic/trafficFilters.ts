@@ -47,13 +47,33 @@ export function bucketsFromStatus(httpStatus: number | undefined): string[] {
  *
  * Beyla and Istio read counters out of Prometheus, so what they report per edge is
  * a per-second rate: "connections" is really requests per second, and the error
- * count is errors per second. Hubble and Caretta observe individual flows and
- * report genuine counts. The distinction changes units, labels and the sensible
- * scale of a volume filter, so it lives in one place rather than being re-derived
- * wherever it is needed.
+ * count is errors per second. Hubble observes individual flows and reports genuine
+ * counts; Caretta reports no count at all (see reportsVolumeCounts). The
+ * distinction changes units, labels and the sensible scale of a volume filter, so
+ * it lives in one place rather than being re-derived wherever it is needed.
  */
 export function isRateBasedSource(source: string | undefined): boolean {
   return source === 'istio' || source === 'beyla'
+}
+
+/** Sources that never record HTTP or DNS: they see connections only. Hubble is
+ *  not one of them, because it records HTTP whenever an L7 policy asks for it. */
+export function sourceNeverRecordsL7(source: string | undefined): boolean {
+  return source === 'calico' || source === 'caretta'
+}
+
+/** Whether any edge carries HTTP, gRPC or DNS detail. */
+export function flowsHaveL7(flows: AggregatedFlow[] | undefined): boolean {
+  return flows?.some(f => f.l7Protocol || f.topHTTPPaths || f.topDNSQueries) ?? false
+}
+
+/**
+ * Does this source report a per-edge count or rate at all? Caretta reports only the
+ * bytes moved in the window, so its edges carry a zero count that must be neither
+ * printed nor filtered on.
+ */
+export function reportsVolumeCounts(source: string | undefined): boolean {
+  return source !== 'caretta'
 }
 
 /**
@@ -479,6 +499,7 @@ export function endpointPair(flow: AggregatedFlow): TrafficEndpointPair {
     destination: ref(flow.destination),
     port: flow.port,
     ...(flow.directionUnknown && { directionUnknown: true }),
+    ...(flow.likelyOverlay && { likelyOverlay: true }),
   }
 }
 
@@ -489,6 +510,49 @@ export function endpointPair(flow: AggregatedFlow): TrafficEndpointPair {
 export function mergeRawPairs(into: GraphFlow, from: GraphFlow): void {
   const target = into.rawPairs ?? (into.rawPairs = [])
   for (const pair of from.rawPairs ?? []) target.push(pair)
+}
+
+/**
+ * Merges inbound traffic from the internet (an outside source to an inside
+ * destination) into one "Internet" source per destination and port. A source
+ * the plugin classified as a private network stays as it is: it is the
+ * cluster owner's own network (Calico's "Private network" and NetworkSets),
+ * not the internet. An unclassified source is merged, as every source's was
+ * before plugins classified any.
+ */
+export function collapseInternetFlows(flows: GraphFlow[]): GraphFlow[] {
+  const internetFlowsMap = new Map<string, GraphFlow>() // destKey -> aggregated flow
+  const nonInternetFlows: GraphFlow[] = []
+
+  for (const flow of flows) {
+    const fromInternet = isExternalKind(flow.source.kind) && flow.source.network !== 'private'
+    if (!fromInternet || isExternalKind(flow.destination.kind)) {
+      nonInternetFlows.push(flow)
+      continue
+    }
+    // Key on destination + port, and on whether the direction is known: this
+    // collapse merges genuinely different external clients, so one of them
+    // arriving unoriented must not take the arrowhead off another's traffic.
+    const orientation = flow.directionUnknown ? '|u' : '|o'
+    const destKey = flow.destination.namespace
+      ? `${flow.destination.namespace}/${flow.destination.name}:${flow.port}${orientation}`
+      : `${flow.destination.name}:${flow.port}${orientation}`
+
+    const existing = internetFlowsMap.get(destKey)
+    if (existing) {
+      mergeFlowVolume(existing, flow)
+      mergeRawPairs(existing, flow)
+      mergeEdgePortInto(existing, flow)
+    } else {
+      internetFlowsMap.set(destKey, {
+        ...flow,
+        rawPairs: [...(flow.rawPairs ?? [])],
+        source: { name: 'Internet', namespace: '', kind: 'Internet' },
+      })
+    }
+  }
+
+  return [...nonInternetFlows, ...Array.from(internetFlowsMap.values())]
 }
 
 export function groupAddonFlows(flows: GraphFlow[], isAddon: (name: string, namespace: string | undefined) => boolean): GraphFlow[] {
@@ -559,8 +623,8 @@ export function graphEndpointId(e: { namespace?: string; name: string }): string
   return e.namespace ? `${e.namespace}/${e.name}` : e.name
 }
 
-export function pairKey(source: { namespace?: string; name: string }, destination: { namespace?: string; name: string }, port: number, directionUnknown?: boolean): string {
-  return `${graphEndpointId(source)}->${graphEndpointId(destination)}:${port}${directionUnknown ? ':u' : ''}`
+export function pairKey(source: { namespace?: string; name: string }, destination: { namespace?: string; name: string }, port: number, directionUnknown?: boolean, likelyOverlay?: boolean): string {
+  return `${graphEndpointId(source)}->${graphEndpointId(destination)}:${port}${directionUnknown ? ':u' : ''}${likelyOverlay ? ':v' : ''}`
 }
 
 /**
@@ -577,12 +641,12 @@ export function selectedEdgeMatcher(
   drawn: (e: TrafficFlow['source']) => { namespace?: string; name: string },
 ): (f: TrafficFlow) => boolean {
   if (!pairs) return () => true
-  const keys = new Set(pairs.map(p => pairKey(p.source, p.destination, p.port, p.directionUnknown)))
+  const keys = new Set(pairs.map(p => pairKey(p.source, p.destination, p.port, p.directionUnknown, p.likelyOverlay)))
   const callers = responsesCallerOriented ? null : new Set(pairs.map(p => `${graphEndpointId(p.source)}->${graphEndpointId(p.destination)}`))
   return f => {
     const src = drawn(f.source)
     const dst = drawn(f.destination)
-    if (keys.has(pairKey(src, dst, f.port, f.directionUnknown))) return true
+    if (keys.has(pairKey(src, dst, f.port, f.directionUnknown, f.likelyOverlay))) return true
     // The response travels callee to caller: reversed, it is the edge's.
     return !!callers && f.l7Protocol === 'HTTP' && f.l7Type === 'RESPONSE' &&
       callers.has(`${graphEndpointId(dst)}->${graphEndpointId(src)}`)
@@ -611,14 +675,14 @@ export function selectionRawPairs(
     return selection.type === 'node'
       ? sourceId === selection.nodeId || destId === selection.nodeId
       : sourceId === selection.sourceId && destId === selection.destId &&
-        !!flow.directionUnknown === !!selection.directionUnknown
+        !!flow.directionUnknown === !!selection.directionUnknown && !!flow.likelyOverlay === !!selection.likelyOverlay
   })
   // An edge stands for its port; an edge merged from several ports shows one
   // of them and carries the rest (edgesOnPort).
   const selected = selection.type === 'node' ? touching : edgesOnPort(touching, f => f, selection.port)
   for (const flow of selected) {
     for (const pair of flow.rawPairs ?? []) {
-      pairs.set(pairKey(pair.source, pair.destination, pair.port, pair.directionUnknown), pair)
+      pairs.set(pairKey(pair.source, pair.destination, pair.port, pair.directionUnknown, pair.likelyOverlay), pair)
     }
   }
   if (pairs.size === 0) return null
@@ -855,10 +919,16 @@ export function namespaceSummaries(flows: AggregatedFlow[]): NamespaceSummary[] 
     .sort((a, b) => byProblemsThenVolume(a, b) || a.name.localeCompare(b.name))
 }
 
-/** The edges as table rows, problems first, then volume. */
+/** The edges as table rows, problems first, then volume, breaking zero-count ties by bytes. */
 export function connectionRows<T extends AggregatedFlow>(flows: T[]): T[] {
-  const keyed = flows.map(flow => ({ flow, errors: flowErrors(flow), drops: flowDrops(flow), volume: flow.connections }))
-  keyed.sort(byProblemsThenVolume)
+  const keyed = flows.map(flow => ({
+    flow,
+    errors: flowErrors(flow),
+    drops: flowDrops(flow),
+    volume: flow.connections,
+    bytes: flow.bytesSent + flow.bytesRecv,
+  }))
+  keyed.sort((a, b) => byProblemsThenVolume(a, b) || b.bytes - a.bytes)
   return keyed.map(k => k.flow)
 }
 
@@ -879,7 +949,7 @@ export function verdictChoices(seen: Iterable<string>): string[] {
  *  a transient one (or one from a Radar that sends no kind) may clear on its own;
  *  the rest are the answer, and polling them costs the source a burst of queries. */
 export function warningRetries(kind: TrafficWarningKind | undefined): boolean {
-  return kind !== 'partial' && kind !== 'incomplete' && kind !== 'cluster'
+  return kind !== 'partial' && kind !== 'incomplete' && kind !== 'cluster' && kind !== 'setup'
 }
 
 /** Title of the banner shown beside flows that carry a warning. */
@@ -890,6 +960,7 @@ export function warningBannerTitle(kind: TrafficWarningKind | undefined): string
     // for missing workloads.
     case 'partial': return 'Some values on this map are unreliable'
     case 'cluster': return "This map may include other clusters' traffic"
+    case 'setup': return 'The traffic source needs attention'
     default: return 'Some traffic may be missing from this map'
   }
 }
@@ -900,6 +971,7 @@ export function emptyWarningHeadline(kind: TrafficWarningKind | undefined): stri
     case 'partial': return 'No traffic Radar can place on the map'
     case 'incomplete': return 'No traffic seen, but some may be missing'
     case 'cluster': return 'No traffic labeled as this cluster'
+    case 'setup': return 'No traffic: the traffic source needs attention'
     default: return 'Unable to fetch traffic data'
   }
 }

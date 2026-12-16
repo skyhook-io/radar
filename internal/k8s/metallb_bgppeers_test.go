@@ -27,11 +27,11 @@ func TestMetalLBBGPPeerGVR(t *testing.T) {
 		{"bgppeers", "crd.projectcalico.org", "", false},
 		{"pods", "", "", false},
 	} {
-		gvr, ok := MetalLBBGPPeerGVR(tt.kind, tt.group)
+		gvr, ok := MetalLBBGPPeerGVR(GetResourceDiscovery(), tt.kind, tt.group)
 		if ok != tt.wantOK || gvr.Resource != tt.wantResource {
 			t.Errorf("MetalLBBGPPeerGVR(%q, %q) = %q, %v; want %q, %v", tt.kind, tt.group, gvr.Resource, ok, tt.wantResource, tt.wantOK)
 		}
-		group, resource := ExactNamespaceAccessResource(tt.kind, tt.group)
+		group, resource := ExactNamespaceAccessResource(GetResourceDiscovery(), tt.kind, tt.group)
 		if (resource != "") != tt.wantOK || tt.wantOK && group != "metallb.io" {
 			t.Errorf("ExactNamespaceAccessResource(%q, %q) = %s/%s, want exact gate %v", tt.kind, tt.group, group, resource, tt.wantOK)
 		}
@@ -45,11 +45,11 @@ func TestMetalLBBGPPeerGVRUndiscovered(t *testing.T) {
 	}
 	t.Cleanup(ResetTestDynamicState)
 	for _, kind := range []string{"bgppeers", "BGPPeer"} {
-		if gvr, ok := MetalLBBGPPeerGVR(kind, "metallb.io"); !ok || gvr.Resource != "bgppeers" {
+		if gvr, ok := MetalLBBGPPeerGVR(GetResourceDiscovery(), kind, "metallb.io"); !ok || gvr.Resource != "bgppeers" {
 			t.Errorf("%s = %q, %v; want bgppeers, true", kind, gvr.Resource, ok)
 		}
 	}
-	if _, ok := MetalLBBGPPeerGVR("bgppeers", ""); ok {
+	if _, ok := MetalLBBGPPeerGVR(GetResourceDiscovery(), "bgppeers", ""); ok {
 		t.Error("an undiscovered kind with no group resolved to MetalLB")
 	}
 }

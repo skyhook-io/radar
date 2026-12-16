@@ -51,8 +51,8 @@ func TestRayClusterPodsRequestContract(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
 	old := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(old) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(old) })
 	s := &Server{}
 	router := chi.NewRouter()
 	router.Get("/api/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
@@ -159,7 +159,7 @@ func TestProxyAuthRayClusterPodsDenied(t *testing.T) {
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 			perms.SetCanI("get", "ray.io", "rayclusters", tc.ns, tc.root)
 			perms.SetCanI("list", "", "pods", tc.ns, tc.pods)
-			env.srv.permCache.Set("alice", nil, perms)
+			env.srv.seedUserPerms("alice", nil, perms)
 			resp := env.authGet(t, "/api/workloads/rayclusters/"+tc.ns+"/cluster/pods?ownerUID=uid", "alice", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != 403 {

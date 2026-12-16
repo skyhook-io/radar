@@ -1,5 +1,6 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect } from 'react'
 import { BottomDock as K8sBottomDock, DockTab, useDock, Input } from '@skyhook-io/k8s-ui'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { TerminalTab } from './TerminalTab'
 import { LogsTab } from './LogsTab'
 import { WorkloadLogsTab } from './WorkloadLogsTab'
@@ -9,7 +10,7 @@ import { TrafficFlowListTab } from './TrafficFlowListTab'
 import { useFlowSearch } from '../traffic/TrafficFlowListContext'
 import { Search } from 'lucide-react'
 
-function renderTabContent(tab: DockTab, isActive: boolean, viewNamespaces: string[], removeTab: (id: string) => void, setTerminalContainer: (id: string, name: string) => void) {
+function renderTabContent(tab: DockTab, isActive: boolean, viewNamespaces: string[], removeTab: (id: string) => void, setTerminalContainer: (id: string, name: string) => void, trafficDisabled: boolean) {
   if (tab.type === 'terminal') {
     return (
       <TerminalTab
@@ -67,7 +68,7 @@ function renderTabContent(tab: DockTab, isActive: boolean, viewNamespaces: strin
   }
 
   if (tab.type === 'traffic-flows') {
-    return <TrafficFlowListTab />
+    return trafficDisabled ? null : <TrafficFlowListTab />
   }
 
   return null
@@ -90,16 +91,24 @@ function TrafficFlowSearchHeader() {
   )
 }
 
-function renderTabHeaderExtra(tab: DockTab) {
+function renderTabHeaderExtra(tab: DockTab, trafficDisabled: boolean) {
   if (tab.type === 'traffic-flows') {
-    return <TrafficFlowSearchHeader />
+    return trafficDisabled ? null : <TrafficFlowSearchHeader />
   }
   return null
 }
 
 export function BottomDock({ viewNamespaces }: { viewNamespaces: string[] }) {
   const { leftOffset, tabs, removeTab, setTerminalContainer } = useDock()
-  const hasTrafficFlows = tabs.some(t => t.type === 'traffic-flows')
-  const renderContent = useCallback((tab: DockTab, isActive: boolean) => renderTabContent(tab, isActive, viewNamespaces, removeTab, setTerminalContainer), [viewNamespaces, removeTab, setTerminalContainer])
-  return <K8sBottomDock renderTabContent={renderContent} renderTabHeaderExtra={renderTabHeaderExtra} leftOffset={leftOffset} defaultHeight={hasTrafficFlows ? 300 : undefined} />
+  const trafficDisabled = useIsFeatureDisabled('traffic')
+  useEffect(() => {
+    if (!trafficDisabled) return
+    for (const tab of tabs) {
+      if (tab.type === 'traffic-flows') removeTab(tab.id)
+    }
+  }, [trafficDisabled, tabs, removeTab])
+  const hasTrafficFlows = !trafficDisabled && tabs.some(t => t.type === 'traffic-flows')
+  const renderContent = useCallback((tab: DockTab, isActive: boolean) => renderTabContent(tab, isActive, viewNamespaces, removeTab, setTerminalContainer, trafficDisabled), [viewNamespaces, removeTab, setTerminalContainer, trafficDisabled])
+  const renderHeaderExtra = useCallback((tab: DockTab) => renderTabHeaderExtra(tab, trafficDisabled), [trafficDisabled])
+  return <K8sBottomDock renderTabContent={renderContent} renderTabHeaderExtra={renderHeaderExtra} leftOffset={leftOffset} defaultHeight={hasTrafficFlows ? 300 : undefined} />
 }

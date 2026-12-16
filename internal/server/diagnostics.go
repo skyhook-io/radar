@@ -9,12 +9,11 @@ import (
 	"sort"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/desktopenv"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
-	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/timeline"
-	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/perfstats"
@@ -239,21 +238,24 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		UptimeSec:    int64(uptime.Seconds()),
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	var errs []string
 	var operation context.Context
 	var metricsStore *k8s.MetricsHistoryStore
 	var cache *k8s.ResourceCache
 	var dynCache *k8s.DynamicResourceCache
-	var trafficManager *traffic.Manager
+	var integrations connectionruntime.Set
 	var status k8s.ConnectionStatus
 	stable := k8s.CaptureClusterReads(func() {
 		operation = k8s.OperationContext()
-		metricsStore = k8s.GetMetricsHistory()
-		cache = k8s.GetResourceCache()
+		metricsStore = conn.MetricsHistory()
+		cache = conn.ResourceCache()
 		status = k8s.GetConnectionStatus()
+		integrations = connectionruntime.SetFor(conn)
 		if status.State == k8s.StateConnected {
-			dynCache = k8s.GetDynamicResourceCache()
-			trafficManager = traffic.GetManager()
+			dynCache = conn.DynamicResourceCache()
+		} else {
+			integrations.Traffic = nil
 		}
 	})
 
@@ -441,7 +443,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// Prometheus
 	collectClusterSection("prometheus", func() {
-		client := prometheuspkg.GetClient()
+		client := integrations.Metrics
 		if client == nil {
 			return
 		}
@@ -459,10 +461,10 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// Traffic — only read cached state, never trigger network I/O
 	collectClusterSection("traffic", func() {
-		if trafficManager == nil {
+		if integrations.Traffic == nil {
 			return
 		}
-		name, ok := trafficManager.ActiveSourceNameIfIdle()
+		name, ok := integrations.Traffic.ActiveSourceNameIfIdle()
 		if !ok {
 			clusterErrors = append(clusterErrors, "Traffic source details are temporarily busy.")
 			return
@@ -474,8 +476,8 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// Permissions — read-only from cache, no RBAC checks
 	collectClusterSection("permissions", func() {
-		caps := k8s.GetCachedCapabilities()
-		permResult := k8s.GetCachedPermissionResult()
+		caps := conn.CachedCapabilities()
+		permResult := conn.CachedPermissionResult()
 		if caps == nil && permResult == nil {
 			return
 		}
@@ -527,7 +529,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// API Discovery — read-only stats, no refresh
 	collectClusterSection("apiDiscovery", func() {
-		discovery := k8s.GetResourceDiscovery()
+		discovery := conn.Discovery()
 		if discovery == nil {
 			return
 		}
@@ -584,7 +586,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		if s.diagConfig != nil {
 			current := *s.diagConfig
 			current.OpenCostCurrency = ""
-			collectClusterSection("OpenCost currency", func() { current.OpenCostCurrency = s.resolvedOpenCostCurrency() })
+			collectClusterSection("OpenCost currency", func() { current.OpenCostCurrency = integrations.Currency.Resolve() })
 			current.Pprof = s.pprofEnabled()
 			snap.Config = &current
 		}
@@ -607,7 +609,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if stable {
 		k8s.CaptureClusterReads(func() {
 			latest := k8s.GetConnectionStatus()
-			current = operation.Err() == nil && cache == k8s.GetResourceCache() && status.Context == latest.Context
+			current = operation.Err() == nil && k8s.IsInstalled(conn) && cache == conn.ResourceCache() && status.Context == latest.Context
 			status = latest
 		})
 	}

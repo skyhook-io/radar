@@ -88,13 +88,14 @@ func (p *CacheProvider) kueueRoots() kueueRootResolver {
 	if p == nil || p.cache == nil {
 		return nil
 	}
-	return &cacheKueueRoots{cache: p.cache}
+	return &cacheKueueRoots{conn: p.conn, cache: p.cache}
 }
 
 // cacheKueueRoots follows Workloads' controller references through Radar's
 // own view of the caches. Callers' access to the root is applied later, as
 // for every issue owner (WithReadableOwner).
 type cacheKueueRoots struct {
+	conn    *k8s.Connection
 	cache   *k8s.ResourceCache
 	session ownership.ReadSession
 	view    *ownership.View
@@ -106,7 +107,7 @@ func (r *cacheKueueRoots) chain(w *unstructured.Unstructured) []Ref {
 		return nil
 	}
 	if r.view == nil {
-		session, err := k8s.BeginOwnershipRead(r.cache)
+		session, err := k8s.BeginOwnershipReadFor(r.conn, r.cache)
 		if err != nil {
 			r.failed = true
 			return nil

@@ -1,31 +1,45 @@
-import { useMemo } from 'react'
 import type { SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import type { APIResource } from '../types'
 import { useCNPGSidebarWorkspace } from '../components/cnpg/useCNPGSidebarWorkspace'
 import { useVeleroSidebarWorkspace } from '../components/velero/useVeleroSidebarWorkspace'
+import { useSubstrateSidebarWorkspace } from '../components/substrate/useSubstrateSidebarWorkspace'
+import { useAgentSandboxSidebarWorkspace } from '../components/agentsandbox/useAgentSandboxSidebarWorkspace'
+import { useKagentSidebarWorkspace } from '../components/kagent/useKagentSidebarWorkspace'
 import { useLoggingSidebarWorkspace } from '../components/logging/useLoggingSidebarWorkspace'
+import { useMergedSidebarWorkspaces } from '../components/workspace/sidebar'
 
-export interface SidebarWorkspaceArgs {
-  apiResources: APIResource[] | undefined
-  namespaces: string[]
-  selectedKind: { group?: string } | null
-}
+type Workspaces = Record<string, SidebarCategoryWorkspace>
 
-type Workspaces = Record<string, SidebarCategoryWorkspace> | undefined
-
-export function mergeSidebarWorkspaces(parts: Workspaces[]): Workspaces {
-  const present = parts.filter((p): p is Record<string, SidebarCategoryWorkspace> => !!p)
-  return present.length ? Object.assign({}, ...present) : undefined
+/** Each integration's own options, for the view that is that integration's screen. */
+export interface IntegrationSidebarOptions {
+  cnpg?: Omit<Parameters<typeof useCNPGSidebarWorkspace>[0], 'apiResources' | 'namespaces'>
+  velero?: Omit<Parameters<typeof useVeleroSidebarWorkspace>[0], 'apiResources'>
+  substrate?: Omit<Parameters<typeof useSubstrateSidebarWorkspace>[0], 'apiResources'>
+  agentSandbox?: Omit<Parameters<typeof useAgentSandboxSidebarWorkspace>[0], 'apiResources' | 'namespaces'>
+  logging?: Omit<Parameters<typeof useLoggingSidebarWorkspace>[0], 'apiResources' | 'namespaces'>
 }
 
 /**
- * The Resources sidebar's workspace destinations, one hook per integration.
- * The list is fixed, so the hooks run in the same order on every render; each
- * returns undefined when its integration isn't discovered.
+ * Every integration's part of the Resources sidebar, merged, in the order the
+ * rows list them. Each workspace view (Resources, CloudNativePG, Velero,
+ * Agent Substrate, Agent Sandbox) renders the same sidebar, so they all call
+ * this rather than the integrations' hooks: an integration added here shows
+ * on every screen.
  */
-export function useSidebarCategoryWorkspaces({ apiResources, namespaces, selectedKind }: SidebarWorkspaceArgs): Workspaces {
-  const cnpg = useCNPGSidebarWorkspace({ apiResources, namespaces, withMetrics: selectedKind?.group === 'postgresql.cnpg.io' })
-  const velero = useVeleroSidebarWorkspace({ apiResources })
-  const logging = useLoggingSidebarWorkspace({ apiResources, namespaces, selectedKind })
-  return useMemo(() => mergeSidebarWorkspaces([cnpg, velero, logging]), [cnpg, velero, logging])
+export function useIntegrationSidebars({
+  apiResources,
+  namespaces,
+  cnpg,
+  velero,
+  substrate,
+  agentSandbox,
+  logging,
+}: { apiResources: APIResource[] | undefined; namespaces: string[] } & IntegrationSidebarOptions): Workspaces | undefined {
+  const cnpgSidebar = useCNPGSidebarWorkspace({ apiResources, namespaces, ...cnpg })
+  const veleroSidebar = useVeleroSidebarWorkspace({ apiResources, ...velero })
+  const substrateSidebar = useSubstrateSidebarWorkspace({ apiResources, ...substrate })
+  const sandboxSidebar = useAgentSandboxSidebarWorkspace({ apiResources, namespaces, ...agentSandbox })
+  const kagentSidebar = useKagentSidebarWorkspace({ apiResources, namespaces })
+  const loggingSidebar = useLoggingSidebarWorkspace({ apiResources, namespaces, ...logging })
+  return useMergedSidebarWorkspaces(cnpgSidebar, veleroSidebar, substrateSidebar, sandboxSidebar, kagentSidebar, loggingSidebar)
 }

@@ -69,7 +69,7 @@ func TestProxyAuth_MetalLBBGPPeersFollowPeerRBAC(t *testing.T) {
 				perms.SetCanI("list", metalLBBGPPeerGVR.Group, metalLBBGPPeerGVR.Resource, ns, tt.granted)
 				perms.SetCanI("get", metalLBBGPPeerGVR.Group, metalLBBGPPeerGVR.Resource, ns, tt.granted)
 			}
-			env.srv.permCache.Set("viewer", nil, perms)
+			env.srv.seedUserPerms("viewer", nil, perms)
 
 			for _, path := range []string{
 				"/api/resources/bgppeers?group=metallb.io&namespaces=metallb-system",

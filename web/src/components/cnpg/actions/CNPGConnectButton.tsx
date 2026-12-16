@@ -3,11 +3,11 @@ import { useCNPGKubectlContext } from '../useCNPGKubectlContext'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Plug, X } from 'lucide-react'
-import { CNPGConnectSection, DialogPortal, Tooltip, type ResourceRef, type NavigateToResource } from '@skyhook-io/k8s-ui'
+import { CNPGConnectSection, DialogPortal, Tooltip, objectActionClass, type ResourceRef, type NavigateToResource } from '@skyhook-io/k8s-ui'
 import { buildWorkloadPath, refToSelectedResource } from '../../../utils/navigation'
 import { useCNPGFleet } from '../useCNPGSidebarWorkspace'
 import { Notice, RefreshFailedNotice } from '../../workspace/layout'
-import { useWorkspaceNavigate } from '../../workspace/useWorkspaceNavigate'
+import { useCNPGNavigate } from '../useCNPGNavigate'
 
 // A link can ask for the dialog (the restore "Next steps") with this param;
 // the button opens it and drops the param, so closing it and following a link
@@ -81,7 +81,7 @@ export function CNPGConnectButton({
         onNavigate(refToSelectedResource(ref))
       }
     : undefined
-  const navigate = useWorkspaceNavigate()
+  const navigate = useCNPGNavigate()
   const openReachability = (svc: { namespace: string; name: string }) => {
     setOpen(false)
     navigate(buildWorkloadPath({ kind: 'services', group: '', namespace: svc.namespace, name: svc.name, tab: 'reachability' }))
@@ -93,11 +93,10 @@ export function CNPGConnectButton({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          aria-label={compact ? 'Connect' : undefined}
-          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium"
+          className={objectActionClass('open')}
         >
           <Plug className="h-3.5 w-3.5" />
-          {!compact && 'Connect'}
+          Connect
         </button>
       </Tooltip>
       <DialogPortal open={open} onClose={() => setOpen(false)} className="w-full max-w-3xl" ariaLabelledBy={titleId}>
@@ -106,7 +105,7 @@ export function CNPGConnectButton({
             <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">
               Connect to {name}
             </h3>
-            <p className="mt-0.5 text-xs text-theme-text-tertiary">From the Cluster spec · hosts resolve inside the Kubernetes cluster</p>
+            <p className="mt-0.5 text-xs text-theme-text-tertiary">Commands to copy and run yourself. Radar doesn’t open a connection.</p>
           </div>
           <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded p-1 text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary">
             <X className="h-5 w-5" />

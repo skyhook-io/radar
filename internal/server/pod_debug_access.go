@@ -17,6 +17,9 @@ type podDebugAccess struct {
 	State string `json:"state"`
 	Exec  bool   `json:"exec,omitempty"`
 	Image string `json:"image,omitempty"`
+	// ReasonCode is set when constrained impersonation, not the caller's own
+	// permissions, refused the check that decided State.
+	ReasonCode k8s.AccessReason `json:"reasonCode,omitempty"`
 }
 
 // The namespace capability cannot establish a denial for a particular Pod:
@@ -24,7 +27,7 @@ type podDebugAccess struct {
 func (s *Server) handlePodDebugAccess(w http.ResponseWriter, r *http.Request) {
 	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
 	w.Header().Set("Cache-Control", "no-store")
-	if outsideNamespacePin(ns) != nil {
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ns) != nil {
 		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
 		return
 	}
@@ -54,6 +57,9 @@ func reviewPodDebugAccess(ctx context.Context, client kubernetes.Interface, ns, 
 			}},
 		}, metav1.CreateOptions{})
 		if err != nil {
+			if reason := k8s.AccessReasonForError(err); reason == k8s.ReasonIdentityUnsupported || reason == k8s.ReasonImpersonationUnavailable {
+				return podDebugAccess{State: "unavailable", ReasonCode: reason}, nil
+			}
 			if response.Exec {
 				return podDebugAccess{State: "check_failed", Exec: true}, nil
 			}
@@ -73,6 +79,9 @@ func reviewPodDebugAccess(ctx context.Context, client kubernetes.Interface, ns, 
 		}
 		if !result.Status.Denied && result.Status.EvaluationError != "" {
 			return response, nil
+		}
+		if k8s.ReviewStatusReason(result.Status) == k8s.ReasonRadarCeiling {
+			response.ReasonCode = k8s.ReasonRadarCeiling
 		}
 		if action.subresource == "exec" {
 			response.State = "unavailable"

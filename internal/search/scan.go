@@ -78,7 +78,7 @@ func (a ScanAccess) PermitsObject(kind, group, namespace string) (permitted bool
 	if a.Selection.Namespaces != nil && !slices.Contains(a.Selection.Namespaces, namespace) {
 		return false, readreason.UserNamespaceNotVisible
 	}
-	exactGroup, exactResource := k8s.ExactNamespaceAccessResource(kind, group)
+	exactGroup, exactResource := k8s.ExactNamespaceAccessResource(a.Discovery, kind, group)
 	if exactResource == "" {
 		return true, ""
 	}
@@ -146,7 +146,7 @@ func (a ScanAccess) Resolve(refs []ObjectRef) ScanAccess {
 		if a.NamespaceCheckFailed || (a.Selection.Namespaces != nil && !slices.Contains(a.Selection.Namespaces, ref.Namespace)) {
 			continue
 		}
-		group, resource := k8s.ExactNamespaceAccessResource(ref.Kind, ref.Group)
+		group, resource := k8s.ExactNamespaceAccessResource(a.Discovery, ref.Kind, ref.Group)
 		if resource == "" || group == trivyGroup {
 			continue
 		}

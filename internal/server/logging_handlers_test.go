@@ -201,7 +201,7 @@ func TestLoggingPodShippingRequiresPodGet(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", "", "pods", "team", false)
-	env.srv.permCache.Set("alice", nil, perms)
+	env.srv.seedUserPerms("alice", nil, perms)
 	resp := env.authGet(t, "/api/logging/pods/team/app-1", "alice", "")
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
@@ -209,7 +209,7 @@ func TestLoggingPodShippingRequiresPodGet(t *testing.T) {
 	}
 	perms = &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", "", "pods", "team", true)
-	env.srv.permCache.Set("bob", nil, perms)
+	env.srv.seedUserPerms("bob", nil, perms)
 	got, _ := getLoggingPod(t, env.authGet(t, "/api/logging/pods/team/app-1", "bob", ""))
 	if !got.Shipped || flowByName(got, "optin").Name == "" {
 		t.Fatalf("a caller who can get the pod sees the flows that decide it: %+v", got)
@@ -381,7 +381,8 @@ func TestLoggingPodShippingUnreadLoggings(t *testing.T) {
 		"match":            []any{map[string]any{"select": map[string]any{"labels": map[string]any{"example.com/loki-logs": "true"}}}},
 		"globalOutputRefs": []any{"loki"},
 	}, map[string]any{"active": true})
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, optin)
+	loki := lgObj("ClusterOutput", "logging-system", "loki", map[string]any{"loki": map[string]any{}}, map[string]any{"active": true})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, optin, loki)
 	dyn.PrependReactor("list", "loggings", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "logging.banzaicloud.io", Resource: "loggings"}, "", nil)
 	})
@@ -566,7 +567,7 @@ func TestLoggingPodShippingWithholdsUnrelatedRoutes(t *testing.T) {
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 		perms.SetCanI("get", "", "pods", "team", true)
 		perms.SetCanI("list", logging.Group, "clusterflows", "logging-system", c.canList)
-		env.srv.permCache.Set(c.user, nil, perms)
+		env.srv.seedUserPerms(c.user, nil, perms)
 		got, raw := getLoggingPod(t, env.authGet(t, "/api/logging/pods/team/app-1", c.user, ""))
 		if len(got.Routes) != 1 || got.Routes[0].Name != "near" || !slices.Contains(got.Routes[0].Unmet, c.unmetHas) {
 			t.Fatalf("%s: routes = %+v", c.user, got.Routes)

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -313,14 +315,22 @@ func watchPostgresOutage(pg *PostgresStore, cause error, interval time.Duration,
 		defer cancel()
 		return pg.Ping(ctx)
 	}
-	if ping() == nil {
+	pingErr := ping()
+	if pingErr == nil {
 		endPostgresOutage(quit, "")
 		applyUnclearedSeen(pg)
 		return
 	}
+	// If the triggering error was a bare pooled disconnect (e.g. pgconn.ErrConnClosed
+	// in pgx v5.13+ where database/sql no longer retries onto a fresh dial), include
+	// the confirming ping error so the log still carries the actionable dial failure.
+	detail := cause
+	if errors.Is(cause, pgconn.ErrConnClosed) {
+		detail = fmt.Errorf("%w (confirming ping: %w)", cause, pingErr)
+	}
 	since := time.Now()
 	if !logIfStillWatching(pg, quit, fmt.Sprintf("[timeline] lost the connection to PostgreSQL (%s); the timeline is not recording changes, and the rest of Radar is unaffected. Checking again in %s, and until it answers: %v",
-		pg.target, interval, cause)) {
+		pg.target, interval, detail)) {
 		return
 	}
 	for {

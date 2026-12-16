@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Boxes } from 'lucide-react';
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse';
 import type { AppRow } from '../../utils/applications';
 import { ISSUE_SEVERITY_TEXT_CLASS, issueTitle } from './severity';
+import { ISSUE_SEVERITY_RANK, isIssueSeverity, type IssueSeverity } from './types';
 
 export const AppIssuePanelContext = createContext(false);
 
@@ -94,7 +95,7 @@ function IssueContent<T>({ panel, issue, renderIssue }: {
   return <AppIssuePanelContext.Provider value={panel}>{renderIssue(issue)}</AppIssuePanelContext.Provider>;
 }
 
-export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderIssue, renderAppLink, applicationOverview = false, listRef, onCollapse }: {
+export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderIssue, renderAppLink, applicationOverview = false, listRef, onCollapse, blockerRows = [] }: {
   layout: Layout<T>;
   applicationOverview?: boolean;
   renderAppLink?: AppIssueLinkRenderer<T>;
@@ -102,6 +103,7 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
   renderIssue: (issue: T) => ReactNode;
   listRef?: Ref<HTMLOListElement>;
   onCollapse?: (appKey: string, hidden: readonly T[]) => void;
+  blockerRows?: readonly { id: string; severity: IssueSeverity; content: ReactNode }[];
 }) {
   const id = useId();
   const focusAfterToggle = useRef<string | null>(null);
@@ -114,7 +116,17 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
     target?.scrollIntoView?.({ block: 'nearest' });
   });
   const rows: ReactNode[] = [];
+  const blockers = [...blockerRows].sort((a, b) => ISSUE_SEVERITY_RANK[b.severity] - ISSUE_SEVERITY_RANK[a.severity]);
+  const appendBlocker = ({ id, content }: (typeof blockers)[number]) => {
+    rows.push(<li key={`blocker:${id}`} className="mb-2">{content}</li>);
+  };
+  let blockerIndex = 0;
   for (const { app, issues, preview, overflow, open } of layout.groups) {
+    const severity = issues[0].severity;
+    const rank = ISSUE_SEVERITY_RANK[isIssueSeverity(severity) ? severity : 'warning'];
+    while (blockerIndex < blockers.length && ISSUE_SEVERITY_RANK[blockers[blockerIndex].severity] >= rank) {
+      appendBlocker(blockers[blockerIndex++]);
+    }
     const panel = !!app && (applicationOverview || issues.length > 1);
     const headerId = panel ? disclosurePanelId('app-heading-' + id, app.key) : undefined;
     if (panel) {
@@ -180,6 +192,7 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
       </li>
     );
   }
+  for (; blockerIndex < blockers.length; blockerIndex++) appendBlocker(blockers[blockerIndex]);
   return <ol ref={listRef} className="flex flex-col">{rows}</ol>;
 }
 

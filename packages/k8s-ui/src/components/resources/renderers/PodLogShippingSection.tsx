@@ -72,7 +72,7 @@ export function PodLogShippingSection({ data, loading, error, onNavigate }: PodL
     <Section title="Log shipping" defaultExpanded={true}>
       <div className="space-y-2 text-sm">
         {data.excludeAnnotation && <AlertBanner variant="info" title={`This pod sets ${data.excludeAnnotation}`} message="Fluent Bit drops the logs of a pod with this annotation while its K8S-Logging.Exclude is on, the Logging operator's default. Radar doesn't read the collector's setting." className="mb-0" />}
-        {unread.length > 0 && <AlertBanner variant="info" title={`Radar could not read ${unread.join(', ')}`} message={`Whether this pod's logs are shipped can't be told from what Radar read.${data.readErrors.some((e) => e.group === LOGGING_GROUP) ? ' In-cluster, the chart collects Logging operator kinds only with rbac.crdGroups.logging enabled.' : ''}`} className="mb-0" />}
+        {unread.length > 0 && <AlertBanner variant="info" title={`Radar could not read ${unread.join(', ')}`} message={`Whether this pod's logs are shipped can't be told from what Radar read.${data.readErrors.some((e) => e.group === LOGGING_GROUP) ? ' In-cluster, the chart collects Logging operator kinds with rbac.crdGroups.loggingOperator, and their outputs only when it grants Secrets.' : ''}`} className="mb-0" />}
         {delivering.length > 0 && (
           <div className="space-y-1">
             <div className="text-theme-text-secondary">Routed to an active output by</div>

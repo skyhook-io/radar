@@ -2,6 +2,7 @@ import type { IssueSeverity } from './types';
 import { BADGE_SEVERITY_COLORS as sev } from '../ui/Badge';
 import { NEUTRAL_CHIP_CLASS } from '../ui/CardSection';
 import {
+  TONE_COMPACT_SURFACE_CLASS,
   TONE_FILL_CLASS,
   TONE_HEADER_BAND_CLASS,
   TONE_RAIL_CLASS,
@@ -43,6 +44,7 @@ export const ISSUE_SEVERITY_RAIL_CLASS = byTone(TONE_RAIL_CLASS);
 export const ISSUE_SEVERITY_ROW_HOVER_CLASS = byTone(TONE_ROW_HOVER_CLASS);
 export const ISSUE_SEVERITY_SOLID_CLASS = byTone(TONE_SOLID_CLASS);
 export const ISSUE_SEVERITY_HEADER_BAND_CLASS = byTone(TONE_HEADER_BAND_CLASS);
+export const ISSUE_SEVERITY_COMPACT_SURFACE_CLASS = byTone(TONE_COMPACT_SURFACE_CLASS);
 
 const GROUP_CHIP_EMPHASIS_CLASS = 'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold leading-tight bg-theme-elevated text-theme-text-primary ring-1 ring-theme-border-light';
 
@@ -70,9 +72,11 @@ const CATEGORY_LABEL: Record<string, string> = {
   workload_degraded: 'Workload degraded',
   high_restart: 'High restart count',
   pod_evicted: 'Pod evicted',
+  device_unhealthy: 'Device unhealthy',
   missing_config_ref: 'Missing reference',
   pdb_blocks_evictions: 'Evictions blocked',
   secret_sync_failed: 'Secret sync failed',
+  agent_configuration: 'Agent configuration',
   service_no_endpoints: 'No endpoints',
   service_mixed_backends: 'Mixed Service backends',
   ingress_backend_missing: 'Ingress backend missing',
@@ -98,11 +102,13 @@ const CATEGORY_LABEL: Record<string, string> = {
   batch_run_stopped: 'Run stopped by Kueue',
   rollout_stalled: 'Rollout stalled',
   hpa_limited_or_failed: 'Autoscaling limited',
+  pod_resize_failed: 'Pod resize failed',
   rbac_forbidden: 'Permission denied',
   certificate_not_ready: 'Certificate not ready',
   certificate_renewal_failed: 'Certificate renewal failed',
   pod_security_violation: 'Pod Security blocked',
   node_not_ready: 'Node not ready',
+  node_fault: 'Node fault',
   node_provisioning_failed: 'Node provisioning failed',
   apiservice_unavailable: 'API extension unavailable',
   crossplane_reconcile_failed: 'Crossplane reconcile failed',
@@ -193,6 +199,22 @@ const REASON_TITLE: Record<string, string> = {
   KueueResourceUnavailable: 'Queue offers no quota for a requested resource',
   KueueNamespaceNotEligible: "Queue doesn't admit this namespace",
   KueueInvalidWorkload: "Kueue can't admit the run's spec",
+  AgentSandboxTemplateNotFound: 'Warm pool template not found',
+  AgentSandboxNotReported: 'Controller has not reported on it',
+  // kagent (pkg/kagent Reason*): each names what it means for sessions.
+  KagentNoPreparedRevision: 'No session can start',
+  KagentChangeBlocked: 'Latest change blocked',
+  KagentChangeFailed: 'Latest change failed',
+  KagentPreparationRetrying: 'Golden build failing, kagent retrying',
+  KagentPreparationFailed: 'Sandbox preparation failed',
+  KagentWorkerPoolMissing: 'WorkerPool not found',
+  KagentNotReady: 'kagent reports it not ready',
+  KagentNotReported: 'kagent has not reported on it',
+  KagentEgressNotApplied: 'Egress grants not applied',
+  KagentModelConfigRejected: 'ModelConfig not accepted',
+  KagentAPIKeySecretMissing: 'API key Secret or key missing',
+  KagentModelConfigReferenceMissing: 'ModelConfig reference missing',
+  KagentToolDiscoveryFailed: 'Tool discovery failed',
 };
 
 /** The title a reason has wherever it is shown, when its category's label would name the wrong operation. */

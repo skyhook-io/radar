@@ -159,7 +159,7 @@ func allowPipeline(namespaces []string, deny ...string) *auth.UserPermissions {
 func TestLoggingPipelineRequiresListLoggings(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, allowPipeline([]string{"team"}, "loggings@"))
+	env.srv.seedUserPerms("alice", nil, allowPipeline([]string{"team"}, "loggings@"))
 	resp := env.authGet(t, "/api/logging/pipeline", "alice", "")
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
@@ -170,7 +170,7 @@ func TestLoggingPipelineRequiresListLoggings(t *testing.T) {
 func TestLoggingPipelineWithholdsUnlistableFlows(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, allowPipeline([]string{"team", "ops"}, "clusterflows@logging-system"))
+	env.srv.seedUserPerms("bob", nil, allowPipeline([]string{"team", "ops"}, "clusterflows@logging-system"))
 	got, raw := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "bob", ""))
 	if len(got.Providers) != 1 || len(got.Providers[0].Routes) != 0 || strings.Contains(raw, "optin") {
 		t.Fatalf("routes the caller can't list leaked: %s", raw)
@@ -185,7 +185,7 @@ func TestLoggingPipelineWithholdsUnlistableFlows(t *testing.T) {
 func TestLoggingPipelinePodCountsFollowCallerNamespaces(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("carol", nil, allowPipeline([]string{"team"}))
+	env.srv.seedUserPerms("carol", nil, allowPipeline([]string{"team"}))
 	got, raw := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "carol", ""))
 	r := got.Providers[0].Routes
 	if len(r) != 1 || r[0].SelectedPods != (logPodCount{Count: 2, LowerBound: true}) || strings.Contains(raw, `"o1"`) {
@@ -227,7 +227,7 @@ func TestLoggingPipelineSharedListener(t *testing.T) {
 func TestLoggingPipelineNeedsListPods(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("dave", nil, allowPipeline([]string{"team", "ops"}, "pods@ops"))
+	env.srv.seedUserPerms("dave", nil, allowPipeline([]string{"team", "ops"}, "pods@ops"))
 	got, raw := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "dave", ""))
 	if strings.Contains(raw, `"o1"`) || !hasGap(got, "pods") {
 		t.Fatalf("pods the caller can't list leaked or went unreported: %s", raw)
@@ -241,7 +241,7 @@ func TestLoggingPipelineNeedsListPods(t *testing.T) {
 func TestLoggingPipelineUnlistableWorkloadsAreAGap(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("erin", nil, allowPipeline([]string{"team", "ops"}, "daemonsets@logging-system"))
+	env.srv.seedUserPerms("erin", nil, allowPipeline([]string{"team", "ops"}, "daemonsets@logging-system"))
 	got, raw := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "erin", ""))
 	if !hasGap(got, "daemonsets") || strings.Contains(raw, "default-fluentbit") {
 		t.Fatalf("response = %s", raw)
@@ -281,7 +281,7 @@ func mustGet(t *testing.T, url string) *http.Response {
 func TestLoggingPipelineUnreadFlowsHideOnlyTheirNamespace(t *testing.T) {
 	seedPipelineFixture(t, append(pipelinePods(), loggingRunningPod("ops", "o2", nil))...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("dave", nil, allowPipeline([]string{"team", "ops"}, "flows@ops"))
+	env.srv.seedUserPerms("dave", nil, allowPipeline([]string{"team", "ops"}, "flows@ops"))
 	got, _ := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "dave", ""))
 	if !got.Unrouted.LowerBound || got.Unrouted.Count == 0 {
 		t.Fatalf("unrouted = %+v", got.Unrouted)
@@ -298,7 +298,7 @@ func TestLoggingPipelineUnreadFlowsHideOnlyTheirNamespace(t *testing.T) {
 func TestLoggingPipelineInstanceSaysWhatItRead(t *testing.T) {
 	seedPipelineFixture(t, pipelinePods()...)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("erin", nil, allowPipeline([]string{"team"}, "daemonsets@logging-system"))
+	env.srv.seedUserPerms("erin", nil, allowPipeline([]string{"team"}, "daemonsets@logging-system"))
 	got, _ := readPipeline(t, env.authGet(t, "/api/logging/pipeline", "erin", ""))
 	in := got.Providers[0].Instances[0]
 	if !in.CollectorsUnread || in.AggregatorsUnread {

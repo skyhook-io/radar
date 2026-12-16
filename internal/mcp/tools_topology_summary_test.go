@@ -67,3 +67,20 @@ func TestBuildTopologySummaryPreservesCoverageMetadata(t *testing.T) {
 		}
 	}
 }
+
+// A suspended GitOps object reads neutral in topology; the summary still
+// names the suspension instead of listing it like a healthy one.
+func TestDescribeNodeNamesSuspension(t *testing.T) {
+	for _, tc := range []struct {
+		node topology.Node
+		want string
+	}{
+		{topology.Node{Kind: topology.KindHelmRelease, Name: "podinfo", Status: topology.StatusNeutral, Data: map[string]any{"suspended": true}}, "HelmRelease/podinfo (suspended)"},
+		{topology.Node{Kind: topology.KindApplication, Name: "child", Status: topology.StatusNeutral, Data: map[string]any{"healthStatus": "Suspended"}}, "Application/child (suspended)"},
+		{topology.Node{Kind: topology.KindHelmRelease, Name: "live", Status: topology.StatusHealthy, Data: map[string]any{}}, "HelmRelease/live"},
+	} {
+		if got := describeNode(&tc.node); got != tc.want {
+			t.Errorf("describeNode = %q, want %q", got, tc.want)
+		}
+	}
+}

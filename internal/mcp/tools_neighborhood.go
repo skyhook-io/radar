@@ -48,7 +48,8 @@ type neighborhoodSubgraphMCP struct {
 }
 
 func handleGetNeighborhood(ctx context.Context, req *mcp.CallToolRequest, input getNeighborhoodInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -64,11 +65,11 @@ func handleGetNeighborhood(ctx context.Context, req *mcp.CallToolRequest, input 
 	// get_topology output. topology.RBACTuplesForKind returns the per-variant
 	// SAR tuples — we iterate through canReadInNamespace and allow on any
 	// pass, matching the per-node gate's first-success semantics.
-	if pseudoTuples, tracked, fallthroughAllow := topology.RBACTuplesForKind(input.Kind, input.Group, pseudoKindDiscoveryLookupMCP()); tracked {
+	if pseudoTuples, tracked, fallthroughAllow := topology.RBACTuplesForKind(input.Kind, input.Group, pseudoKindDiscoveryLookupMCP(conn)); tracked {
 		if !allowPseudoKindTuplesMCP(ctx, pseudoTuples, fallthroughAllow) {
 			return nil, nil, fmt.Errorf("forbidden: %s requires explicit cluster-scoped RBAC", input.Kind)
 		}
-	} else if clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(input.Kind, input.Group); clusterScoped {
+	} else if clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(input.Kind, input.Group); clusterScoped {
 		if !canReadClusterScopedKind(ctx, gvrResource, gvrGroup, "get") {
 			return nil, nil, fmt.Errorf("forbidden: %s requires explicit cluster-scoped RBAC", input.Kind)
 		}
@@ -211,7 +212,7 @@ func canReadNeighborhoodNodeMCP(ctx context.Context, n *topology.Node) bool {
 		}
 	}
 
-	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookupMCP())
+	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookupMCP(k8s.BoundOrCurrent(ctx)))
 	switch decision {
 	case topology.NodeRBACAllow:
 		return true
@@ -235,7 +236,7 @@ func canReadNeighborhoodNodeMCP(ctx context.Context, n *topology.Node) bool {
 				group = resourceid.GroupFromAPIVersion(v)
 			}
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(string(n.Kind), group)
+		clusterScoped, gvrGroup, gvrResource := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(string(n.Kind), group)
 		if !clusterScoped {
 			return true
 		}
@@ -251,8 +252,8 @@ func canReadNeighborhoodNodeMCP(ctx context.Context, n *topology.Node) bool {
 // nil when discovery isn't initialised (test envs). See the doc on
 // topology.PseudoKindDiscoveryLookup for why this is a function rather than
 // an interface (typed-nil-into-interface gotcha).
-func pseudoKindDiscoveryLookupMCP() topology.PseudoKindDiscoveryLookup {
-	disc := k8s.GetResourceDiscovery()
+func pseudoKindDiscoveryLookupMCP(conn *k8s.Connection) topology.PseudoKindDiscoveryLookup {
+	disc := conn.Discovery()
 	if disc == nil {
 		return nil
 	}

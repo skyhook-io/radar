@@ -136,7 +136,7 @@ func TestPodTemplateCandidatesDiscloseUncachedLimitRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	omitted := []templateDifference{{path: "containers[app].resources.limits.memory", resource: corev1.ResourceMemory, resourceKind: "limits", templateMissing: true}}
-	_, coverage := NewCacheProvider().templateCandidates(templateTestPod(), omitted, podTemplateAccess{cluster: func(string, string) bool { return false }})
+	_, coverage := NewCacheProviderFor(k8s.Current()).templateCandidates(templateTestPod(), omitted, podTemplateAccess{cluster: func(string, string) bool { return false }})
 	if !strings.Contains(strings.Join(coverage, " "), "LimitRange defaults were not inspected: Radar does not cache LimitRanges") {
 		t.Fatalf("uncached LimitRanges not disclosed: %v", coverage)
 	}
@@ -202,7 +202,7 @@ func TestPodTemplateWebhookCandidatesNameEveryMatchAndListLoopbackLast(t *testin
 	pod.Namespace = "shop"
 	pod.CreationTimestamp = metav1.NewTime(created.Add(time.Hour))
 	differences := []templateDifference{{path: "containers[app].resources.limits.memory", resource: corev1.ResourceMemory, resourceKind: "limits"}}
-	candidates, coverage := NewCacheProvider().templateCandidates(pod, differences, podTemplateAccess{})
+	candidates, coverage := NewCacheProviderFor(k8s.Current()).templateCandidates(pod, differences, podTemplateAccess{})
 	var order []string
 	for _, c := range candidates {
 		order = append(order, c.ref.Name)
@@ -228,13 +228,13 @@ func TestPodTemplateWebhookCandidatesNameEveryMatchAndListLoopbackLast(t *testin
 		t.Fatalf("unexpected coverage notes: %v", coverage)
 	}
 
-	report := NewCacheProvider().templateSources(pod, &corev1.PodTemplateSpec{}, differences, podTemplateAccess{})
+	report := NewCacheProviderFor(k8s.Current()).templateSources(pod, &corev1.PodTemplateSpec{}, differences, podTemplateAccess{})
 	message := strings.Join(report.sentences, " ")
 	if !strings.Contains(message, "Also matching: MutatingWebhookConfiguration vpc-resource-mutating-webhook.") || len(report.refs) != 6 {
 		t.Fatalf("every match must be named: %s refs=%v", message, report.refs)
 	}
 
-	_, coverage = NewCacheProvider().templateCandidates(pod, differences, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" && ref.Name != "cel-policy" }})
+	_, coverage = NewCacheProviderFor(k8s.Current()).templateCandidates(pod, differences, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" && ref.Name != "cel-policy" }})
 	if !strings.Contains(strings.Join(coverage, " "), "not readable by the caller") {
 		t.Fatalf("unreadable configuration not disclosed: %v", coverage)
 	}
@@ -251,21 +251,21 @@ func TestPodTemplateWebhookCandidatesDiscloseUnreadableNamespaceLabels(t *testin
 	}
 	pod := templateTestPod()
 	pod.Namespace = "shop"
-	candidates, coverage := NewCacheProvider().templateCandidates(pod, nil, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" }})
+	candidates, coverage := NewCacheProviderFor(k8s.Current()).templateCandidates(pod, nil, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" }})
 	if len(candidates) != 0 || !strings.Contains(strings.Join(coverage, " "), "namespace labels are not readable") {
 		t.Fatalf("candidates=%v coverage=%v", candidates, coverage)
 	}
-	_, coverage = NewCacheProvider().templateCandidates(pod, nil, podTemplateAccess{cluster: func(string, string) bool { return false }})
+	_, coverage = NewCacheProviderFor(k8s.Current()).templateCandidates(pod, nil, podTemplateAccess{cluster: func(string, string) bool { return false }})
 	if strings.Join(coverage, " ") != "Mutating webhook configurations were not inspected: the caller cannot list them." {
 		t.Fatalf("coverage=%v", coverage)
 	}
 	omitted := []templateDifference{{path: "containers[app].resources.limits.memory", resource: corev1.ResourceMemory, resourceKind: "limits", templateMissing: true}, {path: "priorityClassName", templateMissing: true}}
 	pod.Spec.PriorityClassName = "batch"
-	_, coverage = NewCacheProvider().templateCandidates(pod, omitted, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "LimitRange" && ref.Kind != "PriorityClass" }})
+	_, coverage = NewCacheProviderFor(k8s.Current()).templateCandidates(pod, omitted, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "LimitRange" && ref.Kind != "PriorityClass" }})
 	if got := strings.Join(coverage, " "); !strings.Contains(got, "PriorityClasses were not inspected") {
 		t.Fatalf("unreadable PriorityClass not disclosed: %v", coverage)
 	}
-	_, coverage = NewCacheProvider().templateCandidates(pod, omitted, podTemplateAccess{})
+	_, coverage = NewCacheProviderFor(k8s.Current()).templateCandidates(pod, omitted, podTemplateAccess{})
 	if got := strings.Join(coverage, " "); !strings.Contains(got, "PriorityClasses were not inspected: Radar has not cached them.") {
 		t.Fatalf("uncached PriorityClasses not disclosed: %v", coverage)
 	}
@@ -299,7 +299,7 @@ func TestTemplateDivergenceForPodsAndWorkloads(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(dep, current, previous, oldPod, healthy, mutated, job, jobPod, sts)); err != nil {
 		t.Fatal(err)
 	}
-	p := NewCacheProvider()
+	p := NewCacheProviderFor(k8s.Current())
 
 	got := p.TemplateDivergence(dep, nil, nil, nil)
 	if got == nil || got.PodsCompared != 3 || got.PodsDiffering != 1 || got.ExamplePod != "web-new-2" || got.Baseline != "ReplicaSet web-new" {
@@ -375,7 +375,7 @@ func TestPodTemplateIssueFactNamesWebhookAfterAddOns(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(p, owner, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}})); err != nil {
 		t.Fatal(err)
 	}
-	fact := NewCacheProvider().podTemplateFact(Issue{Kind: "Pod", Namespace: "shop", Name: "web-1", Category: issuesapi.CategoryOOMKilled}, podTemplateAccess{})
+	fact := NewCacheProviderFor(k8s.Current()).podTemplateFact(Issue{Kind: "Pod", Namespace: "shop", Name: "web-1", Category: issuesapi.CategoryOOMKilled}, podTemplateAccess{})
 	if fact == nil {
 		t.Fatal("no fact")
 	}

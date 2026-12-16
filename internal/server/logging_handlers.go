@@ -109,7 +109,8 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := logShippingResponse{Providers: []string{}, Routes: []logRoute{}, ReadErrors: []logReadError{}}
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "API discovery not ready")
 		return
@@ -119,7 +120,7 @@ func (s *Server) handleLoggingPod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.Providers = append(resp.Providers, providerLoggingOperator)
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

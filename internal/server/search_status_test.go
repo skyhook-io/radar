@@ -46,7 +46,7 @@ func TestSearchStatusPreservesAuthorizedIssuesWithoutOwnership(t *testing.T) {
 			user := fmt.Sprintf("status-%v-%s", nodes, mode)
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"visible"}}
 			perms.SetCanI("list", "", "nodes", "", nodes)
-			env.srv.permCache.Set(user, nil, perms)
+			env.srv.seedUserPerms(user, nil, perms)
 			gets.Store(0)
 			resp := env.authGet(t, "/api/search?q=status-probe&include=none&context="+mode, user, "")
 			var result search.Result

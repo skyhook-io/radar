@@ -214,3 +214,4 @@ export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRend
 
 export { CRDSchemaBrowser, type CRDSchemaBrowserProps } from './CRDSchemaBrowser'
 export { LoggingRenderer, LoggingFlowRenderer, LoggingOutputRenderer, FluentbitAgentRenderer } from './LoggingRenderers'
+export { KagentAgentRenderer, type KagentAgentRendererProps, type KagentAgentRelated, type KagentRelatedRead } from './KagentAgentRenderer'

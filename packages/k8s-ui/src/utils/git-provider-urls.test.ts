@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { buildRepoBrowseUrl, buildPathBrowseUrl } from './git-provider-urls'
+import {
+  buildRepoBrowseUrl,
+  buildPathBrowseUrl,
+  buildForgeRepoBrowseUrl,
+  buildForgePathBrowseUrl,
+  buildCommitBrowseUrl,
+  formatRepoDisplayName,
+  shortCommitSha,
+} from './git-provider-urls'
 
 describe('buildRepoBrowseUrl', () => {
   // Pass-through semantics: link the user's URL exactly as configured, no rewriting.
@@ -344,5 +352,127 @@ describe('buildPathBrowseUrl - unknown / no path', () => {
     ).toBe(
       'https://dev.azure.com/myorg/MyProject/_git/myrepo?path=/src&version=GBabc1234'
     )
+  })
+})
+
+describe('buildForgeRepoBrowseUrl', () => {
+  it('builds canonical https URLs for GitHub, GitLab (including subgroups), and Bitbucket', () => {
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io/radar.git')).toBe(
+      'https://github.com/skyhook-io/radar',
+    )
+    expect(buildForgeRepoBrowseUrl('https://gitlab.com/org/sub/service/')).toBe(
+      'https://gitlab.com/org/sub/service',
+    )
+    expect(buildForgeRepoBrowseUrl('https://bitbucket.org/team/app.git')).toBe(
+      'https://bitbucket.org/team/app',
+    )
+  })
+
+  it('returns null for Azure DevOps and unknown hosts', () => {
+    expect(buildForgeRepoBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://myorg.visualstudio.com/MyProject/_git/myrepo')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://git.internal.example.com/team/proj')).toBe(null)
+  })
+
+  it('refuses SCP/SSH schemes, custom ports, GitLab dash routes, and malformed paths', () => {
+    expect(buildForgeRepoBrowseUrl('git@github.com:skyhook-io/radar.git')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('ssh://git@github.com/skyhook-io/radar.git')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('ssh://git.internal/team/service')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com:8443/skyhook-io/radar')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io/radar/extra')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://bitbucket.org/team/app/extra')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://gitlab.com/org/repo/-/tree/main/svc')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://gitlab.com/org/sub/repo/-/blob/main/README.md')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('javascript:alert(1)')).toBe(null)
+  })
+
+  it('upgrades http public-forge URLs to canonical https browse URLs', () => {
+    expect(buildForgeRepoBrowseUrl('http://github.com/Acme/API')).toBe('https://github.com/Acme/API')
+  })
+})
+
+describe('buildForgePathBrowseUrl', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+
+  it('builds path browse URLs for GitHub, GitLab (with subgroups), and Bitbucket at the revision or ref', () => {
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops.git', 'apps/payments', sha)).toBe(
+      `https://github.com/acme/gitops/tree/${sha}/apps/payments`,
+    )
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', './apps/my service/', 'feature/v2')).toBe(
+      'https://github.com/acme/gitops/tree/feature/v2/apps/my%20service',
+    )
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', 'apps/payments', '')).toBe(
+      'https://github.com/acme/gitops/tree/HEAD/apps/payments',
+    )
+    expect(buildForgePathBrowseUrl('https://gitlab.com/org/sub/fleet', './clusters/prod', sha)).toBe(
+      `https://gitlab.com/org/sub/fleet/-/tree/${sha}/clusters/prod`,
+    )
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj.git', 'deploy/prod', 'main')).toBe(
+      'https://bitbucket.org/team/proj/src/main/deploy/prod',
+    )
+  })
+
+  it('returns null for Bitbucket without an explicit ref (HEAD 404s on Bitbucket Cloud)', () => {
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj', 'deploy/prod', '')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj', 'deploy/prod', 'HEAD')).toBe(null)
+  })
+
+  it('returns null for empty/root/traversal paths, Azure DevOps, unknown hosts, SCP/SSH, custom ports, and GitLab dash routes', () => {
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '.', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', './', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '../secrets', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', 'apps/../secrets', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://git.internal.example.com/team/proj', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('git@github.com:acme/gitops.git', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com:8443/acme/gitops', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://gitlab.com/org/repo/-/tree/main', 'apps/web', 'main')).toBe(null)
+  })
+})
+
+describe('buildCommitBrowseUrl', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+
+  it('builds commit URLs for GitHub, GitLab, and Bitbucket', () => {
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', sha)).toBe(
+      `https://github.com/skyhook-io/radar/commit/${sha}`,
+    )
+    expect(buildCommitBrowseUrl('https://gitlab.com/org/sub/service', sha.toUpperCase())).toBe(
+      `https://gitlab.com/org/sub/service/-/commit/${sha}`,
+    )
+    expect(buildCommitBrowseUrl('https://bitbucket.org/team/app.git', 'deadbee')).toBe(
+      'https://bitbucket.org/team/app/commits/deadbee',
+    )
+  })
+
+  it('returns null for Azure DevOps, unknown hosts, SCP/SSH URLs, GitLab dash routes, and non-commit revisions', () => {
+    expect(buildCommitBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('https://git.internal.example.com/team/proj', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('git@github.com:skyhook-io/radar.git', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('ssh://git.internal/team/service', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('https://gitlab.com/org/repo/-/tree/main', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', 'main')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', '1.2.3')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', 'abc123')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', '')).toBe(null)
+  })
+})
+
+describe('formatRepoDisplayName & shortCommitSha', () => {
+  it('formats known forges as owner/repo, unknown http(s) hosts as host/path, and preserves ssh display URLs', () => {
+    expect(formatRepoDisplayName('https://github.com/skyhook-io/radar.git')).toBe('skyhook-io/radar')
+    expect(formatRepoDisplayName('https://gitlab.com/org/sub/service')).toBe('org/sub/service')
+    expect(formatRepoDisplayName('https://git.internal.example.com/team/proj.git')).toBe(
+      'git.internal.example.com/team/proj',
+    )
+    expect(formatRepoDisplayName('ssh://git.internal/team/service')).toBe('ssh://git.internal/team/service')
+  })
+
+  it('shortens hex commit SHAs to 7 chars while leaving non-SHA versions intact', () => {
+    expect(shortCommitSha('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678')).toBe('a1b2c3d')
+    expect(shortCommitSha('15.2.0')).toBe('15.2.0')
+    expect(shortCommitSha('v1.4.0')).toBe('v1.4.0')
   })
 })

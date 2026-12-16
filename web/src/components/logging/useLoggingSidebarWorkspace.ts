@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Workflow } from 'lucide-react'
 import { countLabel, type SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import { useLoggingPipeline } from '../../api/loggingPipeline'
-import type { SidebarWorkspaceArgs } from '../../integrations/sidebarWorkspaces'
+import type { APIResource } from '../../types'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 const LOGGING_GROUP = 'logging.banzaicloud.io'
@@ -15,10 +15,15 @@ export const LOGGING_SIDEBAR_CATEGORY = 'Logging'
  * running pod in view, so it is fetched only while a Logging kind is open
  * (as CNPG's sidebar metrics are); elsewhere the destination shows no badge.
  */
-export function useLoggingSidebarWorkspace({ apiResources, namespaces, selectedKind }: SidebarWorkspaceArgs): Record<string, SidebarCategoryWorkspace> | undefined {
+export function useLoggingSidebarWorkspace({ apiResources, namespaces, withCount }: {
+  apiResources: APIResource[] | undefined
+  namespaces: string[]
+  /** A Logging kind is open, so the unrouted count is fetched. */
+  withCount?: boolean
+}): Record<string, SidebarCategoryWorkspace> | undefined {
   const navigate = useWorkspaceNavigate()
   const available = !!apiResources?.some((r) => r.group === LOGGING_GROUP)
-  const counting = available && selectedKind?.group === LOGGING_GROUP
+  const counting = available && !!withCount
   const { data } = useLoggingPipeline(namespaces, counting)
   const unrouted = counting ? data?.unrouted : undefined
   const nsKey = namespaces.join(', ')

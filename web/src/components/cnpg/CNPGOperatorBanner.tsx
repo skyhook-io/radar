@@ -3,7 +3,7 @@ import { AlertBanner } from '@skyhook-io/k8s-ui'
 import { useCNPGOperatorStatus } from '../../api/cnpg'
 import { cnpgScreenPath } from './routes'
 import { cnpgOperatorBannerModel } from './operatorStatus'
-import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import { useCNPGNavigate } from './useCNPGNavigate'
 
 /**
  * Shown above CNPG status while the operator that watches these namespaces is
@@ -11,7 +11,7 @@ import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
  * ready counts below are then what the operator last wrote.
  */
 export function CNPGOperatorBanner({ namespaces, className }: { namespaces: string[]; className?: string }) {
-  const navigate = useWorkspaceNavigate()
+  const navigate = useCNPGNavigate()
   const q = useCNPGOperatorStatus(namespaces)
   const model = cnpgOperatorBannerModel(q.data?.namespaces, namespaces)
   if (!model) return null

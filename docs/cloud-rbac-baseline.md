@@ -48,13 +48,15 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |
 | OpenTelemetry Collector and Instrumentation | Collector configuration and instrumentation environment values can contain inline credentials. Native visibility adds no default caller grants. |
-| Logging operator kinds (Output and ClusterOutput hold the credentials) | Output specs (Loki, S3, Elasticsearch, …) can hold inline credentials and endpoints. Collection is separately opt-in; native visibility adds no default caller grants. |
+| Logging operator kinds (Output and ClusterOutput hold the credentials) | Output specs (Loki, S3, Elasticsearch, …) can hold inline credentials and endpoints. Radar collects outputs only when Secrets are granted; native visibility adds no default caller grants. |
 | Flagger Canary and MetricTemplate | Canary webhook metadata and MetricTemplate provider headers may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |
 | k3s HelmChart and HelmChartConfig | `spec.valuesContent` and `spec.set` may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |
 | system-upgrade-controller Plan | `spec.upgrade.envs` and `spec.prepare.envs` may contain inline values, and `spec.secrets` names Secrets mounted into upgrade Jobs. Collection is separately opt-in; native visibility adds no default caller grants. |
 | Secrets Store CSI SecretProviderClass | `spec.parameters` is free-form provider configuration that the driver does not constrain. SecretProviderClassPodStatus (mount state and object versions only) remains readable, so the Pod drawer still shows whether a volume mounted. |
 | External Secrets SecretStore and ClusterSecretStore | Provider authentication can contain plaintext credentials, such as Scaleway `secretKey.value`. ExternalSecret/ClusterExternalSecret remain readable; store inspection requires a separate customer grant. |
 | MetalLB BGPPeer | `spec.password` can hold the BGP session's MD5 password inline. Radar checks BGPPeers exactly, so withholding them also hides them inside Radar. IPAddressPools, L2/BGP advertisements and ConfigurationStates remain readable. |
+| kagent RemoteMCPServer and ModelConfig | `spec.headersFrom[].value` (RemoteMCPServer) and `spec.defaultHeaders` (ModelConfig; also `spec.azureOpenAI.azureAdToken` in kagent 1.0.x) hold request headers, tokens included, inline. Radar checks these kinds exactly, so withholding them also hides them inside Radar. Agents, AgentTemplates, EgressPolicies and ModelProviderConfigs (Secret references only) remain readable. |
+| kagent Harness and SandboxTemplate | `spec.env[].value` is a literal runtime environment value; kagent has no Secret reference for it yet, so it can hold a credential. Radar requires exact-kind access for both kinds, so withholding them also hides them inside Radar. |
 | KEDA TriggerAuthentication and ClusterTriggerAuthentication | `spec.hashiCorpVault.credential.token` may hold a Vault token directly. ScaledObject/ScaledJob remain readable. |
 | Kyverno UpdateRequest | Admission context may embed the actual triggering object, including a Secret. Queued-policy-work remains denied without another grant. |
 | CAPI KubeadmConfig, KubeadmConfigTemplate, KubeadmControlPlane, KubeadmControlPlaneTemplate | Bootstrap configuration can contain inline files and credentials; the renderer-only control-plane template is also withheld pending credential-field review. |
@@ -86,7 +88,9 @@ here. Other roles, vendor aggregation or custom bindings may still authorize it.
 
 | Setting | Effect on the new baseline |
 |---|---|
-| `cloud.enabled=false`, `rbac.create=false`, or `cloud.defaultRbac.create=false` | No new roles/bindings |
+| `cloud.enabled=false` | No new roles/bindings |
+| `cloud.defaultRbac.create=false` | No tier bindings. The read roles stay, bound only to `radar:system` and `radar:ai:reader`, while `cloud.systemRbac` or `cloud.aiRbac` is on, so you can bind your own groups to them |
+| `rbac.create=false` | No roles or bindings at all, for Radar or for people. The chart refuses to render it while `cloud.defaultRbac.create` or `rbac.selfUpgrade` is on, so set those to `false` too ([details](security-hardening.md)) |
 | `cloud.defaultRbac.<tier>=false` | No integration bindings for that tier |
 | `cloud.defaultRbac.integrationRead.<tier>=false` | No new integration bindings for that tier; does not remove existing add-ons |
 | `cloud.defaultRbac.clusterScopedRead.<tier>=false` | No new cluster-scoped integration binding; namespaced baseline remains |
@@ -113,9 +117,13 @@ sharing are separate concerns; this chart change does not redefine them.
 
 The chart binds each approved grant to a dedicated
 `radar:owner-access:<grant>` group. Hub forwards the active groups for an
-eligible Owner on direct cluster requests, including MCP. The agent accepts only
+eligible Owner on direct cluster requests, including MCP. Radar accepts only
 groups its Helm release approves. Kubernetes enforces the resulting resource
 permissions alongside the caller’s other bindings.
+
+The Velero switch controls backup and schedule operations plus backup data
+access when Helm explicitly approves it. Permanent backup deletion requires
+a separate Kubernetes role binding.
 
 Use the [chart guide](../deploy/helm/radar/README.md#cloud-owner-permissions)
 for the defaults, scope, opt-outs and upgrade order.

@@ -184,7 +184,7 @@ func notFoundNext(ctx context.Context, kind, namespace, name string) string {
 // kind in the same namespace, or the same kind in another namespace the
 // caller can access, each with the retry that reaches it.
 func notFoundAlternatives(ctx context.Context, kind, namespace, name string) []string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || name == "" {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestComputePodLogsWarnings_EmptyCrashLog(t *testing.T) {
 			}
 			defer k8s.ResetTestState()
 
-			warnings := computePodLogsWarnings("default", pod.Name, "app", tt.previous, tt.rawLines)
+			warnings := computePodLogsWarnings(context.Background(), "default", pod.Name, "app", tt.previous, tt.rawLines)
 			if got := warningsContain(warnings, emptyCrashLogMarker); got != tt.wantMarker {
 				t.Errorf("empty crash-log marker present = %v, want %v; warnings: %v", got, tt.wantMarker, warnings)
 			}
