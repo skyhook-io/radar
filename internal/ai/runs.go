@@ -1054,6 +1054,7 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		diag.citations = investigation.Citations{}
 		diag.evidenceScope = ""
 		diag.issuedEvidence = nil
+		diag.issuedCalls = nil
 		diag.scale = nil
 	}()
 	matches := r.runEvidenceMatchesLocked(diag)
@@ -1091,7 +1092,6 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 	// from needlessly invalidating otherwise complete evidence. Call IDs repeat
 	// across turns, so the key carries the turn.
 	type toolIdentity struct {
-		arguments string
 		name      string
 		known     bool
 		conflicts bool
@@ -1120,12 +1120,6 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			identity.known = true
 		} else if identity.name != tool {
 			identity.conflicts = true
-		}
-		if diag.scale != nil && i >= turnStart && step.Summary != "" {
-			if identity.arguments != "" && identity.arguments != step.Summary {
-				identity.conflicts = true
-			}
-			identity.arguments = step.Summary
 		}
 		toolsByStep[key] = identity
 	}
@@ -1163,7 +1157,10 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 		// A normal assessment may cite the whole run. Proving a scale needs
 		// fresh observations from this verification turn alone.
 		if current && diag.scale != nil && diag.Healthy && authenticated && step.RadarEvidence && !tool.conflicts && step.Status == "done" {
-			diag.scale.Observe(tool.name, tool.arguments, step.Result, step.EvidenceRef, candidate.valid)
+			// A CLI summary may omit or rewrite filters. Use only the private
+			// MCP request that produced this exact result.
+			call := diag.issuedCalls[step.EvidenceRef]
+			diag.scale.Observe(call.Name, call.Arguments, step.Result, step.EvidenceRef, candidate.valid && !call.IsError && call.Name == tool.name)
 		}
 		matches[step.EvidenceRef] = candidate
 	}

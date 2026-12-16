@@ -1800,7 +1800,9 @@ Local Radar and Hub both use this evidence for Findings in an issue-linked inves
 
 ### After a scale
 
-When a safeguarded local Apply confirms a single `manage_workload` scale, Radar records the UID returned by the patch, the time it received the response and the requested replica count. The automatic verification turn must cite a fresh `get_resource` identity read and a successful `wait_for` rollout for the same UID and generation. It must also cite evidence for the original symptom from current workload logs, a complete namespace issue list or a scoped Prometheus query. The agent judges whether that evidence addresses the symptom. A recent query can still include older traffic in its rate window.
+When a safeguarded local Apply confirms a single `manage_workload` scale, Radar records the UID returned by the patch, the time it received the response and the requested replica count. The automatic verification turn must cite a fresh `get_resource` identity read and a successful `wait_for` rollout for the same UID and generation. It must also cite evidence for the original symptom from current workload logs without a grep filter, a complete namespace issue list or a scoped Prometheus query. The agent judges whether that evidence addresses the symptom. A recent query can still include older traffic in its rate window.
+
+Radar checks each citation against the private MCP request and response for that turn. A rollout needs a matching numeric observed generation, including for Argo Rollouts. Every Prometheus selector must match the namespace and the workload name exactly (for example, `namespace="shop",deployment="web"`). Pod names or app labels alone cannot establish ownership. If those labels are missing, use current workload logs or the namespace issue list when relevant. After a scale to zero there may be no current pod logs.
 
 If the controller reached the requested count but the agent lacks supporting symptom evidence, Radar reports the recovery as inconclusive. Mixed writes, generic patches and uncertain outcomes keep their usual verification flow. The live issue status below remains independent.
 

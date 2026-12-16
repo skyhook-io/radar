@@ -93,6 +93,26 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 	metricArgs := `{"query":"sum(rate(requests{namespace=\"shop\",deployment=\"checkout\",code=~\"5..\"}[5m]))"}`
 	issuesArgs := `{"namespace":"shop"}`
 	logArgs := `{"name":"checkout","namespace":"shop"}`
+	t.Run("context reads preserve only consistent identity evidence", func(t *testing.T) {
+		v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5, Since: time.Unix(1779999900, 0)}
+		for _, s := range []*observation{wait, read, logs} {
+			v.Observe(s.tool, s.args, s.result, s.ref, true)
+		}
+		const args = `{"name":"checkout","namespace":"shop","kind":"Deployment","context":"none"}`
+		var body struct{ Resource json.RawMessage }
+		if err := json.Unmarshal([]byte(read.result), &body); err != nil {
+			t.Fatal(err)
+		}
+		bare := string(body.Resource)
+		v.Observe(read.tool, args, bare, "more-context", true)
+		if v.readRef != read.ref || v.readGeneration != 7 {
+			t.Fatal("context read erased or replaced the cited identity")
+		}
+		v.Observe(read.tool, args, strings.Replace(bare, `"readyReplicas":5`, `"readyReplicas":4`, 1), "regression", true)
+		if v.readRef != "" || v.readGeneration != 0 {
+			t.Fatal("readiness regression left the previous read valid")
+		}
+	})
 	for _, tc := range []struct {
 		name                           string
 		symptom                        *observation
@@ -105,6 +125,7 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 		{"absent 5xx series", step("query_prometheus", metricArgs, `{"seriesCount":0,"series":[]}`), false, false, false},
 		{"partial metrics", step("query_prometheus", metricArgs, `{"partial":true,`+zeroScaleMetric[1:]), false, false, false},
 		{"missing latest sample", step("query_prometheus", metricArgs, `{"seriesCount":1,"series":[{"dataPoints":[{"value":1},{"value":null}]}]}`), false, false, false},
+		{"success-only grep", step("get_workload_logs", `{"namespace":"shop","name":"checkout","grep":"200"}`, logs.result), false, false, false},
 		{"only pre-scale logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["2026-05-28T20:24:59Z GET / 200"]}}]}`), false, false, false},
 		{"undated logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["GET / 200"]}}]}`), false, false, false},
 		{"empty current logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":[]}}]}`), false, false, false},

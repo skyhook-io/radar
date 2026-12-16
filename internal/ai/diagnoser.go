@@ -178,6 +178,7 @@ type Diagnosis struct {
 	// issuedEvidence is a private snapshot from Radar's transport for this exact
 	// turn. It is intentionally unexported and never serialized or model-authored.
 	issuedEvidence investigationrefs.Records
+	issuedCalls    map[string]investigationrefs.Call
 	scale          *scaleverify.Check
 }
 
@@ -506,6 +507,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	path := "/mcp-apply"
 	evidenceScope := ""
 	var evidenceLease *investigationrefs.Scope
+	var issuedCalls map[string]investigationrefs.Call
 	if !req.Apply {
 		if d.evidenceRefs == nil {
 			return Diagnosis{}, errors.New("ai: investigation evidence registry not configured")
@@ -518,7 +520,10 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			evidenceScope = strings.ToLower(rand.Text())
 		}
 		var err error
-		evidenceLease, err = d.evidenceRefs.Begin(evidenceScope)
+		if req.scale != nil {
+			issuedCalls = make(map[string]investigationrefs.Call)
+		}
+		evidenceLease, err = d.evidenceRefs.BeginWithCalls(evidenceScope, issuedCalls)
 		if err != nil {
 			return Diagnosis{}, fmt.Errorf("ai: begin investigation evidence scope: %w", err)
 		}
@@ -628,6 +633,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		// MCP call from minting evidence for a completed turn. The deferred close
 		// remains as the all-earlier-exits cleanup path.
 		diag.issuedEvidence = evidenceLease.Close()
+		diag.issuedCalls = issuedCalls
 	}
 	if waitErr != nil {
 		if ctx.Err() != nil {

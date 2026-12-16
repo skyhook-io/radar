@@ -194,7 +194,11 @@ func investigationEvidenceReferenceMiddleware(refs *investigationrefs.Registry) 
 			if strings.TrimSpace(payload) == "" {
 				return result, err
 			}
-			ref, issued := refs.Issue(scope, payload)
+			var call investigationrefs.Call
+			if request, ok := req.(*mcpsdk.CallToolRequest); ok && request.Params != nil {
+				call = investigationrefs.Call{Name: request.Params.Name, Arguments: string(request.Params.Arguments), IsError: toolResult.IsError}
+			}
+			ref, issued := refs.IssueCall(scope, payload, call)
 			if !issued {
 				return result, err
 			}

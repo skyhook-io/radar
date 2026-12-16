@@ -37,8 +37,8 @@ func (v *Check) Instruction() string {
 	return fmt.Sprintf("\nThe scale requested %d replicas. Call wait_for with condition=rollout, name=%q, namespace=%q, kind=%q, group=%q, uid=%q and timeout_seconds=45. "+
 		"If still waiting, retry once within the turn budget. Then read the same target with get_resource(include=identity). Cite both results in the verdict. "+
 		"A healthy assessment also requires a separate current citation (role=symptom) that addresses the original problem. "+
-		"Use named workload logs after %s, a complete unfiltered issues list for its namespace or a Prometheus query with numeric samples and exact namespace and workload (or lowercase kind) label matchers on each selector. "+
-		"Successful lines alone cannot rule out errors in filtered logs. Use a current query without end, offset or @. The last evaluation must follow the scale. A rate window may include earlier traffic. "+
+		"Use named workload logs without grep after %s, a complete unfiltered issues list for its namespace or a Prometheus query with numeric samples and exact namespace and workload (or lowercase kind) label matchers on each selector. "+
+		"Use a current query without end, offset or @. The last evaluation must follow the scale. A rate window may include earlier traffic. "+
 		"An empty metric result is not zero. If evidence is missing, report inconclusive.",
 		v.Replicas, v.Name, v.Namespace, v.Kind, v.Group, v.UID, v.Since.UTC().Format(time.RFC3339Nano))
 }
@@ -51,7 +51,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 	}
 	var args struct {
 		Name, Kind, Namespace, UID, Group, Condition, Query, End, Include string
-		Filter, Severity, View, Blocker, After                            string
+		Filter, Severity, View, Blocker, After, Grep                      string
 		Previous                                                          bool
 	}
 	if json.Unmarshal([]byte(arguments), &args) != nil {
@@ -67,33 +67,54 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 		if !named {
 			return
 		}
-		v.readGeneration, v.readRef, v.counts = 0, "", ""
-		if !usable {
-			return
+		type workload struct {
+			Kind, APIVersion string
+			Metadata         struct {
+				Name, Namespace string
+				Generation      int64
+			}
+			Spec   struct{ Replicas *int32 }
+			Status struct{ ReadyReplicas, Replicas int32 }
 		}
+		// context=none without includes returns a bare resource. Other reads
+		// wrap it in resource and may supply a separate identity.
 		var read struct {
+			workload
+			Resource *workload
 			Identity struct {
 				Generation int64
 				UID        string
 			}
-			Resource struct {
-				Kind, APIVersion string
-				Metadata         struct{ Name, Namespace string }
-				Spec             struct{ Replicas *int32 }
-				Status           struct{ ReadyReplicas, Replicas int32 }
-			}
 		}
-		if !slices.ContainsFunc(strings.Split(args.Include, ","), func(token string) bool { return strings.TrimSpace(token) == "identity" }) ||
-			json.Unmarshal([]byte(result), &read) != nil || read.Resource.Spec.Replicas == nil ||
-			v.UID == "" || read.Identity.UID != v.UID || read.Resource.Kind != v.Kind ||
-			resourceid.GroupFromAPIVersion(read.Resource.APIVersion) != v.Group ||
-			read.Resource.Metadata.Name != v.Name || read.Resource.Metadata.Namespace != v.Namespace {
+		previousGeneration, previousRef, previousCounts := v.readGeneration, v.readRef, v.counts
+		v.readGeneration, v.readRef, v.counts = 0, "", ""
+		if !usable || json.Unmarshal([]byte(result), &read) != nil {
+			return
+		}
+		obj := read.Resource
+		if obj == nil {
+			obj = &read.workload
+		}
+		if obj.Spec.Replicas == nil || obj.Kind != v.Kind || resourceid.GroupFromAPIVersion(obj.APIVersion) != v.Group ||
+			obj.Metadata.Name != v.Name || obj.Metadata.Namespace != v.Namespace {
+			return
+		}
+		want, status := *obj.Spec.Replicas, obj.Status
+		ready := want == v.Replicas && status.Replicas == want && status.ReadyReplicas == want
+		if !slices.ContainsFunc(strings.Split(args.Include, ","), func(token string) bool { return strings.TrimSpace(token) == "identity" }) {
+			// A follow-up read for context cannot establish identity. Keep an
+			// existing receipt only if this observation still agrees with it.
+			if ready && obj.Metadata.Generation == previousGeneration && (read.Identity.UID == "" || read.Identity.UID == v.UID) {
+				v.readGeneration, v.readRef, v.counts = previousGeneration, previousRef, previousCounts
+			}
+			return
+		}
+		if read.Identity.UID != v.UID {
 			return
 		}
 		v.readRef = ref
-		want, status := *read.Resource.Spec.Replicas, read.Resource.Status
 		v.counts = fmt.Sprintf("The workload requests %d replicas. %d of %d current replicas are ready.", want, status.ReadyReplicas, status.Replicas)
-		if want == v.Replicas && status.Replicas == want && status.ReadyReplicas == want {
+		if ready {
 			v.readGeneration = read.Identity.Generation
 		}
 	case "wait_for":
@@ -164,7 +185,7 @@ func (v *Check) Observe(tool, arguments, result, ref string, usable bool) {
 					Error string
 				}
 			}
-			if args.Namespace != v.Namespace || args.Name != v.Name || args.Previous ||
+			if args.Namespace != v.Namespace || args.Name != v.Name || args.Previous || args.Grep != "" ||
 				json.Unmarshal([]byte(result), &bundle) != nil || len(bundle.Logs) == 0 {
 				return
 			}

@@ -21,6 +21,7 @@ func TestScaleAutomaticVerification(t *testing.T) {
 		{"complete", "written", "current", true},
 		{"replacement", "replacement", "current", false},
 		{"controller only", "written", "", false},
+		{"different server namespace", "written", "different", false},
 		{"unissued symptom", "written", "unissued", false},
 		{"old symptom", "written", "earlier", false},
 	} {
@@ -47,10 +48,16 @@ func TestScaleAutomaticVerification(t *testing.T) {
 			}
 			scope := verify.request.EvidenceScope
 			issued := make(investigationrefs.Records)
+			issuedCalls := make(map[string]investigationrefs.Call)
 			// A CLI can report arguments on start and omit the tool on completion.
 			emit := func(tool, args, result string) string {
 				ref := investigation.NewRef(scope)
 				issued[ref] = result
+				call := investigationrefs.Call{Name: tool, Arguments: args}
+				if tool == "issues" && tc.issueRef == "different" {
+					call.Arguments = `{"namespace":"other"}`
+				}
+				issuedCalls[ref] = call
 				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: tool, Tool: tool, Status: "running", Summary: args}})
 				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: tool, Status: "done", IsError: boolPointer(false), Result: result, EvidenceRef: ref, RadarEvidence: true}})
 				return ref
@@ -71,13 +78,13 @@ func TestScaleAutomaticVerification(t *testing.T) {
 				items += fmt.Sprintf(`,{"role":"symptom","ref":%q,"claim":"no pending pods"}`, ref)
 			}
 			diag := diagnosisFromText("```json\n" + `{"healthy":true,"summary":"Looks healthy","evidence":[` + items + `]}` + "\n```")
-			diag.evidenceScope, diag.issuedEvidence = scope, issued
+			diag.evidenceScope, diag.issuedEvidence, diag.issuedCalls = scope, issued, issuedCalls
 			verify.respond <- controlledDiagnoseResponse{diag: diag}
 			waitForRunNotInFlight(t, r)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			got := r.events[len(r.events)-1].Event.Diag
-			if got == nil || got.Healthy != tc.healthy || got.Inconclusive == tc.healthy || got.scale != nil {
+			if got == nil || got.Healthy != tc.healthy || got.Inconclusive == tc.healthy || got.scale != nil || got.issuedCalls != nil {
 				t.Fatalf("unexpected terminal verdict: %+v", got)
 			}
 			if !tc.healthy && strings.Contains(got.Summary, "Looks healthy") {
