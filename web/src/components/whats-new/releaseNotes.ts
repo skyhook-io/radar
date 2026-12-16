@@ -55,7 +55,7 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         id: 'home-capacity-and-health',
         icon: LayoutDashboard,
         title: 'A redesigned Home: capacity, workloads and issues at a glance',
-        description: 'Home is redesigned: node-pool capacity and workload health on top, open issues beside them, and problem counts that open the matching Pods.',
+        description: 'Home is redesigned: node-pool capacity and workload health on top, open issues beside the integrations, and problem counts that open each list.',
         leadDescription: 'Home has a new look, built around the cluster itself: node-pool CPU and memory and workload health come first, and a problem count opens the matching list. Open issues run down the left, integrations sit in sections on the right, and a card says all clear only when Radar could read enough to know.',
         importance: 8,
       },
@@ -63,7 +63,7 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         id: 'gpus-workspace',
         icon: Cpu,
         title: 'See who holds your GPUs and how busy they are',
-        description: 'A new workspace shows which workloads hold GPUs and which Pods wait. DCGM Exporter adds GPU activity.',
+        description: 'A new workspace shows who holds GPUs and which Pods wait; Node and workload pages add DCGM GPU activity.',
         importance: 8,
       },
       // Cards fill the grid row by row: keep each row's pair a similar height.
