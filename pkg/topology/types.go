@@ -158,6 +158,9 @@ const (
 	EdgeUses       EdgeType = "uses"
 	EdgeProtects   EdgeType = "protects"
 	EdgeConfigures EdgeType = "configures"
+	// EdgeReferences is a user-declared relationship rule's link: a field of
+	// the source names the target, with no further meaning.
+	EdgeReferences EdgeType = "references"
 )
 
 // Node represents a node in the topology graph
@@ -268,6 +271,9 @@ func (t *Topology) StripNodeIDs(deny map[string]bool) {
 		keptEdges = append(keptEdges, e)
 	}
 	t.Edges = keptEdges
+	if orphans := t.customRelationOrphans(); len(orphans) > 0 {
+		t.StripNodeIDs(orphans)
+	}
 	// Coverage metadata also contains graph references. Do not serialize names
 	// of hidden workloads through a readable clusterwide policy's Data.
 	for i := range t.Nodes {
@@ -295,6 +301,54 @@ func (t *Topology) StripNodeIDs(deny map[string]bool) {
 			delete(node.Data, "policyStatus")
 		}
 	}
+}
+
+// customRelationOrphans are nodes drawn only for user-declared rules that no
+// path of edges joins to a node drawn for its own sake. Two such nodes linked
+// to each other don't keep each other.
+func (t *Topology) customRelationOrphans() map[string]bool {
+	only := map[string]bool{}
+	for _, n := range t.Nodes {
+		if v, _ := n.Data[customRelationOnlyKey].(bool); v {
+			only[n.ID] = true
+		}
+	}
+	if len(only) == 0 {
+		return nil
+	}
+	adjacent := map[string][]string{}
+	for _, e := range t.Edges {
+		adjacent[e.Source] = append(adjacent[e.Source], e.Target)
+		adjacent[e.Target] = append(adjacent[e.Target], e.Source)
+	}
+	reached := map[string]bool{}
+	var queue []string
+	for _, n := range t.Nodes {
+		if !only[n.ID] {
+			reached[n.ID] = true
+			queue = append(queue, n.ID)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, next := range adjacent[id] {
+			if !reached[next] {
+				reached[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	var orphans map[string]bool
+	for id := range only {
+		if !reached[id] {
+			if orphans == nil {
+				orphans = map[string]bool{}
+			}
+			orphans[id] = true
+		}
+	}
+	return orphans
 }
 
 // NodeClassRBACTuples returns the distinct exact provider resources present
@@ -460,6 +514,9 @@ type ResourceRef struct {
 	// is known then, not whether the target exists or its state. Empty means
 	// no qualifier was recorded, which is not proof the target exists.
 	State string `json:"state,omitempty"`
+	// Label is the label of the relationship rule that linked this object,
+	// set only on References and Referrers.
+	Label string `json:"label,omitempty"`
 }
 
 // The values of ResourceRef.State.
@@ -532,8 +589,13 @@ type Relationships struct {
 	// a cert-manager Issuer or a KEDA TriggerAuthentication; Dependents are
 	// the reverse. A relation can fill these and ConfigRefs/Consumers at
 	// once, so clients that show both drop the overlap.
-	Dependencies    []ResourceRef `json:"dependencies,omitempty"`
-	Dependents      []ResourceRef `json:"dependents,omitempty"`
+	Dependencies []ResourceRef `json:"dependencies,omitempty"`
+	Dependents   []ResourceRef `json:"dependents,omitempty"`
+	// References are what this object names through a user-declared
+	// relationship rule, and Referrers the objects that name this one
+	// through one.
+	References      []ResourceRef `json:"references,omitempty"`
+	Referrers       []ResourceRef `json:"referencedBy,omitempty"`
 	Scalers         []ResourceRef `json:"scalers,omitempty"`         // HPA/ScaledObject/ScaledJob scaling this
 	StorageRefs     []ResourceRef `json:"storageRefs,omitempty"`     // PersistentVolumeClaims used by this workload
 	ScaleTarget     *ResourceRef  `json:"scaleTarget,omitempty"`     // For HPA/ScaledObject: what it scales

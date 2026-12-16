@@ -239,14 +239,14 @@ func buildPodQuery(namespace, podName string, category MetricCategory, filterCon
 
 	switch category {
 	case CategoryRestarts:
-		// changes() counts samples that differ from the one before, so several
-		// restarts between two scrapes read as one. buildPodSetQueryInner
-		// counts the same category with increase() instead; the two disagree
-		// and only that one is exact. The long window keeps the chart legible,
-		// since most pods never restart, and the sum across containers gives a
-		// multi-container pod one line.
+		// Read the deduplicated cumulative restart counter per container and
+		// pod UID with an explicit 5m lookback bound (so backends with
+		// step-proportional lookbacks like VictoriaMetrics stay bounded at
+		// coarse steps). The handler computes monotonic in-window deltas
+		// server-side so steady crashloops and coarse steps never lose
+		// restarts to a rolling window.
 		return fmt.Sprintf(
-			`sum by (pod,namespace) (changes(kube_pod_container_status_restarts_total{namespace='%s',pod='%s'%s}[1h]))`,
+			`max by (pod,namespace,container,uid) (last_over_time(kube_pod_container_status_restarts_total{namespace='%s',pod='%s'%s}[5m]))`,
 			ns, pod, filter.and(MetricContainerRestarts))
 	case CategoryCPU:
 		return fmt.Sprintf(

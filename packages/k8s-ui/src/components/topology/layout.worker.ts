@@ -50,6 +50,7 @@ interface ElkEdge {
   id: string
   sources: string[]
   targets: string[]
+  labels?: Array<{ text: string; width: number; height: number }>
 }
 
 interface ElkGraph {
@@ -66,6 +67,38 @@ interface ElkLayoutResult {
   width?: number
   height?: number
   children?: ElkLayoutResult[]
+  edges?: Array<{
+    id: string
+    sections?: Array<{ startPoint: { x: number; y: number }; endPoint: { x: number; y: number }; bendPoints?: Array<{ x: number; y: number }> }>
+    labels?: Array<{ x?: number; y?: number; width?: number; height?: number }>
+  }>
+}
+
+interface EdgeRouteResult {
+  id: string
+  groupId: string
+  points: Array<{ x: number; y: number }>
+  label?: { x: number; y: number }
+}
+
+// Canonical version: extractEdgeRoutes in layout.ts, kept inline here because the
+// worker is intentionally self-contained.
+function extractEdgeRoutes(groupId: string, layout: ElkLayoutResult): EdgeRouteResult[] {
+  const out: EdgeRouteResult[] = []
+  for (const e of layout.edges ?? []) {
+    const section = e.sections?.[0]
+    if (!section) continue
+    const label = e.labels?.[0]
+    out.push({
+      id: e.id,
+      groupId,
+      points: [section.startPoint, ...(section.bendPoints ?? []), section.endPoint],
+      label: label && label.x !== undefined && label.y !== undefined
+        ? { x: label.x + (label.width ?? 0) / 2, y: label.y + (label.height ?? 0) / 2 }
+        : undefined,
+    })
+  }
+  return out
 }
 
 interface GroupPadding {
@@ -105,6 +138,7 @@ interface LayoutResponse {
   groupLayouts: GroupLayoutResult[]
   ungroupedNodes: UngroupedNodeResult[]
   groupPositions: Array<[string, { x: number; y: number }]>
+  edgeRoutes: EdgeRouteResult[]
   error?: string
 }
 
@@ -116,6 +150,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
   try {
     const groupLayouts: GroupLayoutResult[] = []
     const ungroupedNodes: UngroupedNodeResult[] = []
+    const edgeRoutes: EdgeRouteResult[] = []
 
     // Map each node to its group once. Serves both the intra-group edge
     // bucketing here (filtering all edges per group would be O(groups × edges))
@@ -159,6 +194,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
         }
 
         const layoutResult = await elk.layout(groupGraph) as ElkLayoutResult
+        edgeRoutes.push(...extractEdgeRoutes(child.id, layoutResult))
 
         const finalWidth = hideGroupHeader
           ? (layoutResult.width || 300)
@@ -230,6 +266,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
     }
 
     const metaLayoutResult = await elk.layout(metaGraph) as ElkLayoutResult
+    edgeRoutes.push(...extractEdgeRoutes('meta-root', metaLayoutResult))
 
     // Build position map
     const groupPositions: Array<[string, { x: number; y: number }]> = []
@@ -243,6 +280,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
       groupLayouts,
       ungroupedNodes,
       groupPositions,
+      edgeRoutes,
     }
 
     self.postMessage(response)
@@ -254,6 +292,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
       groupLayouts: [],
       ungroupedNodes: [],
       groupPositions: [],
+      edgeRoutes: [],
       error: `Layout failed: ${errorMessage}`,
     }
     self.postMessage(response)

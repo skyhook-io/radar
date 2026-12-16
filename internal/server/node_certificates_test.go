@@ -23,10 +23,15 @@ import (
 func TestNodeCertificateResourceSurfacesAndPermissions(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	timeline.ResetStore()
-	t.Cleanup(timeline.ResetStore)
 	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		timeline.ResetStore()
+		if err := timeline.InitStore(timeline.DefaultStoreConfig()); err != nil {
+			t.Errorf("restore timeline store: %v", err)
+		}
+	})
 	timeline.SetObservationStartForTest(now.Add(-24 * time.Hour))
 	var objects []runtime.Object
 	for _, tc := range []struct {

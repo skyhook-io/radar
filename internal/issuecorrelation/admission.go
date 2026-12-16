@@ -318,7 +318,7 @@ func admissionChangeOrder(cache *k8s.ResourceCache, iss *issuesapi.Issue, ev *ad
 	// The workload object only, as in newestWorkloadChange.
 	var newestSubject *issuesapi.RecentChange
 	for i := range subject {
-		if subject[i].Kind != iss.Kind || subject[i].Name != iss.Name {
+		if subject[i].Kind != iss.Kind || subject[i].Name != iss.Name || meaningfulchanges.IsRunningCodeChange(subject[i]) {
 			continue
 		}
 		if newestSubject == nil || changeTime(subject[i]).After(changeTime(*newestSubject)) {
@@ -364,7 +364,7 @@ func admissionChangeOrder(cache *k8s.ResourceCache, iss *issuesapi.Issue, ev *ad
 func newestWorkloadChange(iss *issuesapi.Issue, subject []issuesapi.RecentChange) time.Time {
 	var newest time.Time
 	for _, c := range subject {
-		if c.Kind == iss.Kind && c.Name == iss.Name && changeTime(c).After(newest) {
+		if c.Kind == iss.Kind && c.Name == iss.Name && !meaningfulchanges.IsRunningCodeChange(c) && changeTime(c).After(newest) {
 			newest = changeTime(c)
 		}
 	}

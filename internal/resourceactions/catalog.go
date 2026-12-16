@@ -17,20 +17,23 @@ import (
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
 	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyRouting           Family = pkgactions.FamilyRouting
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
-	FamilyWorkloadImages    Family = "workload-images"
+	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
-	FamilyRolloutDelivery   Family = "rollout-delivery"
-	FamilyArgoWorkflows     Family = "argo-workflows"
+	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
+	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
-	FamilyFluxCD            Family = "fluxcd"
+	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
-	FamilyNode              Family = "node"
+	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
+	FamilySecret            Family = "secret"
 	FamilyGenericResource   Family = "generic-resource"
 	FamilyHelm              Family = "helm"
 	FamilyCAPI              Family = "capi"
@@ -56,7 +59,7 @@ const (
 	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
 	// Argo Workflows.
-	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
+	ActionWorkflowStop           ActionID = pkgactions.ActionWorkflowStop
 	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
 
 	// Argo CD Applications.
@@ -80,9 +83,9 @@ const (
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
 
 	// Node operations.
-	ActionNodeCordon       ActionID = "core/Node/cordon"
-	ActionNodeUncordon     ActionID = "core/Node/uncordon"
-	ActionNodeDrain        ActionID = "core/Node/drain"
+	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
+	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
+	ActionNodeDrain        ActionID = pkgactions.ActionNodeDrain
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"
 
@@ -91,6 +94,7 @@ const (
 	ActionPodDebug             ActionID = "core/Pod/debug"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
+	ActionSecretReveal         ActionID = "core/Secret/reveal"
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       ActionID = "core/Pod/port-forward"
 	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
@@ -199,6 +203,7 @@ func registerExistingCatalog(r *Registry) error {
 	}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
+	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -213,6 +218,8 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
+		catalogEntry(FamilyRouting, svcTarget, "route-to-deployment"),
+
 		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
@@ -225,6 +232,10 @@ func registerExistingCatalog(r *Registry) error {
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
+
+		// Kueue Workload activation (2).
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
+		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),
@@ -260,6 +271,8 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop"),
 		catalogEntry(FamilyPodEvict, podTarget, "evict"),
+
+		catalogEntry(FamilySecret, builtinTarget("Secret"), "reveal"),
 
 		// Generic Kubernetes resource mutations (4).
 		catalogEntry(FamilyGenericResource, genericTarget, "apply"),

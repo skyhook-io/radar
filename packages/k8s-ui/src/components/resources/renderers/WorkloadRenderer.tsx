@@ -1,5 +1,5 @@
 import { useState, useEffect, useId, useRef, type ReactNode } from 'react'
-import { Server, ExternalLink, Scale, Minus, Plus, Shield } from 'lucide-react'
+import { Server, ExternalLink, Scale, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
@@ -7,6 +7,7 @@ import { Section, PropertyList, Property, ConditionsSection, PodTemplateSection,
 import { DialogPortal } from '../../ui/DialogPortal'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
+import { manualScaleBlockedReason } from '../../../utils/replica-scalers'
 import type { RBACSubjectResponse, RBACPolicyRule, ResourceRef, HPADiagnosis, WorkloadPodInfo } from '../../../types'
 import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
@@ -23,8 +24,10 @@ import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
+import { ReplicaStepper } from '../../shared/ReplicaStepper'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
+import { SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { resourceKey } from '../../../utils/resource-refs'
 
 export interface ScalerDiagnosis {
@@ -41,6 +44,8 @@ interface WorkloadRendererProps {
   onViewPods?: () => void
   onScale?: (replicas: number) => Promise<void>
   isScalePending?: boolean
+  /** Why Scale is disabled when Radar itself may not scale this workload (constrained impersonation). */
+  scaleDeniedReason?: string
   resourceActionAdapter?: ResourceActionClientAdapter
   scaleBlockedBy?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -54,6 +59,8 @@ interface WorkloadRendererProps {
   rbacData?: RBACSubjectResponse | null
   rbacLoading?: boolean
   rbacError?: Error | null
+  /** A host-rendered Source section shown directly after Status (before Policy / Vulnerabilities). */
+  sourceSection?: ReactNode
   /**
    * Policy findings for this workload. Undefined means the host didn't wire the
    * fetch, so the section is omitted entirely — consumers that skip it get the
@@ -104,19 +111,16 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
     if (cond.status === 'True' && cond.type === 'ReplicaFailure' && cond.message) {
       problems.push(cond.message)
     }
-    // Show condition failures, but skip Available=False during active rollout (that's expected)
+    // Show condition failures, skipping Available=False during active rollout
+    // and StatefulSet Progressing=False with RecreateCompleted (normal completion).
     if (cond.status === 'False' && cond.message) {
       if (rolloutExplainsShortfall && cond.type === 'Available') continue
+      if (cond.type === 'Progressing' && cond.reason === 'RecreateCompleted') continue
       problems.push(`${cond.type}: ${cond.message}`)
     }
   }
 
   return problems
-}
-
-function formatScalerLabel(ref: ResourceRef): string {
-  const prefix = ref.namespace ? `${ref.namespace}/` : ''
-  return `${ref.kind} ${prefix}${ref.name}`
 }
 
 function compactHPASummary(diagnosis: HPADiagnosis): string {
@@ -139,7 +143,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, scaleDeniedReason, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -152,14 +156,15 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
   const scaleMode = resolveReviewedActionMode(resourceActionAdapter, scaleActionId)
   const scaleUnknown = scaleMode === 'unknown'
-  const hasScaleAction = scaleMode !== 'legacy' || !!onScale
-  const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
-  const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
+  // onScale's presence is the permission signal in every mode, as for the
+  // actions bar's callbacks; a reviewed scale never calls it.
+  const hasScaleAction = !!onScale
+  const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
-    : scaleUnknown
+    : scaleDeniedReason ?? (scaleUnknown
       ? (resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…")
-      : undefined
+      : undefined)
   const isScalable = isScalableKind && hasScaleAction && !scaleDisabledReason
 
   // Scale dialog state
@@ -191,7 +196,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   // (richer, with cause/action), so the workload-status problems would duplicate.
   const operationalIssuesShown = useOperationalIssuesShown()
   const rolloutActivity = getWorkloadRolloutActivity(data, kind, workloadPods)
-  const rolloutExplainsShortfall = rolloutActivity.phase === 'applying' || rolloutActivity.phase === 'progressing'
+  const isRecreate =
+    spec.updateStrategy?.type === 'Recreate' ||
+    spec.strategy?.type === 'Recreate'
+  const rolloutExplainsShortfall =
+    rolloutActivity.phase === 'applying' ||
+    rolloutActivity.phase === 'progressing' ||
+    (rolloutActivity.phase === 'waiting' && !rolloutActivity.manual && isRecreate)
   const problems = operationalIssuesShown ? [] : getWorkloadProblems(status, spec, kind, rolloutExplainsShortfall)
   const hasProblems = problems.length > 0
   const displayedActivity = scaledTo !== null && rolloutActivity.phase === 'idle'
@@ -252,52 +263,16 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   }
 
   const renderReplicaStepper = (disabled: boolean) => (
-    <>
-      <div className="flex items-center justify-center gap-4">
-        <button
-          type="button"
-          aria-label="Decrease replicas"
-          onClick={() => updateTargetReplicas(targetReplicas - 1)}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50"
-          disabled={disabled || targetReplicas <= 0}
-        >
-          <Minus className="w-5 h-5" />
-        </button>
-        <input
-          type="number"
-          min="0"
-          max="10000"
-          value={targetReplicas}
-          aria-label="Replicas"
-          disabled={disabled}
-          onChange={(e) => updateTargetReplicas(parseInt(e.target.value, 10) || 0)}
-          className="w-20 text-center text-2xl font-semibold bg-theme-elevated border border-theme-border rounded-lg py-2 text-theme-text-primary focus:outline-none focus:border-blue-500"
-          autoFocus
-        />
-        <button
-          type="button"
-          aria-label="Increase replicas"
-          onClick={() => updateTargetReplicas(targetReplicas + 1)}
-          disabled={disabled || targetReplicas >= 10000}
-          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
-      </div>
-      <div className="text-xs text-theme-text-tertiary text-center">
-        Current: {currentReplicas} replicas
-        {targetReplicas !== currentReplicas && (
-          <span className="text-theme-text-secondary">
-            {' '}→ {targetReplicas}
-          </span>
-        )}
-      </div>
-    </>
+    <ReplicaStepper value={targetReplicas} current={currentReplicas} disabled={disabled} onChange={updateTargetReplicas} />
   )
+
+  const suppressStalledNotice = operationalIssuesShown && displayedActivity.phase === 'stalled'
 
   return (
     <>
-      {(!hasProblems || displayedActivity.phase === 'stalled') && <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />}
+      {(!hasProblems || displayedActivity.phase === 'stalled') && !suppressStalledNotice && (
+        <WorkloadRolloutNotice activity={displayedActivity} className="mb-4" />
+      )}
 
       {/* Problems alert - shown at top when there are real issues */}
       {hasProblems && (
@@ -319,75 +294,113 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
         </AlertBanner>
       )}
 
-      <Section title="Status" icon={Server}>
-        <PropertyList>
-          {isDaemonSet ? (
-            <>
-              <Property label="Desired" value={status.desiredNumberScheduled} />
-              <Property label="Current" value={status.currentNumberScheduled} />
-              <Property label="Ready" value={status.numberReady} />
-              <Property label="Up-to-date" value={status.updatedNumberScheduled} />
-              <Property label="Available" value={status.numberAvailable} />
-            </>
-          ) : (
-            <>
-              <Property label="Replicas" value={`${status.readyReplicas || 0}/${spec.replicas ?? 1}`} />
-              {scaleBlockedBy && scaleBlockedBy.length > 0 && (
-                <Property
-                  label="Controlled by"
-                  value={
-                    <div className="flex flex-wrap gap-1">
-                      {scaleBlockedBy.map((ref) => (
-                        <ResourceRefBadge key={`${ref.kind}/${ref.namespace}/${ref.name}`} resourceRef={ref} onClick={onNavigate} wrapAtSeparator />
-                      ))}
-                      {scalerDiagnostics && scalerDiagnostics.length > 0 && (
-                        <div className="mt-1 w-full space-y-1">
-                          {scalerDiagnostics.map((entry) => (
-                            <ScalerDiagnosisRow key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} entry={entry} />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  }
-                />
+      <Section title="Status" icon={Server} contentClassName="">
+        <div className="space-y-2.5">
+          <div className={clsx('grid gap-2', isDaemonSet ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3')}>
+            {isDaemonSet ? (
+              <>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Ready</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.numberReady ?? 0}/{status.desiredNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Current</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.currentNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Up-to-date</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.updatedNumberScheduled ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Available</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.numberAvailable ?? 0}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Ready</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.readyReplicas ?? 0}/{spec.replicas ?? 1}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Updated</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    {status.updatedReplicas ?? 0}
+                  </div>
+                </div>
+                <div className="card-inner">
+                  <div className="text-[11px] text-theme-text-tertiary">Available</div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold tabular-nums text-theme-text-primary">
+                    <span>{status.availableReplicas ?? 0}</span>
+                    {(status.unavailableReplicas ?? 0) > 0 && (
+                      <span className={clsx('text-[11px] font-medium', SEVERITY_TEXT.error)}>
+                        ({status.unavailableReplicas} unavail)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+          {!isDaemonSet && scaleBlockedBy && scaleBlockedBy.length > 0 && (
+            <div className="card-inner space-y-1">
+              <div className="text-[11px] text-theme-text-tertiary">Controlled by</div>
+              <div className="flex flex-wrap gap-1">
+                {scaleBlockedBy.map((ref) => (
+                  <ResourceRefBadge key={`${ref.kind}/${ref.namespace}/${ref.name}`} resourceRef={ref} onClick={onNavigate} wrapAtSeparator />
+                ))}
+              </div>
+              {scalerDiagnostics && scalerDiagnostics.length > 0 && (
+                <div className="pt-1 space-y-1">
+                  {scalerDiagnostics.map((entry) => (
+                    <ScalerDiagnosisRow key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} entry={entry} />
+                  ))}
+                </div>
               )}
-              <Property label="Updated" value={status.updatedReplicas} />
-              <Property label="Available" value={status.availableReplicas} />
-              <Property label="Unavailable" value={status.unavailableReplicas} />
-            </>
+            </div>
           )}
-        </PropertyList>
-        <div className="mt-3 pt-3 border-t border-theme-border flex items-center gap-2">
-          {onViewPods && (
-            <button
-              onClick={onViewPods}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 rounded transition-colors"
-            >
-              <ExternalLink className="w-3 h-3" />
-              View Managed Pods
-            </button>
-          )}
-          {isScalable ? (
-            <button
-              onClick={openScaleDialog}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded transition-colors"
-            >
-              <Scale className="w-3 h-3" />
-              Scale
-            </button>
-          ) : isScalableKind && hasScaleAction && scaleDisabledReason ? (
-            <Tooltip content={scaleDisabledReason}>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {onViewPods && (
               <button
-                type="button"
-                disabled
-                aria-label={scaleDisabledReason}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded cursor-not-allowed"
+                onClick={onViewPods}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-accent-text bg-accent-muted hover:bg-theme-hover border border-theme-border rounded-md transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" />
+                View Pods
+              </button>
+            )}
+            {isScalable ? (
+              <button
+                onClick={openScaleDialog}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-primary bg-theme-elevated hover:bg-theme-hover border border-theme-border rounded-md transition-colors"
               >
                 <Scale className="w-3 h-3" />
                 Scale
               </button>
-            </Tooltip>
-          ) : null}
+            ) : isScalableKind && hasScaleAction && scaleDisabledReason ? (
+              <Tooltip content={scaleDisabledReason}>
+                <button
+                  type="button"
+                  disabled
+                  aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded-md cursor-not-allowed"
+                >
+                  <Scale className="w-3 h-3" />
+                  Scale
+                </button>
+              </Tooltip>
+            ) : null}
+          </div>
         </div>
       </Section>
 
@@ -424,6 +437,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
         </div>
       </DialogPortal>
 
+      {sourceSection}
       {policyData !== undefined && (
         <PolicySection data={policyData} loading={policyLoading} error={policyError} />
       )}

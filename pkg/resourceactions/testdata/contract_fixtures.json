@@ -17,6 +17,80 @@
         "observe": true
       },
       {
+        "id": "apps/DaemonSet/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "apps/DaemonSet/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/Deployment/pause",
         "actionVersion": 1,
         "family": "deployment-pause",
@@ -100,6 +174,58 @@
         "observe": false
       },
       {
+        "id": "apps/Deployment/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/StatefulSet/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -111,6 +237,28 @@
           "type": "object"
         },
         "observe": true
+      },
+      {
+        "id": "apps/StatefulSet/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
+          "type": "object"
+        },
+        "observe": false
       },
       {
         "id": "apps/StatefulSet/scale",
@@ -135,6 +283,71 @@
         "observe": false
       },
       {
+        "id": "apps/StatefulSet/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Rollout/abort",
+        "actionVersion": 1,
+        "family": "rollout-delivery",
+        "verb": "abort",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "argoproj.io/Rollout/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -143,6 +356,41 @@
         "parametersSchema": {
           "additionalProperties": false,
           "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Rollout/retry",
+        "actionVersion": 1,
+        "family": "rollout-delivery",
+        "verb": "retry",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Rollout/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
           "type": "object"
         },
         "observe": false
@@ -165,6 +413,19 @@
           "required": [
             "replicas"
           ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Workflow/stop",
+        "actionVersion": 1,
+        "family": "argo-workflows",
+        "verb": "stop",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
           "type": "object"
         },
         "observe": false
@@ -209,10 +470,431 @@
         "observe": true
       },
       {
+        "id": "core/Node/cordon",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "cordon",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Node/drain",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "drain",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deleteEmptyDirData": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Node/uncordon",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "uncordon",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Pod/evict",
         "actionVersion": 1,
         "family": "pod-evict",
         "verb": "evict",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Service/route-to-deployment",
+        "actionVersion": 1,
+        "family": "routing",
+        "verb": "route-to-deployment",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "deployment": {
+              "description": "Intended destination Deployment in the Service namespace.",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "type": "string"
+            },
+            "key": {
+              "description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
+              "maxLength": 317,
+              "minLength": 1,
+              "not": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pod-template-hash",
+                      "rollouts-pod-template-hash"
+                    ]
+                  },
+                  {
+                    "pattern": "^[^/]{254,}/"
+                  }
+                ]
+              },
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-zA-Z0-9]([-a-zA-Z0-9_.]{0,61}[a-zA-Z0-9])?$",
+              "type": "string"
+            },
+            "value": {
+              "maxLength": 63,
+              "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value",
+            "deployment"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kueue.x-k8s.io/Workload/resume",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kueue.x-k8s.io/Workload/stop",
+        "actionVersion": 1,
+        "family": "kueue",
+        "verb": "stop",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "notification.toolkit.fluxcd.io/Alert/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "notification.toolkit.fluxcd.io/Alert/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/Bucket/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/Bucket/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/Bucket/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmChart/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmChart/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmChart/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -630,6 +1312,34 @@
         "retry": "none",
         "executionId": "exec-01J0000001",
         "dispatch": "unknown"
+      }
+    },
+    {
+      "httpStatus": 503,
+      "body": {
+        "code": "partially_applied",
+        "message": "drain of Node worker-1 is incomplete: the node is cordoned and 3 evictions were accepted; still on the node: shop/web-2; evictions that failed: data/db-0; left in place: shop/bare (not managed by a controller)",
+        "retry": "reapprove",
+        "executionId": "exec-01J0000001",
+        "dispatch": "partial",
+        "partial": {
+          "remaining": [
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "data", "name": "db-0", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b01"},
+              "state": "pdb_blocked"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "bare", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b03"},
+              "state": "left_in_place",
+              "reason": "not managed by a controller"
+            },
+            {
+              "object": {"apiVersion": "v1", "kind": "Pod", "namespace": "shop", "name": "web-2", "uid": "6f1c2a4e-0d1b-4c55-9a51-0f0e6f8a1b02"},
+              "state": "terminating"
+            }
+          ],
+          "remainingTotal": 3
+        }
       }
     }
   ],

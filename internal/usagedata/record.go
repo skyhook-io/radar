@@ -64,6 +64,8 @@ var allowedUIEvents = map[string]bool{
 	"issue_action:open":        true,
 	"issue_action:investigate": true,
 	"issue_action:capacity":    true,
+	"share:copy-link":          true,
+	"share:cloud":              true,
 }
 
 // The screens a crash is counted under: CRASH_LABELS in web/src/App.tsx
@@ -97,7 +99,7 @@ var connectionFailureTypes = map[string]bool{
 
 // The traffic sources Radar can read flows from.
 var trafficSources = map[string]bool{
-	"hubble": true, "caretta": true, "istio": true, "beyla": true,
+	"hubble": true, "caretta": true, "istio": true, "beyla": true, "calico": true,
 }
 
 var browserFamilies = []struct{ marker, family string }{

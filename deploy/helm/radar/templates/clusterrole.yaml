@@ -1,19 +1,4 @@
-{{- if and (include "radar.userTokenMode" . | eq "true") (not .Values.cloud.enabled) }}
-{{- fail "auth.kubernetesCredentials=user-token requires cloud.enabled=true: the user's token reaches Radar only through the Radar Cloud tunnel" }}
-{{- end }}
-{{- if and (include "radar.userTokenMode" . | eq "true") (or .Values.cloud.insecureSkipVerify (hasPrefix "ws://" (toString .Values.cloud.url)) (and (include "radar.cloudEnrollmentMode" . | eq "true") (hasPrefix "http://" (toString .Values.cloud.hubURL)))) }}
-{{- fail "auth.kubernetesCredentials=user-token needs a verified tunnel: people's tokens travel over it, so cloud.insecureSkipVerify must be false, cloud.url must be wss:// and cloud.hubURL https://. Give the control plane a certificate the cluster trusts." }}
-{{- end }}
-{{- if and (include "radar.userTokenMode" . | eq "true") .Values.cloud.defaultRbac.create }}
-{{- fail "auth.kubernetesCredentials=user-token requires cloud.defaultRbac.create=false: the Hub-role bindings (radar:owner/member/viewer) would grant cluster access to any token whose IdP groups include one of those names. People's access comes from your own RBAC in this mode." }}
-{{- end }}
-{{- /* A pinned image older than the mode would ignore it and keep impersonating,
-       while this chart drops the impersonate grant: every call would 403.
-       Only release-style tags are checked; others can't be compared. */}}
-{{- $tag := toString .Values.image.tag }}
-{{- if and (include "radar.userTokenMode" . | eq "true") (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.18.0-0" $tag) }}
-{{- fail (printf "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.18.0 or later." $tag) }}
-{{- end }}
+{{- $secretsOff := include "radar.secretAccessRestricted" . | eq "true" }}
 {{- if .Values.rbac.create -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -76,7 +61,7 @@ rules:
       - podsecuritypolicies
     verbs: ["list"]
 
-  {{- if and .Values.rbac.helm (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
+  {{- if and (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) (eq .Values.auth.mode "none") (not .Values.cloud.enabled) }}
   # Helm write operations require broad permissions because charts can create
   # any Kubernetes resource type. Read access for common resources is granted
   # by other rules in this ClusterRole. Secrets read access is auto-enabled below.
@@ -88,11 +73,12 @@ rules:
     verbs: ["create", "update", "patch", "delete"]
   {{- end }}
 
-  {{- if or .Values.rbac.secrets .Values.rbac.helm (ne .Values.auth.mode "none") .Values.cloud.enabled }}
+  {{- if and (not $secretsOff) (or .Values.rbac.secrets (include "radar.helmEnabled" . | eq "true") (ne .Values.auth.mode "none") .Values.cloud.enabled) }}
   # Secrets access - required for Helm release storage (rbac.helm) and for
   # showing secrets in the resource browser (rbac.secrets). Under auth / cloud
   # mode the shared cache holds Secrets and every read is re-checked against
-  # the requesting user's own RBAC, so the grant is always on there.
+  # the requesting user's own RBAC, so the grant is on there unless
+  # rbac.secretAccess is none or manual.
   - apiGroups: [""]
     resources:
       - secrets
@@ -105,6 +91,33 @@ rules:
   # spec.password can hold the BGP session password inline.
   - apiGroups: ["metallb.io"]
     resources: ["bgppeers"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.kagent }}
+  # These kagent kinds can hold credentials in request headers or runtime
+  # environment values.
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.externalSecrets }}
+  # A Fake returns its literal spec.data, a GeneratorState stores the value a
+  # generator produced, a Webhook can send literal credentials in its request
+  # headers, and a ClusterGenerator can embed any of them.
+  - apiGroups: ["generators.external-secrets.io"]
+    resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.loggingOperator }}
+  # Every credential field of an output takes a literal value.
+  - apiGroups: ["logging.banzaicloud.io"]
+    resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.clickhouse }}
+  # configuration.users takes plaintext passwords.
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- end }}
@@ -253,13 +266,15 @@ rules:
     verbs: ["create"]
   {{- end }}
 
-  {{- if .Values.rbac.traffic }}
-  # Traffic visibility (Hubble/Cilium) - scoped to only the TLS cert secret
+  {{- if and .Values.rbac.traffic (not $secretsOff) }}
+  # Traffic visibility - scoped to the client certificates Radar presents:
+  # Hubble Relay's, and Calico Whisker's for reading Calico Goldmane
   - apiGroups: [""]
     resources:
       - secrets
     resourceNames:
       - hubble-relay-client-certs
+      - whisker-backend-key-pair
     verbs: ["get"]
   {{- end }}
 
@@ -353,6 +368,15 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.clickhouse }}
+  # Installations, their templates and the operator configuration are granted with Secrets above.
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhousebackups", "clickhousebackupschedules", "clickhouserestores"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["clickhouse-keeper.altinity.com"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.clusterApi }}
   - apiGroups:
       - "cluster.x-k8s.io"
@@ -360,11 +384,20 @@ rules:
       - "controlplane.cluster.x-k8s.io"
       - "bootstrap.cluster.x-k8s.io"
       - "addons.cluster.x-k8s.io"
+      - "ipam.cluster.x-k8s.io"
+      - "runtime.cluster.x-k8s.io"
+      - "clusterctl.cluster.x-k8s.io"
+      - "operator.cluster.x-k8s.io"
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.contour }}
   - apiGroups: ["projectcontour.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.cosi }}
+  - apiGroups: ["objectstorage.k8s.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -375,6 +408,11 @@ rules:
   {{- end }}
   {{- if .Values.rbac.crdGroups.descheduler }}
   - apiGroups: ["descheduler.alpha.kubernetes.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.envoyAiGateway }}
+  - apiGroups: ["aigateway.envoyproxy.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -392,6 +430,25 @@ rules:
   - apiGroups: ["external-secrets.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
+  # Fakes, GeneratorStates, ClusterGenerators and Webhooks are granted with Secrets above.
+  - apiGroups: ["generators.external-secrets.io"]
+    resources:
+      - acraccesstokens
+      - beyondtrustworkloadcredentialsdynamicsecrets
+      - cloudsmithaccesstokens
+      - ecrauthorizationtokens
+      - gcraccesstokens
+      - githubaccesstokens
+      - gitlabdeploytokens
+      - grafanas
+      - mfas
+      - passwords
+      - quayaccesstokens
+      - sshkeys
+      - stssessiontokens
+      - uuids
+      - vaultdynamicsecrets
+    verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.flux }}
   - apiGroups: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
@@ -403,8 +460,13 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.gatekeeper }}
+  - apiGroups: ["templates.gatekeeper.sh", "constraints.gatekeeper.sh", "mutations.gatekeeper.sh", "expansion.gatekeeper.sh", "externaldata.gatekeeper.sh", "config.gatekeeper.sh", "status.gatekeeper.sh", "syncset.gatekeeper.sh", "connection.gatekeeper.sh"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.gatewayApi }}
-  - apiGroups: ["gateway.networking.k8s.io"]
+  - apiGroups: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -499,13 +561,32 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.loggingOperator }}
+  # Outputs, ClusterOutputs, SyslogNGOutputs and SyslogNGClusterOutputs are granted with Secrets above.
+  - apiGroups: ["logging.banzaicloud.io"]
+    resources: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["logging-extensions.banzaicloud.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.longhorn }}
   - apiGroups: ["longhorn.io"]
     resources: ["volumes", "engines", "replicas"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.nodeFeatureDiscovery }}
+  - apiGroups: ["nfd.k8s-sigs.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.nvidia }}
-  - apiGroups: ["nvidia.com"]
+  - apiGroups: ["nvidia.com", "resource.nvidia.com"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.objectBucket }}
+  - apiGroups: ["objectbucket.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -569,6 +650,12 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.kagent }}
+  # kagent 1.x. Credential-bearing kinds are granted with Secrets above.
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.kaito }}
   - apiGroups: ["kaito.sh"]
     resources: ["*"]
@@ -624,6 +711,11 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.rook }}
+  - apiGroups: ["ceph.rook.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.sealedSecrets }}
   - apiGroups: ["bitnami.com"]
     resources: ["*"]
@@ -637,6 +729,9 @@ rules:
   {{- if .Values.rbac.crdGroups.volumeSnapshots }}
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots", "volumesnapshotcontents", "volumesnapshotclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["groupsnapshot.storage.k8s.io"]
+    resources: ["volumegroupsnapshots", "volumegroupsnapshotcontents", "volumegroupsnapshotclasses"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.strimzi }}
@@ -683,7 +778,7 @@ rules:
   {{- end }}
 
   {{- if or (ne .Values.auth.mode "none") .Values.cloud.enabled }}
-  {{- if include "radar.userTokenMode" . | eq "false" }}
+  {{- if and (include "radar.userTokenMode" . | eq "false") (include "radar.constrainedImpersonation" . | eq "false") }}
   # Auth: Impersonation permissions for user-scoped operations.
   # Required under cloud-mode too — the binary forces --auth-mode=proxy there
   # and impersonates Cloud-injected identities to the K8s API.

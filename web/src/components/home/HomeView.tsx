@@ -1,52 +1,43 @@
-import { useMemo, type ReactNode } from 'react'
-import { useCloudConnectSelf, useDashboard, useDashboardCRDs, useDashboardHelm, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
+import type { ReactNode } from 'react'
+import { useCloudConnectSelf, useDashboard, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
-import type { ExtendedMainView, Topology, SelectedResource } from '../../types'
-import { TopologyPreview } from './TopologyPreview'
-import { HelmSummary } from './HelmSummary'
-import { ActivitySummary } from './ActivitySummary'
-import { TrafficSummary } from './TrafficSummary'
-import { CertificateHealthCard } from './CertificateHealthCard'
-import { NetworkPolicyCoverageCard } from './NetworkPolicyCoverageCard'
-import { CostCard } from './CostCard'
-import { GitOpsControllersCard } from './GitOpsControllersCard'
+import type { ExtendedMainView, SelectedResource } from '../../types'
 import { useVulnerabilitiesRow } from './useVulnerabilitiesRow'
 import { useAPIResources } from '../../api/apiResources'
 import { hasVulnerabilityReports } from '../../api/vulnerabilities'
-import { CapacityCard } from './CapacityCard'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
-import { getNetworkPolicyResourceTarget } from '../../utils/navigation'
 import {
-  AuditCard,
   FreshnessControl,
+  MiddleEllipsis,
   PaneLoader,
   StatusDot,
   issueTitle,
-  groupLabel,
   issueFirstSeenTitle,
   issueTimingForDisplay,
   subjectRef,
   type Issue,
 } from '@skyhook-io/k8s-ui'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
-import { ClusterHealthCard } from './ClusterHealthCard'
 import { AlertTriangle, CheckCircle, Loader2, Shield } from 'lucide-react'
-import { uncheckedSourceLines } from '../issues/uncheckedSources'
-import { UncheckedSourceHelp } from '../issues/UncheckedSourceHelp'
+import { uncheckedSourceNotice, type UncheckedNotice } from '../issues/uncheckedSources'
+import { UncheckedLoadingLine, UncheckedSourceHelp } from '../issues/UncheckedSourceHelp'
 import { clsx } from 'clsx'
 import { getVersionUpdateStatus } from '../../utils/version'
 import { RadarVersionLine } from './RadarVersionLine'
 import { IssueDiagnoseButton, useIssueDiagnoseShown } from '../diagnose/LocalDiagnoseAction'
 import { recordUsageEvent } from '../../api/usage-data'
 import { HOVER_REVEAL_ACTION, HOVER_REVEAL_HIT, HOVER_REVEAL_REST } from '../../utils/animation'
+import { HomeTop } from './HomeTop'
+import { formatCount } from './HomeCard'
+import { HomeSections } from './HomeSections'
 
 interface HomeViewProps {
   namespaces: string[]
-  topology: Topology | null
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onNavigateToResourceKind: (kind: string, group?: string, filters?: Record<string, string[]>) => void
   onNavigateToResource: (resource: SelectedResource) => void
   fallbackClusterLoadState?: ClusterLoadState
@@ -63,61 +54,42 @@ interface HomeViewProps {
   onNavigateToManagerPath?: (path: string) => void
 }
 
-export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNavigateToView, onNavigateToIssue, onNavigateToResourceKind, onNavigateToResource, onNavigateToCerts, onNavigateToUpgradeImpact, onNavigateToHelmRelease, onNavigateToManagerPath }: HomeViewProps) {
-  // The card itself decides whether the cluster has a capacity story
-  // (available, softened-denied, or karpenterless-with-managers/groups) and
-  // returns null otherwise — the outer gate only excludes states with nothing
-  // to fetch against.
+export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToView, onNavigateToIssue, onNavigateToResourceKind, onNavigateToResource, onNavigateToCerts, onNavigateToUpgradeImpact, onNavigateToHelmRelease, onNavigateToManagerPath }: HomeViewProps) {
   const capabilities = useCapabilitiesContext()
+  const capacityDisabled = useIsFeatureDisabled('capacity')
+  const checksDisabled = useIsFeatureDisabled('checks')
+  // Only these Karpenter states have a Capacity view to open and an overview to read.
   const karpenterState = capabilities.karpenter?.state
-  const capacityCardPossible =
+  const capacityEnabled = !capacityDisabled && (
     karpenterState === 'available' || karpenterState === 'denied' || karpenterState === 'not_detected'
-  const { data, isLoading, error, dataUpdatedAt, refetch } = useDashboard(namespaces)
+  )
+  const capacitySyncing = !capacityDisabled && karpenterState === 'syncing'
+  const { data, isLoading, error, dataUpdatedAt, refetch, isRefetchError } = useDashboard(namespaces)
   const vulnerabilitiesRow = useVulnerabilitiesRow(namespaces)
   const { data: apiResources } = useAPIResources()
   const { connection } = useConnection()
   const { data: issuesData, isLoading: issuesLoading, isFetching: issuesFetching, error: issuesError, refetch: refetchIssues } = useIssues(namespaces)
   const issues = issuesData?.issues ?? []
   const issueCount = issuesData?.total_matched ?? issuesData?.total ?? issues.length
-  const hasCriticalIssues = issues.some((issue) => issue.severity === 'critical')
   const deploymentMode = capabilities.deployment?.mode ?? 'local'
   const { data: versionInfo } = useVersionCheck()
   const showHomeUpgrade = deploymentMode === 'in-cluster'
     && !!versionInfo?.updateAvailable
     && getVersionUpdateStatus(versionInfo.currentVersion, versionInfo.latestVersion).tier !== 'none'
   const { data: installationManager, isLoading: installationManagerLoading } = useCloudConnectSelf(showHomeUpgrade)
-
-  // SSE is cluster-wide on small/medium clusters; the picker only narrows the
-  // dashboard summary, so re-apply the filter here or the legend disagrees.
-  const scopedTopology = useMemo<Topology | null>(() => {
-    if (!topology) return null
-    if (namespaces.length === 0) return topology
-    const nsSet = new Set(namespaces)
-    const nodes = topology.nodes.filter(n => {
-      const ns = n.data.namespace as string | undefined
-      return !ns || nsSet.has(ns)
-    })
-    const nodeIds = new Set(nodes.map(n => n.id))
-    const edges = topology.edges.filter(e => nodeIds.has(e.source) && nodeIds.has(e.target))
-    // Carry the frame's own flags through the filter. A large cluster serves an
-    // empty graph flagged requiresNamespaceFilter until SSE picks the pick up
-    // server-side, and a consumer that sees only nodes/edges reads that
-    // declined build as a namespace holding nothing.
-    return { ...topology, nodes, edges }
-  }, [topology, namespaces])
-  const networkPolicyTarget = getNetworkPolicyResourceTarget(scopedTopology)
-  // CRDs and Helm load lazily after main dashboard to keep initial load fast
-  const { data: crdsData } = useDashboardCRDs(namespaces)
-  const { data: helmData } = useDashboardHelm(namespaces)
+  const upgradeImpact = checksDisabled ? undefined : onNavigateToUpgradeImpact
 
   if (isLoading) {
     return <PaneLoader label="Loading dashboard…" className="flex-1 min-h-0" />
   }
 
-  if (error || !data) {
+  // A failed refresh keeps the last figures, marked stale by the freshness
+  // control; only a first load that failed has nothing to show.
+  if (!data) {
     return (
-      <div className="flex-1 flex items-center justify-center text-theme-text-secondary">
-        <p>Failed to load dashboard data</p>
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 text-theme-text-secondary">
+        <p>Failed to load dashboard data{error instanceof Error && error.message ? `: ${error.message}` : ''}</p>
+        <button type="button" onClick={() => { void refetch() }} className="btn-brand px-3 py-1.5 text-xs">Retry</button>
       </div>
     )
   }
@@ -139,17 +111,26 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
   }
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="max-w-[1600px] mx-auto px-6 py-6 space-y-6">
+    // A size container, so the stuck Issues column can be as tall as this
+    // scrolling area at any zoom and under any host's chrome.
+    <div className="flex-1 overflow-y-auto [container-type:size]">
+      <div className="mx-auto max-w-[2560px] space-y-4 px-4 py-4 2xl:space-y-6 2xl:px-6 2xl:py-6">
         {fallbackClusterLoadState?.loading && (
           <div className="flex items-center gap-2 text-sm text-theme-text-tertiary">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>{fallbackClusterLoadState.message}</span>
           </div>
         )}
-        {/* Row 1: Cluster Health Card (combined health + resource counts) */}
-        <ClusterHealthCard
-          vulnerabilityTools={hasVulnerabilityReports(apiResources)}
+        <HomeTop
+          data={checksDisabled ? { ...data, cluster: { ...data.cluster, upgradeReviewedThrough: undefined } } : data}
+          namespaces={namespaces}
+          freshness={<FreshnessControl compact mode="auto" dataUpdatedAt={dataUpdatedAt} onRefresh={() => refetch()} connectionState={connection.state} refreshFailed={isRefetchError} />}
+          onNavigateToKind={onNavigateToResourceKind}
+          onNavigateToView={onNavigateToView}
+          onNavigateToUpgradeImpact={upgradeImpact}
+          capacityEnabled={capacityEnabled}
+          capacitySyncing={capacitySyncing}
+          vulnerabilityTools={!checksDisabled && hasVulnerabilityReports(apiResources)}
           // A local install shows its version in Settings and upgrades through
           // the update notification; an in-cluster one is upgraded by whoever
           // manages it, and this line is where they confirm the new version.
@@ -162,153 +143,53 @@ export function HomeView({ namespaces, topology, fallbackClusterLoadState, onNav
               onNavigateToGitOps={onNavigateToManagerPath}
             />
           ) : undefined}
-          freshness={
-            <FreshnessControl
-              mode="auto"
-              dataUpdatedAt={dataUpdatedAt}
-              onRefresh={() => refetch()}
-              connectionState={connection.state}
-            />
-          }
-          health={data.health}
-          counts={data.resourceCounts}
-          cluster={data.cluster}
-          metrics={data.metrics}
-          metricsServerAvailable={data.metricsServerAvailable}
-          topCRDs={crdsData?.topCRDs}
-          issueCount={issueCount}
-          hasCriticalIssues={hasCriticalIssues}
-          nodeVersionSkew={data.nodeVersionSkew}
-          onNavigateToKind={onNavigateToResourceKind}
-          onNavigateToView={() => onNavigateToView('resources')}
-          onNavigateToUpgradeImpact={onNavigateToUpgradeImpact}
-          onWarningEventsClick={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
-          onIssuesClick={() => onNavigateToView('issues')}
         />
 
-        {/* Row 2: Main content columns - teasers left, issues right */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_420px]">
-          {/* Left column: teaser cards */}
-          <div className="flex flex-col gap-6 auto-rows-min">
-            {/* Live band — Topology + Timeline always render, so a fixed 2-up never strands.
-                These are the richest visuals and the most-used live views, so they get the width. */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-              <TopologyPreview
-                topology={scopedTopology}
-                namespaceSelected={namespaces.length > 0}
-                onNavigate={() => onNavigateToView('topology')}
-              />
-              <ActivitySummary
-                namespaces={namespaces}
-                topology={scopedTopology}
-                onNavigate={() => onNavigateToView('timeline')}
+        {/* Issues on the left, the cards beside them. The columns follow Home's
+            own width, so a collapsed rail or an embedding host counts, and they
+            hold down to Radar's minimum width. In one column, issues come first. */}
+        <div className="@container/home">
+          <div className="grid grid-cols-1 gap-6 @[760px]/home:grid-cols-[360px_1fr] @[1100px]/home:grid-cols-[420px_1fr]">
+            {/* In two columns the issues take no height of their own: they end
+                where the cards end, and stay in view up to the window's height. */}
+            <div className="flex flex-col @[760px]/home:h-0 @[760px]/home:min-h-full">
+              <ProblemsPanel
+                issues={issues}
+                issueCount={issueCount}
+                visibility={issuesData?.visibility}
+                uncheckedNotice={uncheckedSourceNotice(issuesData?.unchecked_sources)}
+                onRetryIssues={() => { void refetchIssues({ cancelRefetch: false }) }}
+                hasData={!!issuesData}
+                isLoading={issuesLoading && !issuesData}
+                isRefreshing={issuesFetching && !!issuesData}
+                error={issuesError}
+                totalReturned={issues.length}
+                onNavigateToIssues={() => onNavigateToView('issues')}
+                onNavigateToIssue={onNavigateToIssue}
+                onResourceClick={onNavigateToResource}
+                warningEvents={data.health.warningEvents}
+                onNavigateToWarningEvents={() => onNavigateToView('timeline', { view: 'list', filter: 'warnings', time: 'all' })}
               />
             </div>
-
-            {/* Explore band — flex-grow wrap so the row always fills. The conditional
-                Cost card self-hides via BandItem's empty:hidden when OpenCost is absent,
-                leaving Traffic + Helm to stretch rather than stranding an empty cell. */}
-            <div className="flex flex-wrap gap-6">
-              <BandItem>
-                <TrafficSummary
-                  data={data.trafficSummary}
-                  onNavigate={() => onNavigateToView('traffic')}
-                />
-              </BandItem>
-              <BandItem>
-                <HelmSummary
-                  data={helmData}
-                  onNavigate={() => onNavigateToView('helm')}
-                />
-              </BandItem>
-              <BandItem>
-                <CostCard namespaces={namespaces} onNavigate={() => onNavigateToView('cost')} />
-              </BandItem>
-            </div>
-
-            {/* Posture band — same flex-grow wrap so any subset of compliance cards
-                fills its row instead of stranding the last one (the old 3-col grid
-                left Cluster Audit alone with two empty cells beside it). */}
-            {(data.certificateHealth || data.networkPolicyCoverage || data.audit || data.gitopsControllers || capacityCardPossible) && (
-              <div className="flex flex-wrap gap-6">
-                {data.certificateHealth && (
-                  <BandItem>
-                    <CertificateHealthCard
-                      data={data.certificateHealth}
-                      onNavigate={onNavigateToCerts ?? (() => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))}
-                    />
-                  </BandItem>
-                )}
-                {data.networkPolicyCoverage && (
-                  <BandItem>
-                    <NetworkPolicyCoverageCard
-                      data={data.networkPolicyCoverage}
-                      onNavigate={() => {
-                        if (networkPolicyTarget) {
-                          onNavigateToResourceKind(networkPolicyTarget.kind, networkPolicyTarget.group)
-                        } else {
-                          onNavigateToView('resources')
-                        }
-                      }}
-                    />
-                  </BandItem>
-                )}
-                {data.gitopsControllers && (
-                  <BandItem>
-                    <GitOpsControllersCard
-                      data={data.gitopsControllers}
-                      onNavigate={() => onNavigateToView('gitops')}
-                    />
-                  </BandItem>
-                )}
-                {capacityCardPossible && (
-                  <BandItem>
-                    <CapacityCard onNavigate={() => onNavigateToView('capacity')} />
-                  </BandItem>
-                )}
-                {data.audit && (
-                  <BandItem>
-                    <AuditCard
-                      data={data.audit}
-                      onNavigate={() => onNavigateToView('checks')}
-                      vulnerabilities={vulnerabilitiesRow}
-                    />
-                  </BandItem>
-                )}
-              </div>
-            )}
+            <HomeSections
+              data={data}
+              namespaces={namespaces}
+              apiResources={apiResources}
+              vulnerabilities={vulnerabilitiesRow}
+              onNavigateToView={onNavigateToView}
+              onNavigateToResourceKind={onNavigateToResourceKind}
+              onNavigateToCerts={onNavigateToCerts}
+              onNavigateToUpgradeImpact={upgradeImpact}
+            />
           </div>
-
-          <ProblemsPanel
-            issues={issues}
-            issueCount={issueCount}
-            visibility={issuesData?.visibility}
-            uncheckedLines={uncheckedSourceLines(issuesData?.unchecked_sources)}
-            onRetryIssues={() => { void refetchIssues({ cancelRefetch: false }) }}
-            hasData={!!issuesData}
-            isLoading={issuesLoading && !issuesData}
-            isRefreshing={issuesFetching && !!issuesData}
-            error={issuesError}
-            totalReturned={issues.length}
-            onNavigateToIssues={() => onNavigateToView('issues')}
-            onNavigateToIssue={onNavigateToIssue}
-            onResourceClick={onNavigateToResource}
-          />
         </div>
       </div>
     </div>
   )
 }
 
-// A self-tiling flex item: grows to share the row, clamps to a sensible min
-// width, and removes itself (empty:hidden) when its card renders null — so a
-// data-gated card (e.g. Cost without OpenCost) can't leave a phantom column.
-function BandItem({ children }: { children: ReactNode }) {
-  return <div className="flex-1 min-w-[260px] empty:hidden [&>*]:w-full">{children}</div>
-}
-
 // ============================================================================
-// Problems Panel (right sidebar, scrollable)
+// Problems Panel (Home's issues column, scrollable)
 // ============================================================================
 
 // The row's Investigate action is a sibling of the row button (a button can't
@@ -327,17 +208,17 @@ const ISSUE_ROW_ACTION_HIT_CLASS = clsx(HOVER_REVEAL_HIT, 'flex [@media(hover:no
 // Without hover the action isn't in line 1, so nothing there swaps out (the
 // keyboard-focus half of the reveal would otherwise still hide it).
 const ISSUE_ROW_META_TOUCH_CLASS = '[@media(hover:none)]:opacity-100! [@media(hover:none)]:translate-none!'
-// Line 1 is as tall as its kind badge. An invisible zero-width copy of it gives
-// the overlaid action the same height, so it centers on line 1.
+// An invisible zero-width strut as tall as line 1 gives the overlaid action
+// the same height, so it centers on line 1.
 const ISSUE_ROW_STRUT = 'invisible w-0 overflow-hidden px-0 border-x-0 [@media(hover:none)]:hidden'
 
 interface ProblemsPanelProps {
   issues: Issue[]
   issueCount: number
   visibility?: IssuesResponse['visibility']
-  /** One line per issue source Radar couldn't check. Any line means an
-   *  empty list isn't an all-clear. */
-  uncheckedLines?: string[]
+  /** The issue sources Radar couldn't check. Any line means an empty list
+   *  isn't an all-clear. */
+  uncheckedNotice?: UncheckedNotice
   onRetryIssues: () => void
   hasData: boolean
   isLoading: boolean
@@ -345,15 +226,30 @@ interface ProblemsPanelProps {
   error: unknown
   totalReturned: number
   onNavigateToIssues: () => void
-  onNavigateToIssue?: (id: string) => void
+  onNavigateToIssue?: (issue: Issue) => void
   onResourceClick: (resource: SelectedResource) => void
+  /** Warning Events the cluster still holds, in Home's scope. */
+  warningEvents?: number
+  onNavigateToWarningEvents?: () => void
 }
+
+// Only the abbreviations operators already say aloud; any other kind stays whole
+// and gives way in the middle, since initials like "BSL" mean nothing to most.
+const KIND_ABBREVIATIONS: Record<string, string> = {
+  HorizontalPodAutoscaler: 'HPA',
+  VerticalPodAutoscaler: 'VPA',
+  PodDisruptionBudget: 'PDB',
+  PersistentVolumeClaim: 'PVC',
+  PersistentVolume: 'PV',
+  CustomResourceDefinition: 'CRD',
+}
+
 
 export function ProblemsPanel({
   issues,
   issueCount,
   visibility,
-  uncheckedLines = [],
+  uncheckedNotice = NO_UNCHECKED,
   onRetryIssues,
   hasData,
   isLoading,
@@ -363,8 +259,14 @@ export function ProblemsPanel({
   onNavigateToIssues,
   onNavigateToIssue,
   onResourceClick,
+  warningEvents = 0,
+  onNavigateToWarningEvents,
 }: ProblemsPanelProps) {
+  const { lines: uncheckedLines, loadingKinds, onlyLoading } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
+  const uncheckedHelp = (
+    <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} loadingKinds={loadingKinds} />
+  )
   // While rows swap their age and chip for Investigate, those two lose their
   // tooltips: hovering them is what swaps them out, and the tooltip would open
   // over the action under a pointer that hasn't moved since.
@@ -374,22 +276,26 @@ export function ProblemsPanel({
   const hasHardError = !!error && !hasData
   const hasLimitedVisibility = !!visibility?.impact
   const isTruncated = issueCount > totalReturned
+  // A first load clears on its own, so it doesn't color the panel.
+  const uncheckedGap = unchecked && !onlyLoading
   const titleClass = hasCriticalIssues
     ? 'text-red-500'
-    : hasIssues || hasHardError || hasLimitedVisibility || unchecked
+    : hasIssues || hasHardError || hasLimitedVisibility || uncheckedGap
       ? 'text-amber-500'
       : 'text-theme-text-secondary'
   const countClass = hasHardError
     ? 'status-unknown'
     : hasCriticalIssues
       ? 'status-unhealthy'
-      : hasIssues || hasLimitedVisibility || unchecked
+      : hasIssues || hasLimitedVisibility || uncheckedGap
         ? 'status-degraded'
-        : 'status-healthy'
+        : unchecked
+          ? 'status-unknown'
+          : 'status-healthy'
   const countLabel = isLoading ? '...' : hasHardError ? 'error' : String(issueCount)
 
   return (
-    <div className="rounded-xl bg-theme-surface shadow-theme-sm flex flex-col lg:max-h-[calc(100vh-280px)] lg:sticky lg:top-0">
+    <div className="flex max-h-[30rem] flex-col rounded-xl border border-theme-border bg-theme-surface shadow-theme-sm @[760px]/home:sticky @[760px]/home:top-0 @[760px]/home:min-h-0 @[760px]/home:flex-1 @[760px]/home:max-h-[calc(100cqh-1rem)]">
       <div className="flex items-center justify-between px-5 py-3 border-b border-theme-border/50 shrink-0">
         <div className="flex items-center gap-2">
           <AlertTriangle className={clsx('w-4 h-4', titleClass)} />
@@ -435,10 +341,16 @@ export function ProblemsPanel({
               </ProblemsPanelNotice>
             )}
             {(issues.length > 0 || hasLimitedVisibility) && unchecked && (
-              <ProblemsPanelNotice tone="warning">
-                {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
-                <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} />
-              </ProblemsPanelNotice>
+              onlyLoading ? (
+                <ProblemsPanelNotice tone="quiet" loading>
+                  <p><UncheckedLoadingLine kinds={loadingKinds} /></p>
+                </ProblemsPanelNotice>
+              ) : (
+                <ProblemsPanelNotice tone="warning">
+                  {uncheckedLines.map((line) => <p key={line}>{line}</p>)}
+                  {uncheckedHelp}
+                </ProblemsPanelNotice>
+              )
             )}
             {isTruncated && (
               <ProblemsPanelNotice tone="neutral">
@@ -449,38 +361,59 @@ export function ProblemsPanel({
             {issues.length === 0 ? (
               <ProblemsPanelState
                 icon={
-                  hasLimitedVisibility || unchecked
-                    ? <AlertTriangle className="h-5 w-5 text-amber-500" />
-                    : <CheckCircle className="h-5 w-5 text-green-500" />
+                  onlyLoading && !hasLimitedVisibility
+                    ? <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" />
+                    : hasLimitedVisibility || unchecked
+                      ? <AlertTriangle className="h-5 w-5 text-amber-500" />
+                      : <CheckCircle className="h-5 w-5 text-green-500" />
                 }
-                title={hasLimitedVisibility ? 'No visible active issues' : unchecked ? 'No issues found' : 'No active issues'}
+                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : 'No active issues'}
                 body={
                   hasLimitedVisibility
                     ? 'Radar could not read every workload source in this scope.'
-                    : unchecked
-                      ? uncheckedLines.join(' ')
-                      : 'No critical or warning issues across the selected scope.'
+                    : onlyLoading
+                      ? <UncheckedLoadingLine kinds={loadingKinds} />
+                      : unchecked
+                        ? uncheckedLines.join(' ')
+                        : 'No critical or warning issues across the selected scope.'
                 }
-                action={unchecked && !hasLimitedVisibility ? <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} /> : undefined}
+                action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />
             ) : (
               <div className="divide-y divide-theme-border">
-                {issues.map((issue) => {
+                {issues.map((issue, _i, all) => {
+                  // A few issues have room for what the cluster said; a long list keeps it on hover.
+                  const showMessages = all.length <= ISSUE_MESSAGE_LINES_UP_TO
                   const ref = subjectRef(issue)
                   const partialUnknown = issue.onset_coverage?.unknown ?? 0
                   const partialOnset = Boolean(issue.first_seen && partialUnknown > 0)
                   const age = issue.first_seen ? `${partialOnset ? '≥' : ''}${formatCompactAge(issue.first_seen)}` : ''
                   const timing = issueTimingForDisplay(issue)
+                  const meta = (age || timing) && (
+                    <span className={clsx('ml-auto flex shrink-0 items-center gap-2', canInvestigate && [HOVER_REVEAL_REST, ISSUE_ROW_META_TOUCH_CLASS])}>
+                      {age && (
+                        <Tooltip content={issueFirstSeenTitle(issue)} delay={100} disabled={canInvestigate}>
+                          <span className="text-[10px] text-theme-text-tertiary tabular-nums">{age}</span>
+                        </Tooltip>
+                      )}
+                      {timing && (
+                        <Tooltip content={timing.tooltip} delay={100} disabled={canInvestigate}>
+                          <span className="text-[10px] text-theme-text-secondary">{timing.chip}</span>
+                        </Tooltip>
+                      )}
+                    </span>
+                  )
+                  const detail = [issue.reason, issue.message].filter(Boolean).join(' - ')
 
                   return (
                     <div key={issue.id} className="group relative">
                       <button
                         type="button"
-                        className="w-full flex items-center gap-2 px-3 py-1.5 group-hover:bg-theme-hover group-has-[:focus-visible]:bg-theme-hover transition-colors text-left"
+                        className="w-full flex items-start gap-2 px-3 py-1.5 group-hover:bg-theme-hover group-has-[:focus-visible]:bg-theme-hover transition-colors text-left"
                         onClick={() => {
                           recordUsageEvent({ type: 'ui', name: 'issue_action:open' })
                           if (onNavigateToIssue) {
-                            onNavigateToIssue(issue.id)
+                            onNavigateToIssue(issue)
                             return
                           }
                           onResourceClick({
@@ -491,45 +424,32 @@ export function ProblemsPanel({
                           })
                         }}
                       >
-                        <StatusDot tone={issue.severity === 'critical' ? 'unhealthy' : 'degraded'} className="shrink-0" />
+                        <StatusDot tone={issue.severity === 'critical' ? 'unhealthy' : 'degraded'} className="mt-[5px] shrink-0" />
+                        {/* Exactly two lines at any width: what is wrong, then which object.
+                            Nothing wraps; the namespace gives way before the name, and the
+                            name loses its middle, where generated names repeat themselves. */}
+                        <Tooltip content={detail || undefined} wrapperClassName="min-w-0 flex-1">
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] text-theme-text-tertiary bg-theme-elevated px-1 py-0.5 rounded">{issue.kind}</span>
-                            <span className="text-xs text-theme-text-primary truncate font-medium">{issue.name}</span>
-                            {(age || timing) && (
-                              <span className={clsx('ml-auto flex shrink-0 items-center gap-2', canInvestigate && [HOVER_REVEAL_REST, ISSUE_ROW_META_TOUCH_CLASS])}>
-                                {age && (
-                                  <Tooltip content={issueFirstSeenTitle(issue)} delay={100} disabled={canInvestigate}>
-                                    <span className="text-[10px] text-theme-text-tertiary tabular-nums">{age}</span>
-                                  </Tooltip>
-                                )}
-                                {timing && (
-                                  <Tooltip content={timing.tooltip} delay={100} disabled={canInvestigate}>
-                                    <span className="text-[10px] text-theme-text-secondary">{timing.chip}</span>
-                                  </Tooltip>
-                                )}
-                              </span>
-                            )}
+                          <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                            <span className="min-w-0 truncate text-xs font-medium text-theme-text-primary">{issueTitle(issue)}</span>
+                            {meta}
                           </div>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="text-[11px] text-theme-text-secondary truncate">{issueTitle(issue)}</span>
-                            <span className="text-[10px] text-theme-text-tertiary shrink-0">{groupLabel(issue.category_group)}</span>
-                            {issue.namespace && <span className="text-[10px] text-theme-text-tertiary shrink-0">{issue.namespace}</span>}
+                          <div className="mt-0.5 flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-[11px]">
+                            <span className="flex min-w-0 max-w-[45%] shrink-0 text-theme-text-tertiary"><MiddleEllipsis text={KIND_ABBREVIATIONS[issue.kind] ?? issue.kind} /></span>
+                            <span className="flex min-w-0 shrink text-theme-text-secondary"><MiddleEllipsis text={issue.name} /></span>
+                            {issue.namespace && <span className="min-w-0 shrink-[8] truncate text-[10px] text-theme-text-tertiary">{issue.namespace}</span>}
                           </div>
-                          {(issue.reason || issue.message) && (
-                            <div className="text-[10px] text-theme-text-tertiary truncate mt-0.5">
-                              {issue.reason}
-                              {issue.reason && issue.message ? ' - ' : ''}
-                              {issue.message}
-                            </div>
-                          )}
+                          {showMessages && issue.message && <div className="mt-0.5 line-clamp-2 whitespace-normal break-words text-[11px] leading-4 text-theme-text-tertiary">{issue.message}</div>}
                         </div>
+                        </Tooltip>
+                        {/* The tooltip is pointer-only; keyboard and screen-reader users get the reason here. */}
+                        {detail && <span className="sr-only">{`: ${detail}`}</span>}
                       </button>
                       {canInvestigate && (
                         <div className={ISSUE_ROW_ACTION_CLASS}>
                           <span aria-hidden className={clsx(ISSUE_ROW_STRUT, 'text-[10px] py-0.5')}>{'\u200b'}</span>
                           <span className={ISSUE_ROW_ACTION_HIT_CLASS}>
-                            <IssueDiagnoseButton size="compact" kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
+                            <IssueDiagnoseButton size="compact" issueId={issue.id} kind={ref.kind} group={ref.group} namespace={ref.namespace ?? ''} name={ref.name} />
                           </span>
                         </div>
                       )}
@@ -541,11 +461,27 @@ export function ProblemsPanel({
           </>
         )}
       </div>
+      {warningEvents > 0 && onNavigateToWarningEvents && (
+        // Counted from the Events the API server still keeps, which it drops
+        // after its event TTL (an hour unless the cluster sets another).
+        <Tooltip content="Warning events the cluster still keeps. Kubernetes drops events after an hour unless the cluster is set to keep them longer." wrapperClassName="!flex shrink-0 border-t border-theme-border/50">
+          <button
+            type="button"
+            onClick={onNavigateToWarningEvents}
+            className="flex w-full items-center gap-1.5 px-5 py-2 text-left text-xs text-theme-text-tertiary transition-colors hover:bg-theme-hover hover:text-theme-text-secondary"
+          >
+            <span><span className="num tabular-nums text-amber-600 dark:text-amber-400">{formatCount(warningEvents)}</span> recent warning {warningEvents === 1 ? 'event' : 'events'}</span>
+            <span className="ml-auto shrink-0">Timeline →</span>
+          </button>
+        </Tooltip>
+      )}
     </div>
   )
 }
 
-function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; title: string; body: string; action?: ReactNode }) {
+const ISSUE_MESSAGE_LINES_UP_TO = 8
+
+function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; title: string; body: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 px-6 py-10 text-center">
       <div className="flex h-9 w-9 items-center justify-center rounded-full bg-theme-elevated">
@@ -558,15 +494,20 @@ function ProblemsPanelState({ icon, title, body, action }: { icon: ReactNode; ti
   )
 }
 
-function ProblemsPanelNotice({ tone, children }: { tone: 'warning' | 'neutral'; children: ReactNode }) {
+const NO_UNCHECKED: UncheckedNotice = { lines: [], loadingKinds: [], onlyLoading: false }
+
+function ProblemsPanelNotice({ tone, loading = false, children }: { tone: 'warning' | 'neutral' | 'quiet'; loading?: boolean; children: ReactNode }) {
   return (
     <div className="px-3 pt-3">
       <div
         className={clsx(
-          'rounded-lg border px-3 py-2 text-xs leading-5',
+          'relative rounded-lg border px-3 text-xs leading-5',
+          loading && 'loading-border',
           tone === 'warning'
-            ? 'border-amber-500/20 bg-amber-500/10 text-theme-text-secondary'
-            : 'border-theme-border bg-theme-elevated text-theme-text-secondary',
+            ? 'border-amber-500/20 bg-amber-500/10 py-2 text-theme-text-secondary'
+            : tone === 'quiet'
+              ? 'border-theme-border py-1.5 text-theme-text-tertiary'
+              : 'border-theme-border bg-theme-elevated py-2 text-theme-text-secondary',
         )}
       >
         {children}

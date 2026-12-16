@@ -14,11 +14,6 @@ type EphemeralContainerOptions = k8score.EphemeralContainerOptions
 
 const DefaultDebugImage = k8score.DefaultDebugImage
 
-// CreateEphemeralContainer adds an ephemeral debug container to a pod.
-func CreateEphemeralContainer(ctx context.Context, opts EphemeralContainerOptions) (*corev1.EphemeralContainer, error) {
-	return k8score.CreateEphemeralContainer(ctx, GetClient(), opts)
-}
-
 // CreateEphemeralContainerWithClient adds an ephemeral debug container using the given client.
 // If client is nil, uses the shared client.
 func CreateEphemeralContainerWithClient(ctx context.Context, opts EphemeralContainerOptions, client kubernetes.Interface) (*corev1.EphemeralContainer, error) {

@@ -7,6 +7,7 @@ import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getAgentRuntimeSortValue } from './resource-utils-agent-runtimes'
+import { getKagentColumnValue } from './resource-utils-kagent'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 
@@ -55,9 +56,10 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import type { SelectedResource, APIResource } from '../../types'
-import { isForbiddenError } from '../../types/fetch-error'
-import type { NavigateToResource } from '../../utils/navigation'
+import type { SelectedResource, APIResource, Capabilities } from '../../types'
+import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
+import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
+import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
@@ -180,7 +182,14 @@ import {
 } from './printer-columns'
 import { SEVERITY_BADGE, SEVERITY_TEXT, healthToSeverity, EVENT_TYPE_COLORS } from '../../utils/badge-colors'
 import { englishPlural, isEnglishPlural, pluralize } from '../../utils/pluralize'
-import { getPodGpuCount, getNodeGpuCount } from '../../utils/extended-resources'
+import {
+  getPodGpuCount,
+  getNodeGpuCount,
+  getPodSharedGpuLabel,
+  getNodeSharedGpuLabel,
+  hasPodGpuPresence,
+  hasNodeGpuPresence,
+} from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
@@ -216,6 +225,7 @@ import { VolcanoJobCell, VolcanoQueueCell, VolcanoPodGroupCell, JobFlowCell, Job
 import { KaiQueueCell, KaiPodGroupCell } from './renderers/kai-cells'
 import { KaitoWorkspaceCell, RAGEngineCell } from './renderers/kaito-cells'
 import { SandboxCell, SandboxClaimCell, SandboxWarmPoolCell, WorkerPoolCell } from './renderers/agent-runtime-cells'
+import { KagentCell } from './renderers/kagent-cells'
 import { NIMServiceCell, NIMCacheCell, NIMPipelineCell } from './renderers/nim-cells'
 import { AMDDeviceConfigCell } from './renderers/amd-gpu-cells'
 import { PyTorchJobCell, TFJobCell, MPIJobCell, TrainJobCell } from './renderers/kubeflow-training-cells'
@@ -255,7 +265,7 @@ import type { ResourceActionClientAdapter } from '../../types/resource-actions'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 
 // Pod problem filter options (special multi-select, not a single column value)
-const POD_PROBLEMS = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
+const POD_PROBLEMS = ['Failing', 'Degraded', 'CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
 const WORKLOAD_PROBLEMS = ['Unavailable', 'Rollout Stuck', 'Rollout In Progress'] as const
 const WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets'])
 const BULK_RESTART_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'rollouts'])
@@ -780,7 +790,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request)' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
-    { key: 'gpu', label: 'GPU', width: 'w-20', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
+    { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
     { key: 'node', label: 'Node', width: 'w-44', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -826,9 +836,9 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   services: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'type', label: 'Type', width: 'w-28', sizing: 'fit' },
-    { key: 'selector', label: 'Selector', width: 'w-48', sizing: 'grow', growWeight: 2 },
-    { key: 'endpoints', label: 'Endpoints', width: 'w-24', sizing: 'fit' },
+    { key: 'type', label: 'Type', width: 'w-32', sizing: 'fit' },
+    { key: 'selector', label: 'Selector', width: 'w-40', sizing: 'grow', growWeight: 2 },
+    { key: 'endpoints', label: 'Endpoints', width: 'w-32', sizing: 'fit' },
     { key: 'ports', label: 'Ports', width: 'w-40', sizing: 'fit' },
     { key: 'externalIP', label: 'External', width: 'w-40', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -860,7 +870,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
     { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
-    { key: 'gpu', label: 'GPUs', width: 'w-20', tooltip: 'Allocatable GPUs', defaultVisible: false },
+    { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
@@ -1411,6 +1421,47 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'warmPool', label: 'Warm pool', width: 'w-40' },
     { key: 'claimedSandbox', label: 'Sandbox', width: 'w-44' },
     { key: 'expires', label: 'Expires', width: 'w-28', tooltip: 'lifecycle.shutdownTime: when the claim and its sandbox expire' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentagents: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40', tooltip: 'Radar’s reading of the conditions kagent reports, egress grants included' },
+    { key: 'kagentTemplate', label: 'Template', width: 'w-40', tooltip: 'The AgentTemplate the agent references, or Inline' },
+    { key: 'kagentHarness', label: 'Harness', width: 'w-36' },
+    { key: 'kagentModel', label: 'Model', width: 'w-40', tooltip: 'ModelConfig an inline template names; a referenced AgentTemplate names its own' },
+    { key: 'kagentRevision', label: 'Revision', width: 'w-32', tooltip: 'Latest successful revision: the one new sessions start on' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentModel', label: 'Model', width: 'w-44' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentmodelproviderconfigs: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentProvider', label: 'Provider', width: 'w-36' },
+    { key: 'kagentEndpoint', label: 'Endpoint', width: 'w-56' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentremotemcpservers: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentURL', label: 'URL', width: 'w-56' },
+    { key: 'kagentDiscoveredTools', label: 'Discovered tools', width: 'w-36' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  kagentsandboxtemplates: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-40' },
+    { key: 'kagentWorkerPool', label: 'Worker pool', width: 'w-40' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   agentsandboxwarmpools: [
@@ -3022,6 +3073,16 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxclaims: { 'extensions.agents.x-k8s.io': 'agentsandboxclaims' },
   sandboxwarmpool: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
+  agent: { 'api.kagent.dev': 'kagentagents' },
+  agents: { 'api.kagent.dev': 'kagentagents' },
+  modelconfig: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelconfigs: { 'api.kagent.dev': 'kagentmodelconfigs' },
+  modelproviderconfig: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  modelproviderconfigs: { 'api.kagent.dev': 'kagentmodelproviderconfigs' },
+  remotemcpserver: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  remotemcpservers: { 'api.kagent.dev': 'kagentremotemcpservers' },
+  sandboxtemplate: { 'api.kagent.dev': 'kagentsandboxtemplates' },
+  sandboxtemplates: { 'api.kagent.dev': 'kagentsandboxtemplates' },
   workspaces: { 'kaito.sh': 'kaitoworkspaces' },
   services: { 'serving.knative.dev': 'knativeservices' },
   configurations: { 'serving.knative.dev': 'knativeconfigurations' },
@@ -3400,6 +3461,11 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxes: ['agents.x-k8s.io'],
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
+  kagentagents: ['api.kagent.dev'],
+  kagentmodelconfigs: ['api.kagent.dev'],
+  kagentmodelproviderconfigs: ['api.kagent.dev'],
+  kagentremotemcpservers: ['api.kagent.dev'],
+  kagentsandboxtemplates: ['api.kagent.dev'],
   ragengines: ['kaito.sh'],
   admissionchecks: ['kueue.x-k8s.io'],
   clusterqueues: ['kueue.x-k8s.io'],
@@ -3427,7 +3493,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   trainjobs: ['trainer.kubeflow.org'],
 }
 
-function getColumnsForKind(kind: string, group?: string): Column[] {
+export function getColumnsForKind(kind: string, group?: string): Column[] {
   // Ahead of the curated lookup: a provider ships one CRD per service, so a
   // managed resource routinely collides with a curated plural (acm's
   // Certificate, s3's Service). Resolving the collision the other way would
@@ -3954,6 +4020,10 @@ interface ResourcesViewProps {
   onApplyNamespacesToAllSections?: (namespaces: string[]) => Promise<unknown> | void
   /** Host-rendered note in the empty state about what the namespace filter hides. Replaces the "Searching in" line. */
   emptyScopeHint?: React.ReactNode
+  /** The capabilities' secretCollection. With 'disabled-by-policy' the Secrets list says Radar doesn't collect them. */
+  secretCollection?: Capabilities['secretCollection']
+  /** The connected Radar reads Secrets live as the signed-in person when it doesn't collect them (feature secretLiveRead). */
+  secretLiveRead?: boolean
   // Bulk operations
   onBulkDelete?: (items: BulkResourceItem[], options?: { force?: boolean; onSuccess?: () => void }) => void
   isBulkDeleting?: boolean
@@ -4171,6 +4241,8 @@ export function ResourcesView({
   onKindFiltersChange,
   onApplyNamespacesToAllSections,
   emptyScopeHint,
+  secretCollection,
+  secretLiveRead = false,
   onBulkDelete,
   isBulkDeleting = false,
   onBulkRestart,
@@ -4941,7 +5013,7 @@ export function ResourcesView({
       kind: selectedKind.name,
       namespace: resource.metadata.namespace || '',
       name: resource.metadata.name,
-      group: selectedKind.group,
+      group: selectedKind.group || apiVersionToGroup(resource.apiVersion),
     }
     onResourceClick?.(isSelected ? null : stripped)
   }, [onRowSelect, onResourceClick, selectedKind.name, selectedKind.group])
@@ -5039,7 +5111,12 @@ export function ResourcesView({
         const res = getHighlightedResource()
         if (!res?.metadata?.name) return
         const cb = onResourceClickYaml || onResourceClick
-        cb?.({ kind: selectedKind.name, namespace: res.metadata.namespace || '', name: res.metadata.name, group: selectedKind.group })
+        cb?.({
+          kind: selectedKind.name,
+          namespace: res.metadata.namespace || '',
+          name: res.metadata.name,
+          group: selectedKind.group || apiVersionToGroup(res.apiVersion),
+        })
       },
       enabled: highlightedIndex >= 0 && !compareMode,
     },
@@ -5619,8 +5696,8 @@ export function ResourcesView({
   const gpuInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    if (kindLower === 'pods') return rows.some(r => getPodGpuCount(r) > 0)
-    if (kindLower === 'nodes') return rows.some(r => getNodeGpuCount(r) > 0)
+    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
+    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
 
@@ -5724,10 +5801,14 @@ export function ResourcesView({
     return resourceUnavailableProp.filter(key => counts[key] == null)
   }, [resourceUnavailableProp, counts])
 
-  // Track which resource kinds returned 403 Forbidden
+  // Track which resource kinds returned 403 Forbidden. Secrets read live as
+  // the person aren't counted from the cache, so its denial isn't theirs.
+  const secretsCountedLive = secretLiveRead && secretsNotCollectedByPolicy(secretCollection)
   const forbiddenKinds = useMemo(() => {
     if (useNewCountsMode) {
-      return new Set(resourceForbiddenProp ?? [])
+      const result = new Set(resourceForbiddenProp ?? [])
+      if (secretsCountedLive) result.delete('Secret')
+      return result
     }
     // Legacy: derive from full query errors
     const result = new Set<string>()
@@ -5737,7 +5818,7 @@ export function ResourcesView({
       }
     })
     return result
-  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries])
+  }, [useNewCountsMode, resourceForbiddenProp, resourcesToCount, resourceQueries, secretsCountedLive])
 
   // Render the restricted state when EITHER the list query 403s (namespaced
   // denials) OR the selected kind is in the counts `forbidden` set. Denied
@@ -5751,9 +5832,27 @@ export function ResourcesView({
   // entry: a kind whose sync deadline fired is reported unavailable by counts,
   // but the list knows it failed to load — that is not an RBAC answer.
   const selectedHasRows = Array.isArray(resources) && resources.length > 0
+  // With Secret collection off by policy, the core Secrets list can't come
+  // from Radar's cache. A Radar that reads them live as the signed-in person
+  // answers the list itself, and says it doesn't collect them only to a
+  // caller it can't read as. Otherwise the list can't be trusted as complete:
+  // say why above any rows, and in place of the access or empty state when
+  // there are none.
+  const secretsOffByPolicy = selectedKind?.kind === 'Secret' && !selectedKind.group && secretsNotCollectedByPolicy(secretCollection)
+  // Under rbac.secretAccess: manual, Radar's own ServiceAccount being denied
+  // Secrets is the admin's choice, not the caller's RBAC: say how to grant it.
+  const secretsManualNoAccess =
+    selectedKind?.kind === 'Secret' &&
+    !selectedKind.group &&
+    secretsCollectedManually(secretCollection) &&
+    resourceReasons?.[selectedKindCountKey] === 'unavailable'
+  const secretsReadLive = secretsOffByPolicy && secretLiveRead && !selectedQueryError && Array.isArray(resources)
+  const secretsPolicyNotice = secretsOffByPolicy && (!secretLiveRead || isSecretsNotCollectedError(selectedQueryError))
+  // The counts still come from the cache, which has no Secrets: a live
+  // answer, even an empty one, beats their entry.
   const isSelectedForbidden =
-    isForbiddenError(selectedQueryError) ||
-    (!selectedHasRows && !selectedQueryError && forbiddenKinds.has(selectedKindCountKey))
+    (isForbiddenError(selectedQueryError) && !isUserTokenRequiredError(selectedQueryError)) ||
+    (!selectedHasRows && !selectedQueryError && !secretsReadLive && forbiddenKinds.has(selectedKindCountKey))
 
   // On a kind change, restore that kind's remembered filters, or start empty (but not when syncing from URL navigation)
   // Track previous kind to skip on mount (where the effect fires but kind hasn't actually changed)
@@ -5879,6 +5978,8 @@ export function ResourcesView({
     if (k3sValue !== undefined) return k3sValue
     const agentRuntimeValue = getAgentRuntimeSortValue(resource, column)
     if (agentRuntimeValue !== undefined) return agentRuntimeValue
+    const kagentValue = getKagentColumnValue(resource, column)
+    if (kagentValue !== undefined) return kagentValue === '-' ? '' : kagentValue
     const planValue = getUpgradePlanColumnValue(resource, column)
     if (planValue !== undefined) return planValue
 
@@ -5987,8 +6088,8 @@ export function ResourcesView({
         return 0
       }
       case 'gpu': {
-        if (kindLower === 'pods') return getPodGpuCount(resource)
-        if (kindLower === 'nodes') return getNodeGpuCount(resource)
+        if (kindLower === 'pods') return getPodGpuCount(resource) || (getPodSharedGpuLabel(resource) ? 0.5 : 0)
+        if (kindLower === 'nodes') return getNodeGpuCount(resource) || (getNodeSharedGpuLabel(resource) ? 0.5 : 0)
         return 0
       }
       case 'artifacts':
@@ -6003,7 +6104,7 @@ export function ResourcesView({
     if (filters.length === 0) return true
     const problems = getPodProblems(pod)
     const restarts = getPodRestarts(pod)
-    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter))
+    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter, pod))
   }, [])
 
 
@@ -6790,7 +6891,7 @@ export function ResourcesView({
         const podProblems = getPodProblems(pod)
         const restarts = getPodRestarts(pod)
         for (const category of POD_PROBLEMS) {
-          if (podMatchesProblemCategory(podProblems, restarts, category)) {
+          if (podMatchesProblemCategory(podProblems, restarts, category, pod)) {
             problemCounts[category]++
           }
         }
@@ -7109,7 +7210,7 @@ export function ResourcesView({
                 )}
               </button>
               {showProblemsDropdown && (
-                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                <div className="absolute right-0 top-full mt-1 min-w-48 phone:left-3 phone:right-3 phone:min-w-0 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                   {problemFilters.length > 0 && (
                     <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                       <span className="text-xs font-medium text-theme-text-secondary">Problems</span>
@@ -7164,7 +7265,7 @@ export function ResourcesView({
                   ? labels.filter(l => l.value.toLowerCase().includes(labelSearch.toLowerCase()))
                   : labels
                 return (
-                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50">
+                  <div className="absolute right-0 top-full mt-1 min-w-64 max-w-80 phone:left-3 phone:right-3 phone:min-w-0 phone:max-w-none bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50">
                     <div className="flex items-center gap-2 p-2 border-b border-theme-border">
                       <div className="relative flex-1">
                         <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-theme-text-tertiary" />
@@ -7276,7 +7377,7 @@ export function ResourcesView({
             </button>
             </Tooltip>
             {showColumnPicker && createPortal(
-              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
+              <div ref={columnPickerPanelRef} role="region" aria-label="Columns" style={columnPickerPosition} className="fixed z-50 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg py-1 flex flex-col">
                 <div className="shrink-0 px-3 py-2 border-b border-theme-border flex items-center justify-between">
                   <span className="text-xs font-medium text-theme-text-secondary uppercase">Columns</span>
                   <span className="flex-1" />
@@ -7350,7 +7451,7 @@ export function ResourcesView({
                       value={customColumnDraft.path}
                       onChange={e => setCustomColumnDraft(d => ({ ...d, path: e.target.value }))}
                       placeholder={`Add ${customColumnDraft.source} key…`}
-                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-base border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
+                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-theme-field border border-theme-border text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:border-skyhook-500"
                     />
                     <datalist id={customColKeysListId}>
                       {customColumnKeySuggestions[customColumnDraft.source].map(k => (
@@ -7425,7 +7526,11 @@ export function ResourcesView({
           {/* The list is SSE-invalidated (near-real-time), so it reads
               "Auto-updating" with no refresh button — the stream keeps it
               current, so a manual refresh would only undercut the claim. */}
-          <FreshnessControl mode="auto" connectionState={connectionState} />
+          {/* Secrets read live have no stream behind them: they are as of
+              their last read, refreshed from the note above the list. */}
+          {secretsReadLive
+            ? <FreshnessControl mode="snapshot" dataUpdatedAt={selectedQuery?.dataUpdatedAt} connectionState={connectionState} />
+            : <FreshnessControl mode="auto" connectionState={connectionState} />}
         </div>
 
         {/* Bulk actions bar */}
@@ -7481,6 +7586,28 @@ export function ResourcesView({
           </div>
         )}
 
+        {!isLoading && secretsPolicyNotice && selectedHasRows && (
+          <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
+            <span className="font-medium">{SECRETS_NOT_COLLECTED_TITLE}.</span> {SECRETS_NOT_COLLECTED_BODY}
+          </div>
+        )}
+
+        {!isLoading && secretsReadLive && (
+          <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
+            <span>{SECRETS_LIVE_READ_NOTE}</span>
+            {selectedQuery?.refetch && (
+              <button
+                type="button"
+                onClick={() => void selectedQuery.refetch?.()}
+                className="flex shrink-0 items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh
+              </button>
+            )}
+          </div>
+        )}
+
         {!isLoading && !selectedQueryError && resourceCoverageNotice(selectedQuery?.coverage, isEnglishPlural(selectedKind.kind) ? selectedKind.kind : englishPlural(selectedKind.kind)) && (
           <div role="status" className="px-4 py-2 text-xs text-warning-text border-b border-theme-border bg-theme-surface">
             {resourceCoverageNotice(selectedQuery?.coverage, isEnglishPlural(selectedKind.kind) ? selectedKind.kind : englishPlural(selectedKind.kind))}
@@ -7520,6 +7647,12 @@ export function ResourcesView({
         >
           {isLoading ? (
             <PaneLoader className="absolute inset-0" />
+          ) : secretsPolicyNotice && !selectedHasRows ? (
+            <div className="absolute inset-0 overflow-y-auto">
+              <div className="min-h-full flex items-center justify-center">
+                <RestrictedState kindLabel={selectedKind.kind} reason="secrets-disabled-by-policy" />
+              </div>
+            </div>
           ) : isSelectedForbidden ? (
             // overflow-y-auto + min-h-full: centered when the panel is short
             // (collapsed), scrollable (no top clip) when the RBAC snippet is
@@ -7530,7 +7663,9 @@ export function ResourcesView({
                   kindLabel={selectedKind.kind}
                   group={selectedKind.group}
                   resource={selectedKind.name}
-                  reason={resourceReasons?.[selectedKindCountKey]}
+                  // A live Secrets read ran as the person, so its refusal is
+                  // theirs; the counts' reason describes Radar's collection.
+                  reason={secretsOffByPolicy && secretLiveRead ? 'rbac_denied' : secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
                 />
               </div>
             </div>
@@ -7763,7 +7898,7 @@ export function ResourcesView({
                             <div
                               ref={columnFilterDropdownRef}
                               className={clsx(
-                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-surface border border-theme-border rounded-lg shadow-xl z-50',
+                                'absolute top-full mt-1 min-w-48 max-w-64 bg-theme-raised border border-theme-border rounded-lg shadow-xl z-50',
                                 isLastCol ? 'right-0' : 'left-0'
                               )}
                               onClick={(e) => e.stopPropagation()}
@@ -7970,7 +8105,7 @@ export function ResourcesView({
           type="checkbox"
           checked={bulkForceDelete}
           onChange={(e) => setBulkForceDelete(e.target.checked)}
-          className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"
+          className="w-4 h-4 rounded border-theme-border bg-theme-field text-red-600 focus:ring-red-500 focus:ring-offset-0"
         />
         <span>Force delete (strips finalizers and bypasses grace period)</span>
       </label>
@@ -8724,6 +8859,12 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
       return <SandboxClaimCell resource={resource} column={column} />
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
+    case 'kagentagents':
+    case 'kagentmodelconfigs':
+    case 'kagentmodelproviderconfigs':
+    case 'kagentremotemcpservers':
+    case 'kagentsandboxtemplates':
+      return <KagentCell resource={resource} column={column} />
     // KAITO
     case 'kaitoworkspaces':
       return <KaitoWorkspaceCell resource={resource} column={column} />
@@ -9329,11 +9470,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
         </Tooltip>
       )
     }
-    case 'gpu': {
-      const count = getPodGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getPodGpuCount(resource)} shared={getPodSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
@@ -10160,14 +10298,24 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       const pct = (podCount / max) * 100
       return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
     }
-    case 'gpu': {
-      const count = getNodeGpuCount(resource)
-      if (!count) return <span className="text-sm text-theme-text-tertiary">-</span>
-      return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
-    }
+    case 'gpu':
+      return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
   }
+}
+
+function GpuResourceCell({ count, shared }: { count: number; shared: string | undefined }) {
+  if (count && shared) {
+    return (
+      <TruncatedText text={`${count} + ${shared}`} className="text-sm text-theme-text-secondary font-mono">
+        {count} <span className="font-sans text-xs">+ {shared}</span>
+      </TruncatedText>
+    )
+  }
+  if (count) return <span className="text-sm text-theme-text-secondary font-mono">{count}</span>
+  if (shared) return <TruncatedText text={shared} className="text-xs text-theme-text-secondary" />
+  return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
 function PVCCell({ resource, column }: { resource: any; column: string }) {

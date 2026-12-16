@@ -640,3 +640,65 @@ func TestWorkloadPodsRefusesDynamicRootsOutsideTheWatchedNamespace(t *testing.T)
 		}
 	}
 }
+
+func TestWorkloadTemplateContainersReadsOnlyTheDeclaredTemplate(t *testing.T) {
+	spec := func(names ...string) corev1.PodSpec {
+		var s corev1.PodSpec
+		for _, n := range names {
+			s.Containers = append(s.Containers, corev1.Container{Name: n, Image: n + ":1"})
+		}
+		return s
+	}
+	withInit := spec("api")
+	withInit.InitContainers = []corev1.Container{{Name: "migrate", Image: "migrate:1"}}
+	cache := newOwnershipCache(t,
+		map[string]bool{k8score.Pods: true, k8score.Deployments: true, k8score.CronJobs: true, k8score.Jobs: true},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: withInit}}},
+		&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "nightly"}, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: spec("report", "uploader")}}}}},
+		// The Pod carries an injected mesh proxy; the template does not.
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-1"}, Spec: spec("api", "istio-proxy")},
+	)
+
+	for _, tc := range []struct {
+		kind, name string
+		want       []string
+		ok         bool
+	}{
+		{"deployments", "api", []string{"migrate", "api"}, true},
+		{"cronjob", "nightly", []string{"report", "uploader"}, true},
+		{"deployment", "missing", nil, false},
+		{"workflow", "w", nil, false},
+	} {
+		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
+			got, ok := WorkloadTemplateContainers(cache, tc.kind, "shop", tc.name)
+			if ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("WorkloadTemplateContainers = %v, %v; want %v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCurrentWorkloadPodsExcludeHistoryBeforeCandidateLimit(t *testing.T) {
+	controller := true
+	owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "shop", UID: "root", Controller: &controller}
+	for _, extra := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded, corev1.PodPending, corev1.PodRunning} {
+		t.Run(string(extra), func(t *testing.T) {
+			current := ownedPod("test", "live", &owner, nil)
+			current.Status.Phase = corev1.PodRunning
+			other := ownedPod("test", "other", &owner, nil)
+			other.Status.Phase = extra
+			cache := newOwnershipCache(t, map[string]bool{k8score.Pods: true}, current, other)
+			pods, truncated, err := WorkloadPodsWithOptions(cache, "StatefulSet", "test", "shop", WorkloadPodOptions{OwnerGroup: "apps", OwnerUID: "root", MaxCandidates: 1, ExcludeTerminal: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if extra == corev1.PodPending || extra == corev1.PodRunning {
+				if !truncated || len(pods) != 0 {
+					t.Fatal("extra live candidate must prevent a positive check")
+				}
+			} else if truncated || len(pods) != 1 || pods[0].Name != "live" {
+				t.Fatal("terminal history hid the current replica")
+			}
+		})
+	}
+}

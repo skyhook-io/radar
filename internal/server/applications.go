@@ -190,6 +190,7 @@ type appHistoryAnchor struct {
 	Message     string                        `json:"message,omitempty"`
 	Source      string                        `json:"source,omitempty"`
 	InitiatedBy string                        `json:"initiatedBy,omitempty"`
+	StartedAt   string                        `json:"startedAt,omitempty"`
 	Timestamp   string                        `json:"timestamp,omitempty"`
 }
 
@@ -266,7 +267,8 @@ type appWorkload struct {
 	Batch         *appBatchSummary                `json:"batch,omitempty"`
 	// LatestRevisionAt is when the newest retained ReplicaSet or ControllerRevision
 	// was created. A rollback reuses an old revision, so it doesn't move this.
-	LatestRevisionAt string `json:"latestRevisionAt,omitempty"`
+	LatestRevisionAt  string `json:"latestRevisionAt,omitempty"`
+	CreationTimestamp string `json:"creationTimestamp,omitempty"`
 
 	// envLabel is the explicit environment label, when the workload carries
 	// one (see envLabelOf) — app-identity resolver input, not on the wire.
@@ -476,6 +478,7 @@ func (s *Server) gitOpsHistoryAnchors(r *http.Request, source *appSourceRef) ([]
 			Message:     firstNonEmptyString(item.Message, item.RawMessage),
 			Source:      item.Source,
 			InitiatedBy: item.InitiatedBy,
+			StartedAt:   item.StartedAt,
 			Timestamp:   item.DeployedAt,
 		})
 	}
@@ -677,10 +680,16 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		}
 		if read.cacheable() {
 			applicationsCacheMu.Lock()
+			now := time.Now()
+			for k, e := range applicationsCache {
+				if now.Sub(e.at) >= applicationsCacheTTL {
+					delete(applicationsCache, k)
+				}
+			}
 			if len(applicationsCache) >= applicationsCacheMaxEntries {
 				evictOldestApplicationsCacheEntry()
 			}
-			applicationsCache[cacheKey] = applicationsCacheEntry{at: time.Now(), rows: rows, claims: claims}
+			applicationsCache[cacheKey] = applicationsCacheEntry{at: now, rows: rows, claims: claims}
 			applicationsCacheMu.Unlock()
 		}
 		return &applicationsResponse{Applications: rows, ArgoClaims: claims}, nil
@@ -859,25 +868,26 @@ func collectAppWorkloads(ctx context.Context, cache *k8s.ResourceCache, namespac
 		}
 		out = append(out, appWorkloadInput{
 			wl: appWorkload{
-				Kind:             kind,
-				Group:            group,
-				Namespace:        ns,
-				Name:             name,
-				WorkloadClass:    classifyWorkload(kind, rels),
-				Image:            image,
-				Version:          imageutil.ImageTag(image),
-				AppVersion:       lbls["app.kubernetes.io/version"],
-				Health:           string(workloadHealth),
-				Ready:            ready,
-				Desired:          desired,
-				Restarts:         restarts,
-				Reason:           reason,
-				Rollout:          rollout,
-				Batch:            batch,
-				LatestRevisionAt: latestRevisionAt,
-				envLabel:         envLabelOf(lbls),
-				nameLabel:        lbls["app.kubernetes.io/name"],
-				appAnnotation:    strings.TrimSpace(anns[appIdentityAnnotation]),
+				Kind:              kind,
+				Group:             group,
+				Namespace:         ns,
+				Name:              name,
+				WorkloadClass:     classifyWorkload(kind, rels),
+				Image:             image,
+				Version:           imageutil.ImageTag(image),
+				AppVersion:        lbls["app.kubernetes.io/version"],
+				Health:            string(workloadHealth),
+				Ready:             ready,
+				Desired:           desired,
+				Restarts:          restarts,
+				Reason:            reason,
+				Rollout:           rollout,
+				Batch:             batch,
+				LatestRevisionAt:  latestRevisionAt,
+				CreationTimestamp: workloadCreatedAt(obj),
+				envLabel:          envLabelOf(lbls),
+				nameLabel:         lbls["app.kubernetes.io/name"],
+				appAnnotation:     strings.TrimSpace(anns[appIdentityAnnotation]),
 			},
 			overlay:      overlay,
 			source:       source,
@@ -1199,29 +1209,14 @@ func applicationRevisionTargets(ctx context.Context, cache *k8s.ResourceCache, n
 }
 
 func attributeApplicationRolloutFailure(activity *health.WorkloadRolloutActivity, pods []*corev1.Pod, target workloadRevisionTarget) *health.WorkloadRolloutActivity {
-	if activity == nil || (!activity.Active && activity.Phase != health.RolloutStalled) || activity.Phase == health.RolloutApplying || target.label == "" || target.value == "" {
+	if activity == nil {
+		return nil
+	}
+	result := health.UpdatedRevisionFailure(*activity, pods, target.label, target.value, true, time.Now())
+	if result == *activity {
 		return activity
 	}
-	now := time.Now()
-	var failed *corev1.Pod
-	for _, pod := range pods {
-		if pod.Labels[target.label] != target.value || health.Pod(pod, now).Level != health.LevelUnhealthy {
-			continue
-		}
-		if failed == nil || pod.Name < failed.Name {
-			failed = pod
-		}
-	}
-	if failed == nil {
-		return activity
-	}
-	copy := *activity
-	copy.Phase = health.RolloutStalled
-	copy.Active = false
-	copy.Manual = false
-	copy.Label = "New revision cannot start"
-	copy.Detail = fmt.Sprintf("%s · Pod %s", health.PodProblemReason(failed, now), failed.Name)
-	return &copy
+	return &result
 }
 
 func appDesiredReplicas(replicas *int32) int {
@@ -2616,21 +2611,14 @@ func indexPodsByNamespace(cache *k8s.ResourceCache, namespaces []string) map[str
 // instead of re-scanning the whole namespace event stream.
 func indexWarningEventsByObject(cache *k8s.ResourceCache, namespaces []string, resolve func(kind, ns, name string) (string, bool)) map[string]map[string][]*corev1.Event {
 	out := map[string]map[string][]*corev1.Event{}
-	lister := cache.Events()
-	if lister == nil {
+	if cache.Events() == nil {
 		return out
 	}
 	add := func(ns string) {
-		var evs []*corev1.Event
-		if ns == "" {
-			evs, _ = lister.List(labels.Everything())
-		} else {
-			evs, _ = lister.Events(ns).List(labels.Everything())
-		}
+		evs, _ := cache.FilterEvents(ns, func(ev k8score.EventView) bool {
+			return ev.Type() == "Warning"
+		})
 		for _, e := range evs {
-			if e.Type != "Warning" {
-				continue
-			}
 			m := out[e.Namespace]
 			if m == nil {
 				m = map[string][]*corev1.Event{}
@@ -2770,6 +2758,15 @@ func eventsForWorkload(byObject map[string][]*corev1.Event, workloadGroup, workl
 func workloadUID(obj any) types.UID {
 	if o, ok := obj.(metav1.Object); ok {
 		return o.GetUID()
+	}
+	return ""
+}
+
+func workloadCreatedAt(obj any) string {
+	if o, ok := obj.(metav1.Object); ok {
+		if ts := o.GetCreationTimestamp().Time; !ts.IsZero() {
+			return ts.UTC().Format(time.RFC3339)
+		}
 	}
 	return ""
 }

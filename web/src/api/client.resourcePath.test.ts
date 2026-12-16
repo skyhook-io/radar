@@ -16,8 +16,9 @@ import {
   useUpdateResource,
 } from './client'
 
-// These tests call the hooks outside React; the connected signal is a context read.
+// These tests call the hooks outside React; context reads are mocked.
 vi.mock('../context/clusterConnected', () => ({ useClusterConnected: () => true }))
+vi.mock('../context/NavCustomization', () => ({ useIsFeatureDisabled: () => false }))
 
 vi.mock('@tanstack/react-query', async (original) => ({
   ...await original<typeof import('@tanstack/react-query')>(),

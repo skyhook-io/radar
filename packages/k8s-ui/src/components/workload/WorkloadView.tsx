@@ -40,19 +40,21 @@ import {
   Stethoscope,
   Coins,
   Pause,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { isPausedDeployment } from '../../utils/bulk-workload-actions'
 import { WorkflowShutdownBadge } from '../shared/WorkflowStopDialog'
-import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails } from '../../types'
+import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails, SecretValuesWithheld } from '../../types'
 import type { GitOpsStatus } from '../../types/gitops'
 import type { ReadGap } from '../../types/read-coverage'
-import { workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
+import { workloadHistoryBoundary, workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
 import { isFetchError } from '../../types/fetch-error'
 import type { NavigateToResource } from '../../utils/navigation'
 import { refToSelectedResource, pluralToKind, knownKindForPluralWithGroup, kindToPlural, kindToPluralWithGroup, apiVersionToGroup } from '../../utils/navigation'
 import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceKind } from '../../utils/topology-neighborhood'
 import { TopologyGraph } from '../topology/TopologyGraph'
 import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { normalizeGitOpsManager, type GitOpsManager } from '../../utils/app-code'
 import { gitOpsRouteForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
@@ -67,7 +69,8 @@ import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type D
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
-import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge } from '../ui/drawer-components'
+import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
+import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { midTruncate } from '../../utils/format'
@@ -84,15 +87,18 @@ import {
   getIngressHosts,
   getServiceExternalIP,
   getWorkloadDisplayStatus,
+  isJobTerminatingOrTerminal,
   isKueueQueuedJob,
 } from '../resources/resource-utils'
 import { ServicePortCards, type ServicePortRenderProps } from '../resources/renderers/ServiceRenderer'
 import { isRolloutActivityVisible, rolloutMayAdvanceAutomatically, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 import { WorkloadRolloutNotice } from './WorkloadRolloutNotice'
+import { WorkloadSourceSection } from './WorkloadSourceSection'
+import type { WorkloadSourceState } from '../../types/workload-source'
 import { canonicalResourceGroup, isCoreBatchJob } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
 
-const WORKLOAD_TABS = ['overview', 'spec', 'topology', 'timeline', 'logs', 'metrics', 'reachability', 'cost', 'yaml'] as const
+const WORKLOAD_TABS = ['overview', 'spec', 'config', 'topology', 'timeline', 'logs', 'metrics', 'reachability', 'cost', 'yaml'] as const
 /** Built-in workload tab IDs. Hosts with extra tabs use WorkloadDetailTab for selection. */
 export type WorkloadTabType = typeof WORKLOAD_TABS[number]
 /** A built-in tab or a host-supplied tab ID. */
@@ -181,6 +187,8 @@ type WorkloadViewBaseProps = {
   onCancelExpandIntent?: () => void
   /** Initial view tab — 'yaml' opens YAML directly */
   initialTab?: 'detail' | 'yaml'
+  /** Notifies the host when the drawer's active view changes (overview vs yaml vs spec). */
+  onDrawerViewChange?: (view: 'overview' | 'yaml' | 'spec') => void
   /** API group for CRD resources */
   group?: string
 
@@ -195,12 +203,13 @@ type WorkloadViewBaseProps = {
   /** Where the object lives, shown on the title line before its name (e.g. "Workspace / View /"). */
   titlePrefix?: ReactNode
   /**
-   * Kind, status and namespace on the title line, wrapping below the name
-   * only when there is no room; other chips (image, owners) keep a second
-   * row. The header actions then wrap below the title as a group rather
-   * than squeezing it.
+   * A workspace page's header: the title line holds the location and name,
+   * with the page controls (investigate, share, refresh, collapse) at its
+   * right; kind, status and namespace go on the line below. The object's own
+   * actions (`renderHeaderActions`) sit at the right of the tabs with the other
+   * object actions, apart from the page controls, as in a regular full view.
    */
-  inlineBadges?: boolean
+  workspaceHeader?: boolean
   /** A note right after the namespace, e.g. that it is outside the namespace filter. */
   namespaceNote?: ReactNode
   /** Replaces the derived status badge on the title line, e.g. with the controller's own reported phase. */
@@ -209,12 +218,7 @@ type WorkloadViewBaseProps = {
   statusNote?: ReactNode
   /** Leave out the kind badge, for a host whose title prefix already names the kind. */
   hideKindBadge?: boolean
-  /**
-   * With inlineBadges: keep the title on one line, cutting a long name (whole
-   * on hover) rather than wrapping the badges and actions below it. The badges
-   * give way first, wrapping among themselves down to their widest one, then
-   * the name is cut.
-   */
+  /** With workspaceHeader: keep the location and name on one line, cutting a long name (whole on hover). */
   truncateName?: boolean
   /** Suppress the standalone back arrow — for embeddings where "back" has no
    *  meaningful target (a single-workload app has no app graph to return to). */
@@ -240,6 +244,8 @@ type WorkloadViewBaseProps = {
   certificateInfo?: any
   /** Decoded request and certificate for CertificateSigningRequest detail responses */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Why a Secret detail response came without its values */
+  secretValuesWithheld?: SecretValuesWithheld
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
   hpaDiagnosis?: HPADiagnosis
   /** Compact diagnosis for autoscalers controlling this workload */
@@ -250,6 +256,8 @@ type WorkloadViewBaseProps = {
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   /** Wired by the host only while this workload has pods awaiting scheduling
    *  and Karpenter is available — absent otherwise, so no dead affordance. */
   onEvaluateCapacity?: () => void
@@ -411,6 +419,8 @@ type WorkloadViewBaseProps = {
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
   /** Domain actions rendered in the header (drawer and expanded). */
   renderHeaderActions?: (props: { resource: any; context: 'drawer' | 'expanded'; onNavigate?: NavigateToResource }) => ReactNode
+  /** A control that copies a link to this resource, beside Refresh (drawer and expanded). */
+  renderShareAction?: (props: { context: 'drawer' | 'expanded' }) => ReactNode
   /** Render a full replacement for the expanded Overview tab. */
   renderExpandedOverview?: (props: {
     kind: string
@@ -442,6 +452,10 @@ type WorkloadViewBaseProps = {
   reachableVia?: { kind: string; namespace?: string; name: string }[]
   /** Render the cost tab content */
   renderCostTab?: (props: { kind: string; namespace: string; name: string }) => ReactNode
+  /** Optional override for the `cost` tab label (e.g. "Rightsizing" when cost is disabled). */
+  costTabLabel?: string
+  /** Optional override for the `cost` tab icon. */
+  costTabIcon?: ReactNode
   /** Render a read-only YAML view for a related object from the workload's
    *  neighborhood. Providing this turns the YAML tab into an object explorer
    *  (rail of the workload + its Services/config/policies/pods); omitting it
@@ -517,10 +531,11 @@ export function WorkloadView({
   onExpandIntent,
   onCancelExpandIntent,
   initialTab,
+  onDrawerViewChange,
   group,
   breadcrumb,
   titlePrefix,
-  inlineBadges = false,
+  workspaceHeader = false,
   namespaceNote,
   renderStatusBadge,
   statusNote,
@@ -536,11 +551,13 @@ export function WorkloadView({
   relationships,
   certificateInfo,
   certificateSigningRequest,
+  secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
   workloadPodsLoading = false,
   workloadPodsError = null,
+  workloadSource,
   onEvaluateCapacity,
   servingResources,
   renderServicePortAction,
@@ -597,9 +614,12 @@ export function WorkloadView({
   specTab,
   subheader,
   renderHeaderActions,
+  renderShareAction,
   renderRelatedYaml,
   renderMetricsTab,
   renderCostTab,
+  costTabLabel,
+  costTabIcon,
   isMetricsAvailable,
   isCostAvailable,
   // Duplicate
@@ -663,7 +683,8 @@ export function WorkloadView({
     // swallows the InvalidStateError that the API rejects with when
     // a new transition supersedes an in-flight one (rapid clicks).
     startViewTransitionSafe(() => flushSync(() => setShowYaml(yaml)))
-  }, [])
+    onDrawerViewChange?.(yaml ? 'yaml' : drawerSpec ? 'spec' : 'overview')
+  }, [drawerSpec, onDrawerViewChange])
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
@@ -995,6 +1016,8 @@ export function WorkloadView({
   const renderOverviewLeadForState = resourceGone ? undefined : renderOverviewLead
   const renderOverviewExtraForState = resourceGone ? undefined : renderOverviewExtra
   const renderDiagnoseTabForState = resourceGone ? undefined : renderDiagnoseTab
+  // Deleted workloads have no live Pods.
+  const effectiveWorkloadSource = resourceGone ? undefined : workloadSource
   // A host's summary, tabs and subheader can hold actions on the live object.
   const renderSummaryForState = resourceGone ? undefined : renderSummary
   const offeredExtraTabs = useMemo(() => {
@@ -1044,6 +1067,7 @@ export function WorkloadView({
     | ((ctx: { kind: string; group?: string; namespace: string; name: string; health?: DiagnoseHealthHint; createdAt?: string }) => ReactNode)
     | undefined
   const headerActions = resource && !resourceGone && renderHeaderActions?.({ resource, context: expanded ? 'expanded' : 'drawer', onNavigate: onNavigateToResource })
+  const shareAction = resourceGone ? null : renderShareAction?.({ context: expanded ? 'expanded' : 'drawer' })
   const diagnoseAction = resourceGone ? null : renderDiagnose?.({
     kind: resource?.kind ?? knownKindForPluralWithGroup(apiKind, group ?? '') ?? apiKind,
     group,
@@ -1057,7 +1081,8 @@ export function WorkloadView({
   const showCostTab = isCostAvailable ? isCostAvailable(kind, resource) : false
   const normalizedKind = kindToPlural(kind).toLowerCase()
   const logsWithoutPods = actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
-  const logsTabVisible = Boolean(renderLogsTab) && (allPods.length > 0 || logsWithoutPods)
+  const isCorePod = normalizedKind === 'pods' && resolvedGroup === ''
+  const logsTabVisible = Boolean(renderLogsTab) && (isCorePod ? Boolean(resource) : allPods.length > 0 || logsWithoutPods)
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)
   const costTabVisible = Boolean(showCostTab && renderCostTab)
   const podEvidenceLoading = resourceLoading || workloadPodsLoading || eventsLoading
@@ -1069,9 +1094,11 @@ export function WorkloadView({
   }
   const expandedSummary = expanded && resource ? renderSummaryForState?.({ ...summaryContext, context: 'expanded' }) ?? null : null
   const drawerSummary = !expanded && resource ? renderSummaryForState?.({ ...summaryContext, context: 'drawer' }) ?? null : null
+  const podConfigTabVisible = Boolean(isCorePod && expanded && !expandedSummary)
   const tabs: DetailShellTab<TabType>[] = [
     { id: 'overview', label: 'Overview', icon: <Layers className="w-4 h-4" /> },
     { id: 'spec', label: specTab?.label ?? 'Spec & status', icon: specTab?.icon ?? <FileText className="w-4 h-4" />, hidden: !expandedSummary },
+    { id: 'config', label: 'Config', icon: <SlidersHorizontal className="w-4 h-4" />, hidden: !podConfigTabVisible },
     { id: 'topology', label: 'Topology', icon: <Network className="w-4 h-4" />, hidden: topologyTabHidden },
     {
       id: 'timeline',
@@ -1087,10 +1114,13 @@ export function WorkloadView({
       icon: <Stethoscope className="w-4 h-4" />,
       hidden: !(renderDiagnoseTabForState && (isDiagnoseKind(apiKind, group) || (reachableVia?.length ?? 0) > 0)),
     },
-    { id: 'cost', label: 'Cost', icon: <Coins className="w-4 h-4" />, hidden: !costTabVisible },
+    { id: 'cost', label: costTabLabel ?? 'Cost', icon: costTabIcon ?? <Coins className="w-4 h-4" />, hidden: !costTabVisible },
     { id: 'yaml', label: 'YAML', icon: <FileText className="w-4 h-4" /> },
   ]
-  const allTabs = orderById(mergeExtraTabs(tabs, availableExtraTabs), expanded ? tabOrder : undefined)
+  const effectiveTabOrder = expanded
+    ? (tabOrder ?? (podConfigTabVisible ? ['overview', 'logs', 'metrics', 'timeline', 'config', 'topology', 'reachability', 'cost', 'yaml'] : undefined))
+    : undefined
+  const allTabs = orderById(mergeExtraTabs(tabs, availableExtraTabs), effectiveTabOrder)
   const tabIsVisible = (id: TabType) => allTabs.some((tab) => tab.id === id && !tab.hidden)
   const tabTarget = (id: WorkloadTabType) => tabIsVisible(id) ? id : availableExtraTabs?.find((tab) => tab.replaces === id)?.id
   const requestedTabAvailable = tabIsVisible(requestedTab)
@@ -1102,8 +1132,11 @@ export function WorkloadView({
   const timelineTarget = tabTarget('timeline')
   const logsTarget = tabTarget('logs')
   const topologyTarget = tabTarget('topology')
+  const metricsTarget = tabTarget('metrics')
+  const configTarget = tabTarget('config')
   const hiddenBuiltInTab = (
     (requestedTab === 'spec' && !!resource && !resourceLoading && !expandedSummary) ||
+    (requestedTab === 'config' && !podConfigTabVisible) ||
     (requestedTab === 'topology' && topologyTabHidden) ||
     (requestedTab === 'metrics' && (!renderMetricsTab || (!!resource && !resourceLoading && !showMetricsTab))) ||
     (requestedTab === 'cost' && (!renderCostTab || (!!resource && !resourceLoading && !showCostTab))) ||
@@ -1132,12 +1165,34 @@ export function WorkloadView({
 
   // ── Collapsed (drawer) mode ──────────────────────────────────────────────
   if (!expanded) {
+    // A kind with a summary keeps the regular drawer's action row (YAML on the
+    // right) and switches between its summary and its renderer from the left
+    // of that row, so the drawer gains no row of its own.
+    const selectDrawerView = (id: 'overview' | 'spec') => {
+      const nextSpec = id === 'spec'
+      setDrawerSpec(nextSpec)
+      if (showYaml) startViewTransitionSafe(() => flushSync(() => setShowYaml(false)))
+      onDrawerViewChange?.(nextSpec ? 'spec' : 'overview')
+    }
+    const viewToggle = drawerSummary && resource ? (
+      <div className="inline-flex rounded-lg border border-theme-border-light p-0.5 text-[11px]" role="tablist" aria-label="Detail view">
+        {([['overview', 'Overview'], ['spec', 'Spec & status']] as const).map(([id, label]) => {
+          const on = !showYaml && (id === 'spec' ? drawerSpec : !drawerSpec)
+          return (
+            <button key={id} type="button" role="tab" aria-selected={on} onClick={() => selectDrawerView(id)}
+              className={clsx('rounded-md px-2 py-0.5 font-medium transition-colors', on ? 'bg-theme-elevated text-theme-text-primary' : 'text-theme-text-secondary hover:text-theme-text-primary')}>
+              {label}
+            </button>
+          )
+        })}
+      </div>
+    ) : null
     return (
       <div className="flex flex-col h-full w-full">
         {/* Drawer header */}
         <div className="border-b border-theme-border shrink-0">
           {/* Top row: badges and controls */}
-          <div className="flex items-center justify-between px-4 pt-3 pb-2">
+          <div className="flex items-center justify-between px-4 pt-2 pb-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className={clsx('badge', getKindColorOutline(apiKind))}>
                 {displayKindName(apiKind, resource?.kind)}
@@ -1153,6 +1208,7 @@ export function WorkloadView({
             </div>
             <div className="flex shrink-0 flex-nowrap items-center justify-end gap-1.5">
               {diagnoseAction}
+              {shareAction}
               {onExpand && (
                 <Tooltip content="Open full view" delay={150} position="bottom">
                   <button
@@ -1196,9 +1252,9 @@ export function WorkloadView({
           </div>
 
           {/* Name and namespace */}
-          <div className="px-4 pb-3">
+          <div className="px-4 pb-1.5">
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-theme-text-primary truncate">{name}</h2>
+              <h2 className="font-semibold text-theme-text-primary truncate text-base leading-tight">{name}</h2>
               <Tooltip content="Copy name" delay={150}>
                 <button
                   onClick={() => copyToClipboard(name, 'name')}
@@ -1208,8 +1264,10 @@ export function WorkloadView({
                   {copied === 'name' ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
               </Tooltip>
+              {namespace && (
+                <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
+              )}
             </div>
-            <p className="text-sm text-theme-text-tertiary">{namespace}</p>
             {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
@@ -1224,7 +1282,18 @@ export function WorkloadView({
           </div>
 
           {/* Actions bar */}
-          <ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} onClose={onClose} showYaml={showYaml} onToggleYaml={() => switchView(!showYaml)} {...actionsBarPropsForState} leadingActions={headerActions} />
+          <ResourceActionsBar
+            key={actionsBarKey}
+            resource={selectedResource}
+            data={resource}
+            compact
+            onClose={onClose}
+            showYaml={showYaml}
+            onToggleYaml={() => switchView(!showYaml)}
+            {...actionsBarPropsForState}
+            viewSwitch={viewToggle}
+            leadingActions={headerActions}
+          />
         </div>
 
         {/* Success animation overlay */}
@@ -1251,6 +1320,7 @@ export function WorkloadView({
               onCopy={(text) => copyToClipboard(text, 'yaml')}
               copied={copied === 'yaml'}
               readOnly={readOnlyYaml}
+              secretValuesWithheld={secretValuesWithheld}
               onSaved={handleSaved}
               onSave={onUpdateResource}
               isSaving={isUpdatingResource}
@@ -1264,33 +1334,10 @@ export function WorkloadView({
             />
           ) : (
             <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
-              {drawerSummary && (
-                <div className="px-4 pt-3" role="tablist" aria-label="Detail view">
-                  <div className="inline-flex rounded-lg bg-theme-elevated p-0.5 text-xs">
-                    {([['overview', 'Overview'], ['spec', 'Spec & status']] as const).map(([id, label]) => {
-                      const on = id === 'spec' ? drawerSpec : !drawerSpec
-                      return (
-                        <button
-                          key={id}
-                          role="tab"
-                          aria-selected={on}
-                          onClick={() => setDrawerSpec(id === 'spec')}
-                          className={clsx(
-                            'rounded-md px-2.5 py-1 font-medium transition-colors',
-                            on ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm' : 'text-theme-text-secondary hover:text-theme-text-primary',
-                          )}
-                        >
-                          {label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
               {drawerSummary && !drawerSpec ? (
-                drawerSummary
+                <SummaryDrawerContext.Provider value>{drawerSummary}</SummaryDrawerContext.Provider>
               ) : (
-              <>
+              <SummaryOwnsDiagnosisContext.Provider value={Boolean(drawerSummary)}>
               {renderOverviewLeadForState && (hasOverviewLead ?? hasOperationalIssues) && (
                 <div className="px-4 pt-4">
                   {renderOverviewLeadForState({ kind, namespace, name })}
@@ -1305,6 +1352,7 @@ export function WorkloadView({
                 trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
                 certificateSigningRequest={certificateSigningRequest}
+                secretValuesWithheld={secretValuesWithheld}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
                 workloadPods={workloadPods}
@@ -1321,9 +1369,16 @@ export function WorkloadView({
                 updates={resourceFocusedUpdates}
                 eventsError={resourceFocusedK8sError}
                 updatesError={resourceFocusedUpdatesError}
+                sourceSection={effectiveWorkloadSource && !drawerSpec ? (
+                  <WorkloadSourceSection
+                    state={effectiveWorkloadSource}
+                    variant="section"
+                    templateImages={extractTemplateImages(resource, selectedResource.kind)}
+                  />
+                ) : undefined}
                 mainFooter={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'drawer' })}
               />
-              </>
+              </SummaryOwnsDiagnosisContext.Provider>
               )}
             </OperationalIssuesShownContext.Provider>
           )}
@@ -1340,7 +1395,7 @@ export function WorkloadView({
             <h1 className="min-w-0 text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
           </Tooltip>
         ) : (
-          <h1 className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
+          <h1 title={name} className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
         )}
         <Tooltip content="Copy name" delay={150}>
           <button
@@ -1353,6 +1408,90 @@ export function WorkloadView({
         </Tooltip>
       </>
     )
+  const utilityActions = (
+    <>
+      {diagnoseAction}
+      {shareAction}
+      <Tooltip content="Refresh" delay={150} position="bottom">
+        <button
+          onClick={() => refetch()}
+          disabled={isRefreshAnimating}
+          className={clsx(
+            'p-1.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
+            'mt-0.5',
+            refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
+          )}
+          aria-label="Refresh"
+        >
+          {refreshPhase === 'success'
+            ? <Check className="w-5 h-5 stroke-[2.5]" />
+            : <RefreshCw className={clsx('w-5 h-5', refreshPhase === 'spinning' && 'animate-spin')} />
+          }
+        </button>
+      </Tooltip>
+    </>
+  )
+  const kindAndStatus = (
+    <>
+      {!hideKindBadge && (
+        <span className={clsx('badge whitespace-nowrap', getKindColorOutline(apiKind))}>
+          {displayKindName(apiKind, resource?.kind)}
+        </span>
+      )}
+      {renderStatusBadge && resource && !resourceGone ? renderStatusBadge(resource) : status && (
+        <span className={clsx('badge whitespace-nowrap', status.color)}>
+          {status.text}
+        </span>
+      )}
+      {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+      {deploymentPausedBadge}
+      {workflowShutdownBadge}
+      {!resourceGone && statusNote}
+    </>
+  )
+  const coreBadges = (
+    <>
+      {kindAndStatus}
+      {namespace && namespace !== '_' && (
+        <span className="whitespace-nowrap">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
+      )}
+      {namespace && namespace !== '_' && namespaceNote}
+    </>
+  )
+  const extraChips = [
+    headerImage && (
+      <Tooltip key="image" content={headerImage} delay={300} wrapperClassName="min-w-0 max-w-md">
+        <span className="truncate font-mono text-xs">
+          {midTruncate(headerImage, 72)}
+        </span>
+      </Tooltip>
+    ),
+    showGitOpsChip && (
+      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
+    ),
+    showGitOpsChip && gitOpsEditChip && <span key="gitops-edit" className="inline-flex">{gitOpsEditChip}</span>,
+    helmOwner && (
+      <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
+    ),
+    gitOpsResourcePath && onNavigateGitOpsPath && (
+      <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
+    ),
+    onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
+    relationships?.owner && !showOwnershipHeading && (
+      <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
+    ),
+  ].filter(Boolean)
+  // A workspace page's status line spans the header under the title line, so on
+  // a narrow pane the page controls wrap right below the name.
+  const workspaceSubheader = workspaceHeader ? (
+    <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+        {coreBadges}
+        {extraChips}
+      </div>
+      {!resourceGone && subheader && <div className="mt-2.5">{subheader}</div>}
+    </>
+  ) : null
   return (
     <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
     <DetailShell
@@ -1368,8 +1507,7 @@ export function WorkloadView({
           {namespace && namespace !== '_' && namespaceNote}
         </div>
       }
-      wrapHeader={inlineBadges && !truncateName}
-      subheader={resourceGone ? undefined : subheader}
+      subheader={workspaceSubheader ?? (resourceGone ? undefined : subheader)}
       nav={
         breadcrumb || hideBackButton ? undefined : (
           <Tooltip content="Go back (Esc)" delay={150} position="bottom">
@@ -1384,71 +1522,12 @@ export function WorkloadView({
         )
       }
       identity={(() => {
-        const kindAndStatus = (
-          <>
-            {!hideKindBadge && (
-              <span className={clsx('badge whitespace-nowrap', getKindColorOutline(apiKind))}>
-                {displayKindName(apiKind, resource?.kind)}
-              </span>
-            )}
-            {renderStatusBadge && resource && !resourceGone ? renderStatusBadge(resource) : status && (
-              <span className={clsx('badge whitespace-nowrap', status.color)}>
-                {status.text}
-              </span>
-            )}
-            {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
-            {deploymentPausedBadge}
-            {workflowShutdownBadge}
-            {!resourceGone && statusNote}
-          </>
-        )
-        const coreBadges = (
-          <>
-            {/* On the title line the kind and status wrap together, never apart. */}
-            {inlineBadges ? <span className="inline-flex items-center gap-x-3">{kindAndStatus}</span> : kindAndStatus}
-            {namespace && namespace !== '_' && (
-              <span className="whitespace-nowrap">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
-            )}
-            {namespace && namespace !== '_' && namespaceNote}
-          </>
-        )
-        const extraChips = [
-          headerImage && (
-            <Tooltip key="image" content={headerImage} delay={300} wrapperClassName="min-w-0 max-w-md">
-              <span className="truncate font-mono text-xs">
-                {midTruncate(headerImage, 72)}
-              </span>
-            </Tooltip>
-          ),
-          showGitOpsChip && (
-            <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
-          ),
-          showGitOpsChip && gitOpsEditChip && <span key="gitops-edit" className="inline-flex">{gitOpsEditChip}</span>,
-          helmOwner && (
-            <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
-          ),
-          gitOpsResourcePath && onNavigateGitOpsPath && (
-            <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
-          ),
-          onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
-          relationships?.owner && !showOwnershipHeading && (
-            <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
-          ),
-        ].filter(Boolean)
-        if (inlineBadges && !(showOwnershipHeading && ownershipContext)) {
-          // The name and its copy button stay together and truncate only when
-          // the line holds nothing else; the badges wrap below before that.
+        if (workspaceHeader) {
           return (
-            <>
-              <div className={clsx('flex items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary', !truncateName && 'flex-wrap')}>
-                {titlePrefix}
-                <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
-                {truncateName ? <span className="flex shrink-[100] flex-wrap items-center gap-x-3 gap-y-1">{coreBadges}</span> : coreBadges}
-              </div>
-              {extraChips.length > 0 && (
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">{extraChips}</div>
-              )}
-            </>
+            <div className={clsx('flex items-center gap-x-3 gap-y-1', !truncateName && 'flex-wrap')}>
+              {titlePrefix}
+              <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
+            </div>
           )
         }
         return (
@@ -1477,24 +1556,8 @@ export function WorkloadView({
       })()}
       headerActions={
         <>
-          {headerActions}
-          {diagnoseAction}
-          <Tooltip content="Refresh" delay={150} position="bottom">
-            <button
-              onClick={() => refetch()}
-              disabled={isRefreshAnimating}
-              className={clsx(
-                'p-1.5 mt-0.5 hover:bg-theme-elevated rounded disabled:opacity-50 transition-colors duration-500',
-                refreshPhase === 'success' ? 'text-emerald-400' : 'text-theme-text-secondary hover:text-theme-text-primary'
-              )}
-              aria-label="Refresh"
-            >
-              {refreshPhase === 'success'
-                ? <Check className="w-5 h-5 stroke-[2.5]" />
-                : <RefreshCw className={clsx('w-5 h-5', refreshPhase === 'spinning' && 'animate-spin')} />
-              }
-            </button>
-          </Tooltip>
+          {!workspaceHeader && headerActions}
+          {utilityActions}
           {onCollapseToDrawer && (
             <Tooltip content="Collapse to drawer" delay={150} position="bottom">
               <button
@@ -1512,7 +1575,7 @@ export function WorkloadView({
       activeTab={effectiveTab}
       onTabChange={handleSetTab}
       scopeControls={scopeControls}
-      tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} />}
+      tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} leadingActions={workspaceHeader ? headerActions : undefined} />}
       wrapTabStripEnd
       overlay={saveSuccess ? <SaveSuccessAnimation /> : null}
       compactHeader={compactHeader}
@@ -1535,27 +1598,33 @@ export function WorkloadView({
           </div>
         )}
         {effectiveTab === 'overview' && expandedSummary ? (
-          <div className="h-full min-h-0 overflow-y-auto">{expandedSummary}</div>
+          <div className="h-full min-h-0 overflow-y-auto bg-theme-base">
+            {expandedSummary}
+          </div>
         ) : effectiveTab === 'overview' && expandedOverview ? (
           <div className="h-full min-h-0">
             {expandedOverview}
           </div>
         ) : effectiveTab === 'spec' && specTab?.render && !resourceGone ? (
           <div className="h-full min-h-0 overflow-y-auto">{specTab.render()}</div>
-        ) : (effectiveTab === 'overview' || effectiveTab === 'spec') && (
+        ) : (effectiveTab === 'overview' || effectiveTab === 'spec' || effectiveTab === 'config') && (
+            <SummaryOwnsDiagnosisContext.Provider value={effectiveTab === 'spec' && Boolean(expandedSummary)}>
             <InfoTab
               active={active}
               resource={resource}
               selectedResource={selectedResource}
+              podView={effectiveTab === 'config' ? 'config' : 'overview'}
               relationships={rendererRelationships}
               trackedBy={trackedBy}
               certificateInfo={certificateInfo}
               certificateSigningRequest={certificateSigningRequest}
+              secretValuesWithheld={secretValuesWithheld}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
               workloadPods={workloadPods}
               workloadPodsLoading={workloadPodsLoading}
               workloadPodsError={workloadPodsError}
+              workloadSource={effectiveTab === 'overview' ? effectiveWorkloadSource : undefined}
               servingResources={servingResources}
               renderServicePortAction={renderServicePortAction}
               renderServicePortPanel={renderServicePortPanel}
@@ -1570,26 +1639,32 @@ export function WorkloadView({
               onSwitchToTimeline={timelineTarget ? () => handleSetTab(timelineTarget) : undefined}
               onSwitchToLogs={logsTarget ? () => handleSetTab(logsTarget) : undefined}
               onSwitchToTopology={topologyTarget ? () => handleSetTab(topologyTarget) : undefined}
+              onSwitchToMetrics={metricsTarget ? () => handleSetTab(metricsTarget) : undefined}
+              onSwitchToConfig={configTarget ? () => handleSetTab(configTarget) : undefined}
               rendererOverrides={rendererOverridesForState}
               resolvedEnvFrom={resolvedEnvFrom}
-              events={overviewEvents}
-              eventsLoading={overviewEventsLoading}
+              events={isCorePod && resourceFocusedK8sEvents !== undefined ? resourceFocusedK8sEvents : overviewEvents}
+              eventsLoading={isCorePod && resourceFocusedK8sEvents !== undefined ? resourceFocusedEventsLoading : overviewEventsLoading}
               updates={resourceFocusedUpdates}
-              eventsError={overviewEventsError}
+              eventsError={isCorePod && resourceFocusedK8sEvents !== undefined ? resourceFocusedK8sError : overviewEventsError}
               updatesError={resourceFocusedUpdatesError}
               extraContent={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'expanded' })}
               introContent={overviewIntro}
               leadContent={
-                // A host's spec lead replaces the operational issues there: its Overview already leads with them.
+                // A host's spec lead replaces the operational issues there; when a composed Overview
+                // already owns diagnosis, Spec & status omits the generic operational issues strip.
                 effectiveTab === 'spec' && specTab?.lead
                   ? specTab.lead
-                  : (hasOverviewLead ?? hasOperationalIssues) && renderOverviewLeadForState
-                    ? renderOverviewLeadForState({ kind, namespace, name })
-                    : undefined
+                  : effectiveTab === 'spec' && expandedSummary
+                    ? undefined
+                    : (hasOverviewLead ?? hasOperationalIssues) && renderOverviewLeadForState
+                      ? renderOverviewLeadForState({ kind, namespace, name })
+                      : undefined
               }
               onEvaluateCapacity={onEvaluateCapacity}
               recentImageSave={recentImageSave}
             />
+            </SummaryOwnsDiagnosisContext.Provider>
         )}
         {effectiveTab === 'topology' && (
           <div className="relative h-full min-h-0 w-full">
@@ -1626,6 +1701,7 @@ export function WorkloadView({
                   : `Changes to this ${displayKindName(apiKind, resource?.kind)}.`}
                 incomplete={historyIncomplete}
                 historyCoverage={historyCoverage}
+                gitopsManager={!helmOwner && gitopsOwner ? normalizeGitOpsManager(gitopsOwner.tool) : undefined}
                 historyGaps={historyGaps}
                 error={historyError}
                 onRetry={onRetryHistory}
@@ -1667,12 +1743,12 @@ export function WorkloadView({
           </div>
         )}
         {effectiveTab === 'yaml' && (
-          // Phones put the objects in a scrolling row above the YAML, which
+          // Narrow panes put the objects in a scrolling row above the YAML, which
           // gets the full width.
-          <div className="flex h-full min-h-0 phone:flex-col">
+          <div className="flex h-full min-h-0 flex-col @[720px]/detail-shell:flex-row">
             {renderRelatedYaml && yamlObjects.length > 1 && (
-              <div className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-theme-border bg-theme-base px-2 py-2 phone:w-full phone:flex-row phone:gap-1 phone:overflow-x-auto phone:overflow-y-hidden phone:border-b phone:border-r-0">
-                <div className="px-1.5 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary phone:hidden">Objects</div>
+              <div className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto overflow-y-hidden border-b border-theme-border bg-theme-base px-2 py-2 @[720px]/detail-shell:w-56 @[720px]/detail-shell:flex-col @[720px]/detail-shell:gap-0.5 @[720px]/detail-shell:overflow-x-hidden @[720px]/detail-shell:overflow-y-auto @[720px]/detail-shell:border-b-0 @[720px]/detail-shell:border-r">
+                <div className="hidden px-1.5 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary @[720px]/detail-shell:block">Objects</div>
                 {yamlObjects.map((o) => {
                   const active = o.primary ? yamlObjectId === null : yamlObjectId === o.id
                   return (
@@ -1681,7 +1757,7 @@ export function WorkloadView({
                       type="button"
                       onClick={() => setYamlObjectId(o.primary ? null : o.id)}
                       className={clsx(
-                        'flex w-full flex-col rounded-md px-1.5 py-1.5 text-left transition-colors phone:w-auto phone:max-w-[11rem] phone:shrink-0',
+                        'flex w-auto max-w-[11rem] shrink-0 flex-col rounded-md px-1.5 py-1.5 text-left transition-colors @[720px]/detail-shell:w-full @[720px]/detail-shell:max-w-none',
                         active ? 'selection selection-ring' : 'hover:bg-theme-hover',
                       )}
                     >
@@ -1704,6 +1780,7 @@ export function WorkloadView({
                   onCopy={(text) => copyToClipboard(text, 'yaml')}
                   copied={copied === 'yaml'}
                   readOnly={readOnlyYaml}
+                  secretValuesWithheld={secretValuesWithheld}
                   onSaved={handleSaved}
                   onSave={onUpdateResource}
                   isSaving={isUpdatingResource}
@@ -1940,6 +2017,7 @@ function EventsTab({
   incomplete,
   historyCoverage,
   historyGaps,
+  gitopsManager,
   error,
   onRetry,
   selectedEventId,
@@ -1959,6 +2037,7 @@ function EventsTab({
   incomplete?: boolean
   historyCoverage?: WorkloadHistoryCoverage | null
   historyGaps?: ReadGap[] | null
+  gitopsManager?: GitOpsManager
   error?: Error | null
   onRetry?: () => void
   selectedEventId: string | null
@@ -2089,8 +2168,12 @@ function EventsTab({
     )
   }
 
-  const notes = workloadHistoryNotes(historyCoverage, historyGaps)
-  const historySince = historyCoverage?.complete_since
+  // With events listed, the dated start of the held history is a divider in
+  // the list (shown only when something older is listed), not a note on top.
+  const listing = cleanEvents.length > 0
+  const historyBoundary = listing ? workloadHistoryBoundary(historyCoverage) : null
+  const notes = workloadHistoryNotes(historyCoverage, historyGaps, { boundaryInList: listing })
+  const historySince = historyBoundary ? undefined : historyCoverage?.complete_since
   const historyDetails = (
     <ul className="space-y-1">
       {incomplete && <li>Some past runs or related resources may be missing.</li>}
@@ -2220,6 +2303,8 @@ function EventsTab({
             <TimelineList
               compact
               events={cleanEvents}
+              historyBoundary={historyBoundary ?? undefined}
+              gitopsManager={gitopsManager}
               isLoading={false}
               onResourceClick={onResourceClick}
               selectedEventId={selectedEventId}
@@ -2244,11 +2329,13 @@ function InfoTab({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   servingResources,
   renderServicePortAction,
   renderServicePortPanel,
@@ -2263,6 +2350,9 @@ function InfoTab({
   onSwitchToTimeline,
   onSwitchToLogs,
   onSwitchToTopology,
+  onSwitchToMetrics,
+  onSwitchToConfig,
+  podView,
   rendererOverrides,
   resolvedEnvFrom,
   events,
@@ -2283,11 +2373,14 @@ function InfoTab({
   trackedBy?: string
   certificateInfo?: any
   certificateSigningRequest?: CertificateSigningRequestDetails
+  secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   onEvaluateCapacity?: () => void
   servingResources?: ServingResourceDetail[]
   renderServicePortAction?: (props: ServicePortRenderProps) => ReactNode
@@ -2303,6 +2396,9 @@ function InfoTab({
   onSwitchToTimeline?: () => void
   onSwitchToLogs?: () => void
   onSwitchToTopology?: () => void
+  onSwitchToMetrics?: () => void
+  onSwitchToConfig?: () => void
+  podView?: 'overview' | 'config'
   rendererOverrides?: RendererOverrides
   resolvedEnvFrom?: ResolvedEnvFrom
   events?: TimelineEvent[]
@@ -2319,27 +2415,38 @@ function InfoTab({
     return <FetchResult loading={isLoading} error={error} className="h-full" />
   }
 
+  const isPodCockpit = selectedResource.kind.toLowerCase() === 'pods' && !selectedResource.group
+
   if (!isRuntimeWorkloadOverviewKind(selectedResource.kind, selectedResource.group)) {
     return (
-      <div className="h-full overflow-auto">
-        {leadContent && (
+      <div className={clsx('h-full overflow-auto', !isPodCockpit && '@container/fs-overview bg-theme-base')}>
+        {!isPodCockpit && leadContent && (
           <div className="px-4 pt-4">
             {leadContent}
           </div>
         )}
-        {introContent && (
+        {!isPodCockpit && introContent && (
           <div className="px-4 pt-4">
             {introContent}
           </div>
         )}
         <ResourceRendererDispatch
           active={active}
+          expanded
+          podView={podView}
+          podLeadContent={leadContent}
+          podIntroContent={introContent}
+          onSwitchToConfig={onSwitchToConfig}
+          onSwitchToMetrics={onSwitchToMetrics}
+          onSwitchToTimeline={onSwitchToTimeline}
+          onSwitchToLogs={onSwitchToLogs}
           resource={selectedResource}
           data={resource}
           relationships={relationships}
           trackedBy={trackedBy}
           certificateInfo={certificateInfo}
           certificateSigningRequest={certificateSigningRequest}
+          secretValuesWithheld={secretValuesWithheld}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}
           onCopy={onCopy}
@@ -2357,6 +2464,13 @@ function InfoTab({
           updates={updates}
           eventsError={eventsError}
           updatesError={updatesError}
+          sourceSection={workloadSource ? (
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="section"
+              templateImages={extractTemplateImages(resource, selectedResource.kind)}
+            />
+          ) : undefined}
           eventsHint={onSwitchToTimeline && (
             <button
               onClick={onSwitchToTimeline}
@@ -2366,10 +2480,8 @@ function InfoTab({
             </button>
           )}
           renderSidebar={(sidebarSections) => (
-            <div className="border-theme-border lg:w-[35%] lg:shrink-0 lg:border-l">
-              <div className="space-y-4 p-4">
-                {sidebarSections}
-              </div>
+            <div className="mt-4 min-w-0 space-y-4 @[960px]/fs-overview:mt-0 @[960px]/fs-overview:w-[360px] @[1280px]/fs-overview:w-[400px] @[1800px]/fs-overview:w-[440px] @[960px]/fs-overview:shrink-0">
+              {sidebarSections}
             </div>
           )}
           mainFooter={extraContent}
@@ -2388,6 +2500,7 @@ function InfoTab({
       workloadPods={workloadPods}
       workloadPodsLoading={workloadPodsLoading}
       workloadPodsError={workloadPodsError}
+      workloadSource={workloadSource}
       servingResources={servingResources}
       renderServicePortAction={renderServicePortAction}
       renderServicePortPanel={renderServicePortPanel}
@@ -2476,6 +2589,7 @@ function WorkloadOverviewTab({
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   servingResources,
   renderServicePortAction,
   renderServicePortPanel,
@@ -2502,6 +2616,8 @@ function WorkloadOverviewTab({
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   onEvaluateCapacity?: () => void
   servingResources?: ServingResourceDetail[]
   renderServicePortAction?: (props: ServicePortRenderProps) => ReactNode
@@ -2544,8 +2660,38 @@ function WorkloadOverviewTab({
   if (overviewShape === 'replicated') {
     const state = getReplicatedWorkloadState(resource, apiKind, workloadPods)
     const serviceAccountName = getPodTemplateSpec(resource, apiKind)?.serviceAccountName || 'default'
+    const servingCard = showServingPath ? (
+      <ServingConfigurationCard
+        groups={servingRelationshipGroups}
+        details={servingResources}
+        renderPortAction={renderServicePortAction}
+        renderPortPanel={renderServicePortPanel}
+        onNavigate={onNavigate}
+        onSwitchToTopology={onSwitchToTopology}
+      />
+    ) : null
+    const runtimeCard = (
+      <RuntimeCard
+        resource={resource}
+        apiKind={apiKind}
+        state={state}
+        readiness={readiness}
+        scaling={scaling}
+        namespace={selectedResource.namespace}
+        workloadPods={workloadPods}
+        workloadPodsLoading={workloadPodsLoading}
+        workloadPodsError={workloadPodsError}
+        workloadSource={workloadSource}
+        relationshipPods={relationships?.pods}
+        scalerDiagnostics={scalerDiagnostics}
+        hpaDiagnosis={hpaDiagnosis}
+        relationships={relationships}
+        onNavigate={onNavigate}
+        onSwitchToLogs={onSwitchToLogs}
+      />
+    )
     return (
-      <div className="h-full overflow-auto bg-theme-base">
+      <div className="@container/workload-ov h-full overflow-auto bg-theme-sheet-expanded">
         <div className="space-y-4 p-4">
           {leadContent}
           {introContent}
@@ -2570,39 +2716,17 @@ function WorkloadOverviewTab({
             </div>
           )}
 
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
-            <div className="space-y-4">
-              <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
-                <div className="space-y-4">
-                  {showServingPath && (
-                    <ServingConfigurationCard
-                      groups={servingRelationshipGroups}
-                      details={servingResources}
-                      renderPortAction={renderServicePortAction}
-                      renderPortPanel={renderServicePortPanel}
-                      onNavigate={onNavigate}
-                      onSwitchToTopology={onSwitchToTopology}
-                    />
-                  )}
-                  <RuntimeCard
-                    resource={resource}
-                    apiKind={apiKind}
-                    state={state}
-                    readiness={readiness}
-                    scaling={scaling}
-                    namespace={selectedResource.namespace}
-                    workloadPods={workloadPods}
-                    workloadPodsLoading={workloadPodsLoading}
-                    workloadPodsError={workloadPodsError}
-                    relationshipPods={relationships?.pods}
-                    scalerDiagnostics={scalerDiagnostics}
-                    hpaDiagnosis={hpaDiagnosis}
-                    relationships={relationships}
-                    onNavigate={onNavigate}
-                    onSwitchToLogs={onSwitchToLogs}
-                  />
+          {/* Outer grid keys off the resource pane width; the inner grid keys off
+              the left column's own width so a docked side panel can never crush
+              RuntimeCard while a wide viewport stays active. */}
+          <div className="grid grid-cols-1 items-start gap-4 @[900px]/workload-ov:grid-cols-[minmax(0,1fr)_340px] @[1200px]/workload-ov:grid-cols-[minmax(0,1fr)_360px] @[1440px]/workload-ov:grid-cols-[minmax(0,1fr)_400px]">
+            <div className="@container/workload-main min-w-0 space-y-4">
+              <div className="grid grid-cols-1 items-start gap-4 @[760px]/workload-main:grid-cols-[minmax(0,1fr)_minmax(280px,340px)] @[960px]/workload-main:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
+                <div className="min-w-0 space-y-4">
+                  {runtimeCard}
+                  {servingCard}
                 </div>
-                <div className="space-y-4">
+                <div className="min-w-0 space-y-4">
                   <ConfigurationInputsCard
                     serviceAccountName={serviceAccountName}
                     namespace={selectedResource.namespace}
@@ -2623,7 +2747,7 @@ function WorkloadOverviewTab({
               </div>
             </div>
 
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               <ActivityCard
                 events={events}
                 updates={updates}
@@ -2640,12 +2764,12 @@ function WorkloadOverviewTab({
   }
 
   return (
-    <div className="h-full overflow-auto bg-theme-base">
+    <div className="@container/workload-ov h-full overflow-auto bg-theme-sheet-expanded">
       <div className="space-y-4 p-4">
         {leadContent}
         {introContent}
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 @[520px]/workload-ov:grid-cols-2 @[1040px]/workload-ov:grid-cols-4">
           {summaryMetrics.map((metric) => (
             <SummaryMetric key={metric.label} {...metric} />
           ))}
@@ -2662,10 +2786,10 @@ function WorkloadOverviewTab({
           />
         )}
 
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
-          <div className="space-y-4">
-            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} />
-            <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-4 @[900px]/workload-ov:grid-cols-[minmax(0,1fr)_340px] @[1200px]/workload-ov:grid-cols-[minmax(0,1fr)_360px] @[1440px]/workload-ov:grid-cols-[minmax(0,1fr)_400px]">
+          <div className="@container/workload-main min-w-0 space-y-4">
+            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} workloadSource={workloadSource} />
+            <div className="grid grid-cols-1 items-start gap-4 @[680px]/workload-main:grid-cols-2">
               {overviewShape === 'cronjob' ? (
                 <CronJobRunsCard
                   resource={resource}
@@ -2705,13 +2829,13 @@ function WorkloadOverviewTab({
               />
             ) : null}
             {extraContent && (
-              <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-4 @[680px]/workload-main:grid-cols-2">
                 {extraContent}
               </div>
             )}
           </div>
 
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <ActivityCard
               events={events}
               updates={updates}
@@ -2740,7 +2864,7 @@ function OverviewCard({
   children: ReactNode
 }) {
   return (
-    <section className="rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
+    <section className="@container/overview-card min-w-0 rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
       <div className="mb-3 flex min-w-0 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Icon className="h-4 w-4 shrink-0 text-theme-text-secondary" />
@@ -2828,7 +2952,7 @@ function WorkloadStatusStrip({
 
   return (
     <section className="rounded-lg border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm">
-      <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 @[480px]/workload-ov:grid-cols-2 @[860px]/workload-ov:grid-cols-4">
         {items.map((item) => (
           <div key={item.label} className="min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">{item.label}</div>
@@ -3044,10 +3168,24 @@ function getReadinessSummary(resource: any, apiKind: string): ReadinessSummary {
     const complete = phase === 'Complete'
     return {
       readyLabel: `${succeeded}/${desired}`,
-      detail: complete ? 'completed successfully' : phase === 'Failed' ? jobConditionMessage(resource) || `${failed} failed` : active > 0 ? `${active} active` : 'waiting for pods',
+      detail: complete
+        ? 'completed successfully'
+        : phase === 'Failed'
+          ? jobConditionMessage(resource) || `${failed} failed`
+          : phase === 'Scheduling blocked'
+            ? jobConditionMessage(resource) || 'scheduling blocked'
+            : active > 0
+              ? `${active} active`
+              : 'waiting for pods',
       healthLabel: phase,
-      healthBadge: phase === 'Failed' ? 'status-unhealthy' : phase === 'Pending' ? 'status-degraded' : complete ? 'status-healthy' : 'status-neutral',
-      hasIssue: phase === 'Failed',
+      healthBadge: phase === 'Failed'
+        ? 'status-unhealthy'
+        : phase === 'Pending' || phase === 'Scheduling blocked'
+          ? 'status-degraded'
+          : complete
+            ? 'status-healthy'
+            : 'status-neutral',
+      hasIssue: phase === 'Failed' || phase === 'Scheduling blocked',
       stats: [
         { label: 'Completions', value: `${succeeded}/${desired}`, tone: complete ? 'good' : 'default' },
         { label: 'Active', value: active },
@@ -3224,7 +3362,7 @@ function getScalingSummary(
   }
 }
 
-function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; apiKind: string; readiness: ReadinessSummary }) {
+function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { resource: any; apiKind: string; readiness: ReadinessSummary; workloadSource?: WorkloadSourceState }) {
   const metadata = resource?.metadata || {}
   const templateSpec = getPodTemplateSpec(resource, apiKind)
   const containers = templateSpec?.containers ?? []
@@ -3240,7 +3378,7 @@ function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; api
 
   return (
     <OverviewCard title={title} icon={k === 'jobs' ? Activity : k === 'cronjobs' ? Clock3 : Server}>
-      <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-x-8 gap-y-3 @[420px]/overview-card:grid-cols-2 @[640px]/overview-card:grid-cols-3">
         {readiness.stats.map((stat) => (
           <OverviewStat key={String(stat.label)} label={stat.label} value={stat.value} tone={stat.tone} />
         ))}
@@ -3252,7 +3390,7 @@ function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; api
         )}
         <OverviewStat label="Age" value={metadata.creationTimestamp ? formatAge(metadata.creationTimestamp) : '-'} />
       </div>
-      <div className="mt-4 grid gap-2 border-t border-theme-border pt-3 text-sm sm:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-2 border-t border-theme-border pt-3 text-sm @[480px]/overview-card:grid-cols-2">
         <InlineFact label="Kind" value={displayKindName(apiKind, resource?.kind)} />
         {templateSpec && <InlineFact label="Service account" value={templateSpec.serviceAccountName || 'default'} />}
         {images.length === 1 && <InlineFact label="Image" value={<span className="break-all font-mono text-xs">{images[0].image}</span>} />}
@@ -3271,31 +3409,66 @@ function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; api
           />
         )}
       </div>
+      {workloadSource && (
+        <div className="mt-3 border-t border-theme-border-subtle pt-3">
+          <WorkloadSourceSection
+            state={workloadSource}
+            variant="inline"
+            templateImages={extractTemplateImages(resource, apiKind)}
+          />
+        </div>
+      )}
     </OverviewCard>
   )
 }
 
 function getPodTemplateSpec(resource: any, apiKind: string) {
   const spec = resource?.spec || {}
-  return apiKind.toLowerCase() === 'cronjobs'
+  const k = apiKind.toLowerCase()
+  return k === 'cronjobs' || k === 'cronjob'
     ? spec.jobTemplate?.spec?.template?.spec
     : spec.template?.spec
 }
 
-export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Running' | 'Pending' {
+function extractTemplateImages(resource: any, apiKind: string): Record<string, string> | undefined {
+  const templateSpec = getPodTemplateSpec(resource, apiKind)
+  if (!templateSpec) return undefined
+  const out: Record<string, string> = {}
+  for (const list of [templateSpec.containers, templateSpec.initContainers]) {
+    if (!Array.isArray(list)) continue
+    for (const c of list) {
+      if (typeof c?.name === 'string' && c.name && typeof c?.image === 'string' && c.image.trim()) {
+        out[c.name] = c.image.trim()
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Scheduling blocked' | 'Running' | 'Pending' {
   const status = job?.status || {}
   const spec = job?.spec || {}
   const conditions = Array.isArray(status.conditions) ? status.conditions : []
   if (conditions.some((condition: any) => condition.type === 'Failed' && condition.status === 'True')) return 'Failed'
   if (conditions.some((condition: any) => condition.type === 'Complete' && condition.status === 'True')) return 'Complete'
   if (spec.suspend) return isKueueQueuedJob(job) ? 'Held by Kueue' : 'Suspended'
+  if (!isJobTerminatingOrTerminal(job) && conditions.some((condition: any) => condition.type === 'SchedulingBlocked' && condition.status === 'True')) return 'Scheduling blocked'
   if ((status.active ?? 0) > 0) return 'Running'
   return 'Pending'
 }
 
-function jobConditionMessage(job: any): string {
+export function jobConditionMessage(job: any, phase: ReturnType<typeof jobPhase> = jobPhase(job)): string {
   const conditions = Array.isArray(job?.status?.conditions) ? job.status.conditions : []
-  const condition = conditions.find((entry: any) => (entry.type === 'Failed' || entry.type === 'Complete') && entry.status === 'True')
+  const targetType = phase === 'Failed'
+    ? 'Failed'
+    : phase === 'Complete'
+      ? 'Complete'
+      : phase === 'Scheduling blocked'
+        ? 'SchedulingBlocked'
+        : null
+  const condition = targetType
+    ? conditions.find((entry: any) => entry.type === targetType && entry.status === 'True')
+    : conditions.find((entry: any) => (entry.type === 'Failed' || entry.type === 'Complete') && entry.status === 'True')
   return condition?.message || condition?.reason || ''
 }
 
@@ -3343,6 +3516,7 @@ function RuntimeCard({
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   relationshipPods,
   scalerDiagnostics,
   hpaDiagnosis,
@@ -3359,6 +3533,8 @@ function RuntimeCard({
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   relationshipPods?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
   hpaDiagnosis?: HPADiagnosis
@@ -3401,7 +3577,7 @@ function RuntimeCard({
           {progress && <RolloutProgressBar progress={progress} state={state} />}
 
           {scalerRefs.length > 0 ? (
-            <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+            <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
               <div className="mb-1 text-xs font-medium text-theme-text-tertiary">Controlled by</div>
               <div className="flex flex-wrap gap-1.5">
                 {scalerRefs.slice(0, RELATIONSHIP_REF_LIMIT).map((ref) => (
@@ -3416,11 +3592,21 @@ function RuntimeCard({
               ))}
             </div>
           ) : hpaDiagnosis ? (
-            <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+            <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
               {hpaStateLabel(hpaDiagnosis.state)} <span className="text-theme-text-tertiary">{hpaDiagnosis.summary}</span>
             </div>
           ) : null}
         </div>
+
+        {workloadSource && (
+          <div className="border-t border-theme-border pt-3">
+            <WorkloadSourceSection
+              state={workloadSource}
+              variant="inline"
+              templateImages={extractTemplateImages(resource, apiKind)}
+            />
+          </div>
+        )}
 
         <div className="border-t border-theme-border pt-3">
           <div className="mb-2 text-xs font-medium text-theme-text-tertiary">Pods</div>
@@ -3675,11 +3861,11 @@ function ServingConfigurationCard({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-base font-semibold text-theme-text-primary">{exposure.label}</span>
           <Badge severity={exposure.severity} size="sm">{exposure.badge}</Badge>
-          <span className="min-w-[12rem] flex-1 text-sm text-theme-text-secondary">{pathDetail}</span>
+          <span className="min-w-0 flex-1 basis-[12rem] text-sm text-theme-text-secondary">{pathDetail}</span>
         </div>
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.8fr)]">
+        <div className="grid grid-cols-1 gap-4 @[620px]/overview-card:grid-cols-[minmax(0,1.2fr)_minmax(14rem,0.8fr)]">
           <div className="min-w-0 space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-wrap gap-x-6 gap-y-2">
               <OverviewStat label="Service type" value={serviceTypes} />
               <OverviewStat label="Services" value={serviceCount} />
             </div>
@@ -3691,7 +3877,7 @@ function ServingConfigurationCard({
             />
             <ServingRefChips label="Services" refs={services} onNavigate={navigateRef} />
           </div>
-          <div className="min-w-0 space-y-3 border-t border-theme-border pt-3 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
+          <div className="min-w-0 space-y-3 border-t border-theme-border pt-3 @[620px]/overview-card:border-l @[620px]/overview-card:border-t-0 @[620px]/overview-card:pl-4 @[620px]/overview-card:pt-0">
             <OverviewStat label="Entry points" value={entrypointCount || '-'} />
             <ServingFactChips label="Addresses & hosts" values={externalLabels} empty={entrypointCount > 0 ? 'Route details unavailable.' : 'Internal cluster traffic only.'} />
             {entrypoints.length > 0 && <ServingRefChips label="Entry point resources" refs={entrypoints} onNavigate={navigateRef} />}
@@ -3812,7 +3998,7 @@ function CronJobRunsCard({
         </button>
       )}
     >
-      <div className="mb-3 grid gap-x-8 gap-y-3 sm:grid-cols-2">
+      <div className="mb-3 grid grid-cols-1 gap-x-8 gap-y-3 @[360px]/overview-card:grid-cols-2">
         <OverviewStat label="Active jobs" value={activeJobs.length} tone={activeJobs.length > 0 ? 'warn' : 'default'} />
         <OverviewStat label="Last schedule" value={status.lastScheduleTime ? formatRelativeAgeTime(status.lastScheduleTime) : 'Never'} />
         <OverviewStat label="Last success" value={status.lastSuccessfulTime ? formatRelativeAgeTime(status.lastSuccessfulTime) : 'Never'} />
@@ -3833,7 +4019,7 @@ function CronJobRunsCard({
                 type="button"
                 onClick={() => onNavigate?.(refToSelectedResource(ref))}
                 className={clsx(
-                  'flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-base px-3 py-2 text-left',
+                  'flex w-full min-w-0 items-center gap-3 rounded-md border border-theme-border bg-theme-well px-3 py-2 text-left',
                   onNavigate && 'transition-colors hover:bg-theme-hover',
                 )}
               >
@@ -3849,7 +4035,7 @@ function CronJobRunsCard({
           {hiddenJobCount > 0 && <MoreRows count={hiddenJobCount} label="jobs" />}
         </div>
       ) : (
-        <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-tertiary">
+        <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-sm text-theme-text-tertiary">
           {emptyMessage}
         </div>
       )}
@@ -3879,7 +4065,7 @@ function ScalingCard({
 
   return (
     <OverviewCard title={title} icon={icon}>
-      <div className="mb-3 grid gap-x-8 gap-y-3 sm:grid-cols-2">
+      <div className="mb-3 grid grid-cols-1 gap-x-8 gap-y-3 @[360px]/overview-card:grid-cols-2">
         {scaling.stats.map((stat) => (
           <OverviewStat key={String(stat.label)} label={stat.label} value={stat.value} tone={stat.tone} />
         ))}
@@ -3893,14 +4079,14 @@ function ScalingCard({
             ))}
           </div>
           {scalerDiagnostics?.map((entry) => (
-            <div key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+            <div key={`${entry.ref.kind}/${entry.ref.namespace}/${entry.ref.name}`} className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
               {entry.loading ? 'Loading autoscaler diagnosis…' : entry.error ? 'Autoscaler diagnosis unavailable' : entry.diagnosis ? hpaStateLabel(entry.diagnosis.state) : 'Autoscaler status unavailable'}
               {entry.diagnosis?.summary && <span className="ml-1 text-theme-text-tertiary">{entry.diagnosis.summary}</span>}
             </div>
           ))}
         </div>
       ) : hpaDiagnosis ? (
-        <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2 text-xs text-theme-text-secondary">
+        <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
           {hpaStateLabel(hpaDiagnosis.state)} <span className="text-theme-text-tertiary">{hpaDiagnosis.summary}</span>
         </div>
       ) : scaling.detail ? (
@@ -3923,7 +4109,7 @@ function RolloutProgressBar({ progress, state }: { progress: RolloutProgressSumm
   const converged = Math.min(progress.updated, progress.ready)
   const percent = progress.desired > 0 ? Math.max(0, Math.min(100, (converged / progress.desired) * 100)) : 0
   return (
-    <div className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+    <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
       <div className="mb-1.5 flex min-w-0 items-center justify-between gap-3 text-xs">
         <span className="font-medium text-theme-text-secondary">Rollout progress</span>
         <span className="min-w-0 truncate text-theme-text-tertiary">
@@ -4023,7 +4209,7 @@ function rolloutFacts(
   if (k === 'statefulsets') {
     if (status.updateRevision && status.currentRevision && status.updateRevision !== status.currentRevision) {
       facts.push({ label: 'Revision', value: `${midTruncate(status.currentRevision, 18)} -> ${midTruncate(status.updateRevision, 18)}`, tone: 'warn' })
-    } else if (spec.updateStrategy?.rollingUpdate?.partition != null) {
+    } else if (spec.updateStrategy?.type !== 'Recreate' && spec.updateStrategy?.rollingUpdate?.partition != null) {
       facts.push({ label: 'Partition', value: spec.updateStrategy.rollingUpdate.partition })
     }
   }
@@ -4063,7 +4249,7 @@ function rolloutProgress(resource: any, apiKind: string, state: ReplicatedWorklo
   }
 
   const configuredDesired = spec.replicas ?? 1
-  const desired = k === 'statefulsets'
+  const desired = k === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
     ? Math.max(0, configuredDesired - (spec.updateStrategy?.rollingUpdate?.partition ?? 0))
     : configuredDesired
   const updated = status.updatedReplicas ?? 0
@@ -4265,7 +4451,7 @@ function ActivityCard({
       ) : visibleEvents.length > 0 ? (
         <div className="space-y-2">
           {visibleEvents.map((event, i) => (
-            <div key={`${event.id}-${i}`} className="rounded-md border border-theme-border bg-theme-base px-3 py-2">
+            <div key={`${event.id}-${i}`} className="rounded-md border border-theme-border bg-theme-well px-3 py-2">
               <div className="flex min-w-0 items-start gap-2">
                 <span className={clsx('mt-1 h-2 w-2 shrink-0 rounded-full', isProblematicEvent(event) ? 'bg-amber-500' : 'bg-skyhook-500')} />
                 <div className="min-w-0 flex-1">

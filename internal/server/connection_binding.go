@@ -137,12 +137,12 @@ func (s *Server) execWrite(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // connectionIdentityPublished reports whether browsers see connection IDs.
-// Only a Radar serving from a kubeconfig can change clusters; an in-cluster
-// Radar serves one cluster for its whole life, and during a rolling update two
-// of its pods (each with its own IDs) answer the same browser, so it publishes
-// none and its browsers bind nothing.
+// Only a Radar on a person's machine can change clusters; a Radar in a pod
+// serves one cluster for its whole life, and during a rolling update two of its
+// pods (each with its own IDs) answer the same browser, so it publishes none and
+// its browsers bind nothing.
 func connectionIdentityPublished() bool {
-	return !k8s.IsInCluster()
+	return !k8s.FixedTarget()
 }
 
 // publishedStatus is a status as browsers may see it: without identity where

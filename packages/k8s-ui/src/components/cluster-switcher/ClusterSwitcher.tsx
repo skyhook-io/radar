@@ -292,7 +292,7 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
       {isOpen && (
         <div
           ref={menuRef}
-          className={`absolute top-full ${positionClass} mt-1 z-50 min-w-[280px] max-w-[420px] bg-theme-surface border border-theme-border-light rounded-lg shadow-xl overflow-hidden`}
+          className={`absolute top-full ${positionClass} mt-1 z-50 min-w-[280px] max-w-[420px] bg-theme-raised border border-theme-border-light rounded-lg shadow-xl overflow-hidden`}
         >
           {searchable && (
             <div className="p-2 border-b border-theme-border">
@@ -304,7 +304,7 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
                   onChange={e => setSearch(e.target.value)}
                   onKeyDown={onSearchKeyDown}
                   placeholder="Search clusters..."
-                  className="w-full bg-theme-base text-theme-text-primary text-xs rounded px-2 py-1.5 pl-7 pr-7 border border-theme-border-light focus:outline-none focus:ring-1 focus:ring-[var(--color-brand)] placeholder:text-theme-text-tertiary"
+                  className="w-full bg-theme-field text-theme-text-primary text-xs rounded px-2 py-1.5 pl-7 pr-7 border border-theme-border-light focus:outline-none focus:ring-1 focus:ring-[var(--color-brand)] placeholder:text-theme-text-tertiary"
                 />
                 {search && (
                   <button

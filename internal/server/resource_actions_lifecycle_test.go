@@ -395,21 +395,23 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
 		t.Fatalf("rollout observe status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// Future cutoff -> preview explicitly labels no-op with unchanged delta, execute returns 200 noop with no PATCH.
+	// Future cutoff -> preview explicitly labels no-op with raw empty changes array, execute returns 200 noop with no PATCH,
+	// and real drift rejects the stale no-op approval with 409 preview_mismatch.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
 		`{"target":{"namespace":"shop","name":"future-cutoff"}}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rollout noop preview status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), `"changes":[]`) {
+		t.Fatalf("rollout noop preview must serialize raw empty changes array: %s", rec.Body.String())
+	}
 	var roNoopPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &roNoopPrev)
-	if !strings.Contains(roNoopPrev.Summary, "(no-op)") {
-		t.Fatalf("rollout noop preview summary = %q, want (no-op) label", roNoopPrev.Summary)
+	if !strings.Contains(roNoopPrev.Summary, "(no-op)") || !strings.Contains(roNoopPrev.Summary, "2099-01-01T00:00:00Z") {
+		t.Fatalf("rollout noop preview summary = %q, want (no-op) label and cutoff timestamp", roNoopPrev.Summary)
 	}
-	if len(roNoopPrev.Changes) != 1 || len(roNoopPrev.Changes[0].Deltas) != 1 ||
-		roNoopPrev.Changes[0].Deltas[0].Before != "2099-01-01T00:00:00Z" ||
-		roNoopPrev.Changes[0].Deltas[0].After != "2099-01-01T00:00:00Z" {
-		t.Fatalf("rollout noop preview changes = %+v, want unchanged before/after cutoff", roNoopPrev.Changes)
+	if len(roNoopPrev.Changes) != 0 {
+		t.Fatalf("rollout noop preview changes = %+v, want empty changes", roNoopPrev.Changes)
 	}
 	beforeNoop := patchCount
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
@@ -422,6 +424,19 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &noopResp)
 	if noopResp.Outcome != pkgactions.OutcomeNoop {
 		t.Fatalf("rollout noop outcome = %q", noopResp.Outcome)
+	}
+	mu.Lock()
+	objects["/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/future-cutoff"]["spec"].(map[string]any)["restartAt"] = "2020-01-01T00:00:00Z"
+	objects["/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/future-cutoff"]["metadata"].(map[string]any)["resourceVersion"] = "51"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "future-cutoff"}, ExecutionID: "ro-noop-stale", FromPreview: &roNoopPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || patchCount != beforeNoop {
+		t.Fatalf("stale rollout noop status=%d patchCount=%d/%d body=%s", rec.Code, patchCount, beforeNoop, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("stale rollout noop error = %+v", e)
 	}
 }
 

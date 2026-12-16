@@ -317,10 +317,17 @@ func TestResourceReadsReportFailedAndDisabledTypedKinds(t *testing.T) {
 
 func TestResourceReadsDynamicPendingAndCollectorDenial(t *testing.T) {
 	previousWait := dynamicSyncWait
-	dynamicSyncWait = 200 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collectorDenied=%v", denied), func(t *testing.T) {
+			// Without denial every initial list fails, so each read waits out
+			// both bounds before reporting kind_sync_pending; short bounds prove
+			// the same. A denial must reach the informer within the bound.
+			dynamicSyncWait = 200 * time.Millisecond
+			if !denied {
+				dynamicSyncWait = 10 * time.Millisecond
+				t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(10 * time.Millisecond))
+			}
 			if err := k8s.InitTestResourceCache(fake.NewClientset(fixtureNamespaces()...)); err != nil {
 				t.Fatal(err)
 			}
@@ -1268,7 +1275,7 @@ func TestResourceReadsDynamicStallIsPerNamespace(t *testing.T) {
 		}
 	}))
 	t.Cleanup(api.Close)
-	client, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+	client, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1972,6 +1979,7 @@ func TestDiagnoseRejectsUnsyncedDynamicTargets(t *testing.T) {
 	previousWait := dynamicSyncWait
 	dynamicSyncWait = 20 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
+	t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(500 * time.Millisecond))
 	listKinds := map[schema.GroupVersionResource]string{}
 	var resources []k8s.APIResource
 	for _, b := range []resourceid.Builtin{
@@ -2869,6 +2877,25 @@ func TestRBACResourceReadsRequireExactNamespaceAccess(t *testing.T) {
 			} else if err != nil || !strings.Contains(extractText(t, result), "entry") {
 				t.Fatalf("allowed get: %v", err)
 			}
+		}
+	}
+}
+
+// With Secret collection turned off, Secret reads keep the not-collected code
+// and say it was a policy setting, not a missing grant to fix.
+func TestResourceReadsReportSecretCollectionDisabledByPolicy(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{"pods": {Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	_, _, listErr := handleListResources(context.Background(), nil, listResourcesInput{Kind: "secrets"})
+	_, _, getErr := handleGetResource(context.Background(), nil, getResourceInput{Kind: "secrets", Namespace: "default", Name: "db"})
+	for verb, err := range map[string]error{"list": listErr, "get": getErr} {
+		if err == nil || !strings.HasPrefix(err.Error(), "radar_kind_not_collected: ") || !strings.Contains(err.Error(), "rbac.secretAccess: none") {
+			t.Fatalf("%s: want the policy not-collected error, got %v", verb, err)
 		}
 	}
 }

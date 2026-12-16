@@ -881,10 +881,10 @@ func podFanoutFindings(deps Deps, pods []*corev1.Pod) []Finding {
 				// never-started pod) and - only when the detector left it blank -
 				// a plain-English cause that leads with the real blocking state
 				// instead of the raw issue Message ("Completed - back-off…").
-				if command != "" {
+				if command != "" && !f.aboutOther {
 					f.Command = command
 				}
-				if f.Cause == "" && cause != "" {
+				if f.Cause == "" && cause != "" && !f.aboutOther {
 					f.Cause = cause
 				}
 				seen[f.Code] = f

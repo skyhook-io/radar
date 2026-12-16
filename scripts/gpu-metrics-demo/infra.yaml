@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dcgm-fixture
+  namespace: monitoring
+  labels:
+    radar.skyhook.io/synthetic: "true"
+  annotations:
+    radar.skyhook.io/synthetic: "Static DCGM-exporter exposition for the gpu-metrics demo; not a real exporter."
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dcgm-fixture}
+  template:
+    metadata:
+      labels: {app: dcgm-fixture, radar.skyhook.io/synthetic: "true"}
+    spec:
+      containers:
+        - name: httpd
+          image: busybox:1.37.0
+          command: [httpd, -f, -p, "9400", -h, /www]
+          ports: [{containerPort: 9400}]
+          volumeMounts: [{name: metrics, mountPath: /www}]
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}
+      volumes:
+        - name: metrics
+          configMap: {name: dcgm-fixture}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dcgm-fixture
+  namespace: monitoring
+spec:
+  selector: {app: dcgm-fixture}
+  ports: [{name: metrics, port: 9400, targetPort: 9400}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+    scrape_configs:
+      # busybox httpd serves .prom files as application/octet-stream.
+      - job_name: dcgm-v4
+        metrics_path: /dcgm-v4.prom
+        fallback_scrape_protocol: PrometheusText0.0.4
+        static_configs: [{targets: ["dcgm-fixture.monitoring.svc:9400"]}]
+      - job_name: dcgm-legacy
+        metrics_path: /dcgm-legacy.prom
+        fallback_scrape_protocol: PrometheusText0.0.4
+        static_configs: [{targets: ["dcgm-fixture.monitoring.svc:9400"]}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=1d
+          ports: [{containerPort: 9090}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus}
+            - {name: data, mountPath: /prometheus}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+      volumes:
+        - name: config
+          configMap: {name: prometheus-config}
+        - name: data
+          emptyDir: {}
+---
+# monitoring/prometheus-server is one of the Services Radar auto-discovers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-server
+  namespace: monitoring
+spec:
+  selector: {app: prometheus}
+  ports: [{name: http, port: 80, targetPort: 9090}]

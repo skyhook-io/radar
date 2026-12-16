@@ -72,11 +72,14 @@ func TestPrintCloudStatusConfiguredReady(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		"radar/radar", `Helm release "radar"`, "Agent: ✓ 1/1 replicas ready", "Cloud configuration: ✓ present",
-		"wss://api.radarhq.io/agent", "Configured cluster reference: cluster-123",
+		"Hub: api.radarhq.io\n", "Configured cluster reference: cluster-123",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "/agent") {
+		t.Errorf("status prints the tunnel URL's path:\n%s", got)
 	}
 	if strings.Contains(got, "connection token") {
 		t.Fatalf("configured status exposed token detail:\n%s", got)
@@ -314,7 +317,7 @@ func TestCloudStatusStylingIsSemanticAndLeavesCopyableValuesPlain(t *testing.T) 
 			t.Fatalf("state explanation %q was colored instead of remaining readable: %q", plain, got)
 		}
 	}
-	if !strings.Contains(got, "Hub: wss://api.radarhq.io/agent\n") || strings.Contains(got, "Hub: "+cliui.Cyan) {
+	if !strings.Contains(got, "Hub: api.radarhq.io\n") || strings.Contains(got, "Hub: "+cliui.Cyan) {
 		t.Fatalf("Hub URL was styled instead of remaining copyable: %q", got)
 	}
 

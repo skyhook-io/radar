@@ -25,9 +25,18 @@ const (
 )
 
 const (
-	SuspectMayBeInherited = "may_be_inherited"
-	SuspectDirtyCheckout  = "dirty_checkout"
-	SuspectUnpaired       = "unpaired"
+	SuspectMayBeInherited   = "may_be_inherited"
+	SuspectDirtyCheckout    = "dirty_checkout"
+	SuspectUnpaired         = "unpaired"
+	SuspectNoBuildTimestamp = "no_build_timestamp"
+)
+
+// Reasons a fact is SuspectMayBeInherited, most specific first: when several
+// hold, the fact carries the first.
+const (
+	InheritedProvenanceDiffers   = "provenance_differs"
+	InheritedNamesBaseImage      = "names_base_image"
+	InheritedLabelOlderThanImage = "label_older_than_image"
 )
 
 const (
@@ -51,6 +60,8 @@ type Fact struct {
 	Value   string `json:"value"`
 	Origin  Origin `json:"from"`
 	Suspect string `json:"suspect,omitempty"`
+	// SuspectBecause is set only with SuspectMayBeInherited.
+	SuspectBecause string `json:"suspectBecause,omitempty"`
 }
 
 // Alternative is a lower-precedence value that disagreed with the selected Fact
@@ -147,6 +158,7 @@ func Resolve(in Inputs) Evidence {
 	imgEnvRepo, imgEnvRev := parseImageEnv(in.ImageEnv)
 	podEnvRepo, podEnvRev := parseEnvMap(in.PodEnv)
 
+	usableConfigCreated := hasUsableConfigCreated(in.ConfigCreated)
 	createdStale := isCreatedLabelStale(in.Labels, in.ConfigCreated)
 	baseName := ""
 	if in.Labels != nil {
@@ -168,27 +180,31 @@ func Resolve(in Inputs) Evidence {
 		baseMatch := canInherit && c.repo != "" && repoMatchesBaseImage(c.repo, baseName)
 
 		if c.repo != "" {
-			suspect := ""
+			suspect, because := "", ""
 			if canInherit {
 				repoStale := createdStale && !repoOwnerMatchesImageRef(c.repo, in.ImageRef)
-				if (provRepo != "" && !reposEqual(c.repo, provRepo)) || repoStale || baseMatch {
+				because = inheritedReason(provRepo != "" && !reposEqual(c.repo, provRepo), baseMatch, repoStale)
+				if because != "" {
 					suspect = SuspectMayBeInherited
 				}
 			}
-			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect}
+			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect, SuspectBecause: because}
 			ev.applyFact(FieldRepository, f, reposEqual)
 		}
 
 		if c.rev != "" {
-			suspect := ""
+			suspect, because := "", ""
 			if c.origin == OriginProvenance && c.dirty {
 				suspect = SuspectDirtyCheckout
 			} else if canInherit {
-				if (provRev != "" && !revisionsAgree(c.rev, provRev)) || createdStale || baseMatch {
+				because = inheritedReason(provRev != "" && !revisionsAgree(c.rev, provRev), baseMatch, createdStale)
+				if because != "" {
 					suspect = SuspectMayBeInherited
+				} else if provRev == "" && !usableConfigCreated {
+					suspect = SuspectNoBuildTimestamp
 				}
 			}
-			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect}
+			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect, SuspectBecause: because}
 			ev.applyFact(FieldRevision, f, revisionsAgree)
 		}
 
@@ -226,7 +242,7 @@ func Resolve(in Inputs) Evidence {
 				target = ev.Repository
 			}
 		}
-		if target != nil && target.Suspect == "" {
+		if target != nil && (target.Suspect == "" || target.Suspect == SuspectNoBuildTimestamp) {
 			target.Suspect = SuspectUnpaired
 		}
 	}
@@ -241,6 +257,18 @@ func Resolve(in Inputs) Evidence {
 	}
 
 	return ev
+}
+
+func inheritedReason(provenanceDiffers, namesBaseImage, labelOlderThanImage bool) string {
+	switch {
+	case provenanceDiffers:
+		return InheritedProvenanceDiffers
+	case namesBaseImage:
+		return InheritedNamesBaseImage
+	case labelOlderThanImage:
+		return InheritedLabelOlderThanImage
+	}
+	return ""
 }
 
 func isInheritableOrigin(o Origin) bool {
@@ -276,7 +304,7 @@ func (ev *Evidence) applyFact(field string, f Fact, same func(a, b string) bool)
 	// A non-suspect pod-env fact (operator-set on the Pod spec, never inherited
 	// across FROM) outranks an inheritable fact flagged may_be_inherited; keep
 	// the displaced suspect fact in alternatives so the disagreement stays visible.
-	if f.Origin == OriginPodEnv && f.Suspect == "" && (*slot).Suspect == SuspectMayBeInherited {
+	if f.Origin == OriginPodEnv && f.Suspect == "" && ((*slot).Suspect == SuspectMayBeInherited || (*slot).Suspect == SuspectNoBuildTimestamp) {
 		prev := **slot
 		*slot = &f
 		// Drop any existing alternative for this field that agrees with the new winner.
@@ -434,8 +462,12 @@ func parseEnvMap(env map[string]string) (repo, rev string) {
 	return repo, rev
 }
 
+func hasUsableConfigCreated(t time.Time) bool {
+	return !t.IsZero() && t.Unix() > 0
+}
+
 func isCreatedLabelStale(labels map[string]string, configCreated time.Time) bool {
-	if labels == nil || configCreated.IsZero() {
+	if labels == nil || !hasUsableConfigCreated(configCreated) {
 		return false
 	}
 	raw := labels[labelOCICreated]
