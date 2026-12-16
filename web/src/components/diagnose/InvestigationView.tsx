@@ -534,6 +534,8 @@ export function InvestigationView({
     }
   }, [queryClient, kind, namespace, name]);
 
+  const serverOffsetMs = useRef(0);
+  const lastProgressAt = useRef<number | undefined>(undefined);
   const updateTurns = (fn: (prev: Turn[]) => Turn[]) => {
     if (!replayCompleteRef.current) {
       replayTurnsRef.current = fn(replayTurnsRef.current);
@@ -639,6 +641,8 @@ export function InvestigationView({
     pendingApplyStartedLiveRef.current = false;
     localApplyRequestRef.current = false;
     replayCompleteRef.current = false;
+    serverOffsetMs.current = 0;
+    lastProgressAt.current = undefined;
     streamInFlightRef.current = false;
     suppressEvidenceMotionRef.current = true;
     seenEvidenceGroupRevisionsRef.current.clear();
@@ -664,6 +668,22 @@ export function InvestigationView({
     const cancel = subscribe(run.id, {
       onEvent: (ev: DiagnoseStreamEvent, sequence?: number) => {
         const live = replayCompleteRef.current;
+        // Reconnects and replay boundaries aren't agent activity. Count actual
+        // events even when two consecutive calls have the same display label.
+        const recordedAt = ev.recordedAt ? Date.parse(ev.recordedAt) : NaN;
+        const eventTime = Number.isFinite(recordedAt)
+          ? recordedAt
+          : live
+            ? Date.now() + serverOffsetMs.current
+            : undefined;
+        if (
+          ev.type === "turn" ||
+          ev.type === "phase" ||
+          ev.type === "step" ||
+          ev.type === "thinking"
+        ) {
+          lastProgressAt.current = eventTime;
+        }
         switch (ev.type) {
           case "turn":
             flushReveal(live); // close out the prior turn's reasoning before the new one
@@ -691,6 +711,11 @@ export function InvestigationView({
             updateTurns((prev) => [
               ...prev,
               {
+                // The initial run time is available even on an older host. A
+                // follow-up must never inherit the original investigation age.
+                startedAtMs:
+                  eventTime ??
+                  (!prev.length ? Date.parse(run.createdAt) : undefined),
                 question: ev.question,
                 actor: ev.actor,
                 explainAssessment: ev.explainAssessment,
@@ -806,6 +831,9 @@ export function InvestigationView({
             setRequestPending(false);
             break;
           case "replay_complete":
+            // Anchor both clocks to the server, even if this device is ahead.
+            if (Number.isFinite(recordedAt))
+              serverOffsetMs.current = recordedAt - Date.now();
             turnsRef.current = replayTurnsRef.current;
             setTurns(replayTurnsRef.current);
             if (!paneSelectionTouchedRef.current) {
@@ -1837,49 +1865,36 @@ export function InvestigationView({
       }),
     };
   }, [investigationCase, run, agentLabel]);
-  // While the agent works, name the read in flight instead of describing the
-  // pane's mechanics, with how many reads so far and how long it has been.
-  // The clock starts when this client sees the turn running; a replay of a
-  // finished turn never shows it.
+  // One clock for Activity and Findings. Derive durations from wall time
+  // so background-tab throttling can't slow the clock.
   const turnRunning = lastTurn?.status === "running";
-  const runningSinceRef = useRef<number | undefined>(undefined);
   const [, setRunningTick] = useState(0);
   useEffect(() => {
-    if (!turnRunning) {
-      runningSinceRef.current = undefined;
-      return;
-    }
-    runningSinceRef.current ??= Date.now();
+    if (!turnRunning) return;
     const id = window.setInterval(() => setRunningTick((t) => t + 1), 1000);
     return () => window.clearInterval(id);
   }, [turnRunning]);
-  // A finished read is not what the agent is doing eight seconds later; after
-  // a quiet spell the label says it is thinking rather than naming a stale read.
-  const lastTool = [...(lastTurn?.timeline ?? [])]
-    .reverse()
-    .find((item) => item.kind === "tool");
-  const toolSignature = lastTool
-    ? `${lastTool.id}:${lastTool.status}`
-    : undefined;
-  const toolChangedAtRef = useRef<number>(Date.now());
-  const toolSeenRef = useRef(toolSignature);
-  useEffect(() => {
-    toolSeenRef.current = toolSignature;
-    toolChangedAtRef.current = Date.now();
-  }, [toolSignature]);
+  const now = Date.now() + serverOffsetMs.current;
+  const elapsedSeconds =
+    turnRunning && lastTurn.startedAtMs
+      ? Math.max(0, Math.floor((now - lastTurn.startedAtMs) / 1000))
+      : 0;
+  const quietFor =
+    turnRunning && lastProgressAt.current
+      ? Math.max(0, now - lastProgressAt.current)
+      : 0;
+  const calls = lastTurn?.timeline.filter((item) => item.kind === "tool") ?? [];
+  const latestItem = lastTurn?.timeline.at(-1);
   const investigatingLabel = investigationRunningLabel({
-    lastTool: lastTool && lastTool.kind === "tool" ? lastTool : undefined,
-    reads: (lastTurn?.timeline ?? []).filter((item) => item.kind === "tool")
-      .length,
-    // The render that first shows a changed tool is not quiet yet; the effect
-    // that stamps the change runs after it.
-    quietFor:
-      toolSeenRef.current === toolSignature
-        ? Date.now() - toolChangedAtRef.current
-        : 0,
-    elapsedSeconds: runningSinceRef.current
-      ? Math.round((Date.now() - runningSinceRef.current) / 1000)
-      : 0,
+    lastTool:
+      calls
+        .slice()
+        .reverse()
+        .find((call) => call.status === "running") ??
+      (latestItem?.kind === "tool" ? latestItem : undefined),
+    calls: calls.length,
+    quietFor,
+    elapsedSeconds,
   });
   const showSidePanes = maximized;
   const splitGridClass = showSidePanes
@@ -2417,6 +2432,14 @@ export function InvestigationView({
                     return (
                       <Fragment key={index}>
                         <TurnView
+                          progress={
+                            turn === lastTurn
+                              ? {
+                                  elapsedSeconds,
+                                  quiet: investigatingLabel.quiet,
+                                }
+                              : undefined
+                          }
                           turn={turn}
                           agentLabel={agentLabel}
                           turnIndex={index}
@@ -2845,7 +2868,7 @@ export function InvestigationView({
                           )}
                           {busy || requestPending ? (
                             <>
-                              <span className="min-w-0 flex-1 truncate">
+                              <span className="min-w-0 flex-1 break-words">
                                 {investigatingLabel.current}
                               </span>
                               {investigatingLabel.meta ? (

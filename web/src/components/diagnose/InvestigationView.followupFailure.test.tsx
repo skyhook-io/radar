@@ -9,10 +9,12 @@ import { DiagnoseError, type SubscribeHandlers } from "../../api/diagnose";
 import { EXAMPLE_INVESTIGATION_RUN } from "./exampleInvestigation";
 import { InvestigationView } from "./InvestigationView";
 
+let stream: SubscribeHandlers;
 const addTurn = vi.fn();
 vi.mock("../../api/diagnose", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/diagnose")>()),
   subscribeRun: (_id: string, handlers: SubscribeHandlers) => {
+    stream = handlers;
     queueMicrotask(() => handlers.onEvent({ type: "replay_complete" } as never));
     return () => {};
   },
@@ -66,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   addTurn.mockReset();
 });
@@ -117,6 +120,76 @@ it("does not give back a follow-up when the network failed, since the server may
   const box = await mountFollowupBox();
   await send(box, "why did it restart?");
 
-  await vi.waitFor(() => expect(container.textContent).toContain("Couldn't send."));
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain("Couldn't send."),
+  );
   expect(box.value).toBe("");
+});
+
+it("keeps the turn and silence clocks through refresh and reconnect, then resets only on new activity", async () => {
+  vi.useFakeTimers();
+  const at = (seconds: number) =>
+    new Date(1_800_000_000_000 + seconds * 1000).toISOString();
+  vi.setSystemTime(new Date(at(223))); // browser is 40s ahead of the server
+  const run = {
+    ...EXAMPLE_INVESTIGATION_RUN,
+    id: "run-1",
+    createdAt: at(0),
+    status: "running" as const,
+  };
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <InvestigationView run={run} agentLabel="Radar" maximized />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  });
+  const search = { id: "first", tool: "search", status: "done" as const };
+  await act(async () => {
+    stream.onReplayStart?.();
+    stream.onEvent({ type: "turn", recordedAt: at(0) });
+    stream.onEvent({ type: "step", recordedAt: at(10), step: search });
+    stream.onEvent({ type: "replay_complete", recordedAt: at(183) });
+  });
+  expect(container.textContent).toContain("3m 3s elapsed");
+  expect(container.textContent?.match(/No update for 2m 53s/g)).toHaveLength(2);
+  expect(container.textContent).toContain("Last call was Search");
+  await act(async () => {
+    stream.onReplayStart?.();
+    stream.onEvent({ type: "replay_complete", recordedAt: at(183) });
+    vi.advanceTimersByTime(1000);
+  });
+  expect(container.textContent).toContain("No update for 2m 54s");
+  await act(async () => {
+    stream.onEvent({
+      type: "step",
+      recordedAt: at(184),
+      step: { ...search, id: "second" },
+    });
+  });
+  expect(container.textContent).not.toContain("No update");
+  expect(container.textContent).toContain("3m 4s elapsed");
+  await act(async () => {
+    stream.onEvent({ type: "done" });
+    stream.onEvent({
+      type: "turn",
+      recordedAt: at(184),
+      question: "What changed?",
+    });
+    vi.advanceTimersByTime(4000);
+  });
+  expect(container.textContent).toContain("4s elapsed");
+  expect(container.textContent).not.toContain("3m");
+  await act(async () => {
+    stream.onEvent({
+      type: "error",
+      error: "Radar restarted during this investigation.",
+    });
+  });
+  expect(container.textContent).toContain(
+    "Radar restarted during this investigation.",
+  );
+  expect(container.textContent).not.toContain("elapsed");
 });
