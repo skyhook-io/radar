@@ -95,6 +95,11 @@ func converging(generation, observedGeneration int64) bool {
 	return observedGeneration > 0 && observedGeneration < generation
 }
 
+// JobConditionSchedulingBlocked is Kubernetes 1.38's batch/v1 JobConditionType
+// set when the Job controller cannot create Pods because workload scheduling
+// objects (Workload or PodGroup) are missing or invalid.
+const JobConditionSchedulingBlocked batchv1.JobConditionType = "SchedulingBlocked"
+
 func jobVerdict(j *batchv1.Job) Verdict {
 	// Terminal conditions dominate spec intent: a Job that has failed or completed
 	// must not be masked by spec.suspend (a failed-then-suspended Job is still a
@@ -109,6 +114,11 @@ func jobVerdict(j *batchv1.Job) Verdict {
 	}
 	if j.Spec.Suspend != nil && *j.Spec.Suspend {
 		return Verdict{Level: LevelNeutral, Reason: "Suspended"}
+	}
+	for _, c := range j.Status.Conditions {
+		if c.Type == JobConditionSchedulingBlocked && c.Status == corev1.ConditionTrue {
+			return Verdict{Level: LevelDegraded, Reason: "SchedulingBlocked"}
+		}
 	}
 	if int(j.Status.Succeeded) >= jobDesiredCompletions(j) {
 		return Verdict{Level: LevelNeutral, Reason: "Completed"}

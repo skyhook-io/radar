@@ -27,7 +27,10 @@ export type NodeLifecycleObservation = Omit<NodeLifecycleState, 'startedAt' | 'p
 }
 
 export function getNodeLifecycle(node: any, now = Date.now()): NodeLifecycleState {
-  const ready = node?.status?.conditions?.find((condition: any) => condition.type === 'Ready')
+  const conditions: any[] = node?.status?.conditions ?? []
+  const ready = conditions.find((condition: any) => condition.type === 'Ready')
+  const drainInProgress = conditions.some((condition: any) => condition.type === 'DrainInProgress' && condition.status === 'True')
+  const drained = conditions.some((condition: any) => condition.type === 'Drained' && condition.status === 'True')
   const createdAt = Date.parse(node?.metadata?.creationTimestamp)
   const validTime = (timestamp: number) => Number.isFinite(timestamp) && timestamp > 0 && timestamp <= now && (!Number.isFinite(createdAt) || timestamp >= createdAt) ? timestamp : undefined
   let startedAt = validTime(Date.parse(node?.metadata?.deletionTimestamp))
@@ -58,8 +61,22 @@ export function getNodeLifecycle(node: any, now = Date.now()): NodeLifecycleStat
     label = 'NotReady'
     level = 'unhealthy'
   } else if (ready?.status === 'True') {
-    label = node?.spec?.unschedulable ? 'Cordoned' : candidate ? 'Scale-down candidate' : 'Ready'
-    level = node?.spec?.unschedulable ? 'degraded' : candidate ? 'neutral' : 'healthy'
+    if (node?.spec?.unschedulable && drainInProgress) {
+      label = 'Draining'
+      level = 'degraded'
+    } else if (node?.spec?.unschedulable && drained) {
+      label = 'Drained'
+      level = 'degraded'
+    } else if (node?.spec?.unschedulable) {
+      label = 'Cordoned'
+      level = 'degraded'
+    } else if (candidate) {
+      label = 'Scale-down candidate'
+      level = 'neutral'
+    } else {
+      label = 'Ready'
+      level = 'healthy'
+    }
   }
   const problems: string[] = []
   if (removing && readinessFailed) label += ' · NotReady'

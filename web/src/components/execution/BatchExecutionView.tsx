@@ -578,10 +578,11 @@ function runTime(run: WorkloadRun): number {
 function jobPhase(job: any): string {
   if (!job) return 'Pending'
   const conditions = job.status?.conditions ?? []
-  if (job.spec?.suspend === true || conditions.some((c: any) => c.type === 'Suspended' && c.status === 'True')) return 'Suspended'
-  if ((job.status?.active ?? 0) > 0) return 'Running'
   if (conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')) return 'Succeeded'
   if (conditions.some((c: any) => c.type === 'Failed' && c.status === 'True')) return 'Failed'
+  if (job.spec?.suspend === true || (job.spec?.suspend == null && conditions.some((c: any) => c.type === 'Suspended' && c.status === 'True'))) return 'Suspended'
+  if (conditions.some((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')) return 'Scheduling blocked'
+  if ((job.status?.active ?? 0) > 0) return 'Running'
   return 'Pending'
 }
 
@@ -1402,6 +1403,7 @@ function phaseBadgeClass(phase: string): string {
       return 'status-unhealthy'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'status-degraded'
     default:
       return 'status-unknown'
@@ -1421,6 +1423,7 @@ function phaseTone(phase: string): string {
       return 'error'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'warning'
     default:
       return 'neutral'
@@ -1454,6 +1457,7 @@ function phaseHealth(phase: string): 'healthy' | 'degraded' | 'unhealthy' | 'neu
       return 'unhealthy'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'degraded'
     default:
       return 'unknown'

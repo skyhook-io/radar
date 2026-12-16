@@ -305,6 +305,25 @@ func TestJobRunInfoTreatsPendingAsActive(t *testing.T) {
 	}
 }
 
+func TestJobRunInfoSchedulingBlocked(t *testing.T) {
+	notSuspended := false
+	transition := metav1.NewTime(time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "ml"},
+		Spec:       batchv1.JobSpec{Suspend: &notSuspended},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobSuspended, Status: corev1.ConditionTrue},
+				{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue, Reason: "SchedulingDependencyNotFound", Message: `Workload "train" not found`, LastTransitionTime: transition},
+			},
+		},
+	}
+	run := jobRunInfo(job)
+	if run.Phase != "Scheduling blocked" || !run.Active || run.FinishedAt != "" || run.Message != `Workload "train" not found` {
+		t.Fatalf("unexpected SchedulingBlocked run: %#v", run)
+	}
+}
+
 func TestJobRunInfoMarksDeletingJobs(t *testing.T) {
 	now := metav1.Now()
 	deleting := jobRunInfo(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "old-run", Namespace: "ci", DeletionTimestamp: &now}})
@@ -513,6 +532,10 @@ func TestJobSetMemberRunsAreBoundedAndProblemFirst(t *testing.T) {
 		}}
 		if i == maxJobSetMemberRuns {
 			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+		} else if i == maxJobSetMemberRuns-1 {
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue}}
+		} else {
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 		}
 		jobs = append(jobs, job)
 	}
@@ -524,6 +547,9 @@ func TestJobSetMemberRunsAreBoundedAndProblemFirst(t *testing.T) {
 	}
 	if result.Runs[0].Name != "wide-worker-200" || result.Runs[0].Phase != "Failed" {
 		t.Fatalf("first member = %#v, want failed member", result.Runs[0])
+	}
+	if result.Runs[1].Name != "wide-worker-199" || result.Runs[1].Phase != "Scheduling blocked" {
+		t.Fatalf("second member = %#v, want scheduling blocked member ahead of succeeded members", result.Runs[1])
 	}
 }
 

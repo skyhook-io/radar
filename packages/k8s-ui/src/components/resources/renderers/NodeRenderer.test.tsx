@@ -1406,6 +1406,88 @@ describe('NodeRenderer health monitor faults', () => {
     expect(html).toContain('Cordoned')
     expect(html).not.toContain('Cordoned by NVSentinel')
   })
+
+  it('renders calm Draining and Drained banners for kubectl drain lifecycle conditions', () => {
+    const drainingHtml = renderToStaticMarkup(<NodeRenderer data={{
+      ...node,
+      spec: { unschedulable: true },
+      status: {
+        ...node.status,
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'DrainInProgress', status: 'True', reason: 'KubectlDrainStarted', message: 'Kubectl drain is in progress' },
+          { type: 'Drained', status: 'False', reason: 'KubectlDrainStarted' },
+        ],
+      },
+    }} />)
+    expect(drainingHtml).toContain('Draining')
+    expect(drainingHtml).toContain('Kubectl drain is in progress')
+    expect(drainingHtml).not.toContain('Issues Detected')
+
+    const drainedHtml = renderToStaticMarkup(<NodeRenderer data={{
+      ...node,
+      spec: { unschedulable: true },
+      status: {
+        ...node.status,
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainCompleted' },
+          { type: 'Drained', status: 'True', reason: 'KubectlDrainCompleted' },
+        ],
+      },
+    }} />)
+    expect(drainedHtml).toContain('Drained')
+    expect(drainedHtml).toContain('This node was drained and remains cordoned.')
+    expect(drainedHtml).not.toContain('Issues Detected')
+
+    const staleDrainingHtml = renderToStaticMarkup(<NodeRenderer data={{
+      ...node,
+      spec: { unschedulable: false },
+      status: {
+        ...node.status,
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'DrainInProgress', status: 'True', reason: 'KubectlDrainStarted', message: 'Kubectl drain is in progress' },
+        ],
+      },
+    }} />)
+    expect(staleDrainingHtml).not.toContain('New pods won&#x27;t be scheduled here')
+
+    const failedDrainHtml = renderToStaticMarkup(<NodeRenderer data={{
+      ...node,
+      spec: { unschedulable: true },
+      status: {
+        ...node.status,
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainFailed' },
+          { type: 'Drained', status: 'False', reason: 'KubectlDrainFailed' },
+        ],
+      },
+    }} />)
+    expect(failedDrainHtml).toContain('Drain did not finish')
+
+    const nvSentinelDrainedHtml = renderToStaticMarkup(<NodeRenderer data={{
+      ...node,
+      metadata: {
+        ...node.metadata,
+        annotations: {
+          quarantineHealthEvent: '{"id":"evt-1"}',
+          quarantineHealthEventIsCordoned: 'True',
+        },
+      },
+      spec: { unschedulable: true },
+      status: {
+        ...node.status,
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'Drained', status: 'True', reason: 'KubectlDrainCompleted' },
+        ],
+      },
+    }} />)
+    expect(nvSentinelDrainedHtml).toContain('Cordoned by NVSentinel · Drained')
+    expect(nvSentinelDrainedHtml).toContain('NVSentinel cordons a node when it finds a fault')
+  })
 })
 
 describe('NodeRenderer accelerators not allocatable', () => {

@@ -1554,6 +1554,11 @@ export function getJobStatus(job: any): StatusBadge {
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
   }
 
+  const schedulingBlockedCond = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+  if (schedulingBlockedCond) {
+    return { text: 'Scheduling blocked', color: healthColors.degraded, level: 'degraded' }
+  }
+
   if (status.active > 0) {
     return { text: 'Running', color: healthColors.neutral, level: 'neutral' }
   }

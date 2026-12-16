@@ -1551,6 +1551,270 @@
       "problems": [
         "NetworkUnavailable"
       ]
+    },
+    {
+      "name": "drain-in-progress",
+      "node": {
+        "metadata": {
+          "name": "drain-in-progress",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": true
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "True",
+              "reason": "KubectlDrainStarted",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            },
+            {
+              "type": "Drained",
+              "status": "False",
+              "reason": "KubectlDrainStarted",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Draining",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "drained-cordoned",
+      "node": {
+        "metadata": {
+          "name": "drained-cordoned",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": true
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "False",
+              "reason": "KubectlDrainCompleted",
+              "lastTransitionTime": "2026-10-10T11:59:30Z"
+            },
+            {
+              "type": "Drained",
+              "status": "True",
+              "reason": "KubectlDrainCompleted",
+              "lastTransitionTime": "2026-10-10T11:59:30Z"
+            }
+          ]
+        }
+      },
+      "label": "Drained",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "drained-stale-schedulable",
+      "node": {
+        "metadata": {
+          "name": "drained-stale-schedulable",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": false
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "Drained",
+              "status": "True",
+              "reason": "KubectlDrainCompleted",
+              "lastTransitionTime": "2026-10-10T11:59:30Z"
+            }
+          ]
+        }
+      },
+      "label": "Ready",
+      "level": "healthy",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "uncordoned-after-drain",
+      "node": {
+        "metadata": {
+          "name": "uncordoned-after-drain",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": false
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "False",
+              "reason": "KubectlUncordoned",
+              "lastTransitionTime": "2026-10-10T11:59:45Z"
+            },
+            {
+              "type": "Drained",
+              "status": "False",
+              "reason": "KubectlUncordoned",
+              "lastTransitionTime": "2026-10-10T11:59:45Z"
+            }
+          ]
+        }
+      },
+      "label": "Ready",
+      "level": "healthy",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "drain-in-progress-stale-schedulable",
+      "node": {
+        "metadata": {
+          "name": "drain-in-progress-stale-schedulable",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": false
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "True",
+              "reason": "KubectlDrainStarted",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Ready",
+      "level": "healthy",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "removing-while-draining",
+      "node": {
+        "metadata": {
+          "name": "removing-while-draining",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": true,
+          "taints": [
+            {
+              "key": "ToBeDeletedByClusterAutoscaler",
+              "value": "1791633540",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "True",
+              "reason": "KubectlDrainStarted",
+              "lastTransitionTime": "2026-10-10T11:59:10Z"
+            }
+          ]
+        }
+      },
+      "label": "Removing (cluster autoscaler)",
+      "level": "neutral",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": true,
+      "actor": "cluster autoscaler",
+      "startedAt": "2026-10-10T11:59:00Z",
+      "problems": []
+    },
+    {
+      "name": "drain-failed-cordoned",
+      "node": {
+        "metadata": {
+          "name": "drain-failed-cordoned",
+          "creationTimestamp": "2026-10-08T12:00:00Z"
+        },
+        "spec": {
+          "unschedulable": true
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-08T12:00:00Z"
+            },
+            {
+              "type": "DrainInProgress",
+              "status": "False",
+              "reason": "KubectlDrainFailed",
+              "lastTransitionTime": "2026-10-10T11:59:30Z"
+            },
+            {
+              "type": "Drained",
+              "status": "False",
+              "reason": "KubectlDrainFailed",
+              "lastTransitionTime": "2026-10-10T11:59:30Z"
+            }
+          ]
+        }
+      },
+      "label": "Cordoned",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
     }
   ]
 }

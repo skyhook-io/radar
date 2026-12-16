@@ -94,7 +94,7 @@ var categoriesWithoutDetector = map[Category]bool{
 
 var categoryDescription = map[Category]string{
 	// Scheduling
-	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints.",
+	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints — or a Job controller can't create Pods because its Workload or PodGroup is missing or invalid.",
 	CategoryQuotaExceeded:            "A ResourceQuota or LimitRange rejected the workload — the namespace is out of its CPU, memory, or object budget.",
 	CategoryAdmissionWebhookBlocking: "An admission webhook denied the request or its call failed, or the API server timed out creating the resource (for example while waiting on slow webhooks), blocking resource creation.",
 	CategoryQueueAdmissionBlocked:    "Kueue will not admit a batch run as configured (the queue offers no quota for a requested resource, its namespace or queue is wrong, or an admission check rejected it), or a queue admits nothing because its configuration is broken.",

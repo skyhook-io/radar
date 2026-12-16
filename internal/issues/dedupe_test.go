@@ -87,6 +87,43 @@ func TestDedupeWorkloadDegradedOverChild_Phase0(t *testing.T) {
 		}
 	})
 
+	t.Run("named podFailurePolicy job_failed survives OOM child pod", func(t *testing.T) {
+		job := Ref{Group: "batch", Kind: "Job", Namespace: "ns", Name: "train"}
+		jobFailed := Issue{
+			Source: SourceProblem, Group: "batch", Kind: "Job", Namespace: "ns", Name: "train",
+			Category: issuesapi.CategoryJobFailed, Severity: SeverityCritical, Reason: "PodFailurePolicy",
+			Cause: `Job failed because a Pod matched podFailurePolicy rule "out-of-memory".`,
+		}
+		childOOM := Issue{
+			Source: SourceProblem, Kind: "Pod", Namespace: "ns", Name: "train-0",
+			Owner: job, Category: issuesapi.CategoryOOMKilled, Severity: SeverityCritical,
+		}
+		out := dedupeWorkloadDegradedOverChild([]Issue{jobFailed, childOOM})
+		if !hasCategory(out, issuesapi.CategoryJobFailed) || !hasCategory(out, issuesapi.CategoryOOMKilled) {
+			t.Fatalf("both named podFailurePolicy job_failed and child oom_killed should survive, got %+v", out)
+		}
+	})
+
+	t.Run("job SchedulingBlocked stays separate from unschedulable child pod via fingerprint", func(t *testing.T) {
+		job := Ref{Group: "batch", Kind: "Job", Namespace: "ns", Name: "train"}
+		jobBlocked := Issue{
+			Source: SourceProblem, Group: "batch", Kind: "Job", Namespace: "ns", Name: "train",
+			Category: issuesapi.CategoryUnschedulable, Severity: SeverityWarning,
+			Reason: "SchedulingBlocked", Fingerprint: "job:scheduling-blocked",
+			Cause: "The Job controller cannot create Pods because the Job's scheduling objects (Workload or PodGroup) are missing or invalid.",
+		}
+		podUnsched := Issue{
+			Source: SourceScheduling, Kind: "Pod", Namespace: "ns", Name: "train-0",
+			Owner: job, Category: issuesapi.CategoryUnschedulable, Severity: SeverityCritical,
+			Reason: "Unschedulable", Message: "0/3 nodes are available: insufficient cpu",
+		}
+		enrichIdentity(&jobBlocked)
+		enrichIdentity(&podUnsched)
+		if jobBlocked.ID == podUnsched.ID {
+			t.Fatalf("expected distinct IDs for Job SchedulingBlocked and Pod Unschedulable, both got %s", jobBlocked.ID)
+		}
+	})
+
 	t.Run("rollout_stalled folds into admission rejection on same owner", func(t *testing.T) {
 		rollout := Issue{Source: SourceProblem, Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "web",
 			Category: issuesapi.CategoryRolloutStalled, Severity: SeverityCritical, Reason: "ReplicaFailure"}

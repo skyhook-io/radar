@@ -3274,3 +3274,142 @@ func TestDetectProblems_RollingUpdateWithinBudgetIsWarning(t *testing.T) {
 	assertProblem(t, problems, "StatefulSet", "cache", "2/3 ready", "critical")
 	assertProblem(t, problems, "DaemonSet", "logs", "1 unavailable", "critical")
 }
+
+func TestDetectProblems_JobSchedulingBlockedAndPodFailurePolicyRuleName(t *testing.T) {
+	defer ResetTestState()
+	old := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+	recent := metav1.NewTime(time.Now().Add(-15 * time.Second))
+	suspended := true
+	client := fake.NewClientset(
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "blocked-job", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					Message:            `Workload "train-wl" not found`,
+					LastTransitionTime: old,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "recent-missing-dep", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					Message:            `Workload "train-wl" not found`,
+					LastTransitionTime: recent,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "invalid-sched-immediate", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "InvalidSchedulingObjects",
+					Message:            "PodGroup belongs to another controller",
+					LastTransitionTime: recent,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "suspended-blocked", Namespace: "ml", CreationTimestamp: old},
+			Spec:       batchv1.JobSpec{Suspend: &suspended},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:               batchv1.JobConditionType("SchedulingBlocked"),
+					Status:             corev1.ConditionTrue,
+					Reason:             "SchedulingDependencyNotFound",
+					LastTransitionTime: old,
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "complete-blocked", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{
+					{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+					{Type: batchv1.JobConditionType("SchedulingBlocked"), Status: corev1.ConditionTrue, Reason: "InvalidSchedulingObjects", LastTransitionTime: old},
+				},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy-failed", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:    batchv1.JobFailed,
+					Status:  corev1.ConditionTrue,
+					Reason:  batchv1.JobReasonPodFailurePolicy,
+					Message: "Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0 (non-retriable)",
+				}},
+			},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy-failed-unnamed", Namespace: "ml", CreationTimestamp: old},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{{
+					Type:    batchv1.JobFailed,
+					Status:  corev1.ConditionTrue,
+					Reason:  batchv1.JobReasonPodFailurePolicy,
+					Message: "Container worker for pod ml/train-1 failed with exit code 42 matching FailJob rule at index 0",
+				}},
+			},
+		},
+	)
+	if err := InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	cache := GetResourceCache()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var problems []Detection
+	for time.Now().Before(deadline) {
+		problems = DetectProblems(cache, "ml")
+		if len(problems) >= 4 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	byName := map[string]Detection{}
+	for _, p := range problems {
+		if p.Kind == "Job" {
+			byName[p.Name] = p
+		}
+	}
+	blocked, ok := byName["blocked-job"]
+	if !ok {
+		t.Fatalf("expected SchedulingBlocked detection for blocked-job, got %+v", problems)
+	}
+	if blocked.Reason != "SchedulingBlocked" || blocked.Severity != "high" || blocked.Fingerprint != "job:scheduling-blocked" {
+		t.Fatalf("blocked-job = %+v, want Reason=SchedulingBlocked Severity=high Fingerprint=job:scheduling-blocked", blocked)
+	}
+	if !strings.Contains(blocked.Action, "scheduling.k8s.io/workload-name") {
+		t.Fatalf("blocked-job action = %q, want workload-name annotation guidance", blocked.Action)
+	}
+	if _, ok := byName["recent-missing-dep"]; ok {
+		t.Fatalf("did not expect SchedulingDependencyNotFound inside grace window: %+v", byName["recent-missing-dep"])
+	}
+	if _, ok := byName["invalid-sched-immediate"]; !ok {
+		t.Fatalf("expected InvalidSchedulingObjects to fire immediately, got %+v", problems)
+	}
+	if _, ok := byName["suspended-blocked"]; ok {
+		t.Fatalf("did not expect SchedulingBlocked detection for suspended Job, got %+v", byName["suspended-blocked"])
+	}
+	if _, ok := byName["complete-blocked"]; ok {
+		t.Fatalf("did not expect SchedulingBlocked detection for complete Job, got %+v", byName["complete-blocked"])
+	}
+	policyFailed, ok := byName["policy-failed"]
+	if !ok || !strings.Contains(policyFailed.Cause, `"non-retriable"`) {
+		t.Fatalf("policy-failed = %+v, want matched rule name non-retriable", policyFailed)
+	}
+	unnamed, ok := byName["policy-failed-unnamed"]
+	if !ok || unnamed.Cause != "" {
+		t.Fatalf("policy-failed-unnamed = %+v, want empty Cause", unnamed)
+	}
+}
