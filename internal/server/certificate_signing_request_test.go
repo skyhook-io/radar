@@ -132,7 +132,7 @@ func TestCertificateSigningRequestReadsRequireTheirOwnRBAC(t *testing.T) {
 	for _, verb := range []string{"get", "list"} {
 		perms.SetCanI(verb, "certificates.k8s.io", "certificatesigningrequests", "", false)
 	}
-	env.srv.permCache.Set("broad-reader", nil, perms)
+	env.srv.seedUserPerms("broad-reader", nil, perms)
 
 	resp := env.authGet(t, csrPath, "broad-reader", "")
 	resp.Body.Close()

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  getRightsizingMetricsRequiredBody,
   getRightsizingScanSurfaceState,
   RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY,
   RIGHTSIZING_METRICS_REQUIRED_BODY,
@@ -34,6 +35,30 @@ describe('rightsizing scan copy', () => {
   it('routes embedded configuration through the host instead of standalone Settings', () => {
     expect(RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY).toContain('host application')
     expect(RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY).not.toContain('Settings')
+  })
+
+  it('omits Cost Overview from metrics-required copy when cost is disabled', () => {
+    const standalone = getRightsizingMetricsRequiredBody({
+      settingsAvailable: true,
+      costDisabled: true,
+    })
+    expect(standalone).toContain('7 days of Kubernetes workload history')
+    expect(standalone).not.toContain('Cost Overview')
+
+    const embedded = getRightsizingMetricsRequiredBody({
+      settingsAvailable: false,
+      costDisabled: true,
+    })
+    expect(embedded).toContain('7 days of Kubernetes workload history')
+    expect(embedded).toContain('host application')
+    expect(embedded).not.toContain('Cost Overview')
+
+    expect(
+      getRightsizingMetricsRequiredBody({ settingsAvailable: true, costDisabled: false }),
+    ).toBe(RIGHTSIZING_METRICS_REQUIRED_BODY)
+    expect(
+      getRightsizingMetricsRequiredBody({ settingsAvailable: false, costDisabled: false }),
+    ).toBe(RIGHTSIZING_EMBEDDED_METRICS_REQUIRED_BODY)
   })
 
   it('retains a prior snapshot after a failed rerun but treats a first-run failure as fatal', () => {

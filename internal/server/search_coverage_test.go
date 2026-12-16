@@ -47,7 +47,7 @@ func TestSearchNewNamespacedKindsReportCallerDenial(t *testing.T) {
 	))
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
-	env.srv.permCache.Set("search-kind-reader", nil, perms)
+	env.srv.seedUserPerms("search-kind-reader", nil, perms)
 	for _, kind := range expectedExactSearchKinds {
 		t.Run(kind.Kind, func(t *testing.T) {
 			perms.SetCanI("list", kind.Group, kind.Resource, "", false)
@@ -100,7 +100,7 @@ func TestSearchOrdinaryNamespacedKindsUseNamespaceVisibility(t *testing.T) {
 	))
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
-	env.srv.permCache.Set("search-ordinary", nil, perms)
+	env.srv.seedUserPerms("search-ordinary", nil, perms)
 	for _, tc := range []struct{ kind, group, resource string }{
 		{"ServiceAccount", "", "serviceaccounts"},
 		{"ResourceQuota", "", "resourcequotas"}, {"NetworkPolicy", "networking.k8s.io", "networkpolicies"},
@@ -150,7 +150,7 @@ func TestSearchKindRBACClusterFirstAndFailureReason(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestClient(previous) })
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "search-checks"}
-	s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"a", "b"}})
+	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"a", "b"}})
 	r := requestWithUser("GET", "/api/search", user)
 	gate := s.computeSearchKindRBAC(r)
 	allowed, denied, unchecked := gate([]string{"a", "b"}, "", "allowed")
@@ -191,7 +191,7 @@ func TestSearchKindRBACDeniedClusterCountsAndCachesNamespaceChecks(t *testing.T)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "search-denied-counts"}
 	namespaces := []string{"a", "b", "c", "denied"}
-	s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
+	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 	r := requestWithUser("GET", "/api/search", user)
 	for range 2 {
 		gate := s.computeSearchKindRBAC(r)
@@ -255,8 +255,8 @@ func TestSearchClusterScopedHitsForNamespaceRestrictedCaller(t *testing.T) {
 		perms.SetCanI("list", "", "nodes", "", allowed)
 		return perms
 	}
-	env.srv.permCache.Set("search-carol", nil, grant(&auth.UserPermissions{AllowedNamespaces: []string{"default"}}, true))
-	env.srv.permCache.Set("search-dave", nil, grant(&auth.UserPermissions{AllowedNamespaces: []string{"default"}}, false))
+	env.srv.seedUserPerms("search-carol", nil, grant(&auth.UserPermissions{AllowedNamespaces: []string{"default"}}, true))
+	env.srv.seedUserPerms("search-dave", nil, grant(&auth.UserPermissions{AllowedNamespaces: []string{"default"}}, false))
 
 	for _, tc := range []struct{ query, want string }{
 		{"q=kind:ClusterRole+robusta", "ClusterRole//robusta-cr"},
@@ -310,10 +310,10 @@ func TestSearchIgnoresTheSavedPickAndAttributesNamedNamespacesToRBAC(t *testing.
 	env := newAuthTestServer(t)
 	unrestricted := &auth.UserPermissions{}
 	unrestricted.SetCanI("list", "rbac.authorization.k8s.io", "clusterroles", "", true)
-	env.srv.permCache.Set("search-erin", nil, unrestricted)
+	env.srv.seedUserPerms("search-erin", nil, unrestricted)
 	env.srv.setActiveNamespaceForUser(requestWithUser("GET", "/", &auth.User{Username: "search-erin"}), []string{"default"})
 	restricted := &auth.UserPermissions{AllowedNamespaces: []string{"default", "team-b"}}
-	env.srv.permCache.Set("search-frank", nil, restricted)
+	env.srv.seedUserPerms("search-frank", nil, restricted)
 	env.srv.setActiveNamespaceForUser(requestWithUser("GET", "/", &auth.User{Username: "search-frank"}), []string{"default"})
 
 	for _, tc := range []struct {
@@ -384,7 +384,7 @@ func TestSearchAttributesNamedNamespacesToThePin(t *testing.T) {
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "robusta-other", Namespace: "team-b"}},
 	))
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("search-pinned", nil, &auth.UserPermissions{})
+	env.srv.seedUserPerms("search-pinned", nil, &auth.UserPermissions{})
 	k8s.ForceNamespaceScope = true
 	k8s.SetFallbackNamespace("default")
 	t.Cleanup(func() {
@@ -431,7 +431,7 @@ func TestSearchKindRBACBudgetAndCancellation(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "search-budget"}
 	perms := &auth.UserPermissions{}
-	s.permCache.Set(user.Username, nil, perms)
+	s.seedUserPerms(user.Username, nil, perms)
 	namespaces := make([]string, 70)
 	for i := range namespaces {
 		namespaces[i] = fmt.Sprintf("ns-%03d", i)
@@ -507,7 +507,7 @@ func TestSearchKindRBACMixedPartitionsReachCoverage(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestClient(previous) })
 	env := newAuthTestServer(t)
 	user := &auth.User{Username: "search-mixed"}
-	env.srv.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta", "gamma"}})
+	env.srv.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta", "gamma"}})
 	r := requestWithUser("GET", "/api/search", user)
 	allowed, denied, unchecked := env.srv.computeSearchKindRBAC(r)([]string{"alpha", "beta", "gamma"}, "", "secrets")
 	if !slices.Equal(allowed, []string{"alpha"}) || !slices.Equal(denied, []string{"beta"}) || !slices.Equal(unchecked, []string{"gamma"}) {

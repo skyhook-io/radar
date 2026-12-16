@@ -282,7 +282,7 @@ func TestRuleScope(t *testing.T) {
 		{"wildcard group naming pods", rule(nil, []string{"*"}, "pods"), true, false},
 		{"wildcard group naming an unknown resource", rule(nil, []string{"*"}, "widgets"), false, true},
 	} {
-		namespaced, unknown := ruleScope(tc.rule)
+		namespaced, unknown := ruleScope(k8s.GetResourceDiscovery(), tc.rule)
 		if namespaced != tc.namespaced || unknown != tc.unknown {
 			t.Errorf("%s: got namespaced=%v unknown=%v want %v %v", tc.name, namespaced, unknown, tc.namespaced, tc.unknown)
 		}

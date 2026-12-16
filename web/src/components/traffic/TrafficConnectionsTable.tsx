@@ -8,13 +8,15 @@ import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { Tooltip } from '../ui/Tooltip'
 import type { TrafficGraphSelection } from './TrafficGraph'
 import {
-  dataByProtocol, connectionRows, displayVolume, edgesOnPort, flowDrops, flowErrors, formatRate, graphEndpointId, hasStatusData, isExternalKind,
+  dataByProtocol, connectionRows, displayVolume, edgesOnPort, flowDrops, flowErrors, formatRate, graphEndpointId, hasStatusData, isExternalKind, portLabel,
   type GraphFlow, type TrafficFocus,
 } from './trafficFilters'
 
 interface TrafficConnectionsTableProps {
   flows: AggregatedFlow[]
   isRateBased: boolean
+  /** False when the source exports only byte volume without connection counts (Caretta). */
+  hasVolumeCounts?: boolean
   selection: TrafficGraphSelection | null
   onSelect: (selection: TrafficGraphSelection | null) => void
   onFocus: (focus: TrafficFocus) => void
@@ -40,6 +42,7 @@ function rowSelection(flow: AggregatedFlow): TrafficGraphSelection {
     destId: graphEndpointId(flow.destination),
     port: flow.port,
     directionUnknown: !!flow.directionUnknown,
+    ...(flow.likelyOverlay && { likelyOverlay: true }),
   }
 }
 
@@ -47,7 +50,7 @@ function selectedRows(rows: GraphFlow[], selection: TrafficGraphSelection | null
   if (selection?.type !== 'edge' || selection.port === undefined) return new Set()
   const between = rows.filter(flow =>
     graphEndpointId(flow.source) === selection.sourceId && graphEndpointId(flow.destination) === selection.destId &&
-    !!flow.directionUnknown === !!selection.directionUnknown)
+    !!flow.directionUnknown === !!selection.directionUnknown && !!flow.likelyOverlay === !!selection.likelyOverlay)
   return new Set(edgesOnPort(between, f => f, selection.port))
 }
 
@@ -56,7 +59,7 @@ function selectedRows(rows: GraphFlow[], selection: TrafficGraphSelection | null
  * the problems are comes first. Selecting a row loads its records into the
  * flow list, as selecting an edge does; a name narrows the view to it.
  */
-export function TrafficConnectionsTable({ flows, isRateBased, selection, onSelect, onFocus, focusedId }: TrafficConnectionsTableProps) {
+export function TrafficConnectionsTable({ flows, isRateBased, hasVolumeCounts = true, selection, onSelect, onFocus, focusedId }: TrafficConnectionsTableProps) {
   const rows = useMemo(() => connectionRows(flows), [flows])
   const selected = useMemo(() => selectedRows(rows, selection), [rows, selection])
   const showStatus = useMemo(() => flows.some(hasStatusData), [flows])
@@ -106,7 +109,7 @@ export function TrafficConnectionsTable({ flows, isRateBased, selection, onSelec
       <Virtuoso
         className="flex-1"
         data={rows}
-        computeItemKey={(_, flow) => `${graphEndpointId(flow.source)}->${graphEndpointId(flow.destination)}:${flow.port}${flow.directionUnknown ? ':u' : ''}`}
+        computeItemKey={(_, flow) => `${graphEndpointId(flow.source)}->${graphEndpointId(flow.destination)}:${flow.port}${flow.directionUnknown ? ':u' : ''}${flow.likelyOverlay ? ':v' : ''}`}
         itemContent={(_, flow) => {
           const sel = rowSelection(flow)
           const isSelected = selected.has(flow)
@@ -129,14 +132,14 @@ export function TrafficConnectionsTable({ flows, isRateBased, selection, onSelec
                 : <ArrowRight className="h-3 w-3 text-theme-text-tertiary" />}
               {endpoint(flow.destination)}
               <span className="truncate text-theme-text-secondary tabular-nums">
-                {flow.port > 0 ? flow.port : '—'}
+                {portLabel(flow.port, flow.portSource) ?? '—'}
                 {(flow.l7Protocol || flow.protocol) && (
                   <span className="ml-1 text-theme-text-tertiary">{flow.l7Protocol || flow.protocol.toUpperCase()}</span>
                 )}
                 {isExternalKind(flow.destination.kind) && <span className="ml-1 text-theme-text-tertiary">ext</span>}
               </span>
               <span className="text-right tabular-nums text-theme-text-secondary">
-                {isRateBased && !flow.connections ? '—' : isRateBased ? formatRate(displayVolume(flow, true)) : flow.connections.toLocaleString()}
+                {(isRateBased || !hasVolumeCounts) && !flow.connections ? '—' : isRateBased ? formatRate(displayVolume(flow, true)) : flow.connections.toLocaleString()}
               </span>
               {showData && (
                 <span className="text-right tabular-nums text-theme-text-secondary">

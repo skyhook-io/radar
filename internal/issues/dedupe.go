@@ -14,7 +14,8 @@ import (
 // are already skipped in DetectProblems, so this only fires on the post-bind
 // overlap.) A plain DetectProblems skip can't replace this — the problem
 // threshold is 5m but the post-bind event window is 10m, so a pod stuck >10m
-// would lose its only row.
+// would lose its only row. An unhealthy device or failed in-place resize is a
+// separate fact the scheduling row does not carry, so it stays.
 func dedupePodSchedulingOverProblem(in []Issue) []Issue {
 	schedPods := map[string]bool{}
 	for _, i := range in {
@@ -27,7 +28,10 @@ func dedupePodSchedulingOverProblem(in []Issue) []Issue {
 	}
 	out := in[:0]
 	for _, i := range in {
-		if i.Source == SourceProblem && i.Kind == "Pod" && schedPods[i.Namespace+"/"+i.Name] {
+		if i.Source == SourceProblem && i.Kind == "Pod" &&
+			i.Category != issuesapi.CategoryDeviceUnhealthy &&
+			i.Category != issuesapi.CategoryPodResizeFailed &&
+			schedPods[i.Namespace+"/"+i.Name] {
 			continue
 		}
 		out = append(out, i)
@@ -437,9 +441,9 @@ func severityForRank(r int) Severity {
 	return SeverityWarning
 }
 
-// subjectKeyOf is the canonical string key for a subject Ref — the same
-// group|kind|namespace|name key the ID hash and audit deep-links use, so dedup
-// can't drift from grouping.
+// subjectKeyOf is the canonical string key for a subject Ref — the same key the
+// ID hash uses (identityKey, so a Job series is one subject), so dedup can't
+// drift from grouping.
 func subjectKeyOf(r Ref) string {
-	return resourceKey(r.Group, r.Kind, r.Namespace, r.Name)
+	return identityKey(r)
 }

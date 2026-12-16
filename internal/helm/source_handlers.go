@@ -63,12 +63,12 @@ func (c *Client) upgradeRequest(ctx context.Context, namespace, name, version, r
 }
 
 func (h *Handlers) handleSourceVersions(w http.ResponseWriter, r *http.Request) {
-	c := GetClient()
+	c := GetClient(r.Context())
 	if c == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
 	}
-	cfg, err := c.getActionConfigForUser(chi.URLParam(r, "namespace"), userCreds(r))
+	cfg, err := c.actionConfigForRequest(r.Context(), chi.URLParam(r, "namespace"), userCreds(r))
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return

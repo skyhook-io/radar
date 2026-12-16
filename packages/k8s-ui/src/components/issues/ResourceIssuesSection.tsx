@@ -11,6 +11,7 @@ export function ResourceIssuesSection({
   subjectResource,
   compact,
   renderDetailSection,
+  renderActions,
   heading = "Operational issues",
   onOpenIssueChange,
   expandedIssue,
@@ -20,6 +21,7 @@ export function ResourceIssuesSection({
 }: {
   compact?: boolean
   renderDetailSection?: (ctx: IssueRowSlotContext) => ReactNode
+  renderActions?: (ctx: IssueRowSlotContext) => ReactNode
   issues: Issue[] | undefined
   heading?: string
   /** When provided, related resources in a causal link become clickable. */
@@ -64,6 +66,7 @@ export function ResourceIssuesSection({
               expandedIssue={open ? expandedIssue?.(issue) : undefined}
               compact={compact}
               renderDetailSection={renderDetailSection}
+              renderActions={renderActions}
               open={open}
               onToggle={() => setOpenId((cur) => (cur === key ? null : key))}
               onResourceClick={onResourceClick}

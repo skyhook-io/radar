@@ -292,7 +292,8 @@ func detectPodMissingRefs(cache *ResourceCache, namespace string, now time.Time)
 			emitSeverity(severity, reason, message, impactCause, action)
 		}
 
-		// Volumes: persistentVolumeClaim, configMap, secret
+		// The scheduler checks PVCs even when no container mounts them.
+		mounted := mountedVolumeNames(p.Spec)
 		for _, v := range p.Spec.Volumes {
 			switch {
 			case v.PersistentVolumeClaim != nil:
@@ -311,7 +312,7 @@ func detectPodMissingRefs(cache *ResourceCache, namespace string, now time.Time)
 						fmt.Sprintf("Update the pod template (or recreate this Pod) so the volume's claimName points at an existing PVC in namespace %q, remove the volume/mount if obsolete, or create PVC %q if the pod still needs a new claim.", p.Namespace, name))
 				}
 
-			case v.ConfigMap != nil:
+			case v.ConfigMap != nil && mounted[v.Name]:
 				name := v.ConfigMap.Name
 				optional := v.ConfigMap.Optional != nil && *v.ConfigMap.Optional
 				if name == "" || optional || seen["cm:"+name] {
@@ -325,7 +326,7 @@ func detectPodMissingRefs(cache *ResourceCache, namespace string, now time.Time)
 					emit(cmRefDiag("volume", name, p.Namespace))
 				}
 
-			case v.Secret != nil:
+			case v.Secret != nil && mounted[v.Name]:
 				name := v.Secret.SecretName
 				optional := v.Secret.Optional != nil && *v.Secret.Optional
 				if name == "" || optional || seen["sec:"+name] {

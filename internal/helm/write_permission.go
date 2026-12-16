@@ -15,6 +15,7 @@ import (
 // An empty namespace skips the signed-in user preflight for existing REST callers;
 // targeted operations must validate their namespace before calling.
 func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
+	ctx = k8s.CaptureConnection(ctx)
 	user := pkgauth.UserFromContext(ctx)
 	// Authenticated repository/source management and cache refresh have no target release.
 	if user != nil && namespace == "" {
@@ -22,6 +23,9 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 	}
 	if k8s.ForceDisableHelmWrite {
 		return http.StatusForbidden, fmt.Errorf("Helm write operations are disabled by --disable-helm-write")
+	}
+	if user == nil && !k8s.HelmWriteAvailable(false) {
+		return http.StatusForbidden, fmt.Errorf("Radar can't manage Helm releases on this cluster, because Helm stores each release as a Secret. %s. With sign-in turned on, people manage releases with their own access.", k8s.SecretCollectionDisabledMessage)
 	}
 	if user != nil {
 		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user.Username, user.Groups, namespace)
@@ -32,11 +36,18 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 			return http.StatusServiceUnavailable, fmt.Errorf("couldn't verify your Kubernetes permissions for Helm; try again")
 		}
 		if !caps.HelmWrite {
+			var need *k8s.CeilingNeed
+			if n, ok := caps.Needs["helmWrite"]; ok {
+				need = &n
+			}
+			if refusal := k8s.RefusalForReason(caps.Reasons["helmWrite"], need, user); refusal != nil {
+				return refusal.Status, refusal
+			}
 			return http.StatusForbidden, fmt.Errorf("You don't have permission to manage Helm releases in namespace %q. Helm stores each release as a Secret there, and your Kubernetes RBAC doesn't allow creating Secrets in it.", namespace)
 		}
 		return 0, nil
 	}
-	if k8s.GetClient() == nil || k8s.GetConnectionStatus().State == k8s.StateDisconnected {
+	if k8s.ConnectionFrom(ctx).Client() == nil || k8s.GetConnectionStatus().State == k8s.StateDisconnected {
 		return http.StatusServiceUnavailable, fmt.Errorf("couldn't verify Radar's Kubernetes permissions for Helm; restore the cluster connection and try again")
 	}
 	if namespace != "" {

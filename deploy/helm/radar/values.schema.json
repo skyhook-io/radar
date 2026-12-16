@@ -14,6 +14,62 @@
         "disabledChecks": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
+    "substrate": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "api": {
+          "type": "object",
+          "additionalProperties": false,
+          "if": {
+            "required": ["enabled"],
+            "properties": { "enabled": { "const": false } }
+          },
+          "else": {
+            "properties": { "endpoint": { "minLength": 1 } }
+          },
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "endpoint": {
+              "type": "string",
+              "pattern": "^$|^(\\[[0-9a-fA-F:]+\\]|[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([-a-zA-Z0-9]{0,61}[a-zA-Z0-9])?)*):(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$"
+            },
+            "serverName": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+            },
+            "atespaces": {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+              }
+            },
+            "caConfigMap": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-zA-Z0-9._-]+$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "helm": {
       "type": "object",
       "additionalProperties": false,
@@ -24,7 +80,7 @@
     "replicaCount": {
       "type": "integer",
       "minimum": 1,
-      "description": "Number of Radar pod replicas. Note: backchannel logout requires single replica."
+      "description": "Number of Radar pod replicas. Note: backchannel logout and MCP OAuth require a single replica."
     },
     "image": {
       "type": "object",
@@ -63,13 +119,17 @@
         "additionalRules": { "type": "array", "items": { "type": "object" } },
         "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }, "description": "Limit Radar's ServiceAccount and the Radar Cloud bindings to these namespaces. Leave unset for cluster-wide access." },
         "helm": { "type": "boolean", "description": "Allow Helm write operations. Grants broad permissions." },
-        "secrets": { "type": "boolean", "description": "Allow reading Secret contents. Also granted by rbac.helm, by auth (auth.mode != none), and in cloud mode, where reads are re-checked per user." },
-        "viewAdmissionPolicies": { "type": "boolean", "description": "Allow reading native validating and mutating admission policies and bindings. Auto-enabled under auth or cloud mode." },
-        "podExec": { "type": "boolean", "description": "Allow pod exec (terminal feature)." },
+        "secrets": { "type": "boolean", "description": "Let Radar's ServiceAccount read Secrets in every namespace (or those in rbac.namespaces), without auth or Radar Cloud. Does nothing with auth or Radar Cloud, where rbac.secretAccess decides Radar's own Secret read; refused under rbac.secretAccess manual and none." },
+        "secretAccess": { "type": "string", "enum": ["auto", "manual", "none"], "description": "Radar's own access to Secrets. none and manual remove every Secret grant this chart gives Radar's ServiceAccount and radar:system, plus reads on objects that can hold credentials inline. none also makes Radar refuse to read Secrets; manual lets it read them wherever a cluster admin grants access outside the chart." },
+        "viewRBAC": { "description": "Let Radar read Roles, RoleBindings, ClusterRoles, ClusterRoleBindings and CertificateSigningRequests without auth or Radar Cloud. Granted anyway with auth or Radar Cloud." },
+        "viewWebhooks": { "description": "Let Radar read admission webhook configurations without auth or Radar Cloud. Granted anyway with auth or Radar Cloud." },
+        "viewNodeRuntime": { "description": "Let Radar's ServiceAccount get nodes/proxy for upgrade-impact checks, in every mode; nothing with rbac.namespaces, as nodes/proxy is cluster-scoped. Radar reads through it only without auth or Radar Cloud." },
+        "viewAdmissionPolicies": { "type": "boolean", "description": "Let Radar read native validating and mutating admission policies and bindings without auth or Radar Cloud. Granted anyway with auth or Radar Cloud." },
+        "podExec": { "type": "boolean", "description": "Allow Radar's ServiceAccount to exec into pods (the terminal without auth). Radar doesn't use it with auth or Radar Cloud, where shells run as each signed-in person, but setting it still grants the ServiceAccount exec (except with disableExec or auth.kubernetesCredentials: user-token)." },
         "podLogs": { "type": "boolean" },
-        "portForward": { "type": "boolean" },
+        "portForward": { "type": "boolean", "description": "Let Radar's ServiceAccount port-forward to pods, for Radar's own tunnels: in a cluster only to Hubble and Calico Goldmane when it can't reach their Service, and to Prometheus, Argo CD, Kubecost and the rest only for a Radar reading this cluster through a kubeconfig (rbacOnly). People can't port-forward through Radar running in a cluster. No effect in user-token mode." },
         "selfUpgrade": { "type": "boolean", "description": "Allow Radar Cloud organization owners to trigger in-app upgrades." },
-        "traffic": { "type": "boolean", "description": "Read access to hubble-relay-client-certs for Hubble TLS." },
+        "traffic": { "type": "boolean", "description": "Read access to the hubble-relay-client-certs and whisker-backend-key-pair Secrets, the client certificates for Hubble and Calico Goldmane. Dropped under rbac.secretAccess manual and none." },
         "metrics": { "type": "boolean", "description": "Read metrics.k8s.io for CPU/memory widgets." },
         "crdGroups": {
           "type": "object",
@@ -83,11 +143,14 @@
             "awx": { "type": "boolean" },
             "calico": { "type": "boolean" },
             "certManager": { "type": "boolean" },
+            "clickhouse": { "type": "boolean" },
             "cloudnativePg": { "type": "boolean" },
             "clusterApi": { "type": "boolean" },
             "contour": { "type": "boolean" },
+            "cosi": { "type": "boolean" },
             "crossplane": { "type": "boolean" },
             "descheduler": { "type": "boolean" },
+            "envoyAiGateway": { "type": "boolean" },
             "envoyGateway": { "type": "boolean" },
             "externalDns": { "type": "boolean" },
             "externalSecrets": { "type": "boolean" },
@@ -96,26 +159,32 @@
             "systemUpgrade": { "type": "boolean", "description": "Opt-in read collection for upgrade.cattle.io Plans of system-upgrade-controller (default false); their env can hold values." },
             "flux": { "type": "boolean" },
             "fluxOperator": { "type": "boolean" },
+            "gatekeeper": { "type": "boolean" },
             "gatewayApi": { "type": "boolean" },
             "gcpMonitoring": { "type": "boolean" },
             "grafana": { "type": "boolean" },
             "istio": { "type": "boolean" },
+            "kagent": { "type": "boolean" },
             "karpenter": { "type": "boolean" },
             "keda": { "type": "boolean" },
             "knative": { "type": "boolean" },
             "kubeshark": { "type": "boolean" },
             "kured": { "type": "boolean" },
             "kyverno": { "type": "boolean" },
+            "loggingOperator": { "type": "boolean" },
             "longhorn": { "type": "boolean" },
             "mariadb": { "type": "boolean" },
             "metallb": { "type": "boolean" },
             "multus": { "type": "boolean" },
             "nginx": { "type": "boolean" },
+            "nodeFeatureDiscovery": { "type": "boolean" },
+            "objectBucket": { "type": "boolean" },
             "openshift": { "type": "boolean" },
             "opentelemetry": { "type": "boolean" },
             "prometheus": { "type": "boolean" },
             "reflector": { "type": "boolean" },
             "reloader": { "type": "boolean" },
+            "rook": { "type": "boolean" },
             "sealedSecrets": { "type": "boolean" },
             "secretsStoreCsi": { "type": "boolean" },
             "strimzi": { "type": "boolean" },
@@ -123,6 +192,26 @@
             "traefik": { "type": "boolean" },
             "trivy": { "type": "boolean" },
             "velero": { "type": "boolean" },
+            "agentSandbox": { "type": "boolean" },
+            "agentSubstrate": { "type": "boolean" },
+            "amdGpu": { "type": "boolean" },
+            "cilium": { "type": "boolean" },
+            "dra": { "type": "boolean" },
+            "inferenceGateway": { "type": "boolean" },
+            "jobset": { "type": "boolean" },
+            "kaiScheduler": { "type": "boolean" },
+            "kaito": { "type": "boolean" },
+            "kserve": { "type": "boolean" },
+            "kubeflow": { "type": "boolean" },
+            "kuberay": { "type": "boolean" },
+            "kubevirt": { "type": "boolean" },
+            "kueue": { "type": "boolean" },
+            "lws": { "type": "boolean" },
+            "networkPolicyApi": { "type": "boolean" },
+            "nimOperator": { "type": "boolean" },
+            "nvidia": { "type": "boolean" },
+            "verticalPodAutoscaler": { "type": "boolean" },
+            "volcano": { "type": "boolean" },
             "volumeSnapshots": { "type": "boolean" }
           }
         },
@@ -134,6 +223,23 @@
       }
     },
     "disableExec": { "type": "boolean", "description": "Turn off pod exec through Radar for everyone on this cluster. Wins over rbac.podExec and mcp.execTools." },
+    "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
+    "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
+    "rbacOnly": { "type": "boolean", "description": "Install only Radar's RBAC (ServiceAccount, ClusterRoles, bindings and the Radar Cloud bindings), for a cluster that a Radar running elsewhere reads through a kubeconfig. Requires rbac.create=true." },
+    "remoteCluster": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "kubeconfigSecret": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "description": "Secret in Radar's namespace holding the kubeconfig of the cluster to read. Empty reads the cluster Radar runs in." },
+            "key": { "type": "string", "minLength": 1, "description": "Key in the Secret that holds the kubeconfig." }
+          }
+        }
+      }
+    },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
     "podSecurityContext": { "type": "object" },
@@ -273,6 +379,40 @@
         "existingSecretKey": { "type": "string" },
         "cookieTTL": { "type": "string", "description": "Go duration string, e.g. \"4h\"." },
         "kubernetesCredentials": { "type": "string", "enum": ["impersonate", "user-token"] },
+        "impersonation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ceiling on what Radar may do when it acts as a person. See the chart README, Constrained impersonation.",
+          "properties": {
+            "mode": { "type": "string", "enum": ["legacy", "constrained"] },
+            "grants": {
+              "type": "object",
+              "description": "Named grants: each allows capabilities (operate, edit, shell, secrets, nodes, node-debug) in namespaces.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["allow"],
+                "properties": {
+                  "allow": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+                  "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+                }
+              }
+            },
+            "clusterScoped": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["resource", "verbs"],
+                "properties": {
+                  "resource": { "type": "string" },
+                  "verbs": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "extraRules": { "type": "array", "items": { "type": "object" } }
+          }
+        },
         "proxy": {
           "type": "object",
           "additionalProperties": false,
@@ -303,6 +443,7 @@
             "clientSecretKey": { "type": "string" },
             "redirectURL": { "type": "string" },
             "usernameClaim": { "type": "string" },
+            "scopes": { "type": ["array", "string"], "items": { "type": "string" }, "description": "OAuth2 scopes requested at sign-in, as a list or a comma-separated string. Empty uses openid, profile, email and groups." },
             "groupsClaim": { "type": "string" },
             "postLogoutRedirectURL": { "type": "string" },
             "usernamePrefix": { "type": "string" },
@@ -322,8 +463,7 @@
         "enabled": { "type": "boolean" },
         "url": {
           "type": "string",
-          "pattern": "^(wss?://.*)?$",
-          "description": "Must start with ws:// or wss:// when set."
+          "description": "Must start with wss:// when set (ws:// only for localhost or a loopback address), or contain a $(VAR) reference to a variable in env, which Kubernetes fills in."
         },
         "clusterName": { "type": "string" },
         "token": { "type": "string" },
@@ -358,7 +498,50 @@
                 "owner": { "type": "boolean" }
               }
             },
-            "nodeOps": { "type": "boolean" }
+            "nodeOps": { "type": "boolean" },
+            "helm": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "owner": { "type": ["boolean", "null"] },
+                "member": { "type": ["boolean", "null"] },
+                "ownerAdmin": { "type": ["boolean", "null"] }
+              }
+            },
+            "integrationWrite": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "argocd": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
+                "velero": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
+                "cnpg": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
+                "velero-download": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                }
+              }
+            }
           }
         },
         "systemRbac": { "type": "boolean" },
@@ -366,8 +549,7 @@
         "insecureSkipVerify": { "type": "boolean" },
         "hubURL": {
           "type": "string",
-          "pattern": "^(https?://.*)?$",
-          "description": "Hub address for joining with an enrollment key. Must start with https:// (http:// only for localhost)."
+          "description": "Hub address for joining with an enrollment key. Must start with https:// (http:// only for localhost or a loopback address), or contain a $(VAR) reference to a variable in env."
         },
         "enrollment": {
           "type": "object",
@@ -390,13 +572,21 @@
         "enabled": { "type": ["boolean", "null"] }
       }
     },
+    "hideCloudHints": { "type": "boolean" },
     "mcp": {
       "type": "object",
       "additionalProperties": true,
       "properties": {
         "enabled": { "type": "boolean" },
         "execTools": { "type": "boolean" },
-        "httpTools": { "type": "boolean" }
+        "httpTools": { "type": "boolean" },
+        "oauth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "description": "Enable MCP OAuth for a single-replica standalone OIDC deployment." }
+          }
+        }
       }
     },
     "cost": {
@@ -505,7 +695,7 @@
     "affinity": { "type": "object" },
     "extraArgs": {
       "type": "array",
-      "description": "Additional command-line flags appended to the container args, after the flags the chart derives from other values. A repeated scalar flag wins; a repeatable flag is appended, so do not duplicate a --prometheus-cluster-label key here. Each entry is rendered through tpl.",
+      "description": "Additional command-line flags appended to the container args, after the flags the chart derives from other values. A repeated scalar flag wins; a repeatable flag is appended, so do not duplicate a --prometheus-cluster-label key here. Flags that decide what one of the chart's settings decides are refused; the chart README lists them. Each entry is rendered through tpl.",
       "items": { "type": "string" }
     },
     "env": {

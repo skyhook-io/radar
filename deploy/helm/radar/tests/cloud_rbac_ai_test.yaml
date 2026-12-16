@@ -3,6 +3,7 @@ templates:
   - cloud-rbac-ai.yaml
   - cloud-rbac-cluster-read.yaml
   - cloud-rbac-integration-read.yaml
+  - validate.yaml
 set:
   cloud.enabled: true
   cloud.token: dummy
@@ -91,14 +92,6 @@ tests:
   - it: renders nothing outside cloud mode
     set:
       cloud.enabled: false
-    template: cloud-rbac-ai.yaml
-    asserts:
-      - hasDocuments:
-          count: 0
-
-  - it: renders nothing when the operator owns all RBAC
-    set:
-      rbac.create: false
     template: cloud-rbac-ai.yaml
     asserts:
       - hasDocuments:

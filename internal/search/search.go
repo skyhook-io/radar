@@ -29,6 +29,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -170,6 +171,9 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	if opts.Limit > MaxLimit {
 		opts.Limit = MaxLimit
 	}
+	if sp, ok := p.(shortNamedKindProvider); ok && len(q.KindFilter) > 0 {
+		q.shortNames = indexShortNames(sp.ShortNamedKinds())
+	}
 
 	warmCtx, cancelWarm := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelWarm()
@@ -178,7 +182,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	covered := map[string]bool{}
 	markKnown := func(kind, group, plural string) {
 		for _, requested := range q.KindFilter {
-			if kindMatches(kind, group, plural, []string{requested}) {
+			if q.kindMatches(kind, group, plural, []string{requested}) {
 				covered[requested] = true
 			}
 		}
@@ -652,15 +656,21 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if !matchesModifiers(query, c) {
 				continue
 			}
+			matchObject := u
+			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
+				matchObject = u.DeepCopy()
+				aicontext.RedactKagentLiterals(matchObject.Object, kind)
+				c.Annotations = matchObject.GetAnnotations()
+			}
 			if len(q.Tokens) > 0 {
-				addUnstructuredContent(&c, u, findings)
+				addUnstructuredContent(&c, matchObject, findings)
 			}
 			score, matched, snippets, ok := match(query, c)
 			if !ok {
 				continue
 			}
 			if opts.Filter != nil {
-				act, complete := unstructuredActivation(u, kind, gvr.Group, findings)
+				act, complete := unstructuredActivation(matchObject, kind, gvr.Group, findings)
 				if !complete {
 					// The findings budget ran out before this report: it
 					// is left out, and the kind reported below.
@@ -714,7 +724,7 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				// review, exists: it is just not something search can read.
 				found := false
 				for _, ar := range unlistable {
-					if kindMatches(ar.Kind, ar.Group, ar.Name, []string{requested}) {
+					if q.kindMatches(ar.Kind, ar.Group, ar.Name, []string{requested}) {
 						cov.kind(ar.Kind, ar.Group, readreason.KindNotWatchable)
 						found = true
 					}
@@ -830,12 +840,16 @@ func classifyDynamicScope(p Provider, gvr schema.GroupVersionResource, kind stri
 			return !namespaced, gvr.Group, gvr.Resource
 		}
 	}
-	return k8s.ClassifyKindScope(kind, gvr.Group)
+	var disc *k8s.ResourceDiscovery
+	if cp, ok := p.(*CacheProvider); ok {
+		disc = cp.discovery
+	}
+	return disc.ClassifyKindScope(kind, gvr.Group)
 }
 
 func shouldScanTyped(kind, group, resource string, q Query) bool {
 	if len(q.KindFilter) > 0 {
-		return kindMatches(kind, group, resource, q.KindFilter)
+		return q.kindMatches(kind, group, resource, q.KindFilter)
 	}
 	// Default skip-list: events are high-volume diagnostic data, not
 	// resources users find by name. Honored only when no explicit kind
@@ -845,7 +859,7 @@ func shouldScanTyped(kind, group, resource string, q Query) bool {
 
 func shouldScanCRD(kind, group, resource string, q Query) bool {
 	if len(q.KindFilter) > 0 {
-		return kindMatches(kind, group, resource, q.KindFilter)
+		return q.kindMatches(kind, group, resource, q.KindFilter)
 	}
 	return !strings.EqualFold(kind, "Event") || !k8score.IsBuiltInAPIGroup(group)
 }
@@ -891,7 +905,7 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 	switch mode {
 	case IncludeSummary:
 		if obj != nil {
-			k8s.SetTypeMeta(obj)
+			obj = k8s.WithTypeMeta(obj)
 			if s, err := aicontext.Minify(obj, aicontext.LevelSummary); err == nil {
 				h.Summary = s
 			}
@@ -900,7 +914,7 @@ func buildHit(score int, matched []MatchedField, snippets []MatchSnippet, c cand
 		}
 	case IncludeRaw:
 		if obj != nil {
-			k8s.SetTypeMeta(obj)
+			obj = k8s.WithTypeMeta(obj)
 			if s, err := aicontext.Minify(obj, aicontext.LevelDetail); err == nil {
 				h.Raw = s
 			}

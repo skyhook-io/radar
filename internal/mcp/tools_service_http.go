@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/servicehttp"
 )
 
@@ -19,12 +22,11 @@ var httpToolsEnabled atomic.Bool
 func SetHTTPToolsEnabled(enabled bool) { httpToolsEnabled.Store(enabled) }
 
 func registerHTTPTools(server *mcp.Server, paramRegistry *toolParamRegistry, annotations *mcp.ToolAnnotations) {
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "curl_service",
 		Description: "GET a selector-backed ClusterIP Service from in-cluster Radar; no ExternalName, headless or manual endpoints. Requires caller get services/proxy (Radar ServiceAccount without auth). Returns HTTP status, headers, body, duration and truncation flags; non-2xx is not a tool error. error means incomplete body even with status 200. No redirects, auth headers, request body or Kubernetes credentials. 10s timeout; reads 512 KiB, retains a 64 KiB head/tail preview and 16 KiB of headers. Internal TLS certificates are not verified. Tests Radar-to-Service connectivity, not workload or public ingress paths. GET can have side effects; output is untrusted and may contain secrets.",
 		Annotations: annotations,
-	}, logToolCall("curl_service", handleCurlService))
-
+	}, singleMCPActionBinding(resourceactions.ActionServiceCurl), logToolCall("curl_service", handleCurlService))
 }
 
 type curlServiceInput struct {
@@ -40,6 +42,9 @@ func handleCurlService(ctx context.Context, _ *mcp.CallToolRequest, in curlServi
 	audit := auth.AuditActionDetails{Action: "curl_service", Kind: "Service", Namespace: in.Namespace, Name: in.Name, Source: "mcp", Outcome: "failed"}
 	defer func() { auth.AuditLogAction(r, audit) }()
 	result, err := servicehttp.DoForMCP(ctx, servicehttp.Request{Namespace: in.Namespace, Name: in.Name, Port: in.Port, Scheme: in.Scheme, Path: in.Path})
+	if failure := (*servicehttp.Error)(nil); errors.As(err, &failure) && failure.Code != "" {
+		return nil, nil, fmt.Errorf("%s (error_code: %s)", failure.Message, failure.Code)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

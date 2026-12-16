@@ -307,7 +307,9 @@ func TestHandleGetResourceReportsRecentChangesCoverage(t *testing.T) {
 			timelineStore := initCorrelationStore(t)
 			username := "get-resource-changes-" + strings.ReplaceAll(test.name, " ", "-")
 			ctx := withClusterAdmin(t, username)
-			getPermCache().Get(username, nil).SetCanI("list", "apps", "deployments", "alpha", test.canList)
+			perms := getPermCache().Get(username, nil)
+			perms.SetCanI("list", "apps", "deployments", "alpha", test.canList)
+			perms.SetCanI("get", "", "pods", "alpha", test.canList)
 
 			for i := 0; i < test.eventCount; i++ {
 				if err := timelineStore.Append(context.Background(), timeline.TimelineEvent{

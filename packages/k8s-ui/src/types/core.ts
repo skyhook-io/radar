@@ -1,6 +1,8 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ResourceReadCoverage } from './resource-coverage'
+import type { ReviewedActionsCapability } from './resource-actions'
 
 // Topology types matching the Go backend
 
@@ -63,6 +65,10 @@ export interface WorkloadWritePermissions {
   workflows?: boolean
   /** Can create Argo Workflows (submit a WorkflowTemplate). Absent from an older Radar; treat absence as not allowed. */
   createWorkflows?: boolean
+  /** Can patch CronJobs (Suspend, Resume). Absent from an older Radar, which showed the actions to everyone. */
+  cronJobs?: boolean
+  /** Can create Jobs (Trigger a CronJob). Absent from an older Radar, which showed the action to everyone. */
+  createJobs?: boolean
 }
 
 export type WorkloadContainerType = 'container' | 'initContainer'
@@ -123,10 +129,13 @@ export interface IntegrationCapability {
 // Feature capabilities based on RBAC permissions
 export interface Capabilities {
   configManagement?: 'local' | 'operator' | 'cloud'
+  substrateLocalConnection?: boolean
   podExecUID?: boolean
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
+  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   clusterProxy?: boolean  // A per-context proxy can be saved; absent on older Radar
   /** Shell family where a hand-off command runs; absent from older Radars. */
@@ -135,9 +144,11 @@ export interface Capabilities {
   portForward: boolean    // Port forwarding (pods/portforward)
   secrets: boolean        // List secrets
   secretsUpdate: boolean  // Update secrets (inline editing)
+  /** Whether Radar collects Secrets with its own identity. Absent from older Radars: read as 'enabled'. */
+  secretCollection?: 'enabled' | 'manual' | 'disabled-by-policy'
   helmWrite: boolean      // Helm write operations (install, upgrade, rollback, uninstall, apply values)
   nodeWrite: boolean      // Node write operations (cordon, uncordon, drain)
-  workloadWrites?: WorkloadWritePermissions // Workload patch permissions (restart/scale controls)
+  workloadWrites?: WorkloadWritePermissions
   mcpExecTools?: boolean // Full MCP registration; does not grant the caller exec permission
   mcpHelmTools?: boolean // Native Helm MCP tool registered; target Kubernetes permissions still required
   mcpHttpTools?: boolean // Effective in-cluster HTTP registration; services/proxy permission is still required
@@ -156,15 +167,62 @@ export interface Capabilities {
   // Optional because Radar Hub can embed a newer frontend against an older
   // in-cluster Radar agent. Features require an explicit server advertisement.
   features?: FeatureCapabilities
+  /** Live review-capable action IDs and contract version advertised by Radar. Absent from older Radars. */
+  reviewedActions?: ReviewedActionsCapability
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
+  /** The operator turned on the GPU efficiency advisory (RADAR_GPU_ADVISORY=on or validation). */
+  gpuAdvisory?: boolean
+  /** RADAR_GPU_ADVISORY=validation: also show why each GPU did not fire. Older Radars never send it. */
+  gpuAdvisoryValidation?: boolean
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
+  /** How Radar impersonates users. Absent without sign-in, in user-token mode, and from older Radars. */
+  impersonation?: ImpersonationCapability
+  /** Why each false capability is false, keyed by its JSON name ("exec", "workloadWrites.deployments"). Constrained impersonation only. */
+  reasons?: Record<string, AccessReason>
+  /** What the operator would grant to allow each capability the Radar ceiling refused, keyed like reasons. */
+  needs?: Record<string, CeilingNeed>
+}
+
+/** Capabilities Radar's ceiling must grant, in namespace when set ("operate in shop"). */
+export interface CeilingNeed {
+  capabilities: string[]
+  namespace?: string
+}
+
+/** Why an action isn't available through Radar. */
+export type AccessReason =
+  | 'user_denied'
+  | 'radar_ceiling'
+  | 'identity_unsupported'
+  | 'check_failed'
+  | 'impersonation_unavailable'
+  | 'radar_disabled'
+
+export interface ImpersonationCapability {
+  mode: 'legacy' | 'constrained'
+  /** Constrained only; null until Radar's startup check has answered. */
+  available?: boolean | null
+  checkedAt?: string
+  message?: string
+}
+
+/** One permission answer; allowed null means it couldn't be checked. */
+export interface AccessAnswer {
+  allowed: boolean | null
+  reasonCode?: AccessReason
+}
+
+/** GET /api/resources/{kind}/{namespace}/{name}/delete-access */
+export interface DeleteAccess {
+  delete?: AccessAnswer
+  forceDelete?: AccessAnswer
 }
 
 // CloudConnectCapability picks the Cloud funnel's connect lane: 'driver'
@@ -177,12 +235,19 @@ export interface CloudConnectCapability {
   // the server decided this deployment must not fetch — consumers render their
   // compiled-in copy instead.
   apiUrl?: string
+  // Hide the in-app Radar Cloud hints; the Radar Cloud button stays.
+  hintsOff?: boolean
 }
 
 export interface FeatureCapabilities {
   gitopsActionCapabilities?: boolean
+  ownerAccessGrantReview?: boolean
+  cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean
   helmInventory?: boolean
+  /** With secretCollection 'disabled-by-policy', a signed-in person's Secrets list and Secret page are read live as them. */
+  secretLiveRead?: boolean
+  secretReveal?: boolean
   datadogRightsizing?: boolean
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
@@ -196,6 +261,11 @@ export interface FeatureCapabilities {
   workloadImages?: boolean
   deploymentPause?: boolean
   substrateHealthMetrics?: boolean
+  /** GET /api/substrate/* and PUT /api/substrate/connection. */
+  substrateWorkspace?: boolean
+  /** kagent Agent attribution on Substrate's actors, the actors list's agent and kagent filters, and the per-Agent sessions summary. */
+  kagentAttribution?: boolean
+  kagentWorkspace?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
   // GET /api/issues/resource/... with ?correlate=<issueID>
@@ -204,8 +274,14 @@ export interface FeatureCapabilities {
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
+  workloadSource?: boolean
+  /** This Radar records running-code changes (RunningCodeChanged timeline rows). */
+  runningCodeHistory?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
+  cnpgPostureChecks?: boolean
+  /** GET /api/agentsandbox/workspace */
+  agentSandboxWorkspace?: boolean
   veleroWorkspace?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/backup */
   veleroBackupNow?: boolean
@@ -221,6 +297,9 @@ export interface FeatureCapabilities {
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
   workloadRestartPreconditions?: boolean
+  rolloutPromoteGate?: boolean
+  /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
+  resourceActions?: boolean
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
@@ -237,16 +316,25 @@ export interface FeatureCapabilities {
   // Workload Pod info marks native sidecars (containerStatuses[].sidecar).
   podSidecarMarks?: boolean
   kueueQueueWorkloads?: boolean
+  capacityKueueAdmission?: boolean
   podFileUpload?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
   runtimeAdvisoryProgress?: boolean
+  vulnerabilityIntel?: boolean // KEV and EPSS on /api/vulnerabilities when Radar Cloud provides them; kev=1
   sealedSecretsController?: boolean // GET /api/sealedsecrets/controller
+  traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
+  resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
+  nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
+  gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
+  gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
+  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory, while capabilities.gpuAdvisory is on
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -389,7 +477,7 @@ export function displayKind(kind: string): string {
 
 export type HealthStatus = 'healthy' | 'degraded' | 'unhealthy' | 'neutral' | 'unknown'
 
-export type EdgeType = 'routes-to' | 'exposes' | 'manages' | 'uses' | 'configures' | 'protects'
+export type EdgeType = 'routes-to' | 'exposes' | 'manages' | 'uses' | 'configures' | 'protects' | 'references'
 
 export interface TopologyNode {
   id: string
@@ -739,6 +827,8 @@ export interface ResourceRef {
    * was recorded, not that the object exists.
    */
   state?: 'denied' | 'access_unverified'
+  /** What the relationship rule that linked this object says the link means; only on references and referencedBy. */
+  label?: string
 }
 
 // Computed relationships for a resource
@@ -777,6 +867,10 @@ export interface Relationships {
   storageRefs?: ResourceRef[]
   dependencies?: ResourceRef[]
   dependents?: ResourceRef[]
+  // Links the org's relationship rules declare: what this object names, and
+  // what names it. A rule says only that a field names an object.
+  references?: ResourceRef[]
+  referencedBy?: ResourceRef[]
   monitors?: ResourceRef[]
   monitorTargets?: ResourceRef[]
   backends?: ResourceRef[]
@@ -1042,6 +1136,14 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Explains why policy blocks an explicit Secret reveal. */
+  secretValuesWithheld?: SecretValuesWithheld
+}
+
+export interface SecretValuesWithheld {
+  error_code: string
+  error: string
+  ceiling?: CeilingNeed
 }
 
 // API Resource (from discovery endpoint)
@@ -1078,6 +1180,8 @@ export interface APIResource {
   definitionName?: string
   featured?: boolean
   verbs: string[]
+  /** kubectl short names from API discovery (e.g. "pdb"). Absent on older Radar. */
+  shortNames?: string[]
   observation?: DynamicResourceObservation
 }
 
@@ -1419,6 +1523,10 @@ export interface HelmInventory {
   releases: HelmRelease[]
   observed: ObservedHelmRelease[]
   storageDenied?: ReadGapSet<string>
+  // True when Helm's storage went unread because Radar's Secret collection is
+  // turned off, not because the caller was refused; storageDenied is then
+  // every namespace. Older Radars never send it.
+  storageNotCollected?: boolean
   objectCoverage?: SearchCoverage
 }
 
@@ -1430,6 +1538,9 @@ export interface SelectedHelmRelease {
   // Opened from a row built without Helm's release Secrets, so the full release
   // read would only be refused. A shared link has no such hint.
   observed?: boolean
+  // That row's list said Radar doesn't collect Helm's storage (Secret
+  // collection is off), not that the caller was refused.
+  storageNotCollected?: boolean
 }
 
 // Upgrade availability info
@@ -1707,14 +1818,21 @@ export interface TrafficEndpoint {
   /** Deployment, StatefulSet, CronJob, … when resolved from the pod's owners. */
   workloadKind?: string
   port?: number
+  /** Set when the plugin classifies an outside address. Absent when it did not. */
+  network?: 'public' | 'private'
 }
 
 // Traffic flow between two endpoints
+/** Set when a port was not observed but taken from the destination's Services:
+ *  `service` for their one port, `serviceMultiple` (port 0) for several. */
+export type TrafficPortSource = 'service' | 'serviceMultiple'
+
 export interface TrafficFlow {
   source: TrafficEndpoint
   destination: TrafficEndpoint
   protocol: string // tcp, udp, http, grpc
   port: number
+  portSource?: TrafficPortSource
   l7Protocol?: string // HTTP, gRPC, DNS
   httpMethod?: string
   httpPath?: string
@@ -1738,21 +1856,37 @@ export interface TrafficFlow {
   /** The conversation's initiator could not be established, so source and
    *  destination are ordered arbitrarily rather than describing a caller. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   /** 5xx responses per second. How a rate-based source reports failures: it
    *  measures a rate rather than observing individual responses, so it has a
    *  status code for no single flow. */
   errorRate?: number
   verdict: string // forwarded, dropped, error; empty when the source reports none
   /** The network plugin's own account of which policies decided this flow
-   *  (Hubble reports it). Absent when the plugin said nothing. */
+   *  (Hubble and Calico report it). Absent when the plugin said nothing. */
   policyVerdict?: {
-    allowedBy?: { kind: string; namespace?: string; name: string }[]
-    deniedBy?: { kind: string; namespace?: string; name: string }[]
+    allowedBy?: TrafficPolicyRef[]
+    deniedBy?: TrafficPolicyRef[]
     /** Denying references removed before delivery because the viewer may not
      *  read policies of that kind there; the plugin still named a policy. */
     withheld?: number
   }
   lastSeen: string // ISO date string
+}
+
+/** A policy a network plugin names as having decided a flow. */
+export interface TrafficPolicyRef {
+  /** API group; absent for Kubernetes NetworkPolicy and Cilium kinds.
+   *  `projectcalico.org` for Calico's own policies. */
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  /** Calico: the deny came from the end of the policy's tier, where no rule
+   *  matched, rather than from one of its rules. */
+  tierDefault?: boolean
 }
 
 // HTTP path statistics for aggregated flows
@@ -1778,6 +1912,7 @@ export interface AggregatedFlow {
   destination: TrafficEndpoint
   protocol: string
   port: number
+  portSource?: TrafficPortSource
   flowCount: number
   bytesByProtocol?: Record<string, { bytesSent: number; bytesRecv: number }>
   /** Cross-protocol sums kept for compatibility; display the breakdown when present. */
@@ -1788,6 +1923,9 @@ export interface AggregatedFlow {
   /** The conversation's initiator could not be established, so the endpoints are
    *  ordered arbitrarily and the edge is drawn without an arrowhead. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   l7Protocol?: string // HTTP, gRPC, DNS
   requestCount?: number
   errorCount?: number
@@ -1826,6 +1964,7 @@ export interface TrafficSourceStatus {
   version?: string
   native: boolean
   message?: string
+  docsUrl?: string
 }
 
 // Helm chart info for one-click install
@@ -1894,9 +2033,11 @@ export interface TrafficFlowsResponse {
   /** Set when the warning includes a reason tied to keeping the map to this
    *  cluster in a shared metrics store, so the view links to how that works. */
   warningClusterScope?: boolean
+  /** Links to the docs that explain how to fix what the warning describes. */
+  warningDocsUrl?: string
 }
 
-export type TrafficWarningKind = 'transient' | 'partial' | 'incomplete' | 'cluster'
+export type TrafficWarningKind = 'transient' | 'partial' | 'incomplete' | 'cluster' | 'setup'
 
 // Response from GET /api/traffic/flows/records — the newest records behind
 // one graph selection.
@@ -2021,6 +2162,10 @@ export interface WorkloadPodInfo {
   stepPhase?: string
   revisionIdentity?: string
   updatedRevision?: boolean
+  /** Being deleted; absent from older Radars. */
+  terminating?: boolean
+  /** No node could take it past the startup grace; absent from older Radars. */
+  cannotSchedule?: boolean
 }
 
 // SSE event types for workload log streaming
@@ -2076,3 +2221,23 @@ export interface WorkloadLogStreamEvent {
   // error event
   message?: string
 }
+
+interface NodeAllocatedResourcesBase {
+  node: string
+  nodeUid: string
+  podCoverage: ResourceReadCoverage
+  generatedAt: string
+}
+
+/** Per-node scheduled resource requests summed from visible non-terminal Pods. */
+export type NodeAllocatedResources =
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'exact' | 'lower_bound'
+      requests: Record<string, string>
+      requestingPods?: Record<string, number>
+    })
+  | (NodeAllocatedResourcesBase & {
+      certainty: 'unknown'
+      requests?: never
+      requestingPods?: never
+    })

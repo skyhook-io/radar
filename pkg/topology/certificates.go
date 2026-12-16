@@ -185,7 +185,11 @@ func GetCertificateExpiry(provider ResourceProvider, namespaces []string) (map[s
 		// Matches topology builder pattern: log + continue with empty data.
 		return make(map[string]CertExpiry), nil
 	}
+	return CertificateExpiryOf(secrets, namespaces), nil
+}
 
+// CertificateExpiryOf is GetCertificateExpiry over secrets already read.
+func CertificateExpiryOf(secrets []*corev1.Secret, namespaces []string) map[string]CertExpiry {
 	result := make(map[string]CertExpiry)
 	for _, secret := range secrets {
 		if !MatchesNamespace(namespaces, secret.Namespace) {
@@ -209,5 +213,5 @@ func GetCertificateExpiry(provider ResourceProvider, namespaces []string) (map[s
 		}
 	}
 
-	return result, nil
+	return result
 }

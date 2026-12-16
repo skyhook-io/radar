@@ -15,7 +15,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/portforward"
-	promclient "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -34,17 +33,11 @@ const (
 // beylaJobSelector returns the PromQL job-label matcher fragment (e.g.
 // `job=~".*beyla.*"`) used to scope Beyla queries, honoring any operator
 // override.
-func beylaJobSelector() string {
-	if selector := BeylaJobSelector(); selector != "" {
-		return selector
-	}
-	return defaultBeylaJobSelector
-}
-
 // beylaScopes keeps each Beyla metric family to this cluster's series. The
 // families are checked separately: one scraped without the cluster label must
 // not empty the others.
 type beylaScopes struct {
+	job    string
 	l4, l7 clusterScope
 	// l7Unchecked is set when Radar could not check which cluster the HTTP
 	// series belong to. They are left out, and named as missing, rather than
@@ -55,20 +48,23 @@ type beylaScopes struct {
 // l4Selector and l7Selector are the full matcher fragments for each family:
 // the job selector plus the family's cluster matchers. Operator-facing messages
 // name beylaJobSelector instead, since that is the flag the operator can change.
-func (sc beylaScopes) l4Selector() string { return sc.l4.with(beylaJobSelector()) }
-func (sc beylaScopes) l7Selector() string { return sc.l7.with(beylaJobSelector()) }
+func (sc beylaScopes) l4Selector() string { return sc.l4.with(sc.job) }
+func (sc beylaScopes) l7Selector() string { return sc.l7.with(sc.job) }
 
 // resolveScopes decides each family's cluster scope. Filtering applies only to
 // a configured metrics store: one Radar discovered in the cluster holds this
 // cluster's metrics.
 func (s *BeylaSource) resolveScopes(ctx context.Context, w rateWindow) (beylaScopes, error) {
-	url, _ := metricsConfig()
-	l4, err := scopeForMetric(ctx, s.flowMetricName(), beylaJobSelector(), url != "", w.span())
+	url := ""
+	if s.metrics != nil {
+		url = s.metrics.url
+	}
+	l4, err := s.metrics.scopeForMetric(ctx, s.flowMetricName(), s.jobSelector(), url != "", w.span())
 	if err != nil {
 		return beylaScopes{}, err
 	}
-	l7, err := scopeForMetric(ctx, beylaL7Metric, beylaJobSelector(), url != "", w.span())
-	return beylaScopes{l4: l4, l7: l7, l7Unchecked: err != nil}, nil
+	l7, err := s.metrics.scopeForMetric(ctx, beylaL7Metric, s.jobSelector(), url != "", w.span())
+	return beylaScopes{job: s.jobSelector(), l4: l4, l7: l7, l7Unchecked: err != nil}, nil
 }
 
 func (s *BeylaSource) identityRows(ctx context.Context, query string) ([]map[string]string, error) {
@@ -93,12 +89,12 @@ func (s *BeylaSource) clusterMismatch(ctx context.Context, opts FlowOptions, sc 
 }
 
 func (s *BeylaSource) l4Mismatch(ctx context.Context, opts FlowOptions, sc clusterScope) string {
-	return s.familyMismatch(ctx, sc, "Beyla network", beylaActiveSeries(s.flowMetricName(), beylaJobSelector(), opts.Namespace,
+	return s.familyMismatch(ctx, sc, "Beyla network", beylaActiveSeries(s.flowMetricName(), s.jobSelector(), opts.Namespace,
 		[]string{"k8s_src_namespace", "k8s_dst_namespace"}, rateWindowFor(opts.Since)))
 }
 
 func (s *BeylaSource) l7Mismatch(ctx context.Context, opts FlowOptions, sc clusterScope) string {
-	return s.familyMismatch(ctx, sc, "Beyla HTTP", beylaActiveSeries(beylaL7Metric, beylaJobSelector(), opts.Namespace,
+	return s.familyMismatch(ctx, sc, "Beyla HTTP", beylaActiveSeries(beylaL7Metric, s.jobSelector(), opts.Namespace,
 		[]string{"k8s_namespace_name"}, rateWindowFor(opts.Since)))
 }
 
@@ -143,8 +139,11 @@ func usableSample(val float64) bool {
 
 // BeylaSource implements TrafficSource for Grafana Beyla via Prometheus metrics.
 type BeylaSource struct {
+	metrics   *metricsInputs
 	k8sClient kubernetes.Interface
 	queryFn   promQueryFunc
+	// servicePorts reads a destination's Service ports; nil reads the member's cache.
+	servicePorts servicePortLookup
 
 	// mu guards the fields Detect resolves and the pollers read. Manager releases
 	// its own lock before calling into a source, so a re-detection can land while
@@ -154,6 +153,10 @@ type BeylaSource struct {
 	// resolved by Detect. Empty until then; flowMetricName falls back to the
 	// Beyla spelling so a GetFlows before Detect still queries something valid.
 	flowMetric string
+	// installed is whether the last detection saw Beyla itself: its build_info
+	// in Prometheus, or a running pod labelled as Beyla. A running Alloy alone
+	// doesn't count, since most Alloy installs carry no Beyla.
+	installed bool
 }
 
 // NewBeylaSource creates a new Beyla traffic source wired to the shared Prometheus client.
@@ -163,7 +166,30 @@ func NewBeylaSource(client kubernetes.Interface) *BeylaSource {
 	return s
 }
 
+func (s *BeylaSource) jobSelector() string {
+	if s.metrics == nil {
+		return defaultBeylaJobSelector
+	}
+	if s.metrics.job != "" {
+		return s.metrics.job
+	}
+	return defaultBeylaJobSelector
+}
+
 func (s *BeylaSource) Name() string { return "beyla" }
+
+// Installed reports whether the last detection saw Beyla itself.
+func (s *BeylaSource) Installed() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.installed
+}
+
+func (s *BeylaSource) setInstalled(installed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.installed = installed
+}
 
 func (s *BeylaSource) flowMetricName() string {
 	s.mu.RLock()
@@ -181,7 +207,7 @@ func (s *BeylaSource) setFlowMetric(metric string) {
 }
 
 func (s *BeylaSource) defaultQuery(ctx context.Context, query string) (*prom.QueryResult, error) {
-	client, connectionErr := promclient.ClientForOperation()
+	client, connectionErr := s.metrics.clientForOperation()
 	if connectionErr != nil {
 		return nil, connectionErr
 	}
@@ -194,7 +220,7 @@ func (s *BeylaSource) query(ctx context.Context, query string) (*prom.QueryResul
 
 // Connect delegates to the shared Prometheus client's EnsureConnected.
 func (s *BeylaSource) Connect(ctx context.Context, contextName string) (*portforward.ConnectionInfo, error) {
-	client, connectionErr := promclient.ClientForOperation()
+	client, connectionErr := s.metrics.clientForOperation()
 	if connectionErr != nil {
 		return &portforward.ConnectionInfo{Connected: false, Error: connectionErr.Error()}, nil
 	}
@@ -214,7 +240,7 @@ func (s *BeylaSource) Connect(ctx context.Context, contextName string) (*portfor
 // ConnectionInfo implements ConnectionReporter. Beyla's data path is the
 // shared Prometheus client, so its status is the only honest answer here.
 func (s *BeylaSource) ConnectionInfo() *portforward.ConnectionInfo {
-	client := promclient.GetClient()
+	client, _ := s.metrics.clientForOperation()
 	if client == nil {
 		return &portforward.ConnectionInfo{Connected: false}
 	}
@@ -230,11 +256,12 @@ func (s *BeylaSource) Detect(ctx context.Context) (*DetectionResult, error) {
 	// single regex union of the two names: a cluster part-way through migrating
 	// from Beyla to OBI would run both, and summing them would double every edge.
 	for _, metric := range []string{beylaFlowMetric, obiFlowMetric} {
-		qr, err := s.query(ctx, fmt.Sprintf(`count(%s{%s})`, metric, beylaJobSelector()))
+		qr, err := s.query(ctx, fmt.Sprintf(`count(%s{%s})`, metric, s.jobSelector()))
 		if err != nil || qr == nil || len(qr.Series) == 0 {
 			continue
 		}
 		s.setFlowMetric(metric)
+		s.setInstalled(true)
 		result.Available = true
 		result.Native = false
 		result.Message = fmt.Sprintf("Beyla detected via Prometheus metrics (%s)", metric)
@@ -259,8 +286,10 @@ func (s *BeylaSource) Detect(ctx context.Context) (*DetectionResult, error) {
 	// first — telling someone to enable a feature they already enabled sends them
 	// looking in the wrong place.
 	if version := s.detectVersion(ctx); version != "" {
+		s.setInstalled(true)
 		result.Version = version
 		result.Present = true
+		result.DocsURL = beylaDocsURL
 		result.Message = fmt.Sprintf("Beyla %s is running, but Prometheus holds no network flow metrics for it. "+
 			`Either the network feature is off — add "network" to OTEL_EBPF_METRICS_FEATURES — `+
 			"or it is on and no traffic has been observed yet.", version)
@@ -271,18 +300,23 @@ func (s *BeylaSource) Detect(ctx context.Context) (*DetectionResult, error) {
 	// job name, the selector is the problem and telling the operator to enable a
 	// feature they have already enabled sends them the wrong way.
 	if version := s.buildInfoVersion(ctx, false); version != "" {
+		s.setInstalled(true)
 		result.Version = version
 		result.Present = true
+		result.DocsURL = beylaDocsURL
 		result.Message = fmt.Sprintf("Beyla %s is in Prometheus, but none of its metrics match %s. "+
-			"Point --beyla-job-selector at the job Beyla is scraped under.", version, beylaJobSelector())
+			"Point --beyla-job-selector at the job Beyla is scraped under.", version, s.jobSelector())
 		return result, nil
 	}
 
 	// Pods are a diagnostic only, never a reason to claim availability: if
 	// something Beyla-shaped is running but Prometheus holds nothing for it, the
 	// useful thing to say is that the scrape or the job selector is the problem.
-	if pods := s.countBeylaPods(ctx); pods > 0 {
+	beylaPods, alloyPods := s.countBeylaPods(ctx)
+	s.setInstalled(beylaPods > 0)
+	if pods := beylaPods + alloyPods; pods > 0 {
 		result.Present = true
+		result.DocsURL = beylaDocsURL
 		result.Message = fmt.Sprintf("Found %d running Alloy or Beyla pod(s), but Prometheus holds no Beyla metrics. "+
 			"Check that Prometheus scrapes Beyla, and that --beyla-job-selector matches its job label.", pods)
 		return result, nil
@@ -317,7 +351,7 @@ func (s *BeylaSource) buildInfoVersion(ctx context.Context, scoped bool) string 
 	for _, metric := range []string{"beyla_build_info", "obi_build_info"} {
 		query := metric
 		if scoped {
-			query = fmt.Sprintf(`%s{%s}`, metric, beylaJobSelector())
+			query = fmt.Sprintf(`%s{%s}`, metric, s.jobSelector())
 		}
 		qr, err := s.query(ctx, query)
 		if err != nil || qr == nil {
@@ -335,21 +369,25 @@ func (s *BeylaSource) buildInfoVersion(ctx context.Context, scoped bool) string 
 	return ""
 }
 
-func (s *BeylaSource) countBeylaPods(ctx context.Context) int {
-	count := 0
-	for _, label := range []string{"app.kubernetes.io/name=alloy", "app.kubernetes.io/name=beyla"} {
+func (s *BeylaSource) countBeylaPods(ctx context.Context) (beyla, alloy int) {
+	for _, label := range []string{"app.kubernetes.io/name=beyla", "app.kubernetes.io/name=alloy"} {
 		pods, err := s.k8sClient.CoreV1().Pods("").List(ctx, metav1.ListOptions{LabelSelector: label})
 		if err != nil {
 			log.Printf("[beyla] Failed to list pods matching %s: %v", label, err)
 			continue
 		}
 		for i := range pods.Items {
-			if pods.Items[i].Status.Phase == corev1.PodRunning {
-				count++
+			if pods.Items[i].Status.Phase != corev1.PodRunning {
+				continue
+			}
+			if label == "app.kubernetes.io/name=beyla" {
+				beyla++
+			} else {
+				alloy++
 			}
 		}
 	}
-	return count
+	return beyla, alloy
 }
 
 // l4Key identifies one conversation for dedup. It covers every label
@@ -385,9 +423,6 @@ type dstPortKey struct {
 // with no port and no protocol. That is worth telling the user about rather than
 // silently rendering port 0 and calling everything TCP.
 type l4LabelPresence struct {
-	// metric is the flow metric this cluster exposes, carried so the warning can
-	// name the right attributes.select key rather than assuming Beyla's spelling.
-	metric string
 	// portedDsts are the destinations Beyla reported a real port for, recorded
 	// before nameless series are dropped. A destination's only port-bearing
 	// traffic can come from a caller Beyla cannot name — an external client — and
@@ -397,6 +432,9 @@ type l4LabelPresence struct {
 	portedDsts map[dstKey]bool
 	port       bool
 	transport  bool
+	// portsFilled counts the port-0 edges given a port, from an HTTP server_port
+	// or their destination's Services, because dst_port is not exported.
+	portsFilled int
 	// nodeLabelsMissing is set when the probe answered that no series carries
 	// a node label, so cross-node flows cannot be collapsed and count twice.
 	nodeLabelsMissing bool
@@ -423,7 +461,9 @@ func (s *BeylaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRes
 	}
 	flows, presence, err := s.getFlowsInternal(ctx, opts, scopes)
 	if err != nil {
-		log.Printf("[beyla] Error fetching flows: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("[beyla] Error fetching flows: %v", err)
+		}
 		return &FlowsResponse{Source: "beyla", Timestamp: time.Now(), Flows: []Flow{},
 			Warning:     fmt.Sprintf("Failed to query Beyla metrics: %v", err),
 			WarningKind: WarningTransient}, nil
@@ -443,8 +483,9 @@ func (s *BeylaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRes
 	}
 
 	response := &FlowsResponse{Source: "beyla", Timestamp: time.Now(), Flows: flows}
-	if warning := presence.warning(len(flows)); warning != "" {
-		response.Warning = warning
+	attributeWarning := presence.warning(len(flows))
+	if attributeWarning != "" {
+		response.Warning = attributeWarning
 		// Describes how Beyla is configured, not a hiccup. Marked so the client
 		// shows it beside the flows instead of retrying for a better answer that
 		// is never coming.
@@ -476,84 +517,56 @@ func (s *BeylaSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRes
 		}
 	}
 	applyClusterScopeWarning(response, mismatch, scopes.l4.mixed || scopes.l7.mixed)
+	// The settings behind the attribute warning are in the Beyla docs. A warning
+	// about which cluster the traffic belongs to keeps its own docs link.
+	if attributeWarning != "" && !response.WarningClusterScope {
+		response.WarningDocsURL = beylaMapDocsURL
+	}
 	return response, nil
 }
 
-// warning explains missing optional attributes in the terms an operator can act
-// on. Only raised once there are flows to qualify: with no flows at all the
-// absent labels are not the interesting fact.
+// warning says, in plain words, which figures on the map are off and why. The
+// settings that fix each one, and what each costs, are in the Beyla docs, which
+// the response links to. Only raised once there are flows to qualify: with no
+// flows at all the absent labels are not the interesting fact.
 func (p l4LabelPresence) warning(flowCount int) string {
+	if flowCount == 0 {
+		return ""
+	}
 	var parts []string
 
-	if flowCount > 0 {
-		var missing []string
-		if !p.port {
-			missing = append(missing, "dst.port")
+	// Worth saying only when it actually costs something: a handful of unmeasured
+	// replies among thousands does not move the figure. The wording tracks the
+	// measurement rather than sitting at its worst case.
+	if p.replyLossFraction > 0.1 {
+		scale := "Many"
+		if p.replyLossFraction > 0.5 {
+			scale = "Most"
 		}
-		if !p.transport {
-			missing = append(missing, "transport")
-		}
-		// Worth saying only when it actually costs something: a handful of unmeasured
-		// replies among thousands does not move the figure. The wording tracks the
-		// measurement rather than sitting at its worst case — claiming "most" of a
-		// 15% loss would be its own inaccuracy.
-		if p.replyLossFraction > 0.1 {
-			scale := "many"
-			if p.replyLossFraction > 0.5 {
-				scale = "most"
-			}
-			parts = append(parts, fmt.Sprintf("Received-byte figures on these edges are too low: %s replies could "+
-				"not be measured. Each reply is labelled with the client's short-lived port, and those come and go "+
-				"faster than they can be counted. Bytes sent, request rate, errors and latency are not affected. "+
-				"Remove dst.port from attributes.select for %s if you need accurate received bytes.",
-				scale, strings.TrimSuffix(p.metric, "_total")))
-		}
-
-		if len(missing) > 0 {
-			// Names the metric this cluster actually exposes: on an OBI install the
-			// attributes.select key is obi_network_flow_bytes, and advice pointing at
-			// the other spelling does not work.
-			// Each attribute has its own consequence, and only one of them may be
-			// absent: advising transport on its own is deliberate, so a cluster that
-			// took that advice has ports missing and protocols correct. Naming both
-			// consequences either way would tell such an operator their change did
-			// nothing.
-			metric := strings.TrimSuffix(p.metric, "_total")
-			switch {
-			case !p.port && !p.transport:
-				parts = append(parts, fmt.Sprintf("Beyla is not exporting dst.port and transport, so edges here "+
-					"have no port or protocol detail: they appear as port 0, and UDP is shown as TCP. Both are "+
-					"opt-in, added under attributes.select for %s.", metric))
-			case !p.port:
-				parts = append(parts, fmt.Sprintf("Beyla is not exporting dst.port, so every edge here appears as "+
-					"port 0. It is opt-in, added under attributes.select for %s.", metric))
-			case !p.transport:
-				parts = append(parts, fmt.Sprintf("Beyla is not exporting transport, so UDP traffic here is shown "+
-					"as TCP. It is opt-in, added under attributes.select for %s.", metric))
-			}
-
-			// The two are not equivalent and must not be recommended as a pair.
-			// Adding transport is free. Adding dst.port buys per-port edges and costs
-			// the received-byte figures.
-			if !p.transport {
-				parts = append(parts, "Adding transport is safe and makes UDP show as UDP.")
-			}
-			if !p.port {
-				// Self-contained on purpose: the warning that explains this loss only
-				// appears once dst.port is already exported, so a reader seeing this
-				// sentence has not seen that explanation and never will from here.
-				parts = append(parts, "Adding dst.port gives per-port edges, but replies would then carry the "+
-					"client's short-lived port, and most of the return traffic could no longer be measured — so "+
-					"received-byte figures would become unreliable. It is a trade rather than a fix.")
-			}
-		}
-		if p.nodeLabelsMissing {
-			parts = append(parts, fmt.Sprintf("Flows between two nodes are reported by both nodes' Beyla agents and "+
-				"counted twice here. Add k8s.src.node.name and k8s.dst.node.name to attributes.select for %s (keep "+
-				"the default attributes in the list) and Radar will count them once.", strings.TrimSuffix(p.metric, "_total")))
-		}
+		parts = append(parts, scale+" replies couldn't be measured, so received bytes on these edges are too low. "+
+			"Bytes sent, request rates, errors and latency aren't affected.")
 	}
 
+	// Each attribute has its own consequence, and either may be missing alone:
+	// naming both regardless would tell someone who added one that nothing changed.
+	switch {
+	case !p.port && !p.transport && p.portsFilled > 0:
+		parts = append(parts, `Beyla isn't reporting ports or protocols. Ports marked "from Service" come from your Services, `+
+			"edges to anything without a Service show port 0, and UDP shows as TCP.")
+	case !p.port && p.portsFilled > 0:
+		parts = append(parts, `Beyla isn't reporting ports. Ports marked "from Service" come from your Services, `+
+			"and edges to anything without a Service show port 0.")
+	case !p.port && !p.transport:
+		parts = append(parts, "Beyla isn't reporting ports or protocols, so edges show port 0 and UDP shows as TCP.")
+	case !p.port:
+		parts = append(parts, "Beyla isn't reporting ports, so edges show port 0.")
+	case !p.transport:
+		parts = append(parts, "Beyla isn't reporting protocols, so UDP shows as TCP.")
+	}
+
+	if p.nodeLabelsMissing {
+		parts = append(parts, "Traffic between two nodes is counted twice, once by the Beyla on each node.")
+	}
 	return strings.Join(parts, " ")
 }
 
@@ -727,6 +740,23 @@ func (s *BeylaSource) getFlowsInternal(ctx context.Context, opts FlowOptions, sc
 				f.Verdict = "error"
 			}
 		}
+	}
+
+	if !presence.port {
+		edges := make([]*Flow, 0, len(l4Map))
+		for _, f := range l4Map {
+			edges = append(edges, f)
+		}
+		lookup := s.servicePorts
+		if lookup == nil {
+			lookup = func(namespace, workload, kind, protocol string) ([]int, bool) {
+				if s.metrics == nil {
+					return nil, false
+				}
+				return cachedServicePorts(s.metrics.cache, namespace, workload, kind, protocol)
+			}
+		}
+		presence.portsFilled = inferServicePorts(edges, l7Flows, presence.transport, lookup)
 	}
 
 	result := make([]Flow, 0, len(l4Map))
@@ -941,7 +971,6 @@ func (s *BeylaSource) queryL4(ctx context.Context, opts FlowOptions, sel string)
 		return nil, l4LabelPresence{}, err
 	}
 	flows, presence := s.parseL4Flows(result, rateWindowFor(opts.Since))
-	presence.metric = s.flowMetricName()
 	return flows, presence, nil
 }
 
@@ -1155,12 +1184,13 @@ func (s *BeylaSource) queryUnorientable(ctx context.Context, opts FlowOptions, s
 			h.forward, h.backward = h.backward, 0
 		}
 		flows = append(flows, Flow{
-			Source:      Endpoint{Name: conv.key.srcWorkload, Namespace: conv.key.srcNs, Kind: mapBeylaKind(att.srcType), Workload: conv.key.srcWorkload},
-			Destination: Endpoint{Name: conv.key.dstWorkload, Namespace: conv.key.dstNs, Kind: mapBeylaKind(att.dstType), Workload: conv.key.dstWorkload},
-			Protocol:    mapBeylaTransport(conv.transport),
-			LastSeen:    time.Now(),
-			BytesSent:   h.forward,
-			BytesRecv:   h.backward,
+			Source:        Endpoint{Name: conv.key.srcWorkload, Namespace: conv.key.srcNs, Kind: mapBeylaKind(att.srcType), Workload: conv.key.srcWorkload},
+			Destination:   Endpoint{Name: conv.key.dstWorkload, Namespace: conv.key.dstNs, Kind: mapBeylaKind(att.dstType), Workload: conv.key.dstWorkload},
+			Protocol:      mapBeylaTransport(conv.transport),
+			LikelyOverlay: likelyOverlay(att.srcType, att.dstType, conv.transport, 0),
+			LastSeen:      time.Now(),
+			BytesSent:     h.forward,
+			BytesRecv:     h.backward,
 			// Beyla reports no request count for these, and deriving one from bytes
 			// would be a number it never measured.
 			DirectionUnknown: true,
@@ -1349,12 +1379,13 @@ func (s *BeylaSource) parseL4Flows(result *prom.QueryResult, w rateWindow) (map[
 		}
 
 		flow := &Flow{
-			Source:      Endpoint{Name: srcName, Namespace: srcNs, Kind: mapBeylaKind(srcType), Workload: srcName},
-			Destination: Endpoint{Name: dstName, Namespace: dstNs, Kind: mapBeylaKind(dstType), Workload: dstName, Port: port},
-			Protocol:    mapBeylaTransport(labels["transport"]),
-			Port:        port,
-			LastSeen:    time.Now(),
-			BytesSent:   int64(val * w.seconds),
+			Source:        Endpoint{Name: srcName, Namespace: srcNs, Kind: mapBeylaKind(srcType), Workload: srcName},
+			Destination:   Endpoint{Name: dstName, Namespace: dstNs, Kind: mapBeylaKind(dstType), Workload: dstName, Port: port},
+			Protocol:      mapBeylaTransport(labels["transport"]),
+			LikelyOverlay: likelyOverlay(srcType, dstType, labels["transport"], port),
+			Port:          port,
+			LastSeen:      time.Now(),
+			BytesSent:     int64(val * w.seconds),
 			// Deliberately not set here. Beyla exports rates, not connection counts,
 			// so there is no number to put in it — Hubble's `Connections: 1` means
 			// "one observed event" and sums to a real count, which does not carry
@@ -1460,6 +1491,14 @@ func parseIntLabel(s string) int {
 		return 0
 	}
 	return v
+}
+
+// likelyOverlay: node-to-node UDP is what a VXLAN or Geneve overlay looks like
+// from the physical NIC. Without dst_port (port 0) that is only a guess; with it,
+// only the overlay ports count.
+func likelyOverlay(srcType, dstType, transport string, port int) bool {
+	return strings.EqualFold(srcType, "node") && strings.EqualFold(dstType, "node") && strings.EqualFold(transport, "udp") &&
+		(port == 0 || port == 4789 || port == 8472 || port == 6081)
 }
 
 func mapBeylaKind(beylaType string) string {

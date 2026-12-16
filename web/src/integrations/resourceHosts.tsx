@@ -7,6 +7,9 @@ import { apiVersionToGroup } from '../utils/navigation'
 import type { SelectedResource } from '../types'
 import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
+import { substrateResourceHost } from '../components/substrate/host'
+import { agentSandboxResourceHost } from '../components/agentsandbox/host'
+import { kagentResourceHost } from '../components/kagent/host'
 import { crdResourceHost } from '../components/resources/crd/host'
 import {
   composeDetailSlots, composeResourceHosts, hostsForResource, hostSupport, resourceHostForSlot,
@@ -41,6 +44,8 @@ import { LonghornVolumeRenderer } from '../components/resources/renderers/Longho
 import { FluxHelmReleaseRenderer } from '../components/resources/renderers/FluxHelmReleaseRenderer'
 import { SecretProviderClassRenderer } from '../components/resources/renderers/SecretProviderClassRenderer'
 import { SealedSecretRenderer } from '../components/resources/renderers/SealedSecretRenderer'
+import { TraefikIngressRouteRenderer } from '../components/resources/renderers/TraefikIngressRouteRenderer'
+import { TraefikMiddlewareRenderer } from '../components/resources/renderers/TraefikMiddlewareRenderer'
 import { K3sHelmChartRenderer } from '../components/resources/renderers/K3sHelmChartRenderer'
 import { UpgradePlanRenderer } from '../components/resources/renderers/UpgradePlanRenderer'
 import {
@@ -55,6 +60,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   { id: 'gateway-api', renderers: { HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },
   { id: 'sealed-secrets', renderers: { SealedSecretRenderer } },
+  { id: 'traefik', renderers: { TraefikIngressRouteRenderer, TraefikMiddlewareRenderer } },
   { id: 'k3s-helm', renderers: { K3sHelmChartRenderer } },
   { id: 'system-upgrade', renderers: { UpgradePlanRenderer } },
   { id: 'batch-and-admission', renderers: { JobRenderer, JobSetRenderer, KueueWorkloadRenderer } },
@@ -74,6 +80,9 @@ export const resourceHosts: readonly ResourceHost[] = [
   { id: 'kyverno', renderers: { KyvernoPolicyCoverage, KyvernoPolicyQueued } },
   veleroResourceHost,
   { id: 'longhorn', renderers: { LonghornVolumeRenderer } },
+  substrateResourceHost,
+  agentSandboxResourceHost,
+  kagentResourceHost,
   { id: 'flux', renderers: { FluxHelmReleaseRenderer } },
   { id: 'secrets-store-csi', renderers: { SecretProviderClassRenderer } },
   { id: 'admission-policy', renderers: { ValidatingAdmissionPolicyRenderer, ValidatingAdmissionPolicyBindingRenderer, MutatingAdmissionPolicyRenderer, MutatingAdmissionPolicyBindingRenderer } },
@@ -83,12 +92,12 @@ export const resourceHosts: readonly ResourceHost[] = [
 
 export const resourceRendererOverrides = composeResourceHosts(resourceHosts)
 
-export function resourceExpandedPath(resource: HostResource, context?: string, tab?: 'yaml'): string | null {
-  return resourceHostForSlot(resourceHosts, resource, 'destination')?.expandedPath?.(resource, context, tab) ?? null
+export function resourceExpandedPath(resource: HostResource, context?: string, tab?: 'yaml', features?: HostFeatures): string | null {
+  return resourceHostForSlot(resourceHosts, resource, 'destination', features)?.expandedPath?.(resource, context, tab) ?? null
 }
 
-export function resourceDetailRedirect(resource: HostResource, search: URLSearchParams): string | null {
-  return resourceHostForSlot(resourceHosts, resource, 'destination')?.detailRedirect?.(resource, search) ?? null
+export function resourceDetailRedirect(resource: HostResource, search: URLSearchParams, features?: HostFeatures): string | null {
+  return resourceHostForSlot(resourceHosts, resource, 'destination', features)?.detailRedirect?.(resource, search) ?? null
 }
 
 export function resourceIssueDetail(resource: HostResource, props: { issue: { kind?: string; reason?: string }; resource: any }) {
@@ -99,8 +108,8 @@ export function resourceIssueDetail(resource: HostResource, props: { issue: { ki
   return null
 }
 
-export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[]): DetailSlots {
-  const slots = hostsForResource(resourceHosts, resource)
+export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[], features?: HostFeatures): DetailSlots {
+  const slots = hostsForResource(resourceHosts, resource, features)
     .map(host => ({ id: host.id, slots: host.detailSlots?.(resource) }))
   return composeDetailSlots(slots, inheritedTabs)
 }
@@ -125,7 +134,9 @@ export function useResourceHostFeatures(): HostFeatures {
   // Hook order is fixed here; selected adapters mount components that own their data hooks.
   const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
   const { support: veleroWorkspace } = useRadarFeature('veleroWorkspace')
-  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace }), [cnpgWorkspace, veleroWorkspace])
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
+  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace])
 }
 
 

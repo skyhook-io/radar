@@ -158,7 +158,7 @@ func TestCNPGClusterLogs_Authorization(t *testing.T) {
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"pglogsauth"}}
 		perms.SetCanI("get", cnpgsvc.Group, "clusters", "pglogsauth", u.clusters)
 		allow(perms, "", "pods", "pglogsauth", true)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 	for _, tc := range []struct{ user, path, want string }{
 		{"no-clusters", "/api/cnpg/clusters/pglogsauth/pg-orders/logs", "clusters.postgresql.cnpg.io"},
@@ -320,7 +320,7 @@ func TestCNPGClusterActivity_DropsKindsTheCallerCannotList(t *testing.T) {
 		allow(perms, cnpgsvc.Group, "backups", "pgactauth", u.backupsListed)
 		allow(perms, cnpgsvc.Group, "poolers", "pgactauth", true)
 		allow(perms, "", "pods", "pgactauth", true)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	control := decodeActivity(t, env.authGet(t, "/api/cnpg/clusters/pgactauth/pg-orders/activity", "reader", ""))
@@ -510,7 +510,7 @@ func TestCNPGClusterActivity_JobPodsNeedVerifiedOwnershipAndJobAccess(t *testing
 		perms.SetCanI("get", cnpgsvc.Group, "clusters", ns, true)
 		allow(perms, "", "pods", ns, true)
 		allow(perms, "batch", "jobs", ns, jobs)
-		env.srv.permCache.Set(user, nil, perms)
+		env.srv.seedUserPerms(user, nil, perms)
 		got := decodeActivity(t, env.authGet(t, "/api/cnpg/clusters/"+ns+"/analytics/activity", user, ""))
 		if ids := strings.Join(activityIDs(got), ","); jobs && ids != "job-pod-pending" || !jobs && ids != "" {
 			t.Fatalf("Job access %v: %s", jobs, ids)

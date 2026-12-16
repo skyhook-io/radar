@@ -89,7 +89,7 @@ func TestExplanationReusesTurnAndPersistsOrigin(t *testing.T) {
 	store.SaveRun(r.Summary())
 	r.append(StreamEvent{Type: "turn"})
 	r.append(StreamEvent{Type: "done", Diag: &Diagnosis{Verdict: investigation.Verdict{RootCause: "Missing Secret", Report: "The saved analysis.", Remediation: []string{"Restore the configuration."}}}})
-	if err := m.AddExplanation(r.ID, 2); err != nil {
+	if err := m.AddExplanation(r.ID, 2, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -100,7 +100,7 @@ func TestExplanationReusesTurnAndPersistsOrigin(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("agent not invoked")
 	}
-	if err := m.AddExplanation(r.ID, 2); !errors.Is(err, ErrTurnInFlight) {
+	if err := m.AddExplanation(r.ID, 2, nil); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("concurrent explanation: %v", err)
 	}
 	store.(*sqliteRunStore).barrier()

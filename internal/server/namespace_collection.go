@@ -73,10 +73,10 @@ func collectedDynamicKinds(kinds []k8score.APIResource, observations readplan.Na
 	return out
 }
 
-// dynamicBuiltinCollection is collectedDynamicKinds over the live discovery
-// and dynamic cache; nil while either is missing.
-func dynamicBuiltinCollection() []collectedKind {
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+// dynamicBuiltinCollection is collectedDynamicKinds over the connection's
+// discovery and dynamic cache; nil while either is missing.
+func dynamicBuiltinCollection(conn *k8s.Connection) []collectedKind {
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if discovery == nil || dynamic == nil {
 		return nil
 	}
@@ -98,7 +98,7 @@ func dynamicBuiltinCollection() []collectedKind {
 // neither named nor counted. radarList is Radar's own namespace list when it
 // is a short one (nil when complete): collecting outside it means Radar may
 // collect in more than it can name.
-func namespaceCollectionFor(cache *k8s.ResourceCache, permissions *k8s.PermissionCheckResult, dynamic []collectedKind, visible, radarList []string) *NamespaceCollection {
+func namespaceCollectionFor(cache *k8s.ResourceCache, disc *k8s.ResourceDiscovery, permissions *k8s.PermissionCheckResult, dynamic []collectedKind, visible, radarList []string) *NamespaceCollection {
 	if cache == nil {
 		return nil
 	}
@@ -107,7 +107,7 @@ func namespaceCollectionFor(cache *k8s.ResourceCache, permissions *k8s.Permissio
 		if cache.KindReadinessForKindName(kl.Kind()) == k8score.KindUnavailable {
 			continue
 		}
-		if clusterScoped, _, _ := k8s.ClassifyKindScope(kl.Kind(), kl.Group()); clusterScoped {
+		if clusterScoped, _, _ := disc.ClassifyKindScope(kl.Kind(), kl.Group()); clusterScoped {
 			continue
 		}
 		// The plan carries what Radar collects even when it can't read the kind yet.

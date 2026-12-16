@@ -24,7 +24,7 @@ func kindScopeCache(t *testing.T, scope k8score.ResourceScope) *k8s.ResourceCach
 }
 
 func kindScopeRequest(env *authTestEnv, user string, perms *auth.UserPermissions) *http.Request {
-	env.srv.permCache.Set(user, nil, perms)
+	env.srv.seedUserPerms(user, nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/api/cnpg/workspace", nil)
 	return r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: user}))
 }

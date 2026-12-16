@@ -21,10 +21,12 @@ import (
 
 func TestServerMCPModes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(k8s.SnapshotTestConnection())
 	if err := k8s.InitTestResourceCache(fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "mcp-test"}})); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetResourceCache)
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	for _, mode := range []struct {
 		name              string
 		enabled, readOnly bool

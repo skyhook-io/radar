@@ -1,4 +1,5 @@
 import type { APIResource } from '../types'
+import { splitCamelCase } from './format'
 
 // Group resources by category for sidebar display
 export interface ResourceCategory {
@@ -279,10 +280,12 @@ export function formatGroupName(group: string): string {
     'scheduling.run.ai': 'KAI Scheduler',
     'kai.scheduler': 'KAI Scheduler',
     'kaito.sh': 'KAITO',
-    'ate.dev': 'Agent Substrate',
-    'agents.x-k8s.io': 'Agent Sandbox',
-    'extensions.agents.x-k8s.io': 'Agent Sandbox',
-    'api.kagent.dev': 'kagent',
+    // One category for agent runtimes, so they share one Integrations row.
+    'ate.dev': 'Agents',
+    'agents.x-k8s.io': 'Agents',
+    'extensions.agents.x-k8s.io': 'Agents',
+    'api.kagent.dev': 'Agents',
+    'kagent.dev': 'Agents',
     'batch.volcano.sh': 'Volcano',
     'scheduling.volcano.sh': 'Volcano',
     'flow.volcano.sh': 'Volcano',
@@ -360,13 +363,14 @@ function sortResources(resources: APIResource[]): APIResource[] {
 }
 
 export function getKindLabel(kind: string): string {
-  return kind.replace(/([A-Z])/g, ' $1').trim()
+  return splitCamelCase(kind)
 }
 
 export function getKindPlural(resource: APIResource): string {
   return resource.name
 }
 
-export function resourceSearchAliases(resource: Pick<APIResource, 'group' | 'kind'>): string[] {
-  return resource.group === 'apiextensions.k8s.io' && resource.kind === 'CustomResourceDefinition' ? ['crd', 'crds'] : []
+export function resourceSearchAliases(resource: Pick<APIResource, 'group' | 'kind'> & Partial<Pick<APIResource, 'shortNames'>>): string[] {
+  const aliases = (resource.shortNames ?? []).map(name => name.toLowerCase())
+  return resource.group === 'apiextensions.k8s.io' && resource.kind === 'CustomResourceDefinition' ? ['crd', 'crds', ...aliases] : aliases
 }

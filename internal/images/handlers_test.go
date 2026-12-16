@@ -305,10 +305,10 @@ func TestImagePodKeychainAnonymousFallback(t *testing.T) {
 	t.Cleanup(func() { google.Keychain = previousGoogle })
 	for _, secrets := range [][]corev1.LocalObjectReference{nil, {{Name: "missing"}}, {{Name: ""}}} {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{ImagePullSecrets: secrets}}
-		assertImageCredentials(t, getPodKeychain("team", pod, false, func(string) bool { return true }), "gcr.io/project/app:v1", "")
+		assertImageCredentials(t, getPodKeychain(k8s.GetResourceCache(), "team", pod, false, func(string) bool { return true }), "gcr.io/project/app:v1", "")
 	}
 	k8s.ResetResourceCache()
-	assertImageCredentials(t, getPodKeychain("team", imageTestPod(), false, func(string) bool { return true }), "gcr.io/project/app:v1", "")
+	assertImageCredentials(t, getPodKeychain(k8s.GetResourceCache(), "team", imageTestPod(), false, func(string) bool { return true }), "gcr.io/project/app:v1", "")
 }
 
 func TestImageRoutesPullSecretAuthorization(t *testing.T) {

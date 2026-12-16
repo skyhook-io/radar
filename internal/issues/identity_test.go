@@ -71,7 +71,7 @@ func TestRollbackOutcomeKeepsDistinctIdentity(t *testing.T) {
 	if err := cache.EnsureWatching(gvr); err != nil || !cache.WaitForSync(gvr, 2*time.Second) {
 		t.Fatalf("Application cache did not sync: %v", err)
 	}
-	detections := k8s.DetectGitOpsProblems(cache, k8s.GetResourceDiscovery(), "argocd")
+	detections := k8s.DetectGitOpsProblems(k8s.GetResourceCache(), cache, k8s.GetResourceDiscovery(), "argocd")
 	if len(detections) != 1 || detections[0].Reason != "RollbackRevisionMismatch" {
 		t.Fatalf("want rollback mismatch detection, got %+v", detections)
 	}
@@ -102,7 +102,7 @@ func TestRollbackOutcomeKeepsDistinctIdentity(t *testing.T) {
 			}
 		})
 	}
-	later := k8s.DetectGitOpsProblems(cache, k8s.GetResourceDiscovery(), "argocd")
+	later := k8s.DetectGitOpsProblems(k8s.GetResourceCache(), cache, k8s.GetResourceDiscovery(), "argocd")
 	if len(later) != 1 {
 		t.Fatalf("want one rollback detection on next poll, got %+v", later)
 	}

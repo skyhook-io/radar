@@ -109,7 +109,7 @@ func (s *Server) handleSetContextProxy(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "failed to save the proxy: "+err.Error())
 		return
 	}
-	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: name == k8s.GetContextName()})
+	s.writeJSON(w, contextProxyResponse{Context: name, ProxyURL: prom.SafeAddress(proxyURL), Current: name == k8s.BoundOrCurrent(r.Context()).ContextName()})
 }
 
 var (

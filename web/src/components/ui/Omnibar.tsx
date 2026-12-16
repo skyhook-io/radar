@@ -210,10 +210,9 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
   const panelRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   // The dropdown is portaled to <body> (so the header's stacking context can't
-  // trap the dim overlay). `centerX` aligns the panel under the input; `top` is
-  // the HEADER's bottom (not the input's) so the dim starts cleanly below the
-  // whole top bar.
-  const [anchor, setAnchor] = useState<{ centerX: number; top: number; width: number } | null>(null)
+  // trap the dim overlay). `top` is the header's bottom so the dim starts
+  // cleanly below the whole top bar.
+  const [anchor, setAnchor] = useState<{ left: number; top: number; width: number } | null>(null)
 
   useImperativeHandle(ref, () => ({
     focus: () => { inputRef.current?.focus(); inputRef.current?.select() },
@@ -469,19 +468,28 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
   // The anchor is kept through the exit (clearing it at logical close would
   // unmount the fading panel) and re-measured on the next open.
   useEffect(() => {
-    if (!open) return
+    const el = containerRef.current
+    if (!open || !el) return
+    const header = el.closest('header')
     const update = () => {
-      const el = containerRef.current
-      if (!el) return
       const r = el.getBoundingClientRect()
-      const header = el.closest('header')
-      setAnchor({ centerX: r.left + r.width / 2, top: header ? header.getBoundingClientRect().bottom : r.bottom, width: r.width })
+      const gutter = 16
+      const viewportWidth = document.documentElement.clientWidth
+      const width = Math.min(size === 'hero' ? Math.round(r.width) : 640, viewportWidth - 2 * gutter)
+      const left = Math.min(Math.max(gutter, r.left + (r.width - width) / 2), viewportWidth - gutter - width)
+      setAnchor({ left, top: header ? header.getBoundingClientRect().bottom : r.bottom, width })
     }
     update()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
+    observer?.observe(el)
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
-    return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true) }
-  }, [open])
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [open, size])
 
   const mac = typeof navigator !== 'undefined' && navigator.platform.includes('Mac')
   const total = searchData?.total ?? 0
@@ -642,7 +650,7 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
         className={hero
           ? `min-h-14 px-5 rounded-2xl bg-theme-surface border border-theme-border shadow-theme-sm transition-[color,background-color,border-color,box-shadow] duration-[140ms] ${TW_EASE_UI} focus-within:border-[var(--color-brand-500,var(--accent))] focus-within:shadow-[0_0_0_4px_color-mix(in_srgb,var(--color-brand-500,var(--accent))_15%,transparent)]`
           : `min-h-8 px-2.5 rounded-md bg-theme-elevated border border-transparent focus-within:border-theme-border focus-within:bg-theme-surface transition-[color,background-color,border-color] duration-[140ms] ${TW_EASE_UI}`}
-        inputClassName={hero ? 'text-lg py-4' : undefined}
+        inputClassName={hero ? 'text-lg py-4' : 'text-sm text-ellipsis'}
         text={text}
         pills={pills}
         onChange={({ text: t, pills: p }) => { setText(t); setPills(p); setOpen(true) }}
@@ -689,7 +697,7 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
           <div
             ref={panelRef}
             inert={!open || undefined}
-            style={{ position: 'fixed', top: anchor.top + 8, left: anchor.centerX, transform: 'translateX(-50%)', width: hero ? Math.round(anchor.width) : 640, maxWidth: 'calc(100vw - 2rem)', ...overlayTransitionStyle(portal.isOpen, 'menu') }}
+            style={{ position: 'fixed', top: anchor.top + 8, left: anchor.left, width: anchor.width, ...overlayTransitionStyle(portal.isOpen, 'menu') }}
             className={clsx(
               'z-[121] dialog shadow-theme-lg ring-1 ring-black/5 dark:ring-white/10 overflow-hidden origin-top',
               TRANSITION_MENU,

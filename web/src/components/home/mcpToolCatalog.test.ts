@@ -20,3 +20,13 @@ describe('diagnose catalog copy', () => {
     expect(diagnose?.params.find((param) => param.arg === 'group')?.desc).toContain('argoproj.io')
   })
 })
+
+describe('get_changes catalog copy', () => {
+  const description = MCP_TOOL_CATALOG.find((tool) => tool.name === 'get_changes')?.desc
+
+  it('describes live running-code changes without advertising a non-existent replicaset_history source', () => {
+    expect(description).toContain('live running-code changes')
+    expect(description).toContain('rebuilt ReplicaSet history is excluded')
+    expect(description).not.toContain('replicaset_history')
+  })
+})

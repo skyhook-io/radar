@@ -29,7 +29,7 @@ import (
 // returns mixed kinds in one response, so a single index can't get
 // both right.
 func newResourceSummaryContextBuilder(ctx context.Context, namespaces []string) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil
 	}
@@ -45,7 +45,7 @@ func newResourceSummaryContextBuilder(ctx context.Context, namespaces []string) 
 // are reachable, so composing the cluster-wide index doesn't leak
 // rows the user can't see.
 func newSearchSummaryContextBuilder(ctx context.Context, scanNamespaces []string) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil
 	}
@@ -67,5 +67,5 @@ func summaryRefReader(ctx context.Context) func(group, kind, namespace string) b
 // summaryAgentOwnership reads each row's controller chain as the caller,
 // with the access get_resource's owner answer reads with.
 func summaryAgentOwnership(ctx context.Context) *k8s.AgentOwnership {
-	return k8s.NewAgentOwnership(func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+	return k8s.NewAgentOwnership(k8s.BoundOrCurrent(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 }

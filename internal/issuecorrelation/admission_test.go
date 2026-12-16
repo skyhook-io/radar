@@ -46,7 +46,7 @@ func TestAdmissionChangeOrder_ConfigMapEditIsNotAWorkloadChange(t *testing.T) {
 		t.Fatalf("admission evidence = %+v, read error %+v", ev, readErr)
 	}
 	subject := append(cm, issuesapi.RecentChange{Kind: "Deployment", Namespace: "shop", Name: "web", ChangeType: "add", Timestamp: now.Add(-20 * time.Minute).Format(time.RFC3339)})
-	sentence, policyLast := admissionChangeOrder(&issuesapi.Issue{Kind: "Deployment", Name: "web"}, ev, subject, true, true, "in the last hour")
+	sentence, policyLast := admissionChangeOrder(nil, &issuesapi.Issue{Kind: "Deployment", Name: "web"}, ev, subject, true, true, "in the last hour")
 	if !policyLast || !strings.HasSuffix(sentence, "the ResourceQuota changed last.") {
 		t.Fatalf("a ConfigMap edit decided the order: %q", sentence)
 	}
@@ -71,7 +71,7 @@ func TestAdmissionChangeOrder_SameSecondNeedsCompleteEvidence(t *testing.T) {
 	} {
 		ev := &admissionBlockerEvidence{changes: []issuesapi.RecentChange{policy}, complete: tc.policyComplete,
 			unchanged: func(string) string { return "" }}
-		sentence, _ := admissionChangeOrder(iss, ev, subject, tc.subjectComplete, true, "in the last hour")
+		sentence, _ := admissionChangeOrder(nil, iss, ev, subject, tc.subjectComplete, true, "in the last hour")
 		if gotTie := strings.Contains(sentence, "same second"); gotTie != tc.wantTie || (!tc.wantTie && sentence != "") {
 			t.Fatalf("%s: sentence %q", tc.name, sentence)
 		}

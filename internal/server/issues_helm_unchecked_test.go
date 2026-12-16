@@ -58,12 +58,12 @@ func useHelmStorageAnswering(t *testing.T, status int, body string) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("empty CRD discovery did not complete")
 	}
-	helm.ResetClient()
-	if err := helm.InitializeWithRESTConfig(config); err != nil {
-		t.Fatal(err)
-	}
+	helm.ResetTestClient()
+	previousConfig := k8s.SetTestConfig(config)
+	t.Cleanup(func() { k8s.SetTestConfig(previousConfig) })
+	helm.Initialize(nil)
 	t.Cleanup(func() {
-		helm.ResetClient()
+		helm.ResetTestClient()
 		k8s.SetTestClient(previousClient)
 	})
 }
@@ -251,12 +251,12 @@ func useHelmStorageFailingIn(t *testing.T, failing ...string) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("empty CRD discovery did not complete")
 	}
-	helm.ResetClient()
-	if err := helm.InitializeWithRESTConfig(config); err != nil {
-		t.Fatal(err)
-	}
+	helm.ResetTestClient()
+	previousConfig := k8s.SetTestConfig(config)
+	t.Cleanup(func() { k8s.SetTestConfig(previousConfig) })
+	helm.Initialize(nil)
 	t.Cleanup(func() {
-		helm.ResetClient()
+		helm.ResetTestClient()
 		k8s.SetTestClient(previousClient)
 	})
 }
@@ -272,45 +272,5 @@ func TestIssuesNameTheNamespacesWhereHelmCouldNotBeChecked(t *testing.T) {
 	want := `[{"namespaces":["pay"],"reason":"read_failed","source":"helm"}]`
 	if got := uncheckedSourcesWire(t, issuesWire(t, recorder)); got != want {
 		t.Errorf("unchecked_sources = %s, want %s", got, want)
-	}
-}
-
-// Home's Helm card must not call a failed read "Access Restricted": that is
-// reserved for the caller's own permissions.
-func TestDashboardHelmSummarySeparatesDeniedFromFailed(t *testing.T) {
-	cases := []struct {
-		name           string
-		status         int
-		body           string
-		wantRestricted bool
-	}{
-		{
-			name:           "caller may not list release Secrets",
-			status:         http.StatusForbidden,
-			body:           `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"secrets is forbidden: User \"dev\" cannot list resource \"secrets\" in API group \"\" in the namespace \"shop\"","reason":"Forbidden","code":403}`,
-			wantRestricted: true,
-		},
-		{
-			name:   "API server rejects Radar's credentials",
-			status: http.StatusUnauthorized,
-			body:   `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`,
-		},
-		{
-			name:   "Radar may not impersonate the caller",
-			status: http.StatusForbidden,
-			body:   `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"users \"dev\" is forbidden: User \"system:serviceaccount:radar:radar\" cannot impersonate resource \"users\" in API group \"\" at the cluster scope","reason":"Forbidden","code":403}`,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			useHelmStorageAnswering(t, tc.status, tc.body)
-			got := testServerSrv.getDashboardHelmSummary(httptest.NewRequest(http.MethodGet, "/api/dashboard/helm", nil), []string{"shop"}, true)
-			if got.Restricted != tc.wantRestricted {
-				t.Fatalf("restricted = %v, want %v (summary: %+v)", got.Restricted, tc.wantRestricted, got)
-			}
-			if !tc.wantRestricted && got.Error == "" {
-				t.Fatalf("a failed read must carry its error, got %+v", got)
-			}
-		})
 	}
 }

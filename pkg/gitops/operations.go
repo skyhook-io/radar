@@ -251,6 +251,21 @@ var fluxKinds = map[string]FluxKindEntry{
 	"alert":          {GVR: schema.GroupVersionResource{Group: "notification.toolkit.fluxcd.io", Version: "v1beta3", Resource: "alerts"}, Kind: "Alert"},
 }
 
+// FluxKinds returns all supported FluxCD resource kinds in deterministic order.
+func FluxKinds() []FluxKindEntry {
+	out := make([]FluxKindEntry, 0, len(fluxKinds))
+	for _, entry := range fluxKinds {
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GVR.Group != out[j].GVR.Group {
+			return out[i].GVR.Group < out[j].GVR.Group
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
+}
+
 // FluxGVRResolver returns the version of a Flux kind the cluster serves. Flux
 // promotes its APIs over releases (Bucket reached v1 in Flux 2.4, OCIRepository in
 // 2.6), so the static table names only the newest version.
@@ -1389,6 +1404,22 @@ func argoRollbackSyncOperation(app *unstructured.Unstructured, entry map[string]
 
 // --- FluxCD operations ---
 
+// FluxReconcileRequestedAtAnnotation is the annotation Flux controllers watch
+// to trigger an immediate reconciliation.
+const FluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
+
+// FluxReconcilePatch returns the merge-patch payload that sets
+// metadata.annotations[reconcile.fluxcd.io/requestedAt] to requestedAt.
+func FluxReconcilePatch(requestedAt string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				FluxReconcileRequestedAtAnnotation: requestedAt,
+			},
+		},
+	}
+}
+
 // ReconcileFlux triggers a reconciliation on a FluxCD resource.
 func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxKindEntry, namespace, name string) (OperationResult, error) {
 	// Pre-flight GET so we can return ErrResourceTerminating cleanly.
@@ -1410,15 +1441,7 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	}
 
 	timestamp := time.Now().Format(time.RFC3339Nano)
-	patch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
-	}
-
-	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, patch); err != nil {
+	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, FluxReconcilePatch(timestamp)); err != nil {
 		if apierrors.IsNotFound(err) {
 			return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s not found: %w", entry.Kind, namespace, name, err)
 		}
@@ -1528,13 +1551,7 @@ func SyncFluxWithSource(ctx context.Context, dynClient dynamic.Interface, kind, 
 	}
 	source, _ := syncSourceFor(resource)
 
-	reconcilePatch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
-	}
+	reconcilePatch := FluxReconcilePatch(timestamp)
 	// An ExternalArtifact is written by the controller that generates it; it has
 	// no reconcile request to honor, so only the consumer is reconciled.
 	if source.Kind == "ExternalArtifact" {
@@ -1594,13 +1611,24 @@ type FluxSyncTarget struct {
 	Namespace, Name string
 }
 
+// SupportsFluxReconcile reports whether the canonical, case-sensitive Flux kind
+// honors FluxReconcileRequestedAtAnnotation reconciliation requests.
+func SupportsFluxReconcile(kind string) bool {
+	return fluxReconcileRequestKinds[kind]
+}
+
+// SupportsFluxSyncWithSource reports whether the canonical Flux kind can start a source-chain sync.
+func SupportsFluxSyncWithSource(kind string) bool {
+	return kind == "Kustomization" || kind == "HelmRelease"
+}
+
 // FluxSyncSources lists patch targets upstream-first using the same source
 // contracts as the operation. visit runs consumer-first so it can read a
 // HelmChart's source and preflight every link before any writes. A permission
 // check may skip reads of terminal sources, whose spec cannot extend the chain.
 func FluxSyncSources(resource *unstructured.Unstructured, visit func(FluxSyncTarget) (*unstructured.Unstructured, error), resolve FluxGVRResolver) ([]FluxSyncTarget, error) {
 	kind, namespace, name := resource.GetKind(), resource.GetNamespace(), resource.GetName()
-	if kind != "Kustomization" && kind != "HelmRelease" {
+	if !SupportsFluxSyncWithSource(kind) {
 		return nil, syncWithSourceUnsupported("Sync with source is only supported for Kustomization and HelmRelease")
 	}
 	if _, ok := resource.Object["spec"].(map[string]any); !ok {

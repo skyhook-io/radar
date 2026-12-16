@@ -7,7 +7,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -171,3 +173,9 @@ func TestTopologyAdapter_NetworkPolicies_DeferredPending(t *testing.T) {
 		t.Errorf("expected nil slice during deferred-pending, got %d items", len(nps))
 	}
 }
+
+// The topology builder reads Crossplane candidates through this method when
+// the provider has it; without it every build copies every custom resource.
+var _ interface {
+	ListWatchedReadOnly(schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
+} = (*topologyDynamicProvider)(nil)

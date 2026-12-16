@@ -74,12 +74,13 @@ func (s *Server) handleAINeighborhood(w http.ResponseWriter, r *http.Request) {
 	// supplied (URL → namespace == ""). topology.RBACTuplesForKind returns the
 	// per-variant SAR tuples — we iterate through s.canRead and allow on any
 	// pass, matching the per-node gate's first-success semantics.
-	if pseudoTuples, tracked, fallthroughAllow := topology.RBACTuplesForKind(rawKind, group, pseudoKindDiscoveryLookup()); tracked {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if pseudoTuples, tracked, fallthroughAllow := topology.RBACTuplesForKind(rawKind, group, pseudoKindDiscoveryLookup(conn)); tracked {
 		if !s.allowPseudoKindTuples(r, pseudoTuples, fallthroughAllow) {
 			s.writeError(w, http.StatusForbidden, "insufficient permissions for cluster-scoped "+rawKind)
 			return
 		}
-	} else if rootClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(rawKind, group); rootClusterScoped {
+	} else if rootClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(rawKind, group); rootClusterScoped {
 		if !s.canRead(r, gvrGroup, gvrResource, "", "get") {
 			s.writeError(w, http.StatusForbidden, "insufficient permissions for cluster-scoped "+rawKind)
 			return
@@ -98,7 +99,7 @@ func (s *Server) handleAINeighborhood(w http.ResponseWriter, r *http.Request) {
 
 	opts := parseNeighborhoodOptions(r)
 
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -270,7 +271,8 @@ func (s *Server) canReadNeighborhoodNode(r *http.Request, n *topology.Node) bool
 		}
 	}
 
-	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookup())
+	conn := k8s.BoundOrCurrent(r.Context())
+	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookup(conn))
 	switch decision {
 	case topology.NodeRBACAllow:
 		return true
@@ -294,7 +296,7 @@ func (s *Server) canReadNeighborhoodNode(r *http.Request, n *topology.Node) bool
 				group = resourceid.GroupFromAPIVersion(v)
 			}
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(string(n.Kind), group)
+		clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(string(n.Kind), group)
 		if !clusterScoped {
 			return true
 		}
@@ -311,8 +313,8 @@ func (s *Server) canReadNeighborhoodNode(r *http.Request, n *topology.Node) bool
 // nil when discovery isn't initialised (test envs). Centralised here to
 // sidestep the typed-nil-into-interface gotcha — see the doc on
 // topology.PseudoKindDiscoveryLookup for the full rationale.
-func pseudoKindDiscoveryLookup() topology.PseudoKindDiscoveryLookup {
-	disc := k8s.GetResourceDiscovery()
+func pseudoKindDiscoveryLookup(conn *k8s.Connection) topology.PseudoKindDiscoveryLookup {
+	disc := conn.Discovery()
 	if disc == nil {
 		return nil
 	}

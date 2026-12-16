@@ -26,3 +26,37 @@ it('shows definition columns and only served versions, marking deprecated ones',
   expect(table.textContent).not.toContain('v1alpha1')
   expect(Array.from(table.querySelectorAll('th')).map(th => th.textContent).join(',')).not.toContain('Namespace')
 })
+
+it.each([
+  { name: 'widgets', kind: 'Widget', apiVersion: 'example.io/v1', group: 'example.io' },
+  { name: 'pods', kind: 'Pod', apiVersion: 'v1', group: '' },
+])('opens the first $name row with its API group on a bare kind route', async ({ name, kind, apiVersion, group }) => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const apiResource: APIResource = { name, kind, group, version: 'v1', namespaced: true, isCrd: group !== '', verbs: ['get', 'list'] }
+  const data = { apiVersion, kind, metadata: { name: 'first-row', namespace: 'default' } }
+  const onResourceClick = vi.fn()
+
+  await act(async () => root.render(
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
+      <KeyboardShortcutProvider>
+        <ResourcesView
+          namespaces={[]}
+          apiResources={[apiResource]}
+          resourceCounts={{}}
+          selectedKindQuery={{ isLoading: false, data: [data], resourceName: name, group: '' }}
+          locationPathname={`/resources/${name}`}
+          locationSearch=""
+          onResourceClick={onResourceClick}
+          onNavigate={() => {}}
+        />
+      </KeyboardShortcutProvider>
+    </VirtuosoMockContext.Provider>,
+  ))
+
+  const row = host.querySelector<HTMLTableRowElement>('tbody tr')!
+  expect(row.textContent).toContain('first-row')
+  act(() => row.querySelector('td')!.click())
+  expect(onResourceClick).toHaveBeenCalledExactlyOnceWith({ kind: name, group, namespace: 'default', name: 'first-row' })
+})

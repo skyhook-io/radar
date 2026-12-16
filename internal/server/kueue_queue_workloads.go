@@ -164,19 +164,21 @@ type KueueQueueReportedCounts struct {
 // authorization to answer. A context switch cancels the operation context
 // and stops the old caches before it replaces them, so all three are checked.
 type kueueQueueHandles struct {
+	conn      *k8s.Connection
 	operation context.Context
 	cache     *k8s.ResourceCache
 	dynamic   *k8s.DynamicResourceCache
 	discovery *k8s.ResourceDiscovery
 }
 
-func captureKueueQueueHandles() (kueueQueueHandles, bool) {
-	h := kueueQueueHandles{operation: k8s.OperationContext(), cache: k8s.GetResourceCache(), dynamic: k8s.GetDynamicResourceCache(), discovery: k8s.GetResourceDiscovery()}
+func captureKueueQueueHandles(ctx context.Context) (kueueQueueHandles, bool) {
+	conn := k8s.BoundOrCurrent(ctx)
+	h := kueueQueueHandles{conn: conn, operation: k8s.OperationContext(), cache: conn.ResourceCache(), dynamic: conn.DynamicResourceCache(), discovery: conn.Discovery()}
 	return h, h.cache != nil && h.dynamic != nil && h.discovery != nil && h.current()
 }
 
 func (h kueueQueueHandles) current() bool {
-	return h.operation.Err() == nil && h.cache == k8s.GetResourceCache() && h.dynamic == k8s.GetDynamicResourceCache() && !h.dynamic.IsStopped() && h.discovery == k8s.GetResourceDiscovery()
+	return h.operation.Err() == nil && h.cache == h.conn.ResourceCache() && h.dynamic == h.conn.DynamicResourceCache() && !h.dynamic.IsStopped()
 }
 
 // kueueQueuePage is the paging part of a request.
@@ -186,6 +188,7 @@ type kueueQueuePage struct {
 	state      string
 	after      string
 	scope      string
+	context    string
 	// read fingerprints what the first page read (see kueueReadFingerprint);
 	// a later page that read anything else is refused.
 	read string
@@ -213,7 +216,7 @@ var errKueueQueueCursor = errors.New("the cursor belongs to another list; restar
 // other.
 func parseKueueQueuePage(r *http.Request, scope string, clusterQueue bool) (kueueQueuePage, error) {
 	q := r.URL.Query()
-	page := kueueQueuePage{limit: kueueQueueWorkloadsDefaultLimit, scope: scope}
+	page := kueueQueuePage{limit: kueueQueueWorkloadsDefaultLimit, scope: scope, context: kueueCursorContext(k8s.BoundOrCurrent(r.Context()).ContextName())}
 	for _, key := range []string{"limit", "membership", "state", "cursor"} {
 		if len(q[key]) > 1 {
 			return page, fmt.Errorf("%s must be given at most once", key)
@@ -259,7 +262,7 @@ func parseKueueQueuePage(r *http.Request, scope string, clusterQueue bool) (kueu
 	if err := decoder.Decode(&cursor); err != nil || decoder.More() {
 		return page, errKueueQueueCursor
 	}
-	if cursor.Version != kueueQueueCursorVersion || cursor.Scope != scope || cursor.Membership != string(page.membership) || cursor.State != page.state || cursor.Context != kueueCursorContext() || cursor.After == "" || cursor.Read == "" {
+	if cursor.Version != kueueQueueCursorVersion || cursor.Scope != scope || cursor.Membership != string(page.membership) || cursor.State != page.state || cursor.Context != page.context || cursor.After == "" || cursor.Read == "" {
 		return page, errKueueQueueCursor
 	}
 	page.after, page.read = cursor.After, cursor.Read
@@ -267,14 +270,14 @@ func parseKueueQueuePage(r *http.Request, scope string, clusterQueue bool) (kueu
 }
 
 func (p kueueQueuePage) cursor(after, read string) string {
-	raw, _ := json.Marshal(kueueQueueCursor{Version: kueueQueueCursorVersion, Scope: p.scope, Membership: string(p.membership), State: p.state, Context: kueueCursorContext(), After: after, Read: read})
+	raw, _ := json.Marshal(kueueQueueCursor{Version: kueueQueueCursorVersion, Scope: p.scope, Membership: string(p.membership), State: p.state, Context: p.context, After: after, Read: read})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 // kueueCursorContext identifies the cluster context a cursor was issued in
 // without carrying its kubeconfig name into URLs and proxy logs.
-func kueueCursorContext() string {
-	sum := sha256.Sum256([]byte(k8s.ActiveClusterContext()))
+func kueueCursorContext(contextName string) string {
+	sum := sha256.Sum256([]byte(k8s.TimelineClusterContext(contextName)))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -333,7 +336,7 @@ func (s *Server) handleKueueClusterQueueWorkloads(w http.ResponseWriter, r *http
 	if !s.requireConnected(w) {
 		return
 	}
-	h, ok := captureKueueQueueHandles()
+	h, ok := captureKueueQueueHandles(r.Context())
 	if !ok {
 		s.writeCollectionFailure(w, "clusterqueues", k8s.ErrDynamicNotReady)
 		return
@@ -421,7 +424,7 @@ func (s *Server) handleKueueLocalQueueWorkloads(w http.ResponseWriter, r *http.R
 	if !s.requireConnected(w) {
 		return
 	}
-	h, ok := captureKueueQueueHandles()
+	h, ok := captureKueueQueueHandles(r.Context())
 	if !ok {
 		s.writeCollectionFailure(w, "localqueues", k8s.ErrDynamicNotReady)
 		return
@@ -431,7 +434,7 @@ func (s *Server) handleKueueLocalQueueWorkloads(w http.ResponseWriter, r *http.R
 		s.writeCollectionFailure(w, "localqueues", failure)
 		return
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
+	if failure := outsideNamespacePin(h.conn, namespace); failure != nil {
 		s.writeCollectionFailure(w, "localqueues", failure)
 		return
 	}
@@ -686,6 +689,20 @@ func (f *kueueReadFailure) code(namespace string) readreason.Code {
 // objects are read, from the cache itself: the cost follows the queue's
 // size, not the cluster's. The kind is read at the version discovery prefers.
 func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *atomic.Int32, target listTarget, selectionCode readreason.Code, kind, resource string, keys []string) (kueueKindRead, *kueueReadFailure) {
+	return s.readKueueKind(r, h, budget, target, selectionCode, kind, resource, func(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code) {
+		return readKueueIndexChecked(h.dynamic, gvr, namespace, keys)
+	})
+}
+
+func (s *Server) readKueueKind(
+	r *http.Request,
+	h kueueQueueHandles,
+	budget *atomic.Int32,
+	target listTarget,
+	selectionCode readreason.Code,
+	kind, resource string,
+	readScope func(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, readreason.Code),
+) (kueueKindRead, *kueueReadFailure) {
 	fail := func(t listTarget, err *resourceReadFailure) (kueueKindRead, *kueueReadFailure) {
 		return kueueKindRead{}, &kueueReadFailure{err: err, target: t}
 	}
@@ -735,7 +752,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 
 	out := kueueKindRead{gvr: gvr, all: inventory.All}
 	if inventory.All {
-		objs, code := readKueueIndexChecked(h.dynamic, gvr, "", keys)
+		objs, code := readScope(gvr, "")
 		if code != "" {
 			return fail(target, kueueReadGapsFailure(resource, append(gaps, resourceapi.Gap{Code: code})))
 		}
@@ -752,7 +769,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 		readClusterWide := false
 		if _, clusterWide := h.dynamic.ReadSource(gvr, ""); clusterWide {
 			var code readreason.Code
-			clusterObjs, code = readKueueIndexChecked(h.dynamic, gvr, "", keys)
+			clusterObjs, code = readScope(gvr, "")
 			readClusterWide = code == ""
 		}
 		if readClusterWide {
@@ -765,7 +782,7 @@ func (s *Server) readKueueIndexed(r *http.Request, h kueueQueueHandles, budget *
 		} else {
 			unread := map[readreason.Code][]string{}
 			for _, ns := range inventory.Namespaces {
-				objs, code := readKueueIndexChecked(h.dynamic, gvr, ns, keys)
+				objs, code := readScope(gvr, ns)
 				if code != "" {
 					unread[code] = append(unread[code], ns)
 					continue
@@ -864,7 +881,7 @@ func (s *Server) kueueListAccess(r *http.Request, cache *k8s.ResourceCache, budg
 		}
 		// Read the entry each time: a check earlier in this request may have
 		// created it.
-		perms := s.permCache.Get(user.Username, user.Groups)
+		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 		if perms == nil {
 			return false, false
 		}

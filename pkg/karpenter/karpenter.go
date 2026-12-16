@@ -207,39 +207,135 @@ func NodeClaimConditions(claim *unstructured.Unstructured) []metav1.Condition {
 	return Conditions(claim)
 }
 
+// LaunchFailureReason describes a concrete cloud-provider or Karpenter launch
+// failure reason so lifecycle failure detection, message token extraction, and
+// Activity reason codes share one canonical table in priority order (more
+// specific codes ahead of broader substrings and generic Karpenter wrappers).
+type LaunchFailureReason struct {
+	Canonical            string   // Canonical bucket name (e.g. "VcpuLimitExceeded", "QuotaExceeded")
+	Aliases              []string // Additional exact condition/event spellings for the same failure
+	Needles              []string // Lowercase substrings matched in rawReason+" "+rawMessage; defaults to [strings.ToLower(Canonical)]
+	ExactReasonOnly      bool     // Match only rawReason case-insensitively (never substring-match rawMessage)
+	ExcludeFromLifecycle bool     // Do not register in nodeClaimFailureReasons
+	ActivityCode         string   // ActivityLaunchFailure reason code; empty if not directly mapped in Activity
+}
+
+// LaunchFailureReasons is the ordered canonical vocabulary of cloud provider
+// and Karpenter concrete launch failure reasons.
+var LaunchFailureReasons = []LaunchFailureReason{
+	{Canonical: "Unauthorized", ExactReasonOnly: true},
+	// AWS EC2 / karpenter-provider-aws concrete quota, capacity, networking, and config errors.
+	{Canonical: "VcpuLimitExceeded", Aliases: []string{"VCPULimitExceeded"}, ActivityCode: "vcpu_limit_exceeded"},
+	{Canonical: "InsufficientInstanceCapacity", ActivityCode: "insufficient_capacity"},
+	{Canonical: "FleetQuotaExceeded", ActivityCode: "quota_exceeded"},
+	{Canonical: "MaxFleetCountExceeded", ActivityCode: "quota_exceeded"},
+	{Canonical: "SpotQuotaExceeded", ActivityCode: "quota_exceeded"},
+	{Canonical: "MaxSpotInstanceCountExceeded", ActivityCode: "quota_exceeded"},
+	{Canonical: "SpotMaxPriceTooLow", ActivityCode: "launch_failed"},
+	{Canonical: "ReservationCapacityExceeded", ActivityCode: "insufficient_capacity"},
+	{Canonical: "InvalidCapacityReservationState.Unavailable", ActivityCode: "insufficient_capacity"},
+	{Canonical: "RequestLimitExceeded", ActivityCode: "quota_exceeded"},
+	{
+		Canonical: "InsufficientFreeAddressesInSubnet",
+		Needles: []string{
+			"insufficientfreeaddressesinsubnet",
+			"not enough free addresses in subnet",
+			"not have sufficient free ipv4 addresses or prefixes",
+			"aren't sufficient free ipv4 addresses or prefixes",
+			"insufficient free ipv4 addresses",
+		},
+		ActivityCode: "insufficient_subnet_ips",
+	},
+	{Canonical: "SubnetResolutionFailed", ActivityCode: "launch_failed"},
+	{Canonical: "UserDataSizeLimitExceeded", ActivityCode: "launch_failed"},
+	{Canonical: "SpotSLRCreationFailed", ActivityCode: "launch_failed"},
+	{Canonical: "AMIAuthorizationFailure", ActivityCode: "launch_failed"},
+	{Canonical: "NodeClassNotReady", ActivityCode: "nodeclass_not_ready"},
+	{Canonical: "LaunchTemplateNotFound"},
+	{Canonical: "SecurityGroupSubnetVPCMismatch"},
+	{Canonical: "InstanceProfileNameInvalid"},
+	{Canonical: "AMINotFound"},
+	{Canonical: "InvalidAMIID"},
+	{Canonical: "FreeTierIneligible"},
+	{Canonical: "AccountPendingVerification"},
+	{Canonical: "UnauthorizedOperation", ExcludeFromLifecycle: true},
+	// Azure AKS / karpenter-provider-azure concrete quota, SKU, zone, and allocation errors.
+	{Canonical: "SubscriptionQuotaReached", ActivityCode: "quota_exceeded"},
+	{Canonical: "RegionalQuotaReached", Needles: []string{"regionalquotareached", "regional on-demand vcpu quota", "regional spot vcpu quota"}, ActivityCode: "quota_exceeded"},
+	{Canonical: "SKUNotAvailable", ActivityCode: "insufficient_capacity"},
+	{Canonical: "InvalidAvailabilityZone", ActivityCode: "launch_failed"},
+	{Canonical: "OverconstrainedZonalAllocationFailure", ActivityCode: "insufficient_capacity"},
+	{Canonical: "OverconstrainedZonalAllocationRequest", ActivityCode: "insufficient_capacity"},
+	{Canonical: "OverconstrainedAllocationFailure", ActivityCode: "insufficient_capacity"},
+	{Canonical: "OverconstrainedAllocationRequest", ActivityCode: "insufficient_capacity"},
+	{Canonical: "ZonalAllocationFailure", Aliases: []string{"ZonalAllocationFailed"}, Needles: []string{"zonalallocationfailure", "zonalallocationfailed"}, ActivityCode: "insufficient_capacity"},
+	{Canonical: "AllocationFailure", Aliases: []string{"AllocationFailed"}, Needles: []string{"allocationfailure", "allocationfailed"}, ActivityCode: "insufficient_capacity"},
+	// GCP / karpenter-provider-gcp concrete capacity, IP, machine-type, and quota errors.
+	{Canonical: "ZONE_RESOURCE_POOL_EXHAUSTED", ActivityCode: "insufficient_capacity"},
+	{Canonical: "IP_SPACE_EXHAUSTED", ActivityCode: "insufficient_subnet_ips"},
+	{Canonical: "MACHINE_TYPE_UNSUPPORTED", ActivityCode: "launch_failed"},
+	{Canonical: "BootDiskTooSmall", ActivityCode: "launch_failed"},
+	// Unify GCE zone-operation QUOTA_EXCEEDED and synchronous quotaExceeded
+	// (plus Azure ARM QuotaExceeded) into one aggregation bucket while raw
+	// evidence preserves provider text.
+	{Canonical: "QuotaExceeded", Aliases: []string{"QUOTA_EXCEEDED"}, Needles: []string{"quota_exceeded", "quotaexceeded"}, ActivityCode: "quota_exceeded"},
+	// AWS CreateFleet appends UnfulfillableCapacity alongside concrete fleet
+	// errors (e.g. MaxSpotInstanceCountExceeded) in multi-error messages, so
+	// keep it after all concrete provider error codes.
+	{Canonical: "UnfulfillableCapacity", ActivityCode: "unfulfillable_capacity"},
+}
+
+// MatchLaunchFailureReason matches a concrete provider/Karpenter launch failure
+// reason against rawReason and rawMessage in LaunchFailureReasons priority order.
+func MatchLaunchFailureReason(rawReason, rawMessage string) (LaunchFailureReason, bool) {
+	trimmedReason := strings.TrimSpace(rawReason)
+	combined := strings.ToLower(rawReason + " " + rawMessage)
+	for _, entry := range LaunchFailureReasons {
+		if entry.ExactReasonOnly {
+			if strings.EqualFold(trimmedReason, entry.Canonical) {
+				return entry, true
+			}
+			continue
+		}
+		if len(entry.Needles) == 0 {
+			if strings.Contains(combined, strings.ToLower(entry.Canonical)) {
+				return entry, true
+			}
+			continue
+		}
+		for _, needle := range entry.Needles {
+			if strings.Contains(combined, needle) {
+				return entry, true
+			}
+		}
+	}
+	return LaunchFailureReason{}, false
+}
+
 // nodeClaimFailureReasons are condition reasons that mark a lifecycle stage as
 // failed rather than in progress. Karpenter keeps a failing stage at
 // status=Unknown (e.g. Launched=Unknown/LaunchFailed) and reserves
 // status=False for hard invariant failures (Registered=False/MultipleNodesFound),
 // so status alone cannot distinguish "still working on it" from "broken".
-var nodeClaimFailureReasons = map[string]bool{
-	"LaunchFailed":              true,
-	"CreateError":               true,
-	"InsufficientCapacityError": true,
-	"NodeClassNotReady":         true,
-	"MultipleNodesFound":        true,
-	"UnregisteredTaintMissing":  true,
-	// Cloud providers write their error mapping verbatim into
-	// Launched=Unknown — the AWS provider's vocabulary carries no
-	// fail/error substring for most of them. This mirrors the full set the
-	// AWS provider's ToReasonMessage can return; the ones it produces that DO
-	// carry the substring (SpotSLRCreationFailed, AMIAuthorizationFailure,
-	// InternalError, LaunchFailed) are matched either way.
-	"Unauthorized":                      true,
-	"LaunchTemplateNotFound":            true,
-	"SecurityGroupSubnetVPCMismatch":    true,
-	"InstanceProfileNameInvalid":        true,
-	"RequestLimitExceeded":              true,
-	"VCPULimitExceeded":                 true,
-	"InsufficientInstanceCapacity":      true,
-	"InsufficientFreeAddressesInSubnet": true,
-	"InvalidAMIID":                      true,
-	"AMINotFound":                       true,
-	"FreeTierIneligible":                true,
-	"FleetQuotaExceeded":                true,
-	"AccountPendingVerification":        true,
-	"SpotQuotaExceeded":                 true,
-}
+var nodeClaimFailureReasons = func() map[string]bool {
+	reasons := map[string]bool{
+		"LaunchFailed":              true,
+		"CreateError":               true,
+		"InsufficientCapacityError": true,
+		"MultipleNodesFound":        true,
+		"UnregisteredTaintMissing":  true,
+	}
+	for _, entry := range LaunchFailureReasons {
+		if entry.ExcludeFromLifecycle {
+			continue
+		}
+		reasons[entry.Canonical] = true
+		for _, alias := range entry.Aliases {
+			reasons[alias] = true
+		}
+	}
+	return reasons
+}()
 
 // IsFailedLifecycleCondition reports whether a NodeClaim lifecycle condition
 // (Launched/Registered/Initialized/Ready) records a failed stage. False always

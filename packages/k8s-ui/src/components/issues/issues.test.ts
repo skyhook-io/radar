@@ -80,6 +80,10 @@ describe('compareIssues', () => {
 })
 
 describe('category/group label fallbacks', () => {
+  it('covers both missing Secret and missing key failures in the credential Issue title', () => {
+    expect(issueTitle({ category: 'agent_configuration', reason: 'KagentAPIKeySecretMissing' })).toBe('API key Secret or key missing')
+  })
+
   it('returns the mapped label, else humanizes (server-added category needs no frontend deploy)', () => {
     expect(categoryLabel('crashloop')).toBe('Crash loop')
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')
@@ -456,6 +460,23 @@ describe('issueTiming', () => {
     })
     expect(`${display?.chip} ${display?.meta} ${display?.tooltip}`).not.toContain('2h')
     expect(`${display?.chip} ${display?.meta} ${display?.tooltip}`).not.toMatch(/baseline|safe|ignore/i)
+  })
+
+  it('names when the monitor reported a node fault instead of a bare after-healthy chip', () => {
+    const display = issueTiming(mk({
+      category: 'node_fault',
+      kind: 'Node',
+      reason: 'GpuXidError',
+      issue_timing: 'started_after_resource_was_healthy',
+      issue_timing_basis: 'condition',
+    }))
+
+    expect(display).toMatchObject({
+      kind: 'regression',
+      chip: 'fault reported',
+      meta: 'fault reported well after the node was registered',
+      tooltip: 'The health monitor has reported this condition as a fault since this time.',
+    })
   })
 
   it('presents owner-condition timing as workload-level rather than cause-specific', () => {

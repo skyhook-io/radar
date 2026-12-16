@@ -82,7 +82,7 @@ func detectNetworkPolicyDenyAllIngress(cache *ResourceCache, namespace string, p
 	}
 	sort.Strings(namespaces)
 
-	otherPolicies := newOtherPolicyView()
+	otherPolicies := newOtherPolicyView(cache.connection())
 	window := sync.OnceValue(func() isolationWindow { return networkPolicyWatchWindow(cache) })
 	var out []Detection
 	for _, ns := range namespaces {
@@ -158,13 +158,13 @@ type calicoMatcherKey struct {
 	namespaceLabels bool
 }
 
-func newOtherPolicyView() *otherPolicyView {
-	discovery := GetResourceDiscovery()
+func newOtherPolicyView(conn *Connection) *otherPolicyView {
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil
 	}
 	view := &otherPolicyView{discovery: discovery}
-	if dynamicCache := GetDynamicResourceCache(); dynamicCache != nil {
+	if dynamicCache := conn.DynamicResourceCache(); dynamicCache != nil {
 		view.lister = dynamicCache
 	}
 	return view

@@ -4,18 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/helmhistory"
+	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/topology"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,49 +36,6 @@ func TestDetectionToDashboardProblemPreservesUnknownOnset(t *testing.T) {
 	got := detectionToDashboardProblem(detection)
 	if !got.OnsetUnknown || got.Duration != "" || got.DurationSeconds != 0 || got.Age != "5m" || got.AgeSeconds != 300 {
 		t.Fatalf("dashboard problem lost unknown-onset contract: %+v", got)
-	}
-}
-
-func TestDashboardHelmSummaryFromReleasesSortsAndLimits(t *testing.T) {
-	releases := []helm.HelmRelease{
-		{Name: "healthy-a", Namespace: "apps", Chart: "svc", ChartVersion: "1.0.0", Status: "deployed", ResourceHealth: "healthy"},
-		{Name: "degraded", Namespace: "apps", Chart: "svc", ChartVersion: "1.1.0", Status: "deployed", ResourceHealth: "degraded"},
-		{Name: "failed", Namespace: "ops", Chart: "svc", ChartVersion: "2.0.0", Status: "failed"},
-		{Name: "pending", Namespace: "ops", Chart: "svc", ChartVersion: "2.1.0", Status: "pending-upgrade"},
-		{Name: "unhealthy", Namespace: "apps", Chart: "svc", ChartVersion: "1.2.0", Status: "deployed", ResourceHealth: "unhealthy"},
-		{Name: "rolled-back", Namespace: "apps", Chart: "svc", ChartVersion: "1.3.0", Status: "deployed", ResourceHealth: "healthy", LastOperation: &helm.HelmOperation{Kind: helmhistory.KindUpgradeRolledBack}},
-		{Name: "healthy-b", Namespace: "ops", Chart: "svc", ChartVersion: "3.0.0", Status: "deployed", ResourceHealth: "healthy"},
-		{Name: "healthy-c", Namespace: "ops", Chart: "svc", ChartVersion: "4.0.0", Status: "deployed", ResourceHealth: "healthy"},
-	}
-
-	got := dashboardHelmSummaryFromReleases(releases)
-	if got.Total != len(releases) {
-		t.Fatalf("Total = %d, want %d", got.Total, len(releases))
-	}
-	if got.Restricted {
-		t.Fatal("Restricted = true, want false for a readable merged release list")
-	}
-	if len(got.Releases) != 6 {
-		t.Fatalf("len(Releases) = %d, want 6", len(got.Releases))
-	}
-	wantNames := []string{"failed", "pending", "rolled-back", "unhealthy", "degraded", "healthy-a"}
-	for i, want := range wantNames {
-		if got.Releases[i].Name != want {
-			t.Fatalf("Releases[%d].Name = %q, want %q", i, got.Releases[i].Name, want)
-		}
-	}
-}
-
-func TestDashboardHelmSummaryFromReleasesEmptyReadableList(t *testing.T) {
-	got := dashboardHelmSummaryFromReleases(nil)
-	if got.Total != 0 {
-		t.Fatalf("Total = %d, want 0", got.Total)
-	}
-	if got.Restricted {
-		t.Fatal("Restricted = true, want false for an empty readable release list")
-	}
-	if len(got.Releases) != 0 {
-		t.Fatalf("len(Releases) = %d, want 0", len(got.Releases))
 	}
 }
 
@@ -213,7 +172,7 @@ func TestDashboardCalicoCoverageUsesNamespaceAwareReadsAndCalicoFallback(t *test
 		perms.SetCanI("list", tuple.group, tuple.resource, tuple.namespace, true)
 	}
 	perms.SetCanI("list", legacyNetworkPolicy.Group, legacyNetworkPolicy.Resource, "ns-c", false)
-	server.permCache.Set("alice", nil, perms)
+	server.seedUserPerms("alice", nil, perms)
 	authenticated := requestWithUser("GET", "/", &auth.User{Username: "alice"})
 	filtered := server.getDashboardNetworkPolicyCoverage(authenticated, cache, []string{"ns-a", "ns-b", "ns-c"})
 	if filtered == nil {
@@ -224,6 +183,12 @@ func TestDashboardCalicoCoverageUsesNamespaceAwareReadsAndCalicoFallback(t *test
 	}
 	if filtered.TotalWorkloads != 3 || filtered.CoveredWorkloads != 2 || filtered.CoveredWorkloadsIfStaged != 3 {
 		t.Fatalf("filtered coverage = %+v, want denied legacy policy excluded from coverage", filtered)
+	}
+	// Kinds come only from policies the caller could read.
+	for _, kind := range filtered.PolicyKinds {
+		if kind.Group == legacyNetworkPolicy.Group {
+			t.Fatalf("PolicyKinds = %+v names the denied legacy API", filtered.PolicyKinds)
+		}
 	}
 }
 
@@ -363,6 +328,10 @@ func TestDashboardStagedIgnoreLeavesCoverageAlone(t *testing.T) {
 	}
 	if got.CoveredWorkloads != 1 || got.CoveredWorkloadsIfStaged != 1 {
 		t.Fatalf("coverage = %d/%d covered/projected, want 1/1 — an ignored staged policy removes nothing", got.CoveredWorkloads, got.CoveredWorkloadsIfStaged)
+	}
+	wantKinds := []DashboardPolicyKind{{Kind: "NetworkPolicy", Group: "projectcalico.org"}, {Kind: "StagedNetworkPolicy", Group: "projectcalico.org"}}
+	if !slices.Equal(got.PolicyKinds, wantKinds) {
+		t.Fatalf("PolicyKinds = %+v, want %+v", got.PolicyKinds, wantKinds)
 	}
 }
 
@@ -508,5 +477,116 @@ func TestDashboardCoverageUnknownUntilPolicyInformerSyncs(t *testing.T) {
 	got := (&Server{}).getDashboardNetworkPolicyCoverage(requestWithUser("GET", "/", nil), cache, nil)
 	if got == nil || got.TotalPolicies != 1 || got.CoveredWorkloads != 1 {
 		t.Fatalf("coverage after sync = %+v, want 1 policy covering 1 workload", got)
+	}
+}
+
+func TestDashboardNetworkPolicyCoverageSkipsIgnoredNamespaces(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	policy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-default", Namespace: "shop"},
+		Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}},
+	}
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: kubernetesfake.NewSimpleClientset(
+			policy,
+			dashboardTestDeployment("shop", "web", "web"),
+			dashboardTestDeployment("kube-system", "coredns", "coredns"),
+			dashboardTestDeployment("calico-system", "calico-kube-controllers", "calico"),
+			dashboardTestDeployment("tigera-operator", "tigera-operator", "tigera"),
+		),
+		ResourceTypes: map[string]bool{k8score.Deployments: true, k8score.NetworkPolicies: true},
+		DeferredTypes: map[string]bool{},
+		SyncTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+	cache := &k8s.ResourceCache{ResourceCache: core}
+
+	coverage := func() *DashboardNetworkPolicyCoverage {
+		t.Helper()
+		got := (&Server{}).getDashboardNetworkPolicyCoverage(requestWithUser("GET", "/", nil), cache, nil)
+		if got == nil {
+			t.Fatal("coverage is nil")
+		}
+		return got
+	}
+
+	// The default list ignores kube-system and *-system.
+	if got := coverage(); got.TotalWorkloads != 2 || got.CoveredWorkloads != 1 || got.IgnoredNamespaceWorkloads != 2 {
+		t.Fatalf("default settings: coverage = %+v, want shop and tigera-operator counted, shop covered, 2 ignored", got)
+	}
+
+	if _, err := settings.Update(func(s *settings.Settings) {
+		s.Audit = &settings.AuditConfig{IgnoredNamespaces: []string{"kube-system", "*-system", "tigera-*"}, DisabledChecks: []string{}}
+	}); err != nil {
+		t.Fatalf("settings.Update: %v", err)
+	}
+	if got := coverage(); got.TotalWorkloads != 1 || got.CoveredWorkloads != 1 {
+		t.Fatalf("custom ignore list: coverage = %+v, want only shop counted", got)
+	}
+
+	if _, err := settings.Update(func(s *settings.Settings) {
+		s.Audit = &settings.AuditConfig{IgnoredNamespaces: []string{}, DisabledChecks: []string{}}
+	}); err != nil {
+		t.Fatalf("settings.Update: %v", err)
+	}
+	if got := coverage(); got.TotalWorkloads != 4 || got.CoveredWorkloads != 1 {
+		t.Fatalf("empty ignore list: coverage = %+v, want every workload counted", got)
+	}
+}
+
+func TestDashboardNetworkPolicyCoverageSkipsHostNetworkWorkloads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	nodeExporter := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-exporter", Namespace: "monitoring"},
+		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "node-exporter"}},
+			Spec:       corev1.PodSpec{HostNetwork: true},
+		}},
+	}
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: kubernetesfake.NewSimpleClientset(
+			nodeExporter,
+			dashboardTestDeployment("monitoring", "grafana", "grafana"),
+		),
+		ResourceTypes: map[string]bool{k8score.Deployments: true, k8score.DaemonSets: true, k8score.NetworkPolicies: true},
+		DeferredTypes: map[string]bool{},
+		SyncTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+	cache := &k8s.ResourceCache{ResourceCache: core}
+
+	got := (&Server{}).getDashboardNetworkPolicyCoverage(requestWithUser("GET", "/", nil), cache, nil)
+	if got == nil {
+		t.Fatal("coverage is nil")
+	}
+	if got.TotalWorkloads != 1 || got.CoveredWorkloads != 0 || got.HostNetworkWorkloads != 1 || got.IgnoredNamespaceWorkloads != 0 {
+		t.Fatalf("coverage = %+v, want only grafana counted and node-exporter reported as host network", got)
+	}
+}
+
+// A listed Calico item may carry no apiVersion, so the group a kind is named
+// under is the one it was read from.
+func TestDashboardPolicyKindsUseTheGroupThePolicyWasReadFrom(t *testing.T) {
+	bare := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "allow", "namespace": "ns-a"}}}
+	got := dashboardPolicyKinds(
+		[]npSelector{{namespace: "ns-a", name: "core"}, {namespace: "ns-a", name: "cilium", cilium: true}},
+		[]dashboardCalicoPolicy{
+			{policy: bare, definition: topology.CalicoPolicyKind{Kind: "NetworkPolicy"}, group: "projectcalico.org"},
+			{policy: bare, definition: topology.CalicoPolicyKind{Kind: "NetworkPolicy"}, group: "projectcalico.org"},
+		},
+	)
+	want := []DashboardPolicyKind{
+		{Kind: "CiliumNetworkPolicy", Group: "cilium.io"},
+		{Kind: "NetworkPolicy", Group: "networking.k8s.io"},
+		{Kind: "NetworkPolicy", Group: "projectcalico.org"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PolicyKinds = %+v, want %+v", got, want)
 	}
 }

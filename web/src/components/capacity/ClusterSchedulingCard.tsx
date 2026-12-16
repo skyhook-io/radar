@@ -10,7 +10,12 @@ import {
   parseQuantityToNumber,
 } from "@skyhook-io/k8s-ui/utils/format";
 import { LinkButton, SectionCard, formatQuantity, quantityResourceRank, resourceLabel } from "./shared";
-import { CertaintyGlyph, certaintyGlyph, certaintyValueLabel } from "@skyhook-io/k8s-ui";
+import {
+  CertaintyGlyph,
+  Disclosure,
+  certaintyGlyph,
+  certaintyValueLabel,
+} from "@skyhook-io/k8s-ui";
 
 // Karpenter scheduling capacity — the fleet-level "how full is Karpenter, and
 // how much is knocking at the door" bar. Karpenter-pooled nodes only: on mixed
@@ -241,7 +246,7 @@ export function deriveSchedulingRows(
   return rows;
 }
 
-const VISIBLE_ROW_LIMIT = 3;
+const VISIBLE_ROW_LIMIT = 5;
 
 // The bar has one explicit scope. Cluster scope draws scheduled requests vs
 // allocatable across EVERY observed node (all managers); Karpenter scope keeps
@@ -290,8 +295,17 @@ export function ClusterSchedulingCard({
   const [expanded, setExpanded] = useState(false);
   if (!scheduling) return null;
   const copy = SCOPE_COPY[scope];
-  const visible = expanded ? rows : rows.slice(0, VISIBLE_ROW_LIMIT);
-  const hidden = rows.length - visible.length;
+  // Always show the top VISIBLE_ROW_LIMIT rows, plus any lower-ranked row with
+  // active pending demand (never hide the card's headline signal). Never fold
+  // for a single orphan row ("+1 more resource" takes as much space as the row
+  // itself); only fold when at least 2 non-pending rows remain past the limit.
+  const overflowCandidates = rows
+    .slice(VISIBLE_ROW_LIMIT)
+    .filter((row) => !(row.pending !== null && (quantityToNumber(row.resource, row.pending) ?? 0) > 0));
+  const collapsible = overflowCandidates.length >= 2;
+  const overflowSet = collapsible ? new Set(overflowCandidates.map((r) => r.resource)) : undefined;
+  const primaryRows = overflowSet ? rows.filter((row) => !overflowSet.has(row.resource)) : rows;
+  const overflowRows = collapsible ? overflowCandidates : [];
   // The hatch legend swatch describes a drawn sub-band; under non-exact
   // certainty the negative-priority value is a text annotation instead, which is
   // self-describing, so the swatch would describe nothing.
@@ -319,16 +333,26 @@ export function ClusterSchedulingCard({
       actions={<LinkButton onClick={onExplain}>How to read →</LinkButton>}
       bodyClassName="flex flex-col gap-3 px-4 py-3"
     >
-      {visible.map((row) => (
+      {primaryRows.map((row) => (
         <SchedulingBarRowView key={row.resource} row={row} />
       ))}
-      {hidden > 0 && (
-        <LinkButton onClick={() => setExpanded(true)}>
-          +{hidden} more {hidden === 1 ? "resource" : "resources"} ▾
-        </LinkButton>
-      )}
-      {expanded && rows.length > VISIBLE_ROW_LIMIT && (
-        <LinkButton onClick={() => setExpanded(false)}>Show less ▴</LinkButton>
+      {collapsible && (
+        <Disclosure
+          open={expanded}
+          onOpenChange={setExpanded}
+          summary={
+            expanded
+              ? `Hide ${overflowRows.length} resources`
+              : `+${overflowRows.length} more resources`
+          }
+          summaryClassName="!w-fit gap-1 text-xs font-medium text-accent-text hover:underline"
+        >
+          <div className="flex flex-col gap-3 pt-3">
+            {overflowRows.map((row) => (
+              <SchedulingBarRowView key={row.resource} row={row} />
+            ))}
+          </div>
+        </Disclosure>
       )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-theme-border-subtle pt-2 text-[11px] text-theme-text-tertiary">
         <span className="flex items-center gap-1.5">

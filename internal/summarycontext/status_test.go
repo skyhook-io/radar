@@ -82,7 +82,7 @@ func TestIssueCountsRetainKueueInventoryCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
-	idx := BuildIssueIndex(issues.NewCacheProvider(), issues.Filters{Namespaces: []string{"team"}})
+	idx := BuildIssueIndex(issues.NewCacheProviderFor(k8s.Current()), issues.Filters{Namespaces: []string{"team"}})
 	if len(idx.unchecked) == 0 {
 		t.Fatal("compose dropped unavailable inventories")
 	}
