@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
+import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
 
 export interface ReleaseHighlight {
@@ -48,6 +48,78 @@ export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 // major release must have its own entry: scripts/check-whats-new.sh refuses to
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: 'v1.24.0',
+    highlights: [
+      {
+        id: 'home-capacity-and-health',
+        icon: LayoutDashboard,
+        title: 'A new Home: capacity, workloads and issues at a glance',
+        description: 'Home puts node-pool capacity and workload health on top, with open issues beside them. A failing or degraded Pod count opens exactly those Pods.',
+        leadDescription: "Home now starts with the cluster itself: each node pool's CPU and memory requested and in use, and workload health, whose problem counts open the matching list. Open issues run down the left, and the integrations' cards sit in sections on the right. A card gives an all-clear only when what Radar read supports it; otherwise it says what it couldn't read. Without access to Nodes, Home sums what the Pods in your namespaces request.",
+        importance: 8,
+      },
+      {
+        id: 'gpus-workspace',
+        icon: Cpu,
+        title: 'See who holds your GPUs and how busy they are',
+        description: 'A new GPUs workspace shows which workloads hold GPUs and which Pods wait. With DCGM Exporter in Prometheus, Nodes and workloads show GPU activity.',
+        importance: 8,
+      },
+      {
+        id: 'gitops-activity-and-promote',
+        icon: GitBranch,
+        title: 'See GitOps work in flight and promote a waiting Rollout',
+        description: 'The GitOps tree and Topology show syncs, reconciles and rollouts under way, and approval waits. Promote a waiting Argo Rollout from its card.',
+        importance: 6,
+        path: '/gitops',
+        cta: 'Open GitOps',
+      },
+      {
+        id: 'scheduling-diagnosis',
+        icon: Layers,
+        title: 'Capacity explains why Pods and Kueue Workloads wait',
+        description: 'Capacity shows Workloads awaiting Kueue admission. Issues and MCP name Karpenter launch failures, unusable pinned NodePools and the blocking taint.',
+        importance: 6,
+        path: '/capacity',
+        cta: 'Open Capacity',
+      },
+      {
+        id: 'lighter-on-large-clusters',
+        icon: Zap,
+        title: 'Lighter on large clusters',
+        description: 'Cached Pods take 38% less heap and Events 41% less, report and timeline memory shrinks, and Home loads 78% less JavaScript at startup.',
+        importance: 6,
+      },
+      {
+        id: 'hardware-fault-issues',
+        icon: ShieldAlert,
+        title: 'Issues for GPU and node hardware faults',
+        description: 'Issues report faults from NVSentinel, the EKS and AKS node monitors and node-problem-detector, and Pod devices the kubelet marks Unhealthy.',
+        importance: 5,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'remote-cluster-mode',
+        icon: Network,
+        title: 'Run Radar in one cluster and read another',
+        description: "Point a Radar Pod at another cluster with a kubeconfig Secret. The Helm chart can install just Radar's access rules in the target cluster.",
+        importance: 5,
+      },
+    ],
+    improvements: [
+      // The grid fills row by row: pair lines of similar length.
+      'Cap what Radar can do as each signed-in user with constrained impersonation (Kubernetes 1.36+)',
+      'Review StatefulSet and DaemonSet rollbacks, and stop or resume Kueue Workloads after a preview',
+      'Node pages show what scheduled Pods request: CPU, memory, storage and accelerators',
+      'Local investigations recheck the issue they started from and say whether it cleared',
+      'Namespace picks stay put when you open GitOps objects or follow links from Timeline',
+      'Restart charts count correctly over long ranges and show crowded restarts as a density strip',
+      'A failing kubeconfig sign-in plugin no longer runs dozens of times; Desktop stops retrying after three',
+      'Live Traffic suggests Grafana Beyla, and no longer waits on DNS before connecting to Hubble or Calico',
+    ],
+  },
   {
     version: 'v1.23.0',
     highlights: [
