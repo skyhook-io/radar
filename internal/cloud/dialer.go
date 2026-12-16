@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -32,6 +33,12 @@ const (
 func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
+		// url.Error quotes the whole URL, whose path or query can carry a
+		// credential when it comes from a Secret.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, fmt.Errorf("parse cloud URL: %w", err)
 	}
 	q := u.Query()

@@ -135,7 +135,7 @@ func TestEnrolledStatusPointsAtTheLog(t *testing.T) {
 	}
 	var out bytes.Buffer
 	printCloudStatus(&out, target)
-	if !strings.Contains(out.String(), "Hub: https://hub.example.com (joins with an enrollment key)") {
+	if !strings.Contains(out.String(), "Hub: hub.example.com (joins with an enrollment key)") {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }
