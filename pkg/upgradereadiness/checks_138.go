@@ -10,6 +10,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -461,7 +462,7 @@ func scanPodLevelInitContainerLimits(input *Input, index *workloadIndex) Check {
 		}
 	}
 	for _, job := range input.Jobs {
-		if job != nil && !index.jobCoveredByCronJob(job) {
+		if job != nil && !index.jobCoveredByCronJob(job) && !isFinishedJob(job) {
 			controllerSubjects = append(controllerSubjects, podSpecSubject{obj: job, resource: ResourceRef{Group: "batch", Kind: "Job", Namespace: job.Namespace, Name: job.Name}, spec: job.Spec.Template.Spec, pathPrefix: "spec.template.spec"})
 		}
 	}
@@ -526,14 +527,14 @@ func scanPodLevelInitContainerLimits(input *Input, index *workloadIndex) Check {
 	}
 
 	type groupedPodConflict struct {
-		pod      *corev1.Pod
-		conflict initContainerLimitConflict
-		injected bool
-		count    int
+		pod           *corev1.Pod
+		conflict      initContainerLimitConflict
+		templateClean bool
+		count         int
 	}
 	groupedByOwner := map[initLimitConflictKey]*groupedPodConflict{}
 	for _, pod := range input.Pods {
-		if pod == nil {
+		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
 		covered := index.podCoveredByScannedWorkload(pod)
@@ -583,14 +584,14 @@ func scanPodLevelInitContainerLimits(input *Input, index *workloadIndex) Check {
 			key := initLimitConflictKey{owner: owner, container: conflict.containerName, resource: conflict.resourceName}
 			if existing, ok := groupedByOwner[key]; ok {
 				existing.count++
-				existing.injected = existing.injected && covered
+				existing.templateClean = existing.templateClean && covered
 				if pod.Name < existing.pod.Name {
 					existing.pod = pod
 					existing.conflict = conflict
 				}
 				continue
 			}
-			groupedByOwner[key] = &groupedPodConflict{pod: pod, conflict: conflict, injected: covered, count: 1}
+			groupedByOwner[key] = &groupedPodConflict{pod: pod, conflict: conflict, templateClean: covered, count: 1}
 		}
 	}
 	for _, grouped := range groupedByOwner {
@@ -601,19 +602,21 @@ func scanPodLevelInitContainerLimits(input *Input, index *workloadIndex) Check {
 		if grouped.count > 1 {
 			detail = fmt.Sprintf("%s (observed on %d Pods)", detail, grouped.count)
 		}
+		level := LevelBlocker
 		title := fmt.Sprintf("Init container %q %s limit exceeds pod-level limit", conflict.containerName, conflict.resourceName)
 		impact := "Existing Pods can keep running. With the default Kubernetes 1.38 settings, replacement Pods recreated by the owning controller during node drains or rollouts will be rejected by API validation."
 		remediation := fmt.Sprintf("Update the owning controller's Pod template or operator resource settings so the pod-level %s limit is at least %s, or lower init container %q's %s limit to at most %s before upgrading.%s", conflict.resourceName, conflict.ctrLimit, conflict.containerName, conflict.resourceName, conflict.podLimit, optOutNote)
-		if grouped.injected {
-			title = fmt.Sprintf("Injected init container %q %s limit exceeds pod-level limit", conflict.containerName, conflict.resourceName)
-			impact = "Existing Pods can keep running. This conflict is present on admitted Pods (for example from a mutating admission webhook) even though the owning template is clean; with default Kubernetes 1.38 settings, replacement Pods will be rejected by API validation."
-			remediation = fmt.Sprintf("Update the workload's pod-level %s limit to at least %s or adjust the mutating webhook / injector so init container %q's %s limit is at most %s before upgrading.%s", conflict.resourceName, conflict.ctrLimit, conflict.containerName, conflict.resourceName, conflict.podLimit, optOutNote)
+		if grouped.templateClean {
+			level = LevelWarning
+			title = fmt.Sprintf("Init container %q %s limit exceeds pod-level limit on running Pod", conflict.containerName, conflict.resourceName)
+			impact = "Existing Pods can keep running. This conflict appears on live Pods even though the owning template is clean (for example, pre-update Pods under OnDelete or limits added at admission time); replacement Pods will only fail Kubernetes 1.38 validation if newly created Pods still receive the conflicting limit."
+			remediation = fmt.Sprintf("Check whether newly created Pods still receive init container %q's %s limit (such as from an admission mutator), or cycle older Pods if the owning template is already fixed.%s", conflict.containerName, conflict.resourceName, optOutNote)
 		}
 		finding := workloadFinding(
 			subject,
 			check,
 			title,
-			LevelBlocker,
+			level,
 			fmt.Sprintf("spec.initContainers[%d].resources.limits.%s", conflict.containerIndex, conflict.resourceName),
 			impact,
 			remediation,
@@ -637,6 +640,19 @@ func scanPodLevelInitContainerLimits(input *Input, index *workloadIndex) Check {
 		}
 	}
 	return check
+}
+
+func isFinishedJob(job *batchv1.Job) bool {
+	if job == nil {
+		return false
+	}
+	for i := range job.Status.Conditions {
+		c := &job.Status.Conditions[i]
+		if (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 type initContainerLimitConflict struct {

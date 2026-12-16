@@ -532,11 +532,87 @@ func TestPodLevelInitContainerLimits138(t *testing.T) {
 		}
 		input.Pods = append(input.Pods, injectedPod("web-rs-aaa"), injectedPod("web-rs-bbb"))
 		check := checkByID(t, scan138(t, input), "pod-level-init-container-limits")
-		if check.Status != CheckBlocked || len(check.Findings) != 1 {
-			t.Fatalf("webhook-injected check = %+v, want 1 grouped blocker", check)
+		if check.Status != CheckWarning || len(check.Findings) != 1 {
+			t.Fatalf("clean-template running Pod check = %+v, want 1 grouped warning", check)
+		}
+		if check.Findings[0].Level != LevelWarning {
+			t.Fatalf("clean-template running Pod level = %q, want warning", check.Findings[0].Level)
 		}
 		if check.Findings[0].Resource.Name != "web-rs-aaa" || !strings.Contains(check.Findings[0].Evidence.Detail, "observed on 2 Pods") {
-			t.Fatalf("grouped injected finding = %+v", check.Findings[0])
+			t.Fatalf("grouped clean-template finding = %+v", check.Findings[0])
+		}
+		if strings.Contains(strings.ToLower(check.Findings[0].Title), "injected") {
+			t.Fatalf("title should not claim webhook injection when template is clean: %q", check.Findings[0].Title)
+		}
+	})
+
+	t.Run("warns rather than blocks on OnDelete StatefulSet whose template is already fixed", func(t *testing.T) {
+		controller := true
+		input := completeInput137()
+		input.StatefulSets = []*appsv1.StatefulSet{{
+			ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "prod"},
+			Spec: appsv1.StatefulSetSpec{
+				UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
+				Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					Resources:      &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")}},
+					InitContainers: []corev1.Container{{Name: "init", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}},
+					Containers:     []corev1.Container{{Name: "db"}},
+				}},
+			},
+		}}
+		input.Pods = append(input.Pods, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "db-0",
+				Namespace:       "prod",
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db", Controller: &controller}},
+			},
+			Spec: corev1.PodSpec{
+				Resources:      &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}},
+				InitContainers: []corev1.Container{{Name: "init", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}},
+				Containers:     []corev1.Container{{Name: "db"}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+		check := checkByID(t, scan138(t, input), "pod-level-init-container-limits")
+		if check.Status != CheckWarning || len(check.Findings) != 1 || check.Findings[0].Level != LevelWarning {
+			t.Fatalf("OnDelete fixed-template check = %+v, want warning", check)
+		}
+	})
+
+	t.Run("skips finished Jobs and Pods", func(t *testing.T) {
+		conflictSpec := corev1.PodSpec{
+			Resources:      &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}},
+			InitContainers: []corev1.Container{{Name: "init", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}},
+			Containers:     []corev1.Container{{Name: "app"}},
+		}
+		input := completeInput137()
+		input.Jobs = append(input.Jobs,
+			&batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "done-job", Namespace: "batch"},
+				Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: conflictSpec}},
+				Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+			},
+			&batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "failed-job", Namespace: "batch"},
+				Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: conflictSpec}},
+				Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
+			},
+		)
+		input.Pods = append(input.Pods,
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "done-pod", Namespace: "batch"},
+				Spec:       conflictSpec,
+				Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+			},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "failed-pod", Namespace: "batch"},
+				Spec:       conflictSpec,
+				Status:     corev1.PodStatus{Phase: corev1.PodFailed},
+			},
+		)
+		check := checkByID(t, scan138(t, input), "pod-level-init-container-limits")
+		if check.Status != CheckPassed || len(check.Findings) != 0 {
+			t.Fatalf("finished Jobs/Pods check = %+v, want passed with 0 findings", check)
 		}
 	})
 
