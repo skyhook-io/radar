@@ -176,8 +176,9 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
-	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, func(group, resource string) bool {
-		return len(s.getUserNamespaces(r, []string{"kube-system"})) > 0 && s.canRead(r, group, resource, "kube-system", "list")
+	inNamespace := s.callerNamespaces(r)
+	resp.ClusterContext = provider.ClusterContextForIssues(namespaces, resp.Issues, func(group, resource, namespace string) bool {
+		return inNamespace(namespace) && s.canRead(r, group, resource, namespace, "list")
 	})
 	if !blockerView && len(namespaces) == 1 && stats.TotalMatched == len(out) && meaningfulchanges.IssueChangesQueryEligible(q.Get("kind"), q.Get("filter"), q.Get("severity")) {
 		if recentChangesReason := meaningfulchanges.IssueChangesReason(out); recentChangesReason != "" {

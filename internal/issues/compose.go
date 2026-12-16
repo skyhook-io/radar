@@ -238,6 +238,7 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = enrichDiagnosticContextAuthorized(out, flatForContext, groupedForContext, p, f.CanReadClusterScoped)
 	out = enrichAdmissionWebhookCandidates(out, p, podTemplateAccess{f.CanReadClusterScoped, f.CanReadRelated})
 	if !f.SkipPodTemplateContext {
+		out = enrichChaosMeshContext(out, flatForContext, p, chaosAccess{cluster: f.CanReadClusterScoped, related: f.CanReadRelated, evidence: f.CanReadEvidence}, f.Grouped)
 		out = enrichPodTemplateContext(out, flatForContext, p, podTemplateAccess{f.CanReadClusterScoped, f.CanReadRelated}, f.Grouped, Ref{})
 	}
 

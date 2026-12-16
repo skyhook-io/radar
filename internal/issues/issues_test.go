@@ -1989,7 +1989,7 @@ func TestClusterDNSContextRequiresTriggerSignal(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	if got := provider.ClusterContextForIssues([]string{"prod"}, nil); got != nil {
+	if got := provider.ClusterContextForIssues([]string{"prod"}, nil, nil); got != nil {
 		t.Fatalf("stored CoreDNS rules should not produce cluster context without symptoms/change evidence: %+v", got)
 	}
 }
@@ -2017,7 +2017,7 @@ func TestClusterDNSContextScansAllNamespacesForSymptoms(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	got := provider.ClusterContextForIssues(nil, nil)
+	got := provider.ClusterContextForIssues(nil, nil, nil)
 	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want namespace DNS symptom signal", got)
 	}
@@ -2060,7 +2060,7 @@ func TestClusterDNSContextNeedsAStoredRule(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	if got := provider.ClusterContextForIssues(nil, nil); got != nil {
+	if got := provider.ClusterContextForIssues(nil, nil, nil); got != nil {
 		t.Fatalf("cluster DNS context = %+v, want none without a stored rule", got.DNSConfig)
 	}
 }
@@ -2123,7 +2123,7 @@ func TestClusterDNSContextFiresOnStoredRuleAndRecentRollout(t *testing.T) {
 	}
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
-	got := provider.ClusterContextForIssues([]string{"prod"}, nil)
+	got := provider.ClusterContextForIssues([]string{"prod"}, nil, nil)
 	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Rules) != 1 || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want DNS finding with rollout signal", got)
 	}
@@ -2137,12 +2137,12 @@ func TestClusterDNSContextFiresOnStoredRuleAndRecentRollout(t *testing.T) {
 
 	// A caller that can't read kube-system CoreDNS sources must not learn its
 	// config via the cluster-context side channel.
-	if denied := provider.ClusterContextForIssues([]string{"prod"}, func(string, string) bool { return false }); denied != nil {
+	if denied := provider.ClusterContextForIssues([]string{"prod"}, nil, func(string, string, string) bool { return false }); denied != nil {
 		t.Fatalf("cluster DNS context must be suppressed when caller can't read CoreDNS: %+v", denied)
 	}
 
-	configMapOnly := provider.ClusterContextForIssues([]string{"prod"}, func(group, resource string) bool {
-		return group == "" && resource == "configmaps"
+	configMapOnly := provider.ClusterContextForIssues([]string{"prod"}, nil, func(group, resource, namespace string) bool {
+		return group == "" && resource == "configmaps" && namespace == "kube-system"
 	})
 	if configMapOnly != nil {
 		t.Fatalf("rollout-only DNS context must be suppressed without Deployment/ReplicaSet access: %+v", configMapOnly)

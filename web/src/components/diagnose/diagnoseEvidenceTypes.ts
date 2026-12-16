@@ -174,6 +174,48 @@ export interface DiagnosisDNSContext {
   coreDNSFindings?: DiagnosisLegacyCoreDNSFinding[];
 }
 
+export interface DiagnosisChaosExperiment {
+  ref: DiagnosisResourceRef;
+  chaos_kind?: string;
+  action?: string;
+  schedule?: string;
+  namespaces?: string[];
+  selector?: string;
+  duration?: string;
+  injected?: boolean;
+  scheduled_by?: DiagnosisResourceRef;
+}
+
+export interface DiagnosisChaosContext {
+  experiments: DiagnosisChaosExperiment[];
+  omitted?: number;
+  hint?: string;
+}
+
+export function activeChaosSummary(chaos: DiagnosisChaosContext): string {
+  const total = chaos.experiments.length + (chaos.omitted ?? 0);
+  const first = chaos.experiments[0];
+  if (total === 1 && first) {
+    const kind =
+      first.ref.kind === "Schedule" && first.chaos_kind
+        ? `${first.ref.kind} (${first.chaos_kind})`
+        : first.ref.kind;
+    const name = first.ref.namespace
+      ? `${first.ref.namespace}/${first.ref.name}`
+      : first.ref.name;
+    return [
+      `${kind} ${name}`,
+      first.action,
+      first.injected ? "injected" : undefined,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+  }
+  const injectedCount = chaos.experiments.filter((exp) => exp.injected).length;
+  const base = `${total} active chaos experiment${total === 1 ? "" : "s"}`;
+  return injectedCount > 0 ? `${base} · ${injectedCount} injected` : base;
+}
+
 // The configuration facts Radar sends as DNS signals. Each names a resource, so
 // its text is never searched for failure words: a workload can be called
 // "errors-api".

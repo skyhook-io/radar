@@ -90,6 +90,109 @@ export function DNSBody({ data }: { data: EvidenceDataOf<"dns"> }) {
   );
 }
 
+export function ChaosBody({ data }: { data: EvidenceDataOf<"chaos"> }) {
+  const { onOpenResource } = useContext(EvidenceNavigationContext);
+  const { experiments, omitted } = data.chaos;
+  return (
+    <div className="space-y-2">
+      {experiments.map((exp) => {
+        const group = exp.ref.group ?? "chaos-mesh.org";
+        const label = exp.ref.namespace
+          ? `${exp.ref.namespace}/${exp.ref.name}`
+          : exp.ref.name;
+        const details = [
+          exp.action,
+          exp.schedule ? `cron ${exp.schedule}` : undefined,
+          exp.duration ? `duration ${exp.duration}` : undefined,
+        ].filter((part): part is string => Boolean(part));
+        const targetScope = [
+          exp.namespaces?.length
+            ? `namespaces=${exp.namespaces.join(",")}`
+            : undefined,
+          exp.selector,
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(" · ");
+        return (
+          <div
+            key={`${exp.ref.kind}-${exp.ref.namespace ?? ""}-${exp.ref.name}`}
+            className="rounded-md border border-theme-border bg-theme-well/40 p-2"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone="structural" size="sm">
+                {exp.ref.kind}
+              </Badge>
+              <span className="font-mono text-xs">
+                <ResourceLink
+                  name={exp.ref.name}
+                  kind={exp.ref.kind}
+                  namespace={exp.ref.namespace}
+                  group={group}
+                  label={label}
+                  onNavigate={
+                    onOpenResource
+                      ? (target) => onOpenResource(target)
+                      : undefined
+                  }
+                />
+              </span>
+              {exp.ref.kind === "Schedule" && exp.chaos_kind ? (
+                <Badge tone="structural" size="sm">
+                  {exp.chaos_kind}
+                </Badge>
+              ) : null}
+              {exp.injected ? (
+                <Badge severity="warning" size="sm">
+                  injected
+                </Badge>
+              ) : null}
+            </div>
+            {details.length > 0 ? (
+              <p className="mt-1 text-xs leading-relaxed text-theme-text-secondary">
+                {details.join(" · ")}
+              </p>
+            ) : null}
+            {targetScope ? (
+              <p className="mt-0.5 font-mono text-xs text-theme-text-tertiary">
+                Target: {targetScope}
+              </p>
+            ) : null}
+            {exp.scheduled_by ? (
+              <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-theme-text-tertiary">
+                <span>Scheduled by</span>
+                <span className="font-mono">
+                  <ResourceLink
+                    name={exp.scheduled_by.name}
+                    kind={exp.scheduled_by.kind}
+                    namespace={exp.scheduled_by.namespace}
+                    group={exp.scheduled_by.group ?? "chaos-mesh.org"}
+                    label={
+                      exp.scheduled_by.namespace
+                        ? `${exp.scheduled_by.namespace}/${exp.scheduled_by.name}`
+                        : exp.scheduled_by.name
+                    }
+                    onNavigate={
+                      onOpenResource
+                        ? (target) => onOpenResource(target)
+                        : undefined
+                    }
+                  />
+                </span>
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
+      {(omitted ?? 0) > 0 ? (
+        <p className="text-xs text-theme-text-tertiary">
+          {omitted} more {omitted === 1 ? "experiment is" : "experiments are"}{" "}
+          not shown.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function NetworkBody({ data }: { data: EvidenceDataOf<"network"> }) {
   const { network } = data;
   const stats = [

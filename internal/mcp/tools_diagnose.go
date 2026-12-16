@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -126,7 +127,10 @@ type diagnoseResponse struct {
 	// symptoms or has non-default DNS settings. It includes cluster DNS facts
 	// without adding one kube-system issue to every namespaced issue list.
 	DNSContext *diagnoseDNSContext `json:"dnsContext,omitempty"`
-	Pods       int                 `json:"pods"`
+	// ActiveChaos is attached when active, caller-readable Chaos Mesh
+	// experiments target this workload or its pods.
+	ActiveChaos *issuesapi.ClusterChaosContext `json:"activeChaos,omitempty"`
+	Pods        int                            `json:"pods"`
 	// PodNames lists the pods the diagnosed workload controls now, by
 	// ownership, sorted and cut to the first diagnoseMetricsMaxPods with
 	// PodNamesTruncated set when more exist. They are the exact set an agent
@@ -612,6 +616,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)
+	resp.ActiveChaos = chaosContextForDiagnose(ctx, conn, obj, input.Namespace, pods)
 	resp.Warnings = resourceContextWarnings(obj, resCtx, "")
 	if podsNotListable {
 		// Say it plainly: everything pod-derived is empty because the pods
@@ -788,6 +793,48 @@ func dnsContextForDiagnose(ctx context.Context, cache *k8s.ResourceCache, obj an
 		}
 	}
 	return out
+}
+
+func chaosContextForDiagnose(ctx context.Context, conn *k8s.Connection, obj any, namespace string, pods []*corev1.Pod) *issuesapi.ClusterChaosContext {
+	if conn == nil || !issues.HasChaosMeshCRDs(conn.Discovery()) {
+		return nil
+	}
+	p := issues.NewCacheProviderFor(conn)
+	if p == nil {
+		return nil
+	}
+	tmplLabels, tmplAnnotations, hasTemplate := workloadTemplateMetaForChaos(obj)
+	return p.ActiveChaosForWorkload(namespace, pods, tmplLabels, tmplAnnotations, hasTemplate, func(group, resource, ns string) bool {
+		return checkNamespaceAccess(ctx, ns) && canReadInNamespace(ctx, group, resource, ns, "list")
+	}, issueClusterScopedAccess(ctx))
+}
+
+func workloadTemplateMetaForChaos(obj any) (map[string]string, map[string]string, bool) {
+	switch o := obj.(type) {
+	case *corev1.Pod:
+		return o.Labels, o.Annotations, true
+	case *appsv1.Deployment:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.StatefulSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.DaemonSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.ReplicaSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.Job:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.CronJob:
+		return o.Spec.JobTemplate.Spec.Template.Labels, o.Spec.JobTemplate.Spec.Template.Annotations, true
+	case *unstructured.Unstructured:
+		if _, found, _ := unstructured.NestedMap(o.Object, "spec", "template"); !found {
+			return nil, nil, false
+		}
+		lbls, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "labels")
+		anns, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "annotations")
+		return lbls, anns, true
+	default:
+		return nil, nil, false
+	}
 }
 
 // The failure signals say "failures", the word Radar's UI reads as a failed

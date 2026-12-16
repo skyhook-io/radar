@@ -8,6 +8,7 @@ import {
   type DiagnosisPodLogEntry,
   type DiagnosisResourceRef,
   type DiagnosisStartupBlocker,
+  activeChaosSummary,
   diagnosisSeverityTone,
   dnsSignalReportsFailure,
   coreDNSRulesSummary,
@@ -30,6 +31,7 @@ import {
   scopeFromArgs,
 } from "../observations";
 import {
+  chaosContext,
   crashCause,
   diagnosisChangeContext,
   event,
@@ -859,6 +861,28 @@ export function adaptDiagnose(
     }
   } else if (value.dnsContext !== undefined) {
     invalidPayload(builder, source, "DNS context");
+  }
+
+  if (value.activeChaos !== undefined) {
+    const chaos = chaosContext(value.activeChaos);
+    if (!chaos) {
+      invalidPayload(builder, source, "Chaos context");
+    } else if (chaos.experiments.length > 0) {
+      const hasInjected = chaos.experiments.some((exp) => exp.injected);
+      builder.observe(`chaos:${scopeFromArgs(source)}`, "chaos", source, {
+        tier: evidenceTierForRelevance(
+          hasInjected ? "supporting" : "context",
+          relatedRelevance,
+        ),
+        relevance: relatedRelevance,
+        tone: hasInjected ? "warning" : "info",
+        title: hasInjected
+          ? "Active chaos injection"
+          : "Active chaos experiments",
+        summary: activeChaosSummary(chaos),
+        data: { type: "chaos", chaos },
+      });
+    }
   }
 }
 /**

@@ -163,6 +163,159 @@ describe("semantic diagnose evidence projection", () => {
     expect(tones).toEqual(["warning", "info"]);
   });
 
+  it("projects activeChaos from diagnose with supporting/warning when injected and context/info when schedule-only", () => {
+    const injectedResult = project([
+      tool("diagnose-chaos-injected", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        activeChaos: {
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              action: "loss (50%)",
+              namespaces: ["shop"],
+              selector: "app=api",
+              duration: "30m",
+              injected: true,
+              scheduled_by: {
+                group: "chaos-mesh.org",
+                kind: "Schedule",
+                namespace: "chaos-ops",
+                name: "nightly-loss",
+              },
+            },
+          ],
+          omitted: 1,
+        },
+      }),
+    ]);
+    const injectedGroup = groupsOf(injectedResult.groups, "chaos");
+    expect(injectedGroup).toHaveLength(1);
+    expect(injectedGroup[0].latest).toMatchObject({
+      tier: "supporting",
+      relevance: "producer-related",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "2 active chaos experiments · 1 injected",
+      data: {
+        type: "chaos",
+        chaos: {
+          omitted: 1,
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              action: "loss (50%)",
+              injected: true,
+            },
+          ],
+        },
+      },
+    });
+
+    const scheduleResult = project([
+      tool("diagnose-chaos-schedule", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        activeChaos: {
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "Schedule",
+                namespace: "chaos-ops",
+                name: "nightly-kill",
+              },
+              chaos_kind: "PodChaos",
+              action: "pod-kill",
+              schedule: "@every 10m",
+              namespaces: ["shop"],
+              selector: "app=api",
+            },
+          ],
+        },
+      }),
+    ]);
+    expect(groupsOf(scheduleResult.groups, "chaos")[0].latest).toMatchObject({
+      tier: "context",
+      relevance: "producer-related",
+      tone: "info",
+      title: "Active chaos experiments",
+      summary: "Schedule (PodChaos) chaos-ops/nightly-kill · pod-kill",
+    });
+  });
+
+  it("projects cluster_context.active_chaos from issues and flags malformed chaos payloads", () => {
+    const result = project([
+      tool("issues-chaos", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: {
+          active_chaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: "StressChaos",
+                  namespace: "shop",
+                  name: "cpu-burn",
+                },
+                action: "cpu (2 workers, 80%)",
+                injected: true,
+              },
+            ],
+          },
+        },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+      tier: "context",
+      relevance: "broader",
+      tone: "warning",
+      title: "Active chaos experiments",
+      summary: "StressChaos shop/cpu-burn · cpu (2 workers, 80%) · injected",
+    });
+
+    const malformed = project([
+      tool("diagnose-chaos-bad", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        activeChaos: { experiments: [{ ref: { kind: "PodChaos" } }] },
+      }),
+      tool("issues-chaos-bad", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: { active_chaos: "not-an-object" },
+      }),
+    ]);
+    expect(groupsOf(malformed.groups, "chaos")).toHaveLength(0);
+    const chaosLimits = malformed.limitations.filter(
+      (item) => item.source === "Chaos context",
+    );
+    expect(chaosLimits).toHaveLength(1);
+    expect(chaosLimits[0].sources.map((s) => s.stepId)).toEqual([
+      "diagnose-chaos-bad",
+      "issues-chaos-bad",
+    ]);
+  });
+
   it("promotes only classified smoking guns and audits every partiality signal", () => {
     const result = project([
       tool("diagnose-1", "diagnose", {

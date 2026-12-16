@@ -437,8 +437,32 @@ type CreatedObjects struct {
 
 // ClusterContext is cluster-wide context attached to an issues response.
 // DNSConfig holds the CoreDNS rules and the DNS signals that make them relevant.
+// ActiveChaos lists active Chaos Mesh experiments targeting the queried scope.
 type ClusterContext struct {
-	DNSConfig *ClusterDNSContext `json:"dns_config,omitempty"`
+	DNSConfig   *ClusterDNSContext   `json:"dns_config,omitempty"`
+	ActiveChaos *ClusterChaosContext `json:"active_chaos,omitempty"`
+}
+
+// ClusterChaosContext lists active Chaos Mesh experiments targeting the
+// queried scope, including cross-namespace experiments the caller can read.
+type ClusterChaosContext struct {
+	Experiments []ChaosExperimentSummary `json:"experiments"`
+	Omitted     int                      `json:"omitted,omitempty"`
+	Hint        string                   `json:"hint,omitempty"`
+}
+
+// ChaosExperimentSummary describes one active Chaos Mesh experiment or
+// recurring Schedule targeting workloads in the queried scope.
+type ChaosExperimentSummary struct {
+	Ref         Ref      `json:"ref"`
+	ChaosKind   string   `json:"chaos_kind,omitempty"`
+	Action      string   `json:"action,omitempty"`
+	Schedule    string   `json:"schedule,omitempty"`
+	Namespaces  []string `json:"namespaces,omitempty"`
+	Selector    string   `json:"selector,omitempty"`
+	Duration    string   `json:"duration,omitempty"`
+	Injected    bool     `json:"injected,omitempty"`
+	ScheduledBy *Ref     `json:"scheduled_by,omitempty"`
 }
 
 // ClusterDNSContext is attached when DNS is already the subject: DNS failures

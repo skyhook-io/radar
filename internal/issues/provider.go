@@ -41,12 +41,14 @@ type CacheProvider struct {
 	dynamic   *k8s.DynamicResourceCache
 	discovery *k8s.ResourceDiscovery
 
-	webhookRefsOnce    sync.Once
-	webhookRefs        []k8s.AdmissionWebhookServiceReference
-	podTemplateSources podTemplateSources
-	detectScope        *k8s.DetectScope
-	schedulingNodes    func() []k8s.NodeFacts
-	schedulingNodeRead readreason.Code
+	webhookRefsOnce      sync.Once
+	webhookRefs          []k8s.AdmissionWebhookServiceReference
+	chaosExperimentsOnce sync.Once
+	chaosExperiments     []chaosExperiment
+	podTemplateSources   podTemplateSources
+	detectScope          *k8s.DetectScope
+	schedulingNodes      func() []k8s.NodeFacts
+	schedulingNodeRead   readreason.Code
 }
 
 // NewCacheProviderFor returns a Provider over conn's caches, or
@@ -476,28 +478,32 @@ func (p *CacheProvider) ChangeContextForIssue(i Issue) *issuesapi.ChangeContext 
 	return deploymentChangeContext(p.cache, i.Namespace, i.Name)
 }
 
-// ClusterContextForIssues surfaces cross-namespace cluster context (today: the
-// CoreDNS DNS hint) alongside a namespace-scoped issue query. canReadCoreDNS
-// gates kube-system disclosure by the concrete resource being read. A nil
-// predicate means no auth gate (local/no-auth), matching s.canRead /
+// ClusterContextForIssues surfaces cross-namespace cluster context (CoreDNS
+// DNS rules and active Chaos Mesh experiments) alongside an issue query.
+// canReadInNamespace gates disclosure by the concrete (group, resource, namespace)
+// read. A nil predicate means no auth gate (local/no-auth), matching s.canRead /
 // canReadInNamespace passthrough semantics.
-func (p *CacheProvider) ClusterContextForIssues(namespaces []string, canReadCoreDNS func(group, resource string) bool) *issuesapi.ClusterContext {
+func (p *CacheProvider) ClusterContextForIssues(namespaces []string, returnedIssues []Issue, canReadInNamespace func(group, resource, namespace string) bool) *issuesapi.ClusterContext {
 	access := coreDNSAccess{configMaps: true, deployments: true, replicaSets: true}
-	if canReadCoreDNS != nil {
+	if canReadInNamespace != nil {
 		access = coreDNSAccess{
-			configMaps:  canReadCoreDNS("", "configmaps"),
-			deployments: canReadCoreDNS("apps", "deployments"),
-			replicaSets: canReadCoreDNS("apps", "replicasets"),
+			configMaps:  canReadInNamespace("", "configmaps", "kube-system"),
+			deployments: canReadInNamespace("apps", "deployments", "kube-system"),
+			replicaSets: canReadInNamespace("apps", "replicasets", "kube-system"),
 		}
 	}
-	if !access.configMaps {
+	var dns *issuesapi.ClusterDNSContext
+	if access.configMaps {
+		dns = p.clusterDNSContext(namespaces, access)
+	}
+	chaos := p.clusterChaosContext(namespaces, returnedIssues, canReadInNamespace)
+	if dns == nil && chaos == nil {
 		return nil
 	}
-	dns := p.clusterDNSContext(namespaces, access)
-	if dns == nil {
-		return nil
+	return &issuesapi.ClusterContext{
+		DNSConfig:   dns,
+		ActiveChaos: chaos,
 	}
-	return &issuesapi.ClusterContext{DNSConfig: dns}
 }
 
 func (p *CacheProvider) clusterDNSContext(namespaces []string, access coreDNSAccess) *issuesapi.ClusterDNSContext {

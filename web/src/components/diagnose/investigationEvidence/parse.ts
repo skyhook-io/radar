@@ -7,6 +7,8 @@ import {
 import { type TimeSeries } from "@skyhook-io/k8s-ui/components/charts";
 import {
   type DiagnosisChangeContext,
+  type DiagnosisChaosContext,
+  type DiagnosisChaosExperiment,
   type DiagnosisCrashCause,
   type DiagnosisFilteredLogs,
   type DiagnosisPodContainerRef,
@@ -315,6 +317,97 @@ export function resourceRef(value: unknown): DiagnosisResourceRef | undefined {
     return undefined;
   }
   return candidate as unknown as DiagnosisResourceRef;
+}
+function strictResourceRef(value: unknown): DiagnosisResourceRef | undefined {
+  const ref = resourceRef(value);
+  if (!ref) return undefined;
+  if (ref.group !== undefined && typeof ref.group !== "string")
+    return undefined;
+  if (ref.namespace !== undefined && typeof ref.namespace !== "string")
+    return undefined;
+  return {
+    kind: ref.kind,
+    ...(ref.group ? { group: ref.group } : {}),
+    ...(ref.namespace ? { namespace: ref.namespace } : {}),
+    name: ref.name,
+  };
+}
+function chaosExperiment(value: unknown): DiagnosisChaosExperiment | undefined {
+  const candidate = record(value);
+  if (!candidate) return undefined;
+  const ref = strictResourceRef(candidate.ref);
+  if (!ref) return undefined;
+  for (const field of [
+    "chaos_kind",
+    "action",
+    "schedule",
+    "selector",
+    "duration",
+  ] as const) {
+    if (candidate[field] !== undefined && typeof candidate[field] !== "string")
+      return undefined;
+  }
+  const namespaces =
+    candidate.namespaces === undefined
+      ? undefined
+      : stringArray(candidate.namespaces);
+  if (candidate.namespaces !== undefined && !namespaces) return undefined;
+  if (
+    candidate.injected !== undefined &&
+    typeof candidate.injected !== "boolean"
+  ) {
+    return undefined;
+  }
+  const scheduledBy =
+    candidate.scheduled_by === undefined
+      ? undefined
+      : strictResourceRef(candidate.scheduled_by);
+  if (candidate.scheduled_by !== undefined && !scheduledBy) return undefined;
+  return {
+    ref,
+    ...(nonEmptyString(candidate.chaos_kind)
+      ? { chaos_kind: candidate.chaos_kind }
+      : {}),
+    ...(nonEmptyString(candidate.action) ? { action: candidate.action } : {}),
+    ...(nonEmptyString(candidate.schedule)
+      ? { schedule: candidate.schedule }
+      : {}),
+    ...(namespaces && namespaces.length > 0 ? { namespaces } : {}),
+    ...(nonEmptyString(candidate.selector)
+      ? { selector: candidate.selector }
+      : {}),
+    ...(nonEmptyString(candidate.duration)
+      ? { duration: candidate.duration }
+      : {}),
+    ...(candidate.injected ? { injected: true } : {}),
+    ...(scheduledBy ? { scheduled_by: scheduledBy } : {}),
+  };
+}
+export function chaosContext(
+  value: unknown,
+): DiagnosisChaosContext | undefined {
+  const candidate = record(value);
+  if (!candidate || !Array.isArray(candidate.experiments)) return undefined;
+  const experiments = candidate.experiments
+    .map(chaosExperiment)
+    .filter((item): item is DiagnosisChaosExperiment => Boolean(item));
+  if (experiments.length !== candidate.experiments.length) return undefined;
+  if (
+    candidate.omitted !== undefined &&
+    !nonNegativeInteger(candidate.omitted)
+  ) {
+    return undefined;
+  }
+  if (candidate.hint !== undefined && typeof candidate.hint !== "string") {
+    return undefined;
+  }
+  return {
+    experiments,
+    ...(typeof candidate.omitted === "number" && candidate.omitted > 0
+      ? { omitted: candidate.omitted }
+      : {}),
+    ...(nonEmptyString(candidate.hint) ? { hint: candidate.hint } : {}),
+  };
 }
 function networkRoute(value: unknown): InvestigationNetworkRoute | undefined {
   const candidate = record(value);
