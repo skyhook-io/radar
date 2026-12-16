@@ -87,6 +87,7 @@ import (
 
 // Server is the Explorer HTTP server
 type Server struct {
+	secretReveals           secretRevealLimits
 	contextSwitch           k8s.ContextSwitchTracker
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
@@ -778,6 +779,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/resources/{kind}/{namespace}/{name}/delete-access", s.handleDeleteAccess)
 			s.bindAction(r, http.MethodDelete, "/resources/{kind}/{namespace}/{name}", resourceactions.ActionResourceDelete, s.bindWrite(s.handleDeleteResource))
 			r.Get("/secrets/certificate-expiry", s.handleSecretCertExpiry)
+			s.bindAction(r, http.MethodPost, "/secrets/{namespace}/{name}/reveal", resourceactions.ActionSecretReveal, s.handleRevealSecret)
 			r.Get("/sealedsecrets/controller", s.handleSealedSecretsController)
 			r.Get("/traefik/routes", s.handleTraefikRoutes)
 			// The serving controller's public sealing certificate, from its fixed
@@ -1701,6 +1703,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		HelmSourceIdentity:           true,
 		HelmInventory:                true,
 		SecretLiveRead:               true,
+		SecretReveal:                 true,
 		ClusterScopedPlaceholder:     true,
 		KueuePendingPosition:         true,
 		RayClusterPods:               true,
@@ -3575,6 +3578,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 
 	if secret, ok := resource.(*corev1.Secret); ok {
 		response.CertificateInfo = topology.ParseSecretCertificates(secret)
+		response.Resource = withoutSecretValues(secret)
 	}
 
 	if readCache(conn) != cache {
@@ -4916,6 +4920,21 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A successful YAML update must not send other Secret keys back to the client.
+	if result.GetAPIVersion() == "v1" && result.GetKind() == "Secret" {
+		w.Header().Set("Cache-Control", "no-store")
+		if data, ok := result.Object["data"].(map[string]any); ok {
+			for key := range data {
+				data[key] = nil
+			}
+		} else {
+			delete(result.Object, "data")
+		}
+		delete(result.Object, "stringData")
+		annotations := result.GetAnnotations()
+		delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		result.SetAnnotations(annotations)
+	}
 	s.writeJSON(w, result)
 }
 

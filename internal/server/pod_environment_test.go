@@ -220,7 +220,7 @@ func TestPodEnvironmentReadOutcomeMatchesHTTPErrorClass(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := podEnvironmentReadOutcome(test.err); got != test.want {
+			if got := kubernetesReadOutcome(test.err); got != test.want {
 				t.Fatalf("outcome = %q, want %q", got, test.want)
 			}
 		})

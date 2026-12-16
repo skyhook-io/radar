@@ -82,6 +82,9 @@ func (s *Server) handleRevealPodEnvironment(w http.ResponseWriter, r *http.Reque
 	auditDetails.Container = request.Container
 	auditDetails.Variable = request.Variable
 	auditDetails.Outcome = "denied"
+	if !s.allowSecretReveal(w, r, &auditDetails) {
+		return
+	}
 	if !s.requireConnected(w) {
 		auditDetails.Outcome = "unavailable"
 		return
@@ -94,7 +97,7 @@ func (s *Server) handleRevealPodEnvironment(w http.ResponseWriter, r *http.Reque
 	}
 	pod, err := client.CoreV1().Pods(namespace).Get(r.Context(), name, metav1.GetOptions{})
 	if err != nil {
-		auditDetails.Outcome = podEnvironmentReadOutcome(err)
+		auditDetails.Outcome = kubernetesReadOutcome(err)
 		s.writePodEnvironmentGetError(w, namespace, name, "Pod", err)
 		return
 	}
@@ -386,7 +389,7 @@ func (s *Server) writePodEnvironmentGetError(w http.ResponseWriter, namespace, n
 	}
 }
 
-func podEnvironmentReadOutcome(err error) string {
+func kubernetesReadOutcome(err error) string {
 	switch {
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		return "denied"

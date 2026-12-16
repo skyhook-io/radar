@@ -13,6 +13,8 @@ import { workloadPodAwaitsScheduling } from '../capacity/podDemandGate'
 import { Gauge, Stethoscope } from 'lucide-react'
 import {
   WorkloadView as BaseWorkloadView,
+  SecretRevealProvider,
+  type RevealSecret,
   WorkloadSourceSection,
   EditableYamlView,
   FetchResult,
@@ -941,6 +943,18 @@ export function WorkloadView({
 
   // RBAC
   const canUpdateSecrets = useCanUpdateSecrets()
+  const { guard: guardSecretReveal } = useRadarFeature('secretReveal')
+  const revealSecret: RevealSecret = ({ namespace, name, uid, resourceVersion }, scope, signal) =>
+    guardSecretReveal(() => fetchJSON<Record<string, string>>(
+      `/secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/reveal`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid, resourceVersion, ...scope }),
+        cache: 'no-store',
+        signal,
+      },
+    ))
   const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
   const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
@@ -1458,7 +1472,7 @@ export function WorkloadView({
 
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
-    <>
+    <SecretRevealProvider value={revealSecret}>
       <BaseWorkloadView
         kind={apiKind}
         namespace={namespace}
@@ -1772,7 +1786,7 @@ export function WorkloadView({
         }}
       />
       {comparePicker}
-    </>
+    </SecretRevealProvider>
   )
 }
 

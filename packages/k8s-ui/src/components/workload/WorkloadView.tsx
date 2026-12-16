@@ -1315,7 +1315,8 @@ export function WorkloadView({
               data={resource}
               onCopy={(text) => copyToClipboard(text, 'yaml')}
               copied={copied === 'yaml'}
-              readOnly={readOnlyYaml || !!secretValuesWithheld}
+              readOnly={readOnlyYaml}
+              secretValuesWithheld={secretValuesWithheld}
               onSaved={handleSaved}
               onSave={onUpdateResource}
               isSaving={isUpdatingResource}
@@ -1773,7 +1774,8 @@ export function WorkloadView({
                   data={resource}
                   onCopy={(text) => copyToClipboard(text, 'yaml')}
                   copied={copied === 'yaml'}
-                  readOnly={readOnlyYaml || !!secretValuesWithheld}
+                  readOnly={readOnlyYaml}
+                  secretValuesWithheld={secretValuesWithheld}
                   onSaved={handleSaved}
                   onSave={onUpdateResource}
                   isSaving={isUpdatingResource}
