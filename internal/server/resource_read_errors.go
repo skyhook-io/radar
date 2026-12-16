@@ -31,6 +31,7 @@ var readStatus = map[readreason.Code]int{
 	readreason.RadarForbidden:             http.StatusServiceUnavailable,
 	readreason.RadarCredentialsRejected:   http.StatusServiceUnavailable,
 	readreason.RadarNamespaceNotCollected: http.StatusConflict,
+	readreason.RadarCeiling:               http.StatusForbidden,
 	readreason.KindSyncPending:            http.StatusServiceUnavailable,
 	readreason.KindSyncTimedOut:           http.StatusServiceUnavailable,
 	readreason.RadarKindNotCollected:      http.StatusServiceUnavailable,
@@ -65,6 +66,8 @@ type resourceReadFailure struct {
 	message      string
 	gaps         []resourceapi.Gap
 	count, limit int
+	// ceiling is what to grant, for a read Radar's ceiling refused.
+	ceiling *k8s.CeilingNeed
 }
 
 func (e *resourceReadFailure) Error() string { return e.message }
@@ -133,9 +136,10 @@ func (s *Server) writeReadFailure(w http.ResponseWriter, resource string, err er
 	w.WriteHeader(readStatusFor(failure.code))
 	s.writeJSON(w, struct {
 		resourceapi.ReadError
-		Count int `json:"count,omitempty"`
-		Limit int `json:"limit,omitempty"`
-	}{ReadError: body, Count: failure.count, Limit: failure.limit})
+		Count   int              `json:"count,omitempty"`
+		Limit   int              `json:"limit,omitempty"`
+		Ceiling *k8s.CeilingNeed `json:"ceiling,omitempty"`
+	}{ReadError: body, Count: failure.count, Limit: failure.limit, Ceiling: failure.ceiling})
 }
 
 // readErrorBody is the {error, error_code, coverage?} body of a failed read,

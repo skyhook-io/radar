@@ -17,6 +17,7 @@ import (
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
 	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyRouting           Family = pkgactions.FamilyRouting
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
@@ -215,6 +216,8 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
+		catalogEntry(FamilyRouting, svcTarget, "route-to-deployment"),
+
 		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),

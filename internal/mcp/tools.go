@@ -1790,13 +1790,16 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	}
 	changes := recentResult.Changes
 	var sourcesErrored []string
-	helmChanges, err := helmRecentChangesForContext(ctx, input, since)
+	helmChanges, helmUnread, err := helmRecentChangesForContext(ctx, input, since)
 	if err != nil {
 		sourcesErrored = append(sourcesErrored, "helm: "+err.Error())
 	} else {
 		// Helm rows are always readable here (filterRecentChangesRBAC); the
 		// timeline rows were filtered by query.Allow before their own cut.
 		changes = append(changes, helmChanges...)
+		if len(helmUnread) > 0 {
+			sourcesErrored = append(sourcesErrored, helmUnreadNote(helmUnread))
+		}
 	}
 	totalMatched := len(changes)
 	meaningfulchanges.RankAndCap(&changes, limit)
@@ -2220,6 +2223,8 @@ func describeNode(n *topology.Node) string {
 		desc += " (unhealthy)"
 	} else if n.Status == topology.StatusDegraded {
 		desc += " (degraded)"
+	} else if suspended, _ := n.Data["suspended"].(bool); suspended || (n.Kind == topology.KindApplication && n.Data["healthStatus"] == "Suspended") {
+		desc += " (suspended)"
 	}
 
 	// Add useful data annotations

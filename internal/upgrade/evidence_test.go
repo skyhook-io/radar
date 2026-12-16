@@ -14,6 +14,7 @@ type fakeUpgradeAuthorizer struct {
 	canList           map[string]bool
 	listDecisions     map[string]EvidenceAuthorizationDecision
 	nodeProxyDecision *EvidenceAuthorizationDecision
+	subresourceCalls  int
 	filterCalls       []string
 	filtered          []string
 	// filterUnchecked makes the per-namespace filter report a check it
@@ -30,6 +31,7 @@ func (f *fakeUpgradeAuthorizer) CanList(group, resource, namespace string) Evide
 	return EvidenceAuthorizationDecision{Allowed: f.canList[key], Authoritative: true}
 }
 func (f *fakeUpgradeAuthorizer) CanGetSubresource(group, resource, subresource string) EvidenceAuthorizationDecision {
+	f.subresourceCalls++
 	if f.nodeProxyDecision != nil {
 		return *f.nodeProxyDecision
 	}
@@ -126,4 +128,33 @@ func TestResolveCachedEvidenceNamespaces(t *testing.T) {
 			t.Fatalf("scope = %#v, want explicit empty scope", got)
 		}
 	})
+}
+
+// Constrained mode never grants nodes/proxy, so Radar asks for no kubelet
+// evidence and reports it as not collected; legacy mode asks as before.
+func TestNodeRuntimeAccess(t *testing.T) {
+	allowed := EvidenceAuthorizationDecision{Allowed: true, Authoritative: true}
+	denied := EvidenceAuthorizationDecision{Authoritative: true}
+
+	authz := &fakeUpgradeAuthorizer{nodeProxyDecision: &allowed}
+	if collect, forbidden, constrained := nodeRuntimeAccess(authz, false, true, true); collect || !forbidden || !constrained || authz.subresourceCalls != 0 {
+		t.Fatalf("constrained = (%v, %v, %v), %d checks; want no request, reported as constrained", collect, forbidden, constrained, authz.subresourceCalls)
+	}
+	if collect, forbidden, constrained := nodeRuntimeAccess(authz, false, false, true); collect || forbidden || constrained {
+		t.Fatalf("constrained without Node access = (%v, %v, %v), want nothing to report", collect, forbidden, constrained)
+	}
+
+	for _, tc := range []struct {
+		decision                EvidenceAuthorizationDecision
+		wantCollect, wantDenied bool
+	}{{allowed, true, false}, {denied, false, true}} {
+		authz := &fakeUpgradeAuthorizer{nodeProxyDecision: &tc.decision}
+		collect, forbidden, constrained := nodeRuntimeAccess(authz, false, true, false)
+		if collect != tc.wantCollect || forbidden != tc.wantDenied || constrained || authz.subresourceCalls != 1 {
+			t.Fatalf("legacy %+v = (%v, %v, %v), %d checks", tc.decision, collect, forbidden, constrained, authz.subresourceCalls)
+		}
+	}
+	if collect, forbidden, _ := nodeRuntimeAccess(&fakeUpgradeAuthorizer{}, true, true, false); collect || forbidden {
+		t.Fatal("no access must request and report nothing")
+	}
 }

@@ -39,6 +39,10 @@ type ReleaseInventory struct {
 	// Secret collection is turned off, not because the caller was refused.
 	// StorageDenied is then every namespace.
 	StorageNotCollected bool `json:"storageNotCollected,omitempty"`
+	// StorageReadNowhere means no namespace's Helm storage was read, though
+	// StorageDenied can still name the namespaces, as it does for a caller
+	// confined to a few. An empty Releases list then says nothing.
+	StorageReadNowhere bool `json:"storageReadNowhere,omitempty"`
 	// ObjectCoverage says what the object read reached. Present exactly when
 	// that read ran.
 	ObjectCoverage *resourceapi.SearchCoverage `json:"objectCoverage,omitempty"`
@@ -96,10 +100,12 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 			if req.Scope != nil {
 				access = req.Scope
 			}
-			inventory.Releases, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, req.StorageNamespaces, access)
+			scope, refused := ceilingStorageScope(ctx, req.StorageNamespaces, req.User)
+			inventory.Releases, read, denied, err = c.memo().listReleasesRecordingAccess(ctx, client, scope, access)
 			if err != nil {
 				return nil, err
 			}
+			denied = append(denied, refused...)
 			if req.StorageNamespaces == nil && len(denied) == 0 {
 				return inventory, nil
 			}
@@ -113,6 +119,7 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 	if inventory.StorageDenied == nil {
 		return inventory, nil
 	}
+	inventory.StorageReadNowhere = len(read) == 0
 	if req.Scope == nil {
 		return nil, ErrObjectsUnavailable
 	}
@@ -235,7 +242,7 @@ func unreadStorage(conn *k8s.Connection, req InventoryRequest, read, denied []st
 		// Without a user the storage scope is what Radar's own identity
 		// reaches, so only a denial or a namespace it skipped is unread.
 		if req.User == nil || req.Scope == nil {
-			return namesOrNil(UnreadStorageNamespaces(req.StorageSkipped, denied))
+			return namesOrNil(unreadStorageNamespaces(req.StorageSkipped, denied))
 		}
 		wanted = conn.AllNamespaceNames()
 		if len(wanted) == 0 {
@@ -251,9 +258,9 @@ func unreadStorage(conn *k8s.Connection, req InventoryRequest, read, denied []st
 	return namesOrNil(unread)
 }
 
-// UnreadStorageNamespaces joins namespaces a storage scope left out with ones
+// unreadStorageNamespaces joins namespaces a storage scope left out with ones
 // whose read was refused, ignoring the cluster-wide scope (""), sorted.
-func UnreadStorageNamespaces(left, refused []string) []string {
+func unreadStorageNamespaces(left, refused []string) []string {
 	out := slices.Clone(left)
 	for _, ns := range refused {
 		if ns != "" {

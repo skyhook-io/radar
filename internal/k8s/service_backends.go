@@ -454,7 +454,7 @@ func distinctApplicationsPerPort(svc *corev1.Service, workloads []*backendWorklo
 			if sp != nil && sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "" {
 				pods = nil
 				for _, pod := range w.receiving {
-					if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+					if PodDeclaresServicePort(pod, sp) {
 						pods = append(pods, pod)
 					}
 				}
@@ -526,6 +526,17 @@ func podPortContainers(pod *corev1.Pod) []*corev1.Container {
 		}
 	}
 	return out
+}
+
+// PodDeclaresServicePort checks the protocol and named or numeric target on
+// application containers and native sidecars. A declaration does not prove reachability.
+func PodDeclaresServicePort(pod *corev1.Pod, sp *corev1.ServicePort) bool {
+	for _, c := range podPortContainers(pod) {
+		if containerServesPort(c, sp) {
+			return true
+		}
+	}
+	return false
 }
 
 func containerServesPort(c *corev1.Container, sp *corev1.ServicePort) bool {
@@ -689,31 +700,9 @@ func resolvesAnyServicePort(svc *corev1.Service, pods []*corev1.Pod) bool {
 			return true
 		}
 		for _, pod := range pods {
-			if declaresNamedPort(pod, sp.TargetPort.StrVal, portProtocol(sp.Protocol)) {
+			if PodDeclaresServicePort(pod, &sp) {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func declaresNamedPort(pod *corev1.Pod, name string, proto corev1.Protocol) bool {
-	matches := func(c *corev1.Container) bool {
-		for _, cp := range c.Ports {
-			if cp.Name == name && portProtocol(cp.Protocol) == proto {
-				return true
-			}
-		}
-		return false
-	}
-	for i := range pod.Spec.Containers {
-		if matches(&pod.Spec.Containers[i]) {
-			return true
-		}
-	}
-	for i := range pod.Spec.InitContainers {
-		if isNativeSidecar(&pod.Spec.InitContainers[i]) && matches(&pod.Spec.InitContainers[i]) {
-			return true
 		}
 	}
 	return false

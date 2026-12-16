@@ -3,9 +3,12 @@ import { Play, Square } from 'lucide-react'
 import {
   RESOURCE_ACTION_IDS,
   ReviewedActionDialog,
+  Tooltip,
   useReviewedActionSession,
+  type ResourceActionAccessResponse,
   type ResourceActionClientAdapter,
 } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, isRadarAccessReason } from '@skyhook-io/k8s-ui/utils/access-reason'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess } from '../../api/resourceActions'
@@ -63,12 +66,14 @@ export function useKueueWorkloadActiveAction(
 
   const access = useQuery({
     queryKey: kueueWorkloadAccessKey(actionId, namespace, name, uid, apiBase, connectionId),
-    queryFn: async ({ signal }) => (await checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
+    queryFn: ({ signal }) => checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal }),
     enabled: queryEnabled,
     staleTime: ACCESS_STALE_MS,
     retry: false,
   })
-  const canOffer = queryEnabled && access.data === 'allowed'
+  const canOffer = queryEnabled && access.data?.access === 'allowed'
+  // Set when Radar, not the person's own permissions, refuses the action.
+  const blockedReason = queryEnabled ? radarRefusalCopy(access.data) : undefined
 
   const locator = enabled && namespace && name ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name]) : null
   const identity = locator && currentUid ? JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, currentUid]) : null
@@ -76,7 +81,7 @@ export function useKueueWorkloadActiveAction(
   const slot = stopping ? 'stop' : 'resume'
 
   const openDialog = () => {
-    if (!identity || replaced) return
+    if (!identity || replaced || blockedReason) return
     session.start({
       slot,
       identity,
@@ -100,7 +105,8 @@ export function useKueueWorkloadActiveAction(
   return {
     stopping,
     checking: queryEnabled && access.isPending,
-    access: access.data,
+    access: access.data?.access,
+    blockedReason,
     recheckAccess: () => {
       if (queryEnabled && (access.isError || Date.now() - access.dataUpdatedAt >= ACCESS_STALE_MS)) void access.refetch()
     },
@@ -112,17 +118,36 @@ export function useKueueWorkloadActiveAction(
   }
 }
 
+/** Copy for a refusal that comes from Radar; undefined when allowed or when the person's own permissions deny it. */
+export function radarRefusalCopy(answer: ResourceActionAccessResponse | undefined): string | undefined {
+  return answer?.access === 'denied' && isRadarAccessReason(answer.reasonCode) ? accessReasonCopy(answer.reasonCode) : undefined
+}
+
 export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }: {
   workload: KueueWorkloadTarget
   adapter: ResourceActionClientAdapter
   enabled?: boolean
 }) {
   const action = useKueueWorkloadActiveAction(workload, adapter, enabled)
-  if (!action.dialogOpen && !action.canOffer) return null
+  if (!action.dialogOpen && !action.canOffer && !action.blockedReason) return null
   const Icon = action.stopping ? Square : Play
+  const label = action.stopping ? 'Stop' : 'Resume'
 
   return (
     <>
+      {action.blockedReason && (
+        <Tooltip content={action.blockedReason}>
+          <button
+            type="button"
+            disabled
+            aria-label={`Can't ${label.toLowerCase()}: ${action.blockedReason}`}
+            className="btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {label}
+          </button>
+        </Tooltip>
+      )}
       {action.canOffer && (
         <button
           type="button"
@@ -132,7 +157,7 @@ export function KueueWorkloadActiveAction({ workload, adapter, enabled = true }:
           className="btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <Icon className="h-3.5 w-3.5" />
-          {action.stopping ? 'Stop' : 'Resume'}
+          {label}
         </button>
       )}
       {action.dialog}
