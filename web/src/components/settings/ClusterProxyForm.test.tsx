@@ -13,7 +13,7 @@ vi.mock('../../api/client', () => ({
   fetchSessionCounts: async () => ({ portForwards: state.portForwards }),
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ retry: state.retry }) }))
-vi.mock('../dock', () => ({ useDock: () => ({ tabs: Array.from({ length: state.terminals }, () => ({ type: 'terminal' })) }) }))
+vi.mock('../dock/DockContext', () => ({ useDock: () => ({ tabs: Array.from({ length: state.terminals }, () => ({ type: 'terminal' })) }) }))
 
 const { ClusterProxyList } = await import('./ClusterProxyForm')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

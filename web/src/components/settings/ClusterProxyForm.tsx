@@ -3,7 +3,7 @@ import { ConfirmDialog, Input, pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { fetchSessionCounts, useContexts, useSetContextProxy } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
-import { useDock } from '../dock'
+import { useDock } from '../dock/DockContext'
 import { Tooltip } from '../ui/Tooltip'
 
 /**
