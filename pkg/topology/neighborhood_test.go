@@ -84,3 +84,11 @@ func TestFindNodeByRefKnativeServiceAnySpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoNeighborhoodsFollowRuleReferences(t *testing.T) {
+	for _, kind := range []NodeKind{KindDeployment, KindPod, KindService, KindApplication, KindNetworkPolicy, KindNode, NodeKind("InternalApp")} {
+		if !edgeTypesForProfile(ProfileAuto, kind)[EdgeReferences] {
+			t.Errorf("auto profile for %s doesn't follow references", kind)
+		}
+	}
+}

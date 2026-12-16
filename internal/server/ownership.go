@@ -14,21 +14,51 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
+// OwnershipAccessOptions configures NewOwnershipAccess for both REST handlers
+// and MCP tools so both enforce the exact same namespace, exact-get, and
+// per-namespace list ownership access rules.
+type OwnershipAccessOptions struct {
+	Catalog    *ownership.Catalog
+	Namespaces []string
+	// NamespacesFailed reports that the user's allowed namespaces could not be
+	// discovered; namespaced decisions become Undecided.
+	NamespacesFailed bool
+	// ExactGet checks every kind/namespace with an exact "get" decision instead
+	// of namespace-level visibility + per-namespace "list" for sensitive kinds.
+	ExactGet bool
+	// CanRead decides whether the caller may perform verb ("get" or "list") on
+	// group/resource in namespace (empty namespace means cluster-scoped or
+	// cluster-wide). Returns (allowed, decided).
+	CanRead func(group, resource, namespace, verb string) (allowed, decided bool)
+}
+
+// NewOwnershipAccess returns an ownership.Access backed by the shared REST/MCP
+// ownership access rules.
+func NewOwnershipAccess(opts OwnershipAccessOptions) ownership.Access {
+	return &requestAccess{
+		catalog:    opts.Catalog,
+		namespaces: opts.Namespaces,
+		failed:     opts.NamespacesFailed,
+		exactGet:   opts.ExactGet,
+		canRead:    opts.CanRead,
+	}
+}
+
 // requestAccess is what one request's user may read through Related
 // Resources and the relation families: namespace
 // access for namespaced kinds, with a list check per namespace for the kinds a
 // resource read gates exactly (k8s.RequiresExactNamespaceAccess) and Calico's
 // policies in either API group, and a list check for each cluster-scoped kind. Listing what an object owns enumerates names, so
-// every check is a list check.
+// every check is a list check. When exactGet is set, every kind and namespace
+// is checked with an exact get check instead.
 type requestAccess struct {
-	s       *Server
-	r       *http.Request
 	catalog *ownership.Catalog
 	// namespaces are the user's namespaces, nil for every one; failed: they
 	// couldn't be discovered.
 	namespaces []string
 	failed     bool
 	exactGet   bool
+	canRead    func(group, resource, namespace, verb string) (allowed, decided bool)
 }
 
 // ownershipAccess is what the request's user may read; without
@@ -46,7 +76,15 @@ func (s *Server) newOwnershipAccess(r *http.Request, catalog *ownership.Catalog,
 		return ownership.Unrestricted()
 	}
 	namespaces, failed := s.getUserNamespacesWithStatus(r, nil)
-	return &requestAccess{s: s, r: r, catalog: catalog, namespaces: namespaces, failed: failed, exactGet: exactGet}
+	return NewOwnershipAccess(OwnershipAccessOptions{
+		Catalog:          catalog,
+		Namespaces:       namespaces,
+		NamespacesFailed: failed,
+		ExactGet:         exactGet,
+		CanRead: func(group, resource, namespace, verb string) (bool, bool) {
+			return s.canReadDecision(r, group, resource, namespace, verb)
+		},
+	})
 }
 
 // CanRead's checks are memoized on the user's permissions, so asking again
@@ -61,22 +99,17 @@ func (a *requestAccess) CanRead(kind resourceid.GroupKind, namespace string) own
 		return ownership.Undecided
 	case !known:
 		return ownership.Allowed
+	case namespace == "" && namespaced:
+		if a.check(kind.Group, resource, "", "get") == ownership.Allowed {
+			return ownership.Allowed
+		}
+		return ownership.Undecided
 	case namespace != "" && a.failed:
 		return ownership.Undecided
 	case namespace != "" && a.namespaces != nil && !slices.Contains(a.namespaces, namespace):
 		return ownership.Denied
 	}
-	allowed, decided := a.s.canReadDecision(a.r, kind.Group, resource, namespace, "get")
-	switch {
-	case !decided:
-		return ownership.Undecided
-	case allowed:
-		return ownership.Allowed
-	case namespaced && namespace == "":
-		return ownership.Undecided
-	default:
-		return ownership.Denied
-	}
+	return a.check(kind.Group, resource, namespace, "get")
 }
 
 func (a *requestAccess) canList(kind resourceid.GroupKind, namespace string) ownership.Decision {
@@ -93,13 +126,13 @@ func (a *requestAccess) canList(kind resourceid.GroupKind, namespace string) own
 	case namespace == "" && namespaced:
 		return a.anyNamespace(kind, resource)
 	case namespace == "":
-		return a.check(kind.Group, resource, "")
+		return a.check(kind.Group, resource, "", "list")
 	case a.failed:
 		return ownership.Undecided
 	case a.namespaces != nil && !slices.Contains(a.namespaces, namespace):
 		return ownership.Denied
 	case checkedInNamespace(kind.Group, resource):
-		return a.check(kind.Group, resource, namespace)
+		return a.check(kind.Group, resource, namespace, "list")
 	}
 	return ownership.Allowed
 }
@@ -117,7 +150,7 @@ func (a *requestAccess) anyNamespace(kind resourceid.GroupKind, resource string)
 			return ownership.Allowed
 		}
 		return ownership.Denied
-	case a.check(kind.Group, resource, "") == ownership.Allowed:
+	case a.check(kind.Group, resource, "", "list") == ownership.Allowed:
 		return ownership.Allowed
 	}
 	return ownership.Undecided
@@ -131,8 +164,11 @@ func checkedInNamespace(group, resource string) bool {
 		group == "projectcalico.org" || group == "crd.projectcalico.org"
 }
 
-func (a *requestAccess) check(group, resource, namespace string) ownership.Decision {
-	allowed, decided := a.s.canReadDecision(a.r, group, resource, namespace, "list")
+func (a *requestAccess) check(group, resource, namespace, verb string) ownership.Decision {
+	if a.canRead == nil {
+		return ownership.Undecided
+	}
+	allowed, decided := a.canRead(group, resource, namespace, verb)
 	switch {
 	case !decided:
 		return ownership.Undecided

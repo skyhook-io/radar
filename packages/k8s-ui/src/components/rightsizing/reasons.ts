@@ -2,12 +2,18 @@ import type { RightsizingRow } from '../../types/rightsizing'
 
 export function currentPodEvidenceLabel(reason?: string): string | undefined {
   if (reason === 'scaled_to_zero') return 'No current replicas'
+  if (reason === 'pod_resize_infeasible') return 'In-place resize infeasible'
+  if (reason === 'pod_resize_error') return 'In-place resize error'
+  if (reason === 'pod_resize_pending') return 'In-place resize pending'
   if (reason === 'current_replicas_unverified') return 'Current replicas unverified'
   if (reason === 'current_pod_samples_missing') return 'Current Pod samples missing'
 }
 
 const reasonText: Record<string, string> = {
   request_within_fit_range: 'Keep the current request. Radar suggests a reduction only when the demand-based target is at least 30% below the current request and the rounded recommendation is lower.',
+  pod_resize_infeasible: 'At least one live Pod has an infeasible in-place resource resize. Adjust the requested resize, check node capacity or policy, or recreate the Pod, then scan again.',
+  pod_resize_error: 'At least one live Pod encountered a runtime error while applying an in-place resource resize. Check kubelet logs and Pod events, raise the target limit if it is below current usage, or recreate the Pod, then scan again.',
+  pod_resize_pending: 'At least one live Pod has a deferred or in-progress in-place resource resize. Wait for the resize to settle, then scan again.',
   current_replicas_unverified: 'Radar could not verify every current replica. Check that the Pods are Ready and match the workload template, then scan again.',
   current_pod_samples_missing: 'No interval matched all current replicas by Pod UID. Check that cAdvisor retains Pod UIDs in its id label, or configure the Prometheus cluster scope to use workload history.',
   insufficient_history: 'At least six hours of samples are required before suggesting a request.',

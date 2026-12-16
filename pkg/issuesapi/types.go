@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -57,6 +58,7 @@ const (
 	CategoryWorkloadDegraded  Category = "workload_degraded"
 	CategoryHighRestart       Category = "high_restart"
 	CategoryPodEvicted        Category = "pod_evicted"
+	CategoryDeviceUnhealthy   Category = "device_unhealthy"
 	CategoryJobFailed         Category = "job_failed"
 	CategoryCronJobFailed     Category = "cronjob_failed"
 	// CategoryBatchRunStopped is a batch run its queueing controller stopped
@@ -64,10 +66,14 @@ const (
 	// not establish that the run's Pods ever ran.
 	CategoryBatchRunStopped Category = "batch_run_stopped"
 
-	CategoryMissingConfigRef         Category = "missing_config_ref"
-	CategoryInvalidConfiguration     Category = "invalid_configuration"
-	CategoryPDBBlocksEvictions       Category = "pdb_blocks_evictions"
-	CategorySecretSyncFailed         Category = "secret_sync_failed"
+	CategoryMissingConfigRef     Category = "missing_config_ref"
+	CategoryInvalidConfiguration Category = "invalid_configuration"
+	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
+	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
+	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
+	// egress policy it uses, its controller reports a problem with.
+	CategoryAgentConfiguration       Category = "agent_configuration"
 	CategoryServiceNoEndpoints       Category = "service_no_endpoints"
 	CategoryServiceMixedBackends     Category = "service_mixed_backends"
 	CategoryIngressBackendMissing    Category = "ingress_backend_missing"
@@ -90,12 +96,14 @@ const (
 	CategoryBackupStalled            Category = "backup_stalled"
 	CategoryRolloutStalled           Category = "rollout_stalled"
 	CategoryHPALimitedOrFailed       Category = "hpa_limited_or_failed"
+	CategoryPodResizeFailed          Category = "pod_resize_failed"
 	CategoryRBACForbidden            Category = "rbac_forbidden"
 	CategoryCertificateNotReady      Category = "certificate_not_ready"
 	CategoryCertificateRenewalFailed Category = "certificate_renewal_failed"
 	CategoryPodSecurityViolation     Category = "pod_security_violation"
 	CategoryTerminationStuck         Category = "termination_stuck"
 	CategoryNodeNotReady             Category = "node_not_ready"
+	CategoryNodeFault                Category = "node_fault"
 	CategoryAPIServiceUnavailable    Category = "apiservice_unavailable"
 	CategoryNodeProvisioningFail     Category = "node_provisioning_failed"
 	CategoryCrossplaneReconcile      Category = "crossplane_reconcile_failed"
@@ -148,6 +156,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryWorkloadDegraded:         GroupRuntime,
 	CategoryHighRestart:              GroupRuntime,
 	CategoryPodEvicted:               GroupRuntime,
+	CategoryDeviceUnhealthy:          GroupRuntime,
 	CategoryJobFailed:                GroupRuntime,
 	CategoryCronJobFailed:            GroupRuntime,
 	CategoryBatchRunStopped:          GroupRuntime,
@@ -155,6 +164,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,
 	CategoryIngressBackendMissing:    GroupNetworking,
@@ -177,12 +187,14 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryBackupStalled:            GroupStorage,
 	CategoryRolloutStalled:           GroupScaling,
 	CategoryHPALimitedOrFailed:       GroupScaling,
+	CategoryPodResizeFailed:          GroupScaling,
 	CategoryRBACForbidden:            GroupSecurity,
 	CategoryCertificateNotReady:      GroupSecurity,
 	CategoryCertificateRenewalFailed: GroupSecurity,
 	CategoryPodSecurityViolation:     GroupSecurity,
 	CategoryTerminationStuck:         GroupControlPlane,
 	CategoryNodeNotReady:             GroupControlPlane,
+	CategoryNodeFault:                GroupControlPlane,
 	CategoryAPIServiceUnavailable:    GroupControlPlane,
 	CategoryNodeProvisioningFail:     GroupControlPlane,
 	CategoryCrossplaneReconcile:      GroupControlPlane,
@@ -260,6 +272,15 @@ type DiagnosticFact struct {
 	Confidence    Confidence `json:"confidence,omitempty"`
 	Refs          []Ref      `json:"refs,omitempty"`
 	RelatedIssues []IssueRef `json:"related_issues,omitempty"`
+}
+
+// ReviewedAction names a catalog action, the exact target its preview takes,
+// and the evidence codes that justify it. A code is "<source>:<detail>", e.g.
+// "node_condition:GpuMemWatch=True" for a node condition in its fault status.
+type ReviewedAction struct {
+	ActionID resourceactions.ActionID  `json:"action_id"`
+	Target   resourceactions.TargetRef `json:"target"`
+	Evidence []string                  `json:"evidence"`
 }
 
 // Confidence tiers a causal link by how deterministic the edge is:
@@ -520,6 +541,10 @@ type DegradedFinding struct {
 	// KeepSubjectOnset preserves timing derived from the finding's own
 	// readable subject, independent of the withheld supporting evidence.
 	KeepSubjectOnset bool `json:"-"`
+	// ClearRawMessage clears RawMessage on degradation so a finding that only
+	// populates RawMessage when supporting evidence is present produces the
+	// exact same wire payload as the baseline finding when evidence is denied.
+	ClearRawMessage bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -550,7 +575,47 @@ type FinalizerRemoval struct {
 	Kubectl string `json:"kubectl"`
 }
 
+// SchedulingBlocker names a placement predicate that no observed node satisfies.
+type SchedulingBlocker struct {
+	Kind  string `json:"kind"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+const MissingNodeSelectorBlocker = "missing_node_selector"
+
+// SchedulingBlockerSummary counts matching visible workload issues in one cluster.
+type SchedulingBlockerSummary struct {
+	ID                string            `json:"id"`
+	Blocker           SchedulingBlocker `json:"blocker"`
+	Severity          Severity          `json:"severity"`
+	FirstSeen         *time.Time        `json:"first_seen,omitempty"`
+	AffectedWorkloads int               `json:"affected_workloads"`
+}
+
+type SchedulingBlockerMembership struct {
+	ID string `json:"id"`
+	SchedulingBlocker
+}
+
 type Issue struct {
+	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
+	SchedulingPodUID  string                       `json:"-"`
+	// SuppressSchedulingBlockerWhenVerified drops SchedulingBlocker once the
+	// caller is authorized for RequiredReads (e.g. a Ready Karpenter NodePool
+	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
+	// do not alter blocker-view membership.
+	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
+	// KarpenterSchedulingKey carries the untruncated structured identity of a
+	// Karpenter scheduling diagnosis (pool names, readiness details, and full
+	// untolerated taint list) so workload grouping detects disagreement even
+	// when display text truncates past 3 items.
+	KarpenterSchedulingKey string `json:"-"`
+	// MixedSchedulingGroup marks a grouped workload scheduling row whose
+	// headline was neutralized because sibling pods disagree, so Pod-level
+	// RelatedIssues drilldowns return that Pod's own authorized diagnosis.
+	MixedSchedulingGroup bool `json:"-"`
+
 	// Degraded replaces the message, cause and action for a caller who can't
 	// make RequiredReads. Evidence-derived onset is withheld too, unless the
 	// degraded form preserves independently readable subject timing. Without
@@ -567,20 +632,25 @@ type Issue struct {
 	// AffectedRefs are the resources a finding about another subject affects,
 	// all of them rather than the capped links a diagnostic fact shows.
 	// Related-issue lookup matches them; they are never serialized.
-	AffectedRefs  []Ref         `json:"-"`
-	Severity      Severity      `json:"severity"`
-	Source        Source        `json:"source"`
-	Category      Category      `json:"category"`
-	CategoryGroup CategoryGroup `json:"category_group"`
-	ID            string        `json:"id"`
-	GroupingScope Scope         `json:"grouping_scope"`
-	Kind          string        `json:"kind"`
-	Group         string        `json:"group,omitempty"`
-	Namespace     string        `json:"namespace,omitempty"`
-	Name          string        `json:"name"`
-	Reason        string        `json:"reason"`
-	Message       string        `json:"message,omitempty"`
-	RawMessage    string        `json:"raw_message,omitempty"`
+	AffectedRefs []Ref `json:"-"`
+	// DiagnosisSource names a secondary resource (e.g. a Pod's ReplicaSet)
+	// whose spec/template supplied Cause/Action/Hazard. Retained internally so
+	// memoized user-agnostic compositions can redact those fields at read time
+	// when the caller cannot read the source resource.
+	DiagnosisSource *Ref          `json:"-"`
+	Severity        Severity      `json:"severity"`
+	Source          Source        `json:"source"`
+	Category        Category      `json:"category"`
+	CategoryGroup   CategoryGroup `json:"category_group"`
+	ID              string        `json:"id"`
+	GroupingScope   Scope         `json:"grouping_scope"`
+	Kind            string        `json:"kind"`
+	Group           string        `json:"group,omitempty"`
+	Namespace       string        `json:"namespace,omitempty"`
+	Name            string        `json:"name"`
+	Reason          string        `json:"reason"`
+	Message         string        `json:"message,omitempty"`
+	RawMessage      string        `json:"raw_message,omitempty"`
 	// MessageSource is MessageSourceRadar when Message is Radar's own summary
 	// rather than text from Kubernetes or a controller, so a UI doesn't present
 	// it as raw output. A detector that sets it writes a Cause that stands on
@@ -608,6 +678,11 @@ type Issue struct {
 	// ConditionalCleanup is a cleanup that applies only under its stated
 	// condition; it is never part of Action.
 	ConditionalCleanup *ConditionalCleanup `json:"conditional_cleanup,omitempty"`
+	// ReviewedActions point at reviewed resource actions (GET
+	// /api/resource-actions) the evidence supports for this Issue. A pointer
+	// is not an approval: running it still takes that action's preview and
+	// execute.
+	ReviewedActions []ReviewedAction `json:"reviewed_actions,omitempty"`
 	// OperationRetryCount is the controller-operation retry count (e.g. Argo's
 	// "(retried N times)") — distinct from RestartCount, which is pod/container
 	// restarts. Stuck means the issue is not expected to self-recover (retries
@@ -817,6 +892,12 @@ type NoRecentChangesMarker struct {
 const NoRecentChangesScopeAdmissionPolicy = "admission_policy"
 
 type Response struct {
+	SchedulingBlockerView bool                       `json:"scheduling_blocker_view,omitempty"`
+	SchedulingBlockers    []SchedulingBlockerSummary `json:"scheduling_blockers,omitempty"`
+	SchedulingScope       *resourceapi.Scope         `json:"scheduling_scope,omitempty"`
+	SchedulingNodeGap     readreason.Code            `json:"scheduling_node_gap,omitempty"`
+	NextMemberAfter       string                     `json:"next_member_after,omitempty"`
+
 	Issues              []Issue         `json:"issues"`
 	Total               int             `json:"total"`
 	TotalMatched        int             `json:"total_matched"`
@@ -979,6 +1060,11 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
+	// was configured not to collect (Secrets, with rbac.secretAccess: none),
+	// so its own identities never read it. Granting access does not help;
+	// whoever runs Radar would have to turn collection back on.
+	UncheckedReasonCollectionDisabledByPolicy UncheckedReason = "collection_disabled_by_policy"
 )
 
 type BindingType string

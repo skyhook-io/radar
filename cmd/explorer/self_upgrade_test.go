@@ -9,6 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 func TestCanSelfUpgradeProbesEveryOperationTheEndpointPerforms(t *testing.T) {
@@ -74,4 +76,46 @@ func TestCanSelfUpgradeFailsClosed(t *testing.T) {
 			t.Fatal("capability advertised without identity or client")
 		}
 	})
+}
+
+// With --secret-access=none the upgrade can't read the Helm release manifest,
+// so the capability is off and no probe reaches the apiserver.
+func TestCanSelfUpgradeOffWhenSecretCollectionDisabled(t *testing.T) {
+	previous := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = previous })
+
+	kc := fake.NewSimpleClientset()
+	probes := 0
+	kc.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		probes++
+		return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	if canSelfUpgrade(context.Background(), kc, "radar", "radar") {
+		t.Fatal("self-upgrade advertised with Secret collection off")
+	}
+	if probes != 0 {
+		t.Fatalf("ran %d access probes with Secret collection off, want none", probes)
+	}
+}
+
+// --disable-self-upgrade wins over RBAC: with every probe allowed the
+// capability is still off, and no probe reaches the apiserver.
+func TestCanSelfUpgradeOffWhenDisabled(t *testing.T) {
+	previous := k8s.ForceDisableSelfUpgrade
+	k8s.ForceDisableSelfUpgrade = true
+	t.Cleanup(func() { k8s.ForceDisableSelfUpgrade = previous })
+
+	kc := fake.NewSimpleClientset()
+	probes := 0
+	kc.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		probes++
+		return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	if canSelfUpgrade(context.Background(), kc, "radar", "radar") {
+		t.Fatal("self-upgrade advertised with --disable-self-upgrade")
+	}
+	if probes != 0 {
+		t.Fatalf("ran %d access probes with self-upgrade disabled, want none", probes)
+	}
 }

@@ -242,6 +242,13 @@ const (
 	// requests: resource validation, the namespace's LimitRange, or usage it
 	// cannot record.
 	KueueAdmissionInvalidWorkload KueueAdmissionCode = "invalid_workload"
+	// KueueAdmissionAssignmentError means Kueue failed to compute an assignment
+	// due to an unexpected error propagated from a downstream planner or
+	// resource integration.
+	KueueAdmissionAssignmentError KueueAdmissionCode = "assignment_error"
+	// KueueAdmissionSchedulingSimulationFailed means Kueue's scheduling
+	// simulation could not place the Workload's pods on the selected flavor.
+	KueueAdmissionSchedulingSimulationFailed KueueAdmissionCode = "scheduling_simulation_failed"
 	// KueueAdmissionUnrecognized means the reported reason has no code; the
 	// fact keeps the native reason and message.
 	KueueAdmissionUnrecognized KueueAdmissionCode = "unrecognized"

@@ -231,7 +231,7 @@ func diagnoseMetricsForScope(budgetCtx context.Context, client *prometheus.Clien
 		return out
 	}
 	view, err := prometheus.ResolveChartScope(budgetCtx, prometheus.BoundResolver(client, conn, diagnoseScopeResolverFor(client, client.ResourceCache())),
-		prometheus.PodSetScopeRequest("diagnose_vitals", scope.Selection, diagnoseMetricsCategories, prometheus.ChartScopeSpan(since, prom.CategoryRestarts)))
+		prometheus.PodSetScopeRequest("diagnose_vitals", scope.Selection, diagnoseMetricsCategories, prometheus.DiagnoseVitalsScopeSpan(since)))
 	if client.Closed() {
 		out.Error = errMetricsConnectionClosed.Error()
 		return out

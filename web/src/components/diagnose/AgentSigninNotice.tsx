@@ -45,7 +45,7 @@ export function AgentSigninNotice({
         </button>
       }
     >
-      <div className="mt-2 flex items-center gap-1.5 rounded-md bg-theme-base px-2 py-1.5">
+      <div className="mt-2 flex items-center gap-1.5 rounded-md bg-theme-well px-2 py-1.5">
         <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-theme-text-secondary">
           {signinCmd}
         </code>

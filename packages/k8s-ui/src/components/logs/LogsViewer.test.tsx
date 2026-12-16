@@ -390,6 +390,22 @@ it('a stream failure after lines arrived is shown above them', async () => {
   expect(element.textContent).toContain('OTHER 1')
 })
 
+it('says why a stream ended above the lines it already showed', async () => {
+  const ended = 'This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh).'
+  await renderViewer(async () => ({ app: '' }))
+  await act(async () => button('Stream').click())
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'before the switch', container: 'app' }))
+  await nextFrame()
+  await act(async () => FakeEventSource.last?.emit('notice', { notice: ended, notice_code: 'connection_closed' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'connection_closed' }))
+
+  expect(element.querySelector('[role="status"]')?.textContent).toBe(ended)
+  expect(element.querySelector('[role="alert"]')).toBeNull()
+  expect(element.textContent).toContain('OTHER 1')
+  expect(button('Stream')).toBeTruthy()
+})
+
 const NOT_STARTED = 'This container has not started yet, so it has no logs. Kubernetes reports ContainerCreating.'
 
 it('shows a container that has not started in the empty-pane style', async () => {

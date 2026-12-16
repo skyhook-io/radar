@@ -6,11 +6,11 @@ import (
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/cronsched"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -223,7 +223,9 @@ func GetCronJobSchedulingEvidence(conn *Connection, namespace, name string) *Cro
 	if err != nil {
 		return nil
 	}
-	live, err := cache.Events().Events(namespace).List(labels.Everything())
+	live, err := cache.FilterEvents(namespace, func(ev k8score.EventView) bool {
+		return ev.InvolvedKind() == "CronJob" && ev.InvolvedName() == cj.Name
+	})
 	if err != nil {
 		return nil
 	}

@@ -33,6 +33,13 @@ describe('workspace route ownership', () => {
     expect(longhorn.pageTitle('/longhorn')).toBe('Longhorn overview')
     expect(longhorn.pageTitle('/longhorn/volumes')).toBe('Longhorn volumes')
     expect(workspaceForView('longhorn')).toBe(longhorn)
+    const gpus = workspaceForView('gpus')!
+    expect(gpus.navView).toBe('gpus')
+    expect(gpus.namespaceScope).toBe('view')
+    expect(gpus.pageTitle('/gpus')).toBe('GPUs overview')
+    expect(gpus.pageTitle('/gpus/devices')).toBe('GPU devices')
+    expect(gpus.pageTitle('/gpus/workloads')).toBe('GPU workloads')
+    expect(workspaceForPath('/gpus/devices')).toBe(gpus)
   })
 
   it('only owns whole route prefixes inside either OSS or an embedded router basename', () => {
@@ -43,6 +50,8 @@ describe('workspace route ownership', () => {
     expect(workspaceForPath('/velero')?.id).toBe('velero')
     expect(workspaceForPath('/velero-other')).toBeUndefined()
     expect(workspaceForPath('/longhorn-other')).toBeUndefined()
+    expect(workspaceForPath('/gpus')?.id).toBe('gpus')
+    expect(workspaceForPath('/gpus-other')).toBeUndefined()
     expect(workspaceForPath('/workload/clusters/db/pg')).toBeUndefined()
     // React Router supplies basename-relative locations to the application.
     expect(workspaceForPath('/c/demo/cnpg')).toBeUndefined()

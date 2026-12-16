@@ -80,7 +80,7 @@ export function HelmDrawerFrame({ onClose, isOpen, rightInset, children }: HelmD
   return (
     <div
       className={clsx(
-        'fixed right-0 bg-theme-surface border-l border-theme-border flex flex-col shadow-drawer z-40',
+        'fixed right-0 bg-theme-sheet border-l border-theme-border flex flex-col shadow-drawer z-40',
         TRANSITION_DRAWER,
         isOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'
       )}

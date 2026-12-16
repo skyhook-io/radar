@@ -289,6 +289,7 @@ func (t unavailableTransport) Do(context.Context, string, string, url.Values) ([
 type storeGuards struct {
 	legacy              bool
 	labelValuesUnscoped bool
+	storeVersion        string
 }
 
 // transportFactory builds the scoped transport stack for one use.
@@ -311,6 +312,7 @@ func transportFactory(conn oo.Connection, opts oo.RewriteOptions, guards storeGu
 			Options:             opts,
 			LegacyStore:         guards.legacy,
 			LabelValuesUnscoped: guards.labelValuesUnscoped,
+			StoreVersion:        guards.storeVersion,
 			SchemaFetcher:       retry.schemaFetcher(oo.NewSchemaFetcher(httpTr)),
 		}}
 	}

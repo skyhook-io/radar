@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	storageephemeral "k8s.io/component-helpers/storage/ephemeral"
 	csitranslation "k8s.io/csi-translation-lib"
@@ -98,10 +99,27 @@ type commandFlagSetting struct {
 	field string
 }
 
-func scanRemovedFeatureGates(input *Input) Check {
-	check := Check{ID: "removed-feature-gates", Category: "Component configuration", Title: "Feature gates removed or locked in Kubernetes 1.37", Status: CheckPassed, Summary: "No incompatible feature-gate settings were found in readable component configuration.", Scope: "Effective kubelet configuration and readable control-plane mirror Pods", AppliesFrom: "1.37", References: append([]Reference(nil), changelog137References...)}
+func scanRemovedFeatureGates(input *Input, crosses137, crosses138 bool) Check {
+	removed, locked := activeFeatureGateRules(crosses137, crosses138)
+	title := "Feature gates removed or locked in Kubernetes 1.37"
+	appliesFrom := "1.37"
+	references := append([]Reference(nil), changelog137References...)
+	scope := "Effective kubelet configuration and readable control-plane mirror Pods"
+	switch {
+	case crosses137 && crosses138:
+		title = "Feature gates removed or locked in Kubernetes 1.37–1.38"
+		scope = "Effective kubelet configuration, readable control-plane mirror Pods, and kube-proxy configuration"
+		references = append(references, changelog138References...)
+	case crosses138:
+		title = "Feature gates removed or locked in Kubernetes 1.38"
+		appliesFrom = "1.38"
+		scope = "Effective kubelet configuration, readable control-plane mirror Pods, and kube-proxy configuration"
+		references = append([]Reference(nil), changelog138References...)
+	}
+	check := Check{ID: "removed-feature-gates", Category: "Component configuration", Title: title, Status: CheckPassed, Summary: "No incompatible feature-gate settings were found in readable component configuration.", Scope: scope, AppliesFrom: appliesFrom, References: references}
 	controlPlaneManaged := managedControlPlane(input)
 	managedNodeFinding := false
+	eksNodeadmDRASkipped := 0
 	controlPlaneEvidenceUnavailable := false
 	evidenceByNode := make(map[string]NodeRuntimeEvidence, len(input.NodeRuntimeEvidence))
 	for _, evidence := range input.NodeRuntimeEvidence {
@@ -125,32 +143,48 @@ func scanRemovedFeatureGates(input *Input) Check {
 				missingNodes++
 				continue
 			}
-			for name, enabled := range evidence.FeatureGates {
-				if removedFeatureGates137[name] {
-					impact := "Kubelet 1.37 no longer recognizes this feature gate and can reject the configuration during startup."
+			managedNode := controlPlaneManaged || isManagedProviderNode(node)
+			for rawName, enabled := range evidence.FeatureGates {
+				name := canonicalFeatureGateName(rawName)
+				if rule, isRemoved := removed[name]; isRemoved {
+					// AWS EKS Amazon Linux 2023 nodeadm enables DynamicResourceAllocation=true
+					// by default on 1.33-1.37 AMIs and drops it in 1.38; suppress it rather than
+					// raising false findings on every stock EKS node.
+					if name == "DynamicResourceAllocation" && enabled && isEKSNodeadmDRABootstrapDefault(node) {
+						eksNodeadmDRASkipped++
+						continue
+					}
+					impact := fmt.Sprintf("Kubelet %s no longer recognizes this feature gate and can reject the configuration during startup.", rule.release)
 					if name == "PreventStaticPodAPIReferences" && !enabled {
 						impact = "Kubelet 1.37 removes this gate and the opt-out that allowed static Pods to reference API objects; the node configuration will be rejected and any dependent static Pod cannot start."
 					}
-					remediation := "Remove " + name + " from the kubelet feature-gates configuration before upgrading this node."
-					if controlPlaneManaged {
+					level := LevelBlocker
+					remediation := "Remove " + rawName + " from the kubelet feature-gates configuration before upgrading this node."
+					if managedNode {
+						level = LevelWarning
 						managedNodeFinding = true
-						remediation = "If this setting comes from node-pool or bootstrap configuration, remove " + name + ". Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image no longer emits it."
+						remediation = "Check custom kubelet, node-pool, or bootstrap configuration and remove " + rawName + " if you set it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image no longer emits it."
 					}
-					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + name, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: check.AppliesFrom, Impact: impact, Remediation: remediation, References: append([]Reference(nil), removedFeatureGateReferences137[name]...)})
+					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: level, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: impact, Remediation: remediation, References: append([]Reference(nil), rule.references...)})
 					continue
 				}
-				defaultValue, locked := lockedFeatureGates137[name]
-				if !locked || enabled == defaultValue {
+				rule, isLocked := locked[name]
+				if !isLocked || enabled == rule.defaultValue {
 					continue
 				}
-				remediation := fmt.Sprintf("Set %s=%t or remove the explicit setting before upgrading this node.", name, defaultValue)
-				if controlPlaneManaged {
+				level := LevelBlocker
+				remediation := fmt.Sprintf("Set %s=%t or remove the explicit setting before upgrading this node.", rawName, rule.defaultValue)
+				if managedNode {
+					level = LevelWarning
 					managedNodeFinding = true
-					remediation = fmt.Sprintf("If this setting comes from node-pool or bootstrap configuration, set %s=%t or remove it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image uses the locked default.", name, defaultValue)
+					remediation = fmt.Sprintf("Check custom kubelet, node-pool, or bootstrap configuration and set %s=%t or remove it if you set it. Otherwise, upgrade or replace the node through the provider-supported path and verify the target node image uses the locked default.", rawName, rule.defaultValue)
 				}
-				check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + name, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: check.AppliesFrom, Impact: fmt.Sprintf("Kubernetes 1.37 locks this kubelet feature gate to %t and rejects a different configured value during startup.", defaultValue), Remediation: remediation, References: append([]Reference(nil), lockedFeatureGateReferences137[name]...)})
+				check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: level, Resource: &ResourceRef{Kind: "Node", Name: node.Name}, Evidence: Evidence{Source: "kubelet configz", Path: "kubeletconfig.featureGates." + rawName, Detail: fmt.Sprintf("%t", enabled)}, AppliesFrom: rule.release, Impact: fmt.Sprintf("Kubernetes %s locks this kubelet feature gate to %t and rejects a different configured value during startup.", rule.release, rule.defaultValue), Remediation: remediation, References: append([]Reference(nil), rule.references...)})
 			}
 		}
+	}
+	if eksNodeadmDRASkipped > 0 {
+		check.EvidenceNote = appendCaveat(check.EvidenceNote, fmt.Sprintf("Skipped kubeletconfig.featureGates.DynamicResourceAllocation=true on %d EKS Amazon Linux 2023 %s: AWS nodeadm enables this gate by default on 1.33–1.37 AMIs and drops it in 1.38. If you set DynamicResourceAllocation explicitly in custom kubelet or NodeConfig overrides, remove it before upgrading nodes.", eksNodeadmDRASkipped, plural(eksNodeadmDRASkipped, "node", "nodes")))
 	}
 	if managedNodeFinding {
 		check.EvidenceNote = appendCaveat(check.EvidenceNote, "On managed Kubernetes, configz does not reveal whether kubelet feature gates come from operator-controlled node settings or a provider-owned node image.")
@@ -181,17 +215,24 @@ func scanRemovedFeatureGates(input *Input) Check {
 				}
 				check.Inspected++
 				foundControlPlaneComponents[container.Name] = true
-				for name, setting := range parsedFeatureGates(container.Command, container.Args) {
-					if removedFeatureGates137[name] {
-						check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}, Evidence: Evidence{Source: "live", Path: fmt.Sprintf("spec.containers[%d].%s[--feature-gates].%s", containerIndex, setting.field, name), Detail: setting.value}, AppliesFrom: check.AppliesFrom, Impact: "This Kubernetes 1.37 control-plane component no longer recognizes the configured feature gate and can fail during startup.", Remediation: "Remove " + name + " from the component feature-gates argument before upgrading the control plane.", References: append([]Reference(nil), removedFeatureGateReferences137[name]...)})
+				for rawName, setting := range parsedFeatureGates(container.Command, container.Args) {
+					name := canonicalFeatureGateName(rawName)
+					if rule, isRemoved := removed[name]; isRemoved {
+						impact := fmt.Sprintf("This Kubernetes %s control-plane component no longer recognizes the configured feature gate and can fail during startup.", rule.release)
+						remediation := "Remove " + rawName + " from the component feature-gates argument before upgrading the control plane."
+						if name == "SeparateTaintEvictionController" && container.Name == "kube-controller-manager" {
+							impact = "Kubernetes 1.38 removes SeparateTaintEvictionController; kube-controller-manager rejects the flag and always runs taint-eviction-controller separately from node-lifecycle-controller."
+							remediation = "Remove " + rawName + " from --feature-gates; if you need to disable taint-based eviction, pass --controllers='*,-taint-eviction-controller' instead."
+						}
+						check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " is removed", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}, Evidence: Evidence{Source: "live", Path: fmt.Sprintf("spec.containers[%d].%s[--feature-gates].%s", containerIndex, setting.field, rawName), Detail: setting.value}, AppliesFrom: rule.release, Impact: impact, Remediation: remediation, References: append([]Reference(nil), rule.references...)})
 						continue
 					}
-					defaultValue, locked := lockedFeatureGates137[name]
+					rule, isLocked := locked[name]
 					configuredValue, err := strconv.ParseBool(setting.value)
-					if !locked || (err == nil && configuredValue == defaultValue) {
+					if !isLocked || (err == nil && configuredValue == rule.defaultValue) {
 						continue
 					}
-					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}, Evidence: Evidence{Source: "live", Path: fmt.Sprintf("spec.containers[%d].%s[--feature-gates].%s", containerIndex, setting.field, name), Detail: setting.value}, AppliesFrom: check.AppliesFrom, Impact: fmt.Sprintf("Kubernetes 1.37 locks this %s feature gate to %t and rejects a different configured value during startup.", container.Name, defaultValue), Remediation: fmt.Sprintf("Set %s=%t or remove the explicit setting before upgrading the control plane.", name, defaultValue), References: append([]Reference(nil), lockedFeatureGateReferences137[name]...)})
+					check.Findings = append(check.Findings, Finding{RuleID: check.ID, Title: name + " must use its locked default", Level: LevelBlocker, Resource: &ResourceRef{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}, Evidence: Evidence{Source: "live", Path: fmt.Sprintf("spec.containers[%d].%s[--feature-gates].%s", containerIndex, setting.field, rawName), Detail: setting.value}, AppliesFrom: rule.release, Impact: fmt.Sprintf("Kubernetes %s locks this %s feature gate to %t and rejects a different configured value during startup.", rule.release, container.Name, rule.defaultValue), Remediation: fmt.Sprintf("Set %s=%t or remove the explicit setting before upgrading the control plane.", rawName, rule.defaultValue), References: append([]Reference(nil), rule.references...)})
 				}
 			}
 		}
@@ -214,6 +255,10 @@ func scanRemovedFeatureGates(input *Input) Check {
 			}
 		}
 	}
+	kubeProxyUnknown := 0
+	if crosses138 {
+		kubeProxyUnknown = scanKubeProxyFeatureGates(input, &check, removed, locked, controlPlaneManaged)
+	}
 	if missingNodes > 0 {
 		check.Caveat = appendCaveat(check.Caveat, nodeRuntimeCoverageCaveat(input, fmt.Sprintf("Effective kubelet configuration was unavailable for %d %s.", missingNodes, plural(missingNodes, "node", "nodes"))))
 		if len(check.Findings) == 0 {
@@ -225,6 +270,10 @@ func scanRemovedFeatureGates(input *Input) Check {
 		check.Status = CheckUnknown
 		check.Summary = "No incompatible feature gates were found in readable kubelet configuration, but control-plane coverage is unavailable."
 	}
+	if kubeProxyUnknown > 0 && len(check.Findings) == 0 && check.Status == CheckPassed {
+		check.Status = CheckUnknown
+		check.Summary = "No incompatible feature gates were found in readable component configuration, but kube-proxy feature-gate coverage is incomplete."
+	}
 	if len(check.Findings) == 0 && check.Inspected == 0 {
 		check.Status = CheckUnknown
 		if input.Nodes != nil {
@@ -232,9 +281,61 @@ func scanRemovedFeatureGates(input *Input) Check {
 		}
 	}
 	if len(check.Findings) > 0 {
-		check.Summary = fmt.Sprintf("%d incompatible feature-gate %s must be fixed before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		blockers := 0
+		for _, finding := range check.Findings {
+			if finding.Level == LevelBlocker {
+				blockers++
+			}
+		}
+		if blockers > 0 {
+			check.Summary = fmt.Sprintf("%d incompatible feature-gate %s must be fixed before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		} else {
+			check.Summary = fmt.Sprintf("%d kubelet feature-gate %s found on managed nodes; verify whether any come from custom kubelet configuration before upgrading.", len(check.Findings), plural(len(check.Findings), "setting", "settings"))
+		}
 	}
 	return check
+}
+
+func isManagedProviderNode(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	labels := node.GetLabels()
+	for _, key := range []string{
+		"cloud.google.com/gke-nodepool",
+		"cloud.google.com/gke-os-distribution",
+		"eks.amazonaws.com/nodegroup",
+		"eks.amazonaws.com/capacityType",
+	} {
+		if _, ok := labels[key]; ok {
+			return true
+		}
+	}
+	for label := range labels {
+		if strings.HasPrefix(label, "kubernetes.azure.com/") {
+			return true
+		}
+	}
+	kv := strings.ToLower(node.Status.NodeInfo.KubeletVersion)
+	return strings.Contains(kv, "-eks-") || strings.Contains(kv, "-gke.")
+}
+
+// isEKSNodeadmDRABootstrapDefault matches AWS EKS Amazon Linux 2023 nodes on
+// 1.33-1.37 where awslabs/amazon-eks-ami nodeadm writes DynamicResourceAllocation=true
+// into kubelet config by default and stops doing so in 1.38.
+func isEKSNodeadmDRABootstrapDefault(node *corev1.Node) bool {
+	if node == nil {
+		return false
+	}
+	kv := strings.ToLower(node.Status.NodeInfo.KubeletVersion)
+	if !strings.Contains(kv, "-eks-") {
+		return false
+	}
+	if !strings.Contains(strings.ToLower(node.Status.NodeInfo.OSImage), "amazon linux 2023") {
+		return false
+	}
+	v, err := parseMinor(node.Status.NodeInfo.KubeletVersion)
+	return err == nil && v.Major() == 1 && v.Minor() >= 33 && v.Minor() <= 37
 }
 
 func isControlPlaneContainer(name string) bool {
@@ -263,6 +364,8 @@ func parsedFeatureGates(command, args []string) map[string]commandFlagSetting {
 		}
 		for _, entry := range strings.Split(value, ",") {
 			name, enabled, ok := strings.Cut(strings.TrimSpace(entry), "=")
+			name = strings.TrimSpace(name)
+			enabled = strings.TrimSpace(enabled)
 			if ok && name != "" {
 				result[name] = commandFlagSetting{value: enabled, field: field}
 			}
@@ -856,7 +959,11 @@ type selinuxVolumeUse struct {
 	recursiveReason string
 }
 
-const selinuxMountOptOutRemediation = "For Kubernetes 1.37 only, setting the SELinuxMount feature gate to false on every kubelet defers this transition; the gate is expected to lock enabled in Kubernetes 1.38."
+const selinuxMountOptOutRemediation = "Setting SELinuxMount=false on every Linux kubelet remains supported as a temporary opt-out through Kubernetes 1.38, though a future release may lock the gate enabled."
+
+func selinuxMountAllowsOptOut(target *utilversion.Version) bool {
+	return target != nil && target.Major() == 1 && target.Minor() <= 38
+}
 
 func scanSELinuxMountTransition(input *Input, targetAllowsOptOut bool) Check {
 	check := Check{
@@ -871,7 +978,7 @@ func scanSELinuxMountTransition(input *Input, targetAllowsOptOut bool) Check {
 	}
 	if targetAllowsOptOut && allLinuxKubeletsDisableSELinuxMount(input) {
 		check.Status = CheckNotApplicable
-		check.Summary = "SELinuxMount is disabled on every readable Linux kubelet; this opt-out is valid for Kubernetes 1.37 only and is expected to disappear in 1.38."
+		check.Summary = "SELinuxMount is disabled on every readable Linux kubelet; this opt-out remains supported through Kubernetes 1.38, though a future release may lock the gate enabled."
 		check.EvidenceNote = "Effective kubelet configz reported SELinuxMount=false on every readable Linux node."
 		return check
 	}
@@ -962,7 +1069,7 @@ func selinuxMountRemediation(action string, targetAllowsOptOut bool) string {
 	if targetAllowsOptOut {
 		return action + " " + selinuxMountOptOutRemediation
 	}
-	return action + " The SELinuxMount feature-gate opt-out is limited to a Kubernetes 1.37 target; resolve this conflict before upgrading to Kubernetes 1.38 or later."
+	return action + " The SELinuxMount feature-gate opt-out is verified only through Kubernetes 1.38; resolve this conflict before upgrading to a newer release that may lock the gate enabled."
 }
 
 func scanSELinuxRuntimeEvidence(input *Input, check *Check, targetAllowsOptOut bool) (int, bool) {

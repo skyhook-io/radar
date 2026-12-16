@@ -80,10 +80,10 @@ describe('formatGroupName', () => {
     expect(formatGroupName('acid.zalan.do')).toBe('Zalando Postgres')
     expect(formatGroupName('llm-d.ai')).toBe('llm-d')
     expect(formatGroupName('longhorn.io')).toBe('Longhorn')
-    expect(formatGroupName('ate.dev')).toBe('Agent Substrate')
-    expect(formatGroupName('agents.x-k8s.io')).toBe('Agent Sandbox')
-    expect(formatGroupName('extensions.agents.x-k8s.io')).toBe('Agent Sandbox')
-    expect(formatGroupName('api.kagent.dev')).toBe('kagent')
+    expect(formatGroupName('ate.dev')).toBe('Agents')
+    expect(formatGroupName('agents.x-k8s.io')).toBe('Agents')
+    expect(formatGroupName('extensions.agents.x-k8s.io')).toBe('Agents')
+    expect(formatGroupName('api.kagent.dev')).toBe('Agents')
   })
 
   it('formats unmapped API groups without exposing raw domain strings', () => {

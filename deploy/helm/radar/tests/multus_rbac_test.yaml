@@ -1,8 +1,11 @@
 suite: Multus collector RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: reads NetworkAttachmentDefinitions by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -12,6 +15,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: drops the Multus reads when multus is off
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.multus: false
     asserts:
@@ -19,6 +24,8 @@ tests:
           path: rules[?(@.apiGroups[0] == "k8s.cni.cncf.io")]
 
   - it: covers Multus through the wildcard when crdGroups.all is on
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.all: true
     asserts:

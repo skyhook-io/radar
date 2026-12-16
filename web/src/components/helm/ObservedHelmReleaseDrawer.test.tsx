@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import type { ObservedHelmReleaseDetail, SelectedHelmRelease } from '../../types'
 import { ObservedHelmReleaseDrawer } from './ObservedHelmReleaseDrawer'
+import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
 
 const detail = vi.hoisted(() => ({ current: {} as { data?: unknown; error?: unknown } }))
 
@@ -31,6 +32,23 @@ afterEach(() => {
   act(() => root?.unmount())
   root = undefined
   document.body.innerHTML = ''
+})
+
+describe('the note above an observed release', () => {
+  it('says Secrets are not collected when Radar does not collect them, without blaming access', () => {
+    detail.current = { data: seen }
+    const text = mount(<ObservedHelmReleaseDrawer release={release} notCollected onClose={vi.fn()} />).textContent
+    expect(text).toContain(SECRETS_NOT_COLLECTED_TITLE)
+    expect(text).toContain(SECRETS_NOT_COLLECTED_BODY)
+    expect(text).not.toContain('Radar can’t read Helm’s release Secrets here')
+  })
+
+  it('keeps the denied wording otherwise', () => {
+    detail.current = { data: seen }
+    const text = mount(<ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />).textContent
+    expect(text).toContain('Radar can’t read Helm’s release Secrets here')
+    expect(text).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
+  })
 })
 
 describe('a refresh that fails while the drawer shows a release', () => {
@@ -76,5 +94,29 @@ describe('versions on an observed release', () => {
     const text = mount(<ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />).textContent
     expect(text).toContain('Mixed: 1.0.0, 2.0.0')
     expect(text).toContain('Mixed: 1.0, 2.0')
+  })
+})
+
+describe('the link to the owning Flux HelmRelease', () => {
+  it('keeps the namespace pick', () => {
+    detail.current = { data: { ...seen, managedByFluxHelmRelease: 'flux-system/web' } }
+    let url = ''
+    function Location() {
+      const { pathname, search } = useLocation()
+      url = pathname + search
+      return null
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => root!.render(
+      <MemoryRouter initialEntries={['/helm?namespaces=team-a']}>
+        <ObservedHelmReleaseDrawer release={release} onClose={vi.fn()} />
+        <Location />
+      </MemoryRouter>,
+    ))
+    const link = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Managed by Flux'))
+    act(() => link!.click())
+    expect(url).toBe('/gitops/detail/helmreleases/flux-system/web?namespaces=team-a')
   })
 })

@@ -41,6 +41,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/go-chi/chi/v5"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -204,7 +205,23 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	}
 	var partial []runtime.Object
 	fromStores := false
-	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
+	if liveSecretRead(r, kind, group) {
+		list, err := liveSecretListRead(r.Context(), namespaces, resourceListHardLimit)
+		if err != nil {
+			s.writeLiveSecretFailure(w, err, &target)
+			return
+		}
+		if len(list.gaps) > 0 {
+			s.writeIncompleteAIList(w, target, list.gaps)
+			return
+		}
+		partial = make([]runtime.Object, 0, len(list.items))
+		for _, secret := range list.items {
+			partial = append(partial, secret)
+		}
+		fromStores = true
+	}
+	if key := informerKeyForKind(kind); !fromStores && key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
 		plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
 		if err != nil {
 			s.writeReadFailure(w, kind, err, &target)
@@ -428,7 +445,15 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var readable runtime.Object
-	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
+	key := informerKeyForKind(kind)
+	if liveSecretRead(r, kind, group) {
+		secret, err := k8s.GetSecretLive(r.Context(), namespace, name)
+		if err != nil {
+			s.writeLiveSecretGetError(w, err, namespace, name)
+			return
+		}
+		readable = secret
+	} else if key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
 		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
@@ -467,8 +492,16 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if rs, ok := obj.(*appsv1.ReplicaSet); ok {
+		served, ok := s.servedHistoricalReplicaSet(w, r, rs)
+		if !ok {
+			return
+		}
+		obj = served.(runtime.Object)
+	}
+
 	if !isUnstructured {
-		k8s.SetTypeMeta(obj)
+		obj = k8s.WithTypeMeta(obj)
 	}
 
 	minified, err := minifyForAI(obj, isUnstructured, level)

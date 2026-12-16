@@ -241,7 +241,7 @@ func ResetAllSubsystems() {
 	conn.Close()
 }
 
-func openCandidate(operation context.Context, build *Connection, initialize, beforeAdmit func() error) error {
+func openCandidate(operation context.Context, build *Connection, reason AdmissionReason, switchID string, initialize, beforeAdmit func() error) error {
 	if err := initialize(); err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func openCandidate(operation context.Context, build *Connection, initialize, bef
 	}
 	if !Admit(operation, build, ConnectionStatus{
 		State: StateConnected, Context: build.ContextName(), ClusterName: build.ClusterName(),
-	}) {
+	}, reason, switchID) {
 		return context.Canceled
 	}
 	return nil

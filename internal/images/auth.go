@@ -17,6 +17,14 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
+// RegistryAccess describes the registry credentials a caller is allowed to use
+// for a specific Pod's images.
+type RegistryAccess struct {
+	TimedOut         bool
+	PullSecrets      []*corev1.Secret
+	RadarCredentials bool
+}
+
 // DockerConfigJSON represents the structure of a docker config.json
 type DockerConfigJSON struct {
 	Auths map[string]DockerConfigEntry `json:"auths"`

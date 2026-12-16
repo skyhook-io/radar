@@ -9,9 +9,12 @@ import (
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
@@ -295,4 +298,71 @@ func TestMCPLiveDispatchBoundVerbs(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "only supported for Kustomization and HelmRelease") {
 		t.Errorf("handleManageGitOps GitRepository sync-with-source err = %v, want unsupported error", err)
 	}
+}
+
+func TestMCPInstalledPatchOnlyWithGetDenied(t *testing.T) {
+	session := connectTestServer(t)
+	denyGets := func(dyn *dynamicfake.FakeDynamicClient) {
+		dyn.PrependReactor("get", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", nil)
+		})
+	}
+	assertPatchOnly := func(t *testing.T, dyn *dynamicfake.FakeDynamicClient, tool string, args map[string]any) {
+		t.Helper()
+		dyn.ClearActions()
+		res, err := session.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s CallTool error: %v", tool, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s returned tool error under GET-denied RBAC: %s", tool, renderContent(res.Content))
+		}
+		if out := decodeToolResult(t, res); out["status"] != "ok" {
+			t.Fatalf("%s result = %+v, want status=ok", tool, out)
+		}
+		var gets, patches int
+		for _, a := range dyn.Actions() {
+			switch a.GetVerb() {
+			case "get":
+				gets++
+			case "patch":
+				patches++
+			}
+		}
+		if gets != 0 || patches != 1 {
+			t.Fatalf("%s actions: gets=%d patches=%d, want 0/1 (actions=%v)", tool, gets, patches, dyn.Actions())
+		}
+	}
+
+	dep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "shop"},
+		"spec":     map[string]any{"replicas": int64(2)},
+	}}
+	depDyn := setupMCPDynamicResource(t,
+		schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+		"DeploymentList",
+		k8s.APIResource{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true},
+		dep,
+	).(*dynamicfake.FakeDynamicClient)
+	denyGets(depDyn)
+	assertPatchOnly(t, depDyn, "manage_workload", map[string]any{
+		"action": "scale", "kind": "deployment", "namespace": "shop", "name": "web", "replicas": 4,
+	})
+
+	cj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"name": "nightly", "namespace": "ops"},
+		"spec":     map[string]any{"suspend": false},
+	}}
+	cjDyn := setupMCPDynamicResource(t,
+		schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"},
+		"CronJobList",
+		k8s.APIResource{Group: "batch", Version: "v1", Kind: "CronJob", Name: "cronjobs", Namespaced: true},
+		cj,
+	).(*dynamicfake.FakeDynamicClient)
+	denyGets(cjDyn)
+	assertPatchOnly(t, cjDyn, "manage_cronjob", map[string]any{
+		"action": "suspend", "namespace": "ops", "name": "nightly",
+	})
 }

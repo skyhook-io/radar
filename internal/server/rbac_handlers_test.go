@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/rbac"
 )
@@ -173,24 +174,18 @@ func TestRBAC_Role_RejectsNamespacedClusterRole(t *testing.T) {
 }
 
 func TestRBAC_Whoami_RouteRegistered(t *testing.T) {
-	// The test smoke server initializes the resource cache but not the
-	// raw k8s client (k8sClient global). The whoami handler needs a real
-	// (or fake) client to call SelfSubjectRulesReview, so we get a 503
-	// here. We still want to verify the route is wired — a 404 would
-	// mean the registration broke. Visual test against a live cluster
-	// covers the happy path end-to-end.
+	// No request client, so the handler answers 503 itself: proof the route is
+	// wired, whatever client an earlier test left installed.
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.SetTestClient(nil)
+
 	resp, err := http.Get(testServer.URL + "/api/rbac/whoami?namespace=default")
 	if err != nil {
 		t.Fatalf("GET failed: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		t.Error("whoami route returned 404 — registration broken")
-	}
-	// 503 (client unavailable) or 200 (client wired) both indicate the
-	// route exists. 4xx other than 404 would be a handler bug.
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("unexpected status %d (want 200 or 503)", resp.StatusCode)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want the handler's 503 (404 would mean the route is not registered)", resp.StatusCode)
 	}
 }
 

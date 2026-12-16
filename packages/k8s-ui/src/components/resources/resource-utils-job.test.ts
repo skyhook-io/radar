@@ -30,6 +30,19 @@ describe('Job status for Kueue-queued Jobs', () => {
     expect(getJobStatus({ ...queued, status: { conditions: [{ type: 'Complete', status: 'True' }] } }).text).toBe('Complete')
     expect(getJobStatus({ ...queued, spec: { suspend: false }, status: { active: 1 } }).text).toBe('Running')
   })
+
+  it('reports SchedulingBlocked as degraded when active and unsuspended', () => {
+    expect(getJobStatus({
+      apiVersion: 'batch/v1',
+      kind: 'Job',
+      spec: { suspend: false },
+      status: { conditions: [{ type: 'SchedulingBlocked', status: 'True', reason: 'SchedulingDependencyNotFound' }] },
+    })).toMatchObject({ text: 'Scheduling blocked', level: 'degraded' })
+    expect(getJobStatus({
+      ...queued,
+      status: { conditions: [{ type: 'SchedulingBlocked', status: 'True' }] },
+    })).toMatchObject({ text: 'Held by Kueue', level: 'neutral' })
+  })
 })
 
 describe('JobSet status for Kueue-queued JobSets', () => {

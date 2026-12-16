@@ -34,6 +34,9 @@ function helmLine({ reason, namespaces }: UncheckedSource): string {
   if (reason === "collector_access_denied") {
     return `Helm releases ${where}couldn't be checked because Radar's service account isn't allowed to impersonate users, so ${missing}.`;
   }
+  if (reason === "collection_disabled_by_policy") {
+    return `Helm releases ${where}weren't checked because Secrets aren't collected on this cluster (rbac.secretAccess: none), so ${missing}.`;
+  }
   if (reason === "caller_access_denied") {
     return `Radar can't read Helm's release Secrets ${where ? where.trim() : "here"}, so ${missing}.`;
   }
@@ -80,6 +83,46 @@ export function uncheckedSourceLines(sources: IssuesResponse["unchecked_sources"
     else unknown = true;
   }
   return unknown ? [...known, UNKNOWN_SOURCE_LINE] : [...known];
+}
+
+// What a source with no named kinds is called while it loads.
+const LOADING_NAMES: Record<string, string> = {
+  custom_resources: "custom resources",
+  karpenter: "Karpenter resources",
+  kueue: "Kueue resources",
+};
+
+export const LOADING_LINE = "Still loading some resources, so their issues may not show yet.";
+
+export interface UncheckedNotice {
+  /** One line for everything still loading, then one per other gap. */
+  lines: string[];
+  /** What is still loading, for the notice's explanation. */
+  loadingKinds: string[];
+  /** Every gap is a first load, which clears on its own. */
+  onlyLoading: boolean;
+}
+
+/** The unchecked-sources notice: loading gaps fold into one short line. */
+export function uncheckedSourceNotice(sources: IssuesResponse["unchecked_sources"]): UncheckedNotice {
+  const loading = (sources ?? []).filter(
+    (source) => source.reason === "kind_sync_pending" && source.source !== "helm" && Object.hasOwn(SOURCE_LINES, source.source),
+  );
+  const rest = (sources ?? []).filter((source) => !loading.includes(source));
+  const loadingKinds = [
+    ...new Set(
+      loading.flatMap((source) => {
+        const kinds = (source.kinds ?? []).map((k) => englishPlural(k.kind));
+        return kinds.length > 0 ? kinds : LOADING_NAMES[source.source] ? [LOADING_NAMES[source.source]] : [];
+      }),
+    ),
+  ];
+  const restLines = uncheckedSourceLines(rest);
+  return {
+    lines: loading.length > 0 ? [LOADING_LINE, ...restLines] : restLines,
+    loadingKinds,
+    onlyLoading: loading.length > 0 && restLines.length === 0,
+  };
 }
 
 /** Why an empty per-resource answer can't be read as "none", for the gaps that name the resource. */

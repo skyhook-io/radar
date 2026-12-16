@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useCNPGNavigate } from '../useCNPGNavigate'
 import { cnpgDetailPath } from '../routes'
-import { ActionConfirmDialog, CNPGSchedulePreviewFacts, FactGrid, Tooltip, useDebouncedValue } from '@skyhook-io/k8s-ui'
+import { ActionConfirmDialog, CNPGSchedulePreviewFacts, FactGrid, Tooltip, objectActionClass, useDebouncedValue } from '@skyhook-io/k8s-ui'
+import { CalendarClock, Pause, Play } from 'lucide-react'
 import { useCNPGAction, useCNPGScheduleCapabilities, useCNPGSchedulePreview, type CNPGScheduleActionName } from '../../../api/cnpg'
 import { actionDialogResult, capabilityReason } from '../../../api/actions'
 import { useToast } from '../../ui/Toast'
@@ -11,21 +12,20 @@ import { trackCNPGOperation } from '../operations/store'
 import { CNPGScheduleInput } from '../protection/CNPGScheduleInput'
 import { CNPGScheduleRepairButton } from '../protection/CNPGScheduleRepairButton'
 
-const BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed'
-
 /** Suspend, resume, run a ScheduledBackup's settings once, or change its schedule. */
-export function CNPGScheduleActions({ namespace, name }: { namespace: string; name: string }) {
+/** In a drawer only the buttons show: the summary carries the blocker, the buttons' tooltips the reason. */
+export function CNPGScheduleActions({ namespace, name, compact = false }: { namespace: string; name: string; compact?: boolean }) {
   const caps = useCNPGScheduleCapabilities(namespace, name)
   const navigate = useCNPGNavigate()
   const [open, setOpen] = useState<CNPGScheduleActionName | null>(null)
   const data = caps.data
   if (!data) return null
-  const btn = (id: CNPGScheduleActionName, label: string) => {
+  const btn = (id: CNPGScheduleActionName, label: string, Icon: typeof Play) => {
     const cap = data.actions[id]
     return (
       <Tooltip key={id} content={capabilityReason(cap)} position="bottom">
-        <button type="button" className={BUTTON} disabled={!cap.allowed} onClick={() => setOpen(id)}>
+        <button type="button" className={objectActionClass('write')} aria-disabled={!cap.allowed} onClick={() => { if (cap.allowed) setOpen(id) }}>
+          <Icon className="h-3.5 w-3.5" />
           {label}
         </button>
       </Tooltip>
@@ -34,17 +34,17 @@ export function CNPGScheduleActions({ namespace, name }: { namespace: string; na
   return (
     <div className="space-y-1.5">
       <div className="flex flex-nowrap items-center gap-1.5">
-      {btn('run', 'Run now')}
-      {data.facts.suspended ? btn('resume', 'Resume') : btn('suspend', 'Suspend')}
-      {btn('setSchedule', 'Edit schedule')}
+      {btn('run', 'Run now', Play)}
+      {data.facts.suspended ? btn('resume', 'Resume', Play) : btn('suspend', 'Suspend', Pause)}
+      {btn('setSchedule', 'Edit schedule', CalendarClock)}
       </div>
-      {!data.actions.run.allowed && <div className="text-xs text-theme-text-secondary">{(() => {
+      {!compact && !data.actions.run.allowed && <div className="text-xs text-theme-text-secondary">{(() => {
         const reason = capabilityReason(data.actions.run) ?? ''
         const cluster = data.facts.cluster
         const destinationBlocked = data.actions.run.reasonCode === 'backup_destination'
         return <>{reason}{cluster && destinationBlocked && <button type="button" className="ml-1 text-accent-text hover:underline" onClick={() => navigate(cnpgDetailPath({ plural: 'clusters', namespace, name: cluster }, data.context, 'backups'))}>Cluster {cluster} Backups →</button>}</>
       })()}</div>}
-      {data.actions.run.reasonCode === 'backup_destination' && <CNPGScheduleRepairButton namespace={namespace} name={name} />}
+      {!compact && data.actions.run.reasonCode === 'backup_destination' && <CNPGScheduleRepairButton namespace={namespace} name={name} />}
       {open === 'setSchedule' && <EditScheduleDialog namespace={namespace} name={name} onClose={() => setOpen(null)} />}
       {open && open !== 'setSchedule' && <ScheduleDialog kind={open} namespace={namespace} name={name} onClose={() => setOpen(null)} />}
     </div>

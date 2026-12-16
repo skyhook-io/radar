@@ -62,6 +62,8 @@ type CloudConnectConfig struct {
 	HubAppURL             string // Hub frontend origin for wizard links (default https://app.radarhq.io)
 	Kubeconfig            string // explicit kubeconfig override, for recovery command rendering
 	CloudTunnelConfigured bool   // --cloud-url was set on this process
+	JoinedHubOrigin       string // origin of the Hub this process joins in Cloud mode ("" = none)
+	HubAppURLExplicit     bool   // RADAR_HUB_APP_URL was set: HubAppURL wins over the address the Hub reports
 }
 
 const (
@@ -186,6 +188,9 @@ type cloudInstallPlanSummary struct {
 	// SharedListener is true when Radar answers beyond loopback: anyone who can
 	// open this page can approve the connection into their own Radar org.
 	SharedListener bool `json:"sharedListener,omitempty"`
+	// RetainedPodExec is true when adoption keeps the release's
+	// rbac.podExec: true, so Radar's ServiceAccount keeps pods/exec.
+	RetainedPodExec bool `json:"retainedPodExec,omitempty"`
 }
 
 // cloudInstallBlocked explains why the driver lane cannot serve this cluster.
@@ -752,6 +757,7 @@ func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstall
 		summary.CurrentRevision = prepared.CurrentRevision()
 		summary.CurrentImageTag = current.ImageTag
 		summary.PreservedImageRepository = current.ImageRepository
+		summary.RetainedPodExec = cloudinstall.RetainsServiceAccountExec(current)
 	}
 	if plan.ClusterWideScanError != nil {
 		summary.Uncertainty = fmt.Sprintf(
@@ -1129,15 +1135,15 @@ var cloudConnectDeploymentMode = deploymentMode
 // endpoints still require a same-origin request.
 func (s *Server) cloudConnectDriverEnabled() bool {
 	return !cloudMode() &&
-		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal &&
+		cloudConnectDeploymentMode() == k8s.DeploymentModeLocal && !k8s.RunsAsServer() &&
 		!s.authConfig.Enabled() &&
 		!s.cloudConnectCfg.CloudTunnelConfigured
 }
 
-// sharedListener reports whether Radar answers beyond loopback, meaning
-// someone other than the operator could reach the approval flow.
+// sharedListener reports whether Radar answers beyond loopback — either bound
+// to a non-loopback address or connected through a Cloud tunnel.
 func (s *Server) sharedListener() bool {
-	return !cloud.IsLoopbackHostname(s.listenAddress)
+	return !cloud.IsLoopbackHostname(s.listenAddress) || s.cloudConnectCfg.CloudTunnelConfigured
 }
 
 func (s *Server) requireCloudConnectDriver(w http.ResponseWriter) bool {
@@ -1292,9 +1298,10 @@ func (s *Server) cloudConnectCapability() *k8s.CloudConnectCapability {
 		lane = "driver"
 	}
 	return &k8s.CloudConnectCapability{
-		Lane:   lane,
-		AppURL: s.cloudConnectCfg.HubAppURL,
-		APIURL: s.cloudConnectCfg.HubAPIURL,
+		Lane:     lane,
+		AppURL:   s.cloudConnectCfg.HubAppURL,
+		APIURL:   s.cloudConnectCfg.HubAPIURL,
+		HintsOff: cloudHintsOff(),
 	}
 }
 

@@ -74,6 +74,7 @@ export interface WorkloadRightsizingEvidence {
   sampleAvailable: boolean
   rows: RightsizingRow[]
   reason?: string
+  warnings?: Array<{ code: string; message: string }>
 }
 
 export interface DatadogSizingWorkload extends WorkloadRightsizingEvidence {

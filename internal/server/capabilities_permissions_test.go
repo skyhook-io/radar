@@ -96,7 +96,7 @@ func TestCapabilitiesOmitsSupersededProbeResult(t *testing.T) {
 
 	// Points at a dead port: the probe only needs a non-nil client, and the
 	// namespace discovery and capability checks that use it fail fast.
-	prevClient := k8s.SetTestClient(kubernetes.NewForConfigOrDie(&rest.Config{Host: "http://127.0.0.1:1"}))
+	prevClient := k8s.SetTestClient(kubernetes.NewForConfigOrDie(&rest.Config{QPS: -1, Host: "http://127.0.0.1:1"}))
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 
 	// Every list succeeds, so an unguarded handler would report full access.
@@ -135,7 +135,7 @@ func TestCapabilitiesOmitsProbeResultAfterConnectionReplaced(t *testing.T) {
 	}
 	t.Cleanup(k8s.SnapshotTestConnection())
 
-	client := kubernetes.NewForConfigOrDie(&rest.Config{Host: "http://127.0.0.1:1"})
+	client := kubernetes.NewForConfigOrDie(&rest.Config{QPS: -1, Host: "http://127.0.0.1:1"})
 	prevClient := k8s.SetTestClient(client)
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 

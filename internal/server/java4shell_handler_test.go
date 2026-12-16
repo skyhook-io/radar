@@ -191,7 +191,7 @@ func TestJava4ShellRegistryAccessFollowsImageInspection(t *testing.T) {
 			perms.SetCanI("create", "", "pods/exec", "team", tc.exec)
 			s.seedUserPerms(tc.name, nil, perms)
 			r := requestWithUser(http.MethodGet, "/", &auth.User{Username: tc.name})
-			access := s.java4ShellRegistryAccess(r, k8s.GetResourceCache(), pod)
+			access := s.registryAccess(r, k8s.GetResourceCache(), pod)
 			var names []string
 			for _, secret := range access.PullSecrets {
 				names = append(names, secret.Name)
@@ -203,7 +203,7 @@ func TestJava4ShellRegistryAccessFollowsImageInspection(t *testing.T) {
 	}
 	s.authConfig = auth.Config{}
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	access := s.java4ShellRegistryAccess(request, k8s.GetResourceCache(), pod)
+	access := s.registryAccess(request, k8s.GetResourceCache(), pod)
 	if access.RadarCredentials || len(access.PullSecrets) != 2 {
 		t.Fatalf("shared listener received wrong scope: %d pull secrets, ambient credentials %v", len(access.PullSecrets), access.RadarCredentials)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/internal/substrate"
 	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/argoapi"
@@ -22,6 +23,7 @@ import (
 
 type Set struct {
 	Metrics          *prometheus.Client
+	Substrate        *substrate.Manager
 	ArgoCD           *argocd.Manager
 	Traffic          *traffic.Manager
 	Cost             *opencost.Manager
@@ -99,12 +101,20 @@ func (s Set) RightsizingScans() *prometheus.RightsizingScanManager {
 	return s.unavailableScans
 }
 
-func build(conn *k8s.Connection, settings Settings, previous *Set, rebuild []config.Integration) *Set {
+func (r *Runtime) build(conn *k8s.Connection, settings Settings, previous *Set, rebuild []config.Integration) *Set {
 	if previous == nil {
 		previous = &Set{Helm: helm.NewUninstallMemo(), Upgrade: upgrade.NewMemo()}
 	}
 	s := *previous
 	s.settings = settings
+	if s.Substrate == nil {
+		target, targetErr := k8s.ProfileTargetFor(conn)
+		s.Substrate = substrate.NewManager(r.SubstrateStore, substrate.Kube{
+			Client: conn.ClientInterface(), Config: conn.Config(), Context: conn.ContextName(),
+			Binding: target.Binding, Fingerprint: target.Fingerprint, TargetError: targetErr,
+			Forwards: conn.PortForwards(), KagentServed: func() bool { return substrate.ServesKagent(conn) },
+		}, r.SubstrateInstallation.Settings)
+	}
 	old := previous.settings
 	inCluster := k8s.IsInCluster()
 	newMetrics := previous.Traffic == nil || slices.Contains(rebuild, config.IntegrationMetrics) || !reflect.DeepEqual(settings.Metrics, old.Metrics) ||
@@ -195,6 +205,9 @@ func (s *Set) closeDisplaced(kept *Set) {
 	}
 	if kept == nil {
 		kept = &Set{}
+	}
+	if s.Substrate != kept.Substrate {
+		_ = s.Substrate.Close()
 	}
 	if s.Traffic != nil && s.Traffic != kept.Traffic {
 		_ = s.Traffic.Close()
