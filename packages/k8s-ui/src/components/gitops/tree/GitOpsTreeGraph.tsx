@@ -156,7 +156,7 @@ function GitOpsTreeGraphInner({
     release()
     const id = window.setTimeout(() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 }), 0)
     return () => window.clearTimeout(id)
-  }, [nodes.length, edges.length, preset, query, reactFlow, release])
+  }, [nodes.length, edges.length, preset, query, filters, reactFlow, release])
 
   const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     const gitOpsNode = node.data.node as GitOpsTreeNode | undefined
