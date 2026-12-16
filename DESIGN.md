@@ -76,9 +76,11 @@ New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a work
 | Color | Variable | Hex | Use for |
 |-------|----------|-----|---------|
 | Success | `--color-success` | `#22C55E` | Healthy, running, active, ready |
-| Warning | `--color-warning` | `#F59E0B` | Degraded, pending, suspended |
+| Warning | `--color-warning` | `#F59E0B` | Degraded, pending |
 | Error | `--color-error` | `#EF4444` | Unhealthy, failed, crashloop |
 | Info | `--color-info` | `#3B82F6` | Completed, informational |
+
+A state someone chose on purpose, such as a suspended Flux object or Argo CD application, is neutral (sky), not a warning.
 
 Crossplane’s declared reconciliation pause is neutral context alongside recorded readiness and independent errors. A requested operation that pause may defer, such as deletion cleanup, gets an inline warning.
 

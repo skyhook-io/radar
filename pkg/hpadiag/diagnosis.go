@@ -142,6 +142,9 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 	if cond, ok := conditions[autoscalingv2.ScalingLimited]; ok && cond.Status == corev1.ConditionTrue {
 		reason := strings.ToLower(cond.Reason)
 		message := strings.ToLower(cond.Message)
+		// ScaleUpLimit and ScaleDownLimit messages mention the "maximum scale rate", not a replica bound.
+		atMax := strings.Contains(reason, "toomany") || strings.Contains(message, "maximum replica")
+		atMin := strings.Contains(reason, "toofew") || strings.Contains(message, "minimum replica")
 		switch {
 		case stale:
 			// The condition was recorded against the previous spec. Raising
@@ -150,11 +153,11 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 			// already changed, so the reason states the fact without the
 			// numbers it cannot vouch for.
 			d.addConditionReason(ReasonStaleStatus, cond, "HPA reported a scaling limit before the current spec was applied")
-		case isPinned(min, hpa.Spec.MaxReplicas) && (strings.Contains(reason, "toomany") || strings.Contains(reason, "toofew") || strings.Contains(message, "maximum") || strings.Contains(message, "minimum")):
+		case isPinned(min, hpa.Spec.MaxReplicas) && (atMax || atMin):
 			d.addConditionReason(ReasonPinned, cond, fmt.Sprintf("HPA is pinned at %d replicas", hpa.Spec.MaxReplicas))
-		case strings.Contains(reason, "toomany") || strings.Contains(message, "maximum"):
+		case atMax:
 			d.addConditionReason(ReasonLimitedMax, cond, fmt.Sprintf("HPA is capped at maxReplicas=%d", hpa.Spec.MaxReplicas))
-		case strings.Contains(reason, "toofew") || strings.Contains(message, "minimum"):
+		case atMin:
 			d.addConditionReason(ReasonLimitedMin, cond, fmt.Sprintf("HPA is held at minReplicas=%d", min))
 		case strings.Contains(reason, "stabiliz") || strings.Contains(message, "stabiliz"):
 			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA is holding replicas because of scale-down stabilization")

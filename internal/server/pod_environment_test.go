@@ -289,3 +289,27 @@ func serverRowsByName(rows []envresolve.Row) map[string]envresolve.Row {
 	}
 	return out
 }
+
+// A Secret the ceiling won't let Radar read still names the Secret and key,
+// and says why its value isn't shown.
+func TestPodEnvironmentNamesTheCeilingForARefusedSecret(t *testing.T) {
+	setConstrainedImpersonation(t)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "argocd"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Env: []corev1.EnvVar{{
+			Name:      "PASSWORD",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "db"}, Key: "password"}},
+		}}}}},
+	}
+	message := k8s.RadarCeilingMessage + ": needs secrets in argocd."
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, radarStatus(403, k8s.ErrorCodeRadarCeiling, message)
+	})
+	sources, _, _ := loadPodEnvironmentSources(httptest.NewRequest("GET", "/", nil), client, pod, false)
+	response := envresolve.ResolvePod(pod, sources, envresolve.NodeData{})
+	row := response.Containers[0].Rows[0]
+	if row.State != envresolve.ValueDenied || row.Source.Name != "db" || row.Source.Key != "password" || row.Message != message {
+		t.Fatalf("row = %+v", row)
+	}
+}

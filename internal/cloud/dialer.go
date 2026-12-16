@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,6 +22,9 @@ const (
 	// authenticates user calls, so a control plane that relays user tokens
 	// never sends them to an agent that would ignore them and impersonate.
 	kubernetesCredentialsHeader = "X-Radar-Kubernetes-Credentials"
+	// impersonationModeHeader reports the configured impersonation mode:
+	// what the chart set, not proof that the cluster enforces it.
+	impersonationModeHeader = "X-Radar-Impersonation-Mode"
 )
 
 // dial establishes a WebSocket to Radar Cloud, authenticates with the
@@ -29,6 +33,12 @@ const (
 func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
+		// url.Error quotes the whole URL, whose path or query can carry a
+		// credential when it comes from a Secret.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, fmt.Errorf("parse cloud URL: %w", err)
 	}
 	q := u.Query()
@@ -73,6 +83,9 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	headers.Set("X-Radar-Version", Version)
 	headers.Set(selfUpgradeAvailableHeader, strconv.FormatBool(selfUpgrade))
 	headers.Set(kubernetesCredentialsHeader, string(pkgauth.CurrentCredentialMode()))
+	if !pkgauth.UserTokenMode() {
+		headers.Set(impersonationModeHeader, string(pkgauth.CurrentImpersonationConfig().Mode))
+	}
 	if cfg.Namespace != "" {
 		headers.Set("X-Radar-Namespace", cfg.Namespace)
 	}

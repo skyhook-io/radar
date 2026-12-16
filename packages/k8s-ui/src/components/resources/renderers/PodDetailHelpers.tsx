@@ -44,12 +44,19 @@ export function formatProbeSummary(
   let action = 'Configured'
   if (probe.httpGet) {
     const scheme = (probe.httpGet.scheme || 'HTTP').toUpperCase()
+    const rawProtocol = probe.httpGet.protocol?.toUpperCase()
+    const protocol = !rawProtocol || rawProtocol === 'HTTP1'
+      ? ''
+      : rawProtocol === 'HTTP2'
+        ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
+        : ` (${probe.httpGet.protocol})`
     const port = probe.httpGet.port ?? ''
     const path = probe.httpGet.path || '/'
-    action = `${scheme} :${port}${path}`
+    action = `${scheme}${protocol} :${port}${path}`
   } else if (probe.grpc) {
+    const mode = probe.grpc.mode && probe.grpc.mode.toUpperCase() === 'TLS' ? ' (TLS)' : ''
     const svc = probe.grpc.service ? `/${probe.grpc.service}` : ''
-    action = `gRPC :${probe.grpc.port}${svc}`
+    action = `gRPC${mode} :${probe.grpc.port}${svc}`
   } else if (probe.tcpSocket) {
     action = `TCP :${probe.tcpSocket.port}`
   } else if (probe.exec?.command?.length) {
@@ -114,7 +121,11 @@ export function describeVolumeSource(vol: any): VolumeSourceInfo {
     }
   }
   if (vol.emptyDir !== undefined) {
-    const parts = [vol.emptyDir?.medium, vol.emptyDir?.sizeLimit].filter(Boolean)
+    const mode =
+      vol.emptyDir?.mode !== undefined && vol.emptyDir?.mode !== null
+        ? `mode 0${Number(vol.emptyDir.mode).toString(8).padStart(3, '0')}`
+        : undefined
+    const parts = [vol.emptyDir?.medium, vol.emptyDir?.sizeLimit, mode].filter(Boolean)
     return { type: 'EmptyDir', detail: parts.join(' · ') || undefined }
   }
   if (vol.projected) {
@@ -346,24 +357,28 @@ export function PodConditionsCompact({
       cond?.status === 'False' &&
       ['Ready', 'ContainersReady', 'PodReadyToStartContainers'].includes(cond?.type)
     const tone = isExpectedSucceededTeardown ? 'unknown' : defaultConditionTone(cond)
-    return { cond, tone, isFailing: tone === 'fail' }
+    return { cond, tone, isFailing: tone === 'fail', isWarning: tone === 'warning' }
   })
   const failing = classified.filter((c) => c.isFailing)
+  const warnings = classified.filter((c) => c.isWarning)
   const hasFailing = failing.length > 0
-  const allHealthy = !hasFailing && classified.every((c) => c.tone === 'ok')
-  const [open, setOpen] = useState(hasFailing)
-  const prevHasFailing = useRef(hasFailing)
+  const hasWarning = warnings.length > 0
+  const attentionLevel = hasFailing ? 2 : hasWarning ? 1 : 0
+  const allHealthy = attentionLevel === 0 && classified.every((c) => c.tone === 'ok')
+  const [open, setOpen] = useState(attentionLevel > 0)
+  const prevAttentionLevel = useRef(attentionLevel)
   useEffect(() => {
-    if (hasFailing && !prevHasFailing.current) {
+    if (attentionLevel > prevAttentionLevel.current) {
       setOpen(true)
     }
-    prevHasFailing.current = hasFailing
-  }, [hasFailing])
+    prevAttentionLevel.current = attentionLevel
+  }, [attentionLevel])
   const disclosure = useDisclosure(open)
 
   if (list.length === 0) return null
 
-  const sorted = [...classified].sort((a, b) => Number(b.isFailing) - Number(a.isFailing))
+  const tonePriority = (c: { isFailing: boolean; isWarning: boolean }) => (c.isFailing ? 2 : c.isWarning ? 1 : 0)
+  const sorted = [...classified].sort((a, b) => tonePriority(b) - tonePriority(a))
 
   const inner = (
     <>
@@ -377,6 +392,8 @@ export function PodConditionsCompact({
           <CollapseChevron open={open} className="w-3.5 h-3.5 shrink-0 text-theme-text-tertiary" />
           {hasFailing ? (
             <XCircle className="w-4 h-4 shrink-0 text-red-500" />
+          ) : hasWarning ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
           ) : allHealthy ? (
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
           ) : (
@@ -390,6 +407,8 @@ export function PodConditionsCompact({
         </div>
         {hasFailing ? (
           <Badge severity="error" size="sm">{failing.length} failing</Badge>
+        ) : hasWarning ? (
+          <Badge severity="warning" size="sm">{warnings.length} {warnings.length === 1 ? 'warning' : 'warnings'}</Badge>
         ) : allHealthy ? (
           <Badge severity="success" size="sm">Healthy</Badge>
         ) : (
@@ -406,11 +425,15 @@ export function PodConditionsCompact({
                 'flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-xs',
                 tone === 'fail'
                   ? 'border border-red-500/30 bg-red-500/5'
-                  : 'bg-theme-elevated/40',
+                  : tone === 'warning'
+                    ? 'border border-amber-500/30 bg-amber-500/5'
+                    : 'bg-theme-elevated/40',
               )}
             >
               {tone === 'fail' ? (
                 <XCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-red-500" />
+              ) : tone === 'warning' ? (
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-500" />
               ) : tone === 'ok' ? (
                 <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-500" />
               ) : (
@@ -421,7 +444,11 @@ export function PodConditionsCompact({
                   <span
                     className={clsx(
                       'font-medium',
-                      tone === 'fail' ? 'text-red-600 dark:text-red-400' : 'text-theme-text-primary',
+                      tone === 'fail'
+                        ? 'text-red-600 dark:text-red-400'
+                        : tone === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-theme-text-primary',
                     )}
                   >
                     {cond.type}
@@ -638,6 +665,12 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
                 <code className="font-mono">{c.workingDir}</code>
               </div>
             )}
+            {c.lifecycle?.stopSignal && (
+              <div className="text-[11px] text-theme-text-secondary">
+                <span className="text-theme-text-tertiary">Stop signal: </span>
+                <code className="font-mono">{c.lifecycle.stopSignal}</code>
+              </div>
+            )}
 
             {probes.length > 0 && (
               <div>
@@ -671,7 +704,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
               </div>
             )}
 
-            {!c.command?.length && !c.args?.length && probes.length === 0 && secItems.length === 0 && (
+            {!c.command?.length && !c.args?.length && !c.lifecycle?.stopSignal && probes.length === 0 && secItems.length === 0 && (
               <div className="text-[11px] text-theme-text-tertiary">
                 Uses image defaults (no custom command, probes, or security context).
               </div>

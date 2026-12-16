@@ -40,6 +40,16 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --disable-self-upgrade
 
+  - it: preserves the digest when checking the image version
+    template: deployment.yaml
+    set:
+      image.tag: "1.23.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      disableSelfUpgrade: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: "ghcr.io/skyhook-io/radar:1.23.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
   - it: rejects a string value at install time
     template: deployment.yaml
     set:

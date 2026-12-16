@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/connectionruntime"
-	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -307,41 +305,6 @@ type DashboardChange struct {
 // this name, so the dashboard does not read flows.
 type DashboardTrafficSummary struct {
 	Source string `json:"source"`
-}
-
-type DashboardHelmSummary struct {
-	Total    int                    `json:"total"`
-	Releases []DashboardHelmRelease `json:"releases"`
-	// Restricted is true when no Helm records could be read and the caller was
-	// refused. A refusal in only some namespaces leaves it false and fills
-	// UnreadNamespaces instead.
-	Restricted bool `json:"restricted,omitempty"`
-	// Error + ErrorCode are populated when the Helm read failed for a
-	// reason other than RBAC (Helm client not initialized, no resolved
-	// rest.Config, network error). Lets the dashboard widget render
-	// "Helm unavailable: not configured" instead of an empty list that
-	// looks like "this cluster has zero releases." ErrorCode uses the
-	// same vocabulary as packages.go ErrCode* (rbac_denied,
-	// unreachable, timed_out, unconfigured, auth_required).
-	Error     string `json:"error,omitempty"`
-	ErrorCode string `json:"errorCode,omitempty"`
-	// UnreadNamespaces are namespaces whose Helm records weren't read: the
-	// caller was refused there, or the permission check behind that went
-	// unanswered. Their releases are missing from Total and Releases; the Helm
-	// view may still list them from objects the caller can read. Absent when
-	// every namespace in scope was read, and on a restricted or failed answer.
-	UnreadNamespaces *resourceapi.NameSet `json:"unreadNamespaces,omitempty"`
-}
-
-type DashboardHelmRelease struct {
-	Name           string `json:"name"`
-	Namespace      string `json:"namespace"`
-	Chart          string `json:"chart"`
-	ChartVersion   string `json:"chartVersion"`
-	Status         string `json:"status"`
-	ResourceHealth string `json:"resourceHealth,omitempty"`
-	// See helm.HelmRelease.StatusUnreadCount.
-	StatusUnreadCount int `json:"statusUnreadCount,omitempty"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -658,22 +621,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	k8s.LogTiming(" [dashboard] total: %v", time.Since(dashStart))
 	s.writeJSON(w, resp)
-}
-
-// handleDashboardHelm returns Helm release summary - loaded lazily to keep main dashboard fast
-func (s *Server) handleDashboardHelm(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
-		return
-	}
-	r = r.WithContext(k8s.CaptureConnection(r.Context()))
-	namespaces, ok, checked, unread := s.resolveHelmStorageScope(r)
-	if !ok {
-		s.writeJSON(w, DashboardHelmSummary{})
-		return
-	}
-
-	summary := s.getDashboardHelmSummary(r, namespaces, checked, unread...)
-	s.writeJSON(w, summary)
 }
 
 // handleDashboardCRDs returns CRD counts - loaded lazily to keep main dashboard fast.
@@ -1407,82 +1354,6 @@ func (s *Server) getDashboardTrafficSummary(conn *k8s.Connection) *DashboardTraf
 		return nil
 	}
 	return &DashboardTrafficSummary{Source: sourceName}
-}
-
-// unread are namespaces the storage scope already left out because the caller
-// can't list Secrets there; checked is false when a permission check behind
-// that went unanswered.
-func (s *Server) getDashboardHelmSummary(r *http.Request, namespaces []string, checked bool, unread ...string) DashboardHelmSummary {
-	r = r.WithContext(k8s.CaptureConnection(r.Context()))
-	helmClient := helm.GetClient(r.Context())
-	if helmClient == nil {
-		return DashboardHelmSummary{
-			Releases:  []DashboardHelmRelease{},
-			Error:     "Helm client not initialized",
-			ErrorCode: ErrCodeUnconfigured,
-		}
-	}
-
-	releases, read, denied, err := helmClient.ListReleasesRecordingAccess(r.Context(), namespaces, auth.UserFromContext(r.Context()), s.helmObjectScope(r))
-	if (err == nil && len(read) == 0 && len(denied) > 0) || helm.ReleaseReadDeniedForCaller(err) {
-		// With a permission check unanswered, the read may have fallen back
-		// to a cluster-wide list the caller can't make even though some
-		// namespace would allow it, so the refusal doesn't establish that.
-		if !checked {
-			return DashboardHelmSummary{
-				Releases:  []DashboardHelmRelease{},
-				Error:     "Couldn't check your access to Helm's records. Try again shortly.",
-				ErrorCode: ErrCodeUnreachable,
-			}
-		}
-		return DashboardHelmSummary{Releases: []DashboardHelmRelease{}, Restricted: true}
-	}
-	if err != nil {
-		if !errors.Is(r.Context().Err(), context.Canceled) {
-			log.Printf("[dashboard] Failed to list Helm releases: %v", err)
-		}
-		return DashboardHelmSummary{
-			Releases:  []DashboardHelmRelease{},
-			Error:     err.Error(),
-			ErrorCode: errorCodeForHelm(err.Error(), 0),
-		}
-	}
-
-	summary := dashboardHelmSummaryFromReleases(releases)
-	if missing := helm.UnreadStorageNamespaces(unread, denied); len(missing) > 0 {
-		summary.UnreadNamespaces = resourceapi.Names(missing, resourceapi.RESTSetLimit)
-	}
-	return summary
-}
-
-func dashboardHelmSummaryFromReleases(releases []helm.HelmRelease) DashboardHelmSummary {
-	result := DashboardHelmSummary{
-		Total: len(releases),
-	}
-
-	// Sort: failed/pending first, then operation-signaled Helm rollbacks,
-	// then unhealthy/degraded owned resources.
-	sort.SliceStable(releases, func(i, j int) bool {
-		return helm.ReleasePriority(releases[i]) < helm.ReleasePriority(releases[j])
-	})
-
-	// Take top 6 releases
-	limit := min(len(releases), 6)
-
-	result.Releases = make([]DashboardHelmRelease, 0, limit)
-	for _, rel := range releases[:limit] {
-		result.Releases = append(result.Releases, DashboardHelmRelease{
-			Name:              rel.Name,
-			Namespace:         rel.Namespace,
-			Chart:             rel.Chart,
-			ChartVersion:      rel.ChartVersion,
-			Status:            rel.Status,
-			ResourceHealth:    rel.ResourceHealth,
-			StatusUnreadCount: rel.StatusUnreadCount,
-		})
-	}
-
-	return result
 }
 
 func (s *Server) countWarningEvents(cache *k8s.ResourceCache, namespace string) int {

@@ -231,8 +231,7 @@ const FIT_GAP = 4
  * don't size the card: cards in a row stretch to the tallest one, and the list
  * fills what that leaves, never less than minRows.
  */
-// extra counts items the list was never given, so the overflow line shows even when every row fits.
-export function FitList({ rows, minRows = 3, more, extra = 0 }: { rows: ReactNode[]; minRows?: number; more: (hidden: number) => ReactNode; extra?: number }) {
+export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRows?: number; more: (hidden: number) => ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [rowHeight, setRowHeight] = useState(18)
   const [capacity, setCapacity] = useState(minRows)
@@ -252,8 +251,8 @@ export function FitList({ rows, minRows = 3, more, extra = 0 }: { rows: ReactNod
     observer.observe(el)
     return () => observer.disconnect()
   }, [minRows, rowHeight, rows.length])
-  const overflow = rows.length > capacity || (extra > 0 && rows.length > 0)
-  const shown = rows.length + 1 > capacity && overflow ? rows.slice(0, capacity - 1) : rows
+  const overflow = rows.length > capacity
+  const shown = overflow ? rows.slice(0, capacity - 1) : rows
   return (
     <div className="relative flex-1" style={{ minHeight: Math.min(rows.length, minRows) * (rowHeight + FIT_GAP) - FIT_GAP }}>
       <div ref={box} className="absolute inset-0 space-y-1 overflow-hidden">

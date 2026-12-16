@@ -514,7 +514,7 @@ func TestTunnelConfirmationFailurePreservesExistingInstall(t *testing.T) {
 		"Radar was provisioned", "clus_existing", "five-minute confirmation window",
 		"Do not rerun", "deployment/prod-radar", "logs deployment/prod-radar",
 		"Open: https://app.example/c/clus_existing",
-		"outbound WSS/HTTPS access to wss://api.example/agent", "Only if you deliberately abandon",
+		"outbound WSS/HTTPS access to api.example.", "Only if you deliberately abandon",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("guidance missing %q:\n%s", want, got)

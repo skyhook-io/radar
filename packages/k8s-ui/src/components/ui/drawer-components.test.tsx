@@ -31,6 +31,33 @@ describe('node health monitor conditions', () => {
   })
 })
 
+describe('Pod resize condition tones', () => {
+  it('treats PodResizePending Infeasible as fail and Deferred as warning', () => {
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Infeasible' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Deferred' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats PodResizeInProgress Error as fail and active resize as neutral unknown', () => {
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True', reason: 'Error' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True' })).toBe('unknown')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats SchedulerEvaluationCompleted True as ok', () => {
+    expect(defaultConditionTone({ type: 'SchedulerEvaluationCompleted', status: 'True', reason: 'DeferredPodResize' })).toBe('ok')
+  })
+
+  it('treats StatefulSet Progressing=False RecreateCompleted as ok while preserving Progressing failures', () => {
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'RecreateCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False' })).toBe('fail')
+  })
+})
+
 describe('ProblemAlerts', () => {
   it('renders every problem', () => {
     const html = renderToString(<ProblemAlerts problems={problems} />)

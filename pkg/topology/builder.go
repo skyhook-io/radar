@@ -725,6 +725,8 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				nodeStatus = StatusDegraded
 			case "Degraded", "Missing":
 				nodeStatus = StatusUnhealthy
+			case "Suspended":
+				nodeStatus = StatusNeutral
 			default:
 				nodeStatus = StatusUnknown
 			}
@@ -797,7 +799,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			status, _, _ := unstructured.NestedMap(ks.Object, "status")
 
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(ks)
 
 			// Get inventory count
 			resourceCount := 0
@@ -835,6 +837,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, ks)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 
 			// Store for second pass edge creation
 			kustomizationResources = append(kustomizationResources, ks)
@@ -863,11 +868,8 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 
 			repoID := fmt.Sprintf("gitrepository/%s/%s", ns, name)
 
-			// Extract status fields
-			status, _, _ := unstructured.NestedMap(repo.Object, "status")
-
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(repo)
 
 			// Get branch from spec
 			branch := ""
@@ -903,6 +905,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, repo)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 		}
 	}
 
@@ -938,7 +943,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			status, _, _ := unstructured.NestedMap(hr.Object, "status")
 
 			// Get ready condition
-			readyStatus, nodeStatus := getFluxReadyStatus(status)
+			readyStatus, nodeStatus, suspended := fluxNodeStatus(hr)
 
 			// Get last release revision
 			revision := 0
@@ -981,6 +986,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				},
 			})
 			annotateGitOpsActivity(nodes[len(nodes)-1].Data, hr)
+			if suspended {
+				nodes[len(nodes)-1].Data["suspended"] = true
+			}
 		}
 	}
 
@@ -6518,6 +6526,18 @@ func getPVCStatus(pvc *corev1.PersistentVolumeClaim) HealthStatus {
 	return healthLevelToStatus(health.Workload(pvc, time.Now()).Level)
 }
 
+// fluxNodeStatus grades a Flux object. A suspended object is paused on
+// purpose and its Ready condition still describes the last reconcile, so it
+// reads neutral rather than that old verdict.
+func fluxNodeStatus(obj *unstructured.Unstructured) (string, HealthStatus, bool) {
+	status, _, _ := unstructured.NestedMap(obj.Object, "status")
+	ready, nodeStatus := getFluxReadyStatus(status)
+	if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
+		return ready, StatusNeutral, true
+	}
+	return ready, nodeStatus, false
+}
+
 // getFluxReadyStatus extracts the Ready condition status from a FluxCD resource's status map.
 // Returns the ready status string ("True", "False", "Unknown") and the corresponding HealthStatus.
 func getFluxReadyStatus(status map[string]any) (string, HealthStatus) {
@@ -7218,15 +7238,28 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // plaintext passwords. Topology frames are authorized per namespace, so these
 // kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
-		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs" ||
-			gvr.Resource == "harnesses" || gvr.Resource == "sandboxtemplates") ||
-		gvr.Group == "generators.external-secrets.io" && (gvr.Resource == "fakes" || gvr.Resource == "generatorstates" ||
-			gvr.Resource == "clustergenerators" || gvr.Resource == "webhooks") ||
-		gvr.Group == "logging.banzaicloud.io" && (gvr.Resource == "outputs" || gvr.Resource == "clusteroutputs" ||
-			gvr.Resource == "syslogngoutputs" || gvr.Resource == "syslogngclusteroutputs") ||
-		gvr.Group == "clickhouse.altinity.com" && (gvr.Resource == "clickhouseinstallations" ||
-			gvr.Resource == "clickhouseinstallationtemplates" || gvr.Resource == "clickhouseoperatorconfigurations")
+	return gvr.Group == "aquasecurity.github.io" || slices.Contains(exactAccessCRDResources[gvr.Group], gvr.Resource)
+}
+
+// exactAccessCRDResources lists, by API group, the resources ExactAccessCRD
+// reports besides every kind of Trivy's group.
+var exactAccessCRDResources = map[string][]string{
+	"metallb.io":                     {"bgppeers"},
+	"api.kagent.dev":                 {"remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"},
+	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
+	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},
+	"clickhouse.altinity.com":        {"clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"},
+}
+
+// ExactAccessCRDResources returns, by API group, the resources ExactAccessCRD
+// reports besides every kind of Trivy's group, for callers that must cover
+// each one.
+func ExactAccessCRDResources() map[string][]string {
+	out := make(map[string][]string, len(exactAccessCRDResources))
+	for group, resources := range exactAccessCRDResources {
+		out[group] = slices.Clone(resources)
+	}
+	return out
 }
 
 type exactCRDProvider interface {

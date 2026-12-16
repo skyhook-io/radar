@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -80,13 +81,31 @@ func ValidateParameters(id ActionID, raw json.RawMessage) error {
 
 // DecodeParameters validates raw JSON parameters against the closed v1
 // parameter schema for id and returns the typed parameter struct
-// (ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
+// (ServiceSelectorParams, ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
 func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 	spec, ok := catalogByID[id]
 	if !ok {
 		return nil, fmt.Errorf("unknown resource action %q", id)
 	}
 	switch spec.schema {
+	case paramSchemaServiceSelector:
+		fields, err := decodeStrictObjectMap(bytes.TrimSpace(raw))
+		if err != nil || len(fields) != 3 {
+			return nil, errors.New("parameters must contain only key, value and deployment")
+		}
+		key, err := decodeRequiredStringField(fields, "key", "parameters")
+		if err != nil || len(content.IsLabelKey(key)) != 0 || key == "pod-template-hash" || key == "rollouts-pod-template-hash" {
+			return nil, errors.New("invalid or reserved label key")
+		}
+		value, err := decodeRequiredStringField(fields, "value", "parameters")
+		if err != nil || len(content.IsLabelValue(value)) != 0 {
+			return nil, errors.New("an explicit Kubernetes label value is required")
+		}
+		deployment, err := decodeRequiredStringField(fields, "deployment", "parameters")
+		if err != nil || len(validation.IsDNS1123Subdomain(deployment)) != 0 {
+			return nil, errors.New("a valid destination Deployment name is required")
+		}
+		return ServiceSelectorParams{Key: key, Value: value, Deployment: deployment}, nil
 	case paramSchemaScale:
 		n, err := decodeBoundedIntParam(raw, "replicas", minScaleReplicas, maxScaleReplicas)
 		if err != nil {

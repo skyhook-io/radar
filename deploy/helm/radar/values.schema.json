@@ -356,6 +356,40 @@
         "existingSecretKey": { "type": "string" },
         "cookieTTL": { "type": "string", "description": "Go duration string, e.g. \"4h\"." },
         "kubernetesCredentials": { "type": "string", "enum": ["impersonate", "user-token"] },
+        "impersonation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ceiling on what Radar may do when it acts as a person. See the chart README, Constrained impersonation.",
+          "properties": {
+            "mode": { "type": "string", "enum": ["legacy", "constrained"] },
+            "grants": {
+              "type": "object",
+              "description": "Named grants: each allows capabilities (operate, edit, shell, secrets, nodes, node-debug) in namespaces.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["allow"],
+                "properties": {
+                  "allow": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+                  "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+                }
+              }
+            },
+            "clusterScoped": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["resource", "verbs"],
+                "properties": {
+                  "resource": { "type": "string" },
+                  "verbs": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "extraRules": { "type": "array", "items": { "type": "object" } }
+          }
+        },
         "proxy": {
           "type": "object",
           "additionalProperties": false,

@@ -44,7 +44,7 @@ import {
 } from 'lucide-react'
 import { isPausedDeployment } from '../../utils/bulk-workload-actions'
 import { WorkflowShutdownBadge } from '../shared/WorkflowStopDialog'
-import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails } from '../../types'
+import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails, SecretValuesWithheld } from '../../types'
 import type { GitOpsStatus } from '../../types/gitops'
 import type { ReadGap } from '../../types/read-coverage'
 import { workloadHistoryBoundary, workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
@@ -243,6 +243,8 @@ type WorkloadViewBaseProps = {
   certificateInfo?: any
   /** Decoded request and certificate for CertificateSigningRequest detail responses */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Why a Secret detail response came without its values */
+  secretValuesWithheld?: SecretValuesWithheld
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
   hpaDiagnosis?: HPADiagnosis
   /** Compact diagnosis for autoscalers controlling this workload */
@@ -546,6 +548,7 @@ export function WorkloadView({
   relationships,
   certificateInfo,
   certificateSigningRequest,
+  secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -1311,7 +1314,7 @@ export function WorkloadView({
               data={resource}
               onCopy={(text) => copyToClipboard(text, 'yaml')}
               copied={copied === 'yaml'}
-              readOnly={readOnlyYaml}
+              readOnly={readOnlyYaml || !!secretValuesWithheld}
               onSaved={handleSaved}
               onSave={onUpdateResource}
               isSaving={isUpdatingResource}
@@ -1343,6 +1346,7 @@ export function WorkloadView({
                 trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
                 certificateSigningRequest={certificateSigningRequest}
+                secretValuesWithheld={secretValuesWithheld}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
                 workloadPods={workloadPods}
@@ -1607,6 +1611,7 @@ export function WorkloadView({
               trackedBy={trackedBy}
               certificateInfo={certificateInfo}
               certificateSigningRequest={certificateSigningRequest}
+              secretValuesWithheld={secretValuesWithheld}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
               workloadPods={workloadPods}
@@ -1767,7 +1772,7 @@ export function WorkloadView({
                   data={resource}
                   onCopy={(text) => copyToClipboard(text, 'yaml')}
                   copied={copied === 'yaml'}
-                  readOnly={readOnlyYaml}
+                  readOnly={readOnlyYaml || !!secretValuesWithheld}
                   onSaved={handleSaved}
                   onSave={onUpdateResource}
                   isSaving={isUpdatingResource}
@@ -2316,6 +2321,7 @@ function InfoTab({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -2359,6 +2365,7 @@ function InfoTab({
   trackedBy?: string
   certificateInfo?: any
   certificateSigningRequest?: CertificateSigningRequestDetails
+  secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -2431,6 +2438,7 @@ function InfoTab({
           trackedBy={trackedBy}
           certificateInfo={certificateInfo}
           certificateSigningRequest={certificateSigningRequest}
+          secretValuesWithheld={secretValuesWithheld}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}
           onCopy={onCopy}
@@ -4169,7 +4177,7 @@ function rolloutFacts(
   if (k === 'statefulsets') {
     if (status.updateRevision && status.currentRevision && status.updateRevision !== status.currentRevision) {
       facts.push({ label: 'Revision', value: `${midTruncate(status.currentRevision, 18)} -> ${midTruncate(status.updateRevision, 18)}`, tone: 'warn' })
-    } else if (spec.updateStrategy?.rollingUpdate?.partition != null) {
+    } else if (spec.updateStrategy?.type !== 'Recreate' && spec.updateStrategy?.rollingUpdate?.partition != null) {
       facts.push({ label: 'Partition', value: spec.updateStrategy.rollingUpdate.partition })
     }
   }
@@ -4209,7 +4217,7 @@ function rolloutProgress(resource: any, apiKind: string, state: ReplicatedWorklo
   }
 
   const configuredDesired = spec.replicas ?? 1
-  const desired = k === 'statefulsets'
+  const desired = k === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
     ? Math.max(0, configuredDesired - (spec.updateStrategy?.rollingUpdate?.partition ?? 0))
     : configuredDesired
   const updated = status.updatedReplicas ?? 0

@@ -6,7 +6,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
-import { useApplications, type DashboardHelmSummary, type DashboardResponse } from '../../api/client'
+import { useApplications, type DashboardResponse } from '../../api/client'
 import type { APIResource } from '../../types'
 import type { ExtendedMainView } from '../../types'
 import { trafficSourceName } from '../traffic/sourceName'
@@ -43,7 +43,6 @@ interface Props {
   className?: string
   data: DashboardResponse
   namespaces: string[]
-  helmData?: DashboardHelmSummary
   apiResources?: APIResource[]
   vulnerabilities?: AuditCardVulnerabilities
   onNavigateToView: (view: ExtendedMainView, params?: Record<string, string>) => void
@@ -56,7 +55,7 @@ interface Props {
 // (what changed, what is at risk, how the platform services are doing). Each
 // card is either calm (a drawing and one sentence) or shows what needs attention.
 export function HomeSections(props: Props) {
-  const { className, data, namespaces, helmData, apiResources, vulnerabilities, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, onNavigateToUpgradeImpact } = props
+  const { className, data, namespaces, apiResources, vulnerabilities, onNavigateToView, onNavigateToResourceKind, onNavigateToCerts, onNavigateToUpgradeImpact } = props
   const { data: promStatus } = usePrometheusStatus()
   const prometheus = hasPrometheusCharts(promStatus)
   const openRightsizing = useOpenRightsizing()
@@ -79,7 +78,7 @@ export function HomeSections(props: Props) {
       <Explore data={data} namespaces={namespaces} apiResources={apiResources} trafficDisabled={trafficDisabled} onNavigateToView={onNavigateToView} />
       <Section label="Delivery">
         <ChangesCard namespaces={namespaces} onNavigate={() => onNavigateToView('timeline')} />
-        <HelmCard data={helmData} namespaces={namespaces} onNavigate={() => onNavigateToView('helm')} />
+        <HelmCard namespaces={namespaces} onNavigate={() => onNavigateToView('helm')} />
         <GitOpsCard data={data} namespaces={namespaces} apiResources={apiResources} showWhenAbsent onNavigate={() => onNavigateToView('gitops')} />
         <RolloutsCard namespaces={namespaces} apiResources={apiResources} onNavigateToKind={onNavigateToResourceKind} />
       </Section>
