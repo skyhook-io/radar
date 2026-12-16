@@ -47,14 +47,20 @@ func (s *Server) writeLiveSecretList(w http.ResponseWriter, r *http.Request, con
 		s.writeReadFailure(w, "secrets", errReadHandlesChanged, &target)
 		return
 	}
+	// Live rows belong to this request. Clear them in place to keep the
+	// additional memory within the live reader's budget, even for many keys.
+	for _, row := range list.items {
+		row.StringData = nil
+		for key := range row.Data {
+			row.Data[key] = nil
+		}
+	}
 	var result any = list.items
 	if includeSummary {
 		result = applySummaryStrip(result)
 	}
 	// Core Secrets have no printer columns, so a table-mode list is the same
-	// response. The rows are streamed, not buffered like writeJSON's responses: their
-	// memory is counted against the read's budget, their encoding isn't, and
-	// it is a third larger again. Encoding these types can't fail partway.
+	// response. Stream the rows to avoid buffering the entire encoded list.
 	resp := resourceTableResponse{Items: normalizeNilSlice(result), Coverage: target.coverage(list.read, list.gaps), Kind: "secrets"}
 	w.Header().Set("Content-Type", "application/json")
 	if err := jsonv2.MarshalWrite(w, resp, json.DefaultOptionsV1()); err != nil {

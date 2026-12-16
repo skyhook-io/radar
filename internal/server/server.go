@@ -2657,27 +2657,26 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// namespaces whose own informers have synced; its lister is withheld
 	// until it has loaded everywhere.
 	var partialRows []any
-	count := 0
 	if plan.wholeKindReady {
-		count = typedListCount(cache, key, namespaces)
+		if !s.checkResourceListSize(w, typedListCount(cache, key, namespaces), limit, target, plan.gaps) {
+			return
+		}
 	} else {
 		objs, ok := cache.ReadableObjects(key, namespaces)
 		if !ok {
 			s.writeReadFailure(w, kind, readFailuref(readreason.KindSyncPending, "%s are still loading, please retry shortly", key), &target)
 			return
 		}
+		if !s.checkResourceListSize(w, len(objs), limit, target, plan.gaps) {
+			return
+		}
 		partialRows = make([]any, 0, len(objs))
-		secretGate := s.newSecretValueGate(r)
 		for _, obj := range objs {
 			if secret, ok := obj.(*corev1.Secret); ok {
-				obj = secretGate.serve(k8score.WithoutHelmReleaseValues(secret))
+				obj = withoutSecretValues(secret)
 			}
 			partialRows = append(partialRows, obj)
 		}
-		count = len(partialRows)
-	}
-	if !s.checkResourceListSize(w, count, limit, target, plan.gaps) {
-		return
 	}
 	var result any
 
@@ -2812,15 +2811,14 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 			notReadyOrForbidden("secrets")
 			return
 		}
-		secretGate := s.newSecretValueGate(r)
 		result, err = listPerNs(
 			func() (any, error) {
 				items, err := lister.List(labels.Everything())
-				return secretGate.serveAll(k8s.ServableSecrets(items)), err
+				return secretListItems(items), err
 			},
 			func(ns string) (any, error) {
 				items, err := lister.Secrets(ns).List(labels.Everything())
-				return secretGate.serveAll(k8s.ServableSecrets(items)), err
+				return secretListItems(items), err
 			},
 		)
 	case "events":

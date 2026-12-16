@@ -66,33 +66,12 @@ func withoutSecretValues(secret *corev1.Secret) *corev1.Secret {
 	return &out
 }
 
-// secretValueGate strips values from cached Secrets in namespaces whose
-// values the request's user may not see, asking once per namespace.
-type secretValueGate struct {
-	s        *Server
-	r        *http.Request
-	withheld map[string]bool
-}
-
-func (s *Server) newSecretValueGate(r *http.Request) *secretValueGate {
-	return &secretValueGate{s: s, r: r, withheld: map[string]bool{}}
-}
-
-func (g *secretValueGate) serve(secret *corev1.Secret) *corev1.Secret {
-	withheld, ok := g.withheld[secret.Namespace]
-	if !ok {
-		withheld = g.s.secretValuesWithheldFor(g.r, secret.Namespace) != nil
-		g.withheld[secret.Namespace] = withheld
+// Secret lists always omit values, even when the caller can read a Secret
+// in full. Keep the keys and leave the informer's objects unchanged.
+func secretListItems(items []*corev1.Secret) []*corev1.Secret {
+	rows := make([]*corev1.Secret, len(items))
+	for i, item := range items {
+		rows[i] = withoutSecretValues(item)
 	}
-	if withheld {
-		return withoutSecretValues(secret)
-	}
-	return secret
-}
-
-func (g *secretValueGate) serveAll(secrets []*corev1.Secret) []*corev1.Secret {
-	for i, secret := range secrets {
-		secrets[i] = g.serve(secret)
-	}
-	return secrets
+	return rows
 }

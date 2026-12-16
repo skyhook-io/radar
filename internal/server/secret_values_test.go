@@ -9,9 +9,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
-// Radar's cache holds Secrets as its own identity, so in constrained mode a
-// Secret's values are served only where the ceiling allows reading Secrets;
-// elsewhere the keys stay, the rows stay, and the detail says why.
+// Lists always show keys only. A detail read follows the namespace ceiling
+// and tells the caller when values are withheld by policy.
 func TestSecretValuesFollowTheCeiling(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		useHelmReleaseSecretCluster(t, "H4sIpayload")
@@ -35,14 +34,14 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		wantValue := func(where string, data map[string]*string) {
+		wantValue := func(where string, data map[string]*string, want bool) {
 			t.Helper()
 			value, ok := data["password"]
 			if !ok {
 				t.Fatalf("allowed=%v %s: the key is gone: %v", allowed, where, data)
 			}
-			if got := value != nil && *value != ""; got != allowed {
-				t.Fatalf("allowed=%v %s: value served = %v", allowed, where, got)
+			if (value != nil) != want || (want && *value == "") {
+				t.Fatalf("allowed=%v %s: expected value present=%v", allowed, where, want)
 			}
 		}
 
@@ -54,7 +53,7 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 		for _, row := range list.Items {
 			if row.Metadata.Name == "app-config" {
 				found = true
-				wantValue("list", row.Data)
+				wantValue("list", row.Data, false)
 			}
 		}
 		if !found || len(list.Items) != 2 {
@@ -75,7 +74,7 @@ func TestSecretValuesFollowTheCeiling(t *testing.T) {
 			} `json:"secretValuesWithheld"`
 		}
 		decode("/api/resources/secrets/default/app-config", &detail)
-		wantValue("detail", detail.Resource.Data)
+		wantValue("detail", detail.Resource.Data, allowed)
 		if allowed {
 			if detail.Withheld != nil {
 				t.Fatalf("values served but marked withheld: %+v", detail.Withheld)
