@@ -4177,7 +4177,7 @@ function rolloutFacts(
   if (k === 'statefulsets') {
     if (status.updateRevision && status.currentRevision && status.updateRevision !== status.currentRevision) {
       facts.push({ label: 'Revision', value: `${midTruncate(status.currentRevision, 18)} -> ${midTruncate(status.updateRevision, 18)}`, tone: 'warn' })
-    } else if (spec.updateStrategy?.rollingUpdate?.partition != null) {
+    } else if (spec.updateStrategy?.type !== 'Recreate' && spec.updateStrategy?.rollingUpdate?.partition != null) {
       facts.push({ label: 'Partition', value: spec.updateStrategy.rollingUpdate.partition })
     }
   }

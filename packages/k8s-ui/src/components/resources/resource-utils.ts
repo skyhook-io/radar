@@ -1150,7 +1150,9 @@ export function getWorkloadStatus(resource: any, kind: string): StatusBadge {
   if (ready >= desired && available >= desired) {
     return { text: `${Math.min(ready, desired)}/${desired}`, color: healthColors.healthy, level: 'healthy' }
   }
-  const partition = kind === 'statefulsets' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
+  const partition = kind === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
+    ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0)
+    : 0
   const updateTarget = Math.max(0, desired - partition)
   if (updated < updateTarget && updated > 0) {
     return { text: `Updating ${updated}/${updateTarget}`, color: healthColors.degraded, level: 'degraded' }

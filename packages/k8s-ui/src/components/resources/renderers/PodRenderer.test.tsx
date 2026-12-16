@@ -112,6 +112,7 @@ describe('PodRenderer completed readiness conditions', () => {
 describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
   it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { scheme: 'HTTPS', port: 8443, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTPS (HTTP/2) :8443/healthz')
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP1' } })?.action).toBe('HTTP :8080/healthz')
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz' } })?.action).toBe('HTTP :8080/healthz')
     expect(formatProbeSummary('Liveness', { grpc: { port: 50051, service: 'health', mode: 'TLS' } })?.action).toBe('gRPC (TLS) :50051/health')

@@ -48,7 +48,7 @@ export function formatProbeSummary(
     const protocol = !rawProtocol || rawProtocol === 'HTTP1'
       ? ''
       : rawProtocol === 'HTTP2'
-        ? ' (HTTP/2 h2c)'
+        ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
         : ` (${probe.httpGet.protocol})`
     const port = probe.httpGet.port ?? ''
     const path = probe.httpGet.path || '/'
