@@ -51,6 +51,9 @@ type RunManager struct {
 	// a slow discovery cannot hold a turn back.
 	MetricsAvailability func(context.Context) MetricsAvailability
 
+	// OriginalIssue rechecks the detector on the connection used for Apply.
+	OriginalIssue func(context.Context, *Run, string) issuesapi.OriginalIssueObservation
+
 	baseCtx    context.Context // parent of every run ctx; cancelled on Shutdown
 	baseCancel context.CancelFunc
 
@@ -851,6 +854,15 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			return
 		}
 
+		// Recheck outside the run lock. Missing or interrupted reads of a
+		// linked issue must never turn it into an unlinked investigation.
+		if scale != nil && diag.Healthy && err == nil && r.IssueID != "" {
+			obs := issuesapi.OriginalIssueObservation{Status: "unknown"}
+			if m.OriginalIssue != nil && turn.ctx.Err() == nil {
+				obs = m.OriginalIssue(turn.ctx, r, turn.connectionID)
+			}
+			scale.OriginalIssue = &obs
+		}
 		diag.scale = scale
 		r.finishTurn(diag, err, turn.apply, turn.timeout)
 		turn.cancel()

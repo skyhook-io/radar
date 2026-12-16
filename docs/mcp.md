@@ -1800,11 +1800,13 @@ Local Radar and Hub both use this evidence for Findings in an issue-linked inves
 
 ### After a scale
 
-When a safeguarded local Apply confirms a single `manage_workload` scale, Radar records the UID returned by the patch, the time it received the response and the requested replica count. The automatic verification turn must cite a fresh `get_resource` identity read and a successful `wait_for` rollout for the same UID and generation. It must also cite evidence for the original symptom from current workload logs without a grep filter, a complete namespace issue list or a scoped Prometheus query. The agent judges whether that evidence addresses the symptom. A recent query can still include older traffic in its rate window.
+When a safeguarded local Apply confirms a single `manage_workload` scale, Radar records the UID from the patch response, the response time and the requested replica count. The automatic verification turn checks three things before accepting a healthy assessment.
 
-Radar checks each citation against the private MCP request and response for that turn. A rollout needs a matching numeric observed generation, including for Argo Rollouts. Every Prometheus selector must match the namespace and the workload name exactly (for example, `namespace="shop",deployment="web"`). Pod names or app labels alone cannot establish ownership. If those labels are missing, use current workload logs or the namespace issue list when relevant. After a scale to zero there may be no current pod logs.
+1. **Did the change take effect?** A fresh `get_resource` identity read and a completed `wait_for` rollout must agree on the workload, UID and generation. The controller must have observed that generation and the requested, current and ready counts must agree. This includes a request for zero replicas. Argo Rollouts need a numeric observed generation.
+2. **Did the detected issue clear?** If the investigation started from a detected issue, Radar rechecks it using the same rules as Findings. An active issue, a replacement resource or an incomplete read prevents an all-clear.
+3. **What did the agent check?** The agent chooses a separate read for the symptom, cites it with `role=symptom` and explains the observation in `claim`. For example, it can compare consumer lag before and after a scale. Radar checks that the cited read came from this verification turn and succeeded. The agent judges whether the signal, time range and coverage support recovery. A new query can still return old data.
 
-If the controller reached the requested count but the agent lacks supporting symptom evidence, Radar reports the recovery as inconclusive. Mixed writes, generic patches and uncertain outcomes keep their usual verification flow. The live issue status below remains independent.
+If the rollout succeeded but recovery is uncertain, Findings explains what Radar confirmed. Mixed writes, generic patches and uncertain write outcomes keep their usual verification flow.
 
 ### Observations by issue
 

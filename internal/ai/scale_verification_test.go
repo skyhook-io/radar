@@ -1,12 +1,14 @@
 package ai
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 const scaleReceipt = `{"status":"ok","action":"scale","group":"apps","kind":"Deployment","namespace":"prod","name":"api","uid":"written","replicas":2,"scaledAt":"2026-12-01T12:00:00Z"}`
@@ -22,12 +24,28 @@ func TestScaleAutomaticVerification(t *testing.T) {
 		{"replacement", "replacement", "current", false},
 		{"controller only", "written", "", false},
 		{"failed repeat without a reference", "written", "failed", false},
-		{"different server namespace", "written", "different", false},
+		{"different server namespace on workload read", "written", "different", false},
+		{"linked issue cleared", "written", "cleared", true},
+		{"linked issue active", "written", "active", false},
+		{"linked issue unavailable", "written", "unknown", false},
+		{"missing detector", "written", "missing", false},
 		{"unissued symptom", "written", "unissued", false},
 		{"old symptom", "written", "earlier", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, r, calls := controlledRunManager(t, newBarrierRunStore(""))
+			switch tc.issueRef {
+			case "active", "cleared", "unknown", "missing":
+				r.IssueID = "original"
+				if tc.issueRef != "missing" {
+					m.OriginalIssue = func(_ context.Context, run *Run, _ string) issuesapi.OriginalIssueObservation {
+						if run != r || run.Summary().IssueID != "original" {
+							t.Error("lost original investigation")
+						}
+						return issuesapi.OriginalIssueObservation{Status: tc.issueRef}
+					}
+				}
+			}
 			oldRef := investigation.NewRef(investigation.NewScope())
 			if tc.issueRef == "earlier" {
 				r.events = append(r.events, evidenceStep(oldRef, func(s *StepInfo) {
@@ -55,8 +73,8 @@ func TestScaleAutomaticVerification(t *testing.T) {
 				ref := investigation.NewRef(scope)
 				issued[ref] = result
 				call := investigationrefs.Call{Name: tool, Arguments: args}
-				if tool == "issues" && tc.issueRef == "different" {
-					call.Arguments = `{"namespace":"other"}`
+				if tool == "get_resource" && tc.issueRef == "different" {
+					call.Arguments = strings.Replace(args, "prod", "other", 1)
 				}
 				issuedCalls[ref] = call
 				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: tool, Tool: tool, Status: "running", Summary: args}})

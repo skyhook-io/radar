@@ -9,9 +9,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
-
-const zeroScaleMetric = `{"seriesCount":1,"series":[{"labels":{"deployment":"checkout","namespace":"shop"},"dataPoints":[{"timestamp":1780000000,"value":0}]}]}`
 
 type observation struct{ tool, args, result, ref string }
 
@@ -61,10 +60,8 @@ func TestGroundScaleAssessmentInControllerEvidence(t *testing.T) {
 			v.Observe(s.tool, s.args, s.result, s.ref, true)
 			items := []investigation.EvidenceItem{{Ref: s.ref, Status: investigation.Linked, Role: investigation.RoleContext}, {Ref: wait.ref, Status: investigation.Linked, Role: investigation.RoleContext}}
 			if tc.symptom {
-				args, _ := json.Marshal(map[string]string{"query": fmt.Sprintf(`http_errors{namespace="shop",%s="checkout"}`, strings.ToLower(tc.kind))})
-				metrics := step("query_prometheus", string(args), zeroScaleMetric)
-				v.Observe(metrics.tool, metrics.args, metrics.result, metrics.ref, true)
-				items = append(items, investigation.EvidenceItem{Ref: metrics.ref, Status: investigation.Linked, Role: investigation.RoleSymptom})
+				v.Observe("get_events", `{"namespace":"shop"}`, "New pods scheduled", "events", true)
+				items = append(items, investigation.EvidenceItem{Ref: "events", Status: investigation.Linked, Role: investigation.RoleSymptom, Claim: "Scheduling events show both replacement pods were assigned to nodes."})
 			}
 			got := v.Assess(items)
 			if tc.healthy != got.Supported || got.ReadRef != s.ref {
@@ -88,14 +85,9 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 	}
 	read := step("get_resource", `{"kind":"Deployment","namespace":"shop","name":"checkout","include":"identity"}`, fixture("read"))
 	wait := step("wait_for", `{"kind":"Deployment","namespace":"shop","name":"checkout","uid":"uid","condition":"rollout"}`, fixture("wait"))
-	logs := step("get_workload_logs", `{"kind":"deployment","namespace":"shop","name":"checkout"}`, `{"pods":1,"logs":[{"pod":"checkout-1","logs":{"lines":["2026-05-28T20:25:30.702Z GET / 200"]}}]}`)
-	other := step("get_events", `{"namespace":"shop","name":"checkout-old"}`, "no events")
-	metricArgs := `{"query":"sum(rate(requests{namespace=\"shop\",deployment=\"checkout\",code=~\"5..\"}[5m]))"}`
-	issuesArgs := `{"namespace":"shop"}`
-	logArgs := `{"name":"checkout","namespace":"shop"}`
 	t.Run("context reads preserve only consistent identity evidence", func(t *testing.T) {
 		v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5, Since: time.Unix(1779999900, 0)}
-		for _, s := range []*observation{wait, read, logs} {
+		for _, s := range []*observation{wait, read} {
 			v.Observe(s.tool, s.args, s.result, s.ref, true)
 		}
 		const args = `{"name":"checkout","namespace":"shop","kind":"Deployment","context":"none"}`
@@ -113,77 +105,41 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 			t.Fatal("readiness regression left the previous read valid")
 		}
 	})
+	const claim = "The consumer lag metric fell from 500 to 0 after scaling."
 	for _, tc := range []struct {
-		name                           string
-		symptom                        *observation
-		skipRead, failedLater, healthy bool
+		name, issue, claim string
+		usable, supported  bool
 	}{
-		{"bound", logs, false, false, true},
-		{"zero measured", step("query_prometheus", metricArgs, zeroScaleMetric), false, false, true},
-		{"earlier incident window", step("query_prometheus", `{"type":"range","end":"2026-05-01T12:00:00Z",`+metricArgs[1:], zeroScaleMetric), false, false, false},
-		{"stale last point", step("query_prometheus", metricArgs, strings.Replace(zeroScaleMetric, "1780000000", "1779999000", 1)), false, false, false},
-		{"absent 5xx series", step("query_prometheus", metricArgs, `{"seriesCount":0,"series":[]}`), false, false, false},
-		{"partial metrics", step("query_prometheus", metricArgs, `{"partial":true,`+zeroScaleMetric[1:]), false, false, false},
-		{"missing latest sample", step("query_prometheus", metricArgs, `{"seriesCount":1,"series":[{"dataPoints":[{"value":1},{"value":null}]}]}`), false, false, false},
-		{"plural workload", step("get_workload_logs", `{"namespace":"shop","name":"checkout","kind":"deployments"}`, logs.result), false, false, true},
-		{"success-only grep", step("get_workload_logs", `{"namespace":"shop","name":"checkout","grep":"200"}`, logs.result), false, false, false},
-		{"only pre-scale logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["2026-05-28T20:24:59Z GET / 200"]}}]}`), false, false, false},
-		{"undated logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["GET / 200"]}}]}`), false, false, false},
-		{"empty current logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":[]}}]}`), false, false, false},
-		{"read error", step("get_workload_logs", logArgs, `{"logs":[{"error":"no access"},{"logs":{"lines":["2026-05-28T20:25:30Z ready"]}}]}`), false, false, false},
-		{"complete namespace", step("issues", issuesArgs, `{"issues":[],"total":0,"total_matched":0}`), false, false, true},
-		{"missing coverage", step("issues", issuesArgs, `{"issues":[]}`), false, false, false},
-		{"partial namespace", step("issues", issuesArgs, `{"issues":[{"name":"other"}],"total":1,"total_matched":5}`), false, false, false},
-		{"unchecked sources", step("issues", issuesArgs, `{"issues":[],"total":0,"total_matched":0,"unchecked_sources":[{"source":"condition"}]}`), false, false, false},
-		{"filtered", step("issues", `{"namespace":"shop","filter":"name == 'other'"}`, `{"issues":[],"total":0,"total_matched":0}`), false, false, false},
-		{"other target", other, false, false, false},
-		{"missing read", logs, true, false, false},
-		{"stale read", logs, false, true, false},
+		{"agent selected a queue metric", "", claim, true, true},
+		{"missing explanation", "", "  ", true, false},
+		{"unauthenticated observation", "", claim, false, false},
+		{"detector agrees", "cleared", claim, true, true},
+		{"clearance alone cannot support a broader claim", "cleared", "", true, false},
+		{"detector disagrees", "active", claim, true, false},
+		{"partial read", "unknown", claim, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5, Since: time.Unix(1779999900, 0)}
-			for _, s := range []*observation{wait, read, tc.symptom} {
-				if s != read || !tc.skipRead {
-					v.Observe(s.tool, s.args, s.result, s.ref, true)
-				}
+			v := Check{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Replicas: 5}
+			if tc.issue != "" {
+				v.OriginalIssue = &issuesapi.OriginalIssueObservation{Status: tc.issue}
 			}
-			if tc.failedLater {
-				v.Observe(read.tool, read.args, "", "next-read", false)
+			v.Observe(wait.tool, wait.args, wait.result, wait.ref, true)
+			v.Observe(read.tool, read.args, read.result, "first", true)
+			v.Observe(read.tool, read.args, read.result, read.ref, true)
+			v.Observe("query_prometheus", `{"query":"sum(kafka_consumergroup_lag)"}`, "lag = 0", "lag", tc.usable)
+			items := []investigation.EvidenceItem{
+				{Ref: read.ref, Status: investigation.Linked, Role: investigation.RoleSymptom, Claim: "Ready"},
+				{Ref: wait.ref, Status: investigation.Linked, Role: investigation.RoleSymptom, Claim: "Complete"},
+				{Ref: "first", Status: investigation.Linked, Role: investigation.RoleSymptom, Claim: "Ready"},
+				{Ref: "lag", Status: investigation.Linked, Role: investigation.RoleSymptom, Claim: tc.claim},
 			}
-			got := v.Assess([]investigation.EvidenceItem{
-				{Ref: read.ref, Status: investigation.Linked}, {Ref: wait.ref, Status: investigation.Linked}, {Ref: tc.symptom.ref, Status: investigation.Linked, Role: investigation.RoleSymptom},
-			})
-			if got.Supported != tc.healthy {
+			if got := v.Assess(items); got.Supported != tc.supported {
 				t.Fatalf("unexpected assessment %+v", got)
 			}
+			v.Observe(read.tool, read.args, "", "", false)
+			if v.Assess(items).Supported {
+				t.Fatal("failed retry retained positive evidence")
+			}
 		})
-	}
-}
-
-func TestScaleVerificationRolloutLogs(t *testing.T) {
-	v := Check{Group: "argoproj.io", Kind: "Rollout", Namespace: "shop", Name: "checkout", UID: "uid", Since: time.Unix(1779999900, 0)}
-	v.Observe("get_workload_logs", `{"kind":"rollouts","name":"checkout","namespace":"shop"}`, `{"logs":[{"logs":{"lines":["2026-05-28T20:25:30Z queue drained"]}}]}`, "logs", true)
-	if !v.symptoms["logs"] {
-		t.Fatal("lost a supported plural Rollout log request")
-	}
-}
-
-func TestScaleVerificationRejectsUnrelatedMetrics(t *testing.T) {
-	for _, query := range []string{
-		`errors{namespace="shop",deployment="checkout"} offset 1h`,
-		`errors{namespace="shop",deployment="checkout"} @ 1700000000`,
-		`errors{namespace="shop",deployment="checkout"} @ start()`,
-		`max_over_time(errors{namespace="shop",deployment="checkout"}[5m:] offset 1h)`,
-		`errors{namespace!="shop",deployment="checkout"}`,
-		`errors{namespace="shop",deployment="checkout"} or errors{namespace="other"}`,
-		`errors{namespace="shop",team="checkout"}`,
-	} {
-		v := Check{Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid", Since: time.Unix(1779999900, 0)}
-		args, _ := json.Marshal(map[string]string{"query": query})
-		sample := step("query_prometheus", string(args), zeroScaleMetric)
-		v.Observe(sample.tool, sample.args, sample.result, sample.ref, true)
-		if len(v.symptoms) != 0 {
-			t.Errorf("accepted %s", query)
-		}
 	}
 }
