@@ -7280,7 +7280,9 @@ func isCRDGVR(provider DynamicProvider, gvr schema.GroupVersionResource, kind st
 // CertificateRequest → Order) where intermediate nodes only become resolvable
 // after their parents are added. It also returns the issuer dependencies of the
 // cert-manager issuance stages it admitted, parsed from the objects enrollment
-// already read so the issuer join lists nothing again.
+// already read so the issuer join lists nothing again. Flagger Canaries are
+// drawn even with no owner in the topology, with a manages edge to the
+// workload their targetRef names.
 //
 // ownerUIDs (resource key -> UID) names the incarnation of owners the caller
 // drew from their objects; an owner reference naming another UID for one of
@@ -7335,6 +7337,8 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		typeKey     string
 		existing    bool
 		issuer      *declaredDependency
+		drawAlways  bool
+		targetEdge  *Edge
 	}
 	var candidates []candidate
 	var issuance []declaredDependency
@@ -7397,8 +7401,15 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 				continue
 			}
 
+			// A Flagger Canary is usually created directly, with no owner, and
+			// is drawn regardless, beside the workload it takes over, so its
+			// approval gate shows. One whose target workload is drawn skips the
+			// per-kind cap, which would hide gates arbitrarily: those are no
+			// more numerous than the workloads the size estimate counts. One
+			// with no drawn target can't reach a gate and stays capped.
+			isCanary := gvr.Group == "flagger.app" && kind == "Canary"
 			ownerRefs := resource.GetOwnerReferences()
-			if len(ownerRefs) == 0 {
+			if len(ownerRefs) == 0 && !isCanary {
 				continue
 			}
 
@@ -7423,8 +7434,14 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 					Group: resourceid.GroupFromAPIVersion(ref.APIVersion), Kind: ref.Kind, Namespace: ns, Name: ref.Name,
 				})
 			}
-			if len(ownerResources) == 0 {
+			if len(ownerResources) == 0 && !isCanary {
 				continue
+			}
+			var targetEdge *Edge
+			if target, ok := configrefs.FlaggerTargetReference(resource); ok {
+				if targetID := existingResourceIDs[target.Key()]; targetID != "" {
+					targetEdge = &Edge{ID: fmt.Sprintf("%s-to-%s", nodeID, targetID), Source: nodeID, Target: targetID, Type: EdgeManages}
+				}
 			}
 			data := map[string]any{
 				"namespace":  ns,
@@ -7447,7 +7464,34 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 				typeKey:     typeKey,
 				existing:    existing,
 				issuer:      issuanceIssuerDependency(resource),
+				drawAlways:  isCanary,
+				targetEdge:  targetEdge,
 			})
+		}
+	}
+
+	addEdge := func(edge Edge) {
+		key := ownerPair{edge.Source, edge.Target}
+		if !existingOwnerEdges[key] {
+			edges = append(edges, edge)
+			existingOwnerEdges[key] = true
+		}
+	}
+	admit := func(c candidate, ownerEdges []Edge) {
+		if !c.existing {
+			nodes = append(nodes, c.node)
+			existingIDs[c.nodeID] = true
+			existingResourceIDs[c.resourceKey] = c.nodeID
+			crdCounts[c.typeKey]++
+		}
+		if c.issuer != nil {
+			issuance = append(issuance, *c.issuer)
+		}
+		for _, edge := range ownerEdges {
+			addEdge(edge)
+		}
+		if c.targetEdge != nil {
+			addEdge(*c.targetEdge)
 		}
 	}
 
@@ -7456,7 +7500,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		added := 0
 		remaining := candidates[:0] // reuse slice
 		for _, c := range candidates {
-			if !c.existing && crdCounts[c.typeKey] >= maxPerKind {
+			if !c.existing && c.targetEdge == nil && crdCounts[c.typeKey] >= maxPerKind {
 				continue // drop — kind at capacity
 			}
 
@@ -7482,22 +7526,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 			}
 
 			if len(ownerEdges) > 0 {
-				if !c.existing {
-					nodes = append(nodes, c.node)
-					existingIDs[c.nodeID] = true
-					existingResourceIDs[c.resourceKey] = c.nodeID
-					crdCounts[c.typeKey]++
-				}
-				if c.issuer != nil {
-					issuance = append(issuance, *c.issuer)
-				}
-				for _, edge := range ownerEdges {
-					key := ownerPair{edge.Source, edge.Target}
-					if !existingOwnerEdges[key] {
-						edges = append(edges, edge)
-						existingOwnerEdges[key] = true
-					}
-				}
+				admit(c, ownerEdges)
 				added++
 			} else {
 				remaining = append(remaining, c)
@@ -7506,6 +7535,11 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		candidates = remaining
 		if added == 0 {
 			break // No progress — stop
+		}
+	}
+	for _, c := range candidates {
+		if c.drawAlways && (c.existing || c.targetEdge != nil || crdCounts[c.typeKey] < maxPerKind) {
+			admit(c, nil)
 		}
 	}
 
