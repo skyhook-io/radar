@@ -24,6 +24,7 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/checks"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -226,13 +227,24 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	// gate the engine uses. It's true even when no agent is installed, so the UI
 	// can tell "install an agent to enable this" (eligible && !enabled) from "not
 	// available in this deployment", where nudging an install wouldn't help.
+	// unavailableReason says which: "shared" for a team installation (auth or
+	// operator-managed config), where the answer is local Radar or Radar Cloud;
+	// "no-mcp" when the MCP mount the agent works through is missing.
 	eligible := s.aiDeploymentSupported()
+	unavailableReason := ""
+	switch {
+	case s.authConfig.Enabled() || s.configManagement() == "operator":
+		unavailableReason = "shared"
+	case !eligible:
+		unavailableReason = "no-mcp"
+	}
 	s.writeJSON(w, map[string]any{
-		"agents":      agents,
-		"enabled":     enabled,
-		"eligible":    eligible,
-		"cliOverride": strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
-		"consented":   currentConsents(),
+		"agents":            agents,
+		"enabled":           enabled,
+		"eligible":          eligible,
+		"unavailableReason": unavailableReason,
+		"cliOverride":       strings.TrimSpace(os.Getenv("RADAR_AI_CLI_BIN")) != "",
+		"consented":         currentConsents(),
 	})
 }
 
@@ -429,6 +441,7 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		Namespaces            []string `json:"namespaces"`
 		LookBack              string   `json:"lookBack"`
 		AskedAt               string   `json:"askedAt"`
+		IssueID               string   `json:"issueId"`
 	}
 	// Unknown fields are ignored rather than refused, so a newer UI can start
 	// a run on an older Radar.
@@ -535,6 +548,10 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	if targeted {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
 		spec.Health = s.detectDiagnoseHealth(r, kind, group, namespace, name)
+		spec.IssueSnapshot = s.diagnoseIssueSnapshot(r, issuesapi.Ref{Kind: kind, Group: group, Namespace: namespace, Name: name}, body.IssueID)
+		if spec.IssueSnapshot != nil {
+			spec.IssueID = body.IssueID
+		}
 	}
 	if !k8s.StillBound(r.Context()) {
 		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,

@@ -769,3 +769,120 @@ func TestPrepareDeploymentRollbackPlanReportsPodSpecAlongsideAnnotations(t *test
 		})
 	}
 }
+
+func TestControllerRevisionRollbackPlanPatchAndConfirm(t *testing.T) {
+	t.Run("normalizes missing $patch to replace and deletes stale fields on SMP", func(t *testing.T) {
+		cr := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ControllerRevision",
+			"metadata": map[string]any{
+				"namespace": "prod", "name": "db-1", "uid": "cr-uid-1",
+				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "db-uid", "controller": true}},
+			},
+			"revision": int64(1),
+			"data":     map[string]any{"spec": map[string]any{"template": podTemplateV1()}},
+		}}
+		sts := controllerWorkload("StatefulSet", "db", podTemplateV2())
+		m := NewWorkloadManager(newAppsClient(sts, cr), appsDiscovery())
+
+		plan, err := m.PrepareControllerRevisionRollbackPlan(context.Background(), sts, 1)
+		if err != nil {
+			t.Fatalf("PrepareControllerRevisionRollbackPlan: %v", err)
+		}
+		if plan.ControllerRevisionName != "db-1" || plan.ControllerRevisionUID != "cr-uid-1" || plan.SameTemplateExact {
+			t.Fatalf("unexpected plan metadata/noop: %+v", plan)
+		}
+		patchBytes, err := BuildControllerRevisionRollbackPatch(plan.TargetTemplate, "7", "db-uid")
+		if err != nil {
+			t.Fatalf("BuildControllerRevisionRollbackPatch: %v", err)
+		}
+		if _, mutated := plan.TargetTemplate["$patch"]; mutated {
+			t.Fatalf("BuildControllerRevisionRollbackPatch mutated caller TargetTemplate: %#v", plan.TargetTemplate)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(patchBytes, &body); err != nil {
+			t.Fatalf("unmarshal patch: %v", err)
+		}
+		if uid, _, _ := unstructured.NestedString(body, "metadata", "uid"); uid != "db-uid" {
+			t.Fatalf("patch missing pinned metadata.uid: %s", patchBytes)
+		}
+		if rv, _, _ := unstructured.NestedString(body, "metadata", "resourceVersion"); rv != "7" {
+			t.Fatalf("patch missing pinned metadata.resourceVersion: %s", patchBytes)
+		}
+		if directive, _, _ := unstructured.NestedString(body, "spec", "template", "$patch"); directive != "replace" {
+			t.Fatalf("patch missing $patch=replace: %s", patchBytes)
+		}
+		// Legacy caller marshals raw historical ControllerRevision data with RV only (no metadata.uid, no injected $patch).
+		rawData := map[string]any{"spec": map[string]any{"template": podTemplateV1()}, "xRaw": "preserved"}
+		legacyPatch, err := marshalControllerRevisionRollbackPatch(rawData, "7", "")
+		if err != nil {
+			t.Fatalf("marshalControllerRevisionRollbackPatch(legacy): %v", err)
+		}
+		if _, mutated := rawData["metadata"]; mutated {
+			t.Fatalf("marshalControllerRevisionRollbackPatch mutated caller rawData: %#v", rawData)
+		}
+		var legacyBody map[string]any
+		if err := json.Unmarshal(legacyPatch, &legacyBody); err != nil {
+			t.Fatalf("unmarshal legacy patch: %v", err)
+		}
+		wantLegacy := map[string]any{
+			"metadata": map[string]any{"resourceVersion": "7"},
+			"spec":     map[string]any{"template": podTemplateV1()},
+			"xRaw":     "preserved",
+		}
+		if !reflect.DeepEqual(legacyBody, wantLegacy) {
+			t.Fatalf("legacy patch = %#v, want %#v", legacyBody, wantLegacy)
+		}
+
+		liveJSON, _ := json.Marshal(sts.Object)
+		merged, err := strategicpatch.StrategicMergePatch(liveJSON, patchBytes, &appsv1.StatefulSet{})
+		if err != nil {
+			t.Fatalf("StrategicMergePatch: %v", err)
+		}
+		var updated unstructured.Unstructured
+		if err := json.Unmarshal(merged, &updated.Object); err != nil {
+			t.Fatal(err)
+		}
+		if !ConfirmRollbackTemplateStored(&updated, "db-uid", plan.TargetTemplate) {
+			t.Fatalf("ConfirmRollbackTemplateStored rejected merged template: %s", merged)
+		}
+		if ConfirmRollbackTemplateStored(&updated, "other-uid", plan.TargetTemplate) {
+			t.Fatal("ConfirmRollbackTemplateStored accepted wrong UID")
+		}
+	})
+
+	t.Run("rejects malformed ControllerRevision data shapes", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data any
+		}{
+			{"missing_data", nil},
+			{"extra_top_level_key", map[string]any{"metadata": map[string]any{"labels": map[string]any{"a": "b"}}, "spec": map[string]any{"template": podTemplateV1()}}},
+			{"extra_spec_key", map[string]any{"spec": map[string]any{"replicas": int64(5), "template": podTemplateV1()}}},
+			{"missing_template", map[string]any{"spec": map[string]any{}}},
+			{"empty_template_only_patch", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "replace"}}}},
+			{"non_replace_patch", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "delete", "spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "web:v1"}}}}}}},
+			{"nested_patch_directive", map[string]any{"spec": map[string]any{"template": map[string]any{"$patch": "replace", "spec": map[string]any{"containers": []any{map[string]any{"$patch": "delete"}}}}}}},
+		}
+		sts := controllerWorkload("StatefulSet", "db", podTemplateV2())
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				crObj := map[string]any{
+					"apiVersion": "apps/v1", "kind": "ControllerRevision",
+					"metadata": map[string]any{
+						"namespace": "prod", "name": "db-1", "uid": "cr-uid-1",
+						"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "db-uid", "controller": true}},
+					},
+					"revision": int64(1),
+				}
+				if tc.data != nil {
+					crObj["data"] = tc.data
+				}
+				m := NewWorkloadManager(newAppsClient(sts, &unstructured.Unstructured{Object: crObj}), appsDiscovery())
+				_, err := m.PrepareControllerRevisionRollbackPlan(context.Background(), sts, 1)
+				if !errors.Is(err, ErrMalformedControllerRevisionData) {
+					t.Fatalf("PrepareControllerRevisionRollbackPlan(%s) err = %v, want ErrMalformedControllerRevisionData", tc.name, err)
+				}
+			})
+		}
+	})
+}

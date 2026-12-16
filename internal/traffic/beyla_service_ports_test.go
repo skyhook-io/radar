@@ -146,16 +146,13 @@ func TestPodTemplateFromCacheRefusesAmbiguousNames(t *testing.T) {
 }
 
 func TestWarningSaysPortsComeFromServices(t *testing.T) {
-	p := l4LabelPresence{metric: "beyla_network_flow_bytes_total", transport: true, portsFilled: 3}
+	p := l4LabelPresence{transport: true, portsFilled: 3}
 	w := p.warning(5)
-	if !strings.Contains(w, "taken from Service specs, not observed") {
+	if !strings.Contains(w, `Ports marked "from Service" come from your Services`) {
 		t.Errorf("warning must say the ports are inferred: %s", w)
 	}
-	if strings.Contains(w, "every edge here appears as port 0") {
-		t.Errorf("no longer every edge: %s", w)
-	}
-	if !strings.Contains(w, "Adding dst.port") {
-		t.Errorf("the dst.port advice stays for edges still at port 0: %s", w)
+	if !strings.Contains(w, "edges to anything without a Service show port 0") {
+		t.Errorf("warning must say which edges are still at port 0: %s", w)
 	}
 }
 
@@ -220,8 +217,8 @@ func TestInferServicePortsCountsObservedHTTPPortsForTheWarning(t *testing.T) {
 	f := portFlow("shop", "web", "Workload", "tcp")
 	l7 := []Flow{{Destination: Endpoint{Name: "web", Namespace: "shop"}, Port: 8080}}
 	n := inferServicePorts([]*Flow{f}, l7, true, lookupFrom(nil))
-	p := l4LabelPresence{metric: "beyla_network_flow_bytes_total", transport: true, portsFilled: n}
-	if w := p.warning(1); strings.Contains(w, "every edge here appears as port 0") {
+	p := l4LabelPresence{transport: true, portsFilled: n}
+	if w := p.warning(1); strings.Contains(w, "so edges show port 0") {
 		t.Errorf("an edge shows its HTTP port: %s", w)
 	}
 }

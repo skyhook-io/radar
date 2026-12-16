@@ -1,13 +1,18 @@
 suite: HTTPRoute
 templates:
   - httproute.yaml
+  - validate.yaml
 tests:
   - it: is disabled by default
+    templates:
+      - httproute.yaml
     asserts:
       - hasDocuments:
           count: 0
 
   - it: renders default route to Radar Service and omits empty hostnames
+    templates:
+      - httproute.yaml
     set:
       httpRoute:
         enabled: true
@@ -42,6 +47,8 @@ tests:
           path: spec.rules[0].timeouts
 
   - it: adds optional default timeout only when configured
+    templates:
+      - httproute.yaml
     set:
       httpRoute:
         enabled: true
@@ -54,6 +61,8 @@ tests:
           value: 30s
 
   - it: supports API version override and metadata
+    templates:
+      - httproute.yaml
     set:
       httpRoute:
         enabled: true
@@ -82,6 +91,8 @@ tests:
             sectionName: https
 
   - it: passes multiple custom rules through and replaces default
+    templates:
+      - httproute.yaml
     set:
       httpRoute:
         enabled: true
@@ -133,6 +144,8 @@ tests:
           value: radar-admin
 
   - it: fails when enabled without parentRefs
+    templates:
+      - validate.yaml
     set:
       httpRoute:
         enabled: true
@@ -142,6 +155,8 @@ tests:
           errorMessage: httpRoute.enabled=true requires at least one httpRoute.parentRefs entry (the Gateway to attach to).
 
   - it: fails when both ingress and httpRoute are enabled
+    templates:
+      - validate.yaml
     set:
       ingress:
         enabled: true

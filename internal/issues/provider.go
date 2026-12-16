@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -44,6 +45,8 @@ type CacheProvider struct {
 	webhookRefs        []k8s.AdmissionWebhookServiceReference
 	podTemplateSources podTemplateSources
 	detectScope        *k8s.DetectScope
+	schedulingNodes    func() []k8s.NodeFacts
+	schedulingNodeRead readreason.Code
 }
 
 // NewCacheProviderFor returns a Provider over conn's caches, or
@@ -126,8 +129,12 @@ func (p *CacheProvider) DetectMissingRefs(namespaces []string) []k8s.Detection {
 // admission, post-bind) across namespaces. All rows are namespaced, so the
 // flattenNamespacedProblems convention applies unchanged.
 func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
+	scope := p.detectScope
+	if scope == nil {
+		scope = k8s.NewDetectScope()
+	}
 	detect := func(ns string) []k8s.Detection {
-		out := k8s.DetectSchedulingProblems(p.cache, ns)
+		out := k8s.DetectSchedulingProblemsInScope(p.cache, ns, p.schedulingNodes, scope)
 		out = append(out, k8s.DetectAdmissionProblems(p.cache, ns)...)
 		return out
 	}
@@ -143,6 +150,18 @@ func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
 	out := flattenNamespacedProblems(perNs)
 	out = append(out, k8s.DetectPostBindProblemsForNamespaces(p.cache, namespaces)...)
 	return out
+}
+
+func (p *CacheProvider) ReadSchedulingBlockerEvidence(ctx context.Context) {
+	p.schedulingNodes = sync.OnceValue(func() []k8s.NodeFacts {
+		facts, code := k8s.ReadSchedulingNodeFacts(ctx)
+		p.schedulingNodeRead = code
+		return facts
+	})
+}
+
+func (p *CacheProvider) SchedulingNodeReadError() readreason.Code {
+	return p.schedulingNodeRead
 }
 
 func (p *CacheProvider) DetectCAPIProblems(namespaces []string) []k8s.Detection {
@@ -562,18 +581,21 @@ func (p *CacheProvider) namespaceDNSSymptomSignals(namespaces []string) []string
 	}
 	var out []string
 	checkNamespace := func(ns string) {
-		events, err := p.cache.Events().Events(ns).List(labels.Everything())
-		if err != nil {
+		found := false
+		if err := p.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.Type() != corev1.EventTypeWarning {
+				return true
+			}
+			if textContainsDNSSymptom(ev.Reason() + " " + ev.Message()) {
+				found = true
+				return false
+			}
+			return true
+		}); err != nil {
 			return
 		}
-		for _, e := range events {
-			if e == nil || e.Type != corev1.EventTypeWarning {
-				continue
-			}
-			if textContainsDNSSymptom(e.Reason + " " + e.Message) {
-				out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
-				return
-			}
+		if found {
+			out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
 		}
 	}
 	for _, ns := range namespaces {
@@ -780,6 +802,13 @@ func (p *CacheProvider) ListDynamic(gvr schema.GroupVersionResource, namespace s
 		return nil, nil
 	}
 	return p.dynamic.List(gvr, namespace)
+}
+
+func (p *CacheProvider) getWatchedResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	if k8s.ForceNamespaceScope && namespace != p.conn.NamespaceScopeTarget() {
+		return nil, nil
+	}
+	return p.dynamic.GetWatched(gvr, namespace, name)
 }
 
 // NamespaceDeployments are a namespace's Deployments where Radar holds them in

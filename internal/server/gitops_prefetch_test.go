@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 const testLastApplied = `{"kind":"Deployment","spec":{"replicas":1}}`
@@ -196,21 +197,21 @@ func TestManagedResourceRowsAndOperationPhase(t *testing.T) {
 // leave it empty), and a cluster-scoped ref (namespace "") matches across
 // all namespaces.
 func TestMatchIndexedEventsNamespaceSemantics(t *testing.T) {
-	ev := func(ns, kind, name, involvedNS, reason string) *corev1.Event {
-		return &corev1.Event{
+	ev := func(ns, kind, name, involvedNS, reason string) k8score.EventView {
+		return k8score.NewEventView(&corev1.Event{
 			ObjectMeta:     metav1.ObjectMeta{Namespace: ns, Name: reason + "-ev"},
 			InvolvedObject: corev1.ObjectReference{Kind: kind, Name: name, Namespace: involvedNS},
 			Reason:         reason,
-		}
+		})
 	}
-	idx := indexEventsByInvolvedObject([]*corev1.Event{
+	idx := indexEventViewsByInvolvedObject([]k8score.EventView{
 		ev("prod", "Deployment", "billing", "prod", "InNS"),
 		ev("prod", "Deployment", "billing", "", "EmptyInvolvedNS"),
 		ev("staging", "Deployment", "billing", "staging", "OtherNS"),
 		ev("", "ClusterRole", "reader", "", "ClusterScoped"),
 	})
 
-	got := matchIndexedEvents(idx, "apps", "Deployment", "prod", "billing")
+	got := matchIndexedEventViews(idx, "apps", "Deployment", "prod", "billing")
 	reasons := map[string]bool{}
 	for _, e := range got {
 		reasons[e.Reason] = true
@@ -222,7 +223,7 @@ func TestMatchIndexedEventsNamespaceSemantics(t *testing.T) {
 		t.Fatal("event living in another namespace must not match a namespaced ref")
 	}
 
-	if got := matchIndexedEvents(idx, "", "ClusterRole", "", "reader"); len(got) != 1 {
+	if got := matchIndexedEventViews(idx, "", "ClusterRole", "", "reader"); len(got) != 1 {
 		t.Fatalf("cluster-scoped ref should match across namespaces, got %d", len(got))
 	}
 }

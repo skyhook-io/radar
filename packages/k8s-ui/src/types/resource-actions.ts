@@ -1,3 +1,4 @@
+import type { AccessReason } from './core'
 // Generic resource-action wire contract types and shared UI adapter types.
 // Matches Radar's /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute}
 // endpoints. Kept pure so both @skyhook-io/k8s-ui and @skyhook-io/radar-app share one vocabulary.
@@ -15,8 +16,12 @@ export type KnownResourceActionID =
   | 'apps/DaemonSet/restart'
   | 'argoproj.io/Rollout/restart'
   | 'apps/Deployment/rollback'
+  | 'apps/StatefulSet/rollback'
+  | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
   | 'core/Pod/evict'
+  | 'kueue.x-k8s.io/Workload/stop'
+  | 'kueue.x-k8s.io/Workload/resume'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -158,6 +163,8 @@ export interface ResourceActionAccessRequest {
 
 export interface ResourceActionAccessResponse {
   access: ResourceActionAccessVerdict
+  /** Why access is denied, when the server says (constrained impersonation). */
+  reasonCode?: AccessReason
 }
 
 export type ResourceActionErrorCode =
@@ -226,6 +233,7 @@ export interface ResourceActionClientAdapter {
     connectionId?: string
     lockKey: string
     suppressToast?: boolean
+    successMessage?: string
   }) => Promise<ResourceActionExecuteResult>
   invalidateBulk?: () => void
   reportBulkResult?: (params: {

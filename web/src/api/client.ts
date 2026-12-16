@@ -1,17 +1,19 @@
-import { hasPrometheusCharts, metricsSourceUnavailable } from './prometheusCharts'
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
+import type { AccessReason, DeleteAccess } from '@skyhook-io/k8s-ui/types'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
-import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, type IssueRowChange } from '@skyhook-io/k8s-ui'
+import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
+import { dashboardClusterLoadState } from '../types/clusterLoadState'
 import type { KueueAdmissionResponse, KueuePositionResponse } from '@skyhook-io/k8s-ui/types/scheduling'
 import type { KueueQueueMembership, KueueQueueWorkloadsResponse } from '@skyhook-io/k8s-ui/types/kueue-queues'
 import { kueueQueueRetryable } from '@skyhook-io/k8s-ui/utils/kueue-queue-workloads'
@@ -32,13 +34,14 @@ import type {
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
   NamespaceCollection,
+  NodeAllocatedResources,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -98,16 +101,24 @@ import {
   type RadarFeature,
 } from './radarFeatures'
 import { useRadarUpgradeHost } from '../context/RadarUpgradeHost'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { isGitOpsActionTarget, gitOpsActionPermissions, gitOpsDisabledReasons, type GitOpsActionCapabilities } from './gitOpsPermissions'
 import { apiVersionToGroup } from '../utils/navigation'
+import type { CloudHintEntry } from '../components/cloudHints/cloudHints'
 import { isBadgeWorthy } from '../utils/auditBadges'
 import type { DeploymentMode } from '../types'
 
 // Auto-refresh cadences (ms) — named constants for each polled hook's
 // refetchInterval below, so the poll rate reads clearly at each call site.
 const DASHBOARD_REFRESH_INTERVAL_MS = 30_000;
+// Home's Helm card reads every release record, and may search every readable object, each
+// time; once a minute is enough for a card, even while the inventory is still settling.
+const HELM_HOME_REFRESH_INTERVAL_MS = 60_000;
 const AUDIT_REFRESH_INTERVAL_MS = 60_000;
 const ISSUES_REFRESH_INTERVAL_MS = 30_000;
+// While Radar is still loading part of the cluster, the answer changes within
+// seconds, so the loading state shouldn't outlive the load by a whole cycle.
+const WARMUP_REFRESH_INTERVAL_MS = 5_000;
 const COST_REFRESH_INTERVAL_MS = 60_000;
 const CAPACITY_REFRESH_INTERVAL_MS = 30_000;
 const COST_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
@@ -433,9 +444,11 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
+  baseOverride?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const response = await apiFetch(`${getApiBase()}${path}`, requestInit);
+  const base = baseOverride ?? getApiBase();
+  const response = await apiFetch(`${base}${path}`, requestInit);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -502,6 +515,21 @@ export interface DashboardMetrics {
   // When false, only requests/capacity are meaningful — live usage (from
   // metrics-server) is unavailable and usage fields are zero.
   usageAvailable: boolean;
+  // Namespaces whose pods were summed into requestsMillis/requestPercent.
+  // Omitted when requests cover the whole cluster or from an older Radar.
+  requestsNamespaces?: ReadNameSet;
+  // The caller may list Pods nowhere in scope: the request fields are 0 because
+  // nothing was summed, so requests are unknown.
+  requestsUnavailable?: boolean;
+  // Pods are still loading: the request fields are zeros, not a measurement.
+  requestsLoading?: boolean;
+  // The Pods read failed: the request fields are zeros, not a measurement.
+  requestsFailed?: boolean;
+  // Ready nodes with no metrics-server sample; their usage is missing, so in use is a floor.
+  usageMissingNodes?: number;
+  // Nodes left out of usage because they are not Ready or only just joined;
+  // capacity still counts them, so the in-use share is a lower bound.
+  usageUnreportedNodes?: number;
 }
 
 export interface MetricSummary {
@@ -520,7 +548,7 @@ export interface DashboardResourceCounts {
     failed: number;
     succeeded: number;
   };
-  deployments: { total: number; available: number; unavailable: number };
+  deployments: { total: number; available: number; unavailable: number; scaledToZero?: number };
   statefulSets: WorkloadCount;
   daemonSets: WorkloadCount;
   services: number;
@@ -535,6 +563,12 @@ export interface DashboardResourceCounts {
   secrets: number;
   pvcs: { total: number; bound: number; pending: number; unbound: number };
   restricted?: string[]; // Resource kinds the user cannot list due to RBAC
+  // Pods were counted in only some namespaces of the scope: pod figures are floors.
+  podsPartial?: boolean;
+  // The Pods read failed: pod figures are zeros, not a count.
+  podsFailed?: boolean;
+  // Kinds whose permission check errored, so whether they can be listed is unknown.
+  accessUnchecked?: string[];
 }
 
 export interface DashboardChange {
@@ -546,45 +580,50 @@ export interface DashboardChange {
   timestamp: string;
 }
 
+export type NodeFleetBucket = 'ready' | 'notReady' | 'cordoned' | 'removing';
+
+export interface DashboardNodePools {
+  // At most 12 pools, those with an unhealthy node first, then the largest.
+  pools: DashboardNodePool[];
+  poolCount: number;
+  podsAllocatable: number;
+  // Nodes, in every pool, not ready, being removed while unhealthy, or under pressure; each once.
+  unhealthy: number;
+}
+
+export interface DashboardNodePool {
+  // The Capacity group ID when the Capacity views recognize the pool.
+  id: string;
+  name: string;
+  // What named the pool; role and machineType group nodes that carry no pool label. Absent from older Radar.
+  source?: 'label' | 'role' | 'machineType' | 'none';
+  instanceTypes: string[];
+  instanceTypeCount: number;
+  versions: string[];
+  karpenter: boolean;
+  counts: { total: number; ready: number; notReady: number; cordoned: number; removing: number; removingUnhealthy: number };
+  // Overlaps the counts: a Ready node can be under pressure.
+  pressure: number;
+  // Not ready, being removed while unhealthy, or under pressure; each node once.
+  unhealthy: number;
+  cpuUsagePercent?: number;
+  memoryUsagePercent?: number;
+  // Millicores and MiB, like MetricSummary.
+  cpuAllocatableMillis: number;
+  memoryAllocatableMiB: number;
+  cpuUsageMillis?: number;
+  memoryUsageMiB?: number;
+  // Nodes left out of the pool's usage (not Ready, or only just joined); set
+  // even when no node reported, so usage can be absent with this above zero.
+  usageUnreportedNodes?: number;
+  // Ready nodes in the pool with no metrics-server sample; in use is then a floor.
+  usageMissingNodes?: number;
+  // Only for pools small enough to draw one by one.
+  nodes?: { name: string; bucket: NodeFleetBucket; pressure?: boolean; cpuPercent?: number; memoryPercent?: number }[];
+}
+
 export interface DashboardTrafficSummary {
   source: string;
-}
-
-export interface DashboardHelmRelease {
-  name: string;
-  namespace: string;
-  chart: string;
-  chartVersion: string;
-  status: string;
-  resourceHealth?: string;
-  // Workloads and Pods whose live status wasn't read.
-  statusUnreadCount?: number;
-}
-
-export interface DashboardHelmSummary {
-  total: number;
-  releases: DashboardHelmRelease[];
-  // True when no Helm records could be read and the caller was refused. A
-  // refusal in only some namespaces leaves it false and fills unreadNamespaces.
-  restricted?: boolean;
-  // error + errorCode populated when the Helm read failed for a non-RBAC
-  // reason (client not initialized, unconfigured, network). Surfaced
-  // via the dashboard widget so empty results aren't mistaken for
-  // "this cluster has zero releases."
-  error?: string;
-  errorCode?: string;
-  // Namespaces whose Helm records weren't read: refused, or the permission
-  // check behind that went unanswered. Their releases are missing from total
-  // and releases. Absent when everything in scope was read, on a restricted or
-  // failed answer, and from an older Radar.
-  unreadNamespaces?: ReadGapSet<string>;
-}
-
-export interface DashboardCRDCount {
-  kind: string;
-  name: string;
-  group: string;
-  count: number;
 }
 
 // Re-export shared types from k8s-ui — single source of truth
@@ -596,6 +635,7 @@ import type {
   Check,
   Issue,
   IssueRecentChange,
+  SchedulingBlockerSummary,
 } from "@skyhook-io/k8s-ui";
 export type DashboardAudit = AuditCardData;
 export type { AuditFinding, ResourceGroup, CheckMeta, Check };
@@ -684,6 +724,32 @@ export interface DashboardCertificateHealth {
   warning: number;
   critical: number;
   expired: number;
+  // Secrets were readable in only some of the namespaces asked for.
+  partial?: boolean;
+  // No Secret and no cert-manager Certificate was read, so nothing was checked.
+  unread?: boolean;
+  // Certificates counted from cert-manager where TLS Secrets weren't read;
+  // other TLS Secrets there stay unknown.
+  certManager?: number;
+  /** The certificates that expire first, expired ones included; up to five. */
+  soonest?: { namespace: string; name: string; daysLeft: number }[];
+}
+
+export interface DashboardNamespaceRequests {
+  namespaces: number;
+  pods: number;
+  cpuRequestMillis: number;
+  memoryRequestBytes: number;
+  cpuLimitMillis: number;
+  memoryLimitBytes: number;
+  /** Request neither CPU nor memory. */
+  podsWithoutRequests: number;
+  /** Leave CPU or memory unlimited somewhere, so the limit totals are a floor. */
+  podsWithoutLimits: number;
+  /** Pods in some namespaces weren't read; every figure may be short. */
+  partial?: boolean;
+  /** Absent when ResourceQuotas couldn't be read in every namespace summed. */
+  quota?: { namespaces: number; cpuHardMillis: number; cpuUsedMillis: number; memoryHardBytes: number; memoryUsedBytes: number };
 }
 
 export interface DashboardNetworkPolicyCoverage {
@@ -695,12 +761,20 @@ export interface DashboardNetworkPolicyCoverage {
   // Workloads left out of totalWorkloads.
   ignoredNamespaceWorkloads?: number;
   hostNetworkWorkloads?: number;
+  // Kubernetes kind and API group of the counted policies. Older Radars omit it.
+  policyKinds?: { kind: string; group: string }[];
 }
 
 export interface DashboardGitOpsControllers {
-  // Aggregate roll-up across all detected controllers.
-  status: "healthy" | "degraded" | "crashing";
+  // Aggregate roll-up across all detected controllers. "unknown": some
+  // controller namespaces' Pods couldn't be listed and nothing read was worse.
+  status: "healthy" | "degraded" | "crashing" | "unknown";
   controllers: DashboardGitOpsController[];
+  // Controller namespaces whose Pods the caller can't list. Older Radars omit it.
+  unreadNamespaces?: string[];
+  // Tools ("argocd", "fluxcd") whose controller namespace the caller can't list
+  // Pods in, including one they can't see. Older Radars omit it.
+  uncheckedTools?: string[];
 }
 
 export interface DashboardGitOpsController {
@@ -740,13 +814,15 @@ export interface DashboardResponse {
     minVersion: string;
     maxVersion: string;
   } | null;
+  // Absent when the caller can't list nodes, or from a Radar that predates it.
+  nodePools?: DashboardNodePools;
+  /** What the caller's Pods request; sent only when the caller can't list Nodes. */
+  namespaceRequests?: DashboardNamespaceRequests;
   deferredLoading?: boolean; // True while deferred informers (secrets, events, etc.) are still syncing
   partialData?: string[]; // Resources still loading after the initial wait
+  nodesFailed?: boolean; // The Node read failed (not still loading); node figures are absent
+  nodesUncollected?: boolean; // The caller may list Nodes, but Radar holds none to count
   accessRestricted?: boolean; // True when user has no namespace access (RBAC)
-}
-
-export interface DashboardCRDsResponse {
-  topCRDs: DashboardCRDCount[];
 }
 
 export function useDashboard(
@@ -760,12 +836,14 @@ export function useDashboard(
     queryFn: () => fetchJSON(`/dashboard${params}`),
     enabled: options?.enabled ?? true,
     staleTime: 15000, // 15 seconds
-    refetchInterval: DASHBOARD_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      dashboardClusterLoadState(query.state.data).loading ? WARMUP_REFRESH_INTERVAL_MS : DASHBOARD_REFRESH_INTERVAL_MS,
   });
 }
 
 // Best practices
 export function useAudit(namespaces: string[] = []) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   // Without the connection check a mounted view keeps polling a cluster that
@@ -788,7 +866,7 @@ export function useAudit(namespaces: string[] = []) {
       void queryClient.invalidateQueries({ queryKey: badges, exact: true });
       return audit;
     },
-    enabled: connected,
+    enabled: !checksDisabled && connected,
     staleTime: 30000,
     refetchInterval: AUDIT_REFRESH_INTERVAL_MS,
     placeholderData: (prev) => prev,
@@ -814,6 +892,7 @@ export function useAuditBadges(
   namespaces: string[] = [],
   options: { enabled?: boolean } = {},
 ) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const params = new URLSearchParams({ include: "badges" });
   if (namespaces.length > 0) params.set("namespaces", namespaces.join(","));
   const connected = useClusterConnected();
@@ -821,7 +900,7 @@ export function useAuditBadges(
     queryKey: ["audit", namespaces, "badges"],
     // The signal lets a superseded request stop downloading, not just lose.
     queryFn: async ({ signal }) => projectAuditBadges(await fetchJSON<AuditBadges>(`/audit?${params}`, signal)),
-    enabled: connected && (options.enabled ?? true),
+    enabled: !checksDisabled && connected && (options.enabled ?? true),
     staleTime: 30000,
     refetchInterval: AUDIT_REFRESH_INTERVAL_MS,
     placeholderData: (prev) => prev,
@@ -829,6 +908,7 @@ export function useAuditBadges(
 }
 
 export function useUpgradeReadiness(target?: string) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   // The server memoizes scans per caller (~60s). Ordinary and background
   // refetches read that memo; only the explicit manual refresh passes
   // refresh=true to force a fresh live scan (e.g. after fixing a finding).
@@ -844,6 +924,7 @@ export function useUpgradeReadiness(target?: string) {
       const qs = params.toString()
       return guard(() => fetchJSON<UpgradeReadinessResponse>(`/upgrade-readiness${qs ? `?${qs}` : ''}`, signal))
     },
+    enabled: !checksDisabled,
     retry: shouldRetryRadarQuery,
     staleTime: 30000,
     placeholderData: (previous) => previous,
@@ -865,6 +946,9 @@ export function useUpgradeReadiness(target?: string) {
 // that honestly rather than presenting a capped list as if it were complete.
 export interface IssuesResponse {
   issues: Issue[]
+  scheduling_blockers?: SchedulingBlockerSummary[]
+  scheduling_node_gap?: string
+  next_member_after?: string
   total?: number
   total_matched?: number
   recent_changes?: IssueRecentChange[]
@@ -903,16 +987,37 @@ export interface UncheckedSource {
   namespaces?: string[];
 }
 
-export function useIssues(namespaces: string[] = [], enabled = true, kind?: string) {
+export function useIssues(namespaces: string[] = [], enabled = true, kind?: string, view?: 'blockers') {
   const params = new URLSearchParams();
   if (namespaces.length) params.set('namespaces', namespaces.join(','));
   if (kind) { params.set('kind', kind); params.set('limit', '1000'); }
+  if (view) params.set('view', view);
   const query = params.toString();
+  const key = kind ? ["issues", namespaces, kind] : ["issues", namespaces];
   return useQuery<IssuesResponse>({
-    queryKey: kind ? ["issues", namespaces, kind] : ["issues", namespaces],
-    queryFn: () => fetchJSON(`/issues${query ? `?${query}` : ''}`),
+    queryKey: view ? [...key, view] : key,
+    queryFn: ({ signal }) => fetchJSON(`/issues${query ? `?${query}` : ''}`, signal),
     staleTime: 30000,
-    refetchInterval: ISSUES_REFRESH_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.unchecked_sources?.some((source) => source.reason === 'kind_sync_pending')
+        ? WARMUP_REFRESH_INTERVAL_MS
+        : ISSUES_REFRESH_INTERVAL_MS,
+    enabled,
+  });
+}
+
+export function useSchedulingBlockerMembers(blocker: SchedulingBlockerSummary, namespaces: string[], enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["issues", namespaces, "blockers", blocker.id, blocker.affected_workloads],
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams({ view: "blockers", blocker: blocker.id, limit: "25" });
+      if (namespaces.length) params.set("namespaces", namespaces.join(","));
+      if (pageParam) params.set("after", pageParam);
+      return fetchJSON<IssuesResponse>(`/issues?${params}`, signal);
+    },
+    initialPageParam: "",
+    getNextPageParam: (page) => page.next_member_after,
+    staleTime: ISSUES_REFRESH_INTERVAL_MS,
     enabled,
   });
 }
@@ -922,7 +1027,9 @@ export function useResourceAudit(
   namespace: string,
   name: string,
   group?: string,
+  enabled = true,
 ) {
+  const checksDisabled = useIsFeatureDisabled("checks");
   const { segment: emptyNamespaceSegment, pending: capabilitiesPending } = useEmptyNamespaceSegment();
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -930,7 +1037,7 @@ export function useResourceAudit(
   return useQuery<AuditFinding[]>({
     queryKey: ["audit", "resource", kind, group ?? "", namespace, name, namespace ? "" : emptyNamespaceSegment],
     queryFn: () => fetchJSON(`/audit/resource/${resourcePathSegments(kind, namespace, name, emptyNamespaceSegment)}${query ? `?${query}` : ""}`),
-    enabled: namespace !== "" || !capabilitiesPending,
+    enabled: !checksDisabled && enabled && (namespace !== "" || !capabilitiesPending),
     staleTime: 30000,
   });
 }
@@ -1006,6 +1113,15 @@ export function useResourceIssues(
     return () => window.clearTimeout(timer);
   }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
+}
+
+// The Node's own issues read refuses a caller who can't get the Node, so a
+// denied caller or an older Radar leaves this empty rather than erroring. React
+// Query keeps data from before a failed read, which may be a refusal, so any
+// failure drops it until a read succeeds again.
+export function useNodeFaults(nodeName: string | undefined): Issue[] {
+  const { data, error } = useResourceIssues("nodes", undefined, "", nodeName ?? "", !!nodeName);
+  return useMemo(() => (error ? undefined : data)?.filter((issue) => issue.category === "node_fault") ?? [], [data, error]);
 }
 
 // The Issues page narrowed to one subject: the same per-resource lookup with
@@ -1249,9 +1365,11 @@ export interface AuditSettings {
 }
 
 export function useAuditSettings() {
+  const checksDisabled = useIsFeatureDisabled("checks");
   return useQuery<AuditSettings>({
     queryKey: ["audit-settings"],
     queryFn: () => fetchJSON("/settings/audit"),
+    enabled: !checksDisabled,
     staleTime: 60000,
   });
 }
@@ -1289,7 +1407,9 @@ export interface CertExpiry {
   expired?: boolean;
 }
 
-export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
+// With readLive the expiry is read live from the person's Secrets, like the
+// Secrets list it sits in, so it refreshes with that list rather than on a timer.
+export function useSecretCertExpiry(namespaces: string[] = [], enabled = true, readLive = false) {
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   return useQuery<Record<string, CertExpiry>>({
@@ -1297,31 +1417,7 @@ export function useSecretCertExpiry(namespaces: string[] = [], enabled = true) {
     queryFn: () => fetchJSON(`/secrets/certificate-expiry${params}`),
     enabled,
     staleTime: 30000,
-    refetchInterval: 60000,
-  });
-}
-
-// CRD counts - loaded lazily after main dashboard
-export function useDashboardCRDs(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardCRDsResponse>({
-    queryKey: ["dashboard-crds", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/crds${params}`),
-    staleTime: 30000, // 30 seconds - less frequent updates
-    refetchInterval: 60000, // Refresh every minute
-  });
-}
-
-// Helm summary - loaded lazily after main dashboard (Helm SDK lists K8s secrets, ~2-3s)
-export function useDashboardHelm(namespaces: string[] = []) {
-  const params =
-    namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
-  return useQuery<DashboardHelmSummary>({
-    queryKey: ["dashboard-helm", namespaces],
-    queryFn: () => fetchJSON(`/dashboard/helm${params}`),
-    staleTime: 30000,
-    refetchInterval: 60000,
+    refetchInterval: readLive ? false : 60000,
   });
 }
 
@@ -1421,12 +1517,13 @@ function costRefetchInterval(
 }
 
 export function useOpenCostSummary(enabled = true, namespaces: string[] = []) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const params =
     namespaces.length > 0 ? `?namespaces=${namespaces.join(",")}` : "";
   return useQuery<OpenCostSummary>({
     queryKey: ["opencost-summary", namespaces],
-    enabled,
+    enabled: !costDisabled && enabled,
     queryFn: () => fetchJSON(`/opencost/summary${params}`),
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
@@ -1475,6 +1572,7 @@ export function useOpenCostWorkloads(
   namespace: string,
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   return useQuery<OpenCostWorkloadResponse>({
     queryKey: ["opencost-workloads", namespace],
@@ -1482,7 +1580,7 @@ export function useOpenCostWorkloads(
       fetchJSON(
         `/opencost/workloads?namespace=${encodeURIComponent(namespace)}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(namespace),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(namespace),
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
       clusterInfo.data?.context,
@@ -1515,6 +1613,7 @@ export function useOpenCostWorkload(
   name: string,
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   return useQuery<OpenCostWorkloadDetailResponse>({
     queryKey: ["opencost-workload", kind, namespace, name],
@@ -1522,7 +1621,7 @@ export function useOpenCostWorkload(
       fetchJSON(
         `/opencost/workload/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(kind && namespace && name),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(kind && namespace && name),
     staleTime: 30000,
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
@@ -1559,10 +1658,12 @@ export interface OpenCostTrendResponse {
 }
 
 export function useOpenCostTrend(range_: CostTimeRange = "24h") {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   return useQuery<OpenCostTrendResponse>({
     queryKey: ["opencost-trend", range_],
     queryFn: () => fetchJSON(`/opencost/trend?range=${range_}`),
+    enabled: !costDisabled,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
@@ -1594,6 +1695,7 @@ export function useOpenCostWorkloadTrend(
   range_: CostTimeRange = "24h",
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   return useQuery<OpenCostWorkloadTrendResponse>({
     queryKey: ["opencost-workload-trend", kind, namespace, name, range_],
@@ -1601,7 +1703,7 @@ export function useOpenCostWorkloadTrend(
       fetchJSON(
         `/opencost/workload/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/trend?range=${range_}`,
       ),
-    enabled: (options?.enabled ?? true) && Boolean(kind && namespace && name),
+    enabled: !costDisabled && (options?.enabled ?? true) && Boolean(kind && namespace && name),
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
@@ -1707,6 +1809,7 @@ export function useOpenCostApplicationCost(
   workloads: OpenCostApplicationWorkloadRef[],
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const refs = stableOpenCostWorkloadRefs(workloads);
   return useQuery<OpenCostApplicationCostResponse>({
@@ -1718,7 +1821,7 @@ export function useOpenCostApplicationCost(
         body: JSON.stringify({ workloads: refs }),
         signal,
       }),
-    enabled: (options?.enabled ?? true) && refs.length > 0,
+    enabled: !costDisabled && (options?.enabled ?? true) && refs.length > 0,
     staleTime: 30000,
     refetchInterval: costRefetchInterval(
       COST_REFRESH_INTERVAL_MS,
@@ -1732,6 +1835,7 @@ export function useOpenCostApplicationCostTrend(
   range_: CostTimeRange = "24h",
   options?: { enabled?: boolean },
 ) {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   const refs = stableOpenCostWorkloadRefs(workloads);
   return useQuery<OpenCostApplicationCostTrendResponse>({
@@ -1743,7 +1847,7 @@ export function useOpenCostApplicationCostTrend(
         body: JSON.stringify({ workloads: refs, range: range_ }),
         signal,
       }),
-    enabled: (options?.enabled ?? true) && refs.length > 0,
+    enabled: !costDisabled && (options?.enabled ?? true) && refs.length > 0,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
@@ -1775,10 +1879,12 @@ export interface OpenCostNodeResponse {
 }
 
 export function useOpenCostNodes() {
+  const costDisabled = useIsFeatureDisabled("cost");
   const clusterInfo = useClusterInfo();
   return useQuery<OpenCostNodeResponse>({
     queryKey: ["opencost-nodes"],
     queryFn: () => fetchJSON("/opencost/nodes"),
+    enabled: !costDisabled,
     staleTime: 60000,
     refetchInterval: costRefetchInterval(
       COST_TREND_REFRESH_INTERVAL_MS,
@@ -1833,7 +1939,8 @@ export function capacityRefetchInterval(
 }
 
 export function useCapacityOverview(options?: CapacityQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const { guard, gatedKey } = useRadarFeature("capacity");
   return useQuery<CapacityOverviewResponse>({
     queryKey: ["capacity", "overview", ...gatedKey],
@@ -1852,7 +1959,8 @@ export function useCapacityOverview(options?: CapacityQueryOptions) {
 }
 
 export function useCapacityPools(options?: CapacityPageQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const limit = options?.limit;
   const cursor = options?.cursor;
   const queryKey = ["capacity", "pools", limit, cursor];
@@ -1881,7 +1989,8 @@ export function useCapacityPoolDetail(
   name: string | undefined,
   options?: CapacityQueryOptions,
 ) {
-  const enabled = Boolean(name) && (options?.enabled ?? true);
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && Boolean(name) && (options?.enabled ?? true);
   const { guard, gatedKey } = useRadarFeature("capacity");
   return useQuery<CapacityPoolDetailResponse>({
     queryKey: ["capacity", "pool", name, ...gatedKey],
@@ -1908,7 +2017,8 @@ export function useCapacityPoolMembers(
   type: CapacityMemberType,
   options?: CapacityPageQueryOptions,
 ) {
-  const enabled = Boolean(name) && (options?.enabled ?? true);
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && Boolean(name) && (options?.enabled ?? true);
   const limit = options?.limit;
   const cursor = options?.cursor;
   const pageQuery = capacityPageQuery(options);
@@ -1953,7 +2063,8 @@ export interface CapacityDemandQueryOptions extends CapacityPageQueryOptions {
 }
 
 export function useCapacityDemand(options?: CapacityDemandQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const params = new URLSearchParams();
   if (options?.limit !== undefined) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
@@ -1999,7 +2110,8 @@ export interface CapacityActivityQueryOptions extends CapacityPageQueryOptions {
 }
 
 export function useCapacityActivity(options?: CapacityActivityQueryOptions) {
-  const enabled = options?.enabled ?? true;
+  const capacityDisabled = useIsFeatureDisabled("capacity");
+  const enabled = !capacityDisabled && (options?.enabled ?? true);
   const params = new URLSearchParams();
   if (options?.limit !== undefined) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
@@ -2163,6 +2275,13 @@ function versionCheckQueryOptions(apiBase: string) {
     staleTime: 60 * 60 * 1000, // 1 hour
     retry: false, // Don't retry on failure
   };
+}
+
+/** The connected Radar's version, from the version check the app already runs; undefined until known. */
+export function useRadarVersion(): string | undefined {
+  const { data } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
+  const { radarVersion } = useRadarUpgradeHost()
+  return data?.currentVersion || radarVersion || undefined
 }
 
 export function useVersionCheck() {
@@ -2460,6 +2579,7 @@ export interface CloudInstallPlanSummary {
   uncertainty?: string
   advisories?: string[]
   sharedListener?: boolean
+  retainedPodExec?: boolean
 }
 
 export interface CloudInstallConnected {
@@ -2564,19 +2684,21 @@ export interface CloudConnectInfo {
 
 // Deliberately a bare cross-origin GET: no credentials, no identifiers. The
 // Hub learns what any HTTP request reveals plus `about`, below: the lane the
-// footer renders and this deployment's mode, both closed enums, so nothing
-// about the cluster or the person rides along. Part of the query key so a
-// lane change (a driver install that just became tunneled, say) refetches
-// instead of reusing the other lane's copy.
+// footer renders, this deployment's mode, and which in-app hint opened the
+// dialog, all closed enums, so nothing about the cluster or the person rides
+// along. Part of the query key so a lane change (a driver install that just
+// became tunneled, say) or a different hint refetches instead of reusing the
+// other's copy.
 export function useCloudConnectInfo(
   apiUrl: string | undefined,
   enabled: boolean,
-  about: { lane: "driver" | "wizard"; mode?: DeploymentMode },
+  about: { lane: "driver" | "wizard"; mode?: DeploymentMode; entry?: CloudHintEntry | null },
 ) {
   const params = new URLSearchParams({ lane: about.lane });
   if (about.mode) params.set("mode", about.mode);
+  if (about.entry) params.set("entry", about.entry);
   return useQuery<CloudConnectInfo>({
-    queryKey: ["cloud-connect-info", apiUrl, about.lane, about.mode],
+    queryKey: ["cloud-connect-info", apiUrl, about.lane, about.mode, about.entry ?? null],
     queryFn: async () => {
       const res = await fetch(`${apiUrl}/api/connect/info?${params}`, {
         credentials: "omit",
@@ -2662,14 +2784,22 @@ export interface CloudInstallDiscovered {
   partialScan: boolean
 }
 
-// Keyed by context: a switch must not describe the previous cluster.
-export function useCloudInstallDiscover(enabled: boolean, contextName: string | undefined) {
+// Keyed by context: a switch must not describe the previous cluster. The
+// lookup lists Deployments across the cluster, so a caller that only words a
+// hint can reuse an answer up to maxAgeMs old. Those answers are cached under
+// their own key: the Cloud dialog passes none and must never show an old
+// answer while it asks again.
+export function useCloudInstallDiscover(
+  enabled: boolean,
+  contextName: string | undefined,
+  { maxAgeMs = 0 }: { maxAgeMs?: number } = {},
+) {
   return useQuery<CloudInstallDiscovered>({
-    queryKey: ['cloud-install-discover', contextName],
+    queryKey: maxAgeMs > 0 ? ['cloud-install-discover', contextName, 'reusable'] : ['cloud-install-discover', contextName],
     queryFn: () => fetchJSON('/cloud/install/discover'),
     enabled,
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: maxAgeMs,
+    gcTime: maxAgeMs,
     retry: false,
   })
 }
@@ -2818,8 +2948,13 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  // An operator switch or Radar's ceiling decides before the person's own RBAC.
+  const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
+  if (!canHelmWrite && radarReason) {
+    return { allowed: false, reason: radarReason };
+  }
   // Without a namespace answer (still loading, or the check failed) the global
   // value only says the user can create Secrets somewhere, which would enable
   // actions the server then refuses.
@@ -3455,14 +3590,18 @@ export function isListTooLargeError(error: unknown): error is ApiError {
 // List resources - queryKey includes group for cache sharing with ResourcesView
 export function useResources<T>(
   kind: string,
-  namespace?: string,
+  // One namespace, or several (the picker's selection); none reads every namespace the caller can.
+  namespace?: string | string[],
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number },
+  // summary: the server's summary projection, which drops bulky status such as
+  // GitOps managed-resource lists; it is cached apart from the full list.
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number; summary?: boolean },
 ) {
   const loadingInterval = useMemo(() => createListRefetchInterval(options?.refetchInterval), [options?.refetchInterval])
+  const nsKey = Array.isArray(namespace) ? [...namespace].sort().join(',') : (namespace ?? '')
   const query = useQuery<ResourceListResult<T>>({
-    queryKey: ["resources", kind, group, namespace, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: namespace ? [namespace] : [], group, signal }),
+    queryKey: ["resources", kind, group, nsKey || undefined, ...(options?.cacheScope ? [options.cacheScope] : []), ...(options?.summary ? ['summary'] : [])],
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
@@ -4295,6 +4434,10 @@ export interface PrometheusResourceMetrics {
   clusterScope?: ClusterScope;
   // The store answered only partly: drawn, but samples may be missing.
   partial?: boolean;
+  // Server query window bounds and evaluation step (unix seconds). Older Radar omits them.
+  start?: number;
+  end?: number;
+  stepSeconds?: number;
 }
 
 export type PrometheusMetricCategory =
@@ -4317,6 +4460,7 @@ export interface PrometheusPVCUsage {
 export type { RightsizingRow, RightsizingFit, RightsizingConfidence, RightsizingOwnerCoverage } from '@skyhook-io/k8s-ui/types/rightsizing'
 export interface PrometheusRightsizing extends WorkloadRightsizingEvidence {
   source: "radar"
+  warnings?: { code: string; message: string }[];
   clusterScope?: ClusterScope;
 }
 
@@ -4392,6 +4536,48 @@ export function usePrometheusStatus(enabled = true) {
     refetchInterval: (query) =>
       prometheusStatusRefetchInterval(query.state.data),
   });
+}
+
+const PROM_STATUS_CHECK_KEY = ["prometheus-status-check"];
+
+/**
+ * Settings opening on a metrics relay (OpenObserve) asks Radar to send it one
+ * query and wait, so a backend that went down while nothing queried it reads
+ * as unavailable rather than connected. Radar never queries it on its own.
+ */
+export function useMetricsRelayCheck(open: boolean) {
+  const queryClient = useQueryClient();
+  const { data: status } = usePrometheusStatus(open);
+  const relay = status?.source?.kind === "openobserve" && !!(status.source.matchedBy || status.source.unavailable);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      checked.current = false;
+      void queryClient.cancelQueries({ queryKey: PROM_STATUS_CHECK_KEY });
+      return;
+    }
+    if (checked.current || !relay) return;
+    checked.current = true;
+    queryClient
+      .fetchQuery({
+        queryKey: PROM_STATUS_CHECK_KEY,
+        // The check only updates what Radar knows. The status is read after
+        // it rather than taken from its reply, so a newer status this tab
+        // received meanwhile is never replaced by an older one.
+        queryFn: async ({ signal }) => {
+          await fetchJSON("/prometheus/status?check=true", signal);
+          await queryClient.refetchQueries({ queryKey: ["prometheus-status"], exact: true });
+          return true;
+        },
+        staleTime: 0,
+      })
+      .catch(() => {});
+  }, [open, relay, queryClient]);
+}
+
+/** A metrics relay check Settings asked for is waiting on its answer. */
+export function useMetricsRelayChecking(): boolean {
+  return useIsFetching({ queryKey: PROM_STATUS_CHECK_KEY }) > 0;
 }
 
 export interface ArgoStatus {
@@ -4516,6 +4702,7 @@ export function useAutoPromConnect(): void {
   const { data: status, isLoading: statusLoading } = usePrometheusStatus();
   const chartsAvailable = hasPrometheusCharts(status);
   const sourceUnavailable = metricsSourceUnavailable(status);
+  const sourceChecking = metricsSourceChecking(status);
   const attemptedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -4536,6 +4723,9 @@ export function useAutoPromConnect(): void {
     // An OpenObserve connection that can't answer is the source in use;
     // discovering Prometheus would not stand in for it.
     if (sourceUnavailable) return;
+    // Until Radar knows whether OpenObserve serves this cluster, discovering
+    // Prometheus would race the answer.
+    if (sourceChecking) return;
     if (attemptedRef.current === context) return;
     let cached: string | null = null;
     try {
@@ -4549,13 +4739,15 @@ export function useAutoPromConnect(): void {
     // Cached path probes immediately; first-time path defers briefly so the
     // initial UI render isn't competing with the cluster network call.
     const delay = cached === "1" ? 0 : PROM_FIRSTLAUNCH_PROBE_DELAY_MS;
+    // The server only reports discovering once the run has started; mark it
+    // now so the view shows progress from the start instead of the manual CTA
+    // until the request lands.
+    queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
+      prev ? { ...prev, discovering: true } : prev,
+    );
+    let sent = false;
     const timeout = window.setTimeout(() => {
-      // The server only reports discovering once the run has started; mark it
-      // here first so the view shows progress instead of the manual CTA for the
-      // whole duration of this request.
-      queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
-        prev ? { ...prev, discovering: true } : prev,
-      );
+      sent = true;
       // Direct apiFetch (not via the usePrometheusConnect mutation) so the
       // meta-driven toast handler stays silent — the user didn't click anything.
       apiFetch(`${getApiBase()}/prometheus/connect?optional=true`, {
@@ -4587,8 +4779,18 @@ export function useAutoPromConnect(): void {
           attemptedRef.current = null;
         });
     }, delay);
-    return () => window.clearTimeout(timeout);
-  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, statusLoading, queryClient]);
+    return () => {
+      window.clearTimeout(timeout);
+      if (sent) return;
+      // Canceled before it was sent (an OpenObserve check began, say): forget
+      // the attempt so the probe runs once this context is eligible again.
+      attemptedRef.current = null;
+      queryClient.setQueryData<PrometheusStatus>(
+        ["prometheus-status"],
+        (prev) => (prev?.discovering ? { ...prev, discovering: false } : prev),
+      );
+    };
+  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, sourceChecking, statusLoading, queryClient]);
 }
 
 // Fetch Prometheus metrics for a resource
@@ -4933,6 +5135,10 @@ export function useAvailablePorts(
 export function useUpdateResource() {
   const queryClient = useQueryClient();
   const { segment: emptyNamespaceSegment } = useEmptyNamespaceSegment();
+  const { data: capabilities } = useCapabilities();
+  const secretsReadLive =
+    radarFeatureSupport("secretLiveRead", capabilities, undefined) === "supported" &&
+    capabilities?.secretCollection === "disabled-by-policy";
 
   return useMutation({
     mutationFn: async ({
@@ -5018,6 +5224,16 @@ export function useUpdateResource() {
           ],
         });
       }
+      if (secretsReadLive && ["secret", "secrets"].includes(variables.kind.toLowerCase())) {
+        // Radar doesn't collect Secrets here, so no watch lags behind the
+        // write: the page reads the API server as this person. Read the
+        // saved Secret back rather than trusting the seed alone, and the
+        // certificate expiry, which no longer polls.
+        queryClient.invalidateQueries({
+          queryKey: ["resource", variables.kind, variables.namespace, variables.name],
+        });
+        queryClient.invalidateQueries({ queryKey: ["secret-cert-expiry"] });
+      }
       queryClient.invalidateQueries({
         queryKey: ["resources", variables.kind],
       });
@@ -5054,6 +5270,28 @@ export function useCascadeDeletePreview(
       ),
     enabled,
     staleTime: 0,
+  });
+}
+
+// The caller's delete (and force delete) permission for one object, so the
+// Delete control can be disabled with a reason instead of failing on click.
+// An older Radar lacks the route: nothing is fetched and Delete stays shown.
+export function useDeleteAccess(
+  kind: string,
+  namespace: string,
+  name: string,
+  group: string | undefined,
+  enabled = true,
+) {
+  const { support } = useRadarFeature("resourceDeleteAccess");
+  return useQuery<DeleteAccess>({
+    queryKey: ["delete-access", kind, group, namespace, name],
+    queryFn: () =>
+      fetchJSON<DeleteAccess>(
+        `/resources/${resourcePathSegments(kind, namespace, name)}/delete-access${group ? `?group=${encodeURIComponent(group)}` : ""}`,
+      ),
+    enabled: enabled && support === "supported" && Boolean(kind && name),
+    staleTime: 60000,
   });
 }
 
@@ -6296,6 +6534,8 @@ export interface RolloutCapabilities {
   setImage?: boolean;
   strategy: string;
   terminating: boolean;
+  /** Why a false verb is false, when the reason is Radar's (constrained impersonation). */
+  reasons?: Partial<Record<"abort" | "retry" | "promote" | "promoteFull" | "skipStep" | "rollback" | "restart" | "setImage", AccessReason>>;
 }
 
 export function useRolloutCapabilities(
@@ -6365,22 +6605,40 @@ const ROLLOUT_ACTION_MESSAGES: Record<
 
 export function useRolloutAction(options?: { reportErrors?: boolean }) {
   const queryClient = useQueryClient();
+  const { guard: guardPromoteGate } = useRadarFeature("rolloutPromoteGate");
   return useMutation({
     mutationFn: async ({
       action,
       namespace,
       name,
+      gate,
     }: {
       action: RolloutAction;
       namespace: string;
       name: string;
+      // The pause a promote was confirmed for, from a graph card's snapshot.
+      // An older Radar would ignore it and promote whatever pause is live.
+      gate?: string;
     }) => {
-      const response = await apiFetch(
-        `${getApiBase()}/rollouts/${namespace}/${name}/${action}`,
-        { method: "POST" },
-      );
+      const url = `${getApiBase()}/rollouts/${namespace}/${name}/${action}`;
+      const response = gate
+        ? await guardPromoteGate(() =>
+            apiFetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ gate }),
+            }),
+          )
+        : await apiFetch(url, { method: "POST" });
       if (!response.ok) {
         const error = await readErrorBody(response);
+        if (error.error_code === "pause_changed") {
+          throw new ApiError(
+            "The rollout has moved on since this was shown. Nothing was changed.",
+            response.status,
+            error,
+          );
+        }
         // The code, not the status, says whether retrying can help: a lost cluster
         // connection answers 503 on this route too.
         throw new ApiError(
@@ -6553,6 +6811,53 @@ export function useNodeRemovalPlan(name: string | undefined, enabled: boolean) {
     refetchInterval: (query) => query.state.error instanceof RadarFeatureUnsupportedError ? false : ISSUES_REFRESH_INTERVAL_MS,
     retry: shouldRetryRadarQuery,
   })
+}
+
+export function useNodeAllocated(
+  nodeName: string | undefined,
+  nodeUid?: string,
+) {
+  const apiBase = getApiBase()
+  const capabilities = useCapabilities()
+  const { support, guard, gatedKey, upgrade } = useRadarFeature('nodeAllocatedResources')
+  const query = useQuery<NodeAllocatedResources>({
+    queryKey: ['node-allocated', apiBase, nodeName, nodeUid ?? '', ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() =>
+        fetchJSON<NodeAllocatedResources>(
+          `/nodes/${encodeURIComponent(nodeName!)}/allocated`,
+          signal,
+          apiBase,
+        ),
+      ),
+    enabled: Boolean(nodeName) && support === 'supported',
+    staleTime: 15_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof RadarFeatureUnsupportedError ? false : 30_000,
+    retry: shouldRetryRadarQuery,
+  })
+  const unsupported = support === 'unsupported' || isRadarFeatureUnsupported(query.error, 'nodeAllocatedResources')
+  const capabilitiesUnavailable = !unsupported && support === 'unknown' && capabilities.isError
+  const checking = !unsupported && Boolean(nodeName) && (
+    (support === 'unknown' && capabilities.isPending) ||
+    (support === 'supported' && query.isPending)
+  )
+  const unavailable = !unsupported && (query.isError || capabilitiesUnavailable)
+  const errorMessage = !unsupported
+    ? (query.isError
+      ? query.error?.message
+      : capabilitiesUnavailable
+        ? (capabilities.error instanceof Error ? capabilities.error.message : 'Failed to check server capabilities')
+        : undefined)
+    : undefined
+  return {
+    ...query,
+    unsupported,
+    upgrade: unsupported ? upgrade : null,
+    checking,
+    unavailable,
+    errorMessage,
+  }
 }
 
 export type NodeDrainActivity = {
@@ -6804,20 +7109,31 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 
 // The Helm list as far as the caller's access reaches. An older Radar has no
 // inventory route: its list is the whole answer, and a denial stays a 403.
-export function useHelmInventory(namespaces: string[] = []) {
+// `poll` keeps a summary (Home) refreshing once a minute: a settled inventory
+// otherwise stops polling, and a release can fail or its workloads break or
+// recover while it's on screen.
+// HelmInventory as the k8s-ui peer floor declares it, plus what newer Radars send.
+// storageReadNowhere: no namespace's Helm storage was read, though storageDenied
+// can still name the namespaces.
+export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
+
+export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);
   const { isPending: capabilitiesPending } = useCapabilities();
   const { support } = useRadarFeature("helmInventory");
   const hasInventory = support === "supported";
-  return useQuery<HelmInventory>({
+  return useQuery<HelmInventoryResponse>({
     queryKey: ["helm-releases", namespaces, hasInventory],
     queryFn: async () =>
       hasInventory
-        ? fetchJSON<HelmInventory>(`/helm/inventory${params}`)
+        ? fetchJSON<HelmInventoryResponse>(`/helm/inventory${params}`)
         : { releases: await fetchJSON<HelmRelease[]>(`/helm/releases${params}`), observed: [] },
     enabled: !capabilitiesPending,
     staleTime: 30000, // 30 seconds
-    refetchInterval: (query) => helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
+    refetchInterval: (query) =>
+      options?.poll
+        ? HELM_HOME_REFRESH_INTERVAL_MS
+        : helmInventoryRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }
 
@@ -6825,6 +7141,13 @@ export function useHelmInventory(namespaces: string[] = []) {
 // same route mean something else, and a Radar without inventory sends no code.
 export function isHelmReleaseReadDenied(error: unknown): boolean {
   return isForbiddenError(error) && (error as ApiError).data?.error_code === "release_read_denied";
+}
+
+// Radar didn't read Helm's storage because its Secret collection is turned off
+// (rbac.secretAccess: none). Granting the caller more access won't change this,
+// and an older Radar never sends it.
+export function isHelmReleaseNotCollected(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.data?.error_code === "radar_kind_not_collected";
 }
 
 // Each observed read walks every object the caller can see, so an open drawer
@@ -6857,9 +7180,12 @@ export function useHelmRelease(
     queryFn: () => fetchJSON(`/helm/releases/${namespace}/${name}`),
     enabled: Boolean(namespace && name) && (options?.enabled ?? true),
     staleTime: 5000,
+    // A release Radar doesn't collect stays uncollected until an admin changes
+    // the chart, so neither a retry nor a poll would change the answer.
+    retry: (failureCount, error) => !isHelmReleaseNotCollected(error) && shouldRetryRadarQuery(failureCount, error),
     // Poll for live resource status updates (post-upgrade/rollback); a refusal
     // would only repeat.
-    refetchInterval: (query) => (isForbiddenError(query.state.error) ? false : 10000),
+    refetchInterval: (query) => (isForbiddenError(query.state.error) || isHelmReleaseNotCollected(query.state.error) ? false : 10000),
   });
 }
 
@@ -7801,7 +8127,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
     data,
     permissions,
     permissionCheckUnavailable,
-    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported) : {},
+    disabledReasons: active ? gitOpsDisabledReasons(support, data, featureUnsupported, queryClient.getQueryData<Capabilities>(["capabilities"])?.impersonation) : {},
   };
 }
 
@@ -8777,7 +9103,11 @@ export function useWorkloadRuns(
     staleTime: 10000,
     refetchInterval: options?.refetchActive
       ? (query) =>
-          query.state.data?.selected?.active || query.state.data?.runs?.some((run) => run.active) ? 5000 : 30000
+          query.state.data?.selected?.active ||
+          query.state.data?.selected?.phase === 'Scheduling blocked' ||
+          query.state.data?.runs?.some((run) => run.active || run.phase === 'Scheduling blocked')
+            ? 5000
+            : 30000
       : false,
   });
 }

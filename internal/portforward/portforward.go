@@ -24,6 +24,7 @@ const (
 	OwnerTraffic    Owner = "traffic"
 	OwnerCost       Owner = "cost"
 	OwnerArgoCD     Owner = "argocd"
+	OwnerSubstrate  Owner = "substrate"
 	// EstablishTimeout lets compound discovery flows budget for each managed tunnel attempt.
 	EstablishTimeout = 10 * time.Second
 )

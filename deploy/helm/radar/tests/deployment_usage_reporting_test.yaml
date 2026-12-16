@@ -1,8 +1,11 @@
 suite: deployment usage data env
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: stays off by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -15,6 +18,8 @@ tests:
             name: RADAR_USAGE_REPORTING
             value: "off"
   - it: turns usage data on for everyone
+    templates:
+      - deployment.yaml
     set:
       usageReporting.enabled: true
     asserts:
@@ -24,6 +29,8 @@ tests:
             name: RADAR_USAGE_REPORTING
             value: "on"
   - it: keeps usage data off for everyone
+    templates:
+      - deployment.yaml
     set:
       usageReporting.enabled: false
     asserts:
@@ -33,6 +40,8 @@ tests:
             name: RADAR_USAGE_REPORTING
             value: "off"
   - it: never sets usage data under Radar Cloud
+    templates:
+      - deployment.yaml
     set:
       usageReporting.enabled: true
       cloud.enabled: true

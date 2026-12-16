@@ -1,6 +1,8 @@
 package topology
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -350,6 +352,107 @@ func TestBuildCrossplaneSameIdentityAcrossProviderGroups(t *testing.T) {
 	} {
 		if findNode(topo, id) == nil {
 			t.Fatalf("missing exact Crossplane node %q; nodes=%+v", id, topo.Nodes)
+		}
+	}
+}
+
+// cachedCrossplaneProvider hands out the provider's own objects, as the
+// informer cache does, rather than copies.
+type cachedCrossplaneProvider struct {
+	*karpenterDynamicProvider
+	readOnlyCalls map[schema.GroupVersionResource]int
+}
+
+func (p *cachedCrossplaneProvider) ListWatchedReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+	p.readOnlyCalls[gvr]++
+	return p.resources[gvr], nil
+}
+
+// The shape scan lists every object of every watched custom kind on every
+// build, so it reads the cache without copying. It must find the same graph,
+// and leave the shared objects exactly as it found them.
+func TestCrossplaneShapeScanReadsCachedObjectsWithoutChangingThem(t *testing.T) {
+	xrGVR := schema.GroupVersionResource{Group: "demo.example.io", Version: "v1alpha1", Resource: "xdatabases"}
+	objGVR := schema.GroupVersionResource{Group: "kubernetes.crossplane.io", Version: "v1alpha2", Resource: "objects"}
+	reportGVR := schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}
+
+	xr := karpenterTopologyObject("demo.example.io/v1alpha1", "XDatabase", "db", "xr-uid", map[string]any{
+		"spec": map[string]any{
+			"compositionRef": map[string]any{"name": "xdatabases.demo.example.io"},
+			"resourceRefs": []any{
+				map[string]any{"apiVersion": "kubernetes.crossplane.io/v1alpha2", "kind": "Object", "name": "db-config"},
+			},
+		},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
+	})
+	mr := karpenterTopologyObject("kubernetes.crossplane.io/v1alpha2", "Object", "db-config", "mr-uid", map[string]any{
+		"metadata": map[string]any{"labels": map[string]any{"crossplane.io/composite": "db"}},
+		"spec":     map[string]any{"providerConfigRef": map[string]any{"name": "default"}},
+	})
+	report := karpenterTopologyObject("aquasecurity.github.io/v1alpha1", "VulnerabilityReport", "web", "report-uid", map[string]any{
+		"report": map[string]any{"vulnerabilities": []any{map[string]any{"id": "CVE-1"}}},
+	})
+	report.SetNamespace("shop")
+
+	provider := func() *karpenterDynamicProvider {
+		return &karpenterDynamicProvider{
+			exact: map[string]schema.GroupVersionResource{},
+			resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+				xrGVR: {xr}, objGVR: {mr}, reportGVR: {report},
+			},
+			kinds:              map[schema.GroupVersionResource]string{xrGVR: "XDatabase", objGVR: "Object", reportGVR: "VulnerabilityReport"},
+			watched:            []schema.GroupVersionResource{xrGVR, objGVR, reportGVR},
+			listCalls:          make(map[schema.GroupVersionResource]int),
+			listNamespaceCalls: make(map[schema.GroupVersionResource]int),
+		}
+	}
+	graph := func(topo *Topology) ([]string, []string) {
+		var nodes, edges []string
+		for _, n := range topo.Nodes {
+			nodes = append(nodes, n.ID)
+		}
+		for _, e := range topo.Edges {
+			edges = append(edges, e.ID)
+		}
+		slices.Sort(nodes)
+		slices.Sort(edges)
+		return nodes, edges
+	}
+
+	plain := provider()
+	copied, err := NewBuilder(&mockProvider{}).WithDynamic(plain).Build(DefaultBuildOptions())
+	if err != nil {
+		t.Fatalf("Build() with copies: %v", err)
+	}
+	wantNodes, wantEdges := graph(copied)
+	if !slices.Contains(wantEdges, "xdatabase//db/demo.example.io-to-object//db-config/kubernetes.crossplane.io") {
+		t.Fatalf("fixture lost its XR -> MR edge: %v", wantEdges)
+	}
+
+	before := map[string]map[string]any{}
+	for _, o := range []*unstructured.Unstructured{xr, mr, report} {
+		before[o.GetName()] = o.DeepCopy().Object
+	}
+	cached := &cachedCrossplaneProvider{karpenterDynamicProvider: provider(), readOnlyCalls: map[schema.GroupVersionResource]int{}}
+	topo, err := NewBuilder(&mockProvider{}).WithDynamic(cached).Build(DefaultBuildOptions())
+	if err != nil {
+		t.Fatalf("Build() from the cache: %v", err)
+	}
+
+	gotNodes, gotEdges := graph(topo)
+	if !slices.Equal(gotNodes, wantNodes) || !slices.Equal(gotEdges, wantEdges) {
+		t.Fatalf("graph from the cache differs:\nnodes %v\nwant  %v\nedges %v\nwant  %v", gotNodes, wantNodes, gotEdges, wantEdges)
+	}
+	// The scan's read of each kind moves from a copy to the cache; other
+	// passes that copy are untouched.
+	for _, gvr := range []schema.GroupVersionResource{xrGVR, objGVR, reportGVR} {
+		if cached.readOnlyCalls[gvr] != 1 || cached.listNamespaceCalls[gvr] != plain.listNamespaceCalls[gvr]-1 {
+			t.Fatalf("%v: %d cached and %d copying reads, against %d copying reads without the cache", gvr, cached.readOnlyCalls[gvr], cached.listNamespaceCalls[gvr], plain.listNamespaceCalls[gvr])
+		}
+	}
+	for _, o := range []*unstructured.Unstructured{xr, mr, report} {
+		if !reflect.DeepEqual(o.Object, before[o.GetName()]) {
+			t.Fatalf("build changed cached object %s:\n%v\nwas\n%v", o.GetName(), o.Object, before[o.GetName()])
 		}
 	}
 }

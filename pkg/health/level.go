@@ -108,7 +108,7 @@ type Verdict struct {
 // LegacyString projects a Verdict onto the legacy three-value pod-health
 // vocabulary ("healthy" | "warning" | "error") that ClassifyPodHealth returned
 // before this package existed. Kept so the internal/k8s shim is a provable no-op
-// for callers (dashboards, MCP counters) that still switch on those strings.
+// for the problem detector, which still switches on those strings.
 func (v Verdict) LegacyString() string {
 	switch v.Level {
 	case LevelDegraded:

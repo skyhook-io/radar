@@ -1,0 +1,2 @@
+{{- /* Renders nothing: it refuses values the chart cannot honour, listing every problem at once (radar.validate in _validate.tpl). */ -}}
+{{- include "radar.validate" . -}}

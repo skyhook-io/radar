@@ -2,10 +2,12 @@ package cloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -20,6 +22,9 @@ const (
 	// authenticates user calls, so a control plane that relays user tokens
 	// never sends them to an agent that would ignore them and impersonate.
 	kubernetesCredentialsHeader = "X-Radar-Kubernetes-Credentials"
+	// impersonationModeHeader reports the configured impersonation mode:
+	// what the chart set, not proof that the cluster enforces it.
+	impersonationModeHeader = "X-Radar-Impersonation-Mode"
 )
 
 // dial establishes a WebSocket to Radar Cloud, authenticates with the
@@ -28,6 +33,12 @@ const (
 func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
+		// url.Error quotes the whole URL, whose path or query can carry a
+		// credential when it comes from a Secret.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, fmt.Errorf("parse cloud URL: %w", err)
 	}
 	q := u.Query()
@@ -45,7 +56,7 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, er
 		if resp != nil {
 			defer resp.Body.Close()
 			if cfg.Enrolled && resp.StatusCode == http.StatusUnauthorized {
-				return nil, &handshakeStatusError{err: errEnrolledTokenRejected}
+				return nil, &handshakeStatusError{err: errEnrolledTokenRejected, status: resp.StatusCode}
 			}
 			return nil, handshakeRejectionError(resp.StatusCode, err)
 		}
@@ -72,6 +83,9 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	headers.Set("X-Radar-Version", Version)
 	headers.Set(selfUpgradeAvailableHeader, strconv.FormatBool(selfUpgrade))
 	headers.Set(kubernetesCredentialsHeader, string(pkgauth.CurrentCredentialMode()))
+	if !pkgauth.UserTokenMode() {
+		headers.Set(impersonationModeHeader, string(pkgauth.CurrentImpersonationConfig().Mode))
+	}
 	if cfg.Namespace != "" {
 		headers.Set("X-Radar-Namespace", cfg.Namespace)
 	}
@@ -84,6 +98,11 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	// to name-based correlation.
 	if apiURL, err := validateAPIServerURL(cfg.APIServerURL); err == nil && apiURL != "" {
 		headers.Set("X-Radar-API-Server-URL", apiURL)
+	}
+	if cfg.ClusterCAFingerprints != nil {
+		if fps := cfg.ClusterCAFingerprints(); len(fps) != 0 {
+			headers.Set("X-Radar-Cluster-CA-Fingerprints", strings.Join(fps, ","))
+		}
 	}
 	return headers
 }
@@ -140,7 +159,7 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 	default:
 		explained = fmt.Errorf("unexpected answer to the Cloud tunnel handshake (status=%d): %w", statusCode, dialErr)
 	}
-	return &handshakeStatusError{err: explained}
+	return &handshakeStatusError{err: explained, status: statusCode}
 }
 
 // handshakeStatusError marks a failure where the handshake was answered with
@@ -148,7 +167,8 @@ func handshakeRejectionError(statusCode int, dialErr error) error {
 // above already names what to check, so the reconnect loop suppresses its
 // generic "verify your flags" hint for these.
 type handshakeStatusError struct {
-	err error
+	err    error
+	status int
 }
 
 func (e *handshakeStatusError) Error() string { return e.err.Error() }

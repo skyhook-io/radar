@@ -103,7 +103,7 @@ var fluxReconcileRequestKinds = map[string]bool{
 // doesn't is worth seeing, and the UI shows it as not picked up rather than
 // as work.
 func fluxReconcileRequestPending(obj *unstructured.Unstructured, now time.Time) (string, bool) {
-	requested := obj.GetAnnotations()["reconcile.fluxcd.io/requestedAt"]
+	requested := obj.GetAnnotations()[FluxReconcileRequestedAtAnnotation]
 	if requested == "" || !fluxReconcileRequestKinds[obj.GetKind()] {
 		return "", false
 	}
@@ -149,7 +149,7 @@ func ActivityOf(obj *unstructured.Unstructured) (Activity, bool) {
 // reported: Argo CD records no time for the request, so a controller that
 // never picks it up would leave it pending forever.
 func ArgoActivity(obj *unstructured.Unstructured) (Activity, bool) {
-	if obj == nil || obj.GetKind() != "Application" || ToolOf(obj) != ToolArgoCD {
+	if obj == nil || obj.GetDeletionTimestamp() != nil || obj.GetKind() != "Application" || ToolOf(obj) != ToolArgoCD {
 		return Activity{}, false
 	}
 	phase, _, _ := unstructured.NestedString(obj.Object, "status", "operationState", "phase")

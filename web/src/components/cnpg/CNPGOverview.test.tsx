@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { buildCNPGFleet, CNPG_WORKSPACE_KEYS, type CNPGKindCoverage, type CNPGWorkspaceResponse } from '@skyhook-io/k8s-ui'
+import { NavCustomizationProvider, type DisabledFeature } from '../../context/NavCustomization'
 
 const sidebar = vi.hoisted(() => ({ data: undefined as CNPGWorkspaceResponse | undefined }))
 vi.mock('../../api/cnpg', () => ({ useCNPGWorkspace: () => ({ data: sidebar.data }) }))
@@ -28,24 +29,26 @@ function response(clusters: ReturnType<typeof cluster>[], coverage: CNPGKindCove
   return { installed: true, context: 'kind-test', namespaces: null, coverage: { clusters: coverage }, objects: { clusters }, issues: [], audit, backupsOmitted: 0 }
 }
 
-function render(resp: CNPGWorkspaceResponse, query = '', opts: { attention?: string[]; onCreate?: () => void; namespaces?: string[] } = {}) {
+function render(resp: CNPGWorkspaceResponse, query = '', opts: { attention?: string[]; onCreate?: () => void; namespaces?: string[]; disabledFeatures?: DisabledFeature[] } = {}) {
   const fleet = buildCNPGFleet(resp)
   for (const row of fleet.rows) row.attention = !!opts.attention?.includes(row.name)
   fleet.attentionCount = fleet.rows.filter((r) => r.attention).length
   return renderToStaticMarkup(
-    <MemoryRouter>
-      <CNPGOverview
-        data={resp}
-        fleet={fleet}
-        namespaces={opts.namespaces ?? []}
-        searchParams={new URLSearchParams(query)}
-        onSetParams={() => {}}
-        onInspect={() => {}}
-        inspected={null}
-        onClearNamespaces={() => {}}
-        onCreate={opts.onCreate}
-      />
-    </MemoryRouter>,
+    <NavCustomizationProvider value={{ disabledFeatures: opts.disabledFeatures }}>
+      <MemoryRouter>
+        <CNPGOverview
+          data={resp}
+          fleet={fleet}
+          namespaces={opts.namespaces ?? []}
+          searchParams={new URLSearchParams(query)}
+          onSetParams={() => {}}
+          onInspect={() => {}}
+          inspected={null}
+          onClearNamespaces={() => {}}
+          onCreate={opts.onCreate}
+        />
+      </MemoryRouter>
+    </NavCustomizationProvider>,
   )
 }
 
@@ -239,5 +242,13 @@ describe('CNPGOverview posture summary', () => {
     } finally {
       feature.value = { support: 'supported', upgrade: null }
     }
+  })
+
+  it('hides posture counts and ignores protect filter when checks is disabled', () => {
+    const html = render(bareAndIntree(), 'protect=none', { disabledFeatures: ['checks'] })
+    expect(html).not.toContain('Backup and availability configuration')
+    expect(html).not.toContain('Posture:')
+    expect(html).toContain('bare')
+    expect(html).toContain('>intree<')
   })
 })

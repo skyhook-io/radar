@@ -77,6 +77,8 @@ interface TrafficFilterSidebarProps {
   /** The active source measures rates rather than counting events, which changes
    *  both the unit and the useful scale of the volume filter. */
   isRateBased?: boolean
+  /** Set when the active source exports only byte volume with no counts (Caretta). */
+  hideVolumeFilter?: boolean
   l7Protocol: string // 'all' | 'HTTP' | 'DNS' | 'TCP'
   setL7Protocol: (v: string) => void
   l7Methods: Set<string>
@@ -181,6 +183,7 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
   hasDNSQueries,
   availableHTTPMethods = [],
   isRateBased,
+  hideVolumeFilter,
   l7Protocol,
   setL7Protocol,
   l7Methods,
@@ -228,20 +231,22 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
             </select>
             </Tooltip>
           </div>
-          <div className="flex items-center gap-2">
-            <Filter className="w-3.5 h-3.5 text-theme-text-tertiary" />
-            <Tooltip content="Hide low-traffic flows to reduce noise" wrapperClassName="!flex flex-1">
-            <select
-              value={minConnections}
-              onChange={(e) => setMinConnections(Number(e.target.value))}
-              className="flex-1 bg-theme-elevated text-theme-text-primary text-xs rounded px-2 py-1.5 border border-theme-border focus:outline-none focus:ring-1 focus:ring-blue-500"
-            >
-              {volumeThresholds(isRateBased).map(({ value, label }) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
-            </select>
-            </Tooltip>
-          </div>
+          {!hideVolumeFilter && (
+            <div className="flex items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-theme-text-tertiary" />
+              <Tooltip content="Hide low-traffic flows to reduce noise" wrapperClassName="!flex flex-1">
+              <select
+                value={minConnections}
+                onChange={(e) => setMinConnections(Number(e.target.value))}
+                className="flex-1 bg-theme-elevated text-theme-text-primary text-xs rounded px-2 py-1.5 border border-theme-border focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                {volumeThresholds(isRateBased).map(({ value, label }) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+              </Tooltip>
+            </div>
+          )}
         </div>
 
         {/* Filtering */}
@@ -293,7 +298,7 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
                   className={clsx(
                     'flex-1 px-2 py-1.5 text-[10px] font-medium transition-colors capitalize',
                     addonMode === mode
-                      ? 'bg-skyhook-500 text-white'
+                      ? 'bg-skyhook-500 text-on-brand'
                       : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover'
                   )}
                 >
@@ -416,7 +421,7 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
                     className={clsx(
                       'flex-1 px-2 py-1 text-[10px] font-medium transition-colors capitalize',
                       l7Protocol === proto
-                        ? 'bg-skyhook-500 text-white'
+                        ? 'bg-skyhook-500 text-on-brand'
                         : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover'
                     )}
                   >

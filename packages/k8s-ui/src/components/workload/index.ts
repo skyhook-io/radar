@@ -12,3 +12,4 @@ export {
   type WorkloadExtraTab,
 } from './WorkloadView'
 export { ResourceDetailDrawer } from './ResourceDetailDrawer'
+export { WorkloadSourceSection, type WorkloadSourceSectionProps } from './WorkloadSourceSection'

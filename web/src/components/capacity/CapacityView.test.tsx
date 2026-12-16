@@ -645,6 +645,41 @@ describe("CapacityView overview", () => {
     expect(html).toContain("default");
   });
 
+  it("labels partial zero Kueue admission as none observed rather than none awaiting", () => {
+    const partialCov = {
+      status: "partial" as const,
+      scope: { type: "all_namespaces" as const },
+      read: {
+        type: "namespaces" as const,
+        namespaces: { count: 1, names: ["team-a"] },
+      },
+      gaps: [
+        {
+          code: "user_forbidden" as const,
+          namespaces: { count: 1, names: ["team-b"] },
+        },
+      ],
+    };
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], {
+        ...overview(),
+        kueueAdmission: {
+          workloadsCoverage: partialCov,
+          awaiting: {
+            certainty: "lower_bound" as const,
+            count: 0,
+            quotaReservedCount: 0,
+            byReason: [],
+            workloads: [],
+            workloadsMeta: { total: 0, returned: 0, truncated: false },
+          },
+        },
+      }),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("Kueue · none observed");
+    expect(html).not.toContain("Kueue · none awaiting");
+  });
+
   it("draws cluster scheduling capacity with honest scale semantics", () => {
     const html = renderCapacity("/capacity", (client) =>
       client.setQueryData(["capacity", "overview"], overview()),
@@ -2442,6 +2477,64 @@ describe("CapacityView demand", () => {
     expect(new URLSearchParams(cleared).get("state")).toBe("blocked");
     expect(new URLSearchParams(cleared).has("pool")).toBe(false);
   });
+
+  it("shows a partial-coverage Kueue notice on Demand even when observed awaitingCount is zero", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          kueueAdmission: {
+            certainty: "lower_bound",
+            workloadsCoverage: {
+              status: "partial",
+              scope: { type: "all_namespaces" },
+              read: {
+                type: "namespaces",
+                namespaces: { count: 1, names: ["team-a"] },
+              },
+              gaps: [
+                {
+                  code: "user_forbidden",
+                  namespaces: { count: 1, names: ["team-b"] },
+                },
+              ],
+            },
+            awaitingCount: 0,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain(
+      "No Kueue Workloads awaiting admission observed in readable namespaces",
+    );
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
+  });
+
+  it("renders the Kueue notice on Demand even when Karpenter is not detected", () => {
+    const html = renderCapacity("/capacity/demand", (client) =>
+      client.setQueryData(
+        ["capacity", "demand", 25, undefined, undefined, undefined, undefined, undefined],
+        demandResponse({
+          state: "not_detected",
+          summary: undefined,
+          items: [],
+          kueueAdmission: {
+            certainty: "exact",
+            workloadsCoverage: {
+              status: "complete",
+              scope: { type: "all_namespaces" },
+              read: { type: "all_namespaces" },
+              gaps: [],
+            },
+            awaitingCount: 4,
+          },
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toContain("4 Workloads are awaiting Kueue admission");
+    expect(html).toContain("Inspect Kueue admission on Capacity overview");
+    expect(html).toContain("Karpenter not detected");
+  });
 });
 
 describe("CapacityView activity", () => {
@@ -2666,5 +2759,178 @@ describe("Node lifecycle in Capacity", () => {
     expect(html).toMatch(/>1<\/div><div[^>]*>Not ready<\/div>/);
     expect(html).toMatch(/>2<\/div><div[^>]*>Removing<\/div>/);
     expect(html.replace(/<!-- -->/g, "")).toContain("1 removing node has critical pressure or prolonged removal.");
+  });
+});
+
+describe("CapacityOverview repeated launch-failure warning signal", () => {
+  it("renders Pool launches failing warning with reason detail and View activity link", () => {
+    const gpuPoolRef = {
+      ref: { group: "karpenter.sh", kind: "NodePool", name: "gpu-batch-ready" },
+      apiVersion: "karpenter.sh/v1",
+      uid: "gpu-uid",
+    };
+    const data = overview({
+      summary: {
+        ...overview().summary,
+        actions: [
+          {
+            code: "pool_launches_failing",
+            count: 1,
+            highestSeverity: "warning",
+            reasons: [{ reason: "VcpuLimitExceeded", count: 4 }],
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+          {
+            code: "pool_without_nodes",
+            count: 1,
+            highestSeverity: "info",
+            pools: [gpuPoolRef],
+            truncated: false,
+          },
+        ],
+      },
+    });
+    const html = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], data),
+    );
+    expect(html).toContain("Pool launches failing");
+    expect(html).toContain("VcpuLimitExceeded ×4");
+    expect(html).toContain("View activity");
+    expect(html).toContain("gpu-batch-ready");
+    // Warning signal renders before info signal.
+    expect(html.indexOf("Pool launches failing")).toBeLessThan(
+      html.indexOf("Pool without nodes"),
+    );
+  });
+
+  it("shows up to 6 scheduling bar rows without collapsing a single orphan row, and collapses 7+ rows to 5", () => {
+    const makeScheduling = (resources: Record<string, string>) => ({
+      allocatable: quantity(resources),
+      scheduledRequests: quantity(
+        Object.fromEntries(Object.keys(resources).map((k) => [k, "1"])),
+      ),
+    });
+
+    const sixResources = {
+      cpu: "64",
+      memory: "256Gi",
+      "nvidia.com/gpu": "8",
+      "ephemeral-storage": "500Gi",
+      "hugepages-2Mi": "4Gi",
+      "example.com/fpga": "2",
+    };
+    const sixData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling(sixResources),
+      },
+    });
+    const sixHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sixData),
+    );
+    expect(sixHtml).not.toContain("more resource");
+    expect(sixHtml).toContain("hugepages-2Mi");
+
+    const sevenData = overview({
+      summary: {
+        ...overview().summary,
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "z.example.com/extra": "4",
+        }),
+      },
+    });
+    const sevenHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], sevenData),
+    );
+    expect(sevenHtml).toContain("+2 more resources");
+    expect(sevenHtml.indexOf("+2 more resources")).toBeLessThan(
+      sevenHtml.indexOf("hugepages-2Mi"),
+    );
+
+    // Interactive expand/collapse keeps the same Disclosure button mounted so
+    // keyboard focus is preserved and aria-expanded/aria-controls stay wired.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(["capacity", "overview"], sevenData);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => {
+        root.render(
+          <MemoryRouter initialEntries={["/capacity"]}>
+            <QueryClientProvider client={queryClient}>
+              <CapacityView onOpenResource={() => {}} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      });
+      const toggle = Array.from(container.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.includes("+2 more resources"),
+      );
+      expect(toggle).toBeDefined();
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      const controlsId = toggle?.getAttribute("aria-controls");
+      expect(controlsId).toBeTruthy();
+      const panel = container.querySelector<HTMLElement>(`[id="${controlsId}"]`);
+      expect(panel).not.toBeNull();
+      // Overflow panel follows the trigger in DOM reading order so screen-reader
+      // users advancing from the button land directly on the newly revealed rows.
+      expect(
+        toggle!.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(panel?.textContent).toContain("hugepages-2Mi");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
+
+      toggle?.focus();
+      expect(document.activeElement).toBe(toggle);
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle?.textContent).toContain("Hide 2 resources");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(false);
+
+      act(() => {
+        toggle?.click();
+      });
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle?.textContent).toContain("+2 more resources");
+      expect(panel?.firstElementChild?.hasAttribute("inert")).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+
+    // A resource with active pending demand ranked past VISIBLE_ROW_LIMIT (here
+    // nvidia.com/mig-1g.5gb at index 5 after cpu, memory, gpu, and two earlier
+    // extended resources) stays visible above the fold while the 2 non-pending
+    // overflow rows (ephemeral-storage, hugepages-2Mi) fold behind "+2 more resources".
+    const pendingBelowFoldData = overview({
+      summary: {
+        ...overview().summary,
+        aggregateDemand: quantity({ "nvidia.com/mig-1g.5gb": "3" }),
+        clusterScheduling: makeScheduling({
+          ...sixResources,
+          "a.example.com/nic": "4",
+          "nvidia.com/mig-1g.5gb": "0",
+        }),
+      },
+    });
+    const pendingHtml = renderCapacity("/capacity", (client) =>
+      client.setQueryData(["capacity", "overview"], pendingBelowFoldData),
+    );
+    const toggleIdx = pendingHtml.indexOf("+2 more resources");
+    expect(toggleIdx).toBeGreaterThan(-1);
+    expect(pendingHtml).toContain("pending demand");
+    expect(pendingHtml.indexOf("nvidia.com/mig-1g.5gb")).toBeLessThan(toggleIdx);
+    expect(pendingHtml.indexOf("hugepages-2Mi")).toBeGreaterThan(toggleIdx);
   });
 });

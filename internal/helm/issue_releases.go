@@ -133,6 +133,9 @@ func IssueReadUnchecked(ctx context.Context, err error) (issuesapi.UncheckedSour
 }
 
 func uncheckedReason(err error) issuesapi.UncheckedReason {
+	if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+		return issuesapi.UncheckedReasonCollectionDisabledByPolicy
+	}
 	if ReleaseReadDeniedForCaller(err) {
 		return issuesapi.UncheckedReasonCallerAccessDenied
 	}
@@ -145,6 +148,11 @@ func uncheckedReason(err error) issuesapi.UncheckedReason {
 // (not checked). A read that already left everything unchecked stays so, with
 // the generic reason if the two reasons differ.
 func AddUnreadNamespaces(unchecked issuesapi.UncheckedSource, incomplete bool, unread []string, checked bool) (issuesapi.UncheckedSource, bool) {
+	// Collection disabled by policy leaves every namespace unchecked for the
+	// same reason, the unread ones included.
+	if incomplete && unchecked.Reason == issuesapi.UncheckedReasonCollectionDisabledByPolicy {
+		return unchecked, incomplete
+	}
 	// A refusal can't be blamed on the caller when a check behind the storage
 	// scope went unanswered: the namespaces it would have allowed were never
 	// read. That holds even when the scope left nothing out, as when no check
@@ -207,6 +215,8 @@ func ReportIssueRead(ctx context.Context, err error, username string, groups []s
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		// The caller went away; nobody is left to tell.
+	case unchecked.Reason == issuesapi.UncheckedReasonCollectionDisabledByPolicy:
+		// A setting, logged once at startup, not a failure to log per poll.
 	case unchecked.Reason == issuesapi.UncheckedReasonCallerAccessDenied:
 		if _, seen := issueReadDeniedLogged.LoadOrStore(pkgauth.IdentityCacheKey(username, groups), struct{}{}); !seen {
 			// Without this a cluster with no Secret-read binding would drop
@@ -255,8 +265,12 @@ func (m *UninstallMemo) listIssueReleasesWithClients(ctx context.Context, client
 
 // issueStorageClients builds the label and Secret clients from one config,
 // so a context switch between the two lists can't send them to different
-// clusters.
+// clusters. With Secret collection turned off it refuses Radar's own
+// identities.
 func (c *Client) issueStorageClients(user *pkgauth.User) (kubernetes.Interface, metadata.Interface, error) {
+	if k8s.OwnSecretReadBlocked(user) {
+		return nil, nil, k8s.ErrSecretCollectionDisabled
+	}
 	restConfig := c.config()
 	if restConfig == nil {
 		return nil, nil, fmt.Errorf("kubernetes config not initialized for release storage lookup")

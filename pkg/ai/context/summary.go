@@ -364,7 +364,10 @@ func summarizeDaemonSet(ds *appsv1.DaemonSet) *ResourceSummary {
 		Age:       age(ds.CreationTimestamp.Time),
 	}
 
-	if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled && ds.Status.DesiredNumberScheduled > 0 {
+	// No desired pods means the node selector matches no nodes: nothing to run, not a rollout.
+	if ds.Status.DesiredNumberScheduled == 0 {
+		s.Status = "No matching nodes"
+	} else if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled {
 		s.Status = "Running"
 	} else {
 		s.Status = "Progressing"
@@ -470,6 +473,19 @@ func summarizeJob(job *batchv1.Job) *ResourceSummary {
 		s.Suspended = job.Spec.Suspend
 		if !terminal {
 			s.Status = "Suspended"
+		}
+	}
+	if !terminal && s.Status != "Suspended" && !health.JobHasTerminalState(job) {
+		for _, c := range job.Status.Conditions {
+			if c.Type == health.JobConditionSchedulingBlocked && c.Status == corev1.ConditionTrue {
+				s.Status = "SchedulingBlocked"
+				if c.Reason != "" {
+					s.Issue = c.Reason
+				} else {
+					s.Issue = "SchedulingBlocked"
+				}
+				break
+			}
 		}
 	}
 

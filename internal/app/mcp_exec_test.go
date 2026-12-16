@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
@@ -182,23 +183,37 @@ func TestMCPHTTPFlagGating(t *testing.T) {
 
 func TestMCPHelmRegistrationCapability(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	previous := k8s.ForceDisableHelmWrite
-	t.Cleanup(func() { SetGlobals(AppConfig{DisableHelmWrite: previous}) })
+	previous := AppConfig{DisableHelmWrite: k8s.ForceDisableHelmWrite, SecretAccess: k8s.SecretAccessAuto}
+	if k8s.ForceDisableSecretCollection {
+		previous.SecretAccess = k8s.SecretAccessNone
+	}
+	t.Cleanup(func() { SetGlobals(previous) })
 	for _, tc := range []struct {
 		name                              string
 		enabled, disabled, readOnly, want bool
+		secretAccess                      k8s.SecretAccess
+		authMode                          string
 	}{
 		{name: "registered", enabled: true, want: true},
 		{name: "operator-disabled", enabled: true, disabled: true},
 		{name: "read-only", enabled: true, readOnly: true},
 		{name: "MCP-disabled"},
+		// Without auth Radar's own identity does Helm writes, and Helm
+		// storage is Secrets it may not read.
+		{name: "secret-access-none-auth-off", enabled: true, secretAccess: k8s.SecretAccessNone},
+		// Signed-in people write as themselves.
+		{name: "secret-access-none-auth-on", enabled: true, secretAccess: k8s.SecretAccessNone, authMode: "proxy", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := AppConfig{MCPEnabled: tc.enabled, DisableHelmWrite: tc.disabled, MCPReadOnly: tc.readOnly}
+			cfg := AppConfig{MCPEnabled: tc.enabled, DisableHelmWrite: tc.disabled, MCPReadOnly: tc.readOnly, SecretAccess: tc.secretAccess, AuthConfig: auth.Config{Mode: tc.authMode}}
 			SetGlobals(cfg)
 			srv := CreateServer(cfg)
 			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+			capsReq := httptest.NewRequest(http.MethodGet, "/api/capabilities", nil)
+			if tc.authMode != "" {
+				capsReq.Header.Set("X-Forwarded-User", "alice")
+			}
+			srv.Handler().ServeHTTP(rec, capsReq)
 			var caps k8s.Capabilities
 			if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
 				t.Fatal(err)
@@ -210,6 +225,9 @@ func TestMCPHelmRegistrationCapability(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
 			req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+			if tc.authMode != "" {
+				req.Header.Set("X-Forwarded-User", "alice")
+			}
 			catalog := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(catalog, req)
 			if got := strings.Contains(catalog.Body.String(), `"name":"manage_helm"`); got != tc.want {

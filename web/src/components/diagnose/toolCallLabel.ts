@@ -62,6 +62,9 @@ export function describeToolCall(tool: string, args?: string): string {
         : "Looking up packages";
     case "top_resources":
       return "Ranking resources";
+    case "get_cluster_overview":
+      return "Reading the cluster overview";
+    // Saved runs, and Radars older than get_cluster_overview, still name it.
     case "get_dashboard":
       return "Reading the cluster dashboard";
     case "get_cluster_audit":

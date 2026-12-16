@@ -18,7 +18,6 @@ import {
   HelpCircle,
 } from "lucide-react";
 import { stringify as toYaml } from "yaml";
-import { codeToHtml } from "shiki";
 import { DialogPortal } from "@skyhook-io/k8s-ui/components/ui/DialogPortal";
 import { useTheme } from "../../context/ThemeContext";
 import type {
@@ -28,7 +27,7 @@ import type {
   DiagnoseStreamEvent,
   MCPServerStatus,
 } from "../../api/diagnose";
-import { Collapse, CollapseChevron } from "@skyhook-io/k8s-ui";
+import { Collapse, CollapseChevron, highlightCode } from "@skyhook-io/k8s-ui";
 import { Tooltip } from "../ui/Tooltip";
 import type { InvestigationSourceExcerpt } from "./investigationSourceFocus";
 import {
@@ -313,7 +312,7 @@ export function TurnView({
       ) : (
         turn.question &&
         (turn.verify ? (
-          <div className="flex items-center gap-2 rounded-md border border-theme-border/60 bg-theme-base/40 px-2.5 py-2 text-xs text-theme-text-secondary">
+          <div className="flex items-center gap-2 rounded-md border border-theme-border/60 bg-theme-well/40 px-2.5 py-2 text-xs text-theme-text-secondary">
             <RefreshCw className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span className="font-medium text-theme-text-primary">
               Workload verification
@@ -832,7 +831,7 @@ function ToolRow({
           ? `${prettyTool(step.tool)} ${outcomeLabel.toLowerCase()}`
           : undefined
       }
-      className={`${animate ? "animate-transcript-enter" : ""} scroll-mt-3 rounded-md border border-theme-border/60 bg-theme-base/40 outline-none focus:ring-2 focus:ring-accent/50`}
+      className={`${animate ? "animate-transcript-enter" : ""} scroll-mt-3 rounded-md border border-theme-border/60 bg-theme-field/40 outline-none focus:ring-2 focus:ring-accent/50`}
     >
       <div className="flex min-w-0 items-stretch">
         {hasDetail ? (
@@ -1140,7 +1139,7 @@ function ToolResultDialog({
     if (!open) return;
     setHtml(null);
     let alive = true;
-    codeToHtml(display, {
+    highlightCode(display, {
       lang: language,
       theme: theme === "light" ? "github-light" : "github-dark",
     })
@@ -1189,11 +1188,11 @@ function ToolResultDialog({
       </div>
       {html ? (
         <div
-          className="animate-code-colorize m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-base p-3 text-xs leading-relaxed [&_pre]:!m-0 [&_pre]:!bg-transparent [&_pre]:font-mono [&_pre]:!text-xs [&_pre]:!leading-relaxed"
+          className="animate-code-colorize m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-well p-3 text-xs leading-relaxed [&_pre]:!m-0 [&_pre]:!bg-transparent [&_pre]:font-mono [&_pre]:!text-xs [&_pre]:!leading-relaxed"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-base p-3 font-mono text-xs leading-relaxed text-theme-text-secondary">
+        <pre className="m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-well p-3 font-mono text-xs leading-relaxed text-theme-text-secondary">
           {display}
         </pre>
       )}

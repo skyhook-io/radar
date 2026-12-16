@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Database, Download, GitBranch, GitCompareArrows, HardDrive, History, Hourglass, Layers, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
+import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, CircleArrowUp, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
 
 export interface ReleaseHighlight {
@@ -48,6 +48,154 @@ export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 // major release must have its own entry: scripts/check-whats-new.sh refuses to
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: 'v1.24.0',
+    highlights: [
+      {
+        id: 'home-capacity-and-health',
+        icon: LayoutDashboard,
+        title: 'A redesigned Home: capacity, workloads and issues at a glance',
+        description: 'Home is redesigned: node-pool capacity and workload health on top, open issues beside the integrations, and problem counts that open each list.',
+        leadDescription: 'Home has a new look, built around the cluster itself: node-pool CPU and memory and workload health come first, and a problem count opens the matching list. Open issues run down the left, integrations sit in sections on the right, and a card says all clear only when Radar could read enough to know.',
+        importance: 8,
+      },
+      {
+        id: 'gpus-workspace',
+        icon: Cpu,
+        title: 'See who holds your GPUs and how busy they are',
+        description: 'A new workspace shows who holds GPUs and which Pods wait; Node and workload pages add DCGM GPU activity.',
+        importance: 8,
+      },
+      // Cards fill the grid row by row: keep each row's pair a similar height.
+      {
+        id: 'lighter-on-large-clusters',
+        icon: Zap,
+        title: 'Lighter on large clusters',
+        description: 'Cached Pods use 38% less heap and Events 41% less, and Home loads 78% less JavaScript at startup.',
+        importance: 6,
+      },
+      {
+        id: 'gitops-activity-and-promote',
+        icon: GitBranch,
+        title: 'See GitOps work in flight; promote Rollouts',
+        description: 'Topology and the GitOps tree show running syncs, reconciles and rollouts. Promote a waiting Argo Rollout from its card.',
+        importance: 6,
+        path: '/gitops',
+        cta: 'Open GitOps',
+      },
+      {
+        id: 'scheduling-diagnosis',
+        icon: Layers,
+        title: 'Why Pods and Kueue Workloads wait',
+        description: 'Capacity lists Workloads awaiting Kueue admission. Issues name Karpenter launch failures, unusable pinned NodePools and the blocking taint.',
+        importance: 6,
+        path: '/capacity',
+        cta: 'Open Capacity',
+      },
+      {
+        id: 'kubernetes-1-38',
+        icon: CircleArrowUp,
+        title: 'Ready for Kubernetes 1.38',
+        description: "Upgrade impact checks 1.38's feature gates and init-container limits; StatefulSets show Recreate progress.",
+        importance: 6,
+        path: '/checks/upgrade',
+        cta: 'Open Upgrade impact',
+      },
+      {
+        id: 'hardware-fault-issues',
+        icon: ShieldAlert,
+        title: 'Issues for GPU and node hardware faults',
+        description: 'Radar reads NVSentinel, the EKS and AKS node monitors, node-problem-detector and kubelet device health.',
+        importance: 5,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+    ],
+    improvements: [
+      'Per-user constrained impersonation on Kubernetes 1.36+',
+      'Review StatefulSet/DaemonSet rollbacks and Kueue stop/resume',
+      'Node pages show what scheduled Pods request',
+      'Local investigations recheck whether their issue cleared',
+      'Namespace picks stay put across GitOps and Timeline links',
+      'Run Radar in one cluster and read another',
+      'Fewer retries of a failing kubeconfig sign-in plugin',
+      'Live Traffic suggests Grafana Beyla and skips a DNS wait',
+    ],
+  },
+  {
+    version: 'v1.23.0',
+    highlights: [
+      {
+        id: 'running-code',
+        icon: GitCommitHorizontal,
+        title: 'See which commit each workload runs',
+        description: 'Workloads name the commit each image runs and how Radar knows. Applications compare commits across environments; Deploys mark code changes.',
+        leadDescription: "A new Source section names the repository and commit each container runs when its image records them, says how Radar knows, and shows the revision Argo CD or Flux last deployed beside it. Applications compare running commits across environments, Deploys and Timeline mark code changes and, when Radar can tell, which client set the image, and MCP agents can read the same evidence. When an image doesn't record its commit, Radar says so and shows how to add it.",
+        importance: 8,
+        path: '/applications',
+        cta: 'Open Applications',
+      },
+      {
+        id: 'agent-runtime-workspaces',
+        icon: Bot,
+        title: 'Workspaces for kagent, Agent Sandbox and Agent Substrate',
+        description: "See which kagent Agents can't start and why, which Sandboxes and claims are broken, and, with Substrate API access, where each actor runs.",
+        importance: 7,
+      },
+      {
+        id: 'vulnerability-pod-risk',
+        icon: ShieldAlert,
+        title: 'Prioritize CVEs by Pod risk',
+        description: 'Filter Vulnerabilities by Pod risk, such as privileged or running as root, or by OS end of life, and see who owns affected workloads.',
+        importance: 7,
+        path: '/checks/vulnerabilities',
+        cta: 'Open Vulnerabilities',
+      },
+      {
+        id: 'issues-new-and-grouped',
+        icon: Activity,
+        title: 'New issues marked, repeat issues grouped',
+        description: 'Issues marks what started since your last visit. A missing node label blocking many workloads, or a Job created on every run, is one issue.',
+        importance: 6,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'calico-live-traffic',
+        icon: Network,
+        title: 'Calico in Live Traffic',
+        description: 'With Calico 3.30+ and Goldmane running, Live Traffic shows bytes each way, the Service used, and the policy that denied a connection.',
+        importance: 6,
+        path: '/traffic',
+        cta: 'Open Live Traffic',
+      },
+      {
+        id: 'reviewed-actions-evict',
+        icon: ScanSearch,
+        title: 'Know what manages a workload before you change it, and evict Pods',
+        description: 'Scale names the HPA or KEDA object in charge; restart, rollback and CronJob changes name Argo CD or Flux. Pods get Evict, through the eviction API.',
+        importance: 6,
+      },
+      {
+        id: 'custom-relationship-rules',
+        icon: Link2,
+        title: 'Link your own CRDs with relationship rules',
+        description: 'Say which field of your CRD names another object, and Radar shows the link in Related Resources, Topology and MCP.',
+        importance: 6,
+      },
+    ],
+    improvements: [
+      // The grid fills row by row: pair lines of similar length.
+      'MCP: get_cluster_overview replaces get_dashboard and reads its problems from Issues',
+      'Codex can apply a confirmed Diagnose fix, and AI answers no longer load remote images',
+      'Topology routes edges around cards with readable labels, and shows ReplicaSets that nothing owns',
+      'Radar says when the API server stops answering, and ends logs and terminals whose connection closed',
+      'NetworkPolicy drawers show one card per rule; Reachability names the policy that refused its probe Pod',
+      'Fewer false alarms for CoreDNS rewrite and template rules and for Pod volumes no container mounts',
+      'Copy a link to any resource or open issue from its header',
+      'Caretta Live Traffic shows bytes for the selected time range',
+    ],
+  },
   {
     version: 'v1.22.0',
     highlights: [

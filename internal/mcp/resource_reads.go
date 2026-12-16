@@ -600,6 +600,9 @@ func errKindLoadFailed(resource string) error {
 }
 
 func errKindNotCollected(resource string) error {
+	if resource == k8score.Secrets && k8s.ForceDisableSecretCollection {
+		return readErrorf(readreason.RadarKindNotCollected, "%s, so it can't list Secrets or say which exist. Whoever runs Radar can turn Secret collection back on with rbac.secretAccess: auto.", k8s.SecretCollectionDisabledMessage)
+	}
 	return readErrorf(readreason.RadarKindNotCollected, "Radar isn't collecting %s, so it can't list them or say which exist. Whoever runs Radar must check that its identity can list/watch %s and that Radar is set to collect them.", resource, resource)
 }
 

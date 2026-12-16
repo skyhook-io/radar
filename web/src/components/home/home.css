@@ -1,0 +1,12 @@
+/* Home's live changes card: a lane that appears slides in, and a change it
+   hasn't drawn before arrives at the now edge. Duration and easing are set
+   where they're used, from utils/animation.ts. */
+@keyframes home-change-in {
+  0% { transform: scale(0); opacity: 0; filter: drop-shadow(0 0 0 currentColor); }
+  60% { transform: scale(1.6); opacity: 1; filter: drop-shadow(0 0 4px currentColor); }
+  100% { transform: scale(1); opacity: 1; filter: drop-shadow(0 0 0 currentColor); }
+}
+@keyframes home-lane-in {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}

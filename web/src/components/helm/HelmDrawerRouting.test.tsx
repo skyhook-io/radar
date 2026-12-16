@@ -19,7 +19,9 @@ vi.mock('../../api/client', async (importOriginal) => ({
   useRadarFeature: () => ({ support: state.support }),
 }))
 vi.mock('./HelmDrawerFrame', () => ({ HelmDrawerFrame: ({ children }: { children: unknown }) => children }))
-vi.mock('./ObservedHelmReleaseDrawer', () => ({ ObservedHelmReleaseDrawer: () => 'observed drawer' }))
+vi.mock('./ObservedHelmReleaseDrawer', () => ({
+  ObservedHelmReleaseDrawer: ({ notCollected }: { notCollected?: boolean }) => (notCollected ? 'observed drawer, not collected' : 'observed drawer'),
+}))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -58,6 +60,17 @@ const denied = async () => {
   return { ApiError, read: new ApiError('no', 403, { error_code: 'release_read_denied' }), other: new ApiError('no', 403) }
 }
 
+// The body Radar sends for a release read made as itself with
+// --secret-access=none, as fetchJSON turns it into an error.
+const notCollected = async () => {
+  const { ApiError } = await vi.importActual<typeof import('../../api/client')>('../../api/client')
+  const body = {
+    error: "failed to get release: Radar doesn't collect Secrets on this cluster: a cluster admin turned off its access to Secrets (rbac.secretAccess: none)",
+    error_code: 'radar_kind_not_collected',
+  }
+  return { policy: new ApiError(body.error, 503, body), outage: new ApiError('cluster unreachable', 503, { error: 'cluster unreachable' }) }
+}
+
 describe('HelmReleaseDrawer', () => {
   it('opens an observed row without asking for the release', () => {
     expect(render({ namespace: 'apps', name: 'api', observed: true })).toBe('observed drawer')
@@ -77,6 +90,26 @@ describe('HelmReleaseDrawer', () => {
   it('stays with the full drawer on a Radar without the inventory', async () => {
     state.error = (await denied()).read
     state.support = 'unsupported'
+    expect(render({ namespace: 'apps', name: 'api' })).toBe('full drawer')
+  })
+
+  it('follows a shared link to the observed view, marked not collected, when Radar does not collect Secrets', async () => {
+    state.error = (await notCollected()).policy
+    expect(render({ namespace: 'apps', name: 'api' })).toBe('observed drawer, not collected')
+  })
+
+  it('opens a row from a list Radar did not collect as not collected, without asking for the release', () => {
+    expect(render({ namespace: 'apps', name: 'api', observed: true, storageNotCollected: true })).toBe('observed drawer, not collected')
+    expect(state.detailEnabled.every((enabled) => enabled === false)).toBe(true)
+  })
+
+  it('keeps a denied caller on the denied view', async () => {
+    state.error = (await denied()).read
+    expect(render({ namespace: 'apps', name: 'api' })).not.toContain('not collected')
+  })
+
+  it('leaves any other 503 to the full drawer, which reports it', async () => {
+    state.error = (await notCollected()).outage
     expect(render({ namespace: 'apps', name: 'api' })).toBe('full drawer')
   })
 

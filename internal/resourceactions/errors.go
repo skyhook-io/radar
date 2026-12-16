@@ -7,6 +7,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
@@ -20,8 +22,11 @@ type Error struct {
 	Retry           pkgactions.RetryPolicy
 	Dispatch        pkgactions.DispatchState
 	ExecutionID     string
+	ReasonCode      string
+	Ceiling         *pkgauth.CeilingNeed
 	AuditOutcome    string
 	Cause           error
+	Partial         *pkgactions.PartialOutcome
 	guardedConflict bool
 }
 
@@ -47,6 +52,9 @@ func (e *Error) Response() pkgactions.ErrorResponse {
 		Retry:       retry,
 		ExecutionID: e.ExecutionID,
 		Dispatch:    dispatch,
+		ReasonCode:  e.ReasonCode,
+		Ceiling:     e.Ceiling,
+		Partial:     e.Partial,
 	}
 }
 
@@ -97,6 +105,31 @@ func ErrForbidden(msg string, cause error) *Error {
 	return newError(http.StatusForbidden, pkgactions.ErrCodeForbidden, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", cause)
 }
 
+// radarRefusal keeps a refusal Radar's constrained impersonation made, with
+// its own message and reason: saying the caller lacks permission would
+// mislead a cluster admin. An unsupported identity and a failed startup check
+// are refused before anything is sent, and the ceiling's refusal is the API
+// server's, so none of them wrote anything.
+func radarRefusal(err error) *Error {
+	code, _, ok := k8s.RadarRefusal(err)
+	if !ok {
+		return nil
+	}
+	var status apierrors.APIStatus
+	errors.As(err, &status)
+	var out *Error
+	if code == k8s.ErrorCodeImpersonationUnavailable {
+		out = ErrTemporarilyUnavailable(http.StatusServiceUnavailable, status.Status().Message, err)
+	} else {
+		out = ErrForbidden(status.Status().Message, err)
+	}
+	out.ReasonCode = string(k8s.AccessReasonForCode(code))
+	if n, ok := k8s.RadarCeilingNeed(err); ok {
+		out.Ceiling = &n
+	}
+	return out
+}
+
 func ErrActionNotFound(id ActionID) *Error {
 	return newError(http.StatusNotFound, pkgactions.ErrCodeActionNotFound, "unknown resource action "+string(id), pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
@@ -140,6 +173,15 @@ func ErrDispatchUnknown(msg string, cause error) *Error {
 	return newError(http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, msg, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown", cause)
 }
 
+// ErrPartiallyApplied reports dispatched writes that left some objects
+// unchanged, every one of them accounted for in partial. retry: reapprove means
+// a fresh preview and approval, never a resend.
+func ErrPartiallyApplied(msg string, partial *pkgactions.PartialOutcome) *Error {
+	e := newError(http.StatusServiceUnavailable, pkgactions.ErrCodePartiallyApplied, msg, pkgactions.RetryReapprove, pkgactions.DispatchPartial, "partial", nil)
+	e.Partial = partial
+	return e
+}
+
 // ClassifyReadError maps a Kubernetes read error (before any write is sent) to
 // a redacted D4 error.
 func ClassifyReadError(err error, targetDesc string) *Error {
@@ -149,6 +191,9 @@ func ClassifyReadError(err error, targetDesc string) *Error {
 	var actionErr *Error
 	if errors.As(err, &actionErr) {
 		return actionErr
+	}
+	if refusal := radarRefusal(err); refusal != nil {
+		return refusal
 	}
 	switch {
 	case apierrors.IsNotFound(err):
@@ -176,6 +221,9 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	var actionErr *Error
 	if errors.As(err, &actionErr) {
 		return actionErr
+	}
+	if refusal := radarRefusal(err); refusal != nil {
+		return refusal
 	}
 	// client-go synthesizes Kubernetes-shaped 4xx StatusErrors for plain-text,
 	// empty, or unrecognized proxy/gateway responses; those do not prove the
@@ -211,6 +259,9 @@ func ClassifyRVGuardedWriteError(err error, targetDesc string) *Error {
 	var actionErr *Error
 	if errors.As(err, &actionErr) {
 		return actionErr
+	}
+	if refusal := radarRefusal(err); refusal != nil {
+		return refusal
 	}
 	if apierrors.IsUnexpectedServerError(err) {
 		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
