@@ -212,16 +212,15 @@ func (t *applyMutationTracker) confirmedScale() *scaleverify.Check {
 		if step.tool != "manage_workload" {
 			return nil
 		}
-		var input struct{ Action string }
-		if json.Unmarshal([]byte(step.summary), &input) != nil || !strings.EqualFold(input.Action, "scale") {
+		var wrote struct {
+			Action, Group, Kind, Namespace, Name, UID string
+			Replicas                                  *int32
+			ScaledAt                                  time.Time
+		}
+		if json.Unmarshal([]byte(step.result), &wrote) != nil || wrote.Action != "scale" {
 			return nil
 		}
-		var wrote struct {
-			Group, Kind, Namespace, Name, UID string
-			Replicas                          *int32
-			ScaledAt                          time.Time
-		}
-		if json.Unmarshal([]byte(step.result), &wrote) != nil || wrote.Replicas == nil ||
+		if wrote.Replicas == nil ||
 			wrote.Group == "" || wrote.Kind == "" || wrote.Namespace == "" || wrote.Name == "" ||
 			wrote.UID == "" || wrote.ScaledAt.IsZero() {
 			// The write completed, but its target cannot be proved. A nameless

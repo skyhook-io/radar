@@ -125,6 +125,7 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 		{"absent 5xx series", step("query_prometheus", metricArgs, `{"seriesCount":0,"series":[]}`), false, false, false},
 		{"partial metrics", step("query_prometheus", metricArgs, `{"partial":true,`+zeroScaleMetric[1:]), false, false, false},
 		{"missing latest sample", step("query_prometheus", metricArgs, `{"seriesCount":1,"series":[{"dataPoints":[{"value":1},{"value":null}]}]}`), false, false, false},
+		{"plural workload", step("get_workload_logs", `{"namespace":"shop","name":"checkout","kind":"deployments"}`, logs.result), false, false, true},
 		{"success-only grep", step("get_workload_logs", `{"namespace":"shop","name":"checkout","grep":"200"}`, logs.result), false, false, false},
 		{"only pre-scale logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["2026-05-28T20:24:59Z GET / 200"]}}]}`), false, false, false},
 		{"undated logs", step("get_workload_logs", logArgs, `{"logs":[{"logs":{"lines":["GET / 200"]}}]}`), false, false, false},
@@ -156,6 +157,14 @@ func TestScaleVerificationCapturedResponses(t *testing.T) {
 				t.Fatalf("unexpected assessment %+v", got)
 			}
 		})
+	}
+}
+
+func TestScaleVerificationRolloutLogs(t *testing.T) {
+	v := Check{Group: "argoproj.io", Kind: "Rollout", Namespace: "shop", Name: "checkout", UID: "uid", Since: time.Unix(1779999900, 0)}
+	v.Observe("get_workload_logs", `{"kind":"rollouts","name":"checkout","namespace":"shop"}`, `{"logs":[{"logs":{"lines":["2026-05-28T20:25:30Z queue drained"]}}]}`, "logs", true)
+	if !v.symptoms["logs"] {
+		t.Fatal("lost a supported plural Rollout log request")
 	}
 }
 

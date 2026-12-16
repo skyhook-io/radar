@@ -1092,6 +1092,7 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 	// from needlessly invalidating otherwise complete evidence. Call IDs repeat
 	// across turns, so the key carries the turn.
 	type toolIdentity struct {
+		summary   string
 		name      string
 		known     bool
 		conflicts bool
@@ -1121,19 +1122,30 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 		} else if identity.name != tool {
 			identity.conflicts = true
 		}
+		if diag.scale != nil && step.Summary != "" {
+			identity.summary = step.Summary
+		}
 		toolsByStep[key] = identity
 	}
 
 	matches := make(map[string]evidenceMatch)
 	for i, retained := range r.events {
 		step := retained.Event.Step
-		if retained.Event.Type != "step" || step == nil || step.EvidenceRef == "" {
+		if retained.Event.Type != "step" || step == nil {
+			continue
+		}
+		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
+		current := i >= turnStart
+		if step.EvidenceRef == "" {
+			// Even without a result, a failed retry of this target invalidates
+			// an earlier success. This path can only withdraw evidence.
+			if current && diag.scale != nil && diag.Healthy && !tool.conflicts && step.Status == "done" && (step.Truncated || step.IsError != nil && *step.IsError) {
+				diag.scale.Observe(tool.name, tool.summary, "", "", false)
+			}
 			continue
 		}
 		candidate := matches[step.EvidenceRef]
 		candidate.count++
-		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
-		current := i >= turnStart
 		// The current turn is proven against the private transport snapshot
 		// taken as this turn closed. An earlier turn's snapshot is gone; its
 		// proof is the RadarEvidence flag its own validator persisted, and its

@@ -144,6 +144,7 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
+			"action":   "scale",
 			"replicas": *input.Replicas,
 			// Bind verification to the actual write, not a later lookup by name.
 			"uid":       updated.GetUID(),

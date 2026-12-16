@@ -9,7 +9,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
 
-const scaleReceipt = `{"status":"ok","group":"apps","kind":"Deployment","namespace":"prod","name":"api","uid":"written","replicas":2,"scaledAt":"2026-12-01T12:00:00Z"}`
+const scaleReceipt = `{"status":"ok","action":"scale","group":"apps","kind":"Deployment","namespace":"prod","name":"api","uid":"written","replicas":2,"scaledAt":"2026-12-01T12:00:00Z"}`
 
 func TestScaleAutomaticVerification(t *testing.T) {
 	for _, tc := range []struct {
@@ -21,6 +21,7 @@ func TestScaleAutomaticVerification(t *testing.T) {
 		{"complete", "written", "current", true},
 		{"replacement", "replacement", "current", false},
 		{"controller only", "written", "", false},
+		{"failed repeat without a reference", "written", "failed", false},
 		{"different server namespace", "written", "different", false},
 		{"unissued symptom", "written", "unissued", false},
 		{"old symptom", "written", "earlier", false},
@@ -77,6 +78,10 @@ func TestScaleAutomaticVerification(t *testing.T) {
 				}
 				items += fmt.Sprintf(`,{"role":"symptom","ref":%q,"claim":"no pending pods"}`, ref)
 			}
+			if tc.issueRef == "failed" {
+				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "retry", Tool: "get_resource", Status: "running", Summary: `{"kind":"Deployment","namespace":"prod","name":"api","include":"identity"}`}})
+				verify.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "retry", Status: "done", IsError: boolPointer(true)}})
+			}
 			diag := diagnosisFromText("```json\n" + `{"healthy":true,"summary":"Looks healthy","evidence":[` + items + `]}` + "\n```")
 			diag.evidenceScope, diag.issuedEvidence, diag.issuedCalls = scope, issued, issuedCalls
 			verify.respond <- controlledDiagnoseResponse{diag: diag}
@@ -101,6 +106,7 @@ func TestScaleVerificationScope(t *testing.T) {
 		multi, fullLocal     bool
 		want                 string
 	}{
+		{"no input summary", "", scaleReceipt, false, false, "2 replicas"},
 		{"scale to zero", "scale", strings.Replace(scaleReceipt, `"replicas":2`, `"replicas":0`, 1), false, false, "0 replicas"},
 		{"missing UID", "scale", strings.Replace(scaleReceipt, `"uid":"written"`, `"uid":""`, 1), false, false, "could not be identified"},
 		{"other action", "restart", `{"status":"ok"}`, false, false, ""},
@@ -117,7 +123,11 @@ func TestScaleVerificationScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			apply := receiveDiagnoseCall(t, calls)
-			apply.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "a", Tool: "manage_workload", Status: "done", Summary: fmt.Sprintf(`{"action":%q}`, tc.action), IsError: boolPointer(false), Result: tc.result}})
+			summary := ""
+			if tc.action != "" {
+				summary = fmt.Sprintf(`{"action":%q}`, tc.action)
+			}
+			apply.emit(StreamEvent{Type: "step", Step: &StepInfo{ID: "a", Tool: "manage_workload", Status: "done", Summary: summary, IsError: boolPointer(false), Result: tc.result}})
 			if tc.multi {
 				emitControlledWriteResult(apply, "b", boolPointer(false))
 			}

@@ -83,12 +83,12 @@ func TestMCPPatchOnlyParityForScalarAndNativeRestartTools(t *testing.T) {
 		}
 		if tc.Action == "scale" && tc.Kind == "deployment" {
 			var receipt struct {
-				Group, Kind, Namespace, Name, UID string
-				Replicas                          int32
-				ScaledAt                          time.Time
+				Action, Group, Kind, Namespace, Name, UID string
+				Replicas                                  int32
+				ScaledAt                                  time.Time
 			}
 			if err := json.Unmarshal([]byte(extractText(t, res)), &receipt); err != nil ||
-				receipt.UID != "write-uid" || receipt.Kind != "Deployment" || receipt.Group != "apps" ||
+				receipt.Action != "scale" || receipt.UID != "write-uid" || receipt.Kind != "Deployment" || receipt.Group != "apps" ||
 				receipt.Namespace != tc.Namespace || receipt.Name != tc.Name || receipt.Replicas != r3 || receipt.ScaledAt.IsZero() {
 				t.Fatalf("scale response lost the patch identity: %+v, %v", receipt, err)
 			}

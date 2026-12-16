@@ -59,7 +59,7 @@ func checkScaleToolResults(t *testing.T, count int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := getResourceInput{Kind: "Deployment", Group: "apps", Name: "web", Namespace: "shop", Include: "identity", Context: "none"}
+	g := getResourceInput{Kind: "Deployment", Group: "apps", Name: "web", Namespace: "shop", Include: "identity"}
 	read, _, err := handleGetResource(t.Context(), nil, g)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func checkScaleToolResults(t *testing.T, count int32) {
 	assess("partial", false)
 	observe("issues", i, extractText(t, issues), "complete")
 	assess("complete", true)
-	g.Include = ""
+	g.Include, g.Context = "", "none"
 	contextRead, _, err := handleGetResource(t.Context(), nil, g)
 	if err != nil {
 		t.Fatal(err)
