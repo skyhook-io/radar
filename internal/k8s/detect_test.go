@@ -3413,3 +3413,127 @@ func TestDetectProblems_JobSchedulingBlockedAndPodFailurePolicyRuleName(t *testi
 		t.Fatalf("policy-failed-unnamed = %+v, want empty Cause", unnamed)
 	}
 }
+
+func TestDetectProblems_PodResizeInfeasibleAndError(t *testing.T) {
+	defer ResetTestState()
+	now := time.Now()
+	old := metav1.NewTime(now.Add(-10 * time.Minute))
+	pastGrace := metav1.NewTime(now.Add(-3 * time.Minute))
+	fresh := metav1.NewTime(now.Add(-20 * time.Second))
+	readyCond := corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}
+	client := fake.NewClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "infeasible-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "Node didn't have enough resource: memory", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "error-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "both-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "insufficient cpu", LastTransitionTime: pastGrace},
+					{Type: corev1.PodResizeInProgress, Status: corev1.ConditionTrue, Reason: corev1.PodReasonError, Message: "memory limit below usage", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "fresh-infeasible", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "just started", LastTransitionTime: fresh},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "deferred-pod", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonDeferred, Message: "Waiting for node headroom", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "succeeded-infeasible", Namespace: "shop", CreationTimestamp: old},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				Conditions: []corev1.PodCondition{
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "stale", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "deleting-infeasible", Namespace: "shop", CreationTimestamp: old, DeletionTimestamp: &fresh},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: corev1.PodReasonInfeasible, Message: "stale on deleting pod", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "reverted-infeasible", Namespace: "shop", CreationTimestamp: old, Generation: 3},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				Conditions: []corev1.PodCondition{
+					readyCond,
+					{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, ObservedGeneration: 2, Reason: corev1.PodReasonInfeasible, Message: "stale from gen 2", LastTransitionTime: pastGrace},
+				},
+			},
+		},
+	)
+	if err := InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	cache := GetResourceCache()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var problems []Detection
+	for time.Now().Before(deadline) {
+		problems = DetectProblems(cache, "shop")
+		if len(problems) >= 4 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	inf, ok := lookupProblem(problems, "Pod", "infeasible-pod", PodResizeInfeasibleReason)
+	if !ok || inf.Severity != "high" || inf.Fingerprint != "pod:resize-infeasible" || inf.MessageSource != "" {
+		t.Fatalf("infeasible-pod = %+v (ok=%v), want Reason=%s Severity=high Fingerprint=pod:resize-infeasible MessageSource=''", inf, ok, PodResizeInfeasibleReason)
+	}
+	errPod, ok := lookupProblem(problems, "Pod", "error-pod", PodResizeErrorReason)
+	if !ok || errPod.Severity != "high" || errPod.Fingerprint != "pod:resize-error" || errPod.MessageSource != "radar" {
+		t.Fatalf("error-pod = %+v (ok=%v), want Reason=%s Severity=high Fingerprint=pod:resize-error MessageSource=radar", errPod, ok, PodResizeErrorReason)
+	}
+	bothInf, okInf := lookupProblem(problems, "Pod", "both-pod", PodResizeInfeasibleReason)
+	bothErr, okErr := lookupProblem(problems, "Pod", "both-pod", PodResizeErrorReason)
+	if !okInf || !okErr || bothInf.Fingerprint == bothErr.Fingerprint {
+		t.Fatalf("both-pod should emit both Infeasible and Error with distinct fingerprints; got inf=%+v(%v) err=%+v(%v)", bothInf, okInf, bothErr, okErr)
+	}
+	for _, skip := range []string{"fresh-infeasible", "deferred-pod", "succeeded-infeasible", "deleting-infeasible", "reverted-infeasible"} {
+		if hasProblem(problems, "Pod", skip, PodResizeInfeasibleReason) || hasProblem(problems, "Pod", skip, PodResizeErrorReason) {
+			t.Errorf("%s should not raise a resize failure issue, got %+v", skip, problems)
+		}
+	}
+}

@@ -829,3 +829,75 @@ describe('PodDetailHelpers usage and sidecar readiness', () => {
     expect(summary.totalRestarts).toBe(1)
   })
 })
+
+describe('PodRenderer in-place resize display', () => {
+  it('shows Pod-scope resize conditions and container desired vs applied resources without spec.resources', () => {
+    const resizingPod = {
+      metadata: { name: 'api-0', namespace: 'default' },
+      spec: {
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory headroom' },
+          { type: 'PodResizeInProgress', status: 'True', reason: 'Error', message: 'memory limit below current usage' },
+        ],
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={resizingPod} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('In-place resize')
+    expect(html).toContain('Resize infeasible')
+    expect(html).toContain('Resize error')
+    expect(html).toContain('Node lacks memory headroom')
+    expect(html).toContain('memory limit below current usage')
+    expect(html).toContain('Desired Req')
+    expect(html).toContain('Applied Req')
+    expect(html).not.toContain('Pod (aggregate)')
+  })
+
+  it('does not show Desired vs Applied mismatch on a healthy Pod whose status.resources includes runtime overhead', () => {
+    const healthyPodWithOverhead = {
+      metadata: { name: 'sandbox-0', namespace: 'default', generation: 1 },
+      spec: {
+        resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [{ type: 'Ready', status: 'True' }],
+        // Runtime overhead added to Pod.status.resources on a healthy Pod with no active resize.
+        resources: { requests: { cpu: '2250m', memory: '4256Mi' }, limits: { memory: '4256Mi' } },
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={healthyPodWithOverhead} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('Pod (aggregate)')
+    expect(html).toContain('Requests')
+    expect(html).not.toContain('Desired requests')
+    expect(html).not.toContain('Applied requests')
+    expect(html).not.toContain('In-place resize')
+  })
+})

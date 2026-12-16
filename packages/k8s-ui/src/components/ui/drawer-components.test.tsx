@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { AlertBanner, EventsSection, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
+import { AlertBanner, EventsSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
 import type { Relationships } from '../../types'
 
 const problems = [
@@ -691,6 +691,29 @@ describe('PodTemplateSection pod-level resources', () => {
     expect(html).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: {}, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: { requests: {}, limits: {} }, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
+  })
+
+  it('shows desired vs applied pod-level resources only when status.resources differs semantically', () => {
+    const html = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '4', memory: '8Gi' }, limits: { memory: '16Gi' } }}
+        statusResources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+      />,
+    )
+    expect(html).toContain('Desired requests')
+    expect(html).toContain('Desired limits')
+    expect(html).toContain('Applied requests')
+    expect(html).toContain('Applied limits')
+
+    const settledHtml = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+        statusResources={{ requests: { cpu: '2000m', memory: '4096Mi' }, limits: { memory: '8192Mi' } }}
+      />,
+    )
+    expect(settledHtml).not.toContain('Desired requests')
+    expect(settledHtml).not.toContain('Applied requests')
+    expect(settledHtml).toContain('Requests')
   })
 })
 

@@ -14,8 +14,8 @@ import (
 // are already skipped in DetectProblems, so this only fires on the post-bind
 // overlap.) A plain DetectProblems skip can't replace this — the problem
 // threshold is 5m but the post-bind event window is 10m, so a pod stuck >10m
-// would lose its only row. An unhealthy device is a separate fact the
-// scheduling row does not carry, so it stays.
+// would lose its only row. An unhealthy device or failed in-place resize is a
+// separate fact the scheduling row does not carry, so it stays.
 func dedupePodSchedulingOverProblem(in []Issue) []Issue {
 	schedPods := map[string]bool{}
 	for _, i := range in {
@@ -28,7 +28,10 @@ func dedupePodSchedulingOverProblem(in []Issue) []Issue {
 	}
 	out := in[:0]
 	for _, i := range in {
-		if i.Source == SourceProblem && i.Kind == "Pod" && i.Category != issuesapi.CategoryDeviceUnhealthy && schedPods[i.Namespace+"/"+i.Name] {
+		if i.Source == SourceProblem && i.Kind == "Pod" &&
+			i.Category != issuesapi.CategoryDeviceUnhealthy &&
+			i.Category != issuesapi.CategoryPodResizeFailed &&
+			schedPods[i.Namespace+"/"+i.Name] {
 			continue
 		}
 		out = append(out, i)
