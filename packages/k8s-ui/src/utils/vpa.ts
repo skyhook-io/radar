@@ -1,6 +1,7 @@
 import type { ResourceRef } from '../types'
 import { CORE_RESOURCES } from './api-resources'
 import { objectReferenceToResourceRef } from './navigation'
+import { isApiGroup } from '../components/resources/resource-utils-cnpg'
 
 export type ContainerRequests = Record<string, { cpu?: string; memory?: string }>
 
@@ -23,7 +24,7 @@ export function vpaTargetRef(vpa: any): ResourceRef | null {
  * asks for; pods an updating VPA has resized may differ. */
 export function vpaTargetRequests(target: any): ContainerRequests | undefined {
   if (!target?.spec) return undefined
-  if (target.kind === 'Cluster' && String(target.apiVersion).startsWith('postgresql.cnpg.io/')) {
+  if (target.kind === 'Cluster' && isApiGroup(target.apiVersion, 'postgresql.cnpg.io')) {
     return { postgres: pick(target.spec.resources?.requests) }
   }
   const containers = target.spec.template?.spec?.containers
