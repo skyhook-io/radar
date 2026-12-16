@@ -585,8 +585,33 @@ func TestScanCoverageAndVerdictPrecedence(t *testing.T) {
 		}},
 	}}
 	got, _ = Scan(complete137, "1.36", "1.37")
-	if got.Verdict != VerdictReview || got.ReviewedThrough != "1.37" {
+	if got.Verdict != VerdictReview || got.ReviewedThrough != "1.38" {
 		t.Fatalf("reviewed 1.37 target should surface the manual cAdvisor review with otherwise clean evidence: %+v", got)
+	}
+
+	complete138 := completeInput()
+	complete138.Nodes = []*corev1.Node{readyNode("node-a", "v1.37.2")}
+	complete138.Pods = []*corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "control-plane-node-a", Namespace: "kube-system", Annotations: map[string]string{corev1.MirrorPodAnnotationKey: "mirror"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{
+			{Name: "kube-apiserver"},
+			{Name: "kube-controller-manager"},
+			{Name: "kube-scheduler"},
+		}},
+	}}
+	complete138.DaemonSets = []*appsv1.DaemonSet{{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-proxy", Namespace: "kube-system"},
+		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "kube-proxy", Image: "registry.k8s.io/kube-proxy:v1.37.2", Args: []string{"--proxy-mode=nftables"}}},
+		}}},
+	}}
+	got, _ = Scan(complete138, "1.37", "1.38")
+	if got.Verdict != VerdictNoKnownBlockers || got.ReviewedThrough != "1.38" {
+		t.Fatalf("reviewed 1.38 target with clean evidence = %+v, want no_known_blockers", got)
+	}
+	got, _ = Scan(complete138, "1.38", "1.39")
+	if got.Verdict != VerdictUnknown {
+		t.Fatalf("unreviewed 1.39 target should return unknown verdict, got %+v", got)
 	}
 }
 

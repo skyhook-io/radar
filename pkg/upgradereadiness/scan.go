@@ -97,9 +97,13 @@ func Scan(input *Input, currentVersion, targetVersion string) (*ScanResults, err
 		)
 	}
 
-	if crossesRelease(current, target, "1.37") {
+	crosses137 := crossesRelease(current, target, "1.37")
+	crosses138 := crossesRelease(current, target, "1.38")
+	if crosses137 || crosses138 {
+		result.Checks = append(result.Checks, scanRemovedFeatureGates(input, crosses137, crosses138))
+	}
+	if crosses137 {
 		result.Checks = append(result.Checks,
-			scanRemovedFeatureGates(input),
 			scanRemovedComponentFlags(input),
 			scanRemovedKubeletCAdvisorOptions(),
 			scanKubeletEventQPS(input),
@@ -107,6 +111,11 @@ func Scan(input *Input, currentVersion, targetVersion string) (*ScanResults, err
 			scanKubeadmConfig(input),
 			scanRemovedControlPlaneMetrics(input),
 			scanSELinuxMountTransition(input, target.Major() == 1 && target.Minor() == 37),
+		)
+	}
+	if crosses138 {
+		result.Checks = append(result.Checks,
+			scanPodLevelInitContainerLimits(input, index),
 		)
 	}
 	if includesKubeProxyModeTransition(current, target) {
@@ -165,12 +174,13 @@ func Scan(input *Input, currentVersion, targetVersion string) (*ScanResults, err
 }
 
 var cacheKindsByCheck = map[string][]string{
-	"gitrepo-volume-removed":         {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
-	"flexvolume-kubeadm-support":     {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
-	"service-externalips-deprecated": {"services"},
-	"node-drain-feasibility":         {"pods", "poddisruptionbudgets"},
-	"gke-exec-probe-timeout":         {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
-	"selinux-mount-transition":       {"pods", "persistentvolumeclaims", "events"},
+	"gitrepo-volume-removed":          {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
+	"flexvolume-kubeadm-support":      {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
+	"service-externalips-deprecated":  {"services"},
+	"node-drain-feasibility":          {"pods", "poddisruptionbudgets"},
+	"gke-exec-probe-timeout":          {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
+	"selinux-mount-transition":        {"pods", "persistentvolumeclaims", "events"},
+	"pod-level-init-container-limits": {"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
 }
 
 func applyCacheScope(check *Check, input *Input) {
@@ -1279,7 +1289,7 @@ func unavailableKinds(input *Input, current, target *utilversion.Version) []stri
 		{"customresourcedefinitions", input.CustomResourceDefinitions != nil},
 		{"apiservices", input.APIServices != nil},
 	}
-	if includesKubeProxyModeTransition(current, target) {
+	if includesKubeProxyModeTransition(current, target) || crossesRelease(current, target, "1.38") {
 		checks = append(checks, availability{"configmaps", input.ConfigMaps != nil})
 	}
 	if crossesRelease(current, target, "1.37") {

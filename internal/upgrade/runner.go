@@ -177,11 +177,12 @@ func upgradeCacheScopeResources(currentVersion, targetVersion string) []string {
 	}
 	crosses135, _ := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.35")
 	crosses137, _ := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.37")
+	crosses138, _ := upgradereadiness.UpgradePathIncludesRelease(currentVersion, targetVersion, "1.38")
 	includesKubeProxyModeTransition, _ := upgradereadiness.UpgradePathIncludesKubeProxyModeTransition(currentVersion, targetVersion)
 	if crosses135 || crosses137 {
 		resources = append(resources, string(k8score.Events))
 	}
-	if crosses137 || includesKubeProxyModeTransition {
+	if crosses137 || crosses138 || includesKubeProxyModeTransition {
 		resources = append(resources, string(k8score.ConfigMaps))
 	}
 	if crosses137 {
