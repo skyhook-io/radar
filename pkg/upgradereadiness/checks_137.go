@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	storageephemeral "k8s.io/component-helpers/storage/ephemeral"
 	csitranslation "k8s.io/csi-translation-lib"
@@ -856,7 +857,11 @@ type selinuxVolumeUse struct {
 	recursiveReason string
 }
 
-const selinuxMountOptOutRemediation = "For Kubernetes 1.37 only, setting the SELinuxMount feature gate to false on every kubelet defers this transition; the gate is expected to lock enabled in Kubernetes 1.38."
+const selinuxMountOptOutRemediation = "Setting SELinuxMount=false on every Linux kubelet remains supported as a temporary opt-out through Kubernetes 1.38, though a future release may lock the gate enabled."
+
+func selinuxMountAllowsOptOut(target *utilversion.Version) bool {
+	return target != nil && target.Major() == 1 && target.Minor() <= 38
+}
 
 func scanSELinuxMountTransition(input *Input, targetAllowsOptOut bool) Check {
 	check := Check{
@@ -871,7 +876,7 @@ func scanSELinuxMountTransition(input *Input, targetAllowsOptOut bool) Check {
 	}
 	if targetAllowsOptOut && allLinuxKubeletsDisableSELinuxMount(input) {
 		check.Status = CheckNotApplicable
-		check.Summary = "SELinuxMount is disabled on every readable Linux kubelet; this opt-out is valid for Kubernetes 1.37 only and is expected to disappear in 1.38."
+		check.Summary = "SELinuxMount is disabled on every readable Linux kubelet; this opt-out remains supported through Kubernetes 1.38, though a future release may lock the gate enabled."
 		check.EvidenceNote = "Effective kubelet configz reported SELinuxMount=false on every readable Linux node."
 		return check
 	}
@@ -962,7 +967,7 @@ func selinuxMountRemediation(action string, targetAllowsOptOut bool) string {
 	if targetAllowsOptOut {
 		return action + " " + selinuxMountOptOutRemediation
 	}
-	return action + " The SELinuxMount feature-gate opt-out is limited to a Kubernetes 1.37 target; resolve this conflict before upgrading to Kubernetes 1.38 or later."
+	return action + " The SELinuxMount feature-gate opt-out is verified only through Kubernetes 1.38; resolve this conflict before upgrading to a newer release that may lock the gate enabled."
 }
 
 func scanSELinuxRuntimeEvidence(input *Input, check *Check, targetAllowsOptOut bool) (int, bool) {
