@@ -1114,6 +1114,62 @@
         "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
         "status": {"observedGeneration": 4, "replicas": 0, "updatedReplicas": 0, "readyReplicas": 0, "currentRevision": "db-new", "updateRevision": "db-new"}
       }
+    },
+    {
+      "name": "statefulset recreate mid-rollout rollback draining old pods stays replacing",
+      "kind": "StatefulSet",
+      "phase": "waiting",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "Waiting for old replicas to stop · 0/3 ready",
+      "desired": 3,
+      "updated": 0,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 5},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {
+          "observedGeneration": 5,
+          "replicas": 2,
+          "updatedReplicas": 0,
+          "readyReplicas": 0,
+          "currentRevision": "db-a",
+          "updateRevision": "db-a",
+          "conditions": [{"type": "Progressing", "status": "True", "reason": "RecreateInProgress", "message": "Recreating pods"}]
+        }
+      }
+    },
+    {
+      "name": "statefulset recreate mid-rollout rollback all pods updated but not ready stays replacing",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "3/3 target Pods updated · 0/3 ready",
+      "desired": 3,
+      "updated": 3,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 5},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {
+          "observedGeneration": 5,
+          "replicas": 3,
+          "updatedReplicas": 3,
+          "readyReplicas": 0,
+          "currentRevision": "db-a",
+          "updateRevision": "db-a",
+          "conditions": [{"type": "Progressing", "status": "True", "reason": "RecreateInProgress", "message": "Recreating pods"}]
+        }
+      }
     }
   ]
 }

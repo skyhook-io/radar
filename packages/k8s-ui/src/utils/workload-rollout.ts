@@ -182,17 +182,23 @@ function statefulSetActivity(resource: any): WorkloadRolloutActivity {
   }
   if (spec.updateStrategy?.type === 'Recreate') {
     const pendingRevision = Boolean(status.currentRevision && status.updateRevision && status.currentRevision !== status.updateRevision)
+    const recreateInProgress = Boolean(
+      (status.conditions as any[] | undefined)?.some(
+        (c) => c?.type === 'Progressing' && c?.status === 'True' && c?.reason === 'RecreateInProgress',
+      ),
+    )
+    const recreating = pendingRevision || recreateInProgress
     const old = Math.max(0, (status.replicas ?? 0) - updated)
-    if (updated >= desired && !pendingRevision) {
+    if (updated >= desired && !recreating) {
       return merge(base, 'idle', false, 'Stable', `${ready}/${desired} ready`)
     }
-    if (pendingRevision && updated === 0 && old > 0) {
+    if (recreating && updated === 0 && old > 0) {
       return merge(base, 'waiting', true, 'Replacing replicas', `Waiting for old replicas to stop · ${ready}/${desired} ready`)
     }
     const detail = `${updated}/${desired} target Pods updated · ${ready}/${desired} ready`
-    return pendingRevision && updated === 0
+    return recreating && updated === 0
       ? merge(base, 'waiting', true, 'Waiting for new revision', detail)
-      : merge(base, 'progressing', true, pendingRevision ? 'Replacing replicas' : 'Scaling', detail)
+      : merge(base, 'progressing', true, recreating ? 'Replacing replicas' : 'Scaling', detail)
   }
   const partition = spec.updateStrategy?.rollingUpdate?.partition ?? 0
   const target = Math.max(0, desired - partition)
