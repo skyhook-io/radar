@@ -20,6 +20,14 @@ describe('TraefikMiddlewareRenderer used by', () => {
     expect(html).toContain('in namespaces you can view')
     expect(render({ routes: [], truncated: false, partial: false })).toContain('No IngressRoute references this Middleware directly')
   })
+  it('counts and links Gateway API routes that run it through an ExtensionRef filter', () => {
+    const gatewayRoutes = [{ kind: 'HTTPRoute', namespace: 'shop', name: 'web' }]
+    const html = render({ routes: [], gatewayRoutes, truncated: false, partial: false })
+    expect(html).toContain('Used by 1 route')
+    expect(html).not.toContain('No IngressRoute references this Middleware')
+    expect(html).toContain('HTTPRoute shop/web')
+    expect(render({ routes: [{ namespace: 'shop', name: 'ui' }], gatewayRoutes, truncated: false, partial: false })).toContain('Used by 2 routes')
+  })
   it('says chains and provider references are not counted', () => {
     expect(render({ routes: [], truncated: false, partial: false })).toContain('chain Middlewares')
     expect(render({ routes: [], truncated: false, partial: false })).toContain('legacy traefik.containo.us route counts toward a traefik.io Middleware')

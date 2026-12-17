@@ -19,6 +19,8 @@ export interface TraefikMiddlewareUsers {
   truncated: boolean
   /** The caller could list IngressRoutes in some namespaces only. */
   partial: boolean
+  /** Gateway API routes whose ExtensionRef filters run this Middleware. */
+  gatewayRoutes?: { kind: string; namespace: string; name: string }[]
 }
 
 function UsedBy({ usedBy, group, onNavigate }: { usedBy: TraefikMiddlewareUsers | null; group: string; onNavigate?: TraefikMiddlewareRendererProps['onNavigate'] }) {
@@ -36,15 +38,17 @@ function UsedBy({ usedBy, group, onNavigate }: { usedBy: TraefikMiddlewareUsers 
     seen.add(key)
     return true
   })
+  const gatewayRoutes = usedBy.gatewayRoutes ?? []
+  const total = routes.length + gatewayRoutes.length
   const scope = usedBy.partial ? ' in namespaces you can view' : ''
   let headline: React.ReactNode
-  if (routes.length === 0) {
+  if (total === 0) {
     // With partial coverage an empty list proves nothing.
     headline = usedBy.partial ? `No route found${scope}` : 'No IngressRoute references this Middleware directly'
   } else {
     headline = (
       <span className="inline-flex items-center gap-1">
-        Used by {routes.length} route{routes.length === 1 ? '' : 's'}{scope}
+        Used by {total} route{total === 1 ? '' : 's'}{scope}
         {usedBy.truncated && <CertaintyGlyph certainty="lower_bound" title="At least this many; the list stopped at its cap" />}
       </span>
     )
@@ -52,11 +56,16 @@ function UsedBy({ usedBy, group, onNavigate }: { usedBy: TraefikMiddlewareUsers 
   return (
     <Section title="Used by" defaultExpanded={true}>
       <div className="mb-1 text-sm text-theme-text-primary">{headline}</div>
-      {routes.length > 0 && (
+      {total > 0 && (
         <ul className="space-y-0.5 text-sm">
           {routes.map((r) => (
             <li key={`${r.namespace}/${r.name}`}>
               <RefLink refTo={{ kind: 'ingressroutes', group: r.group || group, namespace: r.namespace, name: r.name }} onNavigate={onNavigate}>{r.namespace}/{r.name}</RefLink>
+            </li>
+          ))}
+          {gatewayRoutes.map((r) => (
+            <li key={`${r.kind}/${r.namespace}/${r.name}`}>
+              <RefLink refTo={{ kind: `${r.kind.toLowerCase()}s`, group: 'gateway.networking.k8s.io', namespace: r.namespace, name: r.name }} onNavigate={onNavigate}>{r.kind} {r.namespace}/{r.name}</RefLink>
             </li>
           ))}
         </ul>

@@ -28,7 +28,7 @@ func Kinds() []resourceid.GroupKind {
 		GatewayClasses, CertManagerIssuers, FluxSources, FluxDependsOn, NodeClasses, ClusterClasses,
 		KnativeEventDestinations, KnativeTriggerBrokers, KnativeRouteRevisions,
 		IstioGateways, IstioServiceHosts(""), ArgoWorkflowTemplates,
-		TraefikBackends, TraefikRouteConfig, TraefikSecrets, ContourBackends,
+		TraefikBackends, TraefikRouteConfig, TraefikSecrets, GatewayTraefikMiddlewares, ContourBackends,
 		ContourSecrets, PodPlacement, Reflections, Storage, VolumeSnapshots, RestoredVolumeSnapshots, MachineNodes,
 		AnalysisRuns, SealedSecrets,
 	} {
