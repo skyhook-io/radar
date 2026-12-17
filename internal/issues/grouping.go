@@ -47,6 +47,7 @@ func RelatedIssues(p Provider, opts RelatedIssueOptions, group, kind, namespace,
 	matched := RelatedIssuesFrom(flat, grouped, opts, group, kind, namespace, name)
 	matched = enrichAdmissionWebhookCandidates(matched, p, podTemplateAccess{opts.CanReadClusterScoped, opts.CanReadRelated})
 	if !opts.SkipPodTemplateContext {
+		matched = enrichChaosMeshContext(matched, flat, p, chaosAccess{cluster: opts.CanReadClusterScoped, related: opts.CanReadRelated, evidence: opts.CanReadEvidence}, true)
 		matched = enrichPodTemplateContext(matched, flat, p, podTemplateAccess{opts.CanReadClusterScoped, opts.CanReadRelated}, true,
 			Ref{Group: group, Kind: kind, Namespace: namespace, Name: name})
 	}

@@ -107,6 +107,34 @@ export interface IssueDiagnosticContext {
   facts?: IssueDiagnosticFact[];
 }
 
+export type ChaosExperimentState =
+  | 'injecting'
+  | 'recovering'
+  | 'recently_injected'
+  | 'selected'
+  | 'scheduled';
+
+export interface ChaosExperimentSummary {
+  ref: IssueResourceRef;
+  state: ChaosExperimentState;
+  chaos_kind?: string;
+  action?: string;
+  mode?: string;
+  schedule?: string;
+  last_run?: string;
+  namespaces?: string[];
+  selector?: string;
+  duration?: string;
+  injected_pods?: number;
+  scheduled_by?: IssueResourceRef;
+}
+
+export interface ClusterChaosContext {
+  experiments: ChaosExperimentSummary[];
+  omitted?: number;
+  hint?: string;
+}
+
 export interface IssueChangeContext {
   changed: boolean;
   what?: string;

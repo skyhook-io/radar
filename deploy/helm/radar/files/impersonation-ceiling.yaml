@@ -454,6 +454,7 @@ collections:
   awx: ["awx.ansible.com"]
   calico: ["projectcalico.org", "crd.projectcalico.org"]
   certManager: ["cert-manager.io", "acme.cert-manager.io"]
+  chaosMesh: ["chaos-mesh.org"]
   cilium: ["cilium.io"]
   clickhouse: ["clickhouse.altinity.com", "clickhouse-keeper.altinity.com"]
   cloudnativePg: ["postgresql.cnpg.io", "barmancloud.cnpg.io"]

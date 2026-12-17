@@ -10,6 +10,7 @@ import {
 } from "./investigationEvidence/bodies/inventory";
 import { RankingRow } from "./investigationEvidence/bodies/ranking";
 import { PostureFindingRow } from "./investigationEvidence/bodies/posture";
+import { ChaosExperimentRow } from "./investigationEvidence/bodies/network";
 import { MetricsBody } from "./investigationEvidence/bodies/metrics";
 import type { StoryExcerpt as Excerpt } from "./investigationEvidence/excerpt";
 import type { InvestigationEvidenceData } from "./investigationEvidence";
@@ -127,6 +128,26 @@ export function StoryExcerpt({
                 divider={index > 0}
               />
             ))}
+          </div>
+        </div>
+      );
+    case "chaos":
+      return (
+        <div data-story-chaos-experiments className={padding}>
+          <div className="space-y-1.5">
+            {excerpt.experiments.map((exp) => (
+              <ChaosExperimentRow
+                key={`${exp.ref.kind}-${exp.ref.namespace ?? ""}-${exp.ref.name}`}
+                experiment={exp}
+              />
+            ))}
+            {(excerpt.omitted ?? 0) > 0 ? (
+              <p className="text-xs text-theme-text-tertiary">
+                {excerpt.omitted} more{" "}
+                {excerpt.omitted === 1 ? "experiment is" : "experiments are"}{" "}
+                not shown.
+              </p>
+            ) : null}
           </div>
         </div>
       );

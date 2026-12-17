@@ -3,6 +3,7 @@ import { type UncheckedSource } from "../../../api/client";
 import { type TimeSeries } from "@skyhook-io/k8s-ui/components/charts";
 import {
   type DiagnosisChangeContext,
+  type DiagnosisChaosContext,
   type DiagnosisCrashCause,
   type DiagnosisDNSContext,
   type DiagnosisEvidenceLimitationBase,
@@ -62,6 +63,7 @@ export type InvestigationEvidenceKind =
   | "events"
   | "changes"
   | "dns"
+  | "chaos"
   | "network"
   | "relationships"
   | "topology"
@@ -453,6 +455,7 @@ export type InvestigationEvidenceData =
       subject?: { kind?: string; namespace?: string; name: string };
     }
   | { type: "dns"; dns: DiagnosisDNSContext }
+  | { type: "chaos"; chaos: DiagnosisChaosContext }
   | { type: "network"; network: InvestigationNetworkEvidence }
   | {
       type: "relationships";

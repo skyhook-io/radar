@@ -2660,6 +2660,22 @@ In local resource details, use **Collect RabbitMQ evidence**, **Collect NATS evi
 
 These are selected-endpoint observations, not automatic Issues or an application health verdict. See [MCP collection and result semantics](mcp.md#explicit-local-runtime-evidence).
 
+## Chaos Mesh
+
+[Chaos Mesh](https://chaos-mesh.org/) injects faults into Kubernetes workloads using `chaos-mesh.org/v1alpha1` custom resources. Radar watches `PodChaos`, `NetworkChaos`, `StressChaos`, `DNSChaos`, `HTTPChaos`, `IOChaos`, `TimeChaos`, and `Schedule` when those CRDs are installed (zero extra API calls or informers when absent) and surfaces active experiments as diagnostic context so operators and AI agents do not misdiagnose game-day or forgotten chaos injections as application bugs.
+
+### What Radar Shows
+
+- **Issues (`diagnostic_context`):** Workload, Pod, and Service issues whose pods (or pod template when no pods exist) match an active or recently injected experiment carry an `active_chaos_experiment` fact linking the experiment and, when present, its owning `Schedule`. Collapsed rows show a `Chaos active` / `Chaos match` chip, and expanded rows highlight the experiment above the suggested next step.
+- **Issues queue strip & resource drawer (`cluster_context.active_chaos` / `active_chaos`):** The Issues queue shows a top-of-queue notice whenever active or recent Chaos Mesh experiments target the viewed namespaces, and Pod, Service, and workload detail drawers surface targeting experiments even when no operational issues have fired (such as latency or HTTP error injection on healthy pods).
+- **MCP `diagnose` (`activeChaos`) and Diagnose Findings pane:** Shows matching active Chaos Mesh experiments for diagnosed workloads and network entrypoints (`Service`, `Ingress`, `HTTPRoute`, `GRPCRoute`) with state (`injecting`, `recovering`, `recently_injected`, `selected`, `scheduled`), fault parameters, mode, and clickable links to the experiment and owning `Schedule`.
+
+Paused, finished, expired, unreconciled, remote-cluster (`spec.remoteCluster`), and idle recurring `Schedule` objects are excluded. Completed one-shot `PodChaos` (`pod-kill` / `container-kill`) experiments stay visible for a 15-minute window after injection so the restarts they caused are still explained. When `status.experiment.containerRecords` is populated, Radar uses those records as authoritative for primary pod matching so `mode: one` / `fixed` experiments do not blame unselected sibling pods. `HTTPChaos` summaries report fault modes (`abort`, `delay`, `replace`, `patch`) without copying inline header or body payloads.
+
+### Access
+
+The Helm chart grants `get`/`list`/`watch` on the 8 `chaos-mesh.org` resources behind `rbac.crdGroups.chaosMesh` (default on) and includes them in the Radar Cloud read baseline (`deploy/helm/radar/files/integration-read-baseline.yaml`). When authentication is enabled, each caller sees only Chaos Mesh experiments in namespaces where they hold `list` access on that chaos resource.
+
 ## Any Other CRD
 
 Radar automatically discovers and displays **every** CRD installed in your cluster — no configuration or plugins required. Resources appear in the sidebar, can be filtered and searched, and show full YAML with syntax highlighting in the detail drawer. The integrations above add richer presentation, but every CRD is browsable out of the box.

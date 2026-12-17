@@ -2726,8 +2726,8 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	if helmIncomplete {
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
-	resp.ClusterContext = provider.ClusterContextForIssues(allowedNamespaces, func(group, resource string) bool {
-		return checkNamespaceAccess(ctx, "kube-system") && canReadInNamespace(ctx, group, resource, "kube-system", "list")
+	resp.ClusterContext = provider.ClusterContextForIssues(allowedNamespaces, resp.Issues, func(group, resource, namespace string) bool {
+		return checkNamespaceAccess(ctx, namespace) && canReadInNamespace(ctx, group, resource, namespace, "list")
 	})
 	// Per-issue change correlation (single-namespace responses): each
 	// critical and warning issue (criticals first under a shared cap)
@@ -2776,6 +2776,12 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 			resp.NarrowHint += "; "
 		}
 		resp.NarrowHint += resp.ClusterContext.DNSConfig.Hint
+	}
+	if resp.ClusterContext != nil && resp.ClusterContext.ActiveChaos != nil && resp.ClusterContext.ActiveChaos.Hint != "" {
+		if resp.NarrowHint != "" {
+			resp.NarrowHint += "; "
+		}
+		resp.NarrowHint += resp.ClusterContext.ActiveChaos.Hint
 	}
 	if result := conn.CachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(allowedNamespaces)); visibility != nil {

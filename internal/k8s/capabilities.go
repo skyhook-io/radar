@@ -245,6 +245,7 @@ type FeatureCapabilities struct {
 	SubstrateHealthMetrics bool `json:"substrateHealthMetrics"`
 	ResourceIssues         bool `json:"resourceIssues"`        // GET /api/issues/resource/{kind}/{namespace}/{name}
 	ResourceIssueCoverage  bool `json:"resourceIssueCoverage"` // Resource issues with ?coverage=1
+	ResourceActiveChaos    bool `json:"resourceActiveChaos"`   // GET /api/issues/resource/{kind}/{namespace}/{name}/chaos
 	// Resource issues with ?correlate=<issueID>: that issue's correlated
 	// changes over a window anchored on when it was first seen; and
 	// GET /api/issues/recent-changes, the one change each listed issue row

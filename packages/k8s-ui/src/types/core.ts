@@ -267,6 +267,7 @@ export interface FeatureCapabilities {
   kagentWorkspace?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
+  resourceActiveChaos?: boolean
   // GET /api/issues/resource/... with ?correlate=<issueID>
   issueCorrelation?: boolean
   podDebugAccess?: boolean
