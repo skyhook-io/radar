@@ -25,6 +25,41 @@ import { useEffect, useRef, useState } from 'react'
 
 const ELLIPSIS = '…'
 
+// Single shared offscreen Canvas 2D context for text measurement.
+// Creating a new canvas per MiddleEllipsis instance allocates a full
+// CanvasRenderingContext2D + Blink/WebKit HarfBuzz/PlainText font cache
+// (~25–30 KiB native heap each — 200+ instances on Home = 6.5+ MiB).
+let sharedMeasureCtx: CanvasRenderingContext2D | null | undefined
+let lastAppliedFont = ''
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (sharedMeasureCtx === undefined) {
+    sharedMeasureCtx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+    lastAppliedFont = ''
+  }
+  return sharedMeasureCtx
+}
+
+// Single shared ResizeObserver across all MiddleEllipsis instances.
+const resizeCallbacks = new WeakMap<Element, () => void>()
+let sharedResizeObserver: ResizeObserver | null = null
+function observeResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  if (!sharedResizeObserver) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        resizeCallbacks.get(entry.target)?.()
+      }
+    })
+  }
+  const observer = sharedResizeObserver
+  resizeCallbacks.set(el, cb)
+  observer.observe(el)
+  return () => {
+    resizeCallbacks.delete(el)
+    observer.unobserve(el)
+  }
+}
+
 export interface MiddleEllipsisProps {
   text: string
   className?: string
@@ -51,7 +86,7 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
   useEffect(() => {
     const node = wrapperRef.current
     if (!node || typeof window === 'undefined') return
-    const ctx = document.createElement('canvas').getContext('2d')
+    const ctx = getMeasureCtx()
     if (!ctx) {
       setDisplay(text)
       return
@@ -88,10 +123,18 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // back: if ctx.font normalised to the default but we didn't ask for
       // it, bail to full-text render (clipped by overflow:hidden) rather
       // than render a wrongly-truncated string.
-      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-      if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
-        setDisplay(text)
-        return
+      // Reset to the default before assigning on the shared context so a
+      // silently rejected font string cannot inherit another element's font.
+      const nextFont = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      if (nextFont !== lastAppliedFont) {
+        ctx.font = '10px sans-serif'
+        ctx.font = nextFont
+        if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
+          lastAppliedFont = ''
+          setDisplay(text)
+          return
+        }
+        lastAppliedFont = nextFont
       }
       const next = fitMiddleTruncate(text, width, ctx)
       setDisplay(next)
@@ -103,9 +146,7 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
     }
 
     recompute()
-    const observer = new ResizeObserver(recompute)
-    observer.observe(node)
-    return () => observer.disconnect()
+    return observeResize(node, recompute)
   }, [text, onTruncatedChange])
 
   return (
