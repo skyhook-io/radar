@@ -239,7 +239,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	result := text
 	if present(credentialURLPattern) {
 		re := credentialURLPattern.re
-		result = replaceAllSubmatchFunc(re, result, func(match string, _ int, loc []int, _ *markScan) string {
+		result = replaceAllSubmatchFunc(re, result, func(match string, loc []int) string {
 			parts := make([]string, 4)
 			for i := range parts {
 				parts[i] = match[loc[2*i]:loc[2*i+1]]
@@ -259,7 +259,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = replaceAllSubmatchFunc(pattern, result, func(match string, start int, loc []int, marks *markScan) string {
+		result = replaceAllSubmatchFunc(pattern, result, func(match string, loc []int) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
@@ -277,38 +277,21 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 						return match
 					}
 				}
-				short := false
 				if p.keyValue {
 					// The value ends where a secret another rule already
 					// redacted starts (token=abcd1234/[REDACTED]).
-					cut := false
 					if i := strings.Index(v, "[REDACTED"); i >= 0 {
-						v, cut = strings.TrimRight(v[:i], "/"), true
+						v = strings.TrimRight(v[:i], "/")
 					}
-					// What opened before the value may close after it.
-					marks.advance(start + loc[2*n])
-					var closed bool
-					var inner int
-					v, closed, inner = trimProsePunctuation(v, opened{
-						// Markdown emphasis, in the word before the key:
-						// *token=abcd1234efgh*, **[logs](https://h/?sig=…)**.
-						star: marks.star > marks.space,
-						// A bracket not closed yet: (see token=expired).
-						paren: marks.openParen > max(marks.closeParen, marks.newline),
-						angle: marks.openAngle > max(marks.closeAngle, marks.newline),
-					})
+					v = trimClosingPunctuation(v)
 					// Punctuation alone (api_key=????????) is no value.
 					if v == "" {
 						return match
 					}
 					end = loc[2*n] + len(v)
-					// "(token=expired)" is a word in brackets. A trailing '.'
-					// alone doesn't shorten a value: it may be the key's own,
-					// as may a '!' or '?' inside a bracket (SECRET_KEY=F0obar!!).
-					short = (closed || cut) && len(v)+inner < 8
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
-					p.keyValue && (short || isSourceName(v)) {
+					p.keyValue && (isSourceName(v) || statusWords[strings.ToLower(v)]) {
 					return match
 				}
 				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
@@ -319,90 +302,45 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	return result
 }
 
-// trimProsePunctuation drops up to three marks that end the sentence or
-// the bracket around a key=value value rather than belonging to it:
-// "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
-// "**token=expired**", "token=abcd1234." A ')', '>' or '*' is dropped only
-// when one opened before the value and the value didn't open its own.
-// closed reports whether a bracket or an ellipsis was dropped, and inner
-// how many of the dropped '.', '?' and '!' were inside a bracket, where
-// they may be the value's own.
-// opened says which marks opened before a value, so may close after it.
-type opened struct{ star, paren, angle bool }
+// statusWords are what a key=value credential setting says about the
+// credential rather than holds: auth failed (token=expired).
+var statusWords = map[string]bool{
+	"expired": true, "invalid": true, "missing": true, "empty": true, "none": true,
+	"null": true, "nil": true, "unset": true, "revoked": true, "disabled": true,
+	"enabled": true, "required": true, "redacted": true, "unknown": true,
+	"undefined": true, "denied": true, "rejected": true, "malformed": true,
+}
 
-func trimProsePunctuation(v string, o opened) (trimmed string, closed bool, inner int) {
-	for i := 0; i < 3 && v != ""; i++ {
-		switch {
-		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "!"):
-			// A sentence's end. An ellipsis is one mark, and like a bracket
-			// it ends a word (token=empty...).
-			trimmed := strings.TrimRight(v, ".?!")
-			if closed {
-				inner += len(v) - len(trimmed)
-			}
-			closed = closed || strings.Count(v[len(trimmed):], ".") > 1
-			v = trimmed
-		case o.star && strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
-			o.star && strings.HasSuffix(v, "*") && strings.Count(v, "*") == 1:
-			v = strings.TrimRight(v, "*")
-			closed = true
-		case o.paren && strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
-			o.angle && strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
+// trimClosingPunctuation drops the marks that may end a sentence, a
+// bracket or Markdown emphasis after a key=value value, so they stay
+// outside the redaction: "(token=…).", "[logs](https://h/?sig=…)",
+// "<https://h/?api_key=…>", "**token=…**". A ')' stays when the value
+// opened it. A value's own last character among them stays visible too.
+func trimClosingPunctuation(v string) string {
+	for v != "" {
+		switch c := v[len(v)-1]; {
+		case c == ')' && strings.Contains(v, "("):
+			return v
+		case strings.IndexByte(".?!*)>", c) >= 0:
 			v = v[:len(v)-1]
-			closed = true
 		default:
-			return v, closed, inner
+			return v
 		}
 	}
-	return v, closed, inner
-}
-
-// markScan records, for the text read so far, where the last of each
-// mark is: what opened before a value and may close after it.
-type markScan struct {
-	s                                                                       string
-	pos, space, newline, star, openParen, closeParen, openAngle, closeAngle int
-}
-
-func newMarkScan(s string) *markScan {
-	return &markScan{s: s, space: -1, newline: -1, star: -1, openParen: -1, closeParen: -1, openAngle: -1, closeAngle: -1}
-}
-
-// advance reads on to offset to; offsets only grow, so the text is read
-// once however many matches it holds.
-func (m *markScan) advance(to int) {
-	for ; m.pos < to; m.pos++ {
-		switch m.s[m.pos] {
-		case '\n':
-			m.newline, m.space = m.pos, m.pos
-		case ' ', '\t':
-			m.space = m.pos
-		case '*':
-			m.star = m.pos
-		case '(':
-			m.openParen = m.pos
-		case ')':
-			m.closeParen = m.pos
-		case '<':
-			m.openAngle = m.pos
-		case '>':
-			m.closeAngle = m.pos
-		}
-	}
+	return v
 }
 
 // replaceAllSubmatchFunc is regexp's ReplaceAllStringFunc, passing fn each
-// match's offset in s, its submatch offsets (relative to the match) and a
-// markScan of s. Matching the match again on its own can fail: a \b
-// before it saw the character it now lacks.
-func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, start int, loc []int, marks *markScan) string) string {
+// match's submatch offsets (relative to the match). Matching the match
+// again on its own can fail: a \b before it saw the character it now
+// lacks.
+func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, loc []int) string) string {
 	// Most text matches nothing, and finding no match is cheaper without
 	// submatches to track.
 	if !re.MatchString(s) {
 		return s
 	}
 	locs := re.FindAllStringSubmatchIndex(s, -1)
-	marks := newMarkScan(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	last := 0
@@ -414,7 +352,7 @@ func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, s
 			}
 		}
 		b.WriteString(s[last:start])
-		b.WriteString(fn(s[start:start+l[1]], start, l, marks))
+		b.WriteString(fn(s[start:start+l[1]], l))
 		last = start + l[1]
 	}
 	b.WriteString(s[last:])

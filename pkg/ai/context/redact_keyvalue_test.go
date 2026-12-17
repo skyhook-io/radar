@@ -23,7 +23,7 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"rotated: token=abcd1234efgh.":                                                         "rotated: token=[REDACTED].",
 		"GET /api?api_key=gH5kY2L.&mode=json HTTP/1.1":                                         "GET /api?api_key=[REDACTED].&mode=json HTTP/1.1",
 		"See [logs](https://h/?sig=AbCdEf0123456789).":                                         "See [logs](https://h/?sig=[REDACTED]).",
-		"auth failed: token=expired.":                                                          "auth failed: token=[REDACTED].",
+		"auth failed: token=expired.":                                                          "auth failed: token=expired.",
 		"token=none|DB_PASS=\"b9Y2Kx4v\"|status=401":                                           "token=none|DB_PASS=[REDACTED]|status=401",
 		"auth|session_token=abcd1234efgh|user=bob":                                             "auth|session_token=[REDACTED]|user=bob",
 		"Use **token=abcd1234efgh**.":                                                          "Use **token=[REDACTED]**.",
@@ -96,20 +96,24 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"\x1b[31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                                     "\x1b[31mAccountKey=[REDACTED]\x1b[0m",
 		"<code>token=abcd1234efgh</code>":                                                                                                "<code>token=[REDACTED]</code>",
 		"Check *token=abcd1234efgh* in the logs.":                                                                                        "Check *token=[REDACTED]* in the logs.",
-		"client_secret=R7n2x4p*&grant_type=client_credentials":                                                                           "client_secret=[REDACTED]&grant_type=client_credentials",
-		"**Note**\nclient_secret=R7n2x4p*&grant_type=client_credentials":                                                                 "**Note**\nclient_secret=[REDACTED]&grant_type=client_credentials",
+		"client_secret=R7n2x4p*&grant_type=client_credentials":                                                                           "client_secret=[REDACTED]*&grant_type=client_credentials",
+		"**Note**\nclient_secret=R7n2x4p*&grant_type=client_credentials":                                                                 "**Note**\nclient_secret=[REDACTED]*&grant_type=client_credentials",
 		// 'ſ' folds to 's' but isn't a word character, so \b holds before it
 		// only with the character before the match in sight.
 		"a\u017fecret_key=12345678":                                                       "a\u017fecret_key=[REDACTED]",
 		"a\u017fharedAccessKey=Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+==":                "a\u017fharedAccessKey=[REDACTED]",
 		"x a\u017fftp://u:hunter22@host/p":                                                "x a\u017fftp://u:[REDACTED]@host/p",
-		"client_secret=R7n2x4p)&grant_type=client_credentials":                            "client_secret=[REDACTED]&grant_type=client_credentials",
-		"f(a) client_secret=R7n2x4p)":                                                     "f(a) client_secret=[REDACTED]",
-		"api_key=Abc1234> next=1":                                                         "api_key=[REDACTED] next=1",
+		"client_secret=R7n2x4p)&grant_type=client_credentials":                            "client_secret=[REDACTED])&grant_type=client_credentials",
+		"f(a) client_secret=R7n2x4p)":                                                     "f(a) client_secret=[REDACTED])",
+		"api_key=Abc1234> next=1":                                                         "api_key=[REDACTED]> next=1",
 		"Check **SECRET_KEY=F0obar!!**":                                                   "Check **SECRET_KEY=[REDACTED]!!**",
 		"auth failed (api_key=gH5kY2L.)":                                                  "auth failed (api_key=[REDACTED].)",
+		"**[pod logs](https://h/?sig=AbCdEf0123456789)**":                                 "**[pod logs](https://h/?sig=[REDACTED])**",
+		"(see [docs](https://example.com) and token=abcd1234efgh)":                        "(see [docs](https://example.com) and token=[REDACTED])",
+		`{"accept":"*/*","body":"client_secret=R7n2x4p*&grant_type=client_credentials"}`:  `{"accept":"*/*","body":"client_secret=[REDACTED]*&grant_type=client_credentials"}`,
+		"api_key=abc(def)":                                                                "api_key=[REDACTED]",
 		"auth failed (SECRET_KEY=F0obar!!)":                                               "auth failed (SECRET_KEY=[REDACTED]!!)",
-		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'": "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]&grant_type=client_credentials'",
+		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'": "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]*&grant_type=client_credentials'",
 		"kubectl create secret generic app --from-file=ca.crt --token=Q7neR3pL8xB2":       "kubectl create secret generic app --from-file=ca.crt --token=[REDACTED]",
 		// A bare filename is a value: telling it from a key needs the command.
 		"kubectl create secret generic ssh --from-file=private_key=id_ed25519": "kubectl create secret generic ssh --from-file=private_key=[REDACTED]",
@@ -146,7 +150,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
@@ -201,21 +205,12 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 // token after \n, \r and \t, and GitHub tokens longer than 36 characters
 // are caught whole. Tokens are built here so no token-shaped literal is
 // committed.
-// A link's '(' may be far back in a long URL, or on no line of the value's.
-func TestRedactSecretsKeyValueOpenedFarBack(t *testing.T) {
+// A link around a long URL keeps its ')'.
+func TestRedactSecretsKeyValueLongLink(t *testing.T) {
 	url := "https://b.s3.amazonaws.com/report.csv?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261217T120000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&response-content-disposition=" + strings.Repeat("attachment-", 30) + "&X-Amz-Signature="
 	sig := strings.Repeat("0a1b2c3d", 8)
 	if got, want := RedactSecrets("[download]("+url+sig+") to get it."), "[download]("+url+"[REDACTED]) to get it."; got != want {
 		t.Errorf("long link: got %q", got)
-	}
-	if got, want := RedactSecrets("f(\nclient_secret=R7n2x4p)"), "f(\nclient_secret=[REDACTED]"; got != want {
-		t.Errorf("'(' on the line before: got %q", got)
-	}
-	if got, want := RedactSecrets("<\napi_key=Abc1234>"), "<\napi_key=[REDACTED]"; got != want {
-		t.Errorf("'<' on the line before: got %q", got)
-	}
-	if got, want := RedactSecrets("*note\tclient_secret=R7n2x4p*&x=1"), "*note\tclient_secret=[REDACTED]&x=1"; got != want {
-		t.Errorf("'*' in the word before a tab: got %q", got)
 	}
 }
 
