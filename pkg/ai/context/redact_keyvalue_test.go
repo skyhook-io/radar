@@ -92,6 +92,9 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"token=abcd1234efgh... status=401":                                                                                               "token=[REDACTED]... status=401",
 		"Can you open [logs](https://h/?sig=AbCdEf0123456789)?":                                                                          "Can you open [logs](https://h/?sig=[REDACTED])?",
 		"\x1b[36mtoken=Q7neR3pL8xB2\x1b[0m status=401":                                                                                   "\x1b[36mtoken=[REDACTED]\x1b[0m status=401",
+		"\x1b[38:5:196mapi_key=abcd1234efgh\x1b[0m":                                                                                      "\x1b[38:5:196mapi_key=[REDACTED]\x1b[0m",
+		"\x1b[38:5:196mtoken=Q7neR3pL8xB2\x1b[0m":                                                                                        "\x1b[38:5:196mtoken=[REDACTED]\x1b[0m",
+		"\x1b[38:5:196mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                               "\x1b[38:5:196mAccountKey=[REDACTED]\x1b[0m",
 		"\x1b[1;36mapi_key=abcd1234efgh\x1b[0m":                                                                                          "\x1b[1;36mapi_key=[REDACTED]\x1b[0m",
 		"\x1b[36mapi_key=abcd1234efgh\x1b[0m":                                                                                            "\x1b[36mapi_key=[REDACTED]\x1b[0m",
 		"\x1b[1;31mERROR token=Q7neR3pL8xB2\x1b[0m status=401":                                                                           "\x1b[1;31mERROR token=[REDACTED]\x1b[0m status=401",
@@ -163,7 +166,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", `{"msg":"password = hunter2","status":401}`, `if password == "" {`, `if (password === "") {`, "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", "kubectl create secret generic ssh --from-file=private_key=/home/josé/.ssh/id_ed25519", `{"msg":"password = hunter2","status":401}`, `if password == "" {`, `if (password === "") {`, "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
@@ -190,15 +193,19 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 // A key=value credential inside a JSON log line leaves the line valid and
 // its other fields unchanged.
 func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
-	for _, in := range []string{
-		`{"msg":"GET /x?access_token=ya29abcdef123456&state=x","status":200}`,
-		`{"msg":"session_token=abcXYZ1234","status":401}`,
-		`{"args":["--client_secret=abcdefgh1234","--verbose"],"n":1}`,
-		`{"msg":"auth: api_key=abcd1234efgh; retrying","attempt":2}`,
+	for in, want := range map[string]string{
+		`{"msg":"GET /x?access_token=ya29abcdef123456&state=x","status":200}`: `{"msg":"GET /x?access_token=[REDACTED]&state=x","status":200}`,
+		`{"msg":"session_token=abcXYZ1234","status":401}`:                     `{"msg":"session_token=[REDACTED]","status":401}`,
+		`{"args":["--client_secret=abcdefgh1234","--verbose"],"n":1}`:         `{"args":["--client_secret=[REDACTED]","--verbose"],"n":1}`,
+		`{"msg":"auth: api_key=abcd1234efgh; retrying","attempt":2}`:          `{"msg":"auth: api_key=[REDACTED]; retrying","attempt":2}`,
+		`{"msg":"auth: api_key=abcd1234efgh;user=bob","attempt":2}`:           `{"msg":"auth: api_key=[REDACTED];user=bob","attempt":2}`,
+		`{"msg":"config:\ntoken=Q7neR3pL8xB2","n":1}`:                         `{"msg":"config:\ntoken=[REDACTED]","n":1}`,
+		`{"msg":"config:\r--token=Q7neR3pL8xB2","n":1}`:                       `{"msg":"config:\r--token=[REDACTED]","n":1}`,
+		`{"msg":"config:\t-token=Q7neR3pL8xB2","n":1}`:                        `{"msg":"config:\t-token=[REDACTED]","n":1}`,
 	} {
 		got := RedactSecrets(in)
-		if !json.Valid([]byte(got)) || !strings.Contains(got, "[REDACTED]") {
-			t.Errorf("RedactSecrets(%s) = %s: want valid JSON with a redaction", in, got)
+		if got != want || !json.Valid([]byte(got)) {
+			t.Errorf("RedactSecrets(%s) = %s, want %s", in, got, want)
 		}
 		var before, after map[string]any
 		_ = json.Unmarshal([]byte(in), &before)
@@ -290,7 +297,7 @@ func TestRedactSecretsProviderBoundaries(t *testing.T) {
 		}
 	}
 	for name, tok := range tokens {
-		for _, color := range []string{"\x1b[31m", "\x1b[1;31m"} {
+		for _, color := range []string{"\x1b[31m", "\x1b[1;31m", "\x1b[38:5:196m", "\x1b[38:2::255:0:0m"} {
 			if got, want := RedactKnownSecrets(color+tok+"\x1b[0m"), color+"[REDACTED]\x1b[0m"; got != want {
 				t.Errorf("%s after %q: got %q", name, color, got)
 			}
