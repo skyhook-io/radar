@@ -95,8 +95,12 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"\x1b[31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                                     "\x1b[31mAccountKey=[REDACTED]\x1b[0m",
 		"<code>token=abcd1234efgh</code>":                                                                                                "<code>token=[REDACTED]</code>",
 		"Check *token=abcd1234efgh* in the logs.":                                                                                        "Check *token=[REDACTED]* in the logs.",
-		"SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==...":                                                                            "SharedAccessKey=[REDACTED]...",
-		"\x1b[31mERROR SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                          "\x1b[31mERROR SharedAccessKey=[REDACTED]\x1b[0m",
+		"client_secret=R7n2x4p*&grant_type=client_credentials":                                                                           "client_secret=[REDACTED]&grant_type=client_credentials",
+		"**Note**\nclient_secret=R7n2x4p*&grant_type=client_credentials":                                                                 "**Note**\nclient_secret=[REDACTED]&grant_type=client_credentials",
+		"SECRET_KEY=F0obar!!":                                                   "SECRET_KEY=[REDACTED]!!",
+		"See **[logs](https://h/?sig=AbCdEf0123456789)**.":                      "See **[logs](https://h/?sig=[REDACTED])**.",
+		"SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==...":                   "SharedAccessKey=[REDACTED]...",
+		"\x1b[31mERROR SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m": "\x1b[31mERROR SharedAccessKey=[REDACTED]\x1b[0m",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -123,7 +127,10 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.",
+		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem",
+		"kubectl create secret generic ssh --from-file=private_key=id_ed25519",
+		"helm upgrade app chart --set-file tls.private_key=server.key", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
 		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
@@ -206,8 +213,10 @@ func TestRedactSecretsProviderBoundaries(t *testing.T) {
 		}
 	}
 	for _, prefix := range []string{"ghp_", "gho_", "ghs_", "ghu_", "ghr_"} {
-		if got := RedactSecrets("t " + prefix + r(40) + " ok"); got != "t [REDACTED] ok" {
-			t.Errorf("%s with 40 characters: got %q", prefix, got)
+		for _, n := range []int{36, 40} {
+			if got := RedactSecrets("t " + prefix + r(n) + " ok"); got != "t [REDACTED] ok" {
+				t.Errorf("%s with %d characters: got %q", prefix, n, got)
+			}
 		}
 	}
 }

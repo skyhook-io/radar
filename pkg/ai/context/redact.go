@@ -259,7 +259,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = pattern.ReplaceAllStringFunc(result, func(match string) string {
+		result = replaceAllWithContext(pattern, result, func(match, before string) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
@@ -280,6 +280,12 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				}
 				short := false
 				if p.keyValue {
+					line := before[strings.LastIndexByte(before, '\n')+1:]
+					// An argument of --from-file or --set-file is a file
+					// to read, not a value: --from-file=private_key=id_rsa.
+					if fileSourceArg.MatchString(line) {
+						return match
+					}
 					// The value ends where a secret another rule already
 					// redacted starts (token=abcd1234/[REDACTED]).
 					cut := false
@@ -287,7 +293,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 						v, cut = strings.TrimRight(v[:i], "/"), true
 					}
 					var closed bool
-					v, closed = trimProsePunctuation(v)
+					v, closed = trimProsePunctuation(v, strings.Contains(line, "*") || match[0] == '*')
 					end = loc[2*n] + len(v)
 					// "(token=expired)" is a word in brackets. A trailing '.'
 					// alone doesn't shorten a value: it may be the key's own.
@@ -310,17 +316,17 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 // "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
 // "**token=expired**", "token=abcd1234." A ')', '>' or '*' stays when the
 // value opened it. closed reports whether a bracket was dropped.
-func trimProsePunctuation(v string) (trimmed string, closed bool) {
-	for i := 0; i < 2 && v != ""; i++ {
+func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed bool) {
+	for i := 0; i < 3 && v != ""; i++ {
 		switch {
 		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "!"):
 			// A sentence's end. An ellipsis is one mark, and like a bracket
 			// it ends a word (token=empty...).
-			n := len(v)
-			v = strings.TrimRight(v, ".?!")
-			closed = closed || n-len(v) > 1
-		case strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
-			strings.HasSuffix(v, "*") && strings.Count(v, "*") == 1:
+			trimmed := strings.TrimRight(v, ".?!")
+			closed = closed || strings.Count(v[len(trimmed):], ".") > 1
+			v = trimmed
+		case starOpened && strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
+			starOpened && strings.HasSuffix(v, "*") && strings.Count(v, "*") == 1:
 			v = strings.TrimRight(v, "*")
 			closed = true
 		case strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
@@ -332,6 +338,29 @@ func trimProsePunctuation(v string) (trimmed string, closed bool) {
 		}
 	}
 	return v, closed
+}
+
+// fileSourceArg matches a line that ends inside an argument of kubectl's
+// --from-file or Helm's --set-file, which name files to read.
+var fileSourceArg = regexp.MustCompile(`--(?:from|set)-file[= ]\S*$`)
+
+// replaceAllWithContext is regexp's ReplaceAllStringFunc, with the text
+// before each match passed to fn as well.
+func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before string) string) string {
+	locs := re.FindAllStringIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, l := range locs {
+		b.WriteString(s[last:l[0]])
+		b.WriteString(fn(s[l[0]:l[1]], s[:l[0]]))
+		last = l[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 func isASCII(s string) bool {
