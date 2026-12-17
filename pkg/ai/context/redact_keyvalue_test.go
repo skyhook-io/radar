@@ -201,6 +201,9 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 		`{"args":["--client_secret=abcdefgh1234","--verbose"],"n":1}`:         `{"args":["--client_secret=[REDACTED]","--verbose"],"n":1}`,
 		`{"msg":"auth: api_key=abcd1234efgh; retrying","attempt":2}`:          `{"msg":"auth: api_key=[REDACTED]; retrying","attempt":2}`,
 		`{"msg":"auth: api_key=abcd1234efgh;user=bob","attempt":2}`:           `{"msg":"auth: api_key=[REDACTED];user=bob","attempt":2}`,
+		`{"msg":"login\naccessToken=Q7neR3pL8xB2","n":1}`:                     `{"msg":"login\naccessToken=[REDACTED]","n":1}`,
+		`{"msg":"login\raccessToken=Q7neR3pL8xB2","n":1}`:                     `{"msg":"login\raccessToken=[REDACTED]","n":1}`,
+		`{"msg":"login\taccessToken=Q7neR3pL8xB2","n":1}`:                     `{"msg":"login\taccessToken=[REDACTED]","n":1}`,
 		`{"msg":"config:\ntoken=Q7neR3pL8xB2","n":1}`:                         `{"msg":"config:\ntoken=[REDACTED]","n":1}`,
 		`{"msg":"config:\r--token=Q7neR3pL8xB2","n":1}`:                       `{"msg":"config:\r--token=[REDACTED]","n":1}`,
 		`{"msg":"config:\t-token=Q7neR3pL8xB2","n":1}`:                        `{"msg":"config:\t-token=[REDACTED]","n":1}`,
@@ -246,6 +249,9 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		"**SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==**":          "**SharedAccessKey=[REDACTED]**",
 		"AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}":                       "AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}",
 		"SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234":               "SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234",
+		"auth [SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+] failed":        "auth [SharedAccessKey=[REDACTED]] failed",
+		"[AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==]":                 "[AccountKey=[REDACTED]]",
+		"AccountKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8;EndpointSuffix=x":   "AccountKey=[REDACTED];EndpointSuffix=x",
 		"AccountKey=/var/run/secrets/azure/key":                         "AccountKey=/var/run/secrets/azure/key",
 	} {
 		if got := RedactKnownSecrets(in); got != want {
