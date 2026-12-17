@@ -192,8 +192,9 @@ func diagnosisFromText(text string) Diagnosis {
 // "turn" marks the start of a new turn (carries Question/Apply) so a connecting
 // or reconnecting client can reconstruct turn boundaries from the event log.
 type StreamEvent struct {
-	Type  string `json:"type"`            // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
-	Phase string `json:"phase,omitempty"` // "investigating"|"connected"|"ready"
+	RecordedAt string `json:"recordedAt,omitempty"` // set by the run when appended, retained on replay
+	Type       string `json:"type"`                 // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
+	Phase      string `json:"phase,omitempty"`      // "investigating"|"connected"|"ready"
 	// Startup facts reported by the agent CLI on the "ready" phase: the model it
 	// resolved, how many Radar tools it registered, and each MCP server's status.
 	Model             string               `json:"model,omitempty"`

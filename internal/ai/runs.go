@@ -1755,12 +1755,13 @@ func (r *Run) appendEventsLocked(events []StreamEvent, persistSummary bool) {
 		return
 	}
 	batch := make([]RunEvent, 0, len(events))
+	r.updatedAt = nowUTC()
 	for _, event := range events {
+		event.RecordedAt = r.updatedAt.Format(time.RFC3339Nano)
 		re := RunEvent{Seq: len(r.events) + 1, Event: event}
 		r.events = append(r.events, re)
 		batch = append(batch, re)
 	}
-	r.updatedAt = nowUTC()
 	if r.store != nil {
 		var sum *RunSummary
 		if persistSummary {
