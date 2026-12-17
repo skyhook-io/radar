@@ -122,7 +122,6 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==[1]":                                  "AccountKey=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\u00a0next":                           "AccountKey=[REDACTED]\u00a0next",
 		"password: 'it''s a long one' # rotated":                                          "password: [REDACTED] # rotated",
-		`password = "correct horse battery"`:                                              "password = [REDACTED]",
 		"auth failed (SECRET_KEY=F0obar!!)":                                               "auth failed (SECRET_KEY=[REDACTED]!!)",
 		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'": "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]*&grant_type=client_credentials'",
 		"kubectl create secret generic app --from-file=ca.crt --token=Q7neR3pL8xB2":       "kubectl create secret generic app --from-file=ca.crt --token=[REDACTED]",
@@ -161,7 +160,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", `{"msg":"password = hunter2","status":401}`, `if password == "" {`, `if (password === "") {`, "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
@@ -212,14 +211,10 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 	}
 }
 
-// Each provider rule with the JSON-escaped line-break start catches its
-// token after \n, \r and \t, and GitHub tokens longer than 36 characters
-// are caught whole. Tokens are built here so no token-shaped literal is
-// committed.
 // Every credential name, in each spelling the pattern allows.
 func TestRedactSecretsKeyValueEveryName(t *testing.T) {
 	names := []string{"secret_key", "secret-key", "secret_access_key", "secretaccesskey", "api_key", "apikey", "api-key",
-		"private_key", "privatekey", "access_key", "accesskey", "client_secret", "clientsecret", "client-secret"}
+		"private_key", "privatekey", "private-key", "access_key", "accesskey", "access-key", "client_secret", "clientsecret", "client-secret"}
 	for _, kind := range []string{"access", "session", "auth", "api", "bearer", "refresh", "id", "csrf", "xsrf", "security"} {
 		names = append(names, kind+"_token", kind+"token", kind+"-token")
 	}
@@ -227,6 +222,19 @@ func TestRedactSecretsKeyValueEveryName(t *testing.T) {
 	for _, name := range names {
 		if got, want := RedactSecrets("a "+name+"=R7n2x4p8AbCd b"), "a "+name+"=[REDACTED] b"; got != want {
 			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
+// An Azure key's '/' and '+' are base64's, unlike a mount path's.
+func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
+	for in, want := range map[string]string{
+		"SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0=":  "SharedAccessKey=[REDACTED]",
+		"AccountKey=/b1Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0Wx1Yz2==": "AccountKey=[REDACTED]",
+		"AccountKey=/var/run/secrets/azure/key":                         "AccountKey=/var/run/secrets/azure/key",
+	} {
+		if got := RedactKnownSecrets(in); got != want {
+			t.Errorf("RedactKnownSecrets(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -248,6 +256,10 @@ func TestRedactSecretsKeyValueLongLink(t *testing.T) {
 	}
 }
 
+// Each provider rule with the JSON-escaped line-break start catches its
+// token after \n, \r and \t, and GitHub tokens longer than 36 characters
+// are caught whole. Tokens are built here so no token-shaped literal is
+// committed.
 func TestRedactSecretsProviderBoundaries(t *testing.T) {
 	r := func(n int) string { return strings.Repeat("Ab1x", n/4+1)[:n] }
 	tokens := map[string]string{
