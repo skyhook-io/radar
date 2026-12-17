@@ -128,14 +128,14 @@ interface PodRendererProps {
   environmentLoading?: boolean
   environmentError?: Error | null
   onRevealEnvironment?: (container: string, variable: string) => Promise<PodEnvironmentRevealResponse>
+  /** The recommendation of the VPA that targets this Pod's owner, per
+   *  container. Undefined when the host didn't look or found none. */
+  vpaRecommendation?: { vpa: ResourceRef; targets: ContainerRequests }
   /**
    * RBAC reverse-lookup for the Pod's ServiceAccount. Undefined means the host
    * didn't wire the fetch (Permissions section is omitted). Null means the
    * fetch failed; the section renders an inline error.
    */
-  /** The recommendation of the VPA that targets this Pod's owner, per
-   *  container. Undefined when the host didn't look or found none. */
-  vpaRecommendation?: { vpa: ResourceRef; targets: ContainerRequests }
   rbacData?: RBACSubjectResponse | null
   rbacLoading?: boolean
   rbacError?: Error | null
@@ -867,16 +867,20 @@ export function PodRenderer({
                         )}
                       </div>
                     )}
-                    {(container.resources?.requests || container.resources?.limits) && (() => {
+                    {(container.resources?.requests || container.resources?.limits || vpaRecommendation?.targets[container.name]) && (() => {
                       const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                      const vpaTarget = vpaRecommendation?.targets[container.name]
                       return (
                         <div className="space-y-0.5 mt-1">
-                          <div className="flex gap-4">
+                          <div className="flex items-center gap-4">
                             {container.resources?.requests && (
                               <span>{initAppliedDiffers ? 'Desired requests' : 'Requests'}: {formatResources(container.resources.requests)}</span>
                             )}
                             {container.resources?.limits && (
                               <span>{initAppliedDiffers ? 'Desired limits' : 'Limits'}: {formatResources(container.resources.limits)}</span>
+                            )}
+                            {vpaTarget && vpaRecommendation && (
+                              <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
                             )}
                           </div>
                           {initAppliedDiffers && (
@@ -1139,15 +1143,7 @@ export function PodRenderer({
                             </span>
                           )}
                           {vpaTarget && vpaRecommendation && (
-                            <button
-                              type="button"
-                              onClick={() => onNavigate?.(vpaRecommendation.vpa)}
-                              title={`Target recommended by VerticalPodAutoscaler ${vpaRecommendation.vpa.name}`}
-                              className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary hover:bg-theme-hover"
-                            >
-                              <span className="text-theme-text-tertiary">VPA</span>
-                              {formatResources(vpaTarget)}
-                            </button>
+                            <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
                           )}
                         </div>
                         {containerAppliedDiffers && (
@@ -1682,5 +1678,19 @@ function PodRulePreviewLine({ rule }: { rule: RBACPolicyRule }) {
         </>
       )}
     </div>
+  )
+}
+
+function VPATargetChip({ vpa, target, onNavigate }: { vpa: ResourceRef; target: ContainerRequests[string]; onNavigate?: PodRendererProps['onNavigate'] }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate?.(vpa)}
+      title={`Target recommended by VerticalPodAutoscaler ${vpa.name}`}
+      className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary hover:bg-theme-hover"
+    >
+      <span className="text-theme-text-tertiary">VPA</span>
+      {formatResources(target)}
+    </button>
   )
 }
