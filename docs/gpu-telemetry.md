@@ -97,7 +97,7 @@ Response: `status` (the telemetry state; `devices` is empty unless `available`),
 
 ### Fleet read: `GET /api/gpus/advisories`
 
-Every GPU the caller can see, judged by the same node advisory (no second rule set). Returns 403 if an explicit `namespaces=` filter excludes a `--namespace-scope` pin (a filter that overlaps the pin is narrowed to it), and 503 if the cluster cache or context is unavailable or changed mid-request. Missing Prometheus still returns HTTP 200 with `status: prometheus_unavailable`. `features.gpuAdvisoryFleet` advertises the route.
+Every GPU the caller can see, judged by the same node advisory (no second rule set). Returns 403 if an explicit `namespaces=` filter excludes a `--namespace-scope` pin (a filter that overlaps the pin is narrowed to it), and 503 if the cluster cache or context is unavailable or changed mid-request. Missing Prometheus still returns HTTP 200 with `status: prometheus_unavailable`. `features.gpuAdvisoryFleet` advertises the route. The `/gpus` Overview reads it ([gpus.md](gpus.md#scope-access--capacity-split)).
 
 In shared-without-auth mode, any user who can reach Radar can start the shared background read; it issues read-only Prometheus queries under Radar's metrics identity and stops scheduling passes once `RADAR_GPU_ADVISORY_FLEET_IDLE_STOP` elapses after the last request.
 

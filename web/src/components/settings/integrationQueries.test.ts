@@ -20,11 +20,12 @@ describe('invalidateIntegrationQueries', () => {
       ['substrate-health'], ['cnpg', 'history'], ['cnpg', 'fleet-metrics'],
       ['cnpg', 'storage'], ['cnpg', 'disk'], ['traffic-sources', 'recent'],
       ['traffic-flows', 'records'], ['traffic-source-active'], ['traffic-connection'],
+      ['gpu-telemetry', ''], ['gpu-advisory', ''], ['gpus', 'advisories'],
       ['opencost-application-trend'], ['dashboard'], ['diagnostics'],
       ['argocd-status'], ['gitops-tree'], ['gitops-insights'], ['argo-resource-diff'],
       ['argo-sync-diff'], ['argo-revision-metadata'],
     ]
-    const unaffected = [['cnpg', 'workspace'], ['cnpg', 'restore'], ['gitops-destination'], ['resources']]
+    const unaffected = [['cnpg', 'workspace'], ['cnpg', 'restore'], ['gpus', 'workspace'], ['gitops-destination'], ['resources']]
     for (const key of [...affected, ...unaffected]) client.setQueryData(key, 'cached')
 
     await invalidateIntegrationQueries(client, ['metrics', 'argocd'])
