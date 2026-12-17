@@ -16,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/internal/opencost"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -211,6 +212,10 @@ func (s *Server) handleUpdateLocalConnection(w http.ResponseWriter, r *http.Requ
 			defer probeClient.Close()
 		}
 	}
+	var lokiClient *loki.Client
+	if pending.Probe && request.Kind == config.IntegrationLoki && selection.Err == nil {
+		lokiClient = edit.Set().Loki
+	}
 	response.Profiles = s.readLocalConnectionViews()
 	if err := s.fillConnectionCatalog(&response); err != nil {
 		s.connectionError(w, err)
@@ -229,6 +234,28 @@ func (s *Server) handleUpdateLocalConnection(w http.ResponseWriter, r *http.Requ
 		current, err := k8s.CurrentProfileTarget()
 		if err != nil || !current.Same(selection.View.Target) ||
 			(!isolatedProbe && connectionruntime.SetFor(build).Metrics != probeClient) ||
+			!reflect.DeepEqual(selection.Settings, s.localConnections.Resolve(current, request.Kind, false).Settings) {
+			response.Connected = false
+			response.Error = "Settings changed during the connection check; reload Settings for the current connection"
+		}
+	} else if lokiClient != nil {
+		response.Checked = true
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		err := lokiClient.EnsureConnected(ctx)
+		response.Connected = err == nil
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Discovery is still running; Settings' status shows how it ends.
+			response.Checked = false
+		} else if err != nil {
+			log.Printf("[connections] Saved Loki connection check failed: %s", sanitizeForLog(err.Error()))
+			response.Error = "Saved, but Loki could not be reached. Check its URL, headers and network access."
+			if l := selection.Settings.Loki; l == nil || l.URL == "" {
+				response.Error = "Saved, but Radar couldn't find or reach Loki in this cluster. Settings shows why; enter Loki's URL to skip discovery."
+			}
+		}
+		current, err := k8s.CurrentProfileTarget()
+		if err != nil || !current.Same(selection.View.Target) || connectionruntime.SetFor(build).Loki != lokiClient ||
 			!reflect.DeepEqual(selection.Settings, s.localConnections.Resolve(current, request.Kind, false).Settings) {
 			response.Connected = false
 			response.Error = "Settings changed during the connection check; reload Settings for the current connection"
