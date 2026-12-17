@@ -1414,7 +1414,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {

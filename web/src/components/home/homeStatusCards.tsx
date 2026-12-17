@@ -87,12 +87,13 @@ function laneMarkers<E extends { id: string; timestamp: string; eventType: strin
     // A cluster clock a little ahead of the browser reads as just now.
     const age = Math.max(0, now - Date.parse(event.timestamp))
     if (age > span) continue
-    const x = (1 - age / span) * 100
-    const slot = Math.round((x / 100) * MARKER_SLOTS)
+    const slot = Math.round((1 - age / span) * MARKER_SLOTS)
     const kept = bySlot.get(slot)
     // A create or delete in the slot outranks updates; otherwise the newest wins.
     const weight = (e: E) => (e.eventType === 'add' || e.eventType === 'delete' ? 1 : 0)
-    if (!kept || weight(event) > weight(kept.event) || (weight(event) === weight(kept.event) && event.timestamp > kept.event.timestamp)) bySlot.set(slot, { event, x })
+    if (!kept || weight(event) > weight(kept.event) || (weight(event) === weight(kept.event) && event.timestamp > kept.event.timestamp)) {
+      bySlot.set(slot, { event, x: (slot / MARKER_SLOTS) * 100 })
+    }
   }
   return [...bySlot.values()]
 }
@@ -196,7 +197,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
                       <span
                         key={e.id}
                         className="absolute top-1/2 -translate-y-1/2"
-                        // Centred on its time, but never past the now edge.
+                        // Centred on its time, snapped to MARKER_SLOTS, and never past the now edge.
                         style={{ left: `clamp(0px, calc(${x}% - 5px), calc(100% - 10px))`, transition: motion ? `left ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
                       >
                         <Tooltip content={`${e.kind} ${e.name} · ${e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'} · ${ago(e.timestamp)} ago`}>

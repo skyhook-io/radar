@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useId, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Bell, Check, Cloud, Globe, History, Loader2, Sparkles, Users, X } from 'lucide-react'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
@@ -258,7 +258,7 @@ export function CloudFunnelButton() {
     // a running install. Toast explicitly on the paths that are failures.
   })
 
-  const openModal = (event?: Event) => {
+  const openModal = useCallback((event?: Event) => {
     const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
     setEntry(request.entry)
     setSubject(request.subject)
@@ -269,7 +269,7 @@ export function CloudFunnelButton() {
     markSeen()
     // Re-open lands on a live flow if one is running.
     if (lane === 'driver' && flowLive) setInFlowView(true)
-  }
+  }, [lane, flowLive])
 
   const startConnect = () => {
     setBlocked(null)
@@ -323,7 +323,7 @@ export function CloudFunnelButton() {
   useEffect(() => {
     window.addEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
     return () => window.removeEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
-  })
+  }, [openModal])
 
   // Re-attach to a server-owned flow whenever one is observed while the modal
   // is open — the status query may resolve after openModal ran.
