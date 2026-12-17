@@ -24,6 +24,8 @@ export interface NormalizeOptions {
   /** When true, keep server-assigned metadata noise (resourceVersion, uid, managedFields, etc.).
    *  Off by default — the diff is signal not noise. Flip on when debugging API-level oddities. */
   rawMetadata?: boolean
+  /** Compare Secret key names only when either side withholds the values. */
+  omitSecretValues?: boolean
 }
 
 /**
@@ -34,6 +36,17 @@ export function normalizeForCompare(input: unknown, opts: NormalizeOptions = {})
   if (!input || typeof input !== 'object') return input
 
   const obj = JSON.parse(JSON.stringify(input)) as Record<string, any>
+
+  if (opts.omitSecretValues && obj.apiVersion === 'v1' && obj.kind === 'Secret') {
+    if (obj.data) obj.data = Object.fromEntries(Object.keys(obj.data).sort().map(key => [key, '<hidden>']))
+    delete obj.stringData
+    // The last-applied manifest can embed the entire Secret, even in raw metadata mode.
+    const annotations = obj.metadata?.annotations
+    if (annotations) {
+      delete annotations['kubectl.kubernetes.io/last-applied-configuration']
+      if (!Object.keys(annotations).length) delete obj.metadata.annotations
+    }
+  }
 
   if (!opts.rawMetadata && obj.metadata && typeof obj.metadata === 'object') {
     for (const key of NOISY_METADATA_KEYS) {

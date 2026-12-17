@@ -79,6 +79,9 @@ func TestRunSubscribeReplay(t *testing.T) {
 		t.Fatalf("backlog = %+v, want seq 2,3", backlog)
 	}
 
+	if backlog[1].Event.RecordedAt == "" || backlog[1].Event.RecordedAt != r.updatedAt.Format(time.RFC3339Nano) {
+		t.Fatal("replay lost the original progress time")
+	}
 	r.append(StreamEvent{Type: "done"}) // seq 4 → live
 	live, ok := <-ch
 	if !ok || live.Seq != 4 || live.Event.Type != "done" {

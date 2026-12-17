@@ -6,6 +6,7 @@ import { PaneLoader } from '../ui/PaneLoader'
 import { Tooltip } from '../ui/Tooltip'
 import { pluralToKind } from '../../utils/navigation'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
+import { hasMaskedSecretData } from '../shared/SecretReveal'
 import { toComparableYaml } from './normalize'
 import { SIDE_TONES, type CompareSide } from './types'
 
@@ -137,10 +138,12 @@ export function ResourceCompareView({
   const [hideUnchanged, setHideUnchanged] = useState(true)
   const [rawMetadata, setRawMetadata] = useState(false)
 
-  const aYaml = useMemo(() => (aData ? toComparableYaml(aData, { specOnly, rawMetadata }) : ''), [aData, specOnly, rawMetadata])
-  const bYaml = useMemo(() => (bData ? toComparableYaml(bData, { specOnly, rawMetadata }) : ''), [bData, specOnly, rawMetadata])
+  const omitSecretValues = hasMaskedSecretData(aData) || hasMaskedSecretData(bData)
+  const options = useMemo(() => ({ specOnly, rawMetadata, omitSecretValues }), [specOnly, rawMetadata, omitSecretValues])
+  const aYaml = useMemo(() => (aData ? toComparableYaml(aData, options) : ''), [aData, options])
+  const bYaml = useMemo(() => (bData ? toComparableYaml(bData, options) : ''), [bData, options])
 
-  const identical = aYaml && bYaml && aYaml === bYaml
+  const visibleFieldsMatch = aYaml && bYaml && aYaml === bYaml
   const kindLabel = pluralToKind(a.kind)
   const aError = errors?.find(e => e.side === 'a')?.message
   const bError = errors?.find(e => e.side === 'b')?.message
@@ -204,7 +207,7 @@ export function ResourceCompareView({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <ToggleButton active={rawMetadata} onClick={() => setRawMetadata(v => !v)} icon={<Sparkles className="w-3.5 h-3.5" />} label="Raw metadata" tooltip="Keep server-assigned noise (uid, resourceVersion, managedFields, last-applied)" />
+          <ToggleButton active={rawMetadata} onClick={() => setRawMetadata(v => !v)} icon={<Sparkles className="w-3.5 h-3.5" />} label="Raw metadata" tooltip="Keep server-assigned fields such as uid, resourceVersion and managedFields" />
           <ToggleButton active={specOnly} onClick={() => setSpecOnly(v => !v)} icon={<FileCode2 className="w-3.5 h-3.5" />} label="Spec only" tooltip="Drop status fields from both sides" />
           <ToggleButton active={hideUnchanged} onClick={() => setHideUnchanged(v => !v)} icon={<FileText className="w-3.5 h-3.5" />} label="Diff only" tooltip="Collapse unchanged regions" />
           {!isPhone && <ToggleButton active={unified} onClick={() => setUnified(v => !v)} icon={<Rows className="w-3.5 h-3.5" />} label="Unified" tooltip="Switch between side-by-side and single-column" />}
@@ -240,7 +243,14 @@ export function ResourceCompareView({
         </div>
       )}
 
-      {identical && !anyError && (
+      {omitSecretValues && aData != null && bData != null && !anyError && (
+        <div className="px-4 py-2 text-xs text-amber-400 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          {visibleFieldsMatch && 'Visible fields match. '}Secret values were not compared.
+        </div>
+      )}
+
+      {visibleFieldsMatch && !omitSecretValues && !anyError && (
         <div className="px-4 py-2 text-xs text-emerald-400 bg-emerald-500/10 border-b border-emerald-500/20 flex items-center gap-2">
           <GitCompare className="w-3.5 h-3.5" />
           These resources are identical{specOnly ? ' (spec only)' : ''}.
@@ -255,7 +265,7 @@ export function ResourceCompareView({
             original={aYaml}
             modified={bYaml}
             unified={unified}
-            hideUnchanged={hideUnchanged && !identical}
+            hideUnchanged={hideUnchanged && !visibleFieldsMatch}
             theme={editorTheme}
             height="100%"
             bleed={bleed}
