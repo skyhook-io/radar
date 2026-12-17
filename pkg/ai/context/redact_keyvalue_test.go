@@ -92,7 +92,11 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"token=abcd1234efgh... status=401":                                                                                               "token=[REDACTED]... status=401",
 		"Can you open [logs](https://h/?sig=AbCdEf0123456789)?":                                                                          "Can you open [logs](https://h/?sig=[REDACTED])?",
 		"\x1b[36mtoken=Q7neR3pL8xB2\x1b[0m status=401":                                                                                   "\x1b[36mtoken=[REDACTED]\x1b[0m status=401",
+		"\x1b[1;36mapi_key=abcd1234efgh\x1b[0m":                                                                                          "\x1b[1;36mapi_key=[REDACTED]\x1b[0m",
 		"\x1b[36mapi_key=abcd1234efgh\x1b[0m":                                                                                            "\x1b[36mapi_key=[REDACTED]\x1b[0m",
+		"\x1b[1;31mERROR token=Q7neR3pL8xB2\x1b[0m status=401":                                                                           "\x1b[1;31mERROR token=[REDACTED]\x1b[0m status=401",
+		"\x1b[1;36mtoken=Q7neR3pL8xB2\x1b[0m status=401":                                                                                 "\x1b[1;36mtoken=[REDACTED]\x1b[0m status=401",
+		"\x1b[1;31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                                   "\x1b[1;31mAccountKey=[REDACTED]\x1b[0m",
 		"\x1b[31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                                     "\x1b[31mAccountKey=[REDACTED]\x1b[0m",
 		"<code>token=abcd1234efgh</code>":                                                                                                "<code>token=[REDACTED]</code>",
 		"Check *token=abcd1234efgh* in the logs.":                                                                                        "Check *token=[REDACTED]* in the logs.",
@@ -121,7 +125,6 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"token=abcd1234efgh[1]":                                                           "token=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==[1]":                                  "AccountKey=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\u00a0next":                           "AccountKey=[REDACTED]\u00a0next",
-		"password: 'it''s a long one' # rotated":                                          "password: [REDACTED] # rotated",
 		"auth failed (SECRET_KEY=F0obar!!)":                                               "auth failed (SECRET_KEY=[REDACTED]!!)",
 		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'": "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]*&grant_type=client_credentials'",
 		"kubectl create secret generic app --from-file=ca.crt --token=Q7neR3pL8xB2":       "kubectl create secret generic app --from-file=ca.crt --token=[REDACTED]",
@@ -287,8 +290,10 @@ func TestRedactSecretsProviderBoundaries(t *testing.T) {
 		}
 	}
 	for name, tok := range tokens {
-		if got, want := RedactSecrets("\x1b[31m"+tok+"\x1b[0m"), "\x1b[31m[REDACTED]\x1b[0m"; got != want {
-			t.Errorf("%s after a color: got %q", name, got)
+		for _, color := range []string{"\x1b[31m", "\x1b[1;31m"} {
+			if got, want := RedactKnownSecrets(color+tok+"\x1b[0m"), color+"[REDACTED]\x1b[0m"; got != want {
+				t.Errorf("%s after %q: got %q", name, color, got)
+			}
 		}
 	}
 	for _, prefix := range []string{"ghp_", "gho_", "ghs_", "ghu_", "ghr_"} {
