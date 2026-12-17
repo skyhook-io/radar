@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\])><\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -122,11 +122,12 @@ var keyValueSecretPattern = secretPattern{
 // sourceNamePattern matches a value that names where a credential comes
 // from instead of holding it: an env var name (STRIPE_API_KEY_VAR; the
 // underscore tells it from an upper-case hex key) or a file path
-// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa, /etc/tls/).
+// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa, /etc/tls/,
+// ~deploy/.ssh/id_rsa, /etc/letsencrypt/live/$DOMAIN/privkey.pem).
 // isSourceName tells a path from a key with slashes in it: a path is in
 // lower case, or rooted and holds a '.', '_' or '-'; base64 mixes cases
 // and holds none of those.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]*|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+/*)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~[a-z0-9_.-]*)/+)?(?:[\p{L}\p{M}\p{N}._+@$-]+/+)+[\p{L}\p{M}\p{N}._+@$-]*|(?:\.{0,2}|~[a-z0-9_.-]*)?/+[\p{L}\p{M}\p{N}._+@$-]+/*)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
