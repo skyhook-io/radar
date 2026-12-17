@@ -2193,7 +2193,36 @@ function routeParentEvidence(route: any) {
   const current = considered.filter(speaksToCurrentSpec)
   const everyRefConfirmed = perRef.every((list: any[]) => list.some(speaksToCurrentSpec))
 
-  return { considered, current, everyRefConfirmed, conditionOf, statusOf }
+  const defaultReports = considered.slice(perRef.flat().length)
+  return { refs, perRef, defaultReports, considered, current, everyRefConfirmed, conditionOf, statusOf }
+}
+
+export type RouteParentState = 'accepted' | 'rejected' | 'unresolved' | 'unreported'
+
+/**
+ * Each parent's attachment verdict, read with the same rules as the route's
+ * badge: only conditions for the current spec count, a listener report for an
+ * unscoped parentRef only through conditions proven current, and every report
+ * for the parent votes, so the result does not depend on their order. A
+ * default Gateway the route attaches to without naming it comes last, under
+ * its reported parentRef.
+ */
+export function routeParentVerdicts(route: any): Array<{ ref: any; state: RouteParentState; reason?: string; message?: string }> {
+  const { refs, perRef, defaultReports, conditionOf } = routeParentEvidence(route)
+  const byController = (a: any, b: any) => (a?.controllerName ?? '').localeCompare(b?.controllerName ?? '')
+  const verdict = (ref: any, reports: any[]) => {
+    const sorted = [...reports].sort(byController)
+    const all = (type: string) => sorted.map(r => conditionOf(r, type)).filter(Boolean)
+    const accepted = all('Accepted')
+    const failing = accepted.find((c: any) => c.status === 'False') ?? all('ResolvedRefs').find((c: any) => c.status === 'False')
+    const state: RouteParentState = failing ? (failing.type === 'Accepted' ? 'rejected' : 'unresolved')
+      : accepted.some((c: any) => c.status === 'True') ? 'accepted' : 'unreported'
+    return { ref, state, reason: failing?.reason, message: failing?.message }
+  }
+  return [
+    ...refs.map((ref: any, i: number) => verdict(ref, perRef[i])),
+    ...defaultReports.map((r: any) => verdict(r.parentRef, [r])),
+  ]
 }
 
 export function getRouteStatus(route: any): StatusBadge {

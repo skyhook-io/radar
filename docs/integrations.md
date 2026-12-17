@@ -545,7 +545,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. Each listener shows why it fails (a conflict, an unresolved certificate, a port the controller rejects) and the routes bound to it with what their own status says: accepted, rejected or with unresolved references, and the reason. Routes that name the Gateway without a listener are listed separately; a route the controller hasn't reported on reads "No status".
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
