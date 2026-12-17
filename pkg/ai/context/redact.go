@@ -46,8 +46,14 @@ var highConfidenceSecretPatterns = []secretPattern{
 	// truncated body continues only on a new line, so prose naming the
 	// header survives. Certificates are public and stay.
 	newSecretPattern(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`, "PRIVATE KEY-----"),
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(sk-ant-[A-Za-z0-9_-]{20,})`, "sk-ant-"),                // Anthropic API keys
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})`, "sk-"), // OpenAI project/service/admin keys
+	// A prefixed token starts at the text's start or after a character
+	// that is not a letter, digit, '_' or '\' (never inside a JSON escape:
+	// "\npm_…" is a line break and "pm_…"); after a word character only
+	// where a case-folding pattern's token starts with a non-ASCII letter
+	// (ſ); or right after a JSON-escaped \n, \r, \t, \u0026, \u003c or
+	// \u003e, or a terminal color code, raw or JSON-escaped (\u001b[31m).
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(sk-ant-[A-Za-z0-9_-]{20,})`, "sk-ant-"),                // Anthropic API keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})`, "sk-"), // OpenAI project/service/admin keys
 	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                  // OpenAI API keys
 	newSecretPattern(`ghp_[A-Za-z0-9]{36,}`, "ghp_"),                // GitHub personal access tokens
 	newSecretPattern(`gho_[A-Za-z0-9]{36,}`, "gho_"),                // GitHub OAuth tokens
@@ -55,23 +61,23 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                // GitHub user-to-server tokens
 	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                // GitHub refresh tokens
 	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"), // GitHub fine-grained PATs
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-"), // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(AIza[0-9A-Za-z_-]{35})`, "AIza"),                                                                     // Google API keys
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."),                                                   // SendGrid API keys
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(npm_[A-Za-z0-9]{36})`, "npm_"),                                                                       // npm access tokens
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-"), // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(AIza[0-9A-Za-z_-]{35})`, "AIza"),                                                                     // Google API keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."),                                                   // SendGrid API keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(npm_[A-Za-z0-9]{36})`, "npm_"),                                                                       // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
-	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                               // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                    // Bearer tokens
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                    // Slack tokens
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                         // Slack app-level tokens
-	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                             // Slack incoming webhooks
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})`, "_live_", "_test_"),            // Stripe secret/restricted keys
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                     // Stripe webhook secrets
-	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),    // JWTs
-	newFoldSecretPattern(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`, "secret"),            // AWS secret access keys
-	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`, "pass"), // password= values on the same line, any length
-	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`, "pass"),                              // password: then a value on a later line
-	newSecretPattern(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`, "$"),                                                          // htpasswd/crypt hashes (basicAuth users)
+	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                                                                           // AWS access key IDs
+	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                                                                // Bearer tokens
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                 // Slack tokens
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                      // Slack app-level tokens
+	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                         // Slack incoming webhooks
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})`, "_live_", "_test_"),         // Stripe secret/restricted keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                  // Stripe webhook secrets
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"), // JWTs
+	newFoldSecretPattern(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`, "secret"),                                                        // AWS secret access keys
+	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`, "pass"),                                             // password= values on the same line, any length
+	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`, "pass"),                                                                          // password: then a value on a later line
+	newSecretPattern(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`, "$"),                                                                                                      // htpasswd/crypt hashes (basicAuth users)
 }
 
 // envSecretAssignmentPattern matches env-style assignments (DB_PASS=…,
@@ -87,7 +93,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -111,8 +117,8 @@ var azureAccountKeyPattern = secretPattern{
 // so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
-		`(?:\b|\\u0026|\\[nrt]|\x1b\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
-		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt]|\x1b\[[0-9;:]*m)(?:--?)?token=` +
+		`(?:^|[^\w\\]|\w\b|\\u0026|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
+		`|(?:^|[^a-z0-9_.\-\\]|\\u0026|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
 		`)(\[REDACTED\][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},

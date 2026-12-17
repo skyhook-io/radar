@@ -256,10 +256,21 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==(primary)":                        "AccountKey=[REDACTED](primary)",
 		"SECRET_KEY=django-insecure-k3$w9!x@p2#q8&z":                                  "SECRET_KEY=[REDACTED]&z",
 		"api_key=Ab1/Cd2$Ef3/Gh4":                                                     "api_key=[REDACTED]",
-		"auth [SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+] failed":                      "auth [SharedAccessKey=[REDACTED]] failed",
-		"[AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==]":                               "[AccountKey=[REDACTED]]",
-		"AccountKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8;EndpointSuffix=x":                 "AccountKey=[REDACTED];EndpointSuffix=x",
-		"AccountKey=/var/run/secrets/azure/key":                                       "AccountKey=/var/run/secrets/azure/key",
+		// Never from inside a JSON escape.
+		`{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`: `{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
+		`{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`:             `{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
+		`{"msg":"col1\token=abcd1234efgh","ok":true}`:                        `{"msg":"col1\token=abcd1234efgh","ok":true}`,
+		`{"msg":"x npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`:               `{"msg":"x [REDACTED]"}`,
+		// After JSON-escaped color codes and <, >, &.
+		`{"msg":"\u001b[31mapi_key=abcd1234efgh\u001b[0m","ok":true}`:                                              `{"msg":"\u001b[31mapi_key=[REDACTED]\u001b[0m","ok":true}`,
+		`{"msg":"\u001b[31mglpat-Ab1xZq9Kp3Wm7Rt5Ab1x\u001b[0m","ok":true}`:                                        `{"msg":"\u001b[31m[REDACTED]\u001b[0m","ok":true}`,
+		`{"msg":"\u001B[1;31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\u001b[0m","ok":true}`:                     `{"msg":"\u001B[1;31mAccountKey=[REDACTED]\u001b[0m","ok":true}`,
+		`{"msg":"\u001b[31mtoken=abcd1234efgh"}`:                                                                   `{"msg":"\u001b[31mtoken=[REDACTED]"}`,
+		`{"msg":"got \u003cglpat-Ab1xZq9Kp3Wm7Rt5Ab1x\u003e and a\u0026npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`: `{"msg":"got \u003c[REDACTED]\u003e and a\u0026[REDACTED]"}`,
+		"auth [SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+] failed":                                                   "auth [SharedAccessKey=[REDACTED]] failed",
+		"[AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==]":                                                            "[AccountKey=[REDACTED]]",
+		"AccountKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8;EndpointSuffix=x":                                              "AccountKey=[REDACTED];EndpointSuffix=x",
+		"AccountKey=/var/run/secrets/azure/key":                                                                    "AccountKey=/var/run/secrets/azure/key",
 	} {
 		if got := RedactKnownSecrets(in); got != want {
 			t.Errorf("RedactKnownSecrets(%q) = %q, want %q", in, got, want)
