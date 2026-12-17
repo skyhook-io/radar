@@ -124,7 +124,7 @@ var keyValueSecretPattern = secretPattern{
 // (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
 // hold a '.', '_' or '-', which base64 never does, so a key with slashes
 // in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
