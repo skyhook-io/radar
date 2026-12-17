@@ -1039,16 +1039,23 @@ func resourceKindName(kind, group string) string {
 // resourceGetError reports a get's failure. A miss is an answer only because
 // callers reach this after establishing that the namespace is readable.
 func resourceGetError(ctx context.Context, err error, kind, namespace, name string) error {
+	return resourceGetErrorWithGroup(ctx, err, kind, "", namespace, name)
+}
+
+func resourceGetErrorWithGroup(ctx context.Context, err error, kind, group, namespace, name string) error {
 	if isObjectNotFound(err) {
 		conn := k8s.BoundOrCurrent(ctx)
-		if gvr, ok := dynamicReadGVR(conn, kind, ""); ok {
+		if gvr, ok := dynamicReadGVR(conn, kind, group); ok {
 			kind = gvr.Resource
+			if group == "" {
+				group = gvr.Group
+			}
 		}
 		msg := fmt.Sprintf("No %s named %q exist in the cluster.", kind, name)
-		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); !clusterScoped && namespace != "" {
 			msg = fmt.Sprintf("No %s named %q exist in namespace %q.", kind, name, namespace)
 		}
-		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNext(ctx, kind, namespace, name)}
+		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNextWithGroup(ctx, kind, group, namespace, name)}
 	}
 	return readErrorf(readreason.ReadError, "Radar failed to get %s %s/%s, so it can't say whether it exists (%w).", kind, namespace, name, err)
 }
@@ -1080,7 +1087,7 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 		return nil, errConnectionChanged()
 	}
 	if isObjectNotFound(err) {
-		return obj, resourceGetError(ctx, err, kind, namespace, name)
+		return obj, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
 	}
 	return obj, err
 }
