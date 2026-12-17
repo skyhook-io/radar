@@ -27,8 +27,10 @@ export function vpaTargetRequests(target: any): ContainerRequests | undefined {
   if (target.kind === 'Cluster' && isApiGroup(target.apiVersion, 'postgresql.cnpg.io')) {
     return { postgres: pick(target.spec.resources?.requests) }
   }
-  const containers = target.spec.template?.spec?.containers
-  if (!Array.isArray(containers)) return undefined
+  const podSpec = target.spec.template?.spec
+  if (!Array.isArray(podSpec?.containers)) return undefined
+  // Init containers too: sidecars (restartPolicy Always) are among them.
+  const containers = [...(podSpec.initContainers ?? []), ...podSpec.containers]
   return Object.fromEntries(containers.map((c: any) => [c.name, pick(c.resources?.requests)]))
 }
 
