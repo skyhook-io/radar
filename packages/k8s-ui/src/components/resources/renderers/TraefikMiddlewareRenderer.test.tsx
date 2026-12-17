@@ -6,7 +6,7 @@ import { renderToString } from 'react-dom/server'
 import { TraefikMiddlewareRenderer } from './TraefikMiddlewareRenderer'
 
 const data = { apiVersion: 'traefik.io/v1alpha1', kind: 'Middleware', metadata: { name: 'redirect', namespace: 'shop' }, spec: { redirectScheme: { scheme: 'https' } } }
-const render = (usedBy?: any) => renderToString(<TraefikMiddlewareRenderer data={data} usedBy={usedBy} />).replace(/<!-- -->/g, '')
+const render = (usedBy?: any, gatewayRoutes?: any) => renderToString(<TraefikMiddlewareRenderer data={data} usedBy={usedBy} gatewayRoutes={gatewayRoutes} />).replace(/<!-- -->/g, '')
 
 describe('TraefikMiddlewareRenderer used by', () => {
   it('lists the routes using the middleware once each', () => {
@@ -22,11 +22,26 @@ describe('TraefikMiddlewareRenderer used by', () => {
   })
   it('counts and links Gateway API routes that run it through an ExtensionRef filter', () => {
     const gatewayRoutes = [{ kind: 'HTTPRoute', namespace: 'shop', name: 'web' }]
-    const html = render({ routes: [], gatewayRoutes, truncated: false, partial: false })
+    const html = render({ routes: [], truncated: false, partial: false }, gatewayRoutes)
     expect(html).toContain('Used by 1 route')
     expect(html).not.toContain('No IngressRoute references this Middleware')
     expect(html).toContain('HTTPRoute shop/web')
-    expect(render({ routes: [{ namespace: 'shop', name: 'ui' }], gatewayRoutes, truncated: false, partial: false })).toContain('Used by 2 routes')
+    expect(render({ routes: [{ namespace: 'shop', name: 'ui' }], truncated: false, partial: false }, gatewayRoutes)).toContain('Used by 2 routes')
+    expect(render({ routes: [], truncated: false, partial: false }, [])).toContain('No IngressRoute or Gateway API route references this Middleware directly')
+  })
+  it('keeps Gateway API routes when the IngressRoute answer is missing or failed', () => {
+    const gatewayRoutes = [{ kind: 'GRPCRoute', namespace: 'shop', name: 'rpc' }]
+    for (const usedBy of [undefined, null]) {
+      const html = render(usedBy, gatewayRoutes)
+      expect(html).toContain('GRPCRoute shop/rpc')
+      expect(html).toContain('Used by at least 1 route')
+    }
+    expect(render(null, gatewayRoutes)).toContain('Could not read which IngressRoutes use this Middleware')
+  })
+  it('reads the count as a lower bound while Gateway API routes are unread', () => {
+    const html = render({ routes: [{ namespace: 'shop', name: 'ui' }], truncated: false, partial: false }, null)
+    expect(html).toContain('Used by at least 1 route')
+    expect(render({ routes: [], truncated: false, partial: false }, null)).not.toContain('references this Middleware directly')
   })
   it('says chains and provider references are not counted', () => {
     expect(render({ routes: [], truncated: false, partial: false })).toContain('chain Middlewares')

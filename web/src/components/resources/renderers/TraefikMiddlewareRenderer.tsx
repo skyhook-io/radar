@@ -32,11 +32,10 @@ export function TraefikMiddlewareRenderer({ data, onNavigate }: { data: any; onN
   const name = data?.metadata?.name ?? ''
   const { data: users, isError, error, support } = useTraefikMiddlewareUsers(namespace, name)
   const self = useQuery(resourceQueryOptions<any>('middlewares', namespace, name, data?.apiVersion?.split('/')[0]))
-  const consumers: ResourceRef[] | undefined = self.data?.relationships?.consumers
-  const usedBy = useMemo(() => {
-    const answer = middlewareUsers({ data: users, isError, error, support })
-    const gatewayRoutes = (consumers ?? []).filter(r => r.group === GATEWAY_GROUP)
-    return answer && gatewayRoutes.length > 0 ? { ...answer, gatewayRoutes } : answer
-  }, [users, isError, error, support, consumers])
-  return <BaseTraefikMiddlewareRenderer data={data} onNavigate={onNavigate} usedBy={usedBy} />
+  const usedBy = useMemo(() => middlewareUsers({ data: users, isError, error, support }), [users, isError, error, support])
+  // Pending or failed reads stay null, so a count never claims to be complete.
+  const gatewayRoutes = useMemo(() => self.isSuccess
+    ? ((self.data?.relationships?.consumers ?? []) as ResourceRef[]).filter(r => r.group === GATEWAY_GROUP)
+    : null, [self.isSuccess, self.data])
+  return <BaseTraefikMiddlewareRenderer data={data} onNavigate={onNavigate} usedBy={usedBy} gatewayRoutes={gatewayRoutes} />
 }
