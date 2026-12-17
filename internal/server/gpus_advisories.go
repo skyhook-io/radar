@@ -79,9 +79,9 @@ type GPUAdvisoriesResponse struct {
 // GPUAdvisoryFleetHealth is how the shared fleet read is keeping up. The Node
 // counts cover only the Nodes behind the caller's proven exclusive GPUs, so
 // a caller who cannot list Nodes gets none: a Node read only for another
-// namespace's GPU would otherwise show. The refresh and pass
-// figures are the whole read's, which hidden namespaces' Nodes move, so only
-// a caller who reads Pods in every namespace gets them.
+// namespace's GPU would otherwise show. The refresh and pass figures are the
+// whole read's, which hidden namespaces' Nodes move, so only a caller who reads
+// Nodes and Pods in every namespace gets them.
 type GPUAdvisoryFleetHealth struct {
 	// LastRefreshAt (Unix seconds) and LastRefreshDurationSeconds describe the
 	// last full refresh, every due Node read once; absent until one completes.
@@ -256,7 +256,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 	if !nodesReadable {
 		resp.ClassSplit = "needs_node_access"
 	}
-	if snap.podsState == gpus.SourceFull {
+	if snap.podsState == gpus.SourceFull && nodesReadable {
 		resp.Fleet.FailedPasses = &fleet.failedPasses
 		if !fleet.lastRefreshAt.IsZero() {
 			at, took := fleet.lastRefreshAt.Unix(), int64(fleet.lastRefresh.Round(time.Second)/time.Second)

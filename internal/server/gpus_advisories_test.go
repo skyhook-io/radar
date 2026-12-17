@@ -263,6 +263,32 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 	writeAdvisoriesGolden(t, "gpu-advisories-no-node-access.json", body)
 }
 
+func TestGPUAdvisoriesClusterPodsWithoutNodeAccessWithholdsFleetHealth(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	perms := &auth.UserPermissions{}
+	perms.SetCanI("list", "", "nodes", "", false)
+	perms.SetCanI("list", "", "pods", "", true)
+	s.seedUserPerms("carol", nil, perms)
+	fleet := gpuAdvisoryFleetFixture()
+	fleet.FailedPasses = 2
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "carol"}))
+	if resp.ClassSplit != "needs_node_access" || resp.Coverage.Total != nil {
+		t.Fatalf("caller without Node access got class split: %s", body)
+	}
+	if resp.Coverage.Judged != 3 || resp.Coverage.RetainedJudged != 1 {
+		t.Fatalf("caller-visible decisions/retainedJudged lost: %+v", resp.Coverage)
+	}
+	if f := resp.Fleet; f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshDurationSeconds != nil || f.NodesWaiting != nil || f.NodesFailing != nil {
+		t.Fatalf("fleet health exposed without Node access: %+v", f)
+	}
+	if !strings.Contains(string(body), `"fleet":{}`) {
+		t.Fatalf("expected empty fleet object in JSON, got %s", body)
+	}
+}
+
 func TestGPUAdvisoriesWithoutNodeAccessCountNotJudgedReasonsOverTheirOwnGPUs(t *testing.T) {
 	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
