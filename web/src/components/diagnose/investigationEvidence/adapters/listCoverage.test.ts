@@ -412,4 +412,100 @@ describe("a list Radar read all of", () => {
     ]);
     expect(groupsOf(projection.groups, "inventory")).toEqual([]);
   });
+
+  it("keeps label_selector visible on filtered listings and never marks unmatched citations absent", () => {
+    const coverage = {
+      status: "complete",
+      scope: { type: "namespaces", namespaces: { count: 1, names: ["alpha"] } },
+      read: { type: "namespaces", namespaces: { count: 1, names: ["alpha"] } },
+      gaps: [],
+    };
+    const summary =
+      'Complete: 1 Pod matching label selector "app=api" in namespace "alpha".';
+    const projection = project([
+      tool(
+        "list",
+        "list_resources",
+        {
+          summary,
+          coverage,
+          items: [
+            { kind: "Pod", name: "api-1", namespace: "alpha", status: "Running" },
+          ],
+        },
+        {
+          summary: JSON.stringify({
+            kind: "pods",
+            namespace: "alpha",
+            label_selector: "app=api",
+          }),
+        },
+      ),
+    ]);
+    const [inventory] = groupsOf(projection.groups, "inventory");
+    if (inventory?.latest.data.type !== "inventory") {
+      throw new Error("expected an inventory card");
+    }
+    expect(inventory.latest.title).toBe("Pods in alpha matching app=api");
+    expect(inventory.latest.summary).toBe("1 returned · label app=api");
+    expect(inventory.latest.data.labelSelector).toBe("app=api");
+    expect(inventory.latest.data.coverageNote).toBe(summary);
+
+    const entries = namedInventoryRows(
+      inventory.latest.data.resources,
+      [
+        { subject: { kind: "Pod", namespace: "alpha", name: "web-1" } },
+        { subject: { kind: "Pod", name: "web-2" } },
+      ],
+      "alpha",
+      inventory.latest.data.namespacesRead,
+      inventory.latest.data.namespacesReadOmitted,
+      inventory.latest.data.labelSelector,
+    );
+    const html = renderToStaticMarkup(
+      createElement(StoryExcerpt, {
+        excerpt: { kind: "rows", entries },
+        data: inventory.latest.data,
+        prominence: "primary",
+        open: false,
+        canExpand: false,
+      }),
+    );
+    expect(html).not.toContain("data-story-inventory-absent");
+    expect(html).toContain("data-story-inventory-unread");
+    expect(html).toContain(
+      "alpha/web-1: not among the rows matching app=api",
+    );
+    expect(html).toContain(
+      "web-2: not among rows matching app=api in the namespaces read (alpha)",
+    );
+
+    const unnamedEntries = namedInventoryRows(
+      inventory.latest.data.resources,
+      [
+        { subject: { kind: "Pod", name: "web-3" } },
+        { subject: { kind: "Pod", namespace: "beta", name: "web-4" } },
+      ],
+      undefined,
+      [],
+      20,
+      "app=api",
+    );
+    const unnamedHtml = renderToStaticMarkup(
+      createElement(StoryExcerpt, {
+        excerpt: { kind: "rows", entries: unnamedEntries },
+        data: inventory.latest.data,
+        prominence: "primary",
+        open: false,
+        canExpand: false,
+      }),
+    );
+    expect(unnamedHtml).not.toContain("data-story-inventory-absent");
+    expect(unnamedHtml).toContain(
+      "web-3: not among rows matching app=api in the 20 namespaces read",
+    );
+    expect(unnamedHtml).toContain(
+      "beta/web-4: not among rows matching app=api in this listing, which read 20 namespaces without naming them all; beta may not have been one",
+    );
+  });
 });

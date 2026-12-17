@@ -19,7 +19,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -112,12 +115,68 @@ type listEnvelope struct {
 	Items    []any                `json:"items"`
 }
 
+type listOptions struct {
+	contextMode   string
+	selector      labels.Selector
+	selectorText  string
+	includeLabels bool
+}
+
+func parseListOptions(input listResourcesInput) (listOptions, error) {
+	opts := listOptions{
+		contextMode:   input.Context,
+		selectorText:  strings.TrimSpace(input.LabelSelector),
+		includeLabels: input.IncludeLabels,
+	}
+	if opts.selectorText != "" {
+		sel, err := labels.Parse(opts.selectorText)
+		if err != nil {
+			return listOptions{}, fmt.Errorf("invalid label_selector %q: %w", opts.selectorText, err)
+		}
+		opts.selector = sel
+	}
+	return opts, nil
+}
+
+func filterObjectsBySelector(objs []runtime.Object, selector labels.Selector) []runtime.Object {
+	if selector == nil {
+		return objs
+	}
+	out := make([]runtime.Object, 0, len(objs))
+	for _, obj := range objs {
+		if obj == nil {
+			continue
+		}
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			continue
+		}
+		if selector.Matches(labels.Set(m.GetLabels())) {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+func filterUnstructuredBySelector(items []*unstructured.Unstructured, selector labels.Selector) []*unstructured.Unstructured {
+	if selector == nil {
+		return items
+	}
+	out := make([]*unstructured.Unstructured, 0, len(items))
+	for _, item := range items {
+		if item != nil && selector.Matches(labels.Set(item.GetLabels())) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // listResult renders a list of resource (its plural, as the summary names it).
-func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage) (*mcp.CallToolResult, any, error) {
+func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage, labelSelector string) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	body, err := json.Marshal(listEnvelope{Summary: listSummary(ctx, resource, len(items), onlyRowKind(items), coverage), Next: listNext(coverage), Coverage: coverage, Items: items})
+	body, err := json.Marshal(listEnvelope{Summary: listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector), Next: listNext(coverage), Coverage: coverage, Items: items})
 	if err != nil {
 		log.Printf("[mcp] Failed to marshal result: %v", err)
 		return nil, nil, fmt.Errorf("failed to marshal result: %w", err)

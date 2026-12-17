@@ -330,7 +330,14 @@ export function adaptListResources(
   const namespace = nonEmptyString(args?.namespace)
     ? args.namespace
     : undefined;
-  const title = options.title ?? (namespace ? `${noun} in ${namespace}` : noun);
+  const labelSelector =
+    typeof args?.label_selector === "string" && args.label_selector.trim()
+      ? args.label_selector.trim()
+      : undefined;
+  const scopeTitle = namespace ? `${noun} in ${namespace}` : noun;
+  const title =
+    options.title ??
+    (labelSelector ? `${scopeTitle} matching ${labelSelector}` : scopeTitle);
   if (resources.length === 0) {
     // An older Radar returns [] for some RBAC-filtered reads, so a bare array
     // cannot prove absence. Otherwise the copy is the server's summary: the
@@ -369,6 +376,7 @@ export function adaptListResources(
       title,
       summary: [
         `${resources.length} returned`,
+        labelSelector ? `label ${labelSelector}` : undefined,
         nonEmptyString(args?.group) ? args.group : undefined,
         namespacesRead && (coverage?.partial || coverage?.narrowed)
           ? `only ${namespacesReadCount > 2 ? `${namespacesReadCount} namespaces` : namespacesRead.join(", ")} read`
@@ -380,13 +388,14 @@ export function adaptListResources(
         type: "inventory",
         resources,
         scope,
+        ...(labelSelector ? { labelSelector } : {}),
         ...(namespacesRead
           ? {
               namespacesRead,
               namespacesReadOmitted: coverage!.namespacesReadOmitted,
             }
           : {}),
-        ...(coverage && (coverage.partial || coverage.narrowed)
+        ...(coverage && (coverage.partial || coverage.narrowed || labelSelector)
           ? { coverageNote: coverage.summary }
           : {}),
       },

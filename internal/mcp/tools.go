@@ -768,10 +768,12 @@ type topResourcesInput struct {
 }
 
 type listResourcesInput struct {
-	Kind      string `json:"kind" jsonschema:"resource kind to list for a broad sweep, e.g. pods/po, deployments/deploy, services/svc, configmaps/cm. Prefer this before get_resource when comparing many same-kind objects."`
-	Group     string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. serving.knative.dev for Knative Service vs core Service)"`
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for app-scoped triage"`
-	Context   string `json:"context,omitempty" jsonschema:"per-row context: 'basic' (default) attaches health, issueCount, crossplanePause and managedBy. 'none' returns bare rows"`
+	Kind          string `json:"kind" jsonschema:"resource kind to list for a broad sweep, e.g. pods/po, deployments/deploy, services/svc, configmaps/cm. Prefer this before get_resource when comparing many same-kind objects."`
+	Group         string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. serving.knative.dev for Knative Service vs core Service)"`
+	Namespace     string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace for app-scoped triage"`
+	LabelSelector string `json:"label_selector,omitempty" jsonschema:"Kubernetes label selector (e.g. app=api, tier in (web,api))"`
+	IncludeLabels bool   `json:"include_labels,omitempty" jsonschema:"include metadata.labels on each row (default false)"`
+	Context       string `json:"context,omitempty" jsonschema:"per-row context: 'basic' (default) attaches health, issueCount, crossplanePause and managedBy. 'none' returns bare rows"`
 }
 
 type getResourceInput struct {
@@ -915,6 +917,10 @@ type topResourcesResponseMCP struct {
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
+	opts, err := parseListOptions(input)
+	if err != nil {
+		return nil, nil, err
+	}
 	conn := k8s.BoundOrCurrent(ctx)
 	started := currentReadCache(conn)
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
@@ -949,7 +955,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		gaps.merge(secretGaps)
 	}
 	if liveSecretRead(ctx, kind, group) && !clusterScoped {
-		return listSecretsLive(ctx, conn, started, target, readable, gaps, input.Context)
+		return listSecretsLive(ctx, conn, started, target, readable, gaps, opts)
 	}
 	cache, plan, err := planResourceInventory(ctx, kind, group, readable, target.explicit)
 	if err == nil && cache != started {
@@ -977,7 +983,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	// informer for built-ins — so only true CRDs / plural collisions go dynamic.
 	// Mirrors the group-aware dispatch in the REST handlers.
 	if plan == nil || (group != "" && !k8s.TypedKindOwnsGroup(kind, group)) {
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts)
 	}
 
 	readAll := plan.all
@@ -1011,7 +1017,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		// issue index drops the namespace filter for cluster-scoped
 		// CRDs — those issues live at namespace="" and would otherwise
 		// be filtered out by the user's namespaced-access set.
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, input.Context)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts)
 	}
 	if err != nil {
 		var re *readError
@@ -1024,10 +1030,16 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	if listScope != nil {
 		objs = retainAllowedObjects(objs, listScope, kind)
 	}
+	if opts.selector != nil {
+		objs = filterObjectsBySelector(objs, opts.selector)
+	}
 
 	results, err := aicontext.MinifyList(objs, aicontext.LevelSummary)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to minify: %w", err)
+	}
+	if opts.includeLabels {
+		aicontext.AttachLabelsToList(results, objs)
 	}
 
 	// Attach summaryContext per row unless caller opted out. Issue index
@@ -1039,7 +1051,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	// access set would silently zero issueCount on every row. The
 	// cluster-scoped RBAC gate above (canReadClusterScopedKind) already
 	// authorized the read, so we pass nil here to compose cluster-wide.
-	if !contextNone(input.Context) {
+	if !contextNone(opts.contextMode) {
 		builder, cancel := summarycontext.WithBudget(ctx, func(ctx context.Context) summarycontext.Builder {
 			return newResourceSummaryContextBuilder(ctx, listScope)
 		})
@@ -1050,7 +1062,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, kind, results, listCoverageFor(clusterScoped, target, read, readAll, gaps.gaps(ctx, resourceapi.MCPSetLimit, clusterScoped)))
+	return listResult(ctx, kind, results, listCoverageFor(clusterScoped, target, read, readAll, gaps.gaps(ctx, resourceapi.MCPSetLimit, clusterScoped)), opts.selectorText)
 }
 
 func handleGetResource(ctx context.Context, req *mcp.CallToolRequest, input getResourceInput) (*mcp.CallToolResult, any, error) {

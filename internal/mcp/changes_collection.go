@@ -120,7 +120,7 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 			return out, collectionError(&out, withListCoverage(ctx, err, id.Name, target, clusterScoped), shared, label)
 		}
 	}
-	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false)
+	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false, "")
 	if err != nil {
 		return out, collectionError(&out, err, shared, label)
 	}
