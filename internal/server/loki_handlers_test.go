@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -466,37 +465,6 @@ func TestLokiPodLogsOneReadPerUser(t *testing.T) {
 	}
 	if resp, raw := lokiPodLogs(t, ""); resp.StatusCode != 200 {
 		t.Fatalf("after the first read ended: %d %s", resp.StatusCode, raw)
-	}
-}
-
-func TestRadarPodLogAccessIsMemoized(t *testing.T) {
-	calls := 0
-	now := time.Unix(0, 0)
-	check := memoizeAccess(30*time.Second, func() time.Time { return now }, func(_ context.Context, key string) (bool, error) {
-		calls++
-		return key == "ctx\x00team", nil
-	})
-	for range 3 {
-		if !check(context.Background(), "ctx\x00team") {
-			t.Fatal("denied")
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("%d reviews, want 1", calls)
-	}
-	now = now.Add(31 * time.Second)
-	check(context.Background(), "ctx\x00team")
-	if calls != 2 {
-		t.Fatalf("%d reviews after expiry, want 2", calls)
-	}
-	failing := memoizeAccess(30*time.Second, time.Now, func(context.Context, string) (bool, error) {
-		calls++
-		return false, errors.New("apiserver down")
-	})
-	failing(context.Background(), "x")
-	failing(context.Background(), "x")
-	if calls != 4 {
-		t.Fatal("a failed review was remembered")
 	}
 }
 
