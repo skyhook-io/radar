@@ -60,7 +60,7 @@ describe('TraefikMiddlewareRenderer used by', () => {
   })
   it('shows a failed load as an alert', () => {
     const html = render(null)
-    expect(html).toContain('Could not read which routes use this Middleware')
+    expect(html).toContain('Could not read which IngressRoutes use this Middleware')
     expect(html).toContain('bg-amber-50')
   })
   it('keeps the drawer unchanged without the prop', () => {
