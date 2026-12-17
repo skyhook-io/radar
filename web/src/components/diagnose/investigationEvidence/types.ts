@@ -486,6 +486,11 @@ export type InvestigationEvidenceData =
        */
       namespacesReadOmitted?: number;
       /**
+       * Kubernetes label selector from the listing call, when filtered: rows
+       * missing from the listing may simply not match this selector.
+       */
+      labelSelector?: string;
+      /**
        * Radar's own sentence for a partial or narrowed list: what it didn't
        * read and why, shown with the rows so they never read as everything.
        */

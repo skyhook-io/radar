@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -31,11 +32,15 @@ func liveSecretRead(ctx context.Context, kind, group string) bool {
 // namespaces of target the caller may list Secrets in; gaps already holds the
 // ones they may not. started is the cache the read was planned against on
 // conn: rows read after the connection moved on belong to the old cluster.
-func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.ResourceCache, target readTarget, readable []string, gaps gapSet, contextMode string) (*mcp.CallToolResult, any, error) {
+func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.ResourceCache, target readTarget, readable []string, gaps gapSet, opts listOptions) (*mcp.CallToolResult, any, error) {
 	if !resourceReadCacheIsCurrent(conn, started) {
 		return nil, nil, errConnectionChanged()
 	}
-	list, err := k8s.ListSecretsLive(ctx, readable, k8s.LiveSecretListDefaultMax)
+	selectorQuery := ""
+	if opts.selector != nil {
+		selectorQuery = opts.selector.String()
+	}
+	list, err := k8s.ListSecretsLiveWithSelector(ctx, readable, k8s.LiveSecretListDefaultMax, selectorQuery)
 	if !resourceReadCacheIsCurrent(conn, started) {
 		return nil, nil, errConnectionChanged()
 	}
@@ -53,13 +58,19 @@ func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.Res
 	}
 	objs := make([]runtime.Object, 0, len(list.Items))
 	for _, secret := range list.Items {
+		if opts.selector != nil && (secret == nil || !opts.selector.Matches(labels.Set(secret.Labels))) {
+			continue
+		}
 		objs = append(objs, secret)
 	}
 	results, err := aicontext.MinifyList(objs, aicontext.LevelSummary)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to minify: %w", err)
 	}
-	if !contextNone(contextMode) {
+	if opts.includeLabels {
+		aicontext.AttachLabelsToList(results, objs)
+	}
+	if !contextNone(opts.contextMode) {
 		attachLiveSecretContext(ctx, results, objs, list.Read)
 	}
 	// Enrichment reads the connection's caches too; rows enriched across a
@@ -68,7 +79,7 @@ func listSecretsLive(ctx context.Context, conn *k8s.Connection, started *k8s.Res
 	if !resourceReadCacheIsCurrent(conn, started) {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, k8score.Secrets, results, listCoverageFor(false, target, list.Read, list.Read == nil, gaps.gaps(ctx, resourceapi.MCPSetLimit, false)))
+	return listResult(ctx, k8score.Secrets, results, listCoverageFor(false, target, list.Read, list.Read == nil, gaps.gaps(ctx, resourceapi.MCPSetLimit, false)), opts.selectorText)
 }
 
 // attachLiveSecretContext adds the issue summary a cached list carries to
