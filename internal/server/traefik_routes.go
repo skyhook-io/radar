@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -476,6 +477,10 @@ func markGatewayRouteHosts(rows []traefikRouteRow, routes []*unstructured.Unstru
 	if len(routes) == 0 {
 		return
 	}
+	routes = slices.Clone(routes)
+	slices.SortFunc(routes, func(a, b *unstructured.Unstructured) int {
+		return cmp.Or(cmp.Compare(a.GetKind(), b.GetKind()), cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
+	})
 	for i := range rows {
 		r := &rows[i]
 		hosts := traefik.RuleExactHosts(r.Match)

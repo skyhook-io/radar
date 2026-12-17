@@ -569,7 +569,7 @@ func TestBuildTraefikRoutesGatewayRouteHost(t *testing.T) {
 		}
 	}
 	want := map[int][]string{
-		0: {"HTTPRoute shop/web-gw SHOP.example.com", "HTTPRoute edge/wild *.example.com"},
+		0: {"HTTPRoute edge/wild *.example.com", "HTTPRoute shop/web-gw SHOP.example.com"},
 		1: {"HTTPRoute edge/wild *.example.com"},
 	}
 	if !reflect.DeepEqual(got, want) {
