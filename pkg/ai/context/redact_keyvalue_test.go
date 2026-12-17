@@ -20,6 +20,10 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"Link: <https://example.com/v1?api_key=abcd1234efgh>":                                  "Link: <https://example.com/v1?api_key=[REDACTED]>",
 		"auth failed (token=abcd1234efgh)":                                                     "auth failed (token=[REDACTED])",
 		"rotated: token=abcd1234efgh.":                                                         "rotated: token=[REDACTED].",
+		"GET /api?api_key=gH5kY2L.&mode=json HTTP/1.1":                                         "GET /api?api_key=[REDACTED].&mode=json HTTP/1.1",
+		"See [logs](https://h/?sig=AbCdEf0123456789).":                                         "See [logs](https://h/?sig=[REDACTED]).",
+		"auth failed: token=expired.":                                                          "auth failed: token=[REDACTED].",
+		"secret_key=/run/secrets/AbCdEfGhIjKlMn0123456789+xyz":                                 "secret_key=[REDACTED]",
 		"vault login -token=abcd1234efgh":                                                      "vault login -token=[REDACTED]",
 		"session_token=v1:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl":               "session_token=v1:[REDACTED]",
 		"token gh" + "r_" + alnum36 + alnum36 + "abcd":                                         "token [REDACTED]",
@@ -71,13 +75,15 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 	for _, in := range []string{
 		// Settings and short placeholders.
-		"token=none", "api_key=null", "token=abc1234", "auth failed (token=expired)", "auth failed (api_key=missing)", "auth failed: token=expired.", "<token=invalid>", "--set k8s.sa-token=abcdefgh123", "enableSecretKey=true",
+		"token=none", "api_key=null", "token=abc1234", "auth failed (token=expired)", "auth failed (api_key=missing)", "auth failed (token=expired).", `{"msg":"x","detail":"auth failed (token=expired).","status":401}`, "<token=invalid>", "--set k8s.sa-token=abcdefgh123", "enableSecretKey=true",
 		// Where the credential comes from.
 		"api_key=STRIPE_API_KEY_VAR", "api_key=${STRIPE_API_KEY}", "api_key=$STRIPE_API_KEY",
 		"secret_key=$(STRIPE_SECRET_KEY)", "Pass `--token=$SERVICE_TOKEN` to kubectl.",
 		"kubectl create secret generic app --from-file=private_key=/etc/tls/tls.key",
 		"kubectl create secret generic app --from-file=private_key=/private-key.pem",
 		"kubectl create secret generic app --from-file=private_key=./certs/tls.key",
+		"kubectl create secret generic ssh --from-file=private_key=/home/app/.ssh/id_rsa",
+		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
 		// Secret references, cursors and Helm paths.
 		"--set ingress.tls.secret=app-tls-secret", "--set aws.credentials=aws-creds-secret",
 		"--set timeline.postgres.secretKey=database-url", "next_page_token=abcdefgh12345",

@@ -106,10 +106,15 @@ var keyValueSecretPattern = secretPattern{
 
 // sourceNamePattern matches a value that names where a credential comes
 // from instead of holding it: an env var name (STRIPE_API_KEY_VAR; the
-// underscore tells it from an upper-case hex key) or the path of a file
-// with an extension (--from-file=private_key=/etc/tls/tls.key). Base64 has
-// no '.', so a key with slashes in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\.{0,2}/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9_-]+\.[A-Za-z0-9]{1,8})$`)
+// underscore tells it from an upper-case hex key) or a file path
+// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
+// hold a '.', '_' or '-', which base64 never does, so a key with slashes
+// in it is not taken for a path.
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:\.{0,2}|~)/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+)$`)
+
+func isSourceName(v string) bool {
+	return sourceNamePattern.MatchString(v) && (v[0] != '.' && v[0] != '~' && v[0] != '/' || strings.ContainsAny(v, "._-"))
+}
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -243,12 +248,17 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				// Booleans are settings (allowEmptyPassword=false), not values.
 				v := match[loc[2*n]:loc[2*n+1]]
 				end := loc[2*n+1]
+				short := false
 				if p.keyValue {
-					v = trimProsePunctuation(v)
+					var closed bool
+					v, closed = trimProsePunctuation(v)
 					end = loc[2*n] + len(v)
+					// "(token=expired)" is a word in brackets. A trailing '.'
+					// alone doesn't shorten a value: it may be the key's own.
+					short = closed && len(v) < 8
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
-					p.keyValue && (len(v) < 8 || sourceNamePattern.MatchString(v) || strings.Contains(v, "[REDACTED")) {
+					p.keyValue && (short || isSourceName(v) || strings.Contains(v, "[REDACTED")) {
 					return match
 				}
 				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
@@ -259,19 +269,25 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	return result
 }
 
-// trimProsePunctuation drops one character that ends the sentence or the
-// bracket around a key=value value rather than belonging to it:
-// "(token=expired)", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
-// "token=abcd1234." A ')' or '>' stays when the value opened it.
-func trimProsePunctuation(v string) string {
-	switch {
-	case strings.HasSuffix(v, ".") || strings.HasSuffix(v, ":"):
-		return v[:len(v)-1]
-	case strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
-		strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
-		return v[:len(v)-1]
+// trimProsePunctuation drops up to two characters that end the sentence or
+// the bracket around a key=value value rather than belonging to it:
+// "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
+// "token=abcd1234." A ')' or '>' stays when the value opened it. closed
+// reports whether a bracket was dropped.
+func trimProsePunctuation(v string) (trimmed string, closed bool) {
+	for i := 0; i < 2 && v != ""; i++ {
+		switch {
+		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, ":"):
+			v = v[:len(v)-1]
+		case strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
+			strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
+			v = v[:len(v)-1]
+			closed = true
+		default:
+			return v, closed
+		}
 	}
-	return v
+	return v, closed
 }
 
 func isASCII(s string) bool {
