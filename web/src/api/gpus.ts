@@ -479,9 +479,9 @@ export function useWorkloadGPUTelemetry(kind: string, namespace: string, name: s
   return useGPUTelemetry(path, enabled && Boolean(kind && namespace && name))
 }
 
-// The efficiency advisory: read only while this Radar's operator turned it on.
-// validation (the operator's validation mode) also shows why GPUs did not
-// fire; a Radar that does not say so gets firing GPUs only.
+// The efficiency advisory: read whenever the connected Radar advertises the
+// route and reports capabilities.gpuAdvisory (current Radars always send true;
+// checking both avoids 404s against v1.24.0 clusters where the route was gated).
 function useGPUAdvisory(path: string, enabled: boolean) {
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisory')
@@ -495,7 +495,7 @@ function useGPUAdvisory(path: string, enabled: boolean) {
     refetchInterval: 5 * 60_000,
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, on, validation: capabilities?.gpuAdvisoryValidation === true }
+  return { ...query, on }
 }
 
 export function useWorkloadGPUAdvisory(kind: string, namespace: string, name: string, enabled: boolean) {

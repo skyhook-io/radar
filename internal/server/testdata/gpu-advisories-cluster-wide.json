@@ -33,7 +33,6 @@
   },
   "generatedAt": "\u003cgeneratedAt\u003e",
   "lowerBound": false,
-  "mode": "on",
   "refreshIntervalSeconds": 600,
   "rows": [
     {

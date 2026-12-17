@@ -126,26 +126,13 @@ func mlScopedPerms(canListNodes bool) *auth.UserPermissions {
 	return perms
 }
 
-func TestGPUAdvisoriesOffUntilTheOperatorTurnsThemOn(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "")
-	seedGPUAdvisoryCluster(t)
-	s := newTestServer(t)
-	calls := withFleet(s, gpuAdvisoryFleetFixture(), nil)
-	rec := httptest.NewRecorder()
-	s.handleGPUsAdvisories(rec, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
-	if rec.Code != http.StatusNotFound || *calls != 0 {
-		t.Fatalf("status %d, fleet reads %d; want 404 without starting the read", rec.Code, *calls)
-	}
-}
-
 func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
 	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
 
-	if resp.Status != "available" || resp.Mode != "on" || resp.ClassSplit != "available" || resp.LowerBound {
+	if resp.Status != "available" || resp.ClassSplit != "available" || resp.LowerBound {
 		t.Fatalf("envelope = %s", body)
 	}
 	if len(resp.Classes) != 1 {
@@ -188,7 +175,6 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 }
 
 func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	fresh := time.Now().Add(-time.Minute)
 	fleet := gpuAdvisoryFleetFixture()
@@ -210,7 +196,6 @@ func TestGPUAdvisoriesFleetHealthCountsTheCallersNodes(t *testing.T) {
 }
 
 func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	s.seedUserPerms("alice", nil, mlScopedPerms(true))
@@ -242,7 +227,6 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 }
 
 func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	s.seedUserPerms("bob", nil, mlScopedPerms(false))
@@ -264,7 +248,6 @@ func TestGPUAdvisoriesCallerWithoutNodeAccessGetsRowsButNoClassSplit(t *testing.
 }
 
 func TestGPUAdvisoriesClusterPodsWithoutNodeAccessWithholdsFleetHealth(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{}
@@ -290,7 +273,6 @@ func TestGPUAdvisoriesClusterPodsWithoutNodeAccessWithholdsFleetHealth(t *testin
 }
 
 func TestGPUAdvisoriesWithoutNodeAccessCountNotJudgedReasonsOverTheirOwnGPUs(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	fleet := gpuAdvisoryFleetFixture()
 	// Hidden gpu-2 (secret/hidden-0 only) failed; the caller's gpu-3 has no DCGM.
@@ -320,7 +302,6 @@ func TestGPUAdvisoriesWithoutNodeAccessCountNotJudgedReasonsOverTheirOwnGPUs(t *
 }
 
 func TestGPUAdvisoriesNamespaceFilter(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newTestServer(t)
 	withFleet(s, gpuAdvisoryFleetFixture(), nil)
@@ -330,25 +311,7 @@ func TestGPUAdvisoriesNamespaceFilter(t *testing.T) {
 	}
 }
 
-func TestGPUAdvisoriesValidationListsEveryJudgedGPU(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "validation")
-	seedGPUAdvisoryCluster(t)
-	s := newTestServer(t)
-	withFleet(s, gpuAdvisoryFleetFixture(), nil)
-	resp, _ := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories?namespaces=ml", nil))
-	reasons := map[string]bool{}
-	for _, row := range resp.Rows {
-		for _, g := range row.GPUs {
-			reasons[gpuDecisionOutcome(g.GPUAdvisoryDevice)] = true
-		}
-	}
-	if resp.Mode != "validation" || !reasons["fire"] || !reasons["activity_above_threshold"] || !reasons["serving"] || !reasons["no_pod_uid"] || len(resp.Rows) != 4 {
-		t.Fatalf("validation rows = %+v", resp.Rows)
-	}
-}
-
 func TestGPUAdvisoriesUnavailableReadsCountEveryGPUAsNotJudged(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	for name, c := range map[string]struct {
 		fleet  prometheuspkg.GPUFleetSnapshot
@@ -370,7 +333,6 @@ func TestGPUAdvisoriesUnavailableReadsCountEveryGPUAsNotJudged(t *testing.T) {
 }
 
 func TestGPUAdvisoriesUnreachablePrometheusKeepsEarlierDecisions(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	s := newTestServer(t)
 	fleet := gpuAdvisoryFleetFixture()
@@ -388,7 +350,6 @@ func TestGPUAdvisoriesUnreachablePrometheusKeepsEarlierDecisions(t *testing.T) {
 }
 
 func TestGPUAdvisoriesClusterWithoutGPUsNeverStartsTheRead(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUsTestCluster(t, []runtime.Object{gpuTestNode("cpu-1", nil, map[string]string{"cpu": "8"}, true)}, nil)
 	s := newTestServer(t)
 	calls := withFleet(s, gpuAdvisoryFleetFixture(), nil)
@@ -437,7 +398,6 @@ func writeAdvisoriesGolden(t *testing.T, name string, body []byte) {
 }
 
 func TestGPUAdvisoriesOversizedRequestIsCountedNotLooped(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	pod := gpuTestPod("ml", "huge-0", "gpu-1", corev1.PodPending, map[string]string{"nvidia.com/gpu": "4000000000"}, nil)
 	seedGPUsTestCluster(t, []runtime.Object{exclusiveGPUTestNode("gpu-1"), pod}, nil)
 	s := newTestServer(t)
@@ -461,7 +421,6 @@ func TestGPUAdvisoryMIGDecisionsNeverTakeAWholeGPUsPlace(t *testing.T) {
 }
 
 func TestGPUAdvisoriesWithoutNodeAccessCountNoMoreThanRequested(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	fleet := gpuAdvisoryFleetFixture()
 	n := fleet.Nodes["gpu-1"]
@@ -478,7 +437,6 @@ func TestGPUAdvisoriesWithoutNodeAccessCountNoMoreThanRequested(t *testing.T) {
 }
 
 func TestGPUAdvisoriesFreshnessIgnoresExpiredNodesAndTracksRetainedWithoutNodeAccess(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	seedGPUAdvisoryCluster(t)
 	fleet := gpuAdvisoryFleetFixture()
 	// Add a third node whose decision expired hours ago; it must not poison oldestEvaluatedAt
@@ -513,7 +471,6 @@ func TestGPUAdvisoriesFreshnessIgnoresExpiredNodesAndTracksRetainedWithoutNodeAc
 }
 
 func TestGPUAdvisoriesTerminatingPodDoesNotFire(t *testing.T) {
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	gpu := map[string]string{"nvidia.com/gpu": "1"}
 	pod := gpuTestPod("ml", "dying-0", "gpu-1", corev1.PodRunning, gpu, nil)
 	now := metav1.NewTime(advisoryT1)

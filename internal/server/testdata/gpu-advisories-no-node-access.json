@@ -11,7 +11,6 @@
   "fleet": {},
   "generatedAt": "\u003cgeneratedAt\u003e",
   "lowerBound": true,
-  "mode": "on",
   "notJudgedByReason": {
     "no_pod_uid": 1,
     "no_reading": 1,

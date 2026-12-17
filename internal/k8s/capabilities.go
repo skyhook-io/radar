@@ -169,12 +169,9 @@ type Capabilities struct {
 	// Needs names, for each capability the ceiling refused, what the operator
 	// would grant to allow it ("operate in shop"), keyed like Reasons.
 	Needs map[string]CeilingNeed `json:"needs,omitempty"`
-	// GPUAdvisory: the operator turned on the GPU efficiency advisory
-	// (RADAR_GPU_ADVISORY=on or validation). Off by default.
+	// GPUAdvisory: always true on current Radar; kept for older Hub clients
+	// that check this flag alongside features.gpuAdvisory.
 	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
-	// GPUAdvisoryValidation: RADAR_GPU_ADVISORY=validation, so the UI also
-	// shows why each GPU did not fire. Absent means it shows firing GPUs only.
-	GPUAdvisoryValidation bool `json:"gpuAdvisoryValidation,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
