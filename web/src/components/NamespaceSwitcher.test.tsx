@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   authEnabled: false as boolean | undefined,
 }))
 
-vi.mock('@skyhook-io/k8s-ui', () => ({
+vi.mock('@skyhook-io/k8s-ui/components/namespace-switcher/NamespacePicker', () => ({
   NamespacePicker: ({ limitedListHelp }: { limitedListHelp?: ReactNode }) => <div>{limitedListHelp ?? 'no-help'}</div>,
 }))
 vi.mock('../api/client', () => ({

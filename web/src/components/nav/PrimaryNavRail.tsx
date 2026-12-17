@@ -23,7 +23,7 @@ import {
 import { clsx } from "clsx";
 import type { MainView } from "../../types";
 import { Tooltip } from "../ui/Tooltip";
-import { assetUrl } from "@skyhook-io/k8s-ui";
+import { assetUrl } from "@skyhook-io/k8s-ui/utils/asset-url";
 import {
   COMMUNITY_HINT,
   SLACK_COLORS_ON_ROW_HOVER,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { TerminalPreferencesProvider } from '@skyhook-io/k8s-ui'
+import { TerminalPreferencesProvider } from '@skyhook-io/k8s-ui/components/dock/terminalPreferences'
 import { useAuthMe } from '../../api/client'
 
 interface Identity {

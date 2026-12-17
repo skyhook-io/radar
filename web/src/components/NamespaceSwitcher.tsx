@@ -1,5 +1,5 @@
 import { forwardRef } from 'react'
-import { NamespacePicker, type NamespacePickerHandle } from '@skyhook-io/k8s-ui'
+import { NamespacePicker, type NamespacePickerHandle } from '@skyhook-io/k8s-ui/components/namespace-switcher/NamespacePicker'
 import { useAuthMe, useCapabilities, useNamespaceScope, useSetActiveNamespace } from '../api/client'
 
 export type NamespaceSwitcherHandle = NamespacePickerHandle

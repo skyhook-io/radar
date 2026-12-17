@@ -1,4 +1,5 @@
-import { resourceKey, type AuditFinding, type CheckMeta } from '@skyhook-io/k8s-ui'
+import { resourceKey } from '@skyhook-io/k8s-ui/utils/resource-refs'
+import type { AuditFinding, CheckMeta } from '@skyhook-io/k8s-ui'
 
 export interface AuditBadgeMessage {
   severity: string

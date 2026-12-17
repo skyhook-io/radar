@@ -2,11 +2,12 @@
 // and AI summaries use; pkg/kagent/testdata/status.json pins both. The UI
 // shows the reading; the Issues it raises are the server's.
 
-import type { HealthLevel, StatusBadge } from './resource-utils'
-import { healthColors } from './resource-utils'
+import type { HealthLevel, StatusBadge } from './resource-primitives'
+import { healthColors } from './resource-primitives'
 import { isApiGroup } from './resource-utils-cnpg'
 
-export const KAGENT_GROUP = 'api.kagent.dev'
+import { KAGENT_GROUP } from './kagent-group'
+export { KAGENT_GROUP } from './kagent-group'
 
 export type KagentState =
   | 'deleting' | 'notReported' | 'stale' | 'ready' | 'preparing' | 'blocked' | 'failed' | 'notReady' | 'unknown' | 'discoveryOff'

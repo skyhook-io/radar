@@ -1,6 +1,11 @@
 import type { RadarFeatureSupport } from '../../api/radarFeatures'
+import type { APIResource } from '../../types'
 
 export const VELERO_GROUP = 'velero.io'
+
+export function veleroDiscovered(apiResources: APIResource[] | undefined): boolean {
+  return !!apiResources?.some((r) => r.group === VELERO_GROUP)
+}
 
 /** The one Velero view; Radar's Schedule, storage-location, Backup and Restore tables are those kinds' lists. */
 export const VELERO_OVERVIEW = { label: 'Overview', title: 'Velero overview', path: '/velero' }

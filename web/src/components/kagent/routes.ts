@@ -1,7 +1,11 @@
-import { KAGENT_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-kagent'
+import { KAGENT_GROUP } from '@skyhook-io/k8s-ui/components/resources/kagent-group'
 import type { KagentRef } from '../../api/kagent'
+import type { APIResource } from '../../types'
 export { KAGENT_GROUP }
 export const KAGENT_AGENT_KIND = { name: 'agents', kind: 'Agent', group: KAGENT_GROUP }
+export function kagentAgentsServed(apiResources: APIResource[] | undefined, group = KAGENT_AGENT_KIND.group): boolean {
+  return !!apiResources?.some((r) => r.group === group && r.name === KAGENT_AGENT_KIND.name)
+}
 export const LEGACY_KAGENT_GROUP = 'kagent.dev'
 export const LEGACY_KAGENT_AGENTS_PATH = `/resources/agents?apiGroup=${LEGACY_KAGENT_GROUP}`
 export const KAGENT_GENERIC_AGENTS_PATH = `/resources/agents?apiGroup=${encodeURIComponent(KAGENT_GROUP)}`

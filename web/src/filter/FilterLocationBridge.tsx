@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FilterLocationProvider, type FilterLocation } from '@skyhook-io/k8s-ui';
+import { FilterLocationProvider, type FilterLocation } from '@skyhook-io/k8s-ui/filter-state/filter-state';
 
 // Adapts OSS Radar's react-router search params to the app-agnostic
 // FilterLocation seam that @skyhook-io/k8s-ui's useFilterState reads. Mounted

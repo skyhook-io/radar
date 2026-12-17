@@ -1,7 +1,7 @@
 // Velero CRD utility functions
 
-import type { StatusBadge } from './resource-utils'
-import { healthColors, formatAge, formatDuration, cronToHuman } from './resource-utils'
+import type { StatusBadge } from './resource-primitives'
+import { healthColors, formatAge, formatDuration, cronToHuman } from './resource-primitives'
 
 // Several Velero plurals are shared with other operators —
 // rancher/backup-restore-operator ships backups/restores.resources.cattle.io,

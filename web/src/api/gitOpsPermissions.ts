@@ -1,4 +1,6 @@
-import { accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, isRadarAccessReason } from '@skyhook-io/k8s-ui/utils/access-reason'
+import { getGitOpsTool } from '@skyhook-io/k8s-ui/components/gitops/detail-helpers'
+import type { AccessReason, ImpersonationCapability } from '@skyhook-io/k8s-ui/types'
 import { gitOpsDenialMessage, type GitOpsPermission } from '@skyhook-io/k8s-ui/utils/gitops-permissions'
 import type { RadarFeatureSupport } from './radarFeatures'
 

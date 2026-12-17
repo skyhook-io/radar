@@ -1,20 +1,17 @@
 import { useMemo } from 'react'
 import { Database } from 'lucide-react'
-import { applyCNPGDisk, applyCNPGFleetMetrics, buildCNPGFleet, type CNPGDiskReading, type CNPGFleet, type SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
+import { applyCNPGDisk, applyCNPGFleetMetrics, buildCNPGFleet, type CNPGDiskReading, type CNPGFleet } from '@skyhook-io/k8s-ui/components/cnpg/workspace'
+import type { SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import type { APIResource } from '../../types'
 import { useCNPGWorkspace } from '../../api/cnpg'
 import { useRadarFeature } from '../../api/client'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { useCNPGFleetDisk } from '../../api/cnpg-storage'
 import { useCNPGFleetMetrics } from '../../api/cnpg-history'
-import { CNPG_CLUSTER_KIND, CNPG_SCREENS, cnpgClusterKindListMode, type CNPGScreen } from './routes'
+import { CNPG_CLUSTER_KIND, CNPG_SCREENS, cnpgClusterKindListMode, cnpgDiscovered, type CNPGScreen } from './routes'
 import { useCNPGNavigate } from './useCNPGNavigate'
 
 export const CNPG_SIDEBAR_CATEGORY = 'CloudNativePG'
-
-export function cnpgDiscovered(apiResources: APIResource[] | undefined): boolean {
-  return !!apiResources?.some((r) => r.group === 'postgresql.cnpg.io')
-}
 
 // Disk use joins the fleet here, so low-disk clusters count toward Needs
 // attention on every screen and sidebar badge that reads the enriched fleet;

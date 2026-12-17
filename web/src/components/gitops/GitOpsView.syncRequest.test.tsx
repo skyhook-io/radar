@@ -31,7 +31,6 @@ vi.mock('@skyhook-io/k8s-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@skyhook-io/k8s-ui')>()
   return {
     ...actual,
-    useToast: () => ({ showError: toast.error, showSuccess: vi.fn(), showToast: vi.fn() }),
     GitOpsTableView: (props: { rows: GitOpsRow[]; onRowAction: (row: GitOpsRow, action: GitOpsRowAction) => void }) => (
       <button type="button" onClick={() => props.onRowAction(props.rows[0], 'sync')}>Open sync</button>
     ),
@@ -53,6 +52,7 @@ vi.mock('@skyhook-io/k8s-ui', async (importOriginal) => {
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
 vi.mock('../ui/Toast', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../ui/Toast')>()),
+  useToast: () => ({ showError: toast.error, showSuccess: vi.fn(), showToast: vi.fn() }),
   showApiSuccess: toast.success,
 }))
 vi.mock('../../api/client', async (importOriginal) => {

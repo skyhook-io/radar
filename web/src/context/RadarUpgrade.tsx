@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
-import { RadarUpgradeContext, type RadarUpgradeActions } from '@skyhook-io/k8s-ui'
+import { RadarUpgradeContext, type RadarUpgradeActions } from '@skyhook-io/k8s-ui/components/ui/RadarUpgradeNote'
 import { useCapabilities, useVersionCheck } from '../api/client'
 import { IN_CLUSTER_UPGRADE_URL } from '../utils/version'
 import { useRadarUpgradeHost } from './RadarUpgradeHost'

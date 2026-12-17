@@ -5,7 +5,8 @@ import { isLowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import type { APIResource } from '../../types'
 import { ApiError, fetchResourceList, isKindSyncFailed, isStillLoadingError, isUnretryableReadError } from '../../api/client'
 import { createListRefetchInterval } from '../../api/resourceLists'
-import { AGENT_SANDBOX_EXTENSIONS_GROUP, AGENT_SANDBOX_GROUP, SANDBOX_CLAIM_KIND, SANDBOX_KIND, SANDBOX_WARM_POOL_KIND } from './routes'
+import { SANDBOX_CLAIM_KIND, SANDBOX_KIND, SANDBOX_WARM_POOL_KIND } from './routes'
+export { agentSandboxDiscovered } from './routes'
 
 // The kind lists (Radar's tables for Sandboxes, claims and warm pools) read
 // Radar's resource list endpoint, with its coverage. The Overview, Needs
@@ -29,10 +30,6 @@ export interface AgentSandboxLists {
 }
 
 export type AgentSandboxListKey = keyof AgentSandboxLists
-
-export function agentSandboxDiscovered(apiResources: APIResource[] | undefined): boolean {
-  return !!apiResources?.some((r) => r.group === AGENT_SANDBOX_GROUP || r.group === AGENT_SANDBOX_EXTENSIONS_GROUP)
-}
 
 export function readItems(read: KindRead): any[] {
   return read.state === 'read' ? read.items : []

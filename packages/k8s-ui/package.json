@@ -21,6 +21,8 @@
     "./types/*": "./src/types/*.ts",
     "./utils": "./src/utils/index.ts",
     "./utils/*": "./src/utils/*.ts",
+    "./components/resources/kagent-group": "./src/components/resources/kagent-group.ts",
+    "./components/resources/printer-table": "./src/components/resources/printer-table.ts",
     "./components/resources/resource-primitives": "./src/components/resources/resource-primitives.ts",
     "./components/resources/*": [
       "./src/components/resources/*.ts",
@@ -45,6 +47,7 @@
       "./src/components/ui/*.tsx",
       "./src/components/ui/*.ts"
     ],
+    "./components/gitops/detail-helpers": "./src/components/gitops/detail-helpers.ts",
     "./components/gitops/gitops-count-group": "./src/components/gitops/gitops-count-group.ts",
     "./components/gitops/sync-options": "./src/components/gitops/sync-options.ts",
     "./components/gitops/*": [
@@ -58,10 +61,14 @@
     "./components/rightsizing/RightsizingFilters": "./src/components/rightsizing/RightsizingFilters.tsx",
     "./components/issues": "./src/components/issues/index.ts",
     "./components/issues/issue-row-key": "./src/components/issues/issue-row-key.ts",
+    "./components/issues/issue-timing": "./src/components/issues/issue-timing.ts",
+    "./components/issues/severity": "./src/components/issues/severity.ts",
+    "./components/issues/types": "./src/components/issues/types.ts",
     "./components/issues/*": [
       "./src/components/issues/*.tsx",
       "./src/components/issues/*.ts"
     ],
+    "./components/timeline/timeline-live": "./src/components/timeline/timeline-live.ts",
     "./components/timeline/*": [
       "./src/components/timeline/*.tsx",
       "./src/components/timeline/*.ts"
@@ -71,6 +78,18 @@
       "./src/components/charts/*.tsx",
       "./src/components/charts/*.ts"
     ],
+    "./components/cluster-switcher/ClusterSwitcher": "./src/components/cluster-switcher/ClusterSwitcher.tsx",
+    "./components/cnpg/kinds": "./src/components/cnpg/kinds.ts",
+    "./components/cnpg/workspace": "./src/components/cnpg/workspace.ts",
+    "./components/code/RegistryAccessContext": "./src/components/code/RegistryAccessContext.tsx",
+    "./components/dock/DockContext": "./src/components/dock/DockContext.tsx",
+    "./components/dock/terminalPreferences": "./src/components/dock/terminalPreferences.tsx",
+    "./components/namespace-switcher/NamespacePicker": "./src/components/namespace-switcher/NamespacePicker.tsx",
+    "./components/scope-pill/ScopePill": "./src/components/scope-pill/ScopePill.tsx",
+    "./components/topology/kind-filter": "./src/components/topology/kind-filter.ts",
+    "./components/velero/reading": "./src/components/velero/reading.ts",
+    "./filter-state/filter-state": "./src/filter-state/filter-state.tsx",
+    "./hooks/useKeyboardShortcuts": "./src/hooks/useKeyboardShortcuts.tsx",
     "./hooks/*": [
       "./src/hooks/*.ts",
       "./src/hooks/*.tsx"

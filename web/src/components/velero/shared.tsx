@@ -193,10 +193,7 @@ export function veleroResource(kind: string, namespace: string, name: string): S
   return refToSelectedResource({ kind, group: VELERO_GROUP, namespace, name })
 }
 
-/** Narrows rows to the selected installation. */
-export function inInstallation<T extends { namespace: string }>(rows: T[], installation: string | null): T[] {
-  return installation === null ? rows : rows.filter((r) => r.namespace === installation)
-}
+export { inInstallation } from './attentionCount'
 
 /**
  * The title line, a note when Radar is limited to one namespace and, with

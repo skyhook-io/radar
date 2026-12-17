@@ -4,8 +4,9 @@ import { clsx } from 'clsx'
 import { Drawing } from '../drawings/Drawing'
 import { CARD_DRAWINGS, type CardArtId } from '../drawings/cardDrawings'
 import { Tooltip } from '../ui/Tooltip'
-import { MiddleEllipsis } from '@skyhook-io/k8s-ui'
+import { MiddleEllipsis } from '@skyhook-io/k8s-ui/components/ui/MiddleEllipsis'
 import { CARD_HOVER_CHEVRON, CARD_HOVER_LIFT } from '../../utils/animation'
+import { useUnreadArea } from './homeUnread'
 
 export type CardTone = 'ok' | 'info' | 'warn' | 'alert' | 'crit' | 'quiet'
 
@@ -260,5 +261,28 @@ export function FitList({ rows, minRows = 3, more }: { rows: ReactNode[]; minRow
         {overflow && <div className="text-xs text-theme-text-tertiary">{more(rows.length - shown.length)}</div>}
       </div>
     </div>
+  )
+}
+
+/** An integration whose objects Radar couldn't read: it says so instead of disappearing. A failed read says only that, with the server's reason when there is one. */
+export function UncheckedCard({ title, art, what, detail, failed, reason, keepCard, onNavigate }: { title: string; art: Parameters<typeof HomeCard>[0]['art']; what: string; detail?: string; failed?: boolean; reason?: string; keepCard?: boolean; onNavigate: () => void }) {
+  // Nothing readable is what this user's access, or Radar's, allows; it stays
+  // that way between visits, so it's named in one line rather than a card.
+  // A failed read can clear on retry, so it keeps its card, as does a partial
+  // read whose readable part was simply empty.
+  const inLine = useUnreadArea(failed || keepCard ? undefined : { title, why: `Radar couldn’t read ${what} everywhere, and found none where it could, so this isn’t a health verdict.${detail ? ` ${detail}.` : ''}` })
+  if (inLine) return null
+  if (failed) {
+    return (
+      <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
+        <div className="text-xs text-theme-text-secondary">Radar couldn’t read {what}, so this isn’t a health verdict.</div>
+        {reason && <div className="mt-2 line-clamp-2 break-all font-mono text-[11px] text-theme-text-tertiary">{reason}</div>}
+      </HomeCard>
+    )
+  }
+  return (
+    <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" partial="some namespaces weren’t read" partialDetail={detail} onNavigate={onNavigate}>
+      <div className="text-xs text-theme-text-secondary">{keepCard ? `Radar has found no ${what} so far, and not everything was read, so this isn’t a health verdict.` : `Radar couldn’t read ${what} everywhere, and none were readable, so this isn’t a health verdict.`}</div>
+    </HomeCard>
   )
 }

@@ -30,13 +30,17 @@ const insight = {
   history: [{ id: '0', revision: 'aaa111' }],
 } as unknown as GitOpsInsight
 
+vi.mock('../ui/Toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../ui/Toast')>()),
+  useToast: () => ({ showError: harness.showError, showSuccess: vi.fn(), showToast: vi.fn() }),
+}))
+
 // The layout and the history view are replaced by stubs that expose just what
 // the rollback path needs: the Activity body, the dialog, and the gate.
 vi.mock('@skyhook-io/k8s-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@skyhook-io/k8s-ui')>()
   return {
     ...actual,
-    useToast: () => ({ showError: harness.showError, showSuccess: vi.fn(), showToast: vi.fn() }),
     GitOpsDetailLayout: (props: { argo?: { onResume: () => void; resumeUpgrade?: unknown; resumeBlockedReason?: string }; renderTabBody: (ctx: { tab: 'activity'; fullscreen: boolean }) => React.ReactNode; children?: React.ReactNode }) => {
       harness.onResume = props.argo?.onResume
       return <div>

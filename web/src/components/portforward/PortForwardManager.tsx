@@ -32,7 +32,7 @@ import { useToast } from '../ui/Toast'
 import { openExternal } from '../../utils/navigation'
 import { apiUrl } from '../../api/config'
 import { apiFetch, useCapabilities } from '../../api/client'
-import { pluralize } from '@skyhook-io/k8s-ui'
+import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 
 // --- Types -------------------------------------------------------------------

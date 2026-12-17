@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { DialogPortal, pluralize } from '@skyhook-io/k8s-ui'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { useSwitchContext, fetchSessionCounts, SwitchContextError, type SessionCounts } from '../api/client'
 import { finishSwitch, followSwitch, followingSwitch, switchInProgress, useTrackedContextSwitch } from '../api/contextSwitch'
 import { useConnection } from '../context/ConnectionContext'

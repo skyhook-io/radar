@@ -1,4 +1,4 @@
-import { sanitizePrinterTable, type PrinterTable } from '@skyhook-io/k8s-ui/components/resources/printer-columns'
+import { sanitizePrinterTable, type PrinterTable } from '@skyhook-io/k8s-ui/components/resources/printer-table'
 import type { ResourceCoverage, ResourceListResponse } from '@skyhook-io/k8s-ui/types/resource-coverage'
 import type { ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import { isLowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'

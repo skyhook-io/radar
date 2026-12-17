@@ -1,6 +1,6 @@
 import { ShieldAlert } from 'lucide-react'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/AlertBanner'
-import { impersonationNotice } from '@skyhook-io/k8s-ui'
+import { impersonationNotice } from '@skyhook-io/k8s-ui/utils/access-reason'
 import { useCapabilitiesContext } from '../contexts/CapabilitiesContext'
 
 // Shown when constrained impersonation is on but its startup check failed, so

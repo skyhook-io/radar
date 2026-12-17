@@ -14,7 +14,7 @@
 // wrappers stay source-agnostic: pick the source from context, call useEvents.
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LIVE_TICK_MS } from '@skyhook-io/k8s-ui'
+import { LIVE_TICK_MS } from '@skyhook-io/k8s-ui/components/timeline/timeline-live'
 import { apiFetch, mergeDeltaEvents, ApiError, type UseChangesOptions } from './client'
 import { apiUrl, getApiBase } from './config'
 import { readErrorBody } from './httpErrors'

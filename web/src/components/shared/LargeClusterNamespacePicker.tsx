@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { Search } from 'lucide-react'
-import { Input } from '@skyhook-io/k8s-ui'
+import { Input } from '@skyhook-io/k8s-ui/components/ui/Input'
 
 export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranked = false, renderMeta }: {
   namespaces: { name: string }[] | undefined

@@ -1,11 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
-import {
-  getRadarUpgradeRequirement,
-  type RadarUpgradeRequirement,
-  type WorkloadSourceResponse,
-  type WorkloadSourceState,
-} from '@skyhook-io/k8s-ui'
+import { getRadarUpgradeRequirement, type RadarUpgradeRequirement } from '@skyhook-io/k8s-ui/types/fetch-error'
+import type { WorkloadSourceResponse, WorkloadSourceState } from '@skyhook-io/k8s-ui'
 import { kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import type { K8sEvent } from '../types'
 import { fetchJSON, useRadarFeature } from './client'

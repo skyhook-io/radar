@@ -31,7 +31,7 @@ interface State {
   prevActive: boolean | undefined
 }
 
-function isChunkLoadError(error: Error | null): boolean {
+export function isChunkLoadError(error: Error | null): boolean {
   const msg = error?.message ?? ''
   return (
     error?.name === 'ChunkLoadError' ||

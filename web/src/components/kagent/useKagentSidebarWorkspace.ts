@@ -7,12 +7,10 @@ import { useCapabilities, useRadarFeature } from '../../api/client'
 import { useKagentWorkspace } from '../../api/kagent'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { AGENTS_SIDEBAR_CATEGORY } from '../workspace/sidebar'
-import { KAGENT_AGENTS_PATH, KAGENT_AGENT_KIND, KAGENT_GENERIC_AGENTS_PATH, KAGENT_KINDS, LEGACY_KAGENT_GROUP } from './routes'
+import { KAGENT_AGENTS_PATH, KAGENT_AGENT_KIND, KAGENT_GENERIC_AGENTS_PATH, KAGENT_KINDS, LEGACY_KAGENT_GROUP, kagentAgentsServed } from './routes'
+export { kagentAgentsServed } from './routes'
 
 export const KAGENT_SIDEBAR_SECTION = 'kagent'
-export function kagentAgentsServed(apiResources: APIResource[] | undefined, group = KAGENT_AGENT_KIND.group): boolean {
-  return !!apiResources?.some((r) => r.group === group && r.name === KAGENT_AGENT_KIND.name)
-}
 export function useKagentSidebarWorkspace({
   apiResources,
   namespaces = [],

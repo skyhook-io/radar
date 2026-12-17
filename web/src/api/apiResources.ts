@@ -15,8 +15,8 @@ export {
   shortenGroupName,
   getKindLabel,
   getKindPlural,
-} from "@skyhook-io/k8s-ui";
-export type { ResourceCategory } from "@skyhook-io/k8s-ui";
+} from "@skyhook-io/k8s-ui/utils/api-resources";
+export type { ResourceCategory } from "@skyhook-io/k8s-ui/utils/api-resources";
 
 // Known GitOps navigation identities, not installation or CRD-existence evidence.
 export const GITOPS_KINDS: APIResource[] = [

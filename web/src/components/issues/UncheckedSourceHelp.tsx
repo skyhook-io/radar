@@ -1,4 +1,4 @@
-import { Disclosure } from '@skyhook-io/k8s-ui'
+import { Disclosure } from '@skyhook-io/k8s-ui/components/ui/Disclosure'
 import { Tooltip } from '../ui/Tooltip'
 
 const listFormat = new Intl.ListFormat('en', { type: 'conjunction' })

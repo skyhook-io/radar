@@ -1,8 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { CSS_EASE, DURATION_NORMAL, prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { isProblematicEvent } from '../../utils/resource-hierarchy'
+import { lazyNamed } from '../../utils/lazyNamed'
+import { isChunkLoadError } from '../ui/ErrorBoundary'
+import { recordUsageEvent } from '../../api/usage-data'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useRecentChangesRing } from '../../api/timelineSource'
 import { getApiBase } from '../../api/config'
@@ -15,7 +18,7 @@ import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
 import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
-import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
+import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import {
   useHelmInventory,
   useOpenCostSummary,
@@ -25,22 +28,20 @@ import {
   type DashboardResponse,
 } from '../../api/client'
 import type { APIResource, HelmRelease, ObservedHelmRelease } from '../../types'
-import { useCNPGFleet, cnpgDiscovered } from '../cnpg/useCNPGSidebarWorkspace'
-import { useVeleroWorkspace } from '../../api/velero'
-import { veleroDiscovered } from '../velero/useVeleroSidebarWorkspace'
-import { veleroAttentionCount } from '../velero/attention'
+import { cnpgDiscovered } from '../cnpg/routes'
+import { veleroDiscovered } from '../velero/routes'
 import { useAgentSandboxWorkspace } from '../../api/agentSandbox'
-import { agentSandboxDiscovered } from '../agentsandbox/data'
+import { agentSandboxDiscovered } from '../agentsandbox/routes'
 import { useKagentWorkspace } from '../../api/kagent'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
-import { kagentAgentsServed } from '../kagent/useKagentSidebarWorkspace'
+import { kagentAgentsServed } from '../kagent/routes'
 import { useSubstrateWorkspace } from '../../api/substrateWorkspace'
-import { substrateDiscovered } from '../substrate/useSubstrateSidebarWorkspace'
+import { substrateDiscovered } from '../substrate/routes'
 import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { DEFAULT_COST_CURRENCY, formatProjectedDailyCost, formatProjectedDailyRate, formatProjectedMonthlyRate } from '../cost/format'
 import { costWithheldScope } from '../cost/source'
 import { useUnreadArea } from './homeUnread'
-import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
+import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, UncheckedCard, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
 import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
@@ -223,29 +224,6 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
           </div>
         </>
       )}
-    </HomeCard>
-  )
-}
-
-/** An integration whose objects Radar couldn't read: it says so instead of disappearing. A failed read says only that, with the server's reason when there is one. */
-function UncheckedCard({ title, art, what, detail, failed, reason, keepCard, onNavigate }: { title: string; art: Parameters<typeof HomeCard>[0]['art']; what: string; detail?: string; failed?: boolean; reason?: string; keepCard?: boolean; onNavigate: () => void }) {
-  // Nothing readable is what this user's access, or Radar's, allows; it stays
-  // that way between visits, so it's named in one line rather than a card.
-  // A failed read can clear on retry, so it keeps its card, as does a partial
-  // read whose readable part was simply empty.
-  const inLine = useUnreadArea(failed || keepCard ? undefined : { title, why: `Radar couldn’t read ${what} everywhere, and found none where it could, so this isn’t a health verdict.${detail ? ` ${detail}.` : ''}` })
-  if (inLine) return null
-  if (failed) {
-    return (
-      <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-secondary">Radar couldn’t read {what}, so this isn’t a health verdict.</div>
-        {reason && <div className="mt-2 line-clamp-2 break-all font-mono text-[11px] text-theme-text-tertiary">{reason}</div>}
-      </HomeCard>
-    )
-  }
-  return (
-    <HomeCard title={title} art={art} tone="quiet" status="Couldn't check" partial="some namespaces weren’t read" partialDetail={detail} onNavigate={onNavigate}>
-      <div className="text-xs text-theme-text-secondary">{keepCard ? `Radar has found no ${what} so far, and not everything was read, so this isn’t a health verdict.` : `Radar couldn’t read ${what} everywhere, and none were readable, so this isn’t a health verdict.`}</div>
     </HomeCard>
   )
 }
@@ -591,129 +569,148 @@ export function RolloutsCard({ namespaces, apiResources, onNavigateToKind }: { n
   )
 }
 
-// ── CloudNativePG ────────────────────────────────────────────────────────────
+// ── Optional platform-service cards (lazy-loaded on CRD discovery) ───────────
 
-export function PostgresCard({ namespaces, apiResources }: { namespaces: string[]; apiResources?: APIResource[] }) {
-  const navigate = useWorkspaceNavigate()
-  const present = cnpgDiscovered(apiResources)
-  const { fleet, query } = useCNPGFleet(namespaces, present, false)
-  if (!present) return null
-  // An older Radar without the workspace has nothing to say here; a failed read does.
-  if (!fleet) return query.isError && !isRadarFeatureUnsupported(query.error) ? <UncheckedCard failed title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} /> : null
-  if (fleet.rows.length === 0) {
-    // Only the Cluster read decides; other kinds still loading say nothing about clusters.
-    const clusters = query.data?.coverage.clusters?.state ?? 'uncached'
-    if (clusters === 'error') return <UncheckedCard failed title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} />
-    return clusters === 'partial' || clusters === 'denied' || clusters === 'uncached' ? <UncheckedCard title="Postgres" art="cnpg" what="Postgres clusters" onNavigate={() => navigate('/cnpg')} /> : null
-  }
-  const attention = fleet.rows.filter((r) => r.attention)
-  const protection = fleet.categoryCounts.protection
-  const incomplete = fleet.incompleteKinds.length ? `${fleet.incompleteKinds.join(', ')} not fully read` : undefined
-  // Unreported readiness isn't ready: it keeps the card from its all-clear.
-  const short = (r: CNPGFleetRow) => r.readinessContradicted || r.instances.ready === null || r.instances.ready < (r.instances.desired ?? 0)
-  const notReady = fleet.rows.filter((r) => !r.hibernated && short(r))
-  return (
-    <HomeCard
-      title="Postgres"
-      art="cnpg"
-      tone={attention.some((r) => r.problems.some((p) => p.severity === 'critical')) ? 'crit' : attention.length ? 'warn' : 'ok'}
-      status={attention.length ? needAttention(fleet.attentionCount) : `${fleet.rows.length} ${fleet.rows.length === 1 ? 'cluster' : 'clusters'}`}
-      calm={attention.length === 0 && notReady.length === 0}
-      // Cached clusters whose latest refresh failed can't certify the present.
-      partial={query.isError ? 'Postgres didn’t refresh' : incomplete}
-      calmText={fleet.rows.every((r) => r.hibernated) ? 'All clusters hibernated; no backup or archiving failures reported.' : 'All running instances ready; no backup or archiving failures reported.'}
-      onNavigate={() => navigate('/cnpg')}
-    >
-      <div className="space-y-1.5">
-        {[...attention, ...fleet.rows.filter((r) => !r.attention)].slice(0, 4).map((r) => {
-          // The Pods' own count when the operator's status claims more.
-          const shown = cnpgReadyInstances(r)
-          return (
-            <div key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-xs">
-              <span className="truncate font-medium text-theme-text-primary">{r.name}</span>
-              <span className={clsx('text-[11px] tabular-nums', !r.hibernated && r.instances.ready !== null && short(r) ? 'text-red-600 dark:text-red-400' : 'text-theme-text-tertiary')}>
-                {r.hibernated ? 'hibernated' : r.instances.ready === null ? 'readiness not reported' : `${shown.text} instances ready`}
-              </span>
-                      <span className={clsx('col-span-2 truncate text-[11px]', r.problems.some((p) => p.severity === 'critical') ? 'text-red-600 dark:text-red-400' : r.attention ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-tertiary')}>
-                {r.attention ? r.problems[0]?.title ?? r.protection.summary.text : r.protection.summary.text}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-      {protection > 0 && <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">{protection} with backup or archiving problems</div>}
-    </HomeCard>
+const lazyLoadErrors = new WeakSet<object>()
+
+function isLazyLoadError(error: Error | null): boolean {
+  return isChunkLoadError(error) || (error !== null && lazyLoadErrors.has(error))
+}
+
+function lazyCard<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  T extends Record<K, ComponentType<any>>,
+  K extends keyof T,
+>(loader: () => Promise<T>, exportName: K) {
+  return lazyNamed(
+    () =>
+      loader().catch((err: unknown) => {
+        const error = err instanceof Error ? err : new Error(String(err))
+        lazyLoadErrors.add(error)
+        throw error
+      }),
+    exportName,
   )
 }
 
-// ── Velero ───────────────────────────────────────────────────────────────────
+const LazyPostgresCardContent = lazyCard(() => import('./PostgresCardContent'), 'PostgresCardContent')
+const LazyBackupsCardContent = lazyCard(() => import('./BackupsCardContent'), 'BackupsCardContent')
 
-const LATE_STATES = new Set(['late', 'probablyLate', 'lateOrHeld', 'held', 'rejected', 'cannotRun'])
-// The states in which Velero's model says a schedule is running when it should.
-const ON_TIME_STATES = new Set(['onSchedule', 'due', 'alwaysDue'])
+interface LazyCardBoundaryProps {
+  title: string
+  art: Parameters<typeof HomeCard>[0]['art']
+  resetKey: string
+  usageLabel: string
+  onNavigate: () => void
+  children: ReactNode
+}
+
+interface LazyCardBoundaryState {
+  error: Error | null
+  resetKey: string
+}
+
+class LazyCardBoundary extends Component<LazyCardBoundaryProps, LazyCardBoundaryState> {
+  state: LazyCardBoundaryState = { error: null, resetKey: this.props.resetKey }
+
+  static getDerivedStateFromError(error: Error): Pick<LazyCardBoundaryState, 'error'> {
+    return { error }
+  }
+
+  static getDerivedStateFromProps(
+    props: LazyCardBoundaryProps,
+    state: LazyCardBoundaryState,
+  ): LazyCardBoundaryState | null {
+    if (!Object.is(props.resetKey, state.resetKey)) {
+      // React.lazy caches rejected dynamic-import promises, so only ordinary
+      // render exceptions can recover without a page reload.
+      return {
+        error: isLazyLoadError(state.error) ? state.error : null,
+        resetKey: props.resetKey,
+      }
+    }
+    return null
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[ErrorBoundary]', error, info.componentStack)
+    recordUsageEvent({ type: 'ui', name: `ui_error:${this.props.usageLabel}` })
+  }
+
+  render() {
+    if (this.state.error) {
+      const loadErr = isLazyLoadError(this.state.error)
+      return (
+        <HomeCard
+          linkedBody
+          title={this.props.title}
+          art={this.props.art}
+          tone="quiet"
+          status={loadErr ? 'Reload required' : 'Something went wrong'}
+          onNavigate={this.props.onNavigate}
+        >
+          <div className="text-xs text-theme-text-secondary">
+            {loadErr
+              ? 'This card failed to load. Reload to pick up the latest assets.'
+              : 'This card ran into an unexpected error.'}
+          </div>
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => {
+                if (loadErr) {
+                  window.location.reload()
+                  return
+                }
+                this.setState({ error: null })
+              }}
+              className="btn-secondary px-2.5 py-1 text-xs"
+            >
+              {loadErr ? 'Reload' : 'Try Again'}
+            </button>
+          </div>
+        </HomeCard>
+      )
+    }
+    return this.props.children
+  }
+}
+
+export function PostgresCard({ namespaces, apiResources }: { namespaces: string[]; apiResources?: APIResource[] }) {
+  const navigate = useWorkspaceNavigate()
+  if (!cnpgDiscovered(apiResources)) return null
+  const resetKey = `${getApiBase()}|${namespaces.join(',')}|${apiResources?.length ?? 0}`
+  return (
+    <LazyCardBoundary
+      title="Postgres"
+      art="cnpg"
+      resetKey={resetKey}
+      usageLabel="Home"
+      onNavigate={() => navigate('/cnpg')}
+    >
+      <Suspense fallback={null}>
+        <LazyPostgresCardContent namespaces={namespaces} />
+      </Suspense>
+    </LazyCardBoundary>
+  )
+}
 
 export function BackupsCard({ apiResources }: { apiResources?: APIResource[] }) {
   const navigate = useWorkspaceNavigate()
-  const present = veleroDiscovered(apiResources)
-  const { data, isError, error } = useVeleroWorkspace({ enabled: present })
-  if (!present) return null
-  if (!data) return isError && !isRadarFeatureUnsupported(error) ? <UncheckedCard failed title="Backups" art="velero" what="Velero’s schedules and backups" onNavigate={() => navigate('/velero')} /> : null
-  if (!data.installed) return null
-  const attention = veleroAttentionCount(data)
-  if (data.schedules.length === 0) {
-    if (attention.lowerBound && !attention.count) return <UncheckedCard title="Backups" art="velero" what="Velero schedules" onNavigate={() => navigate('/velero')} />
-    // No schedules, but Velero itself or a one-off run can still need a look.
-    return attention.count ? <HomeCard title="Backups" art="velero" tone="warn" status={needAttention(attention.count, attention.lowerBound)} partial={attention.lowerBound ? 'some Velero data couldn’t be read' : undefined} onNavigate={() => navigate('/velero')} /> : null
-  }
-  const newestGood = data.schedules
-    .map((s) => s.runs.newestCompleted?.completed)
-    .filter((t): t is string => !!t)
-    .sort()
-    .at(-1)
-  const failedNewest = data.schedules.filter((s) => s.runs.newest && /Failed/.test(s.runs.newest.phase ?? ''))
-  // Broken schedules come first, so the rows show what the status counts.
-  const scheduleRank = (s: (typeof data.schedules)[number]) => (failedNewest.includes(s) ? 0 : s.attention || LATE_STATES.has(s.state) ? 1 : s.state === 'paused' ? 2 : 3)
-  const n = attention.count ?? 0
-  const paused = data.schedules.filter((s) => s.state === 'paused').length
-  // "On time" needs a positive verdict for each schedule, not only the absence of a problem.
-  const unassessed = data.schedules.filter((s) => s.state !== 'paused' && !s.attention && !LATE_STATES.has(s.state) && !ON_TIME_STATES.has(s.state)).length
-  // A schedule whose Backups weren't read has unknown runs, not missing ones.
-  const runsUnread = data.schedules.filter((s) => s.runs.read === 'unknown').length
-  // Read, active and never completed: the row says "no good run", so the card can't be calm.
-  const neverGood = data.schedules.filter((s) => s.state !== 'paused' && s.runs.read !== 'unknown' && !s.runs.newestCompleted?.completed).length
+  if (!veleroDiscovered(apiResources)) return null
+  const resetKey = `${getApiBase()}|${apiResources?.length ?? 0}`
   return (
-    <HomeCard
+    <LazyCardBoundary
       title="Backups"
       art="velero"
-      tone={failedNewest.length ? 'crit' : n ? 'warn' : 'ok'}
-      status={n ? needAttention(n, attention.lowerBound) : unassessed ? `${unassessed} with timing unknown` : newestGood ? `Last good ${ago(newestGood)} ago` : undefined}
-      calm={n === 0 && failedNewest.length === 0 && paused === 0 && unassessed === 0 && runsUnread === 0 && neverGood === 0}
-      // Cached schedules whose latest refresh failed can't certify the present.
-      partial={isError ? 'Velero didn’t refresh' : attention.lowerBound ? "some Velero data couldn’t be read" : runsUnread ? `backups weren’t read for ${runsUnread} ${runsUnread === 1 ? 'schedule' : 'schedules'}` : undefined}
-      calmText={<><span className="font-medium text-theme-text-primary">{data.schedules.length} schedules</span> on time{newestGood ? `; the last good backup finished ${ago(newestGood)} ago.` : '.'}</>}
+      resetKey={resetKey}
+      usageLabel="Home"
       onNavigate={() => navigate('/velero')}
     >
-      <div className="space-y-1.5">
-        {[...data.schedules].sort((a, b) => scheduleRank(a) - scheduleRank(b)).slice(0, 4).map((s) => {
-          const last = s.runs.newestCompleted?.completed
-          const failed = failedNewest.includes(s)
-          const tone: CardTone = failed ? 'crit' : s.attention || LATE_STATES.has(s.state) ? 'warn' : s.state === 'paused' ? 'quiet' : 'ok'
-          return (
-            <div key={`${s.namespace}/${s.name}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-xs">
-              <span className="flex min-w-0 items-center gap-2">
-                <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', TONE_FILL[tone])} />
-                <span className="truncate text-theme-text-primary">{s.name}</span>
-                <span className="truncate text-theme-text-tertiary">{s.cron}</span>
-              </span>
-              <span className={clsx('tabular-nums', tone === 'crit' ? 'text-red-600 dark:text-red-400' : tone === 'warn' ? 'text-amber-600 dark:text-amber-400' : 'text-theme-text-secondary')}>
-                {failed ? `${s.runs.newest?.phase}` : s.state === 'paused' ? 'paused' : s.runs.read === 'unknown' ? 'runs not read' : last ? `${ago(last)} ago` : 'no good run'}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-      {data.schedules.length > 4 && <div className="mt-auto pt-2 text-xs text-theme-text-tertiary">+{data.schedules.length - 4} more schedules</div>}
-    </HomeCard>
+      <Suspense fallback={null}>
+        <LazyBackupsCardContent />
+      </Suspense>
+    </LazyCardBoundary>
   )
 }
 

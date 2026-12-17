@@ -29,8 +29,8 @@ vi.mock('../../api/velero', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/velero')>()),
   useVeleroWorkspace: () => q(state.velero),
 }))
-vi.mock('../velero/attention', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../velero/attention')>()),
+vi.mock('../velero/attentionCount', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../velero/attentionCount')>()),
   veleroAttentionCount: () => ({ count: state.veleroAttention, lowerBound: false, title: '' }),
 }))
 vi.mock('../../api/substrateWorkspace', async (importOriginal) => ({
@@ -48,6 +48,8 @@ vi.mock('../../api/kagent', async (importOriginal) => ({
 vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () => () => {} }))
 
 const { AgentsCard, BackupsCard, GitOpsCard, PostgresCard, RolloutsCard } = await import('./homeStatusCards')
+const { PostgresCardContent } = await import('./PostgresCardContent')
+const { BackupsCardContent } = await import('./BackupsCardContent')
 
 afterEach(() => {
   state.lists = {}
@@ -103,21 +105,29 @@ describe('GitOps card states', () => {
 })
 
 describe('Platform cards on a failed read', () => {
+  it('Postgres stays hidden before CNPG CRDs are discovered', () => {
+    expect(html(<PostgresCard namespaces={[]} apiResources={[]} />)).toBe('')
+  })
+
+  it('Backups stays hidden before Velero CRDs are discovered', () => {
+    expect(html(<BackupsCard apiResources={[]} />)).toBe('')
+  })
+
   it('Postgres says it couldn’t check instead of vanishing', () => {
     state.cnpg = { fleet: null, query: { isError: true, error: new Error('boom') } }
-    const out = html(<PostgresCard namespaces={[]} apiResources={[{ group: 'postgresql.cnpg.io', name: 'clusters' }] as never} />)
+    const out = html(<PostgresCardContent namespaces={[]} />)
     expect(out).toContain("Couldn't check")
     expect(out).not.toContain('Partly checked')
   })
 
   it('Postgres stays hidden on an older Radar', () => {
     state.cnpg = { fleet: null, query: { isError: true, error: new RadarFeatureUnsupportedError('cnpgWorkspace', {}) } }
-    expect(html(<PostgresCard namespaces={[]} apiResources={[{ group: 'postgresql.cnpg.io', name: 'clusters' }] as never} />)).toBe('')
+    expect(html(<PostgresCardContent namespaces={[]} />)).toBe('')
   })
 
   it('Backups says it couldn’t check instead of vanishing', () => {
     state.velero = { isError: true, error: new Error('boom') }
-    expect(html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)).toContain("Couldn't check")
+    expect(html(<BackupsCardContent />)).toContain("Couldn't check")
   })
 
   it('Backups is not calm while an active schedule has no good run', () => {
@@ -130,7 +140,7 @@ describe('Platform cards on a failed read', () => {
         ],
       },
     }
-    const out = html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)
+    const out = html(<BackupsCardContent />)
     expect(out).toContain('no good run')
     expect(out).not.toContain('on time')
   })
@@ -140,7 +150,7 @@ describe('Card rows put the broken first', () => {
   it('Backups lists a late schedule even when it comes fifth', () => {
     const onTime = (name: string) => ({ namespace: 'velero', name, cron: '0 1 * * *', state: 'onSchedule', runs: { read: 'complete', newestCompleted: { completed: '2026-12-01T00:00:00Z' } } })
     state.velero = { data: { installed: true, schedules: [onTime('a'), onTime('b'), onTime('c'), onTime('d'), { ...onTime('late-one'), state: 'late' }] } }
-    expect(html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)).toContain('late-one')
+    expect(html(<BackupsCardContent />)).toContain('late-one')
   })
 })
 
@@ -294,7 +304,7 @@ describe('Cards over a failed refresh of cached data', () => {
       ...boom,
       data: { installed: true, schedules: [{ namespace: 'velero', name: 'nightly', cron: '0 1 * * *', state: 'onSchedule', runs: { read: 'complete', newestCompleted: { completed: '2026-12-01T00:00:00Z' } } }] },
     }
-    const out = html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)
+    const out = html(<BackupsCardContent />)
     expect(out).toContain('Velero didn’t refresh')
     expect(out).toContain('Partly checked')
   })
@@ -304,7 +314,7 @@ describe('Cards over a failed refresh of cached data', () => {
       fleet: { rows: [{ key: 'db/pg', name: 'pg', attention: false, hibernated: false, problems: [], instances: { ready: 1, desired: 1 }, protection: { summary: { text: 'backed up' } } }], incompleteKinds: [], attentionCount: 0, categoryCounts: { protection: {} } },
       query: boom,
     }
-    const out = html(<PostgresCard namespaces={[]} apiResources={[{ group: 'postgresql.cnpg.io', name: 'clusters' }] as never} />)
+    const out = html(<PostgresCardContent namespaces={[]} />)
     expect(out).toContain('Postgres didn’t refresh')
     expect(out).not.toContain('All running instances ready')
   })
@@ -342,12 +352,12 @@ describe('Round 3 card states', () => {
   it('Backups shows Velero needing attention even with no schedules', () => {
     state.velero = { data: { installed: true, schedules: [] } }
     state.veleroAttention = 2
-    expect(html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)).toContain('2 need attention')
+    expect(html(<BackupsCardContent />)).toContain('2 need attention')
   })
 
   it('Backups stays hidden with no schedules and nothing to look at', () => {
     state.velero = { data: { installed: true, schedules: [] } }
-    expect(html(<BackupsCard apiResources={[{ group: 'velero.io', name: 'backups' }] as never} />)).toBe('')
+    expect(html(<BackupsCardContent />)).toBe('')
   })
 })
 
@@ -357,7 +367,7 @@ describe('Final review card states', () => {
       fleet: { rows: [{ key: 'db/pg', name: 'pg', attention: false, hibernated: false, problems: [], instances: { ready: null, desired: null }, protection: { summary: { text: 'backed up' } } }], incompleteKinds: [], attentionCount: 0, categoryCounts: { protection: {} } },
       query: { isError: false, error: null },
     }
-    const out = html(<PostgresCard namespaces={[]} apiResources={[{ group: 'postgresql.cnpg.io', name: 'clusters' }] as never} />)
+    const out = html(<PostgresCardContent namespaces={[]} />)
     expect(out).not.toContain('All running instances ready')
     expect(out).toContain('readiness not reported')
   })

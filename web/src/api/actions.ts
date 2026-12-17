@@ -4,7 +4,8 @@
 // object UID and facts the user confirmed, and the server refuses it with a
 // stable code when any of them no longer holds.
 
-import { formatGrant, type Grant, type ActionConfirmResult } from '@skyhook-io/k8s-ui'
+import { formatGrant, type Grant } from '@skyhook-io/k8s-ui/utils/grant'
+import type { ActionConfirmResult } from '@skyhook-io/k8s-ui'
 import { ApiError } from './client'
 import { isRadarFeatureUnsupported } from './radarFeatures'
 

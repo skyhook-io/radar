@@ -2,7 +2,7 @@ import { useMemo, forwardRef } from 'react'
 import {
   ClusterSwitcher,
   type ClusterSwitcherItem,
-} from '@skyhook-io/k8s-ui'
+} from '@skyhook-io/k8s-ui/components/cluster-switcher/ClusterSwitcher'
 import { useContexts, useClusterInfo, useCapabilities } from '../api/client'
 import type { ContextInfo } from '../types'
 import { useContextSwitchFlow } from './useContextSwitchFlow'

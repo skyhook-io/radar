@@ -1,5 +1,11 @@
+import type { APIResource } from '../../types'
+
 export const AGENT_SANDBOX_GROUP = 'agents.x-k8s.io'
 export const AGENT_SANDBOX_EXTENSIONS_GROUP = 'extensions.agents.x-k8s.io'
+
+export function agentSandboxDiscovered(apiResources: APIResource[] | undefined): boolean {
+  return !!apiResources?.some((r) => r.group === AGENT_SANDBOX_GROUP || r.group === AGENT_SANDBOX_EXTENSIONS_GROUP)
+}
 
 export const AGENT_SANDBOX_OVERVIEW = { label: 'Overview', title: 'Agent Sandbox overview', path: '/agent-sandbox' }
 

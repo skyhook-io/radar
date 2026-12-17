@@ -1,5 +1,5 @@
 import { Suspense, type ComponentType } from 'react'
-import { PaneLoader } from '@skyhook-io/k8s-ui'
+import { PaneLoader } from '@skyhook-io/k8s-ui/components/ui/PaneLoader'
 import { lazyNamed } from '../utils/lazyNamed'
 import type { WorkspaceRoute, WorkspaceScreenProps } from './workspaceRoute'
 

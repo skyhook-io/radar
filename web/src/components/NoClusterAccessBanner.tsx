@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/AlertBanner'
-import { Badge, Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui'
+import { Badge } from '@skyhook-io/k8s-ui/components/ui/Badge'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { useAuthMe, useNamespaceAccess } from '../api/client'
 
 // Every read is filtered to the user's namespaces, so someone bound to none

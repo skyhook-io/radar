@@ -9,17 +9,13 @@ import { hasVulnerabilityReports } from '../../api/vulnerabilities'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { Tooltip } from '../ui/Tooltip'
-import {
-  FreshnessControl,
-  MiddleEllipsis,
-  PaneLoader,
-  StatusDot,
-  issueTitle,
-  issueFirstSeenTitle,
-  issueTimingForDisplay,
-  subjectRef,
-  type Issue,
-} from '@skyhook-io/k8s-ui'
+import { FreshnessControl } from '@skyhook-io/k8s-ui/components/ui/FreshnessControl'
+import { MiddleEllipsis } from '@skyhook-io/k8s-ui/components/ui/MiddleEllipsis'
+import { PaneLoader } from '@skyhook-io/k8s-ui/components/ui/PaneLoader'
+import { StatusDot } from '@skyhook-io/k8s-ui/components/ui/status-tone'
+import { issueTitle } from '@skyhook-io/k8s-ui/components/issues/severity'
+import { issueFirstSeenTitle, issueTimingForDisplay } from '@skyhook-io/k8s-ui/components/issues/issue-timing'
+import { subjectRef, type Issue } from '@skyhook-io/k8s-ui/components/issues/types'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
 import { AlertTriangle, CheckCircle, Loader2, Shield } from 'lucide-react'
 import { uncheckedSourceNotice, type UncheckedNotice } from '../issues/uncheckedSources'

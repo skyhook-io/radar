@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
-import { RegistryAccessModeContext, registryAccessMode } from '@skyhook-io/k8s-ui'
+import { RegistryAccessModeContext } from '@skyhook-io/k8s-ui/components/code/RegistryAccessContext'
+import { registryAccessMode } from '@skyhook-io/k8s-ui/utils/registry-access'
 import { useCapabilities, useClusterInfo } from '../api/client'
 
 /** Tells the code views which private-registry fix applies to this Radar,

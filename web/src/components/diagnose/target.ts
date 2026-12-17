@@ -1,4 +1,4 @@
-import { resourceKey } from "@skyhook-io/k8s-ui";
+import { resourceKey } from "@skyhook-io/k8s-ui/utils/resource-refs";
 import { groupQualifiesLaneId } from "@skyhook-io/k8s-ui/utils/navigation";
 
 import {

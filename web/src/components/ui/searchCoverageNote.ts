@@ -1,4 +1,4 @@
-import { englishPlural, isEnglishPlural } from '@skyhook-io/k8s-ui'
+import { englishPlural, isEnglishPlural } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { SearchCoverage } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { OmnibarNote, OmnibarNotePart } from './Omnibar'
 

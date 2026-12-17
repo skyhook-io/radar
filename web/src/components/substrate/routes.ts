@@ -1,7 +1,12 @@
 import type { RadarFeatureSupport } from '../../api/radarFeatures'
 import type { SubstratePoolRef, SubstrateRef } from '../../api/substrateWorkspace'
+import type { APIResource } from '../../types'
 
 export const SUBSTRATE_GROUP = 'ate.dev'
+
+export function substrateDiscovered(apiResources: APIResource[] | undefined): boolean {
+  return !!apiResources?.some((r) => r.group === SUBSTRATE_GROUP)
+}
 
 export const SUBSTRATE_PATH = '/substrate'
 

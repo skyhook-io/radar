@@ -1,5 +1,5 @@
 import { ArrowUpCircle } from 'lucide-react'
-import { gitOpsRouteForResource } from '@skyhook-io/k8s-ui'
+import { gitOpsRouteForResource } from '@skyhook-io/k8s-ui/utils/gitops-route'
 import type { CloudConnectSelf, VersionInfo } from '../../api/client'
 import {
   getVersionUpdateStatus,

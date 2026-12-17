@@ -1,5 +1,10 @@
-import { CNPG_KIND_BY_KEY, type CNPGWorkspaceKey } from '@skyhook-io/k8s-ui'
+import { CNPG_KIND_BY_KEY, type CNPGWorkspaceKey } from '@skyhook-io/k8s-ui/components/cnpg/kinds'
 import type { RadarFeatureSupport } from '../../api/radarFeatures'
+import type { APIResource } from '../../types'
+
+export function cnpgDiscovered(apiResources: APIResource[] | undefined): boolean {
+  return !!apiResources?.some((r) => r.group === 'postgresql.cnpg.io')
+}
 
 export type CNPGScreen = 'overview' | 'protection' | 'declarations' | 'pooling' | 'operator'
 

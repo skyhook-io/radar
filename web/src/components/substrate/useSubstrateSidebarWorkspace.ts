@@ -7,17 +7,14 @@ import { useSubstrateWorkspace } from '../../api/substrateWorkspace'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { AGENTS_SIDEBAR_CATEGORY } from '../workspace/sidebar'
 import { substrateAttentionCount, substrateScreenCounts } from './attention'
-import { SUBSTRATE_GROUP, SUBSTRATE_POOLS_PATH, SUBSTRATE_SCREENS, SUBSTRATE_WORKERPOOL_KIND, type SubstrateScreen } from './routes'
+import { SUBSTRATE_POOLS_PATH, SUBSTRATE_SCREENS, SUBSTRATE_WORKERPOOL_KIND, substrateDiscovered, type SubstrateScreen } from './routes'
+export { substrateDiscovered } from './routes'
 
 /** Substrate's heading among the Agents row's destinations, when another runtime shares the row. */
 export const SUBSTRATE_SIDEBAR_SECTION = 'Substrate'
 
 /** How often the sidebar's badge alone refreshes the workspace read. */
 export const SIDEBAR_POLL_MS = 60_000
-
-export function substrateDiscovered(apiResources: APIResource[] | undefined): boolean {
-  return !!apiResources?.some((r) => r.group === SUBSTRATE_GROUP)
-}
 
 /**
  * Agent Substrate in the sidebar's Integrations, as its part of the Agents
