@@ -106,6 +106,15 @@ func (d *ResourceDiscovery) GetGVRWithGroup(kindOrName string, group string) (sc
 	return d.ResourceDiscovery.GetGVRWithGroup(kindOrName, group)
 }
 
+// ResolveResourceForAPIVersion resolves a kind or plural name against an
+// explicit apiVersion.
+func (d *ResourceDiscovery) ResolveResourceForAPIVersion(kindOrName, apiVersion string) (APIResource, error) {
+	if d == nil || d.ResourceDiscovery == nil {
+		return APIResource{}, fmt.Errorf("resource discovery not initialized")
+	}
+	return d.ResourceDiscovery.ResolveResourceForAPIVersion(kindOrName, apiVersion)
+}
+
 // ServedGVR resolves a kind in a group to the most stable version the connected
 // cluster serves. It satisfies gitops.FluxGVRResolver. Expired discovery is
 // refreshed in the background rather than on the caller's request: a slow
@@ -202,4 +211,14 @@ func (d *ResourceDiscovery) GetKindForGVR(gvr schema.GroupVersionResource) strin
 		return ""
 	}
 	return d.ResourceDiscovery.GetKindForGVR(gvr)
+}
+
+// AllKindsConfirmedAbsent reports whether every kind in targets is absent from
+// a single lock-consistent discovery snapshot with complete coverage for those
+// groups. Nil discovery fails open (returns false).
+func (d *ResourceDiscovery) AllKindsConfirmedAbsent(targets ...schema.GroupKind) bool {
+	if d == nil || d.ResourceDiscovery == nil {
+		return false
+	}
+	return d.ResourceDiscovery.AllKindsConfirmedAbsent(targets...)
 }

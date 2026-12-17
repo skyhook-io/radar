@@ -247,6 +247,7 @@ rbac:
     awx: true               # awx.ansible.com
     calico: true            # projectcalico.org, crd.projectcalico.org (Calico policies, IPPools, HostEndpoints, Tiers)
     certManager: true       # cert-manager.io, acme.cert-manager.io
+    chaosMesh: true         # chaos-mesh.org (PodChaos, NetworkChaos, StressChaos, DNSChaos, HTTPChaos, IOChaos, TimeChaos, Schedules)
     cilium: true            # cilium.io (CiliumClusterwideNetworkPolicy etc. in topology)
     clickhouse: true        # clickhouse-keeper.altinity.com (Altinity ClickHouse Keeper installations); clickhouse.altinity.com installations, templates and operator configurations only when Secrets are granted, as they can hold plaintext user passwords
     cloudnativePg: true     # postgresql.cnpg.io, barmancloud.cnpg.io (CloudNativePG: Clusters, Poolers, Backups, ObjectStores)

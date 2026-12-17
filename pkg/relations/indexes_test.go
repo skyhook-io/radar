@@ -35,6 +35,7 @@ func TestWideReverseFamiliesDeclareIndexOrScanReason(t *testing.T) {
 		{Group: "cert-manager.io", Kind: "Issuer"}:        true,
 		{Group: "serving.knative.dev", Kind: "Revision"}:  true,
 		{Group: "postgresql.cnpg.io", Kind: "Cluster"}:    true,
+		{Group: "traefik.io", Kind: "Middleware"}:         true,
 	}
 	for _, b := range resourceid.Builtins {
 		if b.Namespaced {

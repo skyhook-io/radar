@@ -10,6 +10,10 @@ interface TraefikMiddlewareRendererProps {
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
   /** Host-fetched IngressRoute rules that use this Middleware; undefined keeps the drawer as before. */
   usedBy?: TraefikMiddlewareUsers | null
+  /** Host-read Gateway API routes running it through an ExtensionRef filter.
+   *  Undefined when the host doesn't read them; null when the read is
+   *  unfinished or failed, so the count is a lower bound. */
+  gatewayRoutes?: GatewayRouteUser[] | null
 }
 
 export interface TraefikMiddlewareUsers {
@@ -21,47 +25,54 @@ export interface TraefikMiddlewareUsers {
   partial: boolean
 }
 
-function UsedBy({ usedBy, group, onNavigate }: { usedBy: TraefikMiddlewareUsers | null; group: string; onNavigate?: TraefikMiddlewareRendererProps['onNavigate'] }) {
-  if (!usedBy) {
-    return (
-      <Section title="Used by" defaultExpanded={true}>
-        <AlertBanner variant="warning" title="Could not read which routes use this Middleware" className="mb-0" />
-      </Section>
-    )
-  }
+/** A Gateway API route whose ExtensionRef filter runs the Middleware. */
+export interface GatewayRouteUser { kind: string; namespace: string; name: string }
+
+function UsedBy({ usedBy, gatewayRoutes, group, onNavigate }: { usedBy: TraefikMiddlewareUsers | null | undefined; gatewayRoutes: GatewayRouteUser[] | null | undefined; group: string; onNavigate?: TraefikMiddlewareRendererProps['onNavigate'] }) {
   const seen = new Set<string>()
-  const routes = usedBy.routes.filter((r) => {
+  const routes = (usedBy?.routes ?? []).filter((r) => {
     const key = `${r.namespace}/${r.name}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
   })
-  const scope = usedBy.partial ? ' in namespaces you can view' : ''
-  let headline: React.ReactNode
-  if (routes.length === 0) {
+  const gateway = gatewayRoutes ?? []
+  const total = routes.length + gateway.length
+  // Either half unread (IngressRoutes loading or failed, Gateway routes not
+  // yet read) makes what is shown a lower bound, never "unused".
+  const incomplete = !usedBy || gatewayRoutes === null
+  const scope = usedBy?.partial ? ' in namespaces you can view' : ''
+  let headline: React.ReactNode = null
+  if (total === 0) {
     // With partial coverage an empty list proves nothing.
-    headline = usedBy.partial ? `No route found${scope}` : 'No IngressRoute references this Middleware directly'
+    if (usedBy && !incomplete) headline = usedBy.partial ? `No route found${scope}` : gatewayRoutes ? 'No IngressRoute or Gateway API route references this Middleware directly' : 'No IngressRoute references this Middleware directly'
   } else {
     headline = (
       <span className="inline-flex items-center gap-1">
-        Used by {routes.length} route{routes.length === 1 ? '' : 's'}{scope}
-        {usedBy.truncated && <CertaintyGlyph certainty="lower_bound" title="At least this many; the list stopped at its cap" />}
+        Used by {incomplete ? 'at least ' : ''}{total} route{total === 1 ? '' : 's'}{scope}
+        {usedBy?.truncated && <CertaintyGlyph certainty="lower_bound" title="At least this many; the list stopped at its cap" />}
       </span>
     )
   }
   return (
     <Section title="Used by" defaultExpanded={true}>
-      <div className="mb-1 text-sm text-theme-text-primary">{headline}</div>
-      {routes.length > 0 && (
+      {usedBy === null && <AlertBanner variant="warning" title="Could not read which IngressRoutes use this Middleware" className={total > 0 ? 'mb-2' : 'mb-0'} />}
+      {headline && <div className="mb-1 text-sm text-theme-text-primary">{headline}</div>}
+      {total > 0 && (
         <ul className="space-y-0.5 text-sm">
           {routes.map((r) => (
             <li key={`${r.namespace}/${r.name}`}>
               <RefLink refTo={{ kind: 'ingressroutes', group: r.group || group, namespace: r.namespace, name: r.name }} onNavigate={onNavigate}>{r.namespace}/{r.name}</RefLink>
             </li>
           ))}
+          {gateway.map((r) => (
+            <li key={`${r.kind}/${r.namespace}/${r.name}`}>
+              <RefLink refTo={{ kind: `${r.kind.toLowerCase()}s`, group: 'gateway.networking.k8s.io', namespace: r.namespace, name: r.name }} onNavigate={onNavigate}>{r.kind} {r.namespace}/{r.name}</RefLink>
+            </li>
+          ))}
         </ul>
       )}
-      <div className="mt-1 text-xs text-theme-text-tertiary">Routes that reach it through chain Middlewares, a provider-qualified name (name@provider) or an entry point's Middlewares aren't counted. A legacy traefik.containo.us route counts toward a traefik.io Middleware of the same name.</div>
+      {usedBy !== null && <div className="mt-1 text-xs text-theme-text-tertiary">Routes that reach it through chain Middlewares, a provider-qualified name (name@provider) or an entry point's Middlewares aren't counted. A legacy traefik.containo.us route counts toward a traefik.io Middleware of the same name.</div>}
     </Section>
   )
 }
@@ -131,7 +142,7 @@ function ConfigProperties({ config }: { config: Record<string, any> }) {
   )
 }
 
-export function TraefikMiddlewareRenderer({ data, onNavigate, usedBy }: TraefikMiddlewareRendererProps) {
+export function TraefikMiddlewareRenderer({ data, onNavigate, usedBy, gatewayRoutes }: TraefikMiddlewareRendererProps) {
   const spec = data.spec || {}
   const type = getMiddlewareType(data)
   const ns = data.metadata?.namespace || ''
@@ -151,7 +162,7 @@ export function TraefikMiddlewareRenderer({ data, onNavigate, usedBy }: TraefikM
 
   return (
     <>
-      {usedBy !== undefined && <UsedBy usedBy={usedBy} group={(data.apiVersion || '').split('/')[0] || 'traefik.io'} onNavigate={onNavigate} />}
+      {(usedBy !== undefined || (gatewayRoutes?.length ?? 0) > 0) && <UsedBy usedBy={usedBy} gatewayRoutes={gatewayRoutes} group={(data.apiVersion || '').split('/')[0] || 'traefik.io'} onNavigate={onNavigate} />}
       {type === 'unknown' && (
         <AlertBanner
           variant="info"

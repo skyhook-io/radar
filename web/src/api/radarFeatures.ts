@@ -43,6 +43,7 @@ export const RADAR_FEATURES = {
   searchEventContent: { label: 'Event reason and message searches', flag: 'searchEventContent', flagShippedWithEndpoint: true },
   resourceIssues: { label: 'Operational issues', minimumVersion: 'v1.8.0', flag: 'resourceIssues' },
   resourceIssueCoverage: { label: 'Resource-specific issue views', flag: 'resourceIssueCoverage', flagShippedWithEndpoint: true },
+  resourceActiveChaos: { label: 'Active Chaos Mesh context on resources', flag: 'resourceActiveChaos', flagShippedWithEndpoint: true },
   // An older Radar serves the route and ignores ?correlate=.
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },

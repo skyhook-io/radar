@@ -143,6 +143,7 @@
             "awx": { "type": "boolean" },
             "calico": { "type": "boolean" },
             "certManager": { "type": "boolean" },
+            "chaosMesh": { "type": "boolean" },
             "clickhouse": { "type": "boolean" },
             "cloudnativePg": { "type": "boolean" },
             "clusterApi": { "type": "boolean" },

@@ -512,3 +512,133 @@ describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
     expect(document.body.textContent).not.toContain('Open checkout-api in Radar Cloud')
   })
 })
+
+describe('Cloud unseen attention cue', () => {
+  let visibility: DocumentVisibilityState
+  let reducedMotion: boolean
+  const motionListeners = new Set<() => void>()
+
+  const setVisibility = (next: DocumentVisibilityState) => {
+    visibility = next
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  const setReducedMotion = (reduced: boolean) => {
+    reducedMotion = reduced
+    for (const listener of motionListeners) listener()
+  }
+
+  const dispatchAnimationEnd = (el: Element) => {
+    el.dispatchEvent(new Event('animationend', { bubbles: true }))
+    if (el.isConnected) el.dispatchEvent(new Event('webkitAnimationEnd', { bubbles: true }))
+  }
+
+  const ripples = () =>
+    document.querySelectorAll('.cloud-cue-ripple-initial, .cloud-cue-ripple-initial-delayed, .cloud-cue-ripple-reminder, .cloud-cue-ripple-reminder-delayed')
+
+  beforeEach(() => {
+    localStorage.removeItem('radar.cloudFunnel.seen')
+    visibility = 'visible'
+    reducedMotion = false
+    motionListeners.clear()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      get matches() { return reducedMotion },
+      addEventListener: (_type: string, cb: () => void) => motionListeners.add(cb),
+      removeEventListener: (_type: string, cb: () => void) => motionListeners.delete(cb),
+    })))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    motionListeners.clear()
+    localStorage.removeItem('radar.cloudFunnel.seen')
+  })
+
+  it('plays a finite initial burst, unmounts ripples on animationend, and reminds every 30s until seen', async () => {
+    vi.useFakeTimers()
+    await render()
+    // Wait for /api/capabilities to resolve under fake timers
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull()
+    expect(ripples()).toHaveLength(0)
+
+    // Initial burst triggers after delay
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-ripple-initial-delayed')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Unmounts cleanly on animationend of the delayed ring
+    await act(async () => {
+      dispatchAnimationEnd(document.querySelector('.cloud-cue-ripple-initial-delayed')!)
+    })
+    expect(ripples()).toHaveLength(0)
+    expect(document.querySelector('.cloud-cue-icon-initial')).toBeNull()
+
+    // 30s periodic reminder fires while unseen and visible
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(document.querySelector('.cloud-cue-ripple-reminder')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-ripple-reminder-delayed')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).toBeNull()
+
+    // Fallback timeout clears reminder if animationend never fires
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    expect(ripples()).toHaveLength(0)
+
+    // Opening marks seen and stops all future reminders
+    await act(async () => { (document.querySelector('[aria-label="Radar Cloud"]') as HTMLButtonElement).click() })
+    await act(async () => { closeButton().click() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(ripples()).toHaveLength(0)
+  })
+
+  it('defers the initial burst while hidden without truncating it when foregrounded late', async () => {
+    vi.useFakeTimers()
+    visibility = 'hidden'
+    await render()
+    // Foreground at 29s — previously an already-armed 30s interval would truncate the burst at 30s
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_000) })
+    expect(ripples()).toHaveLength(0)
+
+    await act(async () => { setVisibility('visible') })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Still in initial burst 1.5s later (not overwritten by a reminder)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+    expect(document.querySelector('.cloud-cue-icon-initial')).not.toBeNull()
+
+    // Hiding the tab mid-burst immediately unmounts ripples
+    await act(async () => { setVisibility('hidden') })
+    expect(ripples()).toHaveLength(0)
+
+    // Periodic reminder does not fire while hidden
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000) })
+    expect(ripples()).toHaveLength(0)
+  })
+
+  it('suppresses animation when prefers-reduced-motion is enabled and reacts to runtime toggles', async () => {
+    vi.useFakeTimers()
+    reducedMotion = true
+    await render()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull()
+
+    // Check inside the initial burst window and the 30s reminder window
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(ripples()).toHaveLength(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(ripples()).toHaveLength(0)
+
+    // Turning reduced motion off at runtime activates the initial burst
+    await act(async () => { setReducedMotion(false) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(document.querySelector('.cloud-cue-ripple-initial')).not.toBeNull()
+
+    // Turning reduced motion back on mid-burst immediately clears it
+    await act(async () => { setReducedMotion(true) })
+    expect(ripples()).toHaveLength(0)
+  })
+})

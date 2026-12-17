@@ -12,7 +12,7 @@ import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
-import { getArgoApplicationStatus, getRolloutStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
+import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
@@ -43,7 +43,7 @@ import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
-import { getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
+import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
 
 const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
 const levelTone = (level: string): CardTone =>
@@ -218,7 +218,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
             <span className="truncate">{objects > Math.min(LANES, lanes.length) ? `Newest ${Math.min(LANES, lanes.length)} of the ${formatCount(objects)} objects that changed` : ''}</span>
             <span className="flex items-center justify-between gap-2">
               <span className="whitespace-nowrap">{SPAN_LABEL[span]}</span>
-              <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
+              <span className="inline-flex shrink-0 items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />now</span>
             </span>
           </div>
         </>

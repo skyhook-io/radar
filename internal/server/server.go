@@ -841,6 +841,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// fan-out for cross-cluster issues.
 			r.Get("/issues", s.handleIssues)
 			r.Get("/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
+			r.Get("/issues/resource/{kind}/{namespace}/{name}/chaos", s.handleResourceActiveChaos)
 			r.Get("/issues/recent-changes", s.handleIssueRecentChanges)
 			r.Get("/settings/audit", s.handleGetAuditSettings)
 			r.Put("/settings/audit", s.handlePutAuditSettings)
@@ -1669,6 +1670,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		KagentWorkspace:              true,
 		ResourceIssues:               true,
 		ResourceIssueCoverage:        true,
+		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
 		PodEnvironment:               true,
@@ -4832,11 +4834,16 @@ func (s *Server) handleApplyResource(w http.ResponseWriter, r *http.Request) {
 				s.writeApplyResourceError(w, http.StatusNotFound, errMsg, results, i, len(docs))
 				return
 			}
-			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+				s.writeApplyResourceError(w, http.StatusServiceUnavailable, errMsg, results, i, len(docs))
+				return
+			}
+			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
 				s.writeApplyResourceError(w, http.StatusUnprocessableEntity, errMsg, results, i, len(docs))
 				return
 			}
-			if strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
+			if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) ||
+				strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
 				s.writeApplyResourceError(w, http.StatusBadRequest, errMsg, results, i, len(docs))
 				return
 			}
@@ -4906,6 +4913,18 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 		}
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+			s.writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) {
+			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
