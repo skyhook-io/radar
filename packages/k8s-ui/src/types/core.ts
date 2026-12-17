@@ -1103,6 +1103,17 @@ export interface HPAMetricSummary {
   current?: string
   target?: string
   status: string
+  /** Resource metrics: the target beside the scale target's pod requests and limits. Absent from older Radar. */
+  sizing?: HPAMetricSizing
+}
+
+/** Empty request or limit means a container leaves it unset, so the pod sum is unknown. */
+export interface HPAMetricSizing {
+  request?: string
+  limit?: string
+  targetPerPod?: string
+  requestMultiple?: number
+  aboveLimit?: boolean
 }
 
 /** Current findings from one bounded local inventory, independent of parent health.

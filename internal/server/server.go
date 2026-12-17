@@ -3166,12 +3166,48 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
+func hpaDiagnosisFor(cache *k8s.ResourceCache, resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
 		return nil
 	}
-	return hpadiag.Analyze(hpa)
+	d := hpadiag.Analyze(hpa)
+	hpadiag.ApplyPodTemplate(d, hpa, hpaTargetPodSpec(cache, hpa))
+	return d
+}
+
+// hpaTargetPodSpec is the pod template of the HPA's scale target, read from
+// the cache in the HPA's own namespace, which the caller was admitted to.
+// Nil for other kinds, or when the target isn't cached.
+func hpaTargetPodSpec(cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) *corev1.PodSpec {
+	if cache == nil {
+		return nil
+	}
+	ref, ns := hpa.Spec.ScaleTargetRef, hpa.Namespace
+	if group := resourceid.GroupFromAPIVersion(ref.APIVersion); group != "apps" {
+		return nil
+	}
+	switch ref.Kind {
+	case "Deployment":
+		if l := cache.Deployments(); l != nil {
+			if o, err := l.Deployments(ns).Get(ref.Name); err == nil {
+				return &o.Spec.Template.Spec
+			}
+		}
+	case "StatefulSet":
+		if l := cache.StatefulSets(); l != nil {
+			if o, err := l.StatefulSets(ns).Get(ref.Name); err == nil {
+				return &o.Spec.Template.Spec
+			}
+		}
+	case "ReplicaSet":
+		if l := cache.ReplicaSets(); l != nil {
+			if o, err := l.ReplicaSets(ns).Get(ref.Name); err == nil {
+				return &o.Spec.Template.Spec
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
@@ -3327,7 +3363,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
-			read.HPADiagnosis = hpaDiagnosisFor(resource)
+			read.HPADiagnosis = hpaDiagnosisFor(cache, resource)
 		}
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
@@ -3575,7 +3611,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
-		HPADiagnosis:    hpaDiagnosisFor(resource),
+		HPADiagnosis:    hpaDiagnosisFor(cache, resource),
 	}
 
 	if secret, ok := resource.(*corev1.Secret); ok {
