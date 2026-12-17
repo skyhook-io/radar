@@ -20,6 +20,9 @@ type secretPattern struct {
 	// keyValue marks keyValueSecretPattern: a value that names where the
 	// credential comes from (an env var name, a file path) stays.
 	keyValue bool
+	// value, when set, must match the whole value or the match is left
+	// as it is.
+	value *regexp.Regexp
 }
 
 func newSecretPattern(expr string, literals ...string) secretPattern {
@@ -56,7 +59,7 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`(?:\b|\\[nrt])(AIza[0-9A-Za-z_-]{35})`, "AIza"),                                                                     // Google API keys
 	newSecretPattern(`(?:\b|\\[nrt])(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."),                                                   // SendGrid API keys
 	newSecretPattern(`(?:\b|\\[nrt])(npm_[A-Za-z0-9]{36})`, "npm_"),                                                                       // npm access tokens
-	newFoldSecretPattern(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([A-Za-z0-9+/]{20,}={0,2})(?:$|[;&,"'\s}\]\\\x60])`, "accountkey=", "sharedaccesskey="), // Azure connection-string keys
+	azureAccountKeyPattern, // Azure connection-string keys
 	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                               // AWS access key IDs
 	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                    // Bearer tokens
 	newSecretPattern(`(?:\b|\\[nrt])(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                    // Slack tokens
@@ -79,6 +82,16 @@ var highConfidenceSecretPatterns = []secretPattern{
 var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`,
 	"PASS", "PWD", "SECRET", "TOKEN", "KEY")
 
+// azureAccountKeyPattern matches Azure connection-string keys
+// (AccountKey=…;, SharedAccessKey=…;). The value runs to the next
+// delimiter and must be base64 as a whole, so the front of a file path
+// (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
+var azureAccountKeyPattern = secretPattern{
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([^\s;&,"'}\])>\\\x60]{20,})`),
+	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
+	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
+}
+
 // keyValueSecretPattern matches key=value credentials in any case, for a
 // fixed list of credential names: SECRET_KEY=, secret_access_key=,
 // ?api_key=, client_secret=, session_token=, accessToken=, --token=, and
@@ -99,7 +112,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt])(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt])(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s&"',;}\]\\\x60={\[$][^\s&"',;}\]\\\x60]{7,})`),
+		`)([^\s&|"',;}\]\\\x60={\[$][^\s&|"',;}\]\\\x60]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -248,6 +261,15 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				// Booleans are settings (allowEmptyPassword=false), not values.
 				v := match[loc[2*n]:loc[2*n+1]]
 				end := loc[2*n+1]
+				if p.value != nil {
+					// A sentence may end right after the value.
+					if strings.HasSuffix(v, ".") {
+						v, end = v[:len(v)-1], end-1
+					}
+					if !p.value.MatchString(v) {
+						return match
+					}
+				}
 				short := false
 				if p.keyValue {
 					var closed bool
@@ -269,16 +291,19 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	return result
 }
 
-// trimProsePunctuation drops up to two characters that end the sentence or
+// trimProsePunctuation drops up to two marks that end the sentence or
 // the bracket around a key=value value rather than belonging to it:
 // "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
-// "token=abcd1234." A ')' or '>' stays when the value opened it. closed
-// reports whether a bracket was dropped.
+// "**token=expired**", "token=abcd1234." A ')', '>' or '*' stays when the
+// value opened it. closed reports whether a bracket was dropped.
 func trimProsePunctuation(v string) (trimmed string, closed bool) {
 	for i := 0; i < 2 && v != ""; i++ {
 		switch {
 		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, ":"):
 			v = v[:len(v)-1]
+		case strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2:
+			v = v[:len(v)-2]
+			closed = true
 		case strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
 			strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
 			v = v[:len(v)-1]
@@ -340,7 +365,7 @@ func RedactProse(text string) string {
 	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
 }
 
-var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), keyValueSecretPattern, envSecretAssignmentPattern)
+var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern, keyValueSecretPattern)
 
 func isBase64Char(c byte) bool {
 	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '='

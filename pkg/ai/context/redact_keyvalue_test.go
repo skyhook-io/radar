@@ -23,6 +23,9 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"GET /api?api_key=gH5kY2L.&mode=json HTTP/1.1":                                         "GET /api?api_key=[REDACTED].&mode=json HTTP/1.1",
 		"See [logs](https://h/?sig=AbCdEf0123456789).":                                         "See [logs](https://h/?sig=[REDACTED]).",
 		"auth failed: token=expired.":                                                          "auth failed: token=[REDACTED].",
+		"token=none|DB_PASS=\"b9Y2Kx4v\"|status=401":                                           "token=none|DB_PASS=[REDACTED]|status=401",
+		"auth|session_token=abcd1234efgh|user=bob":                                             "auth|session_token=[REDACTED]|user=bob",
+		"Use **token=abcd1234efgh**.":                                                          "Use **token=[REDACTED]**.",
 		"secret_key=/run/secrets/AbCdEfGhIjKlMn0123456789+xyz":                                 "secret_key=[REDACTED]",
 		"vault login -token=abcd1234efgh":                                                      "vault login -token=[REDACTED]",
 		"session_token=v1:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl":               "session_token=v1:[REDACTED]",
@@ -66,6 +69,10 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + strings.Repeat("Ab1+", 10) + "==;EndpointSuffix=core.windows.net":   "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
 		`{"conn":"Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=app;SharedAccessKey=` + strings.Repeat("Ab1+", 11) + `="}`: `{"conn":"Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=app;SharedAccessKey=[REDACTED]"}`,
 		"AccountKey=" + strings.Repeat("Ab1+", 10) + "==":                                                                                "AccountKey=[REDACTED]",
+		`{"msg":"AccountKey=` + strings.Repeat("Ab1+", 6) + `Ab==\nSharedAccessKey=` + strings.Repeat("Cd2+", 6) + `Cd=="}`:              `{"msg":"AccountKey=[REDACTED]\nSharedAccessKey=[REDACTED]"}`,
+		"auth failed (SharedAccessKey=" + strings.Repeat("Ab1+", 10) + "Ab1=)":                                                           "auth failed (SharedAccessKey=[REDACTED])",
+		"Rotate AccountKey=" + strings.Repeat("Ab1+", 10) + "Ab1=.":                                                                      "Rotate AccountKey=[REDACTED].",
+		"token=none:DB_PASS=\"b9Y2Kx4v\" status=401":                                                                                     "token=none:DB_PASS=[REDACTED] status=401",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -77,7 +84,7 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 	for _, in := range []string{
 		// Settings and short placeholders.
-		"token=none", "api_key=null", "token=abc1234", "auth failed (token=expired)", "auth failed (api_key=missing)", "auth failed (token=expired).", `{"msg":"x","detail":"auth failed (token=expired).","status":401}`, "<token=invalid>", "--set k8s.sa-token=abcdefgh123", "enableSecretKey=true",
+		"token=none", "api_key=null", "token=abc1234", "auth failed (token=expired)", "auth failed (api_key=missing)", "auth failed (token=expired).", "Set **token=expired**.", "token=none|status=401|path=/auth", `{"msg":"x","detail":"auth failed (token=expired).","status":401}`, "<token=invalid>", "--set k8s.sa-token=abcdefgh123", "enableSecretKey=true",
 		// Where the credential comes from.
 		"api_key=STRIPE_API_KEY_VAR", "api_key=${STRIPE_API_KEY}", "api_key=$STRIPE_API_KEY",
 		"secret_key=$(STRIPE_SECRET_KEY)", "Pass `--token=$SERVICE_TOKEN` to kubectl.",
