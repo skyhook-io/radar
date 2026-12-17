@@ -369,6 +369,34 @@ func (d *ResourceDiscovery) GroupHadPartialDiscovery(group string) bool {
 	return d.failedGroup[group]
 }
 
+// AllKindsConfirmedAbsent reports whether every kind in targets is absent from
+// a single lock-consistent discovery snapshot whose coverage is complete for
+// every target's API group. It never triggers a refresh and returns false
+// whenever discovery is unavailable, the last refresh failed, any target is
+// served, or discovery coverage for any target's group is incomplete.
+func (d *ResourceDiscovery) AllKindsConfirmedAbsent(targets ...schema.GroupKind) bool {
+	if d == nil || len(targets) == 0 {
+		return false
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.refreshFailed {
+		return false
+	}
+	unknownGroupFailure := !d.complete && len(d.failedGroup) == 0
+	for _, target := range targets {
+		for _, res := range d.resources {
+			if res.Group == target.Group && strings.EqualFold(res.Kind, target.Kind) {
+				return false
+			}
+		}
+		if unknownGroupFailure || d.failedGroup[target.Group] {
+			return false
+		}
+	}
+	return true
+}
+
 // AddAPIResource registers a resource that was proven accessible without
 // server discovery returning it, such as under restricted discovery RBAC.
 func (d *ResourceDiscovery) AddAPIResource(resource APIResource) {

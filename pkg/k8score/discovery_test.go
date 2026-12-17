@@ -619,3 +619,99 @@ func TestResolveResourceForAPIVersionRefreshesOnMissAndHandlesIncompleteDiscover
 		}
 	})
 }
+
+func TestAllKindsConfirmedAbsent(t *testing.T) {
+	rolloutGK := schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"}
+	appGK := schema.GroupKind{Group: "argoproj.io", Kind: "Application"}
+	ksGK := schema.GroupKind{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization"}
+
+	var nilDisc *ResourceDiscovery
+	if nilDisc.AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("nil discovery must fail open")
+	}
+	if (&ResourceDiscovery{}).AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("zero-value incomplete discovery must fail open")
+	}
+
+	completeDisc, err := NewResourceDiscovery(&snapshotDiscovery{resources: []*metav1.APIResourceList{
+		{GroupVersion: "argoproj.io/v1alpha1", APIResources: []metav1.APIResource{{Name: "rollouts", Kind: "Rollout", Namespaced: true}}},
+		{GroupVersion: "other.io/v1", APIResources: []metav1.APIResource{{Name: "applications", Kind: "Application", Namespaced: true}}},
+	}})
+	if err != nil {
+		t.Fatalf("NewResourceDiscovery: %v", err)
+	}
+	if completeDisc.AllKindsConfirmedAbsent() {
+		t.Fatal("empty targets must return false")
+	}
+	if completeDisc.AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("served kind must not be reported absent")
+	}
+	if completeDisc.AllKindsConfirmedAbsent(appGK, rolloutGK) {
+		t.Fatal("multi-target with one served kind must not be reported absent")
+	}
+	if !completeDisc.AllKindsConfirmedAbsent(appGK, ksGK) {
+		t.Fatal("absent targets in complete discovery (even with other.io/Application) must be confirmed absent")
+	}
+
+	// A more stable resource whose plural Name collides with another resource's
+	// Kind in the same group must not hide the served Kind.
+	aliasDisc, err := NewResourceDiscovery(&snapshotDiscovery{resources: []*metav1.APIResourceList{
+		{GroupVersion: "example.io/v1", APIResources: []metav1.APIResource{{Name: "widget", Kind: "Other", Namespaced: true}}},
+		{GroupVersion: "example.io/v1alpha1", APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true}}},
+	}})
+	if err != nil {
+		t.Fatalf("NewResourceDiscovery(alias): %v", err)
+	}
+	if aliasDisc.AllKindsConfirmedAbsent(schema.GroupKind{Group: "example.io", Kind: "Widget"}) {
+		t.Fatal("plural-name alias in same group must not hide served Kind")
+	}
+
+	// Partial discovery naming argoproj.io fails open for argoproj.io, still confirms Flux absent.
+	partialClient := &snapshotDiscovery{
+		resources: []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true}}}},
+		err: &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+			{Group: "argoproj.io", Version: "v1alpha1"}: errors.New("timeout"),
+		}},
+	}
+	partialDisc, err := NewResourceDiscovery(partialClient)
+	if err != nil {
+		t.Fatalf("NewResourceDiscovery(partial): %v", err)
+	}
+	if partialDisc.AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("failed group must fail open")
+	}
+	if partialDisc.AllKindsConfirmedAbsent(appGK, ksGK) {
+		t.Fatal("multi-target touching a failed group must fail open")
+	}
+	if !partialDisc.AllKindsConfirmedAbsent(ksGK) {
+		t.Fatal("unaffected group in named partial failure should be confirmed absent")
+	}
+
+	// Generic error with usable rows (incomplete with empty failedGroup) must fail open.
+	genericPartial, err := NewResourceDiscovery(&snapshotDiscovery{
+		resources: []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true}}}},
+		err:       errors.New("partial generic error"),
+	})
+	if err != nil {
+		t.Fatalf("NewResourceDiscovery(generic): %v", err)
+	}
+	if genericPartial.AllKindsConfirmedAbsent(ksGK) {
+		t.Fatal("incomplete discovery without named failed groups must fail open")
+	}
+
+	// Subsequent total refresh failure invalidates confirmation even when prior snapshot had rows.
+	client := &snapshotDiscovery{resources: []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Kind: "Pod", Namespaced: true}}}}}
+	staleDisc, err := NewResourceDiscovery(client)
+	if err != nil {
+		t.Fatalf("NewResourceDiscovery(stale): %v", err)
+	}
+	if !staleDisc.AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("expected initial complete discovery to confirm absent")
+	}
+	client.resources = nil
+	client.err = errors.New("apiserver down")
+	_ = staleDisc.Refresh()
+	if staleDisc.AllKindsConfirmedAbsent(rolloutGK) {
+		t.Fatal("failed refresh must fail open")
+	}
+}
