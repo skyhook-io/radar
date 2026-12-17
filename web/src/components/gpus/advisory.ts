@@ -60,9 +60,8 @@ function notJudgedReasons(byReason: Record<string, number>): { label: string; co
 }
 
 /**
- * Every not-judged reason the caller's GPUs carry: from the class split, from
- * the response's own counts when the caller cannot list Nodes, or from
- * validation rows otherwise.
+ * Every not-judged reason the caller's GPUs carry: from the class split, or
+ * from the response's own counts when the caller cannot list Nodes.
  */
 function reasonCounts(advisory: GPUAdvisoriesResponse): Record<string, number> {
   const out: Record<string, number> = {}
@@ -72,27 +71,42 @@ function reasonCounts(advisory: GPUAdvisoriesResponse): Record<string, number> {
     }
     return out
   }
-  if (advisory.notJudgedByReason) return advisory.notJudgedByReason
-  for (const row of advisory.rows) {
-    for (const gpu of row.gpus) {
-      if (!gpu.fire && gpu.reason) out[gpu.reason] = (out[gpu.reason] ?? 0) + 1
-    }
-  }
-  return out
+  return advisory.notJudgedByReason ?? out
 }
 
-export function advisorySetupHints(advisory: GPUAdvisoriesResponse): { podUID: boolean; noDCGM: boolean } {
+const NON_DCGM_REASONS = new Set(['no_dcgm_series', 'not_evaluated', 'terminating', 'prometheus_unavailable', 'pod_cache_scoped'])
+
+function hasAnyDCGMTelemetry(advisory: GPUAdvisoriesResponse, counts: Record<string, number>): boolean {
+  if (advisory.coverage.judged > 0 || advisory.computeQuietGpus > 0) return true
+  return Object.entries(counts).some(([reason, count]) => count > 0 && !NON_DCGM_REASONS.has(reason))
+}
+
+/** True when Prometheus is reachable and every reported GPU lacks DCGM Exporter metrics (exporter not installed). */
+export function advisoryAllMissingDCGM(advisory: GPUAdvisoriesResponse): boolean {
+  if (advisory.status !== 'available') return false
   const counts = reasonCounts(advisory)
-  return { podUID: (counts.no_pod_uid ?? 0) > 0, noDCGM: (counts.no_dcgm_series ?? 0) > 0 }
+  return (counts.no_dcgm_series ?? 0) > 0 && !hasAnyDCGMTelemetry(advisory, counts)
 }
 
 /**
- * What the Efficiency group under Needs attention shows: nothing when the
- * caller has no GPU the advisory could judge and nothing to fix (or while no
- * response is available); otherwise why it cannot judge (Radar watches some
- * namespaces, no Prometheus), last-known retained findings, or current findings.
+ * Actionable DCGM configuration hints for Needs attention:
+ * - podUID: DCGM Exporter is sending GPU metrics without --kubernetes-enable-pod-uid.
+ * - noDCGM: partial coverage only (some GPUs report DCGM, others don't — broken DaemonSet).
+ *   Zero DCGM across all GPUs is shown quietly on the Allocation card instead.
  */
-export type EfficiencyLane = 'hidden' | 'scoped' | 'unconnected' | 'lastKnown' | 'shown'
+export function advisorySetupHints(advisory: GPUAdvisoriesResponse): { podUID: boolean; noDCGM: boolean } {
+  const counts = reasonCounts(advisory)
+  const podUID = (counts.no_pod_uid ?? 0) > 0
+  const noDCGM = (counts.no_dcgm_series ?? 0) > 0 && hasAnyDCGMTelemetry(advisory, counts)
+  return { podUID, noDCGM }
+}
+
+/**
+ * What the Efficiency group under Needs attention shows: hidden unless there
+ * are firing compute-quiet workloads (current or retained last-known) or an
+ * actionable DCGM misconfiguration (missing pod_uid or partial DCGM coverage).
+ */
+export type EfficiencyLane = 'hidden' | 'lastKnown' | 'shown'
 
 /**
  * While Prometheus is unreachable or counted judgments are retained from a
@@ -115,14 +129,12 @@ export function advisoryLastKnownNote(advisory: GPUAdvisoriesResponse, now = Dat
 
 export function efficiencyLane(advisory: GPUAdvisoriesResponse | undefined): EfficiencyLane {
   if (!advisory) return 'hidden'
+  if (advisory.status === 'pod_cache_scoped') return 'hidden'
+  const hasFindings = advisory.computeQuietGpus > 0 || advisory.rows.some((r) => r.computeQuietGpus > 0)
+  if (hasFindings && advisoryLastKnownNote(advisory)) return 'lastKnown'
+  if (advisory.status === 'prometheus_unavailable') return 'hidden'
   const hints = advisorySetupHints(advisory)
-  // Without Node access the server cannot count exclusive GPUs, so whether
-  // there are any is unknown rather than none.
-  const hasGPUs = (advisory.coverage.total ?? 0) > 0 || advisory.classSplit === 'needs_node_access'
-  if (advisory.status === 'pod_cache_scoped') return hasGPUs ? 'scoped' : 'hidden'
-  if (advisoryLastKnownNote(advisory)) return 'lastKnown'
-  if (advisory.status === 'prometheus_unavailable') return hasGPUs ? 'unconnected' : 'hidden'
-  return advisory.rows.length > 0 || hints.podUID || hints.noDCGM || hasGPUs ? 'shown' : 'hidden'
+  return hasFindings || hints.podUID || hints.noDCGM ? 'shown' : 'hidden'
 }
 
 export function formatClassSplit(split: GPUAdvisoryClassSplit): string {

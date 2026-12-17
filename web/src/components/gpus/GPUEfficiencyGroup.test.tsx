@@ -57,12 +57,19 @@ describe('GPUEfficiencyGroup', () => {
     expect(t).toContain('--kubernetes-enable-pod-uid')
   })
 
-  it('names missing DCGM Exporter metrics with the existing title', () => {
+  it('names missing DCGM Exporter metrics when DCGM coverage is partial', () => {
     const t = text(render(advisoryFixture({
-      computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 0, total: 2 },
-      classes: [{ classId: CLASS, requested: 2, active: 0, computeQuiet: 0, notJudged: 2, notJudgedByReason: { no_dcgm_series: 2 }, lowerBound: false }],
+      computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 1, total: 3 },
+      classes: [{ classId: CLASS, requested: 3, active: 1, computeQuiet: 0, notJudged: 2, notJudgedByReason: { no_dcgm_series: 2 }, lowerBound: false }],
     })))
     expect(t).toContain('GPU activity not found: no DCGM Exporter metrics')
+  })
+
+  it('stays hidden in Needs attention when zero GPUs report DCGM (exporter not installed)', () => {
+    expect(render(advisoryFixture({
+      computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 0, total: 2 },
+      classes: [{ classId: CLASS, requested: 2, active: 0, computeQuiet: 0, notJudged: 2, notJudgedByReason: { no_dcgm_series: 2 }, lowerBound: false }],
+    }))).toBe('')
   })
 
   it('shows setup hints to a caller without Node access from the response-wide reason counts', () => {
@@ -89,31 +96,33 @@ describe('GPUEfficiencyGroup', () => {
     expect(text(render(base))).toContain('Judged 3 of 7 GPUs')
   })
 
-  it('says why a namespace-scoped Radar cannot judge any GPU', () => {
-    const t = text(render(advisoryFixture({
+  it('stays hidden in Needs attention when Radar is namespace-scoped or Prometheus is unreachable without findings', () => {
+    expect(render(advisoryFixture({
       status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 0, total: 2 },
       classes: [{ classId: CLASS, requested: 2, active: 0, computeQuiet: 0, notJudged: 2, notJudgedByReason: { pod_cache_scoped: 2 }, lowerBound: false }],
-    })))
-    expect(t).toContain('Radar watches Pods in some namespaces only')
-    expect(t).not.toContain('Judged')
+    }))).toBe('')
+    expect(render(advisoryFixture({
+      status: 'prometheus_unavailable', computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 0, total: 2 },
+      classes: [{ classId: CLASS, requested: 2, active: 0, computeQuiet: 0, notJudged: 2, notJudgedByReason: { prometheus_unavailable: 2 }, lowerBound: false }],
+    }))).toBe('')
   })
 
-  it('lists why judged GPUs did not fire in validation mode', () => {
-    const quiet: GPUAdvisoryRow = {
+  it('stays hidden in Needs attention when all judged GPUs are active (even during a Prometheus blip)', () => {
+    expect(render(advisoryFixture({
+      computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 8, total: 8 },
+    }))).toBe('')
+    expect(render(advisoryFixture({
+      status: 'prometheus_unavailable', computeQuietGpus: 0, rows: [], rowsTotal: 0,
+      coverage: { judged: 8, total: 8, oldestEvaluatedAt: Math.floor(Date.now() / 1000) - 600 },
+    }))).toBe('')
+  })
+
+  it('ignores non-firing rows from older servers in Needs attention', () => {
+    const nonFiring: GPUAdvisoryRow = {
       workloadId: '/Pod/ml/server-0', workload: { kind: 'Pod', namespace: 'ml', name: 'server-0' }, computeQuietGpus: 0,
       gpus: [{ ...firingGPU('server-0', 'GPU-c'), fire: false, reason: 'serving' }],
     }
-    const t = text(render(advisoryFixture({ mode: 'validation', rows: [trainerRow, quiet], rowsTotal: 2 })))
-    expect(t).toContain('Validation')
-    expect(t).toContain('server-0')
-    expect(t).toContain('not judged: inference server')
-    expect(t).not.toContain('not compute-quiet')
-  })
-
-  it('reassures the operator when GPUs were judged and none are compute-quiet', () => {
-    const t = text(render(advisoryFixture({ computeQuietGpus: 0, rows: [], rowsTotal: 0, coverage: { judged: 8, total: 8 } })))
-    expect(t).toContain('No GPUs compute-quiet for 24h.')
-    expect(t).toContain('Judged 8 of 8 GPUs')
+    expect(render(advisoryFixture({ computeQuietGpus: 0, rows: [nonFiring], rowsTotal: 1 }))).toBe('')
   })
 
   it('separates the facts on a row', () => {
@@ -163,21 +172,19 @@ it('keeps the namespace filter and an open investigation when a row opens Metric
 })
 
 describe('efficiencyLane', () => {
-  it('hides when the caller has no GPU to judge and nothing to fix', () => {
+  it('hides when nothing fires and no actionable DCGM misconfiguration exists', () => {
     expect(efficiencyLane(advisoryFixture({ rows: [], rowsTotal: 0, computeQuietGpus: 0, coverage: { judged: 0, total: 0 }, classes: [] }))).toBe('hidden')
-    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], coverage: { judged: 0, total: 0 }, classes: [] }))).toBe('hidden')
-  })
-
-  it('keeps the unavailable states for a caller without Node access', () => {
+    expect(efficiencyLane(advisoryFixture({ rows: [], rowsTotal: 0, computeQuietGpus: 0, coverage: { judged: 8, total: 8 } }))).toBe('hidden')
+    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], computeQuietGpus: 0, coverage: { judged: 0, total: 7 } }))).toBe('hidden')
+    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], computeQuietGpus: 0, coverage: { judged: 8, total: 8 } }))).toBe('hidden')
+    expect(efficiencyLane(advisoryFixture({ status: 'pod_cache_scoped', rows: [], computeQuietGpus: 0 }))).toBe('hidden')
     const noNodes = { classSplit: 'needs_node_access', classes: [], rows: [], computeQuietGpus: 0, coverage: { judged: 0, total: null } }
-    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'prometheus_unavailable' }))).toBe('unconnected')
-    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'pod_cache_scoped' }))).toBe('scoped')
+    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'prometheus_unavailable' }))).toBe('hidden')
+    expect(efficiencyLane(advisoryFixture({ ...noNodes, status: 'pod_cache_scoped' }))).toBe('hidden')
   })
 
-  it('names each state', () => {
+  it('names each visible state', () => {
     expect(efficiencyLane(advisoryFixture())).toBe('shown')
-    expect(efficiencyLane(advisoryFixture({ status: 'pod_cache_scoped', rows: [] }))).toBe('scoped')
-    expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable', rows: [], coverage: { judged: 0, total: 7 } }))).toBe('unconnected')
     expect(efficiencyLane(advisoryFixture({ status: 'prometheus_unavailable' }))).toBe('lastKnown')
     // No Node access: no denominator, but firing rows still show.
     expect(efficiencyLane(advisoryFixture({ classSplit: 'needs_node_access', classes: [], coverage: { judged: 2, total: null } }))).toBe('shown')

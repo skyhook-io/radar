@@ -547,7 +547,6 @@ export interface GPUAdvisoriesResponse {
   /** RFC3339 response construction time. */
   generatedAt: string
   status: 'available' | 'pod_cache_scoped' | 'prometheus_unavailable' | string
-  mode: 'on' | 'validation' | string
   windowSeconds: number
   thresholdPercent: number
   refreshIntervalSeconds: number
@@ -580,9 +579,8 @@ export function useGPUAdvisoriesOn(): boolean {
   return !gpusDisabled && capabilities?.gpuAdvisory === true && support === 'supported'
 }
 
-// The fleet advisory: read only while this Radar's operator turned the
-// advisory on and the Radar serves the fleet route. It is read across every
-// namespace the caller can see, like Needs attention and the class ledger.
+// The fleet advisory: read across every namespace the caller can see, like
+// Needs attention and the class ledger.
 // current is withheld after a failed refresh, and while the query is
 // disabled (React Query keeps its last data): the server expires old
 // decisions, and a kept answer would show them past that.

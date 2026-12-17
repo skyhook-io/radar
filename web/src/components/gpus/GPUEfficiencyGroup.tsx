@@ -46,8 +46,9 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
   const hints = advisorySetupHints(advisory)
   const lastKnown = advisoryLastKnownNote(advisory)
   const lb = advisory.lowerBound ? '≥' : ''
-  const preview = advisory.rows.slice(0, PREVIEW_ROWS)
-  const extra = advisory.rows.slice(PREVIEW_ROWS)
+  const firingRows = advisory.rows.filter((r) => r.computeQuietGpus > 0)
+  const preview = firingRows.slice(0, PREVIEW_ROWS)
+  const extra = firingRows.slice(PREVIEW_ROWS)
 
   const renderRow = (row: GPUAdvisoryRow) => {
     const firing = row.gpus.filter((g) => g.fire)
@@ -108,9 +109,6 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
               {advisory.computeQuietGpus}
             </Badge>
           )}
-          {advisory.mode === 'validation' && (
-            <Badge severity="neutral" size="sm">Validation</Badge>
-          )}
         </div>
         <Tooltip content={rule}>
           <span tabIndex={0} role="note" aria-label={rule} className="inline-flex cursor-help items-center gap-1 text-[11px] text-theme-text-tertiary hover:text-theme-text-secondary">
@@ -120,91 +118,74 @@ export function GPUEfficiencyGroup({ advisory }: { advisory: GPUAdvisoriesRespon
         </Tooltip>
       </div>
 
-      {lane === 'scoped' ? (
-        <p className="px-4 pb-3 text-xs text-theme-text-tertiary">
-          Radar watches Pods in some namespaces only, so it cannot prove a GPU is unshared. GPU activity is not judged.
+      {lastKnown && (
+        <p data-advisory-last-known className="px-4 pb-2 text-xs text-theme-text-tertiary">
+          {lastKnown}
         </p>
-      ) : lane === 'unconnected' ? (
-        <p className="px-4 pb-3 text-xs text-theme-text-tertiary">
-          {STATE_TITLES.prometheus_unavailable}. GPU activity is not judged.
-        </p>
-      ) : (
-        <>
-          {lastKnown && (
-            <p data-advisory-last-known className="px-4 pb-2 text-xs text-theme-text-tertiary">
-              {lastKnown}
-            </p>
-          )}
-          {(hints.podUID || hints.noDCGM) && (
-            <div className="space-y-2 px-4 pb-2">
-              {hints.noDCGM && (
-                <p role="note" className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs font-medium text-theme-text-primary">
-                  {STATE_TITLES.no_dcgm_series}
-                </p>
-              )}
-              {hints.podUID && <PodUIDSetupHint />}
-            </div>
-          )}
-          {preview.length === 0 && advisory.coverage.judged > 0 && advisory.computeQuietGpus === 0 && !hints.podUID && !hints.noDCGM && (
-            <p className="px-4 pb-1 text-xs text-theme-text-secondary">
-              No GPUs compute-quiet for {window}.
-            </p>
-          )}
-          {preview.length > 0 && (
-            <div className="divide-y divide-theme-border-subtle/60">
-              {preview.map(renderRow)}
-              {extra.length > 0 && (
-                <>
-                  <div className="px-4 py-2">
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      aria-controls="gpu-efficiency-more"
-                      onClick={() => setExpanded((v) => !v)}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
-                    >
-                      <CollapseChevron open={expanded} className="h-3.5 w-3.5" />
-                      <span>
-                        {expanded
-                          ? `Show top ${PREVIEW_ROWS}`
-                          : advisory.rowsTotal > advisory.rows.length
-                            ? `Show top ${advisory.rows.length} of ${advisory.rowsTotal.toLocaleString()} workloads`
-                            : `Show all ${advisory.rows.length} workloads`}
-                      </span>
-                    </button>
-                  </div>
-                  <Collapse open={expanded} id="gpu-efficiency-more" mountLazily>
-                    <div className="divide-y divide-theme-border-subtle/60">{extra.map(renderRow)}</div>
-                  </Collapse>
-                </>
-              )}
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-4 py-2 text-[11px] tabular-nums text-theme-text-tertiary">
-            {advisory.coverage.total != null ? (
-              <span>
-                Judged {lb}
-                {advisory.coverage.judged} of {lb}
-                {advisory.coverage.total} GPUs
-              </span>
-            ) : (
-              <span>
-                Judged {lb}
-                {advisory.coverage.judged} GPUs
-              </span>
-            )}
-            {advisory.lowerBound && (
-              <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so every count is at least its value." />
-            )}
-            {advisory.coverage.oldestEvaluatedAt != null && (
-              <span>· oldest reading {formatUpdatedAgo(Date.now() - advisory.coverage.oldestEvaluatedAt * 1000)}</span>
-            )}
-            {advisory.rowsTotal > advisory.rows.length && (
-              <span>· {(advisory.rowsTotal - advisory.rows.length).toLocaleString()} more workloads not listed</span>
-            )}
-          </div>
-        </>
       )}
+      {(hints.podUID || hints.noDCGM) && (
+        <div className="space-y-2 px-4 pb-2">
+          {hints.noDCGM && (
+            <p role="note" className="rounded-lg border border-theme-border bg-theme-surface px-3 py-2 text-xs font-medium text-theme-text-primary">
+              {STATE_TITLES.no_dcgm_series}
+            </p>
+          )}
+          {hints.podUID && <PodUIDSetupHint />}
+        </div>
+      )}
+      {preview.length > 0 && (
+        <div className="divide-y divide-theme-border-subtle/60">
+          {preview.map(renderRow)}
+          {extra.length > 0 && (
+            <>
+              <div className="px-4 py-2">
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-controls="gpu-efficiency-more"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+                >
+                  <CollapseChevron open={expanded} className="h-3.5 w-3.5" />
+                  <span>
+                    {expanded
+                      ? `Show top ${PREVIEW_ROWS}`
+                      : advisory.rowsTotal > firingRows.length
+                        ? `Show top ${firingRows.length} of ${advisory.rowsTotal.toLocaleString()} workloads`
+                        : `Show all ${firingRows.length} workloads`}
+                  </span>
+                </button>
+              </div>
+              <Collapse open={expanded} id="gpu-efficiency-more" mountLazily>
+                <div className="divide-y divide-theme-border-subtle/60">{extra.map(renderRow)}</div>
+              </Collapse>
+            </>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-4 py-2 text-[11px] tabular-nums text-theme-text-tertiary">
+        {advisory.coverage.total != null ? (
+          <span>
+            Judged {lb}
+            {advisory.coverage.judged} of {lb}
+            {advisory.coverage.total} GPUs
+          </span>
+        ) : (
+          <span>
+            Judged {lb}
+            {advisory.coverage.judged} GPUs
+          </span>
+        )}
+        {advisory.lowerBound && (
+          <CertaintyGlyph certainty="lower_bound" title="Pod visibility is partial, so every count is at least its value." />
+        )}
+        {advisory.coverage.oldestEvaluatedAt != null && (
+          <span>· oldest reading {formatUpdatedAgo(Date.now() - advisory.coverage.oldestEvaluatedAt * 1000)}</span>
+        )}
+        {advisory.rowsTotal > firingRows.length && (
+          <span>· {(advisory.rowsTotal - firingRows.length).toLocaleString()} more workloads not listed</span>
+        )}
+      </div>
     </div>
   )
 }

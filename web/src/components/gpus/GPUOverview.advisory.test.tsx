@@ -64,13 +64,34 @@ describe('GPUOverview advisory split', () => {
     expect(t).not.toContain('requested:')
   })
 
-  it('never claims a count when nothing could be judged', () => {
+  it('explains namespace-scoped Radar on the Allocation card without claiming a count or cluttering Needs attention', () => {
     const t = text(advisoryFixture({ status: 'pod_cache_scoped', computeQuietGpus: 0, rows: [], classSplit: 'needs_node_access', classes: [], coverage: { judged: 0, total: null } }), {
       ...workspace,
       coverage: { nodes: { state: 'denied' }, pods: { state: 'full' } },
     })
     expect(t).not.toContain('0 GPUs compute-quiet')
-    expect(t).toContain('Splitting Requested by GPU activity needs permission to list Nodes')
+    expect(t).toContain('GPU activity is not judged while Radar watches specific namespaces only.')
+    expect(t).not.toContain('Efficiency')
+  })
+
+  it('suppresses noisy class split lines when Prometheus is unconnected or DCGM is not installed', () => {
+    const noProm = text(advisoryFixture({
+      status: 'prometheus_unavailable', computeQuietGpus: 0, rows: [], rowsTotal: 0,
+      coverage: { judged: 0, total: 7 },
+      classes: [{ classId: ADVISORY_CLASS, requested: 7, active: 0, computeQuiet: 0, notJudged: 7, notJudgedByReason: { prometheus_unavailable: 7 }, lowerBound: false }],
+    }))
+    expect(noProm).not.toContain('requested:')
+    expect(noProm).not.toContain('Compute-quiet: GPU activity')
+    expect(noProm).not.toContain('Efficiency')
+
+    const noDCGM = text(advisoryFixture({
+      status: 'available', computeQuietGpus: 0, rows: [], rowsTotal: 0,
+      coverage: { judged: 0, total: 7 },
+      classes: [{ classId: ADVISORY_CLASS, requested: 7, active: 0, computeQuiet: 0, notJudged: 7, notJudgedByReason: { no_dcgm_series: 7 }, lowerBound: false }],
+    }))
+    expect(noDCGM).not.toContain('requested:')
+    expect(noDCGM).toContain('GPU activity split needs DCGM Exporter metrics.')
+    expect(noDCGM).not.toContain('Efficiency')
   })
 
   it('labels the split and the count kept while Prometheus is unreachable as last known', () => {

@@ -19,7 +19,7 @@ export const trainerRow: GPUAdvisoryRow = {
 
 export function advisoryFixture(overrides: Partial<GPUAdvisoriesResponse> = {}): GPUAdvisoriesResponse {
   return {
-    context: 'test', generatedAt: '2026-12-11T00:00:00Z', status: 'available', mode: 'on',
+    context: 'test', generatedAt: '2026-12-11T00:00:00Z', status: 'available',
     windowSeconds: 86_400, thresholdPercent: 5, refreshIntervalSeconds: 600,
     fleet: {},
     computeQuietGpus: 2, lowerBound: false,

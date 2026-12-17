@@ -21,6 +21,7 @@ import type { SelectedResource } from '../../types'
 import { coverageLabel, type WorkspaceKindCoverage } from '../workspace/coverage'
 import { PhysicalInventorySummary, SharingBadge } from './shared'
 import {
+  advisoryAllMissingDCGM,
   advisoryLastKnownNote,
   advisoryRuleSentence,
   advisoryWindowLabel,
@@ -731,9 +732,16 @@ export function GPUStackStrip({
 }
 
 // The advisory and the ledger are polled apart; a split is shown only as a
-// breakdown of the Requested on its row, never beside a different total.
+// breakdown of the Requested on its row, never beside a different total, and
+// suppressed when cluster-wide unavailability or zero-DCGM prevents judging
+// anything (the Allocation card note or Prometheus footer already explains it).
 function matchingSplit(advisory: GPUAdvisoriesResponse | undefined, row: AcceleratorClass): GPUAdvisoryClassSplit | undefined {
-  const split = advisory?.classes.find((c) => c.classId === row.id)
+  if (!advisory) return undefined
+  if ((advisory.status === 'prometheus_unavailable' || advisory.status === 'pod_cache_scoped') && advisory.coverage.judged === 0) {
+    return undefined
+  }
+  if (advisoryAllMissingDCGM(advisory)) return undefined
+  const split = advisory.classes.find((c) => c.classId === row.id)
   return split && split.requested === row.requested.value ? split : undefined
 }
 
@@ -751,8 +759,24 @@ function AdvisorySplitLine({ split, lastKnown }: { split: GPUAdvisoryClassSplit;
 
 function AdvisoryNote({ advisory, nodesDenied }: { advisory: GPUAdvisoriesResponse; nodesDenied: boolean }) {
   const noNodes = advisory.classSplit === 'needs_node_access'
-  if (!noNodes && advisory.classes.length === 0) return null
   const judgedAny = advisory.coverage.judged > 0 || advisory.computeQuietGpus > 0
+  if (advisory.status === 'prometheus_unavailable' && !judgedAny) return null
+  if (advisory.status === 'pod_cache_scoped') {
+    if (!noNodes && advisory.classes.length === 0) return null
+    return (
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
+        <span>GPU activity is not judged while Radar watches specific namespaces only.</span>
+      </div>
+    )
+  }
+  if (advisoryAllMissingDCGM(advisory)) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
+        <span>GPU activity split needs DCGM Exporter metrics.</span>
+      </div>
+    )
+  }
+  if (!noNodes && advisory.classes.length === 0) return null
   const lastKnown = advisoryLastKnownNote(advisory)
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle px-4 py-2 text-[11px] text-theme-text-tertiary">
