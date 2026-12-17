@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createRef, useImperativeHandle } from 'react'
+import { act, createRef, useEffect, useImperativeHandle } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useEventSource } from './useEventSource'
@@ -27,8 +27,12 @@ const complete = vi.fn()
 const eventReceived = vi.fn()
 const connectionState = vi.fn()
 const deferredReady = vi.fn()
+const onRender = vi.fn()
 function Probe({ wantsTopology = true, viewMode = 'resources' as 'resources' | 'traffic', filter = undefined as string[] | undefined }) {
-  const result = useEventSource([], viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onDeferredReady: deferredReady }, filter, false, wantsTopology)
+  useEffect(() => {
+    onRender()
+  })
+  const result = useEventSource(viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onDeferredReady: deferredReady }, filter, false, wantsTopology)
   useImperativeHandle(hook, () => result, [result])
   return null
 }
@@ -64,7 +68,6 @@ test('polling a completed switch discards old queued frames until the new stream
   })
   expect(hook.current!.connecting).toBe(true)
   expect(hook.current!.topology).toBeNull()
-  expect(hook.current!.events).toEqual([])
   expect(eventReceived).not.toHaveBeenCalled()
   expect(complete).not.toHaveBeenCalled()
   act(() => {
@@ -353,4 +356,17 @@ test('a cluster switch on the new stream ends the drain', () => {
   expect(old.close).toHaveBeenCalled()
   act(() => old.send('context_changed', { context: 'target' }))
   expect(changed).toHaveBeenCalledOnce()
+})
+
+test('k8s_event frames notify onK8sEvent without re-rendering the hook consumer', () => {
+  const stream = TestStream.opened[0]
+  const rendersBefore = onRender.mock.calls.length
+  act(() => {
+    stream.send('k8s_event', { name: 'evt-1' })
+    stream.send('k8s_event', { name: 'evt-2' })
+    stream.send('k8s_event', { name: 'evt-3' })
+  })
+  expect(eventReceived).toHaveBeenCalledTimes(3)
+  expect(eventReceived).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'evt-3', timestamp: expect.any(Number) }))
+  expect(onRender).toHaveBeenCalledTimes(rendersBefore)
 })

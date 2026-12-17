@@ -641,4 +641,24 @@ describe('Cloud unseen attention cue', () => {
     await act(async () => { setReducedMotion(true) })
     expect(ripples()).toHaveLength(0)
   })
+
+  it('does not re-register the open-event window listener across unrelated re-renders', async () => {
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    try {
+      await render()
+      await render()
+      expect(addSpy.mock.calls.filter(([type]) => type === OPEN_CLOUD_FUNNEL_EVENT)).toHaveLength(0)
+      expect(removeSpy.mock.calls.filter(([type]) => type === OPEN_CLOUD_FUNNEL_EVENT)).toHaveLength(0)
+
+      await act(async () => { openCloudFunnel('share') })
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    } finally {
+      addSpy.mockRestore()
+      removeSpy.mockRestore()
+    }
+  })
 })
