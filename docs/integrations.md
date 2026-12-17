@@ -547,6 +547,8 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
 
+**Issues:** A Gateway or GatewayClass that is not Accepted or Programmed, and each failing listener of a Gateway that is (Conflicted, unresolved references such as a missing certificate Secret, not Accepted, or not Programmed). Listeners failing for the same reason share one issue that names them. A route a parent Gateway rejected is an issue on the route.
+
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
 **HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights.
