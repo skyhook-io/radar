@@ -110,6 +110,40 @@ render. `httpRoute.enabled` requires at least one `parentRefs` entry (the
 Gateway to attach to), otherwise the render fails rather than emit a route
 bound to no Gateway.
 
+### Limiting who can reach Radar
+
+`networkPolicy` creates a NetworkPolicy so only the pods you list can connect to
+Radar. With `auth.mode: proxy`, list the pods of the auth proxy that sits in
+front of Radar (see [Proxy Mode](../../../docs/authentication.md#proxy-mode)),
+for example oauth2-proxy running as a reverse proxy:
+
+```yaml
+networkPolicy:
+  enabled: true
+  from:
+    # The auth proxy's pods, which sit between the ingress and Radar.
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: oauth2-proxy
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: oauth2-proxy
+```
+
+If sign-in happens inside your ingress controller instead (an auth annotation
+or forward-auth middleware on Radar's route), list the controller's pods. The
+controller then still forwards every route defined on it, including routes
+other people create to reach Radar, so it must strip the user and groups
+headers on every route, not only on Radar's.
+
+The policy limits connections to Radar only; Radar's own calls out (the API
+server, Prometheus, Radar Cloud) are unaffected. It needs a network plugin that
+enforces NetworkPolicy, such as Calico or Cilium. Without one, Kubernetes
+accepts the policy and nothing is blocked. NetworkPolicies add up: another
+policy that selects Radar's pods can let more clients in, so check for those
+too. `kubectl port-forward` keeps working, since it doesn't go through the pod
+network; it needs `pods/portforward` permission on Radar's namespace.
+
 ### Connecting to Radar Cloud
 
 To connect Radar to Radar Cloud (hosted SaaS), follow the install wizard at
@@ -560,6 +594,8 @@ refuses to render.
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
 | `ingress.enabled` | Enable ingress | `false` |
 | `ingress.className` | Ingress class name | `""` |
+| `networkPolicy.enabled` | Create a NetworkPolicy so only the pods in `networkPolicy.from` can connect to Radar; see [Limiting who can reach Radar](#limiting-who-can-reach-radar) | `false` |
+| `networkPolicy.from` | NetworkPolicy `from` entries allowed to connect to Radar's port. Empty: nothing can connect | `[]` |
 | `httpRoute.enabled` | Enable Gateway API HTTPRoute | `false` |
 | `httpRoute.apiVersion` | HTTPRoute API version override | `gateway.networking.k8s.io/v1` |
 | `httpRoute.hostnames` | HTTPRoute hostnames | `[]` |

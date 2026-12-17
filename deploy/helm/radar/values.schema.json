@@ -275,6 +275,14 @@
       },
       "description": "Origins besides Radar's own address that may use Radar's API, including changes and pod terminals, e.g. http://radar.internal. Needed only when a proxy rewrites the Host header. Exact scheme://host[:port], no wildcards or paths. An entry the server cannot use is logged at startup and ignored."
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "from": { "type": "array", "items": { "$ref": "#/$defs/networkPolicyPeer" } }
+      }
+    },
     "ingress": {
       "type": "object",
       "additionalProperties": true,
@@ -737,6 +745,44 @@
     }
   },
   "$defs": {
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchLabels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "operator"],
+            "properties": {
+              "key": { "type": "string" },
+              "operator": { "enum": ["In", "NotIn", "Exists", "DoesNotExist"] },
+              "values": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "networkPolicyPeer": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "podSelector": { "$ref": "#/$defs/labelSelector" },
+        "namespaceSelector": { "$ref": "#/$defs/labelSelector" },
+        "ipBlock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cidr"],
+          "properties": {
+            "cidr": { "type": "string" },
+            "except": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "probe": {
       "type": "object",
       "additionalProperties": false,
