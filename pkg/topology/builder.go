@@ -7338,6 +7338,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		existing    bool
 		issuer      *declaredDependency
 		drawAlways  bool
+		uncapped    bool
 		targetEdge  *Edge
 	}
 	var candidates []candidate
@@ -7403,10 +7404,10 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 
 			// A Flagger Canary is usually created directly, with no owner, and
 			// is drawn regardless, beside the workload it takes over, so its
-			// approval gate shows. One whose target workload is drawn skips the
-			// per-kind cap, which would hide gates arbitrarily: those are no
-			// more numerous than the workloads the size estimate counts. One
-			// with no drawn target can't reach a gate and stays capped.
+			// approval gate shows. One at a gate, or whose target workload is
+			// drawn, skips the per-kind cap, which would hide gates
+			// arbitrarily: targeted ones are no more numerous than the
+			// workloads the size estimate counts. The rest stay capped.
 			isCanary := gvr.Group == "flagger.app" && kind == "Canary"
 			ownerRefs := resource.GetOwnerReferences()
 			if len(ownerRefs) == 0 && !isCanary {
@@ -7465,6 +7466,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 				existing:    existing,
 				issuer:      issuanceIssuerDependency(resource),
 				drawAlways:  isCanary,
+				uncapped:    targetEdge != nil || data["awaiting"] != nil,
 				targetEdge:  targetEdge,
 			})
 		}
@@ -7500,7 +7502,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		added := 0
 		remaining := candidates[:0] // reuse slice
 		for _, c := range candidates {
-			if !c.existing && c.targetEdge == nil && crdCounts[c.typeKey] >= maxPerKind {
+			if !c.existing && !c.uncapped && crdCounts[c.typeKey] >= maxPerKind {
 				continue // drop — kind at capacity
 			}
 
@@ -7538,7 +7540,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		}
 	}
 	for _, c := range candidates {
-		if c.drawAlways && (c.existing || c.targetEdge != nil || crdCounts[c.typeKey] < maxPerKind) {
+		if c.drawAlways && (c.existing || c.uncapped || crdCounts[c.typeKey] < maxPerKind) {
 			admit(c, nil)
 		}
 	}

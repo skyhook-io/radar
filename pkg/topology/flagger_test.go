@@ -63,7 +63,7 @@ func TestFlaggerCanariesAreDrawnBesideTheirTarget(t *testing.T) {
 	}
 }
 
-func TestFlaggerCanariesWithADrawnTargetSkipTheGenericCRDCap(t *testing.T) {
+func TestFlaggerCanariesAtAGateOrWithADrawnTargetSkipTheGenericCRDCap(t *testing.T) {
 	canaries := schema.GroupVersionResource{Group: "flagger.app", Version: "v1beta1", Resource: "canaries"}
 	var objects []*unstructured.Unstructured
 	var workloads []Node
@@ -78,6 +78,9 @@ func TestFlaggerCanariesWithADrawnTargetSkipTheGenericCRDCap(t *testing.T) {
 	for i := range 5 {
 		objects = append(objects, genericIdentityObject(canaries, "Canary", "test", fmt.Sprintf("untargeted-%d", i)))
 	}
+	waitingUntargeted := genericIdentityObject(canaries, "Canary", "test", "waiting-untargeted")
+	waitingUntargeted.Object["status"] = map[string]any{"phase": "Waiting"}
+	objects = append(objects, waitingUntargeted)
 	dynamic := &genericIdentityDynamic{
 		watched:   []schema.GroupVersionResource{canaries},
 		kinds:     map[schema.GroupVersionResource]string{canaries: "Canary"},
@@ -87,11 +90,13 @@ func TestFlaggerCanariesWithADrawnTargetSkipTheGenericCRDCap(t *testing.T) {
 
 	nodes, _, _ := (&Builder{dynamic: dynamic}).enrollGenericCRDNodes(workloads, nil, DefaultBuildOptions(), nil)
 
-	if drawn := len(nodes) - len(workloads); drawn != 60 {
-		t.Fatalf("drew %d Canaries, want the 60 with a target, the untargeted ones capped", drawn)
+	if drawn := len(nodes) - len(workloads); drawn != 61 {
+		t.Fatalf("drew %d Canaries, want the 60 with a target and the waiting one without, the others capped", drawn)
 	}
-	if nodeByID(nodes, "canary/test/app-59/flagger.app").Data["awaiting"] == nil {
-		t.Fatal("the waiting Canary past the cap shows no gate")
+	for _, id := range []string{"canary/test/app-59/flagger.app", "canary/test/waiting-untargeted/flagger.app"} {
+		if node := nodeByID(nodes, id); node == nil || node.Data["awaiting"] == nil {
+			t.Fatalf("%s past the cap shows no gate", id)
+		}
 	}
 }
 
