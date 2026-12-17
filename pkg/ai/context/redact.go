@@ -121,10 +121,11 @@ var keyValueSecretPattern = secretPattern{
 // sourceNamePattern matches a value that names where a credential comes
 // from instead of holding it: an env var name (STRIPE_API_KEY_VAR; the
 // underscore tells it from an upper-case hex key) or a file path
-// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
-// hold a '.', '_' or '-', which base64 never does, so a key with slashes
-// in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+)$`)
+// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa, /etc/tls/).
+// isSourceName tells a path from a key with slashes in it: a path is in
+// lower case, or rooted and holds a '.', '_' or '-'; base64 mixes cases
+// and holds none of those.
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+/*|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+/*)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
