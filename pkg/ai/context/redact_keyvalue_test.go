@@ -13,6 +13,17 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 	for in, want := range map[string]string{
 		"Set `api_key=abcd1234efgh` in the env.":                                               "Set `api_key=[REDACTED]` in the env.",
 		"token=abcd1234":                                                                       "token=[REDACTED]",
+		"secret_access_key=/EezTjb0AyrNHKIZKnubCXARzL/j2OJ7BLtpmeAA":                           "secret_access_key=[REDACTED]",
+		"See [logs](https://example.org/?sig=AbCdEf0123456789) for details.":                   "See [logs](https://example.org/?sig=[REDACTED]) for details.",
+		"SECRET_KEY=abc(def)ghij12 next":                                                       "SECRET_KEY=[REDACTED] next",
+		"SECRET_KEY=abc(def12345)":                                                             "SECRET_KEY=[REDACTED]",
+		"Link: <https://example.com/v1?api_key=abcd1234efgh>":                                  "Link: <https://example.com/v1?api_key=[REDACTED]>",
+		"auth failed (token=abcd1234efgh)":                                                     "auth failed (token=[REDACTED])",
+		"rotated: token=abcd1234efgh.":                                                         "rotated: token=[REDACTED].",
+		"vault login -token=abcd1234efgh":                                                      "vault login -token=[REDACTED]",
+		"session_token=v1:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl":               "session_token=v1:[REDACTED]",
+		"token gh" + "r_" + alnum36 + alnum36 + "abcd":                                         "token [REDACTED]",
+		"token gh" + "s_" + alnum36 + "abcd":                                                   "token [REDACTED]",
 		"SECRET_KEY=abc123def":                                                                 "SECRET_KEY=[REDACTED]",
 		"secret_key=abc123def next=1":                                                          "secret_key=[REDACTED] next=1",
 		"Access_Key=wJalrXUtnFEMIK7MDENG":                                                      "Access_Key=[REDACTED]",
@@ -42,6 +53,12 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"key AI" + "za" + "SyA0123456789abcdef_hijklmn-pqrstuv":                                "key [REDACTED]",
 		"SG." + "AbCdEfGhIjKlMn_pQrSt-v" + "." + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abc_e-g": "[REDACTED]",
 		"np" + "m_" + alnum36:                                                                  "[REDACTED]",
+		// After a JSON-escaped line break or tab, which ends in a letter.
+		`{"msg":"generated token:\ngl` + `pat-AbCdEfGh_jKlMn-pQrSt","status":200}`:                                                     `{"msg":"generated token:\n[REDACTED]","status":200}`,
+		`{"msg":"key:\tAI` + `zaSyA0123456789abcdef_hijklmn-pqrstuv"}`:                                                                 `{"msg":"key:\t[REDACTED]"}`,
+		`{"msg":"\nnp` + `m_` + alnum36 + `"}`:                                                                                         `{"msg":"\n[REDACTED]"}`,
+		`{"msg":"\nsk-ant-` + "api03-AbCdEfGhIjKlMnOpQrSt" + `"}`:                                                                      `{"msg":"\n[REDACTED]"}`,
+		`{"msg":"\reyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl"}`:                                                            `{"msg":"\r[REDACTED]"}`,
 		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + strings.Repeat("Ab1+", 10) + "==;EndpointSuffix=core.windows.net": "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
 	} {
 		if got := RedactSecrets(in); got != want {
@@ -54,11 +71,13 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 	for _, in := range []string{
 		// Settings and short placeholders.
-		"token=none", "api_key=null", "token=abc1234", "enableSecretKey=true",
+		"token=none", "api_key=null", "token=abc1234", "auth failed (token=expired)", "auth failed (api_key=missing)", "auth failed: token=expired.", "<token=invalid>", "--set k8s.sa-token=abcdefgh123", "enableSecretKey=true",
 		// Where the credential comes from.
 		"api_key=STRIPE_API_KEY_VAR", "api_key=${STRIPE_API_KEY}", "api_key=$STRIPE_API_KEY",
 		"secret_key=$(STRIPE_SECRET_KEY)", "Pass `--token=$SERVICE_TOKEN` to kubectl.",
 		"kubectl create secret generic app --from-file=private_key=/etc/tls/tls.key",
+		"kubectl create secret generic app --from-file=private_key=/private-key.pem",
+		"kubectl create secret generic app --from-file=private_key=./certs/tls.key",
 		// Secret references, cursors and Helm paths.
 		"--set ingress.tls.secret=app-tls-secret", "--set aws.credentials=aws-creds-secret",
 		"--set timeline.postgres.secretKey=database-url", "next_page_token=abcdefgh12345",
