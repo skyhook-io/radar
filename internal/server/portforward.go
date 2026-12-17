@@ -587,16 +587,12 @@ func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
 	return "", false
 }
 
-// findLocalPort returns preferred when it can be bound on listenAddr and an
-// ephemeral port otherwise. The probe listener is closed before returning so
+// findLocalPort returns preferred when nothing on this machine holds it and an
+// ephemeral port otherwise. The probe listeners are closed before returning so
 // the forwarder can bind the selected port itself.
 func findLocalPort(preferred int, listenAddr string) (int, error) {
-	if preferred > 0 && preferred <= 65535 {
-		l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, strconv.Itoa(preferred)))
-		if err == nil {
-			_ = l.Close()
-			return preferred, nil
-		}
+	if preferred > 0 && preferred <= 65535 && localPortFree(preferred, listenAddr) {
+		return preferred, nil
 	}
 
 	l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, "0"))
@@ -606,6 +602,29 @@ func findLocalPort(preferred int, listenAddr string) (int, error) {
 	defer l.Close()
 
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// localPortFree reports whether port can be bound on listenAddr and is not
+// held on another local address. A bind on 127.0.0.1 succeeds even while a
+// process (a Docker-published port, a dev server on ::1) listens on the
+// wildcard or on ::1, and that process would then answer some connections to
+// localhost:<port>. A machine without IPv6 loopback skips the ::1 check.
+func localPortFree(port int, listenAddr string) bool {
+	for _, addr := range []string{listenAddr, "127.0.0.1", "0.0.0.0", "::1"} {
+		if !canListen(addr, port) && (addr != "::1" || canListen(addr, 0)) {
+			return false
+		}
+	}
+	return true
+}
+
+func canListen(addr string, port int) bool {
+	l, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
 }
 
 // AvailablePort represents a port that can be forwarded

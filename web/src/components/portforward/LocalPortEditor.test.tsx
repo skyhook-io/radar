@@ -64,14 +64,18 @@ function key(name: string) {
   })
 }
 
-test('applies the typed port when focus leaves the editor', () => {
+test('losing focus keeps the edit open without applying or discarding it', () => {
   type('18080')
   act(() => {
     input().focus()
     input().blur()
   })
-  expect(apply).toHaveBeenCalledWith(18080)
+  expect(apply).not.toHaveBeenCalled()
   expect(cancel).not.toHaveBeenCalled()
+  expect(input().value).toBe('18080')
+
+  act(() => button('Apply local port').click())
+  expect(apply).toHaveBeenCalledWith(18080)
 })
 
 test('applies the typed port with Enter', () => {
@@ -111,22 +115,11 @@ test('an invalid port on Enter reports it and keeps the editor open', () => {
   expect(container.contains(input())).toBe(true)
 })
 
-test('an invalid port on blur reports it and closes the editor', () => {
-  type('0')
-  act(() => {
-    input().focus()
-    input().blur()
-  })
-  expect(invalid).toHaveBeenCalledOnce()
-  expect(cancel).toHaveBeenCalledOnce()
-  expect(apply).not.toHaveBeenCalled()
-})
-
-test('a port is applied only once if blur follows Enter', () => {
+test('a port is applied only once if the check button follows Enter', () => {
   type('18080')
   act(() => input().focus())
   key('Enter')
-  act(() => input().blur())
+  act(() => button('Apply local port').click())
   expect(apply).toHaveBeenCalledOnce()
   expect(apply).toHaveBeenCalledWith(18080)
 })

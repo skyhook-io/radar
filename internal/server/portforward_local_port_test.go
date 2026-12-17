@@ -60,3 +60,26 @@ func TestFindLocalPortUsesEphemeralPortWhenNoRemotePortIsGiven(t *testing.T) {
 		t.Fatalf("findLocalPort(0) = %d, want a usable port", got)
 	}
 }
+
+func TestFindLocalPortFallsBackWhenAnotherLocalAddressHoldsThePort(t *testing.T) {
+	for _, holder := range []string{"127.0.0.1", "0.0.0.0", "::", "::1"} {
+		for _, listenAddr := range []string{"127.0.0.1", "0.0.0.0"} {
+			t.Run(holder+"/"+listenAddr, func(t *testing.T) {
+				occupied, err := net.Listen("tcp", net.JoinHostPort(holder, "0"))
+				if err != nil {
+					t.Skipf("cannot listen on %s: %v", holder, err)
+				}
+				defer occupied.Close()
+				busyPort := occupied.Addr().(*net.TCPAddr).Port
+
+				got, err := findLocalPort(busyPort, listenAddr)
+				if err != nil {
+					t.Fatalf("findLocalPort(%d, %s): %v", busyPort, listenAddr, err)
+				}
+				if got == busyPort {
+					t.Fatalf("findLocalPort(%d, %s) returned the port %s holds", busyPort, listenAddr, holder)
+				}
+			})
+		}
+	}
+}
