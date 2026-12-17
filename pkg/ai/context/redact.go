@@ -112,7 +112,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt])(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt])(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s&|"',;}\]\\\x60={\[$][^\s&|"',;}\]\\\x60]{7,})`),
+		`)([^\s&|"',;}\]\\\x60={\[$][^\s&|:"',;}\]\\\x60]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -129,13 +129,12 @@ func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
 		return false
 	}
-	// An env var name, or a path holding a character base64 never does.
-	return !strings.Contains(v, "/") || strings.ContainsAny(v, "._-")
+	// An env var name, or a path: one in lower case (base64 mixes in upper
+	// case), or a rooted one holding a character base64 never does.
+	return !strings.Contains(v, "/") || strings.ToLower(v) == v ||
+		strings.ContainsAny(v[:1], "./~") && strings.ContainsAny(v, "._-")
 }
 
-// envLabelSuffix matches an env var label left at the end of a value cut
-// at a redaction marker: "abcd1234:DB_PASS=" before DB_PASS's marker.
-var envLabelSuffix = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*=$`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -279,24 +278,19 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					}
 				}
 				short := false
-				if i := strings.Index(v, "[REDACTED"); p.keyValue && i >= 0 {
-					// The value runs into a secret another rule already
-					// redacted (token=abcd1234:DB_PASS=[REDACTED]): redact
-					// the part before that secret's label, if it is long
-					// enough to be a value of its own.
-					head := strings.TrimRight(envLabelSuffix.ReplaceAllString(v[:i], ""), ":/")
-					if len(head) < 8 {
-						return match
-					}
-					return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n]+len(head):]
-				}
 				if p.keyValue {
+					// The value ends where a secret another rule already
+					// redacted starts (token=abcd1234/[REDACTED]).
+					cut := false
+					if i := strings.Index(v, "[REDACTED"); i >= 0 {
+						v, cut = strings.TrimRight(v[:i], "/"), true
+					}
 					var closed bool
 					v, closed = trimProsePunctuation(v)
 					end = loc[2*n] + len(v)
 					// "(token=expired)" is a word in brackets. A trailing '.'
 					// alone doesn't shorten a value: it may be the key's own.
-					short = closed && len(v) < 8
+					short = (closed || cut) && len(v) < 8
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
 					p.keyValue && (short || isSourceName(v)) {
@@ -318,8 +312,9 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 func trimProsePunctuation(v string) (trimmed string, closed bool) {
 	for i := 0; i < 2 && v != ""; i++ {
 		switch {
-		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, ":"):
-			v = v[:len(v)-1]
+		case strings.HasSuffix(v, "."):
+			// An ellipsis is one mark.
+			v = strings.TrimRight(v, ".")
 		case strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2:
 			v = v[:len(v)-2]
 			closed = true
