@@ -20,6 +20,7 @@ var (
 	kindDaemonSet    = resourceid.GroupKind{Group: "apps", Kind: "DaemonSet"}
 	kindReplicaSet   = resourceid.GroupKind{Group: "apps", Kind: "ReplicaSet"}
 	kindRollout      = resourceid.GroupKind{Group: configrefs.ArgoGroup, Kind: "Rollout"}
+	kindCNPGCluster  = resourceid.GroupKind{Group: "postgresql.cnpg.io", Kind: "Cluster"}
 	kindService      = resourceid.GroupKind{Kind: "Service"}
 	kindSecret       = resourceid.GroupKind{Kind: "Secret"}
 	kindScaledObject = resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
@@ -50,7 +51,8 @@ func visitPathRef(visit func(Declaration), r configrefs.PathRef) {
 }
 
 // Autoscalers is the family of the workloads a HorizontalPodAutoscaler,
-// VerticalPodAutoscaler or KEDA ScaledObject scales.
+// VerticalPodAutoscaler or KEDA ScaledObject scales. A VPA may also target a
+// CloudNativePG Cluster, which recommends for its PostgreSQL instances.
 var Autoscalers = &Family{
 	Name:       "autoscalers",
 	Projection: project("uses", false, "ScaleTarget", "Scalers"),
@@ -59,7 +61,7 @@ var Autoscalers = &Family{
 		{Kind: resourceid.GroupKind{Group: "autoscaling.k8s.io", Kind: "VerticalPodAutoscaler"}},
 		{Kind: kindScaledObject, Targets: []resourceid.GroupKind{kindDeployment, kindStatefulSet, kindReplicaSet, kindRollout}},
 	},
-	Targets: []resourceid.GroupKind{kindDeployment, kindStatefulSet, kindDaemonSet, kindReplicaSet, kindRollout},
+	Targets: []resourceid.GroupKind{kindDeployment, kindStatefulSet, kindDaemonSet, kindReplicaSet, kindRollout, kindCNPGCluster},
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {
 		if hpa, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok {
 			if r, ok := configrefs.HPAScaleTarget(hpa); ok {
