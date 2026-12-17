@@ -1275,7 +1275,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	// still run the earlier value.
 	staleEnv := buildGetResourceStaleEnv(ctx, cache, rawObj, namespace)
 
-	defaultConfigMapChanges := meaningfulchanges.ConfigMapKind(kind)
+	defaultConfigMapChanges := !skipContext && meaningfulchanges.ConfigMapKind(kind)
 	includeChanges := includes["changes"] || defaultConfigMapChanges
 	var recentChanges []issuesapi.RecentChange
 	var recentChangesSaturated bool
@@ -2458,10 +2458,9 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 	// Heuristic: if we received tailLines or more raw lines, the kubectl
 	// stream was likely capped (there may be older lines we didn't fetch).
 	if int64(rawLines) >= tailLines {
-		narrowHint = fmt.Sprintf(
-			"log stream tailed to %d lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
-			rawLines,
-		)
+		// Kubernetes requires a single container per pod log stream, so
+		// container= can never narrow an already-succeeded get_pod_logs read.
+		narrowHint = logStreamTailNarrowHint(false, tailLines, sinceSeconds != nil, strings.TrimSpace(input.Grep) != "", true)
 	}
 	return toJSONResult(podLogsResponseMCP{
 		FilteredLogs: filtered,
