@@ -29,6 +29,15 @@ func TestRedactKnownSecrets(t *testing.T) {
 	if got := RedactKnownSecrets("key:\n" + key + "\nok"); strings.Contains(got, "MIIEowIBAAKCAQEAx1") || !strings.HasSuffix(got, "\nok") {
 		t.Errorf("private key: got %q", got)
 	}
+	// Line by line, a private key's body lines are not key-shaped: neither
+	// function redacts a short one, and only RedactSecrets a long one.
+	short, long64 := "MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYH", strings.Repeat("MIIEowIB", 8)
+	if RedactKnownSecrets(short) != short || RedactSecrets(short) != short {
+		t.Errorf("a short key body line was redacted on its own")
+	}
+	if RedactKnownSecrets(long64) != long64 || RedactSecrets(long64) != "[REDACTED]" {
+		t.Errorf("long key body line: known %q, secrets %q", RedactKnownSecrets(long64), RedactSecrets(long64))
+	}
 	// RedactSecrets hides the long runs that RedactKnownSecrets keeps.
 	for _, in := range []string{
 		"GET /api/v1/namespaces/production/deployments/checkout/pods",

@@ -239,7 +239,8 @@ func RedactSecrets(text string) string {
 // Shapes that span lines, a private key's body and a password printed on
 // the line after its label, are caught only when those lines are passed
 // together. Called one line at a time, it redacts a private key's BEGIN
-// line but not its body lines, which RedactSecrets's catch-all would.
+// line but not its body lines. Neither does RedactSecrets reliably: its
+// catch-all only takes body lines of 50 or more characters.
 func RedactKnownSecrets(text string) string {
 	if text == "" {
 		return text
