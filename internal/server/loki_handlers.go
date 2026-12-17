@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -22,7 +21,6 @@ import (
 	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/readscope"
-	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 // handleLokiStatus reports the Loki connection: whether it is configured and
@@ -60,53 +58,11 @@ type lokiPodLogsResponse struct {
 // time.
 const lokiTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-// radarCanReadPodLogs asks whether Radar's own identity may get pods/log in
-// namespace (a SelfSubjectAccessReview), remembered per context and namespace
-// for a short while so each read doesn't cost a review.
+// radarCanReadPodLogs asks whether Radar's own identity on the request's
+// connection may get pods/log in namespace. A failed review denies.
 var radarCanReadPodLogs = func(ctx context.Context, namespace string) bool {
-	return radarPodLogAccess(ctx, k8s.GetContextName()+"\x00"+namespace)
-}
-
-var radarPodLogAccess = memoizeAccess(30*time.Second, time.Now, func(ctx context.Context, key string) (bool, error) {
-	_, namespace, _ := strings.Cut(key, "\x00")
-	allowed, apiErr := k8score.CanI(ctx, k8s.GetClientInterface(), namespace, "", "pods/log", "get")
-	if apiErr {
-		return false, errors.New("access review failed")
-	}
-	return allowed, nil
-})
-
-// memoizeAccessMax bounds the memo: the namespace comes from the URL.
-const memoizeAccessMax = 1024
-
-// memoizeAccess remembers check's answers for ttl. A failed check is not
-// remembered.
-func memoizeAccess(ttl time.Duration, now func() time.Time, check func(context.Context, string) (bool, error)) func(context.Context, string) bool {
-	type entry struct {
-		allowed bool
-		at      time.Time
-	}
-	var mu sync.Mutex
-	seen := map[string]entry{}
-	return func(ctx context.Context, key string) bool {
-		mu.Lock()
-		e, ok := seen[key]
-		mu.Unlock()
-		if ok && now().Sub(e.at) < ttl {
-			return e.allowed
-		}
-		allowed, err := check(ctx, key)
-		if err != nil {
-			return false
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if len(seen) >= memoizeAccessMax {
-			clear(seen)
-		}
-		seen[key] = entry{allowed, now()}
-		return allowed
-	}
+	allowed, ok := localCanI(ctx, Grant{Verb: "get", Resource: "pods", Subresource: "log", Namespace: namespace})
+	return ok && allowed
 }
 
 // noContainerLabel keys the lines when Loki's streams carry no container.
@@ -192,7 +148,7 @@ func (s *Server) handleLokiPodLogs(w http.ResponseWriter, r *http.Request) {
 // --namespace-scope, and, without authentication (no caller was checked, and
 // Loki never asks Kubernetes), Radar's own get pods/log in the namespace.
 func (s *Server) lokiWithinRadar(w http.ResponseWriter, r *http.Request, namespace string) bool {
-	if k8s.ForceNamespaceScope && namespace != k8s.GetNamespaceScopeTarget() {
+	if k8s.ForceNamespaceScope && namespace != k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget() {
 		s.writeError(w, http.StatusForbidden, "namespace "+namespace+" is outside this Radar's namespace scope")
 		return false
 	}
@@ -272,7 +228,7 @@ func (s *Server) handleLokiJobLogs(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeWorkloadLogRead(w, r, "jobs", namespace) || !s.lokiWithinRadar(w, r, namespace) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
