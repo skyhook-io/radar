@@ -1,5 +1,7 @@
-import { useMemo } from 'react'
+import { createElement, Suspense, useMemo, type ReactElement } from 'react'
+import { PaneLoader } from '@skyhook-io/k8s-ui/components/ui/PaneLoader'
 import { useRadarFeature } from '../api/client'
+import { lazyNamed } from '../utils/lazyNamed'
 import { kindToPluralWithGroup } from '../utils/navigation'
 import {
   hostSupport,
@@ -7,6 +9,9 @@ import {
   type HostFeatures,
   type HostKind,
   type HostResource,
+  type KindListContribution,
+  type KindListMode,
+  type KindListProps,
   type ResourceHost,
 } from './resourceHost'
 import {
@@ -42,19 +47,37 @@ import {
 } from '../components/agentsandbox/routes'
 import { KAGENT_GROUP, KAGENT_KINDS, kagentPath } from '../components/kagent/routes'
 
-// Pure-metadata slice of resourceHosts used by App.tsx so the shell stays off
-// the heavy resource-renderer and workspace-view graph at startup. Verified
-// against resourceHosts in resourceHostMeta.test.ts.
-
-type KindListMeta = Omit<NonNullable<ResourceHost['kindLists']>[number], 'Component'>
+// Lightweight host metadata and lazy custom kind-list registry used by App.tsx
+// and ResourcesView.tsx so the shell and standard resource tables stay off the
+// heavy resource-renderer and custom kind-list graph.
 
 interface ResourceHostMeta extends Pick<ResourceHost, 'id' | 'feature' | 'waitForFeature' | 'resources' | 'detailOwnership' | 'expandedPath'> {
-  kindLists?: readonly KindListMeta[]
+  kindLists?: readonly KindListContribution[]
 }
 
+const loadCNPG = () => import('../components/cnpg/CNPGKindList')
+const loadVelero = () => import('../components/velero/VeleroKindLists')
+const loadSubstrate = () => import('../components/substrate/SubstratePoolsKindList')
+const loadAgentSandbox = () => import('../components/agentsandbox/AgentSandboxKindLists')
+const loadKagent = () => import('../components/kagent/KagentKindLists')
+
+const LazyCNPGKindList = lazyNamed(loadCNPG, 'CNPGKindList')
+const LazyVeleroSchedulesKindList = lazyNamed(loadVelero, 'VeleroSchedulesKindList')
+const LazyVeleroLocationsKindList = lazyNamed(loadVelero, 'VeleroLocationsKindList')
+const LazyVeleroBackupsKindList = lazyNamed(loadVelero, 'VeleroBackupsKindList')
+const LazyVeleroRestoresKindList = lazyNamed(loadVelero, 'VeleroRestoresKindList')
+const LazySubstratePoolsKindList = lazyNamed(loadSubstrate, 'SubstratePoolsKindList')
+const LazySandboxesKindList = lazyNamed(loadAgentSandbox, 'SandboxesKindList')
+const LazySandboxClaimsKindList = lazyNamed(loadAgentSandbox, 'SandboxClaimsKindList')
+const LazySandboxWarmPoolsKindList = lazyNamed(loadAgentSandbox, 'SandboxWarmPoolsKindList')
+const LazyKagentAgentsKindList = lazyNamed(loadKagent, 'KagentAgentsKindList')
+const LazyKagentMCPServersKindList = lazyNamed(loadKagent, 'KagentMCPServersKindList')
+const LazyKagentModelsKindList = lazyNamed(loadKagent, 'KagentModelsKindList')
+
+// Read client-side from the generic list endpoint every Radar serves, so no capability gates them.
 const alwaysView = () => 'view' as const
 
-const resourceHostMetaList: readonly ResourceHostMeta[] = [
+export const resourceHostMetaList: readonly ResourceHostMeta[] = [
   {
     id: 'cnpg',
     feature: 'cnpgWorkspace',
@@ -68,6 +91,7 @@ const resourceHostMetaList: readonly ResourceHostMeta[] = [
       kind: CNPG_CLUSTER_KIND,
       title: 'CloudNativePG Clusters',
       mode: (support, pending) => cnpgClusterKindListMode(CNPG_CLUSTER_KIND, support, pending),
+      Component: LazyCNPGKindList,
     }],
   },
   {
@@ -80,10 +104,10 @@ const resourceHostMetaList: readonly ResourceHostMeta[] = [
       return plural ? veleroDetailPath({ plural, namespace: resource.namespace, name: resource.name }, context, tab) : null
     },
     kindLists: [
-      { kind: VELERO_SCHEDULE_KIND, title: 'Velero schedules', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP },
-      { kind: VELERO_LOCATION_KIND, title: 'Velero storage locations', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP },
-      { kind: VELERO_BACKUP_KIND, title: 'Velero backups', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP },
-      { kind: VELERO_RESTORE_KIND, title: 'Velero restores', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP },
+      { kind: VELERO_SCHEDULE_KIND, title: 'Velero schedules', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP, Component: LazyVeleroSchedulesKindList },
+      { kind: VELERO_LOCATION_KIND, title: 'Velero storage locations', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP, Component: LazyVeleroLocationsKindList },
+      { kind: VELERO_BACKUP_KIND, title: 'Velero backups', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP, Component: LazyVeleroBackupsKindList },
+      { kind: VELERO_RESTORE_KIND, title: 'Velero restores', mode: veleroKindListMode, namespaceFilterTooltip: VELERO_NAMESPACE_FILTER_TOOLTIP, Component: LazyVeleroRestoresKindList },
     ],
   },
   {
@@ -96,15 +120,15 @@ const resourceHostMetaList: readonly ResourceHostMeta[] = [
         ? substratePoolPath({ namespace: resource.namespace, name: resource.name }, context, tab)
         : null,
     kindLists: [
-      { kind: SUBSTRATE_WORKERPOOL_KIND, title: 'Agent Substrate pools', mode: substrateKindListMode, namespaceFilterTooltip: SUBSTRATE_NAMESPACE_FILTER_TOOLTIP },
+      { kind: SUBSTRATE_WORKERPOOL_KIND, title: 'Agent Substrate pools', mode: substrateKindListMode, namespaceFilterTooltip: SUBSTRATE_NAMESPACE_FILTER_TOOLTIP, Component: LazySubstratePoolsKindList },
     ],
   },
   {
     id: 'agent-sandbox',
     kindLists: [
-      { kind: SANDBOX_KIND, title: 'Sandboxes', mode: alwaysView },
-      { kind: SANDBOX_CLAIM_KIND, title: 'Sandbox claims', mode: alwaysView },
-      { kind: SANDBOX_WARM_POOL_KIND, title: 'Sandbox warm pools', mode: alwaysView },
+      { kind: SANDBOX_KIND, title: 'Sandboxes', mode: alwaysView, Component: LazySandboxesKindList },
+      { kind: SANDBOX_CLAIM_KIND, title: 'Sandbox claims', mode: alwaysView, Component: LazySandboxClaimsKindList },
+      { kind: SANDBOX_WARM_POOL_KIND, title: 'Sandbox warm pools', mode: alwaysView, Component: LazySandboxWarmPoolsKindList },
     ],
   },
   {
@@ -122,12 +146,24 @@ const resourceHostMetaList: readonly ResourceHostMeta[] = [
       return path && tab ? `${path}${path.includes('?') ? '&' : '?'}tab=${tab}` : path
     },
     kindLists: [
-      { kind: { name: 'agents', kind: 'Agent', group: KAGENT_GROUP }, title: 'Agents', mode: veleroKindListMode },
-      { kind: { name: 'remotemcpservers', kind: 'RemoteMCPServer', group: KAGENT_GROUP }, title: 'MCP servers', mode: veleroKindListMode },
-      { kind: { name: 'modelconfigs', kind: 'ModelConfig', group: KAGENT_GROUP }, title: 'Models', mode: veleroKindListMode },
+      { kind: { name: 'agents', kind: 'Agent', group: KAGENT_GROUP }, title: 'Agents', mode: veleroKindListMode, Component: LazyKagentAgentsKindList },
+      { kind: { name: 'remotemcpservers', kind: 'RemoteMCPServer', group: KAGENT_GROUP }, title: 'MCP servers', mode: veleroKindListMode, Component: LazyKagentMCPServersKindList },
+      { kind: { name: 'modelconfigs', kind: 'ModelConfig', group: KAGENT_GROUP }, title: 'Models', mode: veleroKindListMode, Component: LazyKagentModelsKindList },
     ],
   },
 ]
+
+const KIND_LISTS = new Map<string, { host: ResourceHostMeta; list: KindListContribution }>()
+for (const host of resourceHostMetaList) {
+  for (const list of host.kindLists ?? []) {
+    const key = `${list.kind.group}\u0000${list.kind.name}`
+    const existing = KIND_LISTS.get(key)
+    if (existing) {
+      throw new Error(`Resource host ownership conflict on kind-list:${key}: ${existing.host.id} and ${host.id}`)
+    }
+    KIND_LISTS.set(key, { host, list })
+  }
+}
 
 export function useResourceHostFeatures(): HostFeatures {
   const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
@@ -142,12 +178,15 @@ export function resourceExpandedPath(resource: HostResource, context?: string, t
 }
 
 function kindListHostMeta(kind: Pick<HostKind, 'name' | 'group'> | null) {
-  return kind
-    ? resourceHostMetaList.flatMap((host) => (host.kindLists ?? []).map((list) => ({ host, list })))
-      .find(({ list }) => list.kind.name === kind.name && list.kind.group === kind.group)
-    : undefined
+  return kind ? KIND_LISTS.get(`${kind.group}\u0000${kind.name}`) : undefined
 }
 
+export function resourceKindListMode(kind: Pick<HostKind, 'name' | 'group'> | null, features: HostFeatures, pending: boolean): KindListMode {
+  const contribution = kindListHostMeta(kind)
+  return contribution?.list.mode(hostSupport(contribution.host as ResourceHost, features), pending) ?? 'table'
+}
+
+/** The disabled picker's tooltip while a kind's own list, which ignores the namespace filter, is on screen. */
 export function resourceKindListNamespaceFilterTooltip(kind: Pick<HostKind, 'name' | 'group'> | null, features: HostFeatures, pending: boolean): string | undefined {
   const contribution = kindListHostMeta(kind)
   if (!contribution?.list.namespaceFilterTooltip) return undefined
@@ -158,4 +197,22 @@ export function resourceKindListNamespaceFilterTooltip(kind: Pick<HostKind, 'nam
 
 export function resourceKindListTitle(kind: Pick<HostKind, 'name' | 'group'>): string | null {
   return kindListHostMeta(kind)?.list.title ?? null
+}
+
+export function renderResourceKindList(
+  kind: Pick<HostKind, 'name' | 'group'> | null,
+  features: HostFeatures,
+  pending: boolean,
+  props: KindListProps,
+): ReactElement | null {
+  const contribution = kindListHostMeta(kind)
+  if (!contribution) return null
+  const mode = contribution.list.mode(hostSupport(contribution.host as ResourceHost, features), pending)
+  if (mode === 'wait') return createElement(PaneLoader, { label: 'Loading…', className: 'flex-1' })
+  if (mode === 'table') return null
+  return createElement(
+    Suspense,
+    { fallback: createElement(PaneLoader, { label: 'Loading…', className: 'flex-1' }) },
+    createElement(contribution.list.Component, props),
+  )
 }
