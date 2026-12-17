@@ -1,4 +1,4 @@
-import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui'
+import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui/components/gitops/gitops-count-group'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
 

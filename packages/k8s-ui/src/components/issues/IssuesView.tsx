@@ -1,7 +1,9 @@
 import { AppIssuePanelContext, AppIssueRows, useAppIssueGroups, type AppIssueLinkRenderer } from './AppIssueList';
 import type { AppRow } from '../../utils/applications';
 import { IssueGuidance, issueGuidanceSummary } from './IssueGuidance'
-import { summarizeSchedulerMessage } from '../resources/resource-utils'
+import { summarizeSchedulerMessage } from '../resources/resource-primitives'
+import { issueRowKey } from './issue-row-key'
+export { issueRowKey } from './issue-row-key'
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow } from 'lucide-react';
 import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, TerminalBlock } from '../ui';
@@ -237,11 +239,6 @@ export function useVisibleIssues(rows: Issue[], onVisibleIssuesChange?: (issues:
   }, [enabled, rowsKey, rowSelector]);
   useEffect(() => () => notify.current?.([]), []);
   return listRef;
-}
-
-/** Stable row identity: cluster_id scopes the id across a fleet. */
-export function issueRowKey(issue: Issue): string {
-  return `${issue.cluster_id ?? ''}:${issue.id}`;
 }
 
 /** Tells the host which issue is open. Keyed on row identity and occurrence,

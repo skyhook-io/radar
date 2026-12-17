@@ -17,7 +17,7 @@ import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResour
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
-import { serializeColumnFilters } from './components/resources/resource-utils'
+import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
 import { gitopsTableChange } from './components/gitops/gitopsRowEvents'

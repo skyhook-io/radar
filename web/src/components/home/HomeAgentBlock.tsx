@@ -1,11 +1,25 @@
-import { useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { Radio, Sparkles } from 'lucide-react'
 import { useDiagnose } from '../diagnose/DiagnoseContext'
 import { notReadyTooltip } from '../diagnose/LocalDiagnoseAction'
 import { useNavCustomization } from '../../context/NavCustomization'
+import { lazyNamed } from '../../utils/lazyNamed'
 import { Tooltip } from '../ui/Tooltip'
-import { MCPSetupDialog } from './MCPSetupDialog'
+import { ErrorBoundary } from '../ui/ErrorBoundary'
 import { McpCloudLine } from './McpCloudLine'
+
+const MCPSetupDialog = lazyNamed(() => import('./MCPSetupDialog'), 'MCPSetupDialog')
+
+function PendingEscapeCancel({ onCancel }: { onCancel: () => void }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onCancel])
+  return null
+}
 
 // The Home card's AI entry, one row: start an investigation with the user's own
 // agent, and connect an agent to this Radar's MCP server. The investigation line
@@ -30,6 +44,7 @@ export function HomeAgentBlock({
   applicationEvidenceAvailable?: boolean
 }) {
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false)
+  const [mcpDialogMounted, setMcpDialogMounted] = useState(false)
   const d = useDiagnose()
   const { embedded } = useNavCustomization()
   const showInvestigate = !embedded && d.setupState !== 'off' && d.setupState !== 'unknown'
@@ -50,26 +65,35 @@ export function HomeAgentBlock({
         </Tooltip>
         <button
           type="button"
-          onClick={() => setMcpDialogOpen(true)}
+          onClick={() => {
+            setMcpDialogMounted(true)
+            setMcpDialogOpen(true)
+          }}
           aria-label="Connect your agent"
           className="ml-auto shrink-0 whitespace-nowrap font-medium text-purple-600 hover:underline dark:text-purple-400"
         >
           Connect
         </button>
       </div>
-      <MCPSetupDialog
-        open={mcpDialogOpen}
-        onClose={() => setMcpDialogOpen(false)}
-        mcpUrl={mcpUrl}
-        readOnly={readOnly}
-        execTools={execTools}
-        httpTools={httpTools}
-        helmTools={helmTools}
-        vulnerabilityTools={vulnerabilityTools}
-        onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
-        applicationEvidenceAvailable={applicationEvidenceAvailable}
-        cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
-      />
+      {mcpDialogMounted && (
+        <ErrorBoundary resetKey="mcp" overlay active={mcpDialogOpen} onDismiss={() => setMcpDialogOpen(false)}>
+          <Suspense fallback={mcpDialogOpen ? <PendingEscapeCancel onCancel={() => { setMcpDialogOpen(false); setMcpDialogMounted(false) }} /> : null}>
+            <MCPSetupDialog
+              open={mcpDialogOpen}
+              onClose={() => setMcpDialogOpen(false)}
+              mcpUrl={mcpUrl}
+              readOnly={readOnly}
+              execTools={execTools}
+              httpTools={httpTools}
+              helmTools={helmTools}
+              vulnerabilityTools={vulnerabilityTools}
+              onInvestigate={showInvestigate && d.available ? () => openComposer(d) : undefined}
+              applicationEvidenceAvailable={applicationEvidenceAvailable}
+              cloudLine={<McpCloudLine onBeforeOpen={() => setMcpDialogOpen(false)} />}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </div>
   )
 }

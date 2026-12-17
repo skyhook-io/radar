@@ -4,7 +4,8 @@ import { AlertTriangle, CheckCircle2, CircleAlert, Loader2, RefreshCw, ShieldChe
 import { DialogPortal } from '../ui/DialogPortal'
 import { Input } from '../ui/Input'
 import { Tooltip } from '../ui/Tooltip'
-import { AlertBanner } from '../ui/drawer-components'
+import { AlertBanner } from '../ui/AlertBanner'
+export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
 import type { GitOpsInsightRef } from '../../types/gitops-insights'
@@ -424,16 +425,6 @@ export function buildArgoSyncOpts({ resourceMode, revision, prune, dryRun, force
   if (replace) syncOptions.push(REPLACE_OPTION)
   if (serverSideApply) syncOptions.push(SERVER_SIDE_APPLY_OPTION)
   return { ...opts, syncOptions }
-}
-
-// argoSyncOptionsForRequest is the syncOptions to send for a sync whose
-// options are `syncOptions` (undefined = the Application's own). Only a Radar
-// advertising `argoSyncInheritance` reads an omitted list as the
-// Application's own; an older one syncs with none, so it is sent the
-// Application's options as the caller last read them.
-export function argoSyncOptionsForRequest(syncOptions: string[] | undefined, applicationSyncOptions: string[] | undefined, serverInheritsOptions: boolean): string[] | undefined {
-  if (syncOptions !== undefined || serverInheritsOptions) return syncOptions
-  return applicationSyncOptions && applicationSyncOptions.length > 0 ? applicationSyncOptions : undefined
 }
 
 function Toggle({ label, checked, onChange, disabled, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: string }) {
