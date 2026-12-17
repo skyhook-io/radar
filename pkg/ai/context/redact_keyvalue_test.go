@@ -121,6 +121,8 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"token=abcd1234efgh[1]":                                                           "token=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==[1]":                                  "AccountKey=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\u00a0next":                           "AccountKey=[REDACTED]\u00a0next",
+		"password: 'it''s a long one' # rotated":                                          "password: [REDACTED] # rotated",
+		`password = "correct horse battery"`:                                              "password = [REDACTED]",
 		"auth failed (SECRET_KEY=F0obar!!)":                                               "auth failed (SECRET_KEY=[REDACTED]!!)",
 		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'": "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]*&grant_type=client_credentials'",
 		"kubectl create secret generic app --from-file=ca.crt --token=Q7neR3pL8xB2":       "kubectl create secret generic app --from-file=ca.crt --token=[REDACTED]",

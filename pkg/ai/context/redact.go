@@ -69,7 +69,7 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;]*m)(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                      // Stripe webhook secrets
 	newSecretPattern(`(?:\b|\\[nrt]|\x1b\[[0-9;]*m)(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),     // JWTs
 	newFoldSecretPattern(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`, "secret"),            // AWS secret access keys
-	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`, "pass"), // password= values on the same line, any length
+	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.|'')*'|\S+)`, "pass"), // password= values on the same line, any length; YAML doubles a quote inside single quotes
 	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`, "pass"),                              // password: then a value on a later line
 	newSecretPattern(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`, "$"),                                                          // htpasswd/crypt hashes (basicAuth users)
 }
