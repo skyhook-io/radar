@@ -37,6 +37,7 @@ import { CAPIClusterRenderer } from '../components/resources/renderers/CAPIClust
 import { HPARenderer } from '../components/resources/renderers/HPARenderer'
 import { PVCRenderer } from '../components/resources/renderers/PVCRenderer'
 import { HTTPRouteRenderer } from '../components/resources/renderers/HTTPRouteRenderer'
+import { GatewayRenderer } from '../components/resources/renderers/GatewayRenderer'
 import { RolloutRenderer } from '../components/resources/renderers/RolloutRenderer'
 import { KyvernoPolicyCoverage } from '../components/resources/renderers/KyvernoPolicyCoverage'
 import { KyvernoPolicyQueued } from '../components/resources/renderers/KyvernoPolicyQueued'
@@ -57,7 +58,7 @@ import {
 
 export const resourceHosts: readonly ResourceHost[] = [
   { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, PVCRenderer } },
-  { id: 'gateway-api', renderers: { HTTPRouteRenderer } },
+  { id: 'gateway-api', renderers: { GatewayRenderer, HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },
   { id: 'sealed-secrets', renderers: { SealedSecretRenderer } },
   { id: 'traefik', renderers: { TraefikIngressRouteRenderer, TraefikMiddlewareRenderer } },

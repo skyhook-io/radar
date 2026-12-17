@@ -3,13 +3,49 @@ import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { Badge } from '../../ui/Badge'
+import type { GatewayRouteStatus } from '../../../utils/gateway-references'
 
 interface GatewayRendererProps {
   data: any
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  /** Routes that name this Gateway, from their own status. Undefined when the
+   *  host didn't read them; the listeners then show only their counts. */
+  routeStatuses?: GatewayRouteStatus[]
 }
 
-export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
+const ROUTE_STATE: Record<GatewayRouteStatus['state'], { severity: 'success' | 'error' | 'warning' | 'neutral'; label: string }> = {
+  accepted: { severity: 'success', label: 'Accepted' },
+  rejected: { severity: 'error', label: 'Rejected' },
+  unresolved: { severity: 'warning', label: 'Unresolved refs' },
+  unreported: { severity: 'neutral', label: 'No status' },
+}
+
+// A listener's first failing condition, cause first.
+function listenerProblem(conditions: any[]): any {
+  for (const [type, failing] of [['Conflicted', 'True'], ['ResolvedRefs', 'False'], ['Accepted', 'False'], ['Programmed', 'False']]) {
+    const c = conditions.find((x: any) => x.type === type)
+    if (c?.status === failing) return c
+  }
+  return undefined
+}
+
+function RouteStatusList({ statuses, onNavigate }: { statuses: GatewayRouteStatus[]; onNavigate?: GatewayRendererProps['onNavigate'] }) {
+  return (
+    <div className="mt-2 space-y-1">
+      {statuses.map((s, i) => (
+        <div key={`${s.route.kind}/${s.route.namespace}/${s.route.name}/${i}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+          <Badge severity={ROUTE_STATE[s.state].severity} size="sm">{ROUTE_STATE[s.state].label}</Badge>
+          <ResourceLink {...s.route} label={`${s.route.kind} ${s.route.namespace}/${s.route.name}`} onNavigate={onNavigate} />
+          {(s.reason || s.message) && (
+            <span className="text-theme-text-tertiary">{[s.reason, s.message].filter(Boolean).join(': ')}</span>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function GatewayRenderer({ data, onNavigate, routeStatuses }: GatewayRendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const conditions = status.conditions || []
@@ -105,6 +141,8 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
             const isConflicted = listenerConflicted?.status === 'True'
             const hasUnresolvedRefs = listenerResolvedRefs?.status === 'False'
             const isHTTPS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
+            const problem = listenerProblem(listenerConditions)
+            const listenerRoutes = routeStatuses?.filter(r => r.listener === listener.name) ?? []
 
             return (
               <div key={listener.name} className="card-inner-lg">
@@ -182,11 +220,25 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
                     </div>
                   )}
                 </div>
+                {problem && (problem.reason || problem.message) && (
+                  <div className="mt-1 text-xs text-theme-text-secondary">
+                    <span className="font-medium">{problem.type}{problem.reason ? ` ${problem.reason}` : ''}</span>
+                    {problem.message && <>: {problem.message}</>}
+                  </div>
+                )}
+                {listenerRoutes.length > 0 && <RouteStatusList statuses={listenerRoutes} onNavigate={onNavigate} />}
               </div>
             )
           })}
         </div>
       </Section>
+
+      {routeStatuses && routeStatuses.some(r => r.listener === undefined) && (
+        <Section title="Routes on any listener" defaultExpanded>
+          <p className="text-xs text-theme-text-tertiary">These routes name the Gateway without a listener, so they attach to every listener that admits them.</p>
+          <RouteStatusList statuses={routeStatuses.filter(r => r.listener === undefined)} onNavigate={onNavigate} />
+        </Section>
+      )}
 
       {/* Conditions */}
       <ConditionsSection conditions={conditions} />
