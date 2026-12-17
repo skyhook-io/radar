@@ -1046,3 +1046,17 @@ entries:
     decision: withhold
     reason: "Cluster-scoped runtime configuration: sandbox asset locations and CSI driver endpoints and TLS settings. Native visibility adds no caller grants."
     source: "https://github.com/agent-substrate/substrate/tree/a46464663fa076221ae059e1fd4a273edd2d8b09/api/infra/k8s/ate/v1"
+  - group: "chaos-mesh.org"
+    resources: ["podchaos", "networkchaos", "stresschaos", "dnschaos", "iochaos", "timechaos", "schedules"]
+    scope: Namespaced
+    collection: "chaosMesh"
+    decision: grant
+    reason: "Chaos experiment selectors, fault parameters, schedules and injection status hold no literal credential fields; operational fault-injection state is intentionally readable."
+    source: "https://github.com/chaos-mesh/chaos-mesh/tree/v2.7.0/api/v1alpha1"
+  - group: "chaos-mesh.org"
+    resources: ["httpchaos"]
+    scope: Namespaced
+    collection: "chaosMesh"
+    decision: grant
+    reason: "spec.tls references Secrets by name; inline replace/patch headers and bodies remain visible under the inline-config policy, consistent with HTTPRoute, Istio VirtualService and Traefik Middleware."
+    source: "https://github.com/chaos-mesh/chaos-mesh/blob/v2.7.0/api/v1alpha1/httpchaos_types.go"

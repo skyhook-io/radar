@@ -48,6 +48,7 @@ export default defineConfig({
             { name: 'icons', test: /node_modules[\\/]lucide-react[\\/]/, priority: 25 },
             { name: 'xyflow', test: /node_modules[\\/]@xyflow[\\/]/, priority: 20 },
             { name: 'xterm', test: /node_modules[\\/]@xterm[\\/]/, priority: 20 },
+            { name: 'yaml', test: /node_modules[\\/]yaml[\\/]/, priority: 18 },
             // Only the editor itself. The React wrapper is imported statically
             // and must stay out, or the editor becomes a startup dependency.
             { name: 'monaco', test: /node_modules[\\/]monaco-editor[\\/]/, priority: 10 },

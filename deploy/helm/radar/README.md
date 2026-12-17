@@ -1275,6 +1275,7 @@ retain their finite grants.
 | `awx` | `awx.ansible.com` |
 | `calico` | `projectcalico.org`, `crd.projectcalico.org` |
 | `certManager` | `cert-manager.io`, `acme.cert-manager.io` |
+| `chaosMesh` | `chaos-mesh.org` (`podchaos`, `networkchaos`, `stresschaos`, `dnschaos`, `httpchaos`, `iochaos`, `timechaos`, `schedules`) |
 | `cilium` | `cilium.io` |
 | `cloudnativePg` | `postgresql.cnpg.io`, `barmancloud.cnpg.io` |
 | `clickhouse` | `clickhouse-keeper.altinity.com`; `clickhouseinstallations`, `clickhouseinstallationtemplates` and `clickhouseoperatorconfigurations` in `clickhouse.altinity.com` only when Secrets are granted, see below |

@@ -19,7 +19,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -112,12 +115,68 @@ type listEnvelope struct {
 	Items    []any                `json:"items"`
 }
 
+type listOptions struct {
+	contextMode   string
+	selector      labels.Selector
+	selectorText  string
+	includeLabels bool
+}
+
+func parseListOptions(input listResourcesInput) (listOptions, error) {
+	opts := listOptions{
+		contextMode:   input.Context,
+		selectorText:  strings.TrimSpace(input.LabelSelector),
+		includeLabels: input.IncludeLabels,
+	}
+	if opts.selectorText != "" {
+		sel, err := labels.Parse(opts.selectorText)
+		if err != nil {
+			return listOptions{}, fmt.Errorf("invalid label_selector %q: %w", opts.selectorText, err)
+		}
+		opts.selector = sel
+	}
+	return opts, nil
+}
+
+func filterObjectsBySelector(objs []runtime.Object, selector labels.Selector) []runtime.Object {
+	if selector == nil {
+		return objs
+	}
+	out := make([]runtime.Object, 0, len(objs))
+	for _, obj := range objs {
+		if obj == nil {
+			continue
+		}
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			continue
+		}
+		if selector.Matches(labels.Set(m.GetLabels())) {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+func filterUnstructuredBySelector(items []*unstructured.Unstructured, selector labels.Selector) []*unstructured.Unstructured {
+	if selector == nil {
+		return items
+	}
+	out := make([]*unstructured.Unstructured, 0, len(items))
+	for _, item := range items {
+		if item != nil && selector.Matches(labels.Set(item.GetLabels())) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // listResult renders a list of resource (its plural, as the summary names it).
-func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage) (*mcp.CallToolResult, any, error) {
+func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage, labelSelector string) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	body, err := json.Marshal(listEnvelope{Summary: listSummary(ctx, resource, len(items), onlyRowKind(items), coverage), Next: listNext(coverage), Coverage: coverage, Items: items})
+	body, err := json.Marshal(listEnvelope{Summary: listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector), Next: listNext(coverage), Coverage: coverage, Items: items})
 	if err != nil {
 		log.Printf("[mcp] Failed to marshal result: %v", err)
 		return nil, nil, fmt.Errorf("failed to marshal result: %w", err)
@@ -1039,16 +1098,23 @@ func resourceKindName(kind, group string) string {
 // resourceGetError reports a get's failure. A miss is an answer only because
 // callers reach this after establishing that the namespace is readable.
 func resourceGetError(ctx context.Context, err error, kind, namespace, name string) error {
+	return resourceGetErrorWithGroup(ctx, err, kind, "", namespace, name)
+}
+
+func resourceGetErrorWithGroup(ctx context.Context, err error, kind, group, namespace, name string) error {
 	if isObjectNotFound(err) {
 		conn := k8s.BoundOrCurrent(ctx)
-		if gvr, ok := dynamicReadGVR(conn, kind, ""); ok {
+		if gvr, ok := dynamicReadGVR(conn, kind, group); ok {
 			kind = gvr.Resource
+			if group == "" {
+				group = gvr.Group
+			}
 		}
 		msg := fmt.Sprintf("No %s named %q exist in the cluster.", kind, name)
-		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); !clusterScoped && namespace != "" {
 			msg = fmt.Sprintf("No %s named %q exist in namespace %q.", kind, name, namespace)
 		}
-		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNext(ctx, kind, namespace, name)}
+		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNextWithGroup(ctx, kind, group, namespace, name)}
 	}
 	return readErrorf(readreason.ReadError, "Radar failed to get %s %s/%s, so it can't say whether it exists (%w).", kind, namespace, name, err)
 }
@@ -1080,7 +1146,7 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 		return nil, errConnectionChanged()
 	}
 	if isObjectNotFound(err) {
-		return obj, resourceGetError(ctx, err, kind, namespace, name)
+		return obj, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
 	}
 	return obj, err
 }

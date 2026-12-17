@@ -21,6 +21,7 @@
     "./types/*": "./src/types/*.ts",
     "./utils": "./src/utils/index.ts",
     "./utils/*": "./src/utils/*.ts",
+    "./components/resources/resource-primitives": "./src/components/resources/resource-primitives.ts",
     "./components/resources/*": [
       "./src/components/resources/*.ts",
       "./src/components/resources/*.tsx"
@@ -39,10 +40,13 @@
       "./src/components/resources/renderers/*.tsx",
       "./src/components/resources/renderers/*.ts"
     ],
+    "./components/ui/AlertBanner": "./src/components/ui/AlertBanner.tsx",
     "./components/ui/*": [
       "./src/components/ui/*.tsx",
       "./src/components/ui/*.ts"
     ],
+    "./components/gitops/gitops-count-group": "./src/components/gitops/gitops-count-group.ts",
+    "./components/gitops/sync-options": "./src/components/gitops/sync-options.ts",
     "./components/gitops/*": [
       "./src/components/gitops/*.tsx",
       "./src/components/gitops/*.ts"
@@ -53,6 +57,7 @@
     "./components/rightsizing/RightsizingResultsTable": "./src/components/rightsizing/RightsizingResultsTable.tsx",
     "./components/rightsizing/RightsizingFilters": "./src/components/rightsizing/RightsizingFilters.tsx",
     "./components/issues": "./src/components/issues/index.ts",
+    "./components/issues/issue-row-key": "./src/components/issues/issue-row-key.ts",
     "./components/issues/*": [
       "./src/components/issues/*.tsx",
       "./src/components/issues/*.ts"

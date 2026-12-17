@@ -8,6 +8,7 @@ import {
   type DiagnosisPodLogEntry,
   type DiagnosisResourceRef,
   type DiagnosisStartupBlocker,
+  activeChaosSummary,
   diagnosisSeverityTone,
   dnsSignalReportsFailure,
   coreDNSRulesSummary,
@@ -30,6 +31,7 @@ import {
   scopeFromArgs,
 } from "../observations";
 import {
+  chaosContext,
   crashCause,
   diagnosisChangeContext,
   event,
@@ -132,7 +134,9 @@ function diagnoseCrashCoverageComplete(
     current.some(
       (entry) => !entry || entry.error !== undefined || !entry.logs,
     ) ||
-    previous.some((entry) => !entry || !entry.logs)
+    previous.some(
+      (entry) => !entry || (entry.error === undefined && !entry.logs),
+    )
   ) {
     return false;
   }
@@ -213,6 +217,13 @@ export function adaptDiagnose(
           "unknown",
         );
       }
+      addDiagnoseChaos(
+        builder,
+        source,
+        value.activeChaos,
+        relevance === "target" ? "producer-related" : "broader",
+      );
+      addDiagnoseLimitations(builder, source, value.limitations);
       return;
     }
   }
@@ -860,6 +871,51 @@ export function adaptDiagnose(
   } else if (value.dnsContext !== undefined) {
     invalidPayload(builder, source, "DNS context");
   }
+
+  addDiagnoseChaos(builder, source, value.activeChaos, relatedRelevance);
+  addDiagnoseLimitations(builder, source, value.limitations);
+}
+
+function addDiagnoseLimitations(
+  builder: ProjectionBuilder,
+  source: InvestigationEvidenceSource,
+  raw: unknown,
+): void {
+  if (raw === undefined) return;
+  const items = stringArray(raw);
+  if (!items) return;
+  for (const note of items) {
+    builder.limit(source, "Chaos context", note, "unknown");
+  }
+}
+
+function addDiagnoseChaos(
+  builder: ProjectionBuilder,
+  source: InvestigationEvidenceSource,
+  raw: unknown,
+  relevance: InvestigationEvidenceRelevance,
+): void {
+  if (raw === undefined) return;
+  const chaos = chaosContext(raw);
+  if (!chaos) {
+    invalidPayload(builder, source, "Chaos context");
+    return;
+  }
+  if (chaos.experiments.length === 0) return;
+  const hasInjecting = chaos.experiments.some(
+    (exp) => exp.state === "injecting",
+  );
+  builder.observe(`chaos:${scopeFromArgs(source)}`, "chaos", source, {
+    tier: evidenceTierForRelevance(
+      hasInjecting ? "supporting" : "context",
+      relevance,
+    ),
+    relevance,
+    tone: hasInjecting ? "warning" : "info",
+    title: hasInjecting ? "Active chaos injection" : "Chaos Mesh experiments",
+    summary: activeChaosSummary(chaos),
+    data: { type: "chaos", chaos },
+  });
 }
 /**
  * One half of a Go↔TS contract: `diagnoseMetricsCategories` in

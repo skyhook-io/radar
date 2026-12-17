@@ -1,6 +1,4 @@
-import { useId, type CSSProperties, type ReactElement } from 'react'
-import type { PageId } from '@skyhook-io/k8s-ui'
-import { PAGE_DRAWINGS } from './pageDrawings'
+import { useId, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react'
 
 export type DrawingTone = 'ok' | 'info' | 'warn' | 'alert' | 'crit' | 'quiet'
 
@@ -13,28 +11,44 @@ export const TONE_COLOR: Record<DrawingTone, string> = {
   quiet: 'var(--text-tertiary)',
 }
 
-// The colour of each page drawing's toned part.
-const PAGE_TONE: Record<PageId, DrawingTone> = {
-  issues: 'alert',
-  checks: 'ok',
-  upgrade: 'info',
-  vulnerabilities: 'crit',
-  helm: 'info',
-  gitops: 'ok',
-  applications: 'info',
-  cost: 'warn',
-  capacity: 'info',
-  velero: 'ok',
-  cnpg: 'info',
-  substrate: 'info',
-  'agent-sandbox': 'info',
-  kagent: 'info',
+const darkClassListeners = new Set<() => void>()
+let darkClassObserver: MutationObserver | null = null
+
+function subscribeDarkClass(listener: () => void): () => void {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return () => {}
+  }
+  darkClassListeners.add(listener)
+  if (!darkClassObserver) {
+    darkClassObserver = new MutationObserver(() => {
+      for (const cb of darkClassListeners) cb()
+    })
+    darkClassObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+  }
+  return () => {
+    darkClassListeners.delete(listener)
+    if (darkClassListeners.size === 0 && darkClassObserver) {
+      darkClassObserver.disconnect()
+      darkClassObserver = null
+    }
+  }
+}
+
+function getDocumentDarkSnapshot(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+}
+
+function getServerDarkSnapshot(): boolean {
+  return false
 }
 
 /**
  * One drawing, styled for the theme: two inks out of register in light mode,
  * paper cut-outs in dark, where the paper reads better. `size` is the
  * rendered width and height in px.
+ *
+ * Mounts only the active theme's SVG, following `html.dark` (the same source
+ * of truth used by theme CSS and embedding hosts like Radar Hub).
  */
 export function Drawing({ drawing, tone, size = 44, className }: {
   drawing: ReactElement
@@ -42,11 +56,15 @@ export function Drawing({ drawing, tone, size = 44, className }: {
   size?: number
   className?: string
 }) {
+  const isDark = useSyncExternalStore(subscribeDarkClass, getDocumentDarkSnapshot, getServerDarkSnapshot)
   return (
-    <>
-      <span className="drawing-light-only"><SingleDrawing drawing={drawing} drawingStyle="two-ink" tone={tone} size={size} className={className} /></span>
-      <span className="drawing-dark-only"><SingleDrawing drawing={drawing} drawingStyle="paper" tone={tone} size={size} className={className} /></span>
-    </>
+    <SingleDrawing
+      drawing={drawing}
+      drawingStyle={isDark ? 'paper' : 'two-ink'}
+      tone={tone}
+      size={size}
+      className={className}
+    />
   )
 }
 
@@ -82,8 +100,4 @@ function SingleDrawing({ drawing, drawingStyle, tone, size, className }: {
       )}
     </svg>
   )
-}
-
-export function PageDrawing({ page }: { page: PageId }) {
-  return <Drawing drawing={PAGE_DRAWINGS[page]} tone={PAGE_TONE[page]} />
 }
