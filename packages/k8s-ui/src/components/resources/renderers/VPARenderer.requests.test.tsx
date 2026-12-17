@@ -31,7 +31,7 @@ function requestedRow(el: HTMLElement, i: number) {
 describe('VPARenderer requested row', () => {
   it('shows each container\'s declared requests above the target', () => {
     const el = render({ app: { cpu: '100m', memory: '128Mi' }, sidecar: { cpu: '5m' } })
-    expect(requestedRow(el, 0)).toEqual(['Requested', '100m', '128Mi'])
+    expect(requestedRow(el, 0)).toEqual(['Requested', '100m', '128 MiB'])
     expect(requestedRow(el, 1)).toEqual(['Requested', '5m', 'not set'])
   })
   it('leaves the row out while the target is unknown', () => {

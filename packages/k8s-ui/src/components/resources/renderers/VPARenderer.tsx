@@ -3,6 +3,7 @@ import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
 import type { ResourceRef } from '../../../types'
 import { vpaTargetRef, type ContainerRequests } from '../../../utils/vpa'
+import { formatMemoryBytes, parseQuantity } from '../../../utils/format'
 
 interface VPARendererProps {
   data: any
@@ -16,10 +17,19 @@ function formatResource(value: string | undefined): string {
   return value
 }
 
+// The recommender writes memory as plain bytes ("225086805").
+function formatMemory(value: string | undefined): string {
+  if (!value) return '-'
+  const bytes = parseQuantity(value)
+  return bytes === null ? value : formatMemoryBytes(bytes)
+}
+
 function requested(requests: ContainerRequests, container: string, resource: 'cpu' | 'memory'): string {
   const declared = requests[container]
   if (!declared) return '-'
-  return declared[resource] ?? 'not set'
+  const value = declared[resource]
+  if (!value) return 'not set'
+  return resource === 'memory' ? formatMemory(value) : value
 }
 
 export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererProps) {
@@ -122,23 +132,23 @@ export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererPro
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Target</td>
                         <td className="text-right py-1 px-2 text-green-400 font-medium">{formatResource(rec.target?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-green-400 font-medium">{formatResource(rec.target?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-green-400 font-medium">{formatMemory(rec.target?.memory)}</td>
                       </tr>
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Lower Bound</td>
                         <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.lowerBound?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.lowerBound?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatMemory(rec.lowerBound?.memory)}</td>
                       </tr>
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Upper Bound</td>
                         <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.upperBound?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.upperBound?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatMemory(rec.upperBound?.memory)}</td>
                       </tr>
                       {rec.uncappedTarget && (
                         <tr>
                           <td className="py-1 pr-3 text-theme-text-tertiary">Uncapped</td>
                           <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatResource(rec.uncappedTarget?.cpu)}</td>
-                          <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatResource(rec.uncappedTarget?.memory)}</td>
+                          <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatMemory(rec.uncappedTarget?.memory)}</td>
                         </tr>
                       )}
                     </tbody>
@@ -173,7 +183,7 @@ export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererPro
                       <span className="text-xs">
                         {policy.minAllowed.cpu && `CPU: ${policy.minAllowed.cpu}`}
                         {policy.minAllowed.cpu && policy.minAllowed.memory && ' · '}
-                        {policy.minAllowed.memory && `Mem: ${policy.minAllowed.memory}`}
+                        {policy.minAllowed.memory && `Mem: ${formatMemory(policy.minAllowed.memory)}`}
                       </span>
                     } />
                   )}
@@ -182,7 +192,7 @@ export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererPro
                       <span className="text-xs">
                         {policy.maxAllowed.cpu && `CPU: ${policy.maxAllowed.cpu}`}
                         {policy.maxAllowed.cpu && policy.maxAllowed.memory && ' · '}
-                        {policy.maxAllowed.memory && `Mem: ${policy.maxAllowed.memory}`}
+                        {policy.maxAllowed.memory && `Mem: ${formatMemory(policy.maxAllowed.memory)}`}
                       </span>
                     } />
                   )}
