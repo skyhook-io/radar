@@ -68,7 +68,7 @@ type traefikGatewayRouteRef struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	// Hostname is the route's hostname that matched, as written.
+	// Hostname is the route's hostname that matched, lowercased.
 	Hostname string `json:"hostname"`
 }
 
@@ -481,37 +481,52 @@ func markGatewayRouteHosts(rows []traefikRouteRow, routes []*unstructured.Unstru
 	slices.SortFunc(routes, func(a, b *unstructured.Unstructured) int {
 		return cmp.Or(cmp.Compare(a.GetKind(), b.GetKind()), cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
 	})
-	for i := range rows {
-		r := &rows[i]
-		hosts := traefik.RuleExactHosts(r.Match)
-		if len(hosts) == 0 {
-			continue
-		}
-		for _, route := range routes {
-			names, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
-			for _, name := range names {
-				if !slices.ContainsFunc(hosts, func(h string) bool { return gatewayHostnameMatches(name, h) }) {
-					continue
-				}
-				r.GatewayRoutes = append(r.GatewayRoutes, traefikGatewayRouteRef{Kind: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName(), Hostname: name})
-				break
+	// Indexed by the name a hostname matches exactly, and by the suffix a
+	// "*." hostname covers, so each host costs a lookup per label.
+	exact := map[string][]int{}
+	wild := map[string][]int{}
+	for i, route := range routes {
+		names, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
+		for _, name := range names {
+			name = strings.ToLower(strings.TrimSuffix(name, "."))
+			if suffix, ok := strings.CutPrefix(name, "*."); ok {
+				wild[suffix] = append(wild[suffix], i)
+			} else {
+				exact[name] = append(exact[name], i)
 			}
 		}
-		if len(r.GatewayRoutes) > 0 && !slices.Contains(r.Problems, "gateway_route_host") {
+	}
+	for i := range rows {
+		r := &rows[i]
+		matched := map[int]string{}
+		for _, h := range traefik.RuleExactHosts(r.Match) {
+			h = strings.TrimSuffix(h, ".")
+			for _, j := range exact[h] {
+				matched[j] = cmp.Or(matched[j], h)
+			}
+			for rest := h; ; {
+				dot := strings.IndexByte(rest, '.')
+				if dot < 0 {
+					break
+				}
+				rest = rest[dot+1:]
+				for _, j := range wild[rest] {
+					matched[j] = cmp.Or(matched[j], "*."+rest)
+				}
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		for j, route := range routes {
+			if hostname, ok := matched[j]; ok {
+				r.GatewayRoutes = append(r.GatewayRoutes, traefikGatewayRouteRef{Kind: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName(), Hostname: hostname})
+			}
+		}
+		if !slices.Contains(r.Problems, "gateway_route_host") {
 			r.Problems = append(r.Problems, "gateway_route_host")
 		}
 	}
-}
-
-// gatewayHostnameMatches: a Gateway API hostname's "*." prefix matches one or
-// more leading labels.
-func gatewayHostnameMatches(hostname, host string) bool {
-	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
-	host = strings.TrimSuffix(host, ".")
-	if suffix, ok := strings.CutPrefix(hostname, "*"); ok {
-		return strings.HasPrefix(suffix, ".") && strings.HasSuffix(host, suffix) && len(host) > len(suffix)
-	}
-	return hostname == host
 }
 
 var (

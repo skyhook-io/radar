@@ -569,7 +569,7 @@ func TestBuildTraefikRoutesGatewayRouteHost(t *testing.T) {
 		}
 	}
 	want := map[int][]string{
-		0: {"HTTPRoute edge/wild *.example.com", "HTTPRoute shop/web-gw SHOP.example.com"},
+		0: {"HTTPRoute edge/wild *.example.com", "HTTPRoute shop/web-gw shop.example.com"},
 		1: {"HTTPRoute edge/wild *.example.com"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -577,20 +577,28 @@ func TestBuildTraefikRoutesGatewayRouteHost(t *testing.T) {
 	}
 }
 
-func TestGatewayHostnameMatches(t *testing.T) {
+func TestMarkGatewayRouteHostsWildcards(t *testing.T) {
+	route := func(name string, hostnames ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"kind": "HTTPRoute", "metadata": map[string]any{"namespace": "edge", "name": name}, "spec": map[string]any{"hostnames": hostnames}}}
+	}
+	routes := []*unstructured.Unstructured{route("wild", "*.example.com"), route("apex", "example.com"), route("other", "*.bad-example.com")}
 	for _, tc := range []struct {
-		hostname, host string
-		want           bool
+		match string
+		want  []string
 	}{
-		{"shop.example.com", "shop.example.com", true},
-		{"*.example.com", "shop.example.com", true},
-		{"*.example.com", "a.b.example.com", true},
-		{"*.example.com", "example.com", false},
-		{"*.example.com", "badexample.com", false},
-		{"shop.example.com.", "shop.example.com", true},
+		{"Host(`a.b.example.com`)", []string{"wild *.example.com"}},
+		{"Host(`example.com`)", []string{"apex example.com"}},
+		{"Host(`badexample.com`)", nil},
+		{"Host(`shop.example.com.`)", []string{"wild *.example.com"}},
 	} {
-		if got := gatewayHostnameMatches(tc.hostname, tc.host); got != tc.want {
-			t.Errorf("gatewayHostnameMatches(%q, %q) = %v", tc.hostname, tc.host, got)
+		rows := []traefikRouteRow{{Match: tc.match}}
+		markGatewayRouteHosts(rows, routes)
+		var got []string
+		for _, g := range rows[0].GatewayRoutes {
+			got = append(got, g.Name+" "+g.Hostname)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.match, got, tc.want)
 		}
 	}
 }
