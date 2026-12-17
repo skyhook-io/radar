@@ -102,8 +102,9 @@ var azureAccountKeyPattern = secretPattern{
 // Only key=value with the value right after '=': key: value and JSON keys
 // are prose-prone and are left to the other rules. The value is at least 8
 // characters (token=none is a setting) and ends at whitespace, a quote or
-// backtick, &, a comma, a semicolon, a closing bracket or a backslash, so a
-// JSON string, a query string or a Markdown code span around it survives.
+// backtick, &, |, :, a comma, a semicolon, a closing bracket, a backslash or
+// a terminal escape, so a JSON string, a query string, the fields of a
+// delimited line, a Markdown code span or a log color around it survives.
 // It cannot start with '$', '{' or '[' (a variable reference, a JSON array
 // or map). Go's JSON encoding writes & as \u0026 and a line break as \n,
 // so a name may follow either.
@@ -112,7 +113,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt])(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt])(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s&|"',;}\]\\\x60={\[$][^\s&|:"',;}\]\\\x60]{7,})`),
+		`)([^\s&|:"',;}\]\\\x60={\[$][^\s&|:"',;}\]\\\x60\x1b]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -134,7 +135,6 @@ func isSourceName(v string) bool {
 	return !strings.Contains(v, "/") || strings.ToLower(v) == v ||
 		strings.ContainsAny(v[:1], "./~") && strings.ContainsAny(v, "._-")
 }
-
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -273,7 +273,9 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					if strings.HasSuffix(v, ".") {
 						v, end = v[:len(v)-1], end-1
 					}
-					if !p.value.MatchString(v) {
+					// A mount path (AccountKey=/var/run/secrets/azure/key)
+					// is base64's alphabet too.
+					if !p.value.MatchString(v) || isSourceName(v) {
 						return match
 					}
 				}

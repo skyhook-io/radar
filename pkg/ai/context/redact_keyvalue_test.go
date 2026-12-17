@@ -85,6 +85,9 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"secret_access_key=/EezTjb0AyrNHKIZKnubCXARzL/j2OJ7...":                                                                          "secret_access_key=[REDACTED]...",
 		"token=none:postgres://app:s3cr3tpw@db.internal:5432/orders":                                                                     "token=none:postgres://app:[REDACTED]@db.internal:5432/orders",
 		"token=none:DB_PASS:hunter2":                                                                                                     "token=none:DB_PASS:[REDACTED]",
+		`{"msg":"GET /cb?state=ok\u0026token=Q7neR3pL8xB2\u0026page=1"}`:                                                                 `{"msg":"GET /cb?state=ok\u0026token=[REDACTED]\u0026page=1"}`,
+		`{"msg":"GET /cb?state=ok\u0026api_key=Q7neR3pL8xB2\u0026page=1"}`:                                                               `{"msg":"GET /cb?state=ok\u0026api_key=[REDACTED]\u0026page=1"}`,
+		"\x1b[31mERROR token=Q7neR3pL8xB2\x1b[0m status=401":                                                                             "\x1b[31mERROR token=[REDACTED]\x1b[0m status=401",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -110,6 +113,9 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic ssh --from-file=private_key=/home/app/.ssh/id_rsa",
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
+		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
+		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
+		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
 		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
 		// Secret references, cursors and Helm paths.
 		"--set ingress.tls.secret=app-tls-secret", "--set aws.credentials=aws-creds-secret",
