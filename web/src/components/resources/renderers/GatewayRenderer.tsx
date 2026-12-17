@@ -21,8 +21,10 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
   const refs = (self.data?.relationships?.backends ?? []).filter((r: ResourceRef) => ROUTE_KINDS.has(r.kind) && r.group === GATEWAY_GROUP)
   const routes = useQueries({
     queries: refs.map((r: ResourceRef) => resourceQueryOptions<any>(kindToPluralWithGroup(r.kind, GATEWAY_GROUP), r.namespace, r.name, GATEWAY_GROUP)),
-    combine: results => results.every(r => !r.isPending) ? results.flatMap(r => r.data?.resource ? [r.data.resource] : []) : undefined,
+    combine: results => results.every(r => !r.isPending)
+      ? { resources: results.flatMap(r => r.data?.resource ? [r.data.resource] : []), failed: results.filter(r => r.isError).length }
+      : undefined,
   })
-  const routeStatuses = self.data && routes ? gatewayRouteStatuses(data, routes) : undefined
-  return <BaseGatewayRenderer data={data} onNavigate={onNavigate} routeStatuses={routeStatuses} />
+  const routeStatuses = self.data && routes ? gatewayRouteStatuses(data, routes.resources) : undefined
+  return <BaseGatewayRenderer data={data} onNavigate={onNavigate} routeStatuses={routeStatuses} routeReadFailures={routes?.failed} />
 }

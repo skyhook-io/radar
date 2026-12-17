@@ -33,7 +33,8 @@ describe('GatewayRenderer routes per listener', () => {
     const onNavigate = vi.fn()
     act(() => root.render(<GatewayRenderer data={gateway} onNavigate={onNavigate} routeStatuses={statuses} />))
     const https = card('https')!.textContent!
-    expect(https).toContain('ResolvedRefs InvalidCertificateRef: secret infra/edge-tls not found')
+    expect(https).toContain('ResolvedRefs InvalidCertificateRef')
+    expect(https).toContain('secret infra/edge-tls not found')
     expect(https).toContain('AcceptedHTTPRoute shop/web')
     expect(https).toContain('RejectedHTTPRoute shop/admin')
     expect(https).toContain('NotAllowedByListeners: namespace not allowed')
@@ -53,5 +54,21 @@ describe('GatewayRenderer routes per listener', () => {
     act(() => root.render(<GatewayRenderer data={gateway} />))
     expect(container.textContent).not.toContain('Routes on any listener')
     expect(container.textContent).toContain('Attached Routes: 1')
+  })
+  it('puts a port-only route on every listener on that port, and a missing listener in its own section', () => {
+    act(() => root.render(<GatewayRenderer data={gateway} routeStatuses={[
+      { route: ref('tls'), port: 8443, state: 'accepted' },
+      { route: ref('gone'), listener: 'grpc', state: 'rejected', reason: 'NoMatchingParent' },
+    ]} />))
+    expect(card('https')!.textContent).toContain('HTTPRoute shop/tls')
+    expect(card('http')!.textContent).not.toContain('HTTPRoute shop/tls')
+    expect(container.textContent).not.toContain('Routes on any listener')
+    expect(container.textContent).toContain('Routes naming a missing listener')
+    expect(container.textContent).toContain('HTTPRoute shop/gonelistener grpcNoMatchingParent')
+  })
+
+  it('says when some routes could not be read', () => {
+    act(() => root.render(<GatewayRenderer data={gateway} routeStatuses={[]} routeReadFailures={2} />))
+    expect(container.textContent).toContain('2 routes naming this Gateway could not be read')
   })
 })
