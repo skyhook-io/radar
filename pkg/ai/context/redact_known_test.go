@@ -14,6 +14,7 @@ func TestRedactKnownSecrets(t *testing.T) {
 		"connecting to postgres://app:hunter2@db:5432/app":                              "connecting to postgres://app:[REDACTED]@db:5432/app",
 		"db connect password=hunter2-correct-horse host=db":                             "db connect password=[REDACTED] host=db",
 		"DB_PASSWORD=hunter2-correct-horse":                                             "DB_PASSWORD=[REDACTED]",
+		"API_TOKEN=hunter2":                                                             "API_TOKEN=[REDACTED]",
 		"loading\npassword:\n  hunter2-correct-horse\ndone":                             "loading\npassword:\n  [REDACTED]\ndone",
 		"GET /api/v1/namespaces/production/deployments/checkout/pods":                   "GET /api/v1/namespaces/production/deployments/checkout/pods",
 		"request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef":   "request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
