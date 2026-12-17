@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -471,8 +472,9 @@ func markDuplicateHosts(rows []traefikRouteRow) {
 // of its Host() values: the same name, or a wildcard hostname covering it.
 // It's a migration hint, not a conflict verdict: whether both reach the same
 // Traefik entry point depends on the Gateway listener and the static
-// configuration, which Radar doesn't join here. HostRegexp values and routes
-// without hostnames (they take the listener's) aren't compared.
+// configuration, which Radar doesn't join here. HostRegexp values, rules with
+// a negation and routes without hostnames (they take the listener's) aren't
+// compared.
 func markGatewayRouteHosts(rows []traefikRouteRow, routes []*unstructured.Unstructured) {
 	if len(routes) == 0 {
 		return
@@ -518,10 +520,10 @@ func markGatewayRouteHosts(rows []traefikRouteRow, routes []*unstructured.Unstru
 		if len(matched) == 0 {
 			continue
 		}
-		for j, route := range routes {
-			if hostname, ok := matched[j]; ok {
-				r.GatewayRoutes = append(r.GatewayRoutes, traefikGatewayRouteRef{Kind: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName(), Hostname: hostname})
-			}
+		// Route indices follow the sorted order, so sorting them keeps it.
+		for _, j := range slices.Sorted(maps.Keys(matched)) {
+			route := routes[j]
+			r.GatewayRoutes = append(r.GatewayRoutes, traefikGatewayRouteRef{Kind: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName(), Hostname: matched[j]})
 		}
 		if !slices.Contains(r.Problems, "gateway_route_host") {
 			r.Problems = append(r.Problems, "gateway_route_host")

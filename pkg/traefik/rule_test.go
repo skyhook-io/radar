@@ -47,6 +47,14 @@ func TestRuleExactHostsSkipsRegexps(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"a.example.com"}) {
 		t.Errorf("RuleExactHosts = %#v", got)
 	}
+	for _, negated := range []string{"!Host(`a.example.com`)", "Host(`b.example.com`) && !(Host(`a.example.com`) || Path(`/x`))"} {
+		if got := RuleExactHosts(negated); got != nil {
+			t.Errorf("negated rule %q: %#v", negated, got)
+		}
+	}
+	if got := RuleExactHosts("Host(`a.example.com`) && Path(`/!x`)"); !reflect.DeepEqual(got, []string{"a.example.com"}) {
+		t.Errorf("'!' inside a quoted argument: %#v", got)
+	}
 	if got := RuleExactHosts("HostRegexp(`^x$`)"); got != nil {
 		t.Errorf("only a regexp: %#v", got)
 	}
