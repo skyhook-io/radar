@@ -132,7 +132,9 @@ function diagnoseCrashCoverageComplete(
     current.some(
       (entry) => !entry || entry.error !== undefined || !entry.logs,
     ) ||
-    previous.some((entry) => !entry || !entry.logs)
+    previous.some(
+      (entry) => !entry || (entry.error === undefined && !entry.logs),
+    )
   ) {
     return false;
   }

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -407,10 +408,8 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	// Heuristic mirrors handleGetPodLogs.
 	for _, e := range allLogs {
 		if int64(e.RawLines) >= tailLines {
-			narrowHint = fmt.Sprintf(
-				"at least one pod's log stream tailed to %d lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
-				tailLines,
-			)
+			hasContainer := strings.TrimSpace(input.Container) != "" || !logEntriesHaveMultipleContainers(allLogs)
+			narrowHint = logStreamTailNarrowHint(true, tailLines, sinceSeconds != nil, strings.TrimSpace(input.Grep) != "", hasContainer)
 			break
 		}
 	}
@@ -692,6 +691,38 @@ type podLogEntry struct {
 	// previousLogNotFound distinguishes the specific kubelet absence response
 	// from denied, unavailable, or interrupted reads. Never serialized.
 	previousLogNotFound bool
+}
+
+// MarshalJSON omits the zero-value logs stub on error rows (encoding/json
+// ignores omitempty on non-pointer structs) while preserving logs on all
+// successful reads, including empty ones.
+func (e podLogEntry) MarshalJSON() ([]byte, error) {
+	type alias podLogEntry
+	wire := struct {
+		alias
+		Logs *aicontext.FilteredLogs `json:"logs,omitempty"`
+	}{
+		alias: alias(e),
+	}
+	if e.Error == "" {
+		logs := e.Logs
+		wire.Logs = &logs
+	}
+	return json.Marshal(wire)
+}
+
+// logEntriesHaveMultipleContainers reports whether allLogs spans more than one
+// container name, so narrowHint only suggests container= when it can narrow.
+func logEntriesHaveMultipleContainers(entries []podLogEntry) bool {
+	var first string
+	for _, e := range entries {
+		if first == "" {
+			first = e.Container
+		} else if e.Container != first {
+			return true
+		}
+	}
+	return false
 }
 
 // expectedPreviousLogAbsence reports when captured Kubernetes status proves
