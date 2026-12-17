@@ -342,6 +342,8 @@ func main() {
 		bindingsOrigins = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort()))
 	}
 
+	disableTextSubstitutions()
+
 	// Run Wails application
 	err = wails.Run(&options.App{
 		Title:            windowTitle,
