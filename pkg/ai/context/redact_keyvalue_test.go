@@ -73,6 +73,11 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"auth failed (SharedAccessKey=" + strings.Repeat("Ab1+", 10) + "Ab1=)":                                                           "auth failed (SharedAccessKey=[REDACTED])",
 		"Rotate AccountKey=" + strings.Repeat("Ab1+", 10) + "Ab1=.":                                                                      "Rotate AccountKey=[REDACTED].",
 		"token=none:DB_PASS=\"b9Y2Kx4v\" status=401":                                                                                     "token=none:DB_PASS=[REDACTED] status=401",
+		"token=abcd1234:DB_PASS=\"b9Y2Kx4v\" status=401":                                                                                 "token=[REDACTED]:DB_PASS=[REDACTED] status=401",
+		"auth|SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==|status=401":                                                               "auth|SharedAccessKey=[REDACTED]|status=401",
+		"err: SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==: denied":                                                                  "err: SharedAccessKey=[REDACTED]: denied",
+		"api_key=abcd1234efgh:password=hunter2":                                                                                          "api_key=[REDACTED]:password=[REDACTED]",
+		"token=abcd1234efgh:AKIAIOSFODNN7EXAMPLE":                                                                                        "token=[REDACTED]:[REDACTED]",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -96,6 +101,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=/private-key.pem",
 		"kubectl create secret generic app --from-file=private_key=./certs/tls.key",
 		"kubectl create secret generic ssh --from-file=private_key=/home/app/.ssh/id_rsa",
+		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
 		// Secret references, cursors and Helm paths.
 		"--set ingress.tls.secret=app-tls-secret", "--set aws.credentials=aws-creds-secret",

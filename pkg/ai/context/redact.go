@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([^\s;&,"'}\])>\\\x60]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])>\\\x60]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -123,11 +123,19 @@ var keyValueSecretPattern = secretPattern{
 // (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
 // hold a '.', '_' or '-', which base64 never does, so a key with slashes
 // in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:\.{0,2}|~)/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+|(?:\.{0,2}|~)?/[A-Za-z0-9._-]+)$`)
 
 func isSourceName(v string) bool {
-	return sourceNamePattern.MatchString(v) && (v[0] != '.' && v[0] != '~' && v[0] != '/' || strings.ContainsAny(v, "._-"))
+	if !sourceNamePattern.MatchString(v) {
+		return false
+	}
+	// An env var name, or a path holding a character base64 never does.
+	return !strings.Contains(v, "/") || strings.ContainsAny(v, "._-")
 }
+
+// envLabelSuffix matches an env var label left at the end of a value cut
+// at a redaction marker: "abcd1234:DB_PASS=" before DB_PASS's marker.
+var envLabelSuffix = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*=$`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -271,6 +279,17 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					}
 				}
 				short := false
+				if i := strings.Index(v, "[REDACTED"); p.keyValue && i >= 0 {
+					// The value runs into a secret another rule already
+					// redacted (token=abcd1234:DB_PASS=[REDACTED]): redact
+					// the part before that secret's label, if it is long
+					// enough to be a value of its own.
+					head := strings.TrimRight(envLabelSuffix.ReplaceAllString(v[:i], ""), ":/")
+					if len(head) < 8 {
+						return match
+					}
+					return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n]+len(head):]
+				}
 				if p.keyValue {
 					var closed bool
 					v, closed = trimProsePunctuation(v)
@@ -280,7 +299,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					short = closed && len(v) < 8
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
-					p.keyValue && (short || isSourceName(v) || strings.Contains(v, "[REDACTED")) {
+					p.keyValue && (short || isSourceName(v)) {
 					return match
 				}
 				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
