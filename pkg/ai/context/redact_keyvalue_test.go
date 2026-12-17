@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -97,6 +98,11 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"Check *token=abcd1234efgh* in the logs.":                                                                                        "Check *token=[REDACTED]* in the logs.",
 		"client_secret=R7n2x4p*&grant_type=client_credentials":                                                                           "client_secret=[REDACTED]&grant_type=client_credentials",
 		"**Note**\nclient_secret=R7n2x4p*&grant_type=client_credentials":                                                                 "**Note**\nclient_secret=[REDACTED]&grant_type=client_credentials",
+		"auth failed (SECRET_KEY=F0obar!!)":                                                                                              "auth failed (SECRET_KEY=[REDACTED]!!)",
+		"curl -H 'Accept: */*' -d 'client_secret=R7n2x4p*&grant_type=client_credentials'":                                                "curl -H 'Accept: */*' -d 'client_secret=[REDACTED]&grant_type=client_credentials'",
+		"kubectl create secret generic app --from-file=ca.crt --token=Q7neR3pL8xB2":                                                      "kubectl create secret generic app --from-file=ca.crt --token=[REDACTED]",
+		// A bare filename is a value: telling it from a key needs the command.
+		"kubectl create secret generic ssh --from-file=private_key=id_ed25519": "kubectl create secret generic ssh --from-file=private_key=[REDACTED]",
 		"SECRET_KEY=F0obar!!":                                                   "SECRET_KEY=[REDACTED]!!",
 		"See **[logs](https://h/?sig=AbCdEf0123456789)**.":                      "See **[logs](https://h/?sig=[REDACTED])**.",
 		"<code>SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==</code>":         "<code>SharedAccessKey=[REDACTED]</code>",
@@ -131,9 +137,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
 		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(**token=expired**).", "([logs](https://h/?token=expired)).",
-		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem",
-		"kubectl create secret generic ssh --from-file=private_key=id_ed25519",
-		"helm upgrade app chart --set-file tls.private_key=server.key", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
+		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
 		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
@@ -190,17 +194,20 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 func TestRedactSecretsProviderBoundaries(t *testing.T) {
 	r := func(n int) string { return strings.Repeat("Ab1x", n/4+1)[:n] }
 	tokens := map[string]string{
-		"Anthropic": "sk-ant-" + r(24),
-		"OpenAI":    "sk-proj-" + r(24),
-		"GitLab":    "glpat-" + r(20),
-		"Google":    "AIza" + r(35),
-		"SendGrid":  "SG." + r(22) + "." + r(43),
-		"npm":       "npm_" + r(36),
-		"Slack":     "xoxb-" + r(16),
-		"Slack app": "xapp-" + r(16),
-		"Stripe":    "sk_" + "live_" + r(20),
-		"webhook":   "whsec_" + r(24),
-		"JWT":       "eyJ" + r(10) + ".eyJ" + r(10) + "." + r(10),
+		"Anthropic":      "sk-ant-" + r(24),
+		"OpenAI":         "sk-proj-" + r(24),
+		"GitLab":         "glpat-" + r(20),
+		"GitLab deploy":  "gldt-" + r(20),
+		"GitLab runner":  "glrt-" + r(20),
+		"GitLab trigger": "glptt-" + r(20),
+		"Google":         "AIza" + r(35),
+		"SendGrid":       "SG." + r(22) + "." + r(43),
+		"npm":            "npm_" + r(36),
+		"Slack":          "xoxb-" + r(16),
+		"Slack app":      "xapp-" + r(16),
+		"Stripe":         "sk_" + "live_" + r(20),
+		"webhook":        "whsec_" + r(24),
+		"JWT":            "eyJ" + r(10) + ".eyJ" + r(10) + "." + r(10),
 	}
 	for name, tok := range tokens {
 		for _, esc := range []string{`\n`, `\r`, `\t`} {
@@ -221,5 +228,18 @@ func TestRedactSecretsProviderBoundaries(t *testing.T) {
 				t.Errorf("%s with %d characters: got %q", prefix, n, got)
 			}
 		}
+	}
+}
+
+// Many credentials on one long line cost the same per credential as a few.
+func BenchmarkRedactSecretsOneLongLine(b *testing.B) {
+	for _, n := range []int{512, 4096} {
+		line := strings.Repeat(`"/data?api_key=abcd1234",`, n)
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.SetBytes(int64(len(line)))
+			for i := 0; i < b.N; i++ {
+				RedactSecrets(line)
+			}
+		})
 	}
 }

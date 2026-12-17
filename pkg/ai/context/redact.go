@@ -124,7 +124,7 @@ var keyValueSecretPattern = secretPattern{
 // (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
 // hold a '.', '_' or '-', which base64 never does, so a key with slashes
 // in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+|(?:\.{0,2}|~)?/[A-Za-z0-9._-]+)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/)?(?:[A-Za-z0-9._+-]+/)+[A-Za-z0-9._+-]+|(?:\.{0,2}|~)?/[A-Za-z0-9._+-]+)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
@@ -280,24 +280,23 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				}
 				short := false
 				if p.keyValue {
-					line := before[strings.LastIndexByte(before, '\n')+1:]
-					// An argument of --from-file or --set-file is a file
-					// to read, not a value: --from-file=private_key=id_rsa.
-					if fileSourceArg.MatchString(line) {
-						return match
-					}
 					// The value ends where a secret another rule already
 					// redacted starts (token=abcd1234/[REDACTED]).
 					cut := false
 					if i := strings.Index(v, "[REDACTED"); i >= 0 {
 						v, cut = strings.TrimRight(v[:i], "/"), true
 					}
+					// Markdown emphasis opens in the word before the key:
+					// *token=abcd1234efgh*, **[logs](https://h/?sig=…)**.
+					starOpened := match[0] == '*' || strings.Contains(wordBefore(before), "*")
 					var closed bool
-					v, closed = trimProsePunctuation(v, strings.Contains(line, "*") || match[0] == '*')
+					var inner int
+					v, closed, inner = trimProsePunctuation(v, starOpened)
 					end = loc[2*n] + len(v)
 					// "(token=expired)" is a word in brackets. A trailing '.'
-					// alone doesn't shorten a value: it may be the key's own.
-					short = (closed || cut) && len(v) < 8
+					// alone doesn't shorten a value: it may be the key's own,
+					// as may a '!' or '?' inside a bracket (SECRET_KEY=F0obar!!).
+					short = (closed || cut) && len(v)+inner < 8
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
 					p.keyValue && (short || isSourceName(v)) {
@@ -311,18 +310,24 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	return result
 }
 
-// trimProsePunctuation drops up to two marks that end the sentence or
+// trimProsePunctuation drops up to three marks that end the sentence or
 // the bracket around a key=value value rather than belonging to it:
 // "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
-// "**token=expired**", "token=abcd1234." A ')', '>' or '*' stays when the
-// value opened it. closed reports whether a bracket was dropped.
-func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed bool) {
+// "**token=expired**", "token=abcd1234." A ')' or '>' stays when the value
+// opened it, and a '*' unless one opened before the key (starOpened).
+// closed reports whether a bracket or an ellipsis was dropped, and inner
+// how many of the dropped '.', '?' and '!' were inside a bracket, where
+// they may be the value's own.
+func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed bool, inner int) {
 	for i := 0; i < 3 && v != ""; i++ {
 		switch {
 		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "!"):
 			// A sentence's end. An ellipsis is one mark, and like a bracket
 			// it ends a word (token=empty...).
 			trimmed := strings.TrimRight(v, ".?!")
+			if closed {
+				inner += len(v) - len(trimmed)
+			}
 			closed = closed || strings.Count(v[len(trimmed):], ".") > 1
 			v = trimmed
 		case starOpened && strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
@@ -334,15 +339,20 @@ func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed boo
 			v = v[:len(v)-1]
 			closed = true
 		default:
-			return v, closed
+			return v, closed, inner
 		}
 	}
-	return v, closed
+	return v, closed, inner
 }
 
-// fileSourceArg matches a line that ends inside an argument of kubectl's
-// --from-file or Helm's --set-file, which name files to read.
-var fileSourceArg = regexp.MustCompile(`--(?:from|set)-file[= ]\S*$`)
+// wordBefore returns the end of before back to its last space, tab or
+// newline, at most 256 bytes so a long line costs no more per match.
+func wordBefore(before string) string {
+	if len(before) > 256 {
+		before = before[len(before)-256:]
+	}
+	return before[strings.LastIndexAny(before, " \t\n")+1:]
+}
 
 // replaceAllWithContext is regexp's ReplaceAllStringFunc, with the text
 // before each match passed to fn as well.
