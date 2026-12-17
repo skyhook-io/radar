@@ -17,6 +17,9 @@ type secretPattern struct {
 	// foldLiterals: the same for a case-insensitive pattern, compared with
 	// the lower-cased text. Lower case only.
 	foldLiterals []string
+	// keyValue marks keyValueSecretPattern: a value that names where the
+	// credential comes from (an env var name, a file path) stays.
+	keyValue bool
 }
 
 func newSecretPattern(expr string, literals ...string) secretPattern {
@@ -46,7 +49,14 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`ghp_[A-Za-z0-9]{36}`, "ghp_"),                                                                             // GitHub personal access tokens
 	newSecretPattern(`gho_[A-Za-z0-9]{36}`, "gho_"),                                                                             // GitHub OAuth tokens
 	newSecretPattern(`ghs_[A-Za-z0-9]{36}`, "ghs_"),                                                                             // GitHub App installation tokens
+	newSecretPattern(`ghu_[A-Za-z0-9]{36}`, "ghu_"),                                                                             // GitHub user-to-server tokens
+	newSecretPattern(`ghr_[A-Za-z0-9]{36}`, "ghr_"),                                                                             // GitHub refresh tokens
 	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"),                                                             // GitHub fine-grained PATs
+	newSecretPattern(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*`, "glpat-", "gldt-", "glrt-", "glptt-"),     // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
+	newSecretPattern(`\bAIza[0-9A-Za-z_-]{35}`, "AIza"),                                                                         // Google API keys
+	newSecretPattern(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`, "SG."),                                                       // SendGrid API keys
+	newSecretPattern(`\bnpm_[A-Za-z0-9]{36}`, "npm_"),                                                                           // npm access tokens
+	newFoldSecretPattern(`(?i)((?:AccountKey|SharedAccessKey)=)([A-Za-z0-9+/]{20,}={0,2})`, "accountkey=", "sharedaccesskey="),  // Azure connection-string keys
 	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                               // AWS access key IDs
 	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                    // Bearer tokens
 	newSecretPattern(`\bxox[abposr]-[A-Za-z0-9-]{10,}`, "xox"),                                                                  // Slack tokens
@@ -68,6 +78,37 @@ var highConfidenceSecretPatterns = []secretPattern{
 // set PWD.
 var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`,
 	"PASS", "PWD", "SECRET", "TOKEN", "KEY")
+
+// keyValueSecretPattern matches key=value credentials in any case, for a
+// fixed list of credential names: SECRET_KEY=, secret_access_key=,
+// ?api_key=, client_secret=, session_token=, accessToken=, --token=, and
+// sig= or X-Amz-Signature= in a query string. Not any name ending in token
+// or secret: those also name Secret references (tls.secret=app-tls), error
+// codes and pagination cursors (next-page-token=, sa.token=).
+//
+// Only key=value with the value right after '=': key: value and JSON keys
+// are prose-prone and are left to the other rules. The value is at least 8
+// characters (token=none is a setting) and ends at whitespace, a quote or
+// backtick, &, a comma, a semicolon, a closing bracket or a backslash, so a
+// JSON string, a query string or a Markdown code span around it survives.
+// It cannot start with '$', '{' or '[' (a variable reference, a JSON array
+// or map). Go's JSON encoding writes & as \u0026 and a line break as \n,
+// so a name may follow either.
+var keyValueSecretPattern = secretPattern{
+	re: regexp.MustCompile(`(?i)(` +
+		`(?:\b|\\u0026|\\[nrt])(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
+		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt])(?:--)?token=` +
+		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
+		`)([^\s&"',;}\]\\\x60={\[$][^\s&"',;}\]\\\x60]{7,})`),
+	foldLiterals: []string{"secret", "token", "key", "sig"},
+	keyValue:     true,
+}
+
+// sourceNamePattern matches a value that names where a credential comes
+// from instead of holding it: an env var name (STRIPE_API_KEY_VAR; the
+// underscore tells it from an upper-case hex key) or an absolute file path
+// (--from-file=private_key=/etc/tls/tls.key).
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)$`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -199,7 +240,8 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			if n := pattern.NumSubexp(); n > 0 {
 				loc := pattern.FindStringSubmatchIndex(match)
 				// Booleans are settings (allowEmptyPassword=false), not values.
-				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
+					p.keyValue && sourceNamePattern.MatchString(v) {
 					return match
 				}
 				return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n+1]:]
@@ -260,7 +302,7 @@ func RedactProse(text string) string {
 	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
 }
 
-var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern)
+var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), keyValueSecretPattern, envSecretAssignmentPattern)
 
 func isBase64Char(c byte) bool {
 	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '='

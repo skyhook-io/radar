@@ -1,0 +1,106 @@
+package context
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// Credentials logged as key=value, in any case, and the provider token
+// formats. Each want is the whole output, so a partial redaction fails.
+func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
+	alnum36 := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+	for in, want := range map[string]string{
+		"Set `api_key=abcd1234efgh` in the env.":                                               "Set `api_key=[REDACTED]` in the env.",
+		"token=abcd1234":                                                                       "token=[REDACTED]",
+		"SECRET_KEY=abc123def":                                                                 "SECRET_KEY=[REDACTED]",
+		"secret_key=abc123def next=1":                                                          "secret_key=[REDACTED] next=1",
+		"Access_Key=wJalrXUtnFEMIK7MDENG":                                                      "Access_Key=[REDACTED]",
+		"aws_secret_access_key=wJalrXUtnFEMIK7MDENG/bPxR":                                      "aws_secret_access_key=[REDACTED]",
+		"secretAccessKey=wJalrXUtnFEMIK7MDENG":                                                 "secretAccessKey=[REDACTED]",
+		"session_token=xyz123abc next":                                                         "session_token=[REDACTED] next",
+		"accessToken=q83vEjRWeJA0cY0x7Z8k":                                                     "accessToken=[REDACTED]",
+		"client_secret=aHsyBbGZLxmiayhQgozY":                                                   "client_secret=[REDACTED]",
+		"token=0123456789abcdef":                                                               "token=[REDACTED]",
+		"kubectl --token=abc123def456 get pods":                                                "kubectl --token=[REDACTED] get pods",
+		"GET /cb?code=1&access_token=ya29abcdef123456&state=x":                                 "GET /cb?code=1&access_token=[REDACTED]&state=x",
+		"GET /v1/data?api_key=k3y0123456789&page=2":                                            "GET /v1/data?api_key=[REDACTED]&page=2",
+		"GET /c/b?sv=2022-11-02&sig=AbCdEf0123456789%2Bxyz&se=2027":                            "GET /c/b?sv=2022-11-02&sig=[REDACTED]&se=2027",
+		"https://b.s3.amazonaws.com/o?X-Amz-Signature=" + strings.Repeat("ab01", 16):           "https://b.s3.amazonaws.com/o?X-Amz-Signature=[REDACTED]",
+		"https://b.s3.amazonaws.com/o?X-Amz-Security-Token=FQoGZXIvYXdzEJr1234&x=1":            "https://b.s3.amazonaws.com/o?X-Amz-Security-Token=[REDACTED]&x=1",
+		`{"msg":"GET /b?sv=2022\u0026sig=AbCdEf0123456789%2Bxyz\u0026se=2027"}`:                `{"msg":"GET /b?sv=2022\u0026sig=[REDACTED]\u0026se=2027"}`,
+		`{"msg":"config:\nSECRET_KEY=abcdefghi\nsession_token=xyz12345","n":1}`:                `{"msg":"config:\nSECRET_KEY=[REDACTED]\nsession_token=[REDACTED]","n":1}`,
+		`{"msg":"login api_key=abcd1234efgh failed","status":401}`:                             `{"msg":"login api_key=[REDACTED] failed","status":401}`,
+		"Run `kubectl --token=abc123def456 get pods` again.":                                   "Run `kubectl --token=[REDACTED] get pods` again.",
+		"SECRET_KEY=5#k2=p9!dWx5^b":                                                            "SECRET_KEY=[REDACTED]",
+		"token=AbCdEfGh12345678==":                                                             "token=[REDACTED]",
+		"X-Api-Key=A1B2C3D4E5F60718293A4B5C6D7E8F90":                                           "X-Api-Key=[REDACTED]",
+		"using gl" + "pat-AbCdEfGh_jKlMn-pQrSt":                                                "using [REDACTED]",
+		"using gl" + "pat-AbCdEfGhIjKlMnOpQrSt.01.123456789.":                                  "using [REDACTED].",
+		"gh" + "u_" + alnum36:                                                                  "[REDACTED]",
+		"gh" + "r_" + alnum36:                                                                  "[REDACTED]",
+		"key AI" + "za" + "SyA0123456789abcdef_hijklmn-pqrstuv":                                "key [REDACTED]",
+		"SG." + "AbCdEfGhIjKlMn_pQrSt-v" + "." + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abc_e-g": "[REDACTED]",
+		"np" + "m_" + alnum36:                                                                  "[REDACTED]",
+		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + strings.Repeat("Ab1+", 10) + "==;EndpointSuffix=core.windows.net": "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
+	} {
+		if got := RedactSecrets(in); got != want {
+			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// Text that names a credential without holding one stays as it is.
+func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
+	for _, in := range []string{
+		// Settings and short placeholders.
+		"token=none", "api_key=null", "token=abc1234", "enableSecretKey=true",
+		// Where the credential comes from.
+		"api_key=STRIPE_API_KEY_VAR", "api_key=${STRIPE_API_KEY}", "api_key=$STRIPE_API_KEY",
+		"secret_key=$(STRIPE_SECRET_KEY)", "Pass `--token=$SERVICE_TOKEN` to kubectl.",
+		"kubectl create secret generic app --from-file=private_key=/etc/tls/tls.key",
+		// Secret references, cursors and Helm paths.
+		"--set ingress.tls.secret=app-tls-secret", "--set aws.credentials=aws-creds-secret",
+		"--set timeline.postgres.secretKey=database-url", "next_page_token=abcdefgh12345",
+		"next-page-token=abcdefgh12345", "GET /items?page-token=abcdefgh12345&limit=50",
+		"--set k8s.sa.token=my-sa-token-secret",
+		// sig outside a query string is a process signal.
+		"level=info msg=\"shutting down\" sig=terminated", `{"msg":"shutting down","sig":"broken pipe"}`,
+		// Not key=value: key: value, JSON keys, a blank after '='.
+		"invalid_api_key: Incorrect API key provided", "invalid_token: signature verification failed",
+		`{"api_key":"see the docs"}`, "client_secret= user=alice status=401",
+		// JSON arrays and maps after a key.
+		`{"args":["client_secret=",12345678,"prod"]}`, `{"a":"api_key=[12345678]"}`,
+	} {
+		if got := RedactSecrets(in); got != in {
+			t.Errorf("RedactSecrets(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
+// A key=value credential inside a JSON log line leaves the line valid and
+// its other fields unchanged.
+func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
+	for _, in := range []string{
+		`{"msg":"GET /x?access_token=ya29abcdef123456&state=x","status":200}`,
+		`{"msg":"session_token=abcXYZ1234","status":401}`,
+		`{"args":["--client_secret=abcdefgh1234","--verbose"],"n":1}`,
+		`{"msg":"auth: api_key=abcd1234efgh; retrying","attempt":2}`,
+	} {
+		got := RedactSecrets(in)
+		if !json.Valid([]byte(got)) || !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("RedactSecrets(%s) = %s: want valid JSON with a redaction", in, got)
+		}
+		var before, after map[string]any
+		_ = json.Unmarshal([]byte(in), &before)
+		_ = json.Unmarshal([]byte(got), &after)
+		for k, v := range before {
+			switch v.(type) {
+			case float64, bool, nil:
+				if after[k] != v {
+					t.Errorf("RedactSecrets(%s) changed field %q", in, k)
+				}
+			}
+		}
+	}
+}
