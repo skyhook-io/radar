@@ -3005,7 +3005,7 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 			result.Total, result.TotalMatched,
 		)
 	}
-	response.CoverageHint = searchCoverageHint(result, len(parsed.KindFilter) > 0)
+	response.CoverageHint = searchCoverageHint(result, len(parsed.KindFilter) > 0, opts.Filter != nil && opts.Filter.ReferencesType())
 	if ipOnlyQuery(parsed) && input.Filter == "" && result.TotalMatched == result.Total {
 		response.IPHint = searchIPHint(parsed.Tokens[0], result.Hits)
 	}

@@ -1533,7 +1533,11 @@ On MCP, a partial result also carries `coverageHint`: an explanation per reason
 present, most actionable first (a typo, an unsearchable kind, a failing filter,
 loading), at most three sentences and then `+N more reasons.`. A narrowed broad
 search with no hits carries one too, saying it doesn't rule out matches outside
-your access and Radar's collection. A search with hits says so when Radar
+your access and Radar's collection (and suggesting `kind:<Kind>` in `query` when
+`kind_collection` narrowed it). When a broad search with `kind_collection`
+narrowing uses a CEL `filter` referencing `apiVersion` or `kind`, `coverageHint`
+clarifies that CEL only filters already-collected kinds and does not widen
+collection. A search with hits says so when Radar
 collects some kinds only in some namespaces, or is pinned to one, since those
 limits come from how Radar is installed; the caller's own access is not
 repeated. A named kind denied across the whole

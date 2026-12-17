@@ -285,27 +285,34 @@ func TestSearchCoverageHintSaysSetupLimitsOnHits(t *testing.T) {
 	hits := []search.Hit{{Kind: "Secret", Namespace: "read-a", Name: "db-creds"}}
 	deniedGap := []resourceapi.Gap{{Code: readreason.UserForbidden, Kinds: resourceapi.Kinds([]resourceapi.KindRef{{Kind: "Secret"}}, 10), Namespaces: resourceapi.UnknownNames()}}
 	for _, tc := range []struct {
-		name   string
-		status resourceapi.CoverageStatus
-		by     []resourceapi.Narrowing
-		gaps   []resourceapi.Gap
-		hits   []search.Hit
-		want   string
+		name           string
+		status         resourceapi.CoverageStatus
+		by             []resourceapi.Narrowing
+		gaps           []resourceapi.Gap
+		hits           []search.Hit
+		namedKinds     bool
+		celFiltersType bool
+		want           string
 	}{
-		{"collection", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, nil, hits, collection},
-		{"collection with access and kinds", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection, resourceapi.NarrowedByUserAccess, resourceapi.NarrowedByNamespaceCollection}, nil, hits, collection},
-		{"pin", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin}, nil, hits, pin},
-		{"pin with access", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin, resourceapi.NarrowedByUserAccess}, nil, hits, pin},
-		{"pin and collection", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin, resourceapi.NarrowedByNamespaceCollection}, nil, hits, collection + " " + pin},
-		{"partial keeps its own hint first", resourceapi.CoveragePartial, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, deniedGap, hits, denied + " " + collection},
-		{"access only", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByUserAccess}, nil, hits, ""},
-		{"kinds only", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, hits, ""},
-		{"not narrowed", resourceapi.CoverageComplete, nil, nil, hits, ""},
-		{"empty collection keeps the empty hint", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, nil, nil, empty},
+		{"collection", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, nil, hits, true, false, collection},
+		{"collection with access and kinds", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection, resourceapi.NarrowedByUserAccess, resourceapi.NarrowedByNamespaceCollection}, nil, hits, true, false, collection},
+		{"pin", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin}, nil, hits, true, false, pin},
+		{"pin with access", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin, resourceapi.NarrowedByUserAccess}, nil, hits, true, false, pin},
+		{"pin and collection", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin, resourceapi.NarrowedByNamespaceCollection}, nil, hits, true, false, collection + " " + pin},
+		{"partial keeps its own hint first", resourceapi.CoveragePartial, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, deniedGap, hits, true, false, denied + " " + collection},
+		{"access only", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByUserAccess}, nil, hits, true, false, ""},
+		{"kinds only stays quiet without CEL type filter", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, hits, false, false, ""},
+		{"kinds only with CEL type filter explains boundary", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, hits, false, true, "Broad search scans only kinds Radar currently collects; CEL filter does not widen collection — add kind:<Kind> to query (or use list_resources) to check a specific uncollected kind."},
+		{"empty partial search with CEL type filter keeps gap and adds kind guidance", resourceapi.CoveragePartial, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, deniedGap, nil, false, true, denied + " Broad search scans only kinds Radar currently collects; CEL filter does not widen collection — add kind:<Kind> to query (or use list_resources) to check a specific uncollected kind."},
+		{"named kinds with CEL type filter stays quiet", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, hits, true, true, ""},
+		{"not narrowed", resourceapi.CoverageComplete, nil, nil, hits, true, false, ""},
+		{"empty collection keeps the empty hint", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByNamespaceCollection}, nil, nil, true, false, empty},
+		{"empty broad kind narrowing points at kind modifier", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, nil, false, false, empty + " Add kind:<Kind> to query to search a specific uncollected kind."},
+		{"empty broad kind narrowing with CEL type filter explains CEL boundary", resourceapi.CoverageComplete, []resourceapi.Narrowing{resourceapi.NarrowedByKindCollection}, nil, nil, false, true, empty + " CEL filter only narrows kinds Radar already collects; add kind:<Kind> to query to search a specific uncollected kind."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := search.Result{Hits: tc.hits, Coverage: resourceapi.SearchCoverage{Status: tc.status, NarrowedBy: tc.by, Gaps: tc.gaps}}
-			if got := searchCoverageHint(res, true); got != tc.want {
+			if got := searchCoverageHint(res, tc.namedKinds, tc.celFiltersType); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
