@@ -9,11 +9,6 @@
   overflow: visible;
 }
 
-html:not(.dark) .drawing-dark-only,
-html.dark .drawing-light-only {
-  display: none;
-}
-
 /* Paper: pastel cut-outs, each with a small shadow. */
 .drawing-paper :is(.b, .b2, .k, .k2, .hole, .shk) { filter: var(--drawing-paper); }
 .drawing-paper .b { fill: light-dark(color-mix(in srgb, var(--brand-200) 60%, var(--brand-300)), var(--brand-300)); }
