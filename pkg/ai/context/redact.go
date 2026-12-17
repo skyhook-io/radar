@@ -239,10 +239,10 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	result := text
 	if present(credentialURLPattern) {
 		re := credentialURLPattern.re
-		result = re.ReplaceAllStringFunc(result, func(match string) string {
-			parts := re.FindStringSubmatch(match)
-			if len(parts) != 4 {
-				return match
+		result = replaceAllWithContext(re, result, func(match, _ string, loc []int) string {
+			parts := make([]string, 4)
+			for i := range parts {
+				parts[i] = match[loc[2*i]:loc[2*i+1]]
 			}
 			scheme := strings.ToLower(parts[1])
 			if (scheme == "docker" || scheme == "docker-pullable" || scheme == "oci") && sha256DigestPattern.MatchString(parts[3]) {
@@ -259,12 +259,11 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = replaceAllWithContext(pattern, result, func(match, before string) string {
+		result = replaceAllWithContext(pattern, result, func(match, before string, loc []int) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
 			if n := pattern.NumSubexp(); n > 0 {
-				loc := pattern.FindStringSubmatchIndex(match)
 				// Booleans are settings (allowEmptyPassword=false), not values.
 				v := match[loc[2*n]:loc[2*n+1]]
 				end := loc[2*n+1]
@@ -286,12 +285,22 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					if i := strings.Index(v, "[REDACTED"); i >= 0 {
 						v, cut = strings.TrimRight(v[:i], "/"), true
 					}
-					// Markdown emphasis opens in the word before the key:
-					// *token=abcd1234efgh*, **[logs](https://h/?sig=…)**.
-					starOpened := match[0] == '*' || strings.Contains(wordBefore(before), "*")
+					// What opened before the value may close after it.
+					lead := lookBehind(before) + match[:loc[2*n]]
 					var closed bool
 					var inner int
-					v, closed, inner = trimProsePunctuation(v, starOpened)
+					v, closed, inner = trimProsePunctuation(v, opened{
+						// Markdown emphasis, in the word before the key:
+						// *token=abcd1234efgh*, **[logs](https://h/?sig=…)**.
+						star: strings.Contains(lead[strings.LastIndexAny(lead, " \t\n")+1:], "*"),
+						// A bracket not closed yet: (see token=expired).
+						paren: strings.LastIndexByte(lead, '(') > strings.LastIndexByte(lead, ')'),
+						angle: strings.LastIndexByte(lead, '<') > strings.LastIndexByte(lead, '>'),
+					})
+					// Punctuation alone (api_key=????????) is no value.
+					if v == "" {
+						return match
+					}
 					end = loc[2*n] + len(v)
 					// "(token=expired)" is a word in brackets. A trailing '.'
 					// alone doesn't shorten a value: it may be the key's own,
@@ -313,12 +322,15 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 // trimProsePunctuation drops up to three marks that end the sentence or
 // the bracket around a key=value value rather than belonging to it:
 // "(token=expired).", "[logs](https://h/?sig=…)", "<https://h/?api_key=…>",
-// "**token=expired**", "token=abcd1234." A ')' or '>' stays when the value
-// opened it, and a '*' unless one opened before the key (starOpened).
+// "**token=expired**", "token=abcd1234." A ')', '>' or '*' is dropped only
+// when one opened before the value and the value didn't open its own.
 // closed reports whether a bracket or an ellipsis was dropped, and inner
 // how many of the dropped '.', '?' and '!' were inside a bracket, where
 // they may be the value's own.
-func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed bool, inner int) {
+// opened says which marks opened before a value, so may close after it.
+type opened struct{ star, paren, angle bool }
+
+func trimProsePunctuation(v string, o opened) (trimmed string, closed bool, inner int) {
 	for i := 0; i < 3 && v != ""; i++ {
 		switch {
 		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "!"):
@@ -330,12 +342,12 @@ func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed boo
 			}
 			closed = closed || strings.Count(v[len(trimmed):], ".") > 1
 			v = trimmed
-		case starOpened && strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
-			starOpened && strings.HasSuffix(v, "*") && strings.Count(v, "*") == 1:
+		case o.star && strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2,
+			o.star && strings.HasSuffix(v, "*") && strings.Count(v, "*") == 1:
 			v = strings.TrimRight(v, "*")
 			closed = true
-		case strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
-			strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
+		case o.paren && strings.HasSuffix(v, ")") && !strings.Contains(v, "("),
+			o.angle && strings.HasSuffix(v, ">") && !strings.Contains(v, "<"):
 			v = v[:len(v)-1]
 			closed = true
 		default:
@@ -345,19 +357,21 @@ func trimProsePunctuation(v string, starOpened bool) (trimmed string, closed boo
 	return v, closed, inner
 }
 
-// wordBefore returns the end of before back to its last space, tab or
-// newline, at most 256 bytes so a long line costs no more per match.
-func wordBefore(before string) string {
+// lookBehind returns the last 256 bytes of before, so that looking back
+// costs no more per match on a long line.
+func lookBehind(before string) string {
 	if len(before) > 256 {
-		before = before[len(before)-256:]
+		return before[len(before)-256:]
 	}
-	return before[strings.LastIndexAny(before, " \t\n")+1:]
+	return before
 }
 
-// replaceAllWithContext is regexp's ReplaceAllStringFunc, with the text
-// before each match passed to fn as well.
-func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before string) string) string {
-	locs := re.FindAllStringIndex(s, -1)
+// replaceAllWithContext is regexp's ReplaceAllStringFunc, passing fn the
+// text before each match and its submatch offsets (relative to the
+// match) as well. Matching the match again on its own can fail: a \b
+// before it saw the character it now lacks.
+func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before string, loc []int) string) string {
+	locs := re.FindAllStringSubmatchIndex(s, -1)
 	if locs == nil {
 		return s
 	}
@@ -365,9 +379,15 @@ func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before st
 	b.Grow(len(s))
 	last := 0
 	for _, l := range locs {
-		b.WriteString(s[last:l[0]])
-		b.WriteString(fn(s[l[0]:l[1]], s[:l[0]]))
-		last = l[1]
+		start := l[0]
+		for i := range l {
+			if l[i] >= 0 {
+				l[i] -= start
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(fn(s[start:start+l[1]], s[:start], l))
+		last = start + l[1]
 	}
 	b.WriteString(s[last:])
 	return b.String()
