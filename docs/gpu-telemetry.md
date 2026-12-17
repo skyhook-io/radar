@@ -83,15 +83,7 @@ Rules for shared devices (`time_sliced`, `mps`, `hami`, shared MIG, invalid/unre
 
 Whether one Pod's GPU has been compute-quiet: graphics-engine activity (or GPU utilization where profiling metrics are absent) with a time-weighted p95 under 5% for 24 hours. It judges compute only; memory in use is reported as a fact and never decides it. The rules and every suppression reason live in `pkg/gpuadvisory`.
 
-**Off unless the operator sets `RADAR_GPU_ADVISORY`.** Two levels:
-
-| Value | Capabilities | UI |
-|---|---|---|
-| unset, or anything else | neither flag | Nothing, and no request. The routes answer 404 and MCP answers `gpuAdvisoryError`. |
-| `on` (also `1`, `true`) | `gpuAdvisory: true` | Firing GPUs and the Pod UID setup hint only. |
-| `validation` | `gpuAdvisory: true`, `gpuAdvisoryValidation: true` | Also one "No advisory: …" line per GPU that did not fire. |
-
-The per-workload and per-Node REST/MCP routes answer the same in both levels, with a decision and reason for every GPU; only the UI hides the reasons under `on`. (`GET /api/gpus/advisories` differs: its `rows` list only firing GPUs under `on` and include matched non-firing GPUs under `validation`.) `features.gpuAdvisory` advertises both per-target routes. A Radar that sends `gpuAdvisory` without `gpuAdvisoryValidation` gets the `on` view.
+Always on. The per-workload and per-Node REST/MCP routes return a decision and reason for every GPU (`features.gpuAdvisory`), and the UI renders firing GPUs and the Pod UID setup hint. `GET /api/gpus/advisories` (`features.gpuAdvisoryFleet`) lists firing workloads in `rows` alongside the cluster-wide class split and coverage counts.
 
 - **Workload, REST:** `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory`. Same kinds, gate, Pod scope, status codes and cluster-scope checks as the workload route above.
 - **Node, REST:** `GET /api/prometheus/gpu/nodes/{name}/advisory`. The node route's gate (`get nodes`, refused with 403 before any query) and its Pod redaction: a GPU whose Pod is in a namespace the caller cannot `get pods` in (or outside the cache's namespaces) reads `access_denied` and names no Pod. Each GPU is judged on its current Pod's own samples, other Pods and earlier incarnations dropped as the workload read does, so it gets the same decision as on that workload's Metrics tab. A firing GPU carries `workload`: the Pod's controller, followed by owner reference UID through `pkg/ownership` one hop further from a ReplicaSet to its Deployment or from a Job to its CronJob when the caller can `get` that ReplicaSet or Job. A controller the caller cannot read is still named (the reference is on an object it read); one that is gone or was replaced by a same-named object ends the walk. The Node page badges that device "compute-quiet 24h" and links to the workload, or to the Pod when it has no controller.
@@ -105,7 +97,7 @@ Response: `status` (the telemetry state; `devices` is empty unless `available`),
 
 ### Fleet read: `GET /api/gpus/advisories`
 
-Every GPU the caller can see, judged by the same node advisory (no second rule set). Same `RADAR_GPU_ADVISORY` toggle: 404 while it is off, 403 if an explicit `namespaces=` filter excludes a `--namespace-scope` pin (a filter that overlaps the pin is narrowed to it), and 503 if the cluster cache or context is unavailable or changed mid-request. Missing Prometheus still returns HTTP 200 with `status: prometheus_unavailable`. `features.gpuAdvisoryFleet` advertises the route; no UI reads it yet.
+Every GPU the caller can see, judged by the same node advisory (no second rule set). Returns 403 if an explicit `namespaces=` filter excludes a `--namespace-scope` pin (a filter that overlaps the pin is narrowed to it), and 503 if the cluster cache or context is unavailable or changed mid-request. Missing Prometheus still returns HTTP 200 with `status: prometheus_unavailable`. `features.gpuAdvisoryFleet` advertises the route.
 
 In shared-without-auth mode, any user who can reach Radar can start the shared background read; it issues read-only Prometheus queries under Radar's metrics identity and stops scheduling passes once `RADAR_GPU_ADVISORY_FLEET_IDLE_STOP` elapses after the last request.
 

@@ -43,10 +43,7 @@ type GPUAdvisoriesResponse struct {
 	// namespaces only, so no GPU can be proven unshared) or
 	// prometheus_unavailable. Every requested GPU is still counted, as not
 	// judged, when it is not available.
-	Status string `json:"status"`
-	// Mode is the RADAR_GPU_ADVISORY level: on or validation. Validation also
-	// lists every judged GPU that did not fire in rows.
-	Mode                   string  `json:"mode"`
+	Status                 string  `json:"status"`
 	WindowSeconds          int64   `json:"windowSeconds"`
 	ThresholdPercent       float64 `json:"thresholdPercent"`
 	RefreshIntervalSeconds int64   `json:"refreshIntervalSeconds"`
@@ -151,17 +148,12 @@ type gpuFleetRead struct {
 	failedPasses  int
 }
 
-// handleGPUsAdvisories serves GET /api/gpus/advisories?namespaces=. 404 while
-// RADAR_GPU_ADVISORY is off. The denominator is the caller's /gpus Pods (list
-// scope and coverage, as the Workloads tab reads them); decisions come from
-// the connection's one background fleet read, shared by every caller and
-// joined to the caller's Pods by UID.
+// handleGPUsAdvisories serves GET /api/gpus/advisories?namespaces=. The
+// denominator is the caller's /gpus Pods (list scope and coverage, as the
+// Workloads tab reads them); decisions come from the connection's one
+// background fleet read, shared by every caller and joined to the caller's
+// Pods by UID.
 func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
-	mode := prometheuspkg.GPUAdvisoryModeFromEnv()
-	if mode == prometheuspkg.GPUAdvisoryOff {
-		s.writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
-		return
-	}
 	if !s.requireConnected(w) {
 		return
 	}
@@ -188,8 +180,7 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	resp := projectGPUAdvisories(snap, fleet, selected, mode == prometheuspkg.GPUAdvisoryValidation)
-	resp.Mode = string(mode)
+	resp := projectGPUAdvisories(snap, fleet, selected)
 	if !snap.stillCurrent(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
 		return
@@ -232,7 +223,7 @@ func (s *Server) readGPUFleet(ctx context.Context, conn *k8s.Connection) (gpuFle
 // units; a retained decision counts for a Pod only when its Pod UID is the
 // live Pod's. Decisions without a UID (the exporter sends none) are joined
 // by name for their reason only, and never fire.
-func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string, validation bool) GPUAdvisoriesResponse {
+func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected []string) GPUAdvisoriesResponse {
 	nodesReadable, observedNodes := observedNodeSet(snap)
 	classByID := make(map[string]gpus.AcceleratorClass, len(snap.model.Classes))
 	for _, c := range snap.model.Classes {
@@ -381,7 +372,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 					oldest = node.EvaluatedAt
 				}
 			}
-			if !d.Fire && !validation {
+			if !d.Fire {
 				continue
 			}
 			root, ok := snap.resolvedRoots[pod.Namespace+"/"+pod.Name]

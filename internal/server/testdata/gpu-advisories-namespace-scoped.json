@@ -29,7 +29,6 @@
   },
   "generatedAt": "\u003cgeneratedAt\u003e",
   "lowerBound": true,
-  "mode": "on",
   "refreshIntervalSeconds": 600,
   "rows": [
     {

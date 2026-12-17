@@ -222,7 +222,7 @@ func (c *Client) newGPUAdvisoryFleet() *gpuAdvisoryFleet {
 }
 
 // GPUFleetAdvisories returns the retained fleet advisory reads and keeps the
-// background refresher running. Callers own the RADAR_GPU_ADVISORY toggle.
+// background refresher running.
 func (c *Client) GPUFleetAdvisories() (GPUFleetSnapshot, error) {
 	if c.Closed() {
 		return GPUFleetSnapshot{}, errors.New(ConnectionClosedMessage)
