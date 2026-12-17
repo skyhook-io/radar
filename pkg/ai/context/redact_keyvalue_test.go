@@ -58,12 +58,14 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"SG." + "AbCdEfGhIjKlMn_pQrSt-v" + "." + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abc_e-g": "[REDACTED]",
 		"np" + "m_" + alnum36:                                                                  "[REDACTED]",
 		// After a JSON-escaped line break or tab, which ends in a letter.
-		`{"msg":"generated token:\ngl` + `pat-AbCdEfGh_jKlMn-pQrSt","status":200}`:                                                     `{"msg":"generated token:\n[REDACTED]","status":200}`,
-		`{"msg":"key:\tAI` + `zaSyA0123456789abcdef_hijklmn-pqrstuv"}`:                                                                 `{"msg":"key:\t[REDACTED]"}`,
-		`{"msg":"\nnp` + `m_` + alnum36 + `"}`:                                                                                         `{"msg":"\n[REDACTED]"}`,
-		`{"msg":"\nsk-ant-` + "api03-AbCdEfGhIjKlMnOpQrSt" + `"}`:                                                                      `{"msg":"\n[REDACTED]"}`,
-		`{"msg":"\reyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl"}`:                                                            `{"msg":"\r[REDACTED]"}`,
-		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + strings.Repeat("Ab1+", 10) + "==;EndpointSuffix=core.windows.net": "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
+		`{"msg":"generated token:\ngl` + `pat-AbCdEfGh_jKlMn-pQrSt","status":200}`:                                                       `{"msg":"generated token:\n[REDACTED]","status":200}`,
+		`{"msg":"key:\tAI` + `zaSyA0123456789abcdef_hijklmn-pqrstuv"}`:                                                                   `{"msg":"key:\t[REDACTED]"}`,
+		`{"msg":"\nnp` + `m_` + alnum36 + `"}`:                                                                                           `{"msg":"\n[REDACTED]"}`,
+		`{"msg":"\nsk-ant-` + "api03-AbCdEfGhIjKlMnOpQrSt" + `"}`:                                                                        `{"msg":"\n[REDACTED]"}`,
+		`{"msg":"\reyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl"}`:                                                              `{"msg":"\r[REDACTED]"}`,
+		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=" + strings.Repeat("Ab1+", 10) + "==;EndpointSuffix=core.windows.net":   "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
+		`{"conn":"Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=app;SharedAccessKey=` + strings.Repeat("Ab1+", 11) + `="}`: `{"conn":"Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=app;SharedAccessKey=[REDACTED]"}`,
+		"AccountKey=" + strings.Repeat("Ab1+", 10) + "==":                                                                                "AccountKey=[REDACTED]",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -80,6 +82,10 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"api_key=STRIPE_API_KEY_VAR", "api_key=${STRIPE_API_KEY}", "api_key=$STRIPE_API_KEY",
 		"secret_key=$(STRIPE_SECRET_KEY)", "Pass `--token=$SERVICE_TOKEN` to kubectl.",
 		"kubectl create secret generic app --from-file=private_key=/etc/tls/tls.key",
+		// Azure keys: the whole value is base64, and the name starts a word.
+		"--serviceAccountKey=/var/run/secrets/gcp/sa.json", "AccountKey=/var/run/secrets/azure/storage.key",
+		"SharedAccessKey=/var/run/secrets/azure/servicebus.key",
+		"helm upgrade app chart --set gcp.serviceAccountKey=myServiceAccountKeyName",
 		"kubectl create secret generic app --from-file=private_key=/private-key.pem",
 		"kubectl create secret generic app --from-file=private_key=./certs/tls.key",
 		"kubectl create secret generic ssh --from-file=private_key=/home/app/.ssh/id_rsa",
