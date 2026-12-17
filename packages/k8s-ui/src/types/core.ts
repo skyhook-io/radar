@@ -317,6 +317,7 @@ export interface FeatureCapabilities {
   kueueQueueWorkloads?: boolean
   capacityKueueAdmission?: boolean
   podFileUpload?: boolean
+  lokiConnection?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
