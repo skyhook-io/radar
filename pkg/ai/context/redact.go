@@ -313,11 +313,11 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 func trimProsePunctuation(v string) (trimmed string, closed bool) {
 	for i := 0; i < 2 && v != ""; i++ {
 		switch {
-		case strings.HasSuffix(v, "."):
-			// An ellipsis is one mark, and like a bracket it ends a word
-			// (token=empty...).
+		case strings.HasSuffix(v, ".") || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "!"):
+			// A sentence's end. An ellipsis is one mark, and like a bracket
+			// it ends a word (token=empty...).
 			n := len(v)
-			v = strings.TrimRight(v, ".")
+			v = strings.TrimRight(v, ".?!")
 			closed = closed || n-len(v) > 1
 		case strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2:
 			v = v[:len(v)-2]
