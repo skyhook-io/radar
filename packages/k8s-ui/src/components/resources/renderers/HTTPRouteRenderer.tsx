@@ -3,7 +3,7 @@ import { Section, PropertyList, Property, ConditionsSection, AlertBanner, Resour
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
-import { routeHostTarget, type GatewayLookup } from '../../../utils/host-url'
+import { routeHostTarget, routeServedHostnames, type GatewayLookup } from '../../../utils/host-url'
 import { HostLinkActions } from '../../ui/HostLinkActions'
 
 interface HTTPRouteRendererProps {
@@ -34,8 +34,12 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
   // the renderer's own banners to avoid showing the same failure twice.
   const operationalIssuesShown = useOperationalIssuesShown()
 
-  const firstParentConditions = parentStatuses.length > 0
-    ? parentStatuses[0].conditions
+  // With several parents the cards carry each one's conditions; a single
+  // Conditions section would show only the first.
+  const singleParentConditions = parentStatuses.length === 1 ? parentStatuses[0].conditions : undefined
+  // Only worth showing when the route's own hostnames don't already say it.
+  const served = hostnames.length === 0 || hostnames.some((h: string) => h.startsWith('*.'))
+    ? routeServedHostnames(data, parentGateways)
     : undefined
 
   const toParentRef = (ref: any) => gatewayParentResourceRef(ref, routeNs)
@@ -88,6 +92,17 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
               )
             }
           />
+          {served && (served.anyHost || served.hosts.length > 0) && (
+            <Property
+              label="Serves"
+              value={
+                <div className="flex flex-wrap gap-1">
+                  {served.hosts.map((h: string) => <Badge key={h} tone="structural" className="min-w-0 break-all">{h}</Badge>)}
+                  {served.anyHost && <span className="text-xs text-theme-text-tertiary">any hostname (a listener without one)</span>}
+                </div>
+              }
+            />
+          )}
           <Property
             label="Parents"
             value={
@@ -276,9 +291,12 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                       </Badge>
                     )}
                   </div>
-                  {accepted?.message && accepted.status === 'False' && (
-                    <div className="text-xs text-theme-text-tertiary mt-1">{accepted.message}</div>
-                  )}
+                  {conditions.filter(isFailingParentCondition).map((c: any) => (
+                    <div key={c.type} className="text-xs text-theme-text-secondary mt-1">
+                      <span className="font-medium">{c.type}{c.reason && c.reason !== c.type ? ` ${c.reason}` : ''}</span>
+                      {c.message && <>: {c.message}</>}
+                    </div>
+                  ))}
                 </div>
               )
             })}
@@ -286,9 +304,14 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
         </Section>
       )}
 
-      <ConditionsSection conditions={firstParentConditions} />
+      <ConditionsSection conditions={singleParentConditions} />
     </>
   )
+}
+
+// PartiallyInvalid is the one route condition whose True is the problem.
+function isFailingParentCondition(c: any): boolean {
+  return c.type === 'PartiallyInvalid' ? c.status === 'True' : c.status === 'False'
 }
 
 function summarizeHeaderModifier(modifier: any): string {

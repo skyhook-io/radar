@@ -312,3 +312,53 @@ export function routeHostTarget(hostname: string | undefined | null, route: any,
   if (!servesRoot && literals.length === 0 && (route?.spec?.rules ?? []).length > 0) return { kind: 'hostname', hostname: host }
   return { kind: 'url', url: `${origin}${choosePath(literals, servesRoot)}` }
 }
+
+/** The hostname a request must carry to match both a listener and a route
+ * hostname ('' for any), or null when they don't intersect. A wildcard on one
+ * side narrows to the other side's more specific name. */
+function intersectHostnames(listenerHost: string | undefined, routeHost: string): string | null {
+  const l = normalizeHost(listenerHost)
+  const r = normalizeHost(routeHost)
+  if (!l) return r
+  if (!r || l === r) return l
+  if (listenerHostSpecificity(l, r) >= 0) return r
+  if (listenerHostSpecificity(r, l) >= 0) return l
+  return null
+}
+
+/**
+ * The hostnames an HTTPRoute is served on: each route hostname (or, when it
+ * names none, the listener's) intersected with the hostname of every listener
+ * the route attaches to, as the Gateway API defines it. `anyHost` when some
+ * listener and the route both leave the hostname open. Listeners that rejected
+ * the route, that failed, or whose allowedRoutes exclude it are skipped.
+ * Undefined until every parent Gateway is read.
+ */
+export function routeServedHostnames(route: any, gateways: GatewayLookup[] | undefined): { hosts: string[]; anyHost: boolean } | undefined {
+  if (!gateways) return undefined
+  const routeNamespace = route?.metadata?.namespace ?? ''
+  const routeHosts: string[] = route?.spec?.hostnames?.length ? route.spec.hostnames : ['']
+  const lookups = new Map(gateways.map(g => [`${g.namespace}/${g.name}`, g]))
+  const hosts = new Set<string>()
+  let anyHost = false
+  for (const ref of routeParentRefs(route)) {
+    const namespace = ref.namespace ?? routeNamespace
+    const gateway = lookups.get(`${namespace}/${ref.name}`)?.gateway
+    if (!gateway) return undefined
+    const rejected = routeRejections(route, namespace, ref.name!, routeNamespace)
+    if (rejected.all) continue
+    for (const l of gateway.spec?.listeners ?? []) {
+      if (l.protocol !== 'HTTP' && l.protocol !== 'HTTPS') continue
+      if (ref.sectionName && l.name !== ref.sectionName) continue
+      if (ref.port !== undefined && Number(l.port) !== Number(ref.port)) continue
+      if ((l.name && rejected.sections.has(l.name)) || rejected.ports.has(Number(l.port))) continue
+      if (listenerFailed(gateway, l.name) || listenerAdmitsRoute(l, namespace, routeNamespace) === 'no') continue
+      for (const h of routeHosts) {
+        const served = intersectHostnames(l.hostname, h)
+        if (served === '') anyHost = true
+        else if (served) hosts.add(served)
+      }
+    }
+  }
+  return { hosts: [...hosts].sort(), anyHost }
+}

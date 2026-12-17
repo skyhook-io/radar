@@ -549,7 +549,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
-**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights.
+**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights. **Serves** names the hostnames the route actually answers when it sets none of its own or a wildcard: each route hostname intersected with the hostname of every listener it attaches to (skipping listeners that rejected it, failed, or don't admit its namespace). Each parent in Parent Status shows its failing conditions with reason and message; the Conditions section appears only for a route with a single parent, since it can show one parent's conditions. Backend readiness is in the network trace.
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
 
