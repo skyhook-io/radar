@@ -38,8 +38,9 @@ const (
 const gpuAdvisoryQueryConcurrency = 4
 
 // GPUAdvisoryModeFromEnv reads RADAR_GPU_ADVISORY. The advisory is off unless
-// an operator turns it on. REST and MCP answer the same in both modes; only
-// what the UI shows differs.
+// an operator turns it on. The per-workload and per-Node REST/MCP routes answer
+// the same in both modes; GET /api/gpus/advisories includes non-firing GPU
+// decisions in rows only in validation mode.
 func GPUAdvisoryModeFromEnv() GPUAdvisoryMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("RADAR_GPU_ADVISORY"))) {
 	case "on", "1", "true":

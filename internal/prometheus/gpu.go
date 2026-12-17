@@ -385,10 +385,13 @@ type gpuTelemetryOptions struct {
 	gpuPods map[string][]*corev1.Pod
 }
 
-// gpuPassSetup is what one fleet advisory pass resolves once for all nodes.
+// gpuPassSetup is what one fleet advisory pass resolves once for all nodes,
+// valid until expiresAt (the view scope's TTL) so multi-pass sweeps re-check
+// inferred cluster scope before querying a later window.
 type gpuPassSetup struct {
-	view    ViewScope
-	present []dcgmMetricSpec
+	view      ViewScope
+	present   []dcgmMetricSpec
+	expiresAt time.Time
 }
 
 // errNoScrapeTimes means Prometheus answered the readings but not their scrape
@@ -427,9 +430,13 @@ func gpuDepsOn(client *Client, bound boundStore, err error) gpuDeps {
 }
 
 func gpuViewScopeRequest(target GPUTarget, span time.Duration, at time.Time, cache *k8s.ResourceCache) ViewScopeRequest {
+	return gpuViewScopeRequestOf(target, span, at, cache, dcgmMetrics)
+}
+
+func gpuViewScopeRequestOf(target GPUTarget, span time.Duration, at time.Time, cache *k8s.ResourceCache, specs []dcgmMetricSpec) ViewScopeRequest {
 	anchors := gpuNodeAnchors(cache, target)
-	metrics := make([]ViewMetric, 0, len(dcgmMetrics))
-	for _, m := range dcgmMetrics {
+	metrics := make([]ViewMetric, 0, len(specs))
+	for _, m := range specs {
 		metrics = append(metrics, ViewMetric{
 			Name:            m.name,
 			AnchorLabel:     dcgmNodeLabels[0],

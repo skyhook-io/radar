@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/gpus"
+	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
 	"github.com/skyhook-io/radar/pkg/gpuadvisory"
@@ -27,6 +28,7 @@ const gpuAdvisoriesMaxRows = 200
 const (
 	gpuAdvisoryNotEvaluated  = "not_evaluated"
 	gpuAdvisoryNoReading     = "no_reading"
+	gpuAdvisoryTerminating   = "terminating"
 	gpuAdvisoryFleetNoPromQL = "prometheus_unavailable"
 )
 
@@ -81,11 +83,11 @@ type GPUAdvisoriesResponse struct {
 // figures are the whole read's, which hidden namespaces' Nodes move, so only
 // a caller who reads Pods in every namespace gets them.
 type GPUAdvisoryFleetHealth struct {
-	// LastRefreshAt (Unix seconds) and LastRefreshSeconds describe the last
-	// full refresh, every due Node read once; absent until one completes.
+	// LastRefreshAt (Unix seconds) and LastRefreshDurationSeconds describe the
+	// last full refresh, every due Node read once; absent until one completes.
 	// A decision can be as old as a refresh interval plus a full refresh.
-	LastRefreshAt      *int64 `json:"lastRefreshAt,omitempty"`
-	LastRefreshSeconds *int64 `json:"lastRefreshSeconds,omitempty"`
+	LastRefreshAt              *int64 `json:"lastRefreshAt,omitempty"`
+	LastRefreshDurationSeconds *int64 `json:"lastRefreshDurationSeconds,omitempty"`
 	// FailedPasses counts passes in a row that could not reach Prometheus or
 	// kept timing out; retries back off meanwhile.
 	FailedPasses *int `json:"failedPasses,omitempty"`
@@ -97,12 +99,15 @@ type GPUAdvisoryFleetHealth struct {
 }
 
 // GPUAdvisoryCoverage is how much of the caller's exclusive GPU requests the
-// advisory judged (active or compute-quiet), and the oldest node read behind
-// the caller's GPUs, in Unix seconds.
+// advisory judged (active or compute-quiet), how many of those counted
+// judgments are retained from a Node whose latest refresh failed (or while
+// Prometheus is unreachable), and the oldest node read behind the caller's
+// counted judgments, in Unix seconds.
 type GPUAdvisoryCoverage struct {
 	Judged            int64  `json:"judged"`
 	Total             *int64 `json:"total"`
 	OldestEvaluatedAt *int64 `json:"oldestEvaluatedAt,omitempty"`
+	RetainedJudged    int64  `json:"retainedJudged,omitempty"`
 }
 
 // GPUAdvisoryClassSplit splits one exclusive whole-GPU class's Requested:
@@ -178,7 +183,7 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 	// A cluster without GPUs never starts the background read.
 	if snap.model.Discovered {
 		var err error
-		if fleet, err = s.readGPUFleet(r.Context()); err != nil {
+		if fleet, err = s.readGPUFleet(r.Context(), snap.conn); err != nil {
 			s.writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
@@ -192,11 +197,17 @@ func (s *Server) handleGPUsAdvisories(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, resp)
 }
 
-func (s *Server) readGPUFleet(ctx context.Context) (gpuFleetRead, error) {
+func (s *Server) readGPUFleet(ctx context.Context, conn *k8s.Connection) (gpuFleetRead, error) {
 	read := s.gpuFleetSnapshot
 	if read == nil {
 		read = func(ctx context.Context) (prometheuspkg.GPUFleetSnapshot, error) {
-			client, err := connectionruntime.Capture(ctx).MetricsClient()
+			var set connectionruntime.Set
+			if conn != nil {
+				set = connectionruntime.SetFor(conn)
+			} else {
+				set = connectionruntime.Capture(ctx)
+			}
+			client, err := set.MetricsClient()
 			if err != nil {
 				return prometheuspkg.GPUFleetSnapshot{}, errors.Join(prometheuspkg.ErrPrometheusUnavailable, err)
 			}
@@ -249,7 +260,7 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		resp.Fleet.FailedPasses = &fleet.failedPasses
 		if !fleet.lastRefreshAt.IsZero() {
 			at, took := fleet.lastRefreshAt.Unix(), int64(fleet.lastRefresh.Round(time.Second)/time.Second)
-			resp.Fleet.LastRefreshAt, resp.Fleet.LastRefreshSeconds = &at, &took
+			resp.Fleet.LastRefreshAt, resp.Fleet.LastRefreshDurationSeconds = &at, &took
 		}
 	}
 
@@ -281,11 +292,10 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 			callerNodes[pod.Spec.NodeName] = true
 		}
 		node, read := fleet.nodes[pod.Spec.NodeName]
-		if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
-			oldest = node.EvaluatedAt
-		}
 		missing := fleet.status
 		switch {
+		case pod.DeletionTimestamp != nil:
+			missing = gpuAdvisoryTerminating
 		case fleet.status != string(prometheuspkg.GPUFleetAvailable):
 		case !read:
 			missing = gpuAdvisoryNotEvaluated
@@ -294,7 +304,10 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 		default:
 			missing = gpuAdvisoryNoReading
 		}
-		decisions := podGPUDecisions(node.Devices, pod)
+		var decisions []prometheuspkg.GPUAdvisoryDevice
+		if pod.DeletionTimestamp == nil {
+			decisions = podGPUDecisions(node.Devices, pod)
+		}
 		if !nodesReadable {
 			// Without Nodes no request is a proven exclusive GPU, but a Pod
 			// still never counts more GPUs than it requests.
@@ -347,13 +360,26 @@ func projectGPUAdvisories(snap *gpuClusterSnapshot, fleet gpuFleetRead, selected
 				}
 			}
 		}
+		retainedNode := node.LastError != "" || fleet.status == string(prometheuspkg.GPUFleetPrometheusUnavailable)
 		for _, d := range decisions {
 			switch gpuDecisionOutcome(d) {
 			case "fire":
 				resp.ComputeQuietGPUs++
 				resp.Coverage.Judged++
+				if retainedNode {
+					resp.Coverage.RetainedJudged++
+				}
+				if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
+					oldest = node.EvaluatedAt
+				}
 			case string(gpuadvisory.ReasonActive):
 				resp.Coverage.Judged++
+				if retainedNode {
+					resp.Coverage.RetainedJudged++
+				}
+				if read && (oldest.IsZero() || node.EvaluatedAt.Before(oldest)) {
+					oldest = node.EvaluatedAt
+				}
 			}
 			if !d.Fire && !validation {
 				continue

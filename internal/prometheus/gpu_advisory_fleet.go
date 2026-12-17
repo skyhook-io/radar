@@ -57,6 +57,9 @@ const (
 	// gpuFleetPassFailed could not reach Prometheus, kept timing out or
 	// read no Node: retry with exponential backoff.
 	gpuFleetPassFailed
+	// gpuFleetPassIdle found no Node due yet while some retained Node still
+	// carries a failure: wait until a Node is due without clearing the streak.
+	gpuFleetPassIdle
 )
 
 // GPUFleetSettingsFromEnv reads RADAR_GPU_ADVISORY_FLEET_REFRESH,
@@ -163,11 +166,11 @@ type GPUFleetSnapshot struct {
 
 type gpuFleetIdentity struct{ generation, epoch uint64 }
 
-// gpuFleet is one metrics connection's fleet advisory read: a single
+// gpuAdvisoryFleet is one metrics connection's fleet advisory read: a single
 // background refresher, started by the first request and stopped after
 // IdleStop without one, that reads the oldest Nodes first under one query
 // limiter for the whole pass.
-type gpuFleet struct {
+type gpuAdvisoryFleet struct {
 	settings GPUFleetSettings
 	lifetime context.Context
 	cache    *k8s.ResourceCache
@@ -203,8 +206,8 @@ type gpuFleet struct {
 	lastRefreshDuration time.Duration
 }
 
-func (c *Client) newGPUFleet() *gpuFleet {
-	return &gpuFleet{
+func (c *Client) newGPUAdvisoryFleet() *gpuAdvisoryFleet {
+	return &gpuAdvisoryFleet{
 		settings:    GPUFleetSettingsFromEnv(),
 		lifetime:    c.lifetime,
 		cache:       c.cache,
@@ -224,10 +227,10 @@ func (c *Client) GPUFleetAdvisories() (GPUFleetSnapshot, error) {
 	if c.Closed() {
 		return GPUFleetSnapshot{}, errors.New(ConnectionClosedMessage)
 	}
-	return c.gpuFleet.snapshot(), nil
+	return c.gpuAdvisoryFleet.snapshot(), nil
 }
 
-func (f *gpuFleet) snapshot() GPUFleetSnapshot {
+func (f *gpuAdvisoryFleet) snapshot() GPUFleetSnapshot {
 	if f.cache == nil || f.cache.Pods() == nil || !f.cache.KindCoversNamespace("pods", "") {
 		return GPUFleetSnapshot{Status: GPUFleetPodCacheScoped, Settings: f.settings}
 	}
@@ -262,7 +265,7 @@ func (f *gpuFleet) snapshot() GPUFleetSnapshot {
 
 // resetIfChangedLocked drops every result read from another backend and
 // reports whether it did.
-func (f *gpuFleet) resetIfChangedLocked() bool {
+func (f *gpuAdvisoryFleet) resetIfChangedLocked() bool {
 	id := f.identity()
 	if id == f.owner {
 		return false
@@ -277,13 +280,13 @@ func (f *gpuFleet) resetIfChangedLocked() bool {
 
 // abandonRefreshLocked forgets the current full refresh: the next one
 // resolves scope and presence again.
-func (f *gpuFleet) abandonRefreshLocked() {
+func (f *gpuAdvisoryFleet) abandonRefreshLocked() {
 	f.refreshStart, f.refreshPending, f.setup = time.Time{}, nil, nil
 }
 
 // finishRefreshLocked records and logs the full refresh when no Node due at
 // its start is left to attempt.
-func (f *gpuFleet) finishRefreshLocked() {
+func (f *gpuAdvisoryFleet) finishRefreshLocked() {
 	if f.refreshPending == nil || len(f.refreshPending) > 0 {
 		return
 	}
@@ -299,7 +302,7 @@ func (f *gpuFleet) finishRefreshLocked() {
 	f.abandonRefreshLocked()
 }
 
-func (f *gpuFleet) loop() {
+func (f *gpuAdvisoryFleet) loop() {
 	ctx := f.lifetime
 	for {
 		outcome := f.runPass(ctx)
@@ -335,11 +338,13 @@ func (f *gpuFleet) loop() {
 // afterPassLocked is how long to wait before the next pass: until the next
 // Node is due, minWait to finish due work, or a backoff doubling from minWait
 // up to RefreshInterval while passes keep failing.
-func (f *gpuFleet) afterPassLocked(outcome gpuFleetPassOutcome) time.Duration {
+func (f *gpuAdvisoryFleet) afterPassLocked(outcome gpuFleetPassOutcome) time.Duration {
 	refresh := f.settings.RefreshInterval
 	switch outcome {
 	case gpuFleetPassDone:
 		f.failures = 0
+		return f.untilNextDueLocked()
+	case gpuFleetPassIdle:
 		return f.untilNextDueLocked()
 	case gpuFleetPassFailed:
 		f.failures++
@@ -350,9 +355,18 @@ func (f *gpuFleet) afterPassLocked(outcome gpuFleetPassOutcome) time.Duration {
 	return min(f.minWait, refresh)
 }
 
+func (f *gpuAdvisoryFleet) hasFailedNodeLocked() bool {
+	for _, n := range f.nodes {
+		if n.LastError != "" || gpuFleetReadFailed(n.Status) {
+			return true
+		}
+	}
+	return false
+}
+
 // untilNextDueLocked is how long until the oldest retained Node is due,
 // never longer than RefreshInterval so new GPU Nodes are picked up.
-func (f *gpuFleet) untilNextDueLocked() time.Duration {
+func (f *gpuAdvisoryFleet) untilNextDueLocked() time.Duration {
 	refresh := f.settings.RefreshInterval
 	wait := refresh
 	now := f.now()
@@ -368,7 +382,7 @@ func (f *gpuFleet) untilNextDueLocked() time.Duration {
 // gpuAdvisoryQueryConcurrency queries at once. A setup that cannot reach
 // Prometheus, or gpuFleetMaxNodeTimeouts Node reads timing out in a row, fail
 // the pass so the loop backs off, as does a pass whose every Node read failed.
-func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
+func (f *gpuAdvisoryFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 	f.mu.Lock()
 	f.resetIfChangedLocked()
 	owner, now := f.owner, f.now()
@@ -400,8 +414,12 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 	f.finishRefreshLocked()
 	due := gpuFleetDue(f.nodes, targets, now, f.settings.RefreshInterval)
 	if len(due) == 0 {
+		outcome := gpuFleetPassDone
+		if f.hasFailedNodeLocked() {
+			outcome = gpuFleetPassIdle
+		}
 		f.mu.Unlock()
-		return gpuFleetPassDone
+		return outcome
 	}
 	if f.refreshPending == nil {
 		f.refreshStart, f.refreshPending = now, make(map[string]bool, len(due))
@@ -410,6 +428,10 @@ func (f *gpuFleet) runPass(ctx context.Context) gpuFleetPassOutcome {
 		}
 	}
 	setup := f.setup
+	if setup != nil && !setup.expiresAt.IsZero() && !now.Before(setup.expiresAt) {
+		setup = nil
+		f.setup = nil
+	}
 	f.mu.Unlock()
 
 	// The pass's own timeouts and backoff handle a slow or gone Prometheus,
@@ -511,7 +533,7 @@ feed:
 // readNode reads one Node; ok is false when the pass must stop (its deadline,
 // a closed connection or superseded discovery), leaving the old result.
 // timedOut is a read that hit nodeTimeout.
-func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, opts gpuTelemetryOptions, name string) (result GPUFleetNode, ok, timedOut bool) {
+func (f *gpuAdvisoryFleet) readNode(ctx context.Context, deps gpuDeps, opts gpuTelemetryOptions, name string) (result GPUFleetNode, ok, timedOut bool) {
 	now := f.now()
 	nodeCtx, cancel := context.WithTimeout(ctx, f.nodeTimeout)
 	defer cancel()
@@ -530,7 +552,7 @@ func (f *gpuFleet) readNode(ctx context.Context, deps gpuDeps, opts gpuTelemetry
 // publish stores results only while the backend they were read from is still
 // the connection's; it reports false otherwise. A failed result never
 // replaces a decision (see mergeGPUFleetNode).
-func (f *gpuFleet) publish(owner gpuFleetIdentity, names []string, result GPUFleetNode) bool {
+func (f *gpuAdvisoryFleet) publish(owner gpuFleetIdentity, names []string, result GPUFleetNode) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.lifetime.Err() != nil || f.owner != owner || f.identity() != owner {
@@ -589,7 +611,7 @@ func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{
 	step := gpuadvisory.ExpectedSampleInterval
 	end := now.Truncate(step)
 	opts := gpuTelemetryOptions{useRange: true, start: end.Add(-gpuadvisory.Window), end: end, step: step, now: now}
-	req := gpuViewScopeRequest(GPUTarget{Scope: GPUTargetScopeCluster}, gpuadvisory.Window+chartImplicitLookback, end, deps.cache)
+	req := gpuViewScopeRequestOf(GPUTarget{Scope: GPUTargetScopeCluster}, gpuadvisory.Window+chartImplicitLookback, end, deps.cache, gpuFleetPresenceSpecs)
 	view, err := ResolveChartScope(ctx, deps.resolve, req)
 	if err != nil {
 		if stop(err) {
@@ -617,7 +639,13 @@ func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{
 	case len(present) == 0:
 		return nil, GPUTelemetryNoSeriesForTarget, nil
 	}
-	return &gpuPassSetup{view: view, present: present}, "", nil
+	var expiresAt time.Time
+	if view.State != ViewScopeSingleClusterAsserted && view.State != ViewScopeConfigured {
+		if ttl := viewScopeTTL(view); ttl > 0 {
+			expiresAt = now.Add(ttl)
+		}
+	}
+	return &gpuPassSetup{view: view, present: present, expiresAt: expiresAt}, "", nil
 }
 
 var errNodeListerUnavailable = errors.New("node lister unavailable")

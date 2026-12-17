@@ -21,12 +21,13 @@
   "coverage": {
     "judged": 3,
     "oldestEvaluatedAt": 1700085860,
+    "retainedJudged": 1,
     "total": 7
   },
   "fleet": {
     "failedPasses": 0,
     "lastRefreshAt": 1700086280,
-    "lastRefreshSeconds": 95,
+    "lastRefreshDurationSeconds": 95,
     "nodesFailing": 1,
     "nodesWaiting": 3
   },
@@ -39,7 +40,7 @@
       "computeQuietGpus": 1,
       "gpus": [
         {
-          "computeMetricFamily": "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+          "computeMetricFamily": "gr_engine_active",
           "evaluatedAt": 1700085860,
           "fire": true,
           "gpu": "0",
@@ -69,7 +70,7 @@
       "computeQuietGpus": 1,
       "gpus": [
         {
-          "computeMetricFamily": "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+          "computeMetricFamily": "gr_engine_active",
           "evaluatedAt": 1700086280,
           "fire": true,
           "gpu": "0",

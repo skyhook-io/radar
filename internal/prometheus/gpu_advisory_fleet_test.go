@@ -51,7 +51,7 @@ func fleetNodeOf(query string) string {
 }
 
 type testFleet struct {
-	*gpuFleet
+	*gpuAdvisoryFleet
 	id        atomic.Pointer[gpuFleetIdentity]
 	resolves  atomic.Int32
 	cancelAll context.CancelFunc
@@ -64,7 +64,7 @@ func newTestFleet(t *testing.T, cache *k8s.ResourceCache, q gpuQuerier, settings
 	tf := &testFleet{cancelAll: cancel}
 	tf.id.Store(&gpuFleetIdentity{generation: 1, epoch: 1})
 	resolve := singleClusterScopeResolver()
-	tf.gpuFleet = &gpuFleet{
+	tf.gpuAdvisoryFleet = &gpuAdvisoryFleet{
 		settings: settings,
 		lifetime: lifetime,
 		cache:    cache,
@@ -736,7 +736,7 @@ func TestGPUFleet_SlowPrometheusTimesNodeReadsOutWithoutRediscovery(t *testing.T
 	f := newTestFleet(t, cache, nil, longFleetSettings)
 	f.nodeTimeout = 150 * time.Millisecond
 	f.deps = func(ctx context.Context) gpuDeps {
-		d := c.gpuFleet.deps(ctx)
+		d := c.gpuAdvisoryFleet.deps(ctx)
 		return gpuDeps{q: rangeThrough{setup, d.q}, resolve: singleClusterScopeResolver(), cache: cache, connectErr: d.connectErr}
 	}
 	f.owner, f.failures = f.identity(), 2
@@ -1055,5 +1055,83 @@ func TestGPUFleet_MissingKSMScopeUnknownIsScopeUnprovableNotFailure(t *testing.T
 	n, ok := f.node("n1")
 	if !ok || n.Status != GPUTelemetryScopeUnprovable || len(n.Devices) != 0 {
 		t.Fatalf("expected scope_unprovable clearing stale devices, got %+v (ok=%v)", n, ok)
+	}
+}
+
+func TestGPUFleet_ScopeExcludesFramebufferFreeAndRevalidatesAfterTTL(t *testing.T) {
+	cache := fleetCluster(t, 2)
+	clock := &fleetClock{t: advisoryNow}
+	q := advisoryQuerier(fleetSeries("n1"), fleetSeries("n2"))
+	var scopeCalls int
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.now = clock.now
+	f.deps = func(context.Context) gpuDeps {
+		return gpuDeps{
+			cache: cache,
+			q:     q,
+			resolve: func(_ context.Context, req ViewScopeRequest) (ViewScope, error) {
+				scopeCalls++
+				for _, m := range req.Metrics {
+					if strings.Contains(strings.ToLower(m.Name), "fb_free") {
+						t.Errorf("fleet scope request unexpectedly included framebuffer free metric %q", m.Name)
+					}
+				}
+				return ViewScope{State: ViewScopeUnlabeled, Filters: map[string]string{}}, nil
+			},
+		}
+	}
+	// Seed a pending refresh with an expired setup (past viewScopeUnscopedTTL = 1m).
+	f.mu.Lock()
+	f.setup = &gpuPassSetup{view: ViewScope{State: ViewScopeUnlabeled}, expiresAt: clock.now().Add(-time.Second)}
+	f.mu.Unlock()
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("pass = %v, want done", outcome)
+	}
+	if scopeCalls != 1 {
+		t.Fatalf("scopeCalls = %d, want 1 after expired setup", scopeCalls)
+	}
+}
+
+func TestGPUFleet_NoWorkPassPreservesFailedPassesStreak(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	clock := &fleetClock{t: advisoryNow}
+	f := newTestFleet(t, cache, advisoryQuerier(), longFleetSettings)
+	f.now = clock.now
+	presenceQ := advisoryQuerier(fleetSeries("n1"))
+	f.deps = func(context.Context) gpuDeps {
+		return gpuDeps{
+			cache: cache,
+			q: &fakeGPUQuerier{
+				onInstant: func(query string) (*prom.QueryResult, error) {
+					return presenceQ.QueryAtPost(context.Background(), query, clock.now())
+				},
+				onRange: func(string, time.Time, time.Time, time.Duration) (*prom.QueryResult, error) {
+					return nil, errors.New("502 bad gateway")
+				},
+			},
+			resolve: func(context.Context, ViewScopeRequest) (ViewScope, error) {
+				return ViewScope{State: ViewScopeSingleClusterAsserted}, nil
+			},
+		}
+	}
+	// First pass fails on n1 (advancing n1's LastAttemptAt) and increments failures.
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassFailed {
+		t.Fatalf("first pass = %v, want failed", outcome)
+	}
+	f.mu.Lock()
+	f.afterPassLocked(gpuFleetPassFailed)
+	f.mu.Unlock()
+	// 10s later, n1 is not due yet; the no-work pass must NOT reset f.failures.
+	clock.add(10 * time.Second)
+	outcome := f.runPass(context.Background())
+	if outcome != gpuFleetPassIdle {
+		t.Fatalf("no-work pass while node failed = %v, want idle", outcome)
+	}
+	f.mu.Lock()
+	f.afterPassLocked(outcome)
+	streak := f.failures
+	f.mu.Unlock()
+	if streak != 1 {
+		t.Fatalf("failures streak = %d after no-work pass, want 1", streak)
 	}
 }

@@ -67,7 +67,7 @@ func quietDecision(node, uuid, ns, pod, uid string) prometheuspkg.GPUAdvisoryDev
 	p50, p95 := 0.0, 1.2
 	return prometheuspkg.GPUAdvisoryDevice{
 		Node: node, GPU: "0", UUID: uuid, ModelName: "NVIDIA L4", Sharing: accelerators.SharingExclusive,
-		Pod: &prometheuspkg.GPUPodRef{Namespace: ns, Name: pod, UID: uid}, ComputeMetricFamily: "DCGM_FI_PROF_GR_ENGINE_ACTIVE",
+		Pod: &prometheuspkg.GPUPodRef{Namespace: ns, Name: pod, UID: uid}, ComputeMetricFamily: prometheuspkg.GPUMetricGREngineActive,
 		Fire: true, WindowStart: advisoryT1.Add(-24 * time.Hour).Unix(), WindowEnd: advisoryT1.Unix(), P50Percent: &p50, P95Percent: &p95,
 	}
 }
@@ -75,7 +75,7 @@ func quietDecision(node, uuid, ns, pod, uid string) prometheuspkg.GPUAdvisoryDev
 func suppressedDecision(node, uuid, ns, pod, uid string, reason gpuadvisory.Reason) prometheuspkg.GPUAdvisoryDevice {
 	return prometheuspkg.GPUAdvisoryDevice{
 		Node: node, GPU: "1", UUID: uuid, ModelName: "NVIDIA L4", Sharing: accelerators.SharingExclusive,
-		Pod: &prometheuspkg.GPUPodRef{Namespace: ns, Name: pod, UID: uid}, ComputeMetricFamily: "DCGM_FI_PROF_GR_ENGINE_ACTIVE", Reason: reason,
+		Pod: &prometheuspkg.GPUPodRef{Namespace: ns, Name: pod, UID: uid}, ComputeMetricFamily: prometheuspkg.GPUMetricGREngineActive, Reason: reason,
 	}
 }
 
@@ -181,7 +181,7 @@ func TestGPUAdvisoriesClusterWideCaller(t *testing.T) {
 	if dep := resp.Rows[1]; dep.Workload.Kind != "Deployment" || dep.Workload.Name != "trainer" || dep.GPUs[0].EvaluatedAt != advisoryT1.Unix() {
 		t.Fatalf("Deployment row = %+v", dep)
 	}
-	if f := resp.Fleet; *f.NodesFailing != 1 || *f.NodesWaiting != 3 || *f.LastRefreshSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
+	if f := resp.Fleet; *f.NodesFailing != 1 || *f.NodesWaiting != 3 || *f.LastRefreshDurationSeconds != 95 || *f.LastRefreshAt != advisoryT1.Unix() {
 		t.Fatalf("fleet = %+v", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-cluster-wide.json", body)
@@ -235,7 +235,7 @@ func TestGPUAdvisoriesNamespaceScopedCallerSeesNothingOfHiddenNamespaces(t *test
 	if resp.RowsTotal != 1 || resp.Rows[0].Workload.Name != "trainer" {
 		t.Fatalf("rows = %+v", resp.Rows)
 	}
-	if f := resp.Fleet; *f.NodesFailing != 0 || *f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshSeconds != nil {
+	if f := resp.Fleet; *f.NodesFailing != 0 || *f.NodesWaiting != 2 || f.FailedPasses != nil || f.LastRefreshAt != nil || f.LastRefreshDurationSeconds != nil {
 		t.Fatalf("fleet = %+v, want only gpu-1 and gpu-3 counted and no whole-read figures, which hidden Nodes move", f)
 	}
 	writeAdvisoriesGolden(t, "gpu-advisories-namespace-scoped.json", body)
@@ -448,5 +448,66 @@ func TestGPUAdvisoriesWithoutNodeAccessCountNoMoreThanRequested(t *testing.T) {
 	resp, body := getAdvisories(t, s, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
 	if resp.ComputeQuietGPUs != 1 || len(resp.Rows) != 1 || len(resp.Rows[0].GPUs) != 1 {
 		t.Fatalf("a one-GPU Pod counted more than one GPU: %s", body)
+	}
+}
+
+func TestGPUAdvisoriesFreshnessIgnoresExpiredNodesAndTracksRetainedWithoutNodeAccess(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	seedGPUAdvisoryCluster(t)
+	fleet := gpuAdvisoryFleetFixture()
+	// Add a third node whose decision expired hours ago; it must not poison oldestEvaluatedAt
+	// or count toward retainedJudged when its GPUs are no longer judged.
+	expiredAt := advisoryT1.Add(-3 * time.Hour)
+	fleet.Nodes["gpu-2"] = prometheuspkg.GPUFleetNode{
+		EvaluatedAt: expiredAt, LastAttemptAt: advisoryT1, LastError: prometheuspkg.GPUTelemetryQueryFailed,
+		Status: prometheuspkg.GPUFleetNodeExpired,
+	}
+	s := newTestServer(t)
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if resp.Coverage.OldestEvaluatedAt == nil || *resp.Coverage.OldestEvaluatedAt != advisoryT1.Unix() {
+		t.Fatalf("oldestEvaluatedAt = %v, want fresh gpu-1 %d (not expired gpu-2): %s", resp.Coverage.OldestEvaluatedAt, advisoryT1.Unix(), body)
+	}
+	if resp.Coverage.RetainedJudged != 0 {
+		t.Fatalf("retainedJudged = %d, want 0 when failing node is expired: %s", resp.Coverage.RetainedJudged, body)
+	}
+
+	// Now mark gpu-1 (which holds bob's judged GPUs) as failing while retaining decisions,
+	// and verify a caller without Node access still receives retainedJudged > 0.
+	n1 := fleet.Nodes["gpu-1"]
+	n1.LastError = prometheuspkg.GPUTelemetryQueryFailed
+	fleet.Nodes["gpu-1"] = n1
+	authSrv := newAuthServer(auth.Config{Mode: "proxy"})
+	authSrv.seedUserPerms("bob", nil, mlScopedPerms(false))
+	withFleet(authSrv, fleet, nil)
+	bobResp, bobBody := getAdvisories(t, authSrv, requestWithUser(http.MethodGet, "/api/gpus/advisories", &auth.User{Username: "bob"}))
+	if bobResp.Coverage.RetainedJudged != 2 || bobResp.Fleet.NodesFailing != nil {
+		t.Fatalf("no-node-access caller on failing node: retainedJudged=%d nodesFailing=%v body=%s", bobResp.Coverage.RetainedJudged, bobResp.Fleet.NodesFailing, bobBody)
+	}
+}
+
+func TestGPUAdvisoriesTerminatingPodDoesNotFire(t *testing.T) {
+	t.Setenv("RADAR_GPU_ADVISORY", "on")
+	gpu := map[string]string{"nvidia.com/gpu": "1"}
+	pod := gpuTestPod("ml", "dying-0", "gpu-1", corev1.PodRunning, gpu, nil)
+	now := metav1.NewTime(advisoryT1)
+	pod.DeletionTimestamp = &now
+	seedGPUsTestCluster(t, []runtime.Object{exclusiveGPUTestNode("gpu-1"), pod}, nil)
+	fleet := prometheuspkg.GPUFleetSnapshot{
+		Status: prometheuspkg.GPUFleetAvailable,
+		Nodes: map[string]prometheuspkg.GPUFleetNode{
+			"gpu-1": {EvaluatedAt: advisoryT1, LastAttemptAt: advisoryT1, Status: prometheuspkg.GPUTelemetryAvailable, Devices: []prometheuspkg.GPUAdvisoryDevice{
+				quietDecision("gpu-1", "GPU-a", "ml", "dying-0", string(pod.UID)),
+			}},
+		},
+	}
+	s := newTestServer(t)
+	withFleet(s, fleet, nil)
+	resp, body := getAdvisories(t, s, httptest.NewRequest(http.MethodGet, "/api/gpus/advisories", nil))
+	if resp.ComputeQuietGPUs != 0 || len(resp.Rows) != 0 {
+		t.Fatalf("terminating Pod fired: %s", body)
+	}
+	if len(resp.Classes) != 1 || resp.Classes[0].Requested != 1 || resp.Classes[0].NotJudgedByReason[gpuAdvisoryTerminating] != 1 {
+		t.Fatalf("terminating Pod should stay in Requested as notJudged(terminating): %s", body)
 	}
 }
