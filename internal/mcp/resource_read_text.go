@@ -14,6 +14,16 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
+// kindUnknownNext returns the recovery advice for an unrecognized kind.
+// supportsGroup is true for tools that accept an explicit group argument
+// (list_resources, get_resource) and false for tools that do not (get_changes).
+func kindUnknownNext(supportsGroup bool) string {
+	if supportsGroup {
+		return "Check the kind or plural spelling, or pass group for a custom resource; if your access allows it, list_resources with kind=customresourcedefinitions lists installed custom resource definitions."
+	}
+	return "Check the kind or plural spelling; if your access allows it, list_resources with kind=customresourcedefinitions lists installed custom resource definitions."
+}
+
 // errorNext is what an agent can do itself after a failure with code, or ""
 // when only a person can change the outcome, and the error says who.
 func errorNext(code readreason.Code) string {
@@ -23,7 +33,7 @@ func errorNext(code readreason.Code) string {
 	case readreason.ReadError:
 		return "Retry in a few seconds; if it keeps failing, report the error to whoever runs Radar."
 	case readreason.KindUnknown:
-		return "Check the spelling, or pass group for a custom resource; list_resources with kind=customresourcedefinitions lists the custom kinds installed here."
+		return kindUnknownNext(true)
 	}
 	switch action, _ := readreason.ActionFor(code); action {
 	case readreason.ActionRetry:

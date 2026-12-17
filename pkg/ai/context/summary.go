@@ -66,6 +66,11 @@ type ResourceSummary struct {
 	// OpenTelemetryInstrumentation is absent without a readable non-empty
 	// recorded upgrade-block map; absence does not prove no blocks exist.
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
+	// CustomResourceDefinition carries the declared API identity of an
+	// apiextensions.k8s.io CustomResourceDefinition (group, kind, plural,
+	// scope, served versions, shortNames) so callers listing CRDs get the
+	// exact coordinates for follow-up reads without fetching full specs.
+	CustomResourceDefinition *CustomResourceDefinitionSummary `json:"customResourceDefinition,omitempty"`
 
 	// Type-specific fields (only populated when relevant)
 	Image     string   `json:"image,omitempty"`
