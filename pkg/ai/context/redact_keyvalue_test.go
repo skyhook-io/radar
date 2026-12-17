@@ -116,6 +116,8 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"token=abcd1234efgh\u2028next":                                                    "token=[REDACTED]\u2028next",
 		"token=abcd1234efgh\u00a0status=401":                                              "token=[REDACTED]\u00a0status=401",
 		"token=Ab1+cd2/ ok":                                                               "token=[REDACTED] ok",
+		"token=abcd1234efgh\vstatus=401":                                                  "token=[REDACTED]\vstatus=401",
+		"token=abcd1234efgh\u0085status=401":                                              "token=[REDACTED]\u0085status=401",
 		"token=abcd1234efgh[1]":                                                           "token=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==[1]":                                  "AccountKey=[REDACTED][1]",
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\u00a0next":                           "AccountKey=[REDACTED]\u00a0next",
@@ -157,7 +159,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
@@ -212,6 +214,21 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 // token after \n, \r and \t, and GitHub tokens longer than 36 characters
 // are caught whole. Tokens are built here so no token-shaped literal is
 // committed.
+// Every credential name, in each spelling the pattern allows.
+func TestRedactSecretsKeyValueEveryName(t *testing.T) {
+	names := []string{"secret_key", "secret-key", "secret_access_key", "secretaccesskey", "api_key", "apikey", "api-key",
+		"private_key", "privatekey", "access_key", "accesskey", "client_secret", "clientsecret", "client-secret"}
+	for _, kind := range []string{"access", "session", "auth", "api", "bearer", "refresh", "id", "csrf", "xsrf", "security"} {
+		names = append(names, kind+"_token", kind+"token", kind+"-token")
+	}
+	names = append(names, "token", "--token", "-token", "AWS_SECRET_KEY", "x.api_key")
+	for _, name := range names {
+		if got, want := RedactSecrets("a "+name+"=R7n2x4p8AbCd b"), "a "+name+"=[REDACTED] b"; got != want {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
+}
+
 // Many closing brackets cost one pass, and stay.
 func TestRedactSecretsKeyValueManyClosers(t *testing.T) {
 	closers := strings.Repeat(")", 1<<16)

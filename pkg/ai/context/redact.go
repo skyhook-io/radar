@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s\p{Z};&|:*,"'}\[\])><\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\])><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -113,7 +113,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt]|\x1b\[[0-9;]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt]|\x1b\[[0-9;]*m)(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`)([^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -291,7 +291,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					end = loc[2*n] + len(v)
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
-					p.keyValue && (isSourceName(v) || statusWords[strings.ToLower(v)]) {
+					p.keyValue && (isSourceName(v) || isTemplate(v) || statusWords[strings.ToLower(v)]) {
 					return match
 				}
 				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
@@ -300,6 +300,12 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 		})
 	}
 	return result
+}
+
+// isTemplate reports whether a value holds a substitution still to be
+// made, which a credential never does: /etc/live/${DOMAIN}/privkey.pem.
+func isTemplate(v string) bool {
+	return strings.Contains(v, "${") || strings.Contains(v, "$(") || strings.Contains(v, "{{")
 }
 
 // statusWords are what a key=value credential setting says about the
