@@ -1229,6 +1229,13 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			if minErr != nil {
 				return nil, nil, fmt.Errorf("failed to minify: %w", minErr)
 			}
+			// get_resource always minifies at LevelDetail; gate cached Secret
+			// certificate parsing on the same detail ceiling REST applies.
+			if secret, ok := obj.(*corev1.Secret); ok && secretValuesAllowedByCeiling(ctx, secret.Namespace) {
+				if detailMap, ok := minified.(map[string]any); ok {
+					aicontext.AttachSecretCertificateInfo(detailMap, secret)
+				}
+			}
 			resourceData = minified
 			rawObj = obj
 		}

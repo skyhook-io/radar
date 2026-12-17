@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -26,6 +27,21 @@ import (
 
 func liveSecretRead(ctx context.Context, kind, group string) bool {
 	return kind == k8score.Secrets && group == "" && k8s.LiveSecretReadAvailable(pkgauth.UserFromContext(ctx))
+}
+
+// secretValuesAllowedByCeiling mirrors REST's Secret detail ceiling check so
+// cached Secret reads do not parse tls.crt when constrained impersonation
+// withholds Secret values for this caller in namespace.
+func secretValuesAllowedByCeiling(ctx context.Context, namespace string) bool {
+	user := pkgauth.UserFromContext(ctx)
+	if user == nil || !pkgauth.ConstrainedImpersonation() {
+		return true
+	}
+	if k8s.ImpersonationBlockReason(ctx, user) != "" {
+		return false
+	}
+	allowed, _ := k8s.CeilingDecision(ctx, authv1.ResourceAttributes{Verb: "get", Resource: "secrets", Namespace: namespace})
+	return allowed
 }
 
 // listSecretsLive lists Secrets in readable (nil: the whole cluster), the
