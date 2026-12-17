@@ -239,7 +239,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	result := text
 	if present(credentialURLPattern) {
 		re := credentialURLPattern.re
-		result = replaceAllWithContext(re, result, func(match, _ string, loc []int) string {
+		result = replaceAllSubmatchFunc(re, result, func(match string, _ int, loc []int, _ *markScan) string {
 			parts := make([]string, 4)
 			for i := range parts {
 				parts[i] = match[loc[2*i]:loc[2*i+1]]
@@ -259,7 +259,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = replaceAllWithContext(pattern, result, func(match, before string, loc []int) string {
+		result = replaceAllSubmatchFunc(pattern, result, func(match string, start int, loc []int, marks *markScan) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
@@ -286,16 +286,16 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 						v, cut = strings.TrimRight(v[:i], "/"), true
 					}
 					// What opened before the value may close after it.
-					lead := lookBehind(before) + match[:loc[2*n]]
+					marks.advance(start + loc[2*n])
 					var closed bool
 					var inner int
 					v, closed, inner = trimProsePunctuation(v, opened{
 						// Markdown emphasis, in the word before the key:
 						// *token=abcd1234efgh*, **[logs](https://h/?sig=…)**.
-						star: strings.Contains(lead[strings.LastIndexAny(lead, " \t\n")+1:], "*"),
+						star: marks.star > marks.space,
 						// A bracket not closed yet: (see token=expired).
-						paren: strings.LastIndexByte(lead, '(') > strings.LastIndexByte(lead, ')'),
-						angle: strings.LastIndexByte(lead, '<') > strings.LastIndexByte(lead, '>'),
+						paren: marks.openParen > max(marks.closeParen, marks.newline),
+						angle: marks.openAngle > max(marks.closeAngle, marks.newline),
 					})
 					// Punctuation alone (api_key=????????) is no value.
 					if v == "" {
@@ -357,24 +357,52 @@ func trimProsePunctuation(v string, o opened) (trimmed string, closed bool, inne
 	return v, closed, inner
 }
 
-// lookBehind returns the last 256 bytes of before, so that looking back
-// costs no more per match on a long line.
-func lookBehind(before string) string {
-	if len(before) > 256 {
-		return before[len(before)-256:]
-	}
-	return before
+// markScan records, for the text read so far, where the last of each
+// mark is: what opened before a value and may close after it.
+type markScan struct {
+	s                                                                       string
+	pos, space, newline, star, openParen, closeParen, openAngle, closeAngle int
 }
 
-// replaceAllWithContext is regexp's ReplaceAllStringFunc, passing fn the
-// text before each match and its submatch offsets (relative to the
-// match) as well. Matching the match again on its own can fail: a \b
+func newMarkScan(s string) *markScan {
+	return &markScan{s: s, space: -1, newline: -1, star: -1, openParen: -1, closeParen: -1, openAngle: -1, closeAngle: -1}
+}
+
+// advance reads on to offset to; offsets only grow, so the text is read
+// once however many matches it holds.
+func (m *markScan) advance(to int) {
+	for ; m.pos < to; m.pos++ {
+		switch m.s[m.pos] {
+		case '\n':
+			m.newline, m.space = m.pos, m.pos
+		case ' ', '\t':
+			m.space = m.pos
+		case '*':
+			m.star = m.pos
+		case '(':
+			m.openParen = m.pos
+		case ')':
+			m.closeParen = m.pos
+		case '<':
+			m.openAngle = m.pos
+		case '>':
+			m.closeAngle = m.pos
+		}
+	}
+}
+
+// replaceAllSubmatchFunc is regexp's ReplaceAllStringFunc, passing fn each
+// match's offset in s, its submatch offsets (relative to the match) and a
+// markScan of s. Matching the match again on its own can fail: a \b
 // before it saw the character it now lacks.
-func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before string, loc []int) string) string {
-	locs := re.FindAllStringSubmatchIndex(s, -1)
-	if locs == nil {
+func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, start int, loc []int, marks *markScan) string) string {
+	// Most text matches nothing, and finding no match is cheaper without
+	// submatches to track.
+	if !re.MatchString(s) {
 		return s
 	}
+	locs := re.FindAllStringSubmatchIndex(s, -1)
+	marks := newMarkScan(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	last := 0
@@ -386,7 +414,7 @@ func replaceAllWithContext(re *regexp.Regexp, s string, fn func(match, before st
 			}
 		}
 		b.WriteString(s[last:start])
-		b.WriteString(fn(s[start:start+l[1]], s[:start], l))
+		b.WriteString(fn(s[start:start+l[1]], start, l, marks))
 		last = start + l[1]
 	}
 	b.WriteString(s[last:])

@@ -201,6 +201,24 @@ func TestRedactSecretsKeyValueKeepsJSON(t *testing.T) {
 // token after \n, \r and \t, and GitHub tokens longer than 36 characters
 // are caught whole. Tokens are built here so no token-shaped literal is
 // committed.
+// A link's '(' may be far back in a long URL, or on no line of the value's.
+func TestRedactSecretsKeyValueOpenedFarBack(t *testing.T) {
+	url := "https://b.s3.amazonaws.com/report.csv?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261217T120000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&response-content-disposition=" + strings.Repeat("attachment-", 30) + "&X-Amz-Signature="
+	sig := strings.Repeat("0a1b2c3d", 8)
+	if got, want := RedactSecrets("[download]("+url+sig+") to get it."), "[download]("+url+"[REDACTED]) to get it."; got != want {
+		t.Errorf("long link: got %q", got)
+	}
+	if got, want := RedactSecrets("f(\nclient_secret=R7n2x4p)"), "f(\nclient_secret=[REDACTED]"; got != want {
+		t.Errorf("'(' on the line before: got %q", got)
+	}
+	if got, want := RedactSecrets("<\napi_key=Abc1234>"), "<\napi_key=[REDACTED]"; got != want {
+		t.Errorf("'<' on the line before: got %q", got)
+	}
+	if got, want := RedactSecrets("*note\tclient_secret=R7n2x4p*&x=1"), "*note\tclient_secret=[REDACTED]&x=1"; got != want {
+		t.Errorf("'*' in the word before a tab: got %q", got)
+	}
+}
+
 func TestRedactSecretsProviderBoundaries(t *testing.T) {
 	r := func(n int) string { return strings.Repeat("Ab1x", n/4+1)[:n] }
 	tokens := map[string]string{
