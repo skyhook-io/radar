@@ -1,0 +1,39 @@
+package context
+
+import (
+	"strings"
+	"testing"
+)
+
+// RedactKnownSecrets redacts what RedactSecrets does, except long runs
+// caught only by the base64 catch-all.
+func TestRedactKnownSecrets(t *testing.T) {
+	ghToken := "ghp_" + strings.Repeat("a1B2", 9)
+	for in, want := range map[string]string{
+		"cloning with " + ghToken:                                                       "cloning with [REDACTED]",
+		"connecting to postgres://app:hunter2@db:5432/app":                              "connecting to postgres://app:[REDACTED]@db:5432/app",
+		"db connect password=hunter2-correct-horse host=db":                             "db connect password=[REDACTED] host=db",
+		"DB_PASSWORD=hunter2-correct-horse":                                             "DB_PASSWORD=[REDACTED]",
+		"loading\npassword:\n  hunter2-correct-horse\ndone":                             "loading\npassword:\n  [REDACTED]\ndone",
+		"GET /api/v1/namespaces/production/deployments/checkout/pods":                   "GET /api/v1/namespaces/production/deployments/checkout/pods",
+		"request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef":   "request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"https://storage.googleapis.com/mybucket/path/to/some/deeply/nested/objectname": "https://storage.googleapis.com/mybucket/path/to/some/deeply/nested/objectname",
+		"": "",
+	} {
+		if got := RedactKnownSecrets(in); got != want {
+			t.Errorf("RedactKnownSecrets(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+	key := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx1\nAbCd==\n-----END RSA PRIVATE KEY-----"
+	if got := RedactKnownSecrets("key:\n" + key + "\nok"); strings.Contains(got, "MIIEowIBAAKCAQEAx1") || !strings.HasSuffix(got, "\nok") {
+		t.Errorf("private key: got %q", got)
+	}
+	// The catch-all still runs in RedactSecrets.
+	long := strings.Repeat("Ab1+", 15)
+	if got := RedactKnownSecrets("blob " + long); got != "blob "+long {
+		t.Errorf("RedactKnownSecrets redacted an unknown run: %q", got)
+	}
+	if got := RedactSecrets("blob " + long); got != "blob [REDACTED]" {
+		t.Errorf("RedactSecrets: got %q", got)
+	}
+}
