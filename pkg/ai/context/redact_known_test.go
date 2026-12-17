@@ -29,6 +29,17 @@ func TestRedactKnownSecrets(t *testing.T) {
 	if got := RedactKnownSecrets("key:\n" + key + "\nok"); strings.Contains(got, "MIIEowIBAAKCAQEAx1") || !strings.HasSuffix(got, "\nok") {
 		t.Errorf("private key: got %q", got)
 	}
+	// On a line holding both a named secret and an opaque run, the
+	// catch-all still runs after the named rule matched.
+	blob := strings.Repeat("Ab1+", 15)
+	mixed := "API_TOKEN=hunter2 blob " + blob
+	if got := RedactKnownSecrets(mixed); got != "API_TOKEN=[REDACTED] blob "+blob {
+		t.Errorf("RedactKnownSecrets(mixed) = %q", got)
+	}
+	if got := RedactSecrets(mixed); got != "API_TOKEN=[REDACTED] blob [REDACTED]" {
+		t.Errorf("RedactSecrets(mixed) = %q", got)
+	}
+
 	// Line by line, a private key's body lines are not key-shaped: neither
 	// function redacts a short one, and only RedactSecrets a long one.
 	short, long64 := "MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYH", strings.Repeat("MIIEowIB", 8)
