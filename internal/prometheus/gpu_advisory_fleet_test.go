@@ -997,3 +997,63 @@ func TestGPUFleetSettingsFromEnv(t *testing.T) {
 		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
 }
+
+func TestGPUFleet_ScopeProbeFailureRetainsDecisionAndBacksOff(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	clock := &fleetClock{t: advisoryNow}
+	q := advisoryQuerier(fleetSeries("n1"))
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.now = clock.now
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("initial pass = %v, want done", outcome)
+	}
+	clock.add(longFleetSettings.RefreshInterval + time.Minute)
+	// ResolveViewScope returns unknownViewScope() with nil err when a probe fails
+	// or hits viewScopeFlightTimeout; fleet must retain prior decisions and back off.
+	f.deps = func(context.Context) gpuDeps {
+		return gpuDeps{
+			cache: cache,
+			q:     q,
+			resolve: func(context.Context, ViewScopeRequest) (ViewScope, error) {
+				return unknownViewScope(), nil
+			},
+		}
+	}
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassFailed {
+		t.Fatalf("scope probe failure pass = %v, want failed", outcome)
+	}
+	n, ok := f.node("n1")
+	if !ok || n.Status != GPUTelemetryAvailable || len(n.Devices) != 1 || n.LastError != GPUTelemetryQueryFailed {
+		t.Fatalf("expected retained decision with query_failed LastError, got %+v (ok=%v)", n, ok)
+	}
+}
+
+func TestGPUFleet_MissingKSMScopeUnknownIsScopeUnprovableNotFailure(t *testing.T) {
+	cache := fleetCluster(t, 1)
+	clock := &fleetClock{t: advisoryNow}
+	q := advisoryQuerier(fleetSeries("n1"))
+	f := newTestFleet(t, cache, q, longFleetSettings)
+	f.now = clock.now
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("initial pass = %v, want done", outcome)
+	}
+	clock.add(longFleetSettings.RefreshInterval + time.Minute)
+	// Missing kube-state-metrics cluster label returns ViewScopeUnknown with
+	// ProbeFailed == false; fleet must record scope_unprovable and not back off.
+	f.deps = func(context.Context) gpuDeps {
+		return gpuDeps{
+			cache: cache,
+			q:     q,
+			resolve: func(context.Context, ViewScopeRequest) (ViewScope, error) {
+				return ViewScope{State: ViewScopeUnknown, Withheld: true, Note: "kube-state-metrics has no series with this cluster's label"}, nil
+			},
+		}
+	}
+	if outcome := f.runPass(context.Background()); outcome != gpuFleetPassDone {
+		t.Fatalf("missing KSM pass = %v, want done", outcome)
+	}
+	n, ok := f.node("n1")
+	if !ok || n.Status != GPUTelemetryScopeUnprovable || len(n.Devices) != 0 {
+		t.Fatalf("expected scope_unprovable clearing stale devices, got %+v (ok=%v)", n, ok)
+	}
+}

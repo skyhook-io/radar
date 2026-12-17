@@ -569,6 +569,14 @@ func collectGPUTelemetry(ctx context.Context, deps gpuDeps, target GPUTarget, op
 		return resp, err
 	}
 	resp.ClusterScope = ClusterScopeOf(view)
+	if view.ProbeFailed {
+		resp.Status = GPUTelemetryQueryFailed
+		resp.Reason = view.Note
+		if resp.Reason == "" {
+			resp.Reason = viewScopeUnknownNote
+		}
+		return resp, nil
+	}
 	if view.Withheld {
 		resp.Status = GPUTelemetryScopeUnprovable
 		resp.Reason = view.Note

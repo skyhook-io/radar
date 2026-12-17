@@ -598,6 +598,9 @@ func readGPUFleetPassSetup(ctx context.Context, deps gpuDeps, limit chan struct{
 		sanitizeGPUQueryError("fleet scope", err)
 		return nil, GPUTelemetryQueryFailed, nil
 	}
+	if view.ProbeFailed {
+		return nil, GPUTelemetryQueryFailed, nil
+	}
 	if view.Withheld {
 		return nil, GPUTelemetryScopeUnprovable, nil
 	}

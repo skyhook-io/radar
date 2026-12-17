@@ -553,7 +553,7 @@ func TestResolveViewScopeUnlabeledTTLAndUnknownNotCached(t *testing.T) {
 	req := ViewScopeRequest{View: "test", Metrics: []ViewMetric{cpuMetric}, Span: time.Hour}
 	for i := 1; i <= 2; i++ {
 		scope, err := c.ResolveViewScope(context.Background(), req, nil)
-		if err != nil || scope.State != ViewScopeUnknown || store.count() != i || len(c.viewScopes) != 0 {
+		if err != nil || scope.State != ViewScopeUnknown || !scope.ProbeFailed || store.count() != i || len(c.viewScopes) != 0 {
 			t.Fatalf("call %d: scope=%+v err=%v queries=%d cached=%d", i, scope, err, store.count(), len(c.viewScopes))
 		}
 	}
