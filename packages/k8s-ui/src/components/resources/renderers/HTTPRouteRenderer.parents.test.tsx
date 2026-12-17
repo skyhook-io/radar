@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { HTTPRouteRenderer } from './HTTPRouteRenderer'
@@ -9,21 +10,19 @@ const route = (parents: any[], hostnames: string[] = []) => ({
   status: { parents },
 })
 const ok = (name: string, sectionName: string) => ({ parentRef: { name, sectionName }, conditions: [cond('Accepted', 'True'), cond('ResolvedRefs', 'True')] })
-const html = (data: any, parentGateways?: any) => renderToString(<HTTPRouteRenderer data={data} parentGateways={parentGateways} />).replace(/<[^>]+>/g, '')
+const html = (data: any, parentGateways?: any) =>
+  new DOMParser().parseFromString(renderToString(<HTTPRouteRenderer data={data} parentGateways={parentGateways} />), 'text/html').body.textContent ?? ''
 
 describe('HTTPRouteRenderer parents', () => {
-  it('shows every parent\'s failing conditions with reason and message', () => {
+  it('shows each parent\'s own conditions in its card', () => {
     const out = html(route([
       ok('edge', 'http'),
-      { parentRef: { name: 'internal', sectionName: 'https' }, conditions: [cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'BackendNotFound', 'service shop/api not found')] },
+      { parentRef: { name: 'internal', sectionName: 'https' }, conditions: [cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'BackendNotFound', 'service shop/api not found'), cond('PartiallyInvalid', 'True', 'UnsupportedValue')] },
     ]))
-    expect(out).toContain('ResolvedRefs BackendNotFound: service shop/api not found')
-    // The bottom Conditions section read only the first parent; with several, the cards carry them.
-    expect(out).not.toContain('Conditions (')
-  })
-
-  it('keeps the Conditions section for a single parent', () => {
-    expect(html(route([ok('edge', 'http')]))).toContain('Conditions (2)')
+    expect(out).toContain('BackendNotFound')
+    expect(out).toContain('service shop/api not found')
+    // One card per parent, each with its complete set, including passing ones.
+    expect(out.match(/Conditions \(\d\)( · \d failing)?/g)).toEqual(['Conditions (2)', 'Conditions (3) · 2 failing'])
   })
 
   it('names the hostnames a route without its own is served on', () => {

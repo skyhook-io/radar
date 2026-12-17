@@ -1,5 +1,5 @@
 import { Globe, ArrowRight, Network, Filter } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown, type ConditionTone } from '../../ui/drawer-components'
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
@@ -34,9 +34,6 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
   // the renderer's own banners to avoid showing the same failure twice.
   const operationalIssuesShown = useOperationalIssuesShown()
 
-  // With several parents the cards carry each one's conditions; a single
-  // Conditions section would show only the first.
-  const singleParentConditions = parentStatuses.length === 1 ? parentStatuses[0].conditions : undefined
   // Only worth showing when the route's own hostnames don't already say it.
   const served = hostnames.length === 0 || hostnames.some((h: string) => h.startsWith('*.'))
     ? routeServedHostnames(data, parentGateways)
@@ -92,13 +89,15 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
               )
             }
           />
-          {served && (served.anyHost || served.hosts.length > 0) && (
+          {served && (served.anyHost || served.hosts.length > 0 || served.uncertain.length > 0) && (
             <Property
               label="Serves"
               value={
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {served.hosts.map((h: string) => <Badge key={h} tone="structural" className="min-w-0 break-all">{h}</Badge>)}
                   {served.anyHost && <span className="text-xs text-theme-text-tertiary">any hostname (a listener without one)</span>}
+                  {served.except.length > 0 && <span className="text-xs text-theme-text-tertiary">except {served.except.join(', ')} (a more specific listener on the same port)</span>}
+                  {served.uncertain.length > 0 && <span className="text-xs text-theme-text-tertiary">maybe {served.uncertain.map((h: string) => h || 'any hostname').join(', ')} (depends on the listener's namespace selector)</span>}
                 </div>
               }
             />
@@ -291,27 +290,21 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                       </Badge>
                     )}
                   </div>
-                  {conditions.filter(isFailingParentCondition).map((c: any) => (
-                    <div key={c.type} className="text-xs text-theme-text-secondary mt-1">
-                      <span className="font-medium">{c.type}{c.reason && c.reason !== c.type ? ` ${c.reason}` : ''}</span>
-                      {c.message && <>: {c.message}</>}
-                    </div>
-                  ))}
+                  <ConditionsSection variant="plain" conditions={conditions} getConditionTone={parentConditionTone} />
                 </div>
               )
             })}
           </div>
         </Section>
       )}
-
-      <ConditionsSection conditions={singleParentConditions} />
     </>
   )
 }
 
 // PartiallyInvalid is the one route condition whose True is the problem.
-function isFailingParentCondition(c: any): boolean {
-  return c.type === 'PartiallyInvalid' ? c.status === 'True' : c.status === 'False'
+function parentConditionTone(c: any): ConditionTone | undefined {
+  if (c.type !== 'PartiallyInvalid') return undefined
+  return c.status === 'True' ? 'fail' : c.status === 'False' ? 'ok' : 'unknown'
 }
 
 function summarizeHeaderModifier(modifier: any): string {
