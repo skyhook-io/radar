@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])>\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -270,7 +270,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				end := loc[2*n+1]
 				if p.value != nil {
 					// A sentence may end right after the value.
-					v = strings.TrimRight(v, ".")
+					v = strings.TrimRight(v, ".?!")
 					end = loc[2*n] + len(v)
 					// A mount path (AccountKey=/var/run/secrets/azure/key)
 					// is base64's alphabet too.

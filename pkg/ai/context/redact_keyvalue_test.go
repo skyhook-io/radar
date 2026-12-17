@@ -99,6 +99,9 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"**Note**\nclient_secret=R7n2x4p*&grant_type=client_credentials":                                                                 "**Note**\nclient_secret=[REDACTED]&grant_type=client_credentials",
 		"SECRET_KEY=F0obar!!":                                                   "SECRET_KEY=[REDACTED]!!",
 		"See **[logs](https://h/?sig=AbCdEf0123456789)**.":                      "See **[logs](https://h/?sig=[REDACTED])**.",
+		"<code>SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==</code>":         "<code>SharedAccessKey=[REDACTED]</code>",
+		"Did you rotate AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==?":           "Did you rotate AccountKey=[REDACTED]?",
+		"Rotate SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==!":              "Rotate SharedAccessKey=[REDACTED]!",
 		"SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==...":                   "SharedAccessKey=[REDACTED]...",
 		"\x1b[31mERROR SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m": "\x1b[31mERROR SharedAccessKey=[REDACTED]\x1b[0m",
 	} {
@@ -127,7 +130,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem",
 		"kubectl create secret generic ssh --from-file=private_key=id_ed25519",
 		"helm upgrade app chart --set-file tls.private_key=server.key", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
