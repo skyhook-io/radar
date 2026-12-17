@@ -518,8 +518,9 @@ auth:
     #            except the kinds secrets covers
     #   shell    pod terminals and debug containers
     #   secrets  Secret values: the Secret page and YAML, pod environment
-    #            values, Helm values, status and history. Also reading the
-    #            custom resources that can hold credentials inline: MetalLB
+    #            values, Helm values, status and history. With edit, also
+    #            changing the custom resources that can hold credentials
+    #            inline (Radar's pages still show them without it): MetalLB
     #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
     #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
     #            Webhooks, Logging operator outputs, ClickHouse installations,
