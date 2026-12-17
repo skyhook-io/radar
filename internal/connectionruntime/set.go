@@ -11,6 +11,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
 	"github.com/skyhook-io/radar/internal/prometheus"
@@ -30,6 +31,7 @@ type Set struct {
 	Currency         *opencost.CurrencyResolver
 	Helm             *helm.UninstallMemo
 	Upgrade          *upgrade.Memo
+	Loki             *loki.Client
 	settings         Settings
 	observe          *openobserve.Activator
 	unavailableScans *prometheus.RightsizingScanManager
@@ -51,6 +53,8 @@ type Settings struct {
 	Currency                           string
 	Scope                              prom.WorkloadMetricsScope
 	BeylaSelector                      string
+	Loki                               prom.Connection
+	LokiError                          error
 	relay                              *prometheus.RelayConfig
 }
 
@@ -167,6 +171,10 @@ func (r *Runtime) build(conn *k8s.Connection, settings Settings, previous *Set, 
 			}
 		}
 	}
+	if previous.Loki == nil || slices.Contains(rebuild, config.IntegrationLoki) || !reflect.DeepEqual(settings.Loki, old.Loki) ||
+		errorText(settings.LokiError) != errorText(old.LokiError) {
+		s.Loki = loki.NewClient(conn, settings.Loki, settings.LokiError)
+	}
 	if s.Cost != previous.Cost || settings.Currency != old.Currency {
 		s.Currency = opencost.NewConnectionCurrencyResolver(settings.Currency, conn, s.Cost, s.Metrics)
 	}
@@ -217,6 +225,9 @@ func (s *Set) closeDisplaced(kept *Set) {
 	}
 	if s.ArgoCD != kept.ArgoCD {
 		_ = s.ArgoCD.Close()
+	}
+	if s.Loki != kept.Loki {
+		_ = s.Loki.Close()
 	}
 	if s.unavailableScans != nil && s.unavailableScans != kept.unavailableScans {
 		s.unavailableScans.Close()

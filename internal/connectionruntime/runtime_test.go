@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/loki"
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve/oofake"
 	"github.com/skyhook-io/radar/internal/prometheus"
@@ -44,7 +45,7 @@ func admitRuntime(t *testing.T, runtime *Runtime) Set {
 		t.Fatal("could not admit the fixture")
 	}
 	set := SetFor(k8s.Current())
-	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil || set.Substrate == nil {
+	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil || set.Substrate == nil || set.Loki == nil {
 		t.Fatal("the first capture did not see all integration members")
 	}
 	return set
@@ -616,6 +617,39 @@ func TestRejectedEditClosesOnlyNewMembers(t *testing.T) {
 	}
 	if _, err := edit.Set().Cost.Selected(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("rejected dependent was not closed: %v", err)
+	}
+}
+
+func TestLokiEditReplacesOnlyLoki(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.SetTestConfig(&rest.Config{Host: "http://127.0.0.1:1"})
+	runtime := New(nil, Settings{})
+	before := admitRuntime(t, runtime)
+	t.Cleanup(k8s.RetireServingConnection)
+	edit := runtime.PrepareShared(k8s.Current(), runtime.Snapshot(), func(settings *Settings) {
+		settings.Loki.URL = "http://loki.example:3100"
+	})
+	if err := edit.Commit(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	after := SetFor(k8s.Current())
+	if after.Loki == before.Loki || after.Metrics != before.Metrics || after.ArgoCD != before.ArgoCD || after.Cost != before.Cost {
+		t.Fatal("a Loki edit should replace Loki and nothing else")
+	}
+	if st := after.Loki.Status(); !st.Configured || st.Address != "http://loki.example:3100" {
+		t.Fatalf("status = %+v", st)
+	}
+	if _, err := before.Loki.Get(t.Context(), "/loki/api/v1/labels", nil); !errors.Is(err, loki.ErrUnavailable) {
+		t.Fatalf("the replaced Loki is still open: %v", err)
+	}
+	edit = runtime.PrepareShared(k8s.Current(), runtime.Snapshot(), func(settings *Settings) {
+		settings.LokiError = errors.New("bad settings")
+	})
+	if err := edit.Commit(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if st := SetFor(k8s.Current()).Loki.Status(); st.Configured || st.Error != "bad settings" {
+		t.Fatalf("status = %+v", st)
 	}
 }
 

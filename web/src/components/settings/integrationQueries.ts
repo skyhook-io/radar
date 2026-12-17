@@ -19,12 +19,14 @@ export async function invalidateIntegrationQueries(
   const metrics = kinds.includes('metrics')
   const cost = metrics || kinds.includes('cost')
   const argo = kinds.includes('argocd')
+  const loki = kinds.includes('loki')
   const filters: QueryFilters = {
     predicate: ({ queryKey: [root, section] }) => {
       if (typeof root !== 'string') return false
       if (root === 'diagnostics') return kinds.length > 0
       if (cost && root.startsWith('opencost-')) return true
       if (argo && argoKeys.has(root)) return true
+      if (loki && root.startsWith('loki-')) return true
       if (!metrics) return false
       if (root === 'prometheus-status') return includeStatus
       return root.startsWith('prometheus-') || metricsKeys.has(root) ||

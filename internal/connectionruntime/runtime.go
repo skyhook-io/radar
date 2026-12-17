@@ -95,7 +95,7 @@ func (r *Runtime) Build(_ context.Context, conn *k8s.Connection) (io.Closer, fun
 	if r.Resolver != nil {
 		target, err := k8s.ProfileTargetFor(conn)
 		if err != nil {
-			settings.MetricsError, settings.ArgoError, settings.CostError = err, err, err
+			settings.MetricsError, settings.ArgoError, settings.CostError, settings.LokiError = err, err, err, err
 		} else {
 			settings = r.profiles(conn, target, r.Resolver.ResolveAll(target, false))
 		}
@@ -119,6 +119,11 @@ func (r *Runtime) profiles(conn *k8s.Connection, target k8s.ProfileTarget, selec
 	settings.ArgoCD = *argo.Settings.ArgoCD
 	settings.ArgoTokenContext, settings.ArgoTokenBinding = target.Context, target.Binding
 	settings.Cost = CostConfig(cost, target)
+	lokiSelected := selected[config.IntegrationLoki]
+	settings.Loki, settings.LokiError = prom.Connection{}, settingsError(config.IntegrationLoki, lokiSelected)
+	if l := lokiSelected.Settings.Loki; l != nil {
+		settings.Loki = *l
+	}
 	if target.Fingerprint != r.launchFingerprint || !reflect.DeepEqual(settings.Metrics, r.settings.Load().Metrics) || settings.MetricsError != nil {
 		settings.Scope = prom.WorkloadMetricsScope{}
 		settings.scopeCleared = r.scopeConfigured
@@ -276,6 +281,7 @@ func errorText(err error) string {
 func sameSettings(a, b Settings, observe *openobserve.Activator) bool {
 	if a.relay != b.relay || errorText(a.MetricsError) != errorText(b.MetricsError) ||
 		errorText(a.ArgoError) != errorText(b.ArgoError) || errorText(a.CostError) != errorText(b.CostError) ||
+		errorText(a.LokiError) != errorText(b.LokiError) ||
 		!observe.SameActivation(a.observeTarget, b.observeConfig, a.observeConfig) {
 		return false
 	}
@@ -283,6 +289,7 @@ func sameSettings(a, b Settings, observe *openobserve.Activator) bool {
 	a.MetricsError, b.MetricsError = nil, nil
 	a.ArgoError, b.ArgoError = nil, nil
 	a.CostError, b.CostError = nil, nil
+	a.LokiError, b.LokiError = nil, nil
 	a.observeConfig, b.observeConfig = nil, nil
 	return reflect.DeepEqual(a, b)
 }

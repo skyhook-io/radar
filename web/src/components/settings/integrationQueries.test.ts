@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { invalidateIntegrationQueries } from './integrationQueries'
 
 describe('invalidateIntegrationQueries', () => {
-  it.each(['metrics', 'cost', 'argocd'] as const)('invalidates diagnostics after saving %s', async kind => {
+  it.each(['metrics', 'cost', 'argocd', 'loki'] as const)('invalidates diagnostics after saving %s', async kind => {
     const client = new QueryClient()
     client.setQueryData(['diagnostics'], 'previous')
 
@@ -31,6 +31,18 @@ describe('invalidateIntegrationQueries', () => {
 
     expect(affected.filter(key => !client.getQueryState(key)?.isInvalidated)).toEqual([])
     expect(unaffected.filter(key => client.getQueryState(key)?.isInvalidated)).toEqual([])
+    client.clear()
+  })
+
+  it('refreshes the Loki status and History reads after a Logs save, and nothing else', async () => {
+    const client = new QueryClient()
+    for (const key of [['loki-status'], ['prometheus-status'], ['argocd-status']]) client.setQueryData(key, 'cached')
+
+    await invalidateIntegrationQueries(client, ['loki'])
+
+    expect(client.getQueryState(['loki-status'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(['prometheus-status'])?.isInvalidated).toBe(false)
+    expect(client.getQueryState(['argocd-status'])?.isInvalidated).toBe(false)
     client.clear()
   })
 
