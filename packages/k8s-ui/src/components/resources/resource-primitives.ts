@@ -124,47 +124,42 @@ function parseColumnFilterPair(
 // Keys and values are URI-encoded so their own delimiters survive; the operator,
 // when present, is the literal token "include" or "exclude".
 export function parseColumnFilters(filtersParam: string | null): Record<string, string[]> {
-  // Prototype-less accumulator: the keys come from the URL, so a plain object
-  // would expose Object.prototype as a write target (js/remote-property-injection).
-  const filters: Record<string, string[]> = Object.create(null)
-  if (!filtersParam) return filters
-  for (const pair of filtersParam.split('|')) {
-    const parsed = parseColumnFilterPair(pair)
-    // Guard the dynamic write: the key comes from the URL, so reject the
-    // prototype-polluting names right at the assignment (js/remote-property-injection).
-    if (parsed && parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor') {
-      filters[parsed.key] = parsed.values
+  const filters = new Map<string, string[]>()
+  if (filtersParam) {
+    for (const pair of filtersParam.split('|')) {
+      const parsed = parseColumnFilterPair(pair)
+      if (parsed && parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor') {
+        filters.set(parsed.key, parsed.values)
+      }
     }
   }
-  return filters
+  return Object.assign(Object.create(null) as Record<string, string[]>, Object.fromEntries(filters))
 }
 
 // Which columns are in exclude mode (show non-matching rows). Read from the same
 // `filters` param so the operator can't drift out of sync with the values it
 // negates — a lone exclude operator with no values is structurally impossible.
 export function parseColumnFilterExcludes(filtersParam: string | null): Record<string, boolean> {
-  // Prototype-less accumulator: see parseColumnFilters (js/remote-property-injection).
-  const excludes: Record<string, boolean> = Object.create(null)
-  if (!filtersParam) return excludes
-  for (const pair of filtersParam.split('|')) {
-    const parsed = parseColumnFilterPair(pair)
-    // Guard the dynamic write against prototype-polluting keys from the URL
-    // right at the assignment (js/remote-property-injection).
-    if (
-      parsed && parsed.values.length &&
-      parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor'
-    ) {
-      // Values are last-write-wins per key in parseColumnFilters, so the mode
-      // must track the same final segment: a later include overrides an
-      // earlier exclude for the same column, otherwise the two disagree.
-      if (parsed.exclude) {
-        excludes[parsed.key] = true
-      } else {
-        delete excludes[parsed.key]
+  const excludes = new Map<string, boolean>()
+  if (filtersParam) {
+    for (const pair of filtersParam.split('|')) {
+      const parsed = parseColumnFilterPair(pair)
+      if (
+        parsed && parsed.values.length &&
+        parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor'
+      ) {
+        // Values are last-write-wins per key in parseColumnFilters, so the mode
+        // must track the same final segment: a later include overrides an
+        // earlier exclude for the same column, otherwise the two disagree.
+        if (parsed.exclude) {
+          excludes.set(parsed.key, true)
+        } else {
+          excludes.delete(parsed.key)
+        }
       }
     }
   }
-  return excludes
+  return Object.assign(Object.create(null) as Record<string, boolean>, Object.fromEntries(excludes))
 }
 
 /** The Resources list's own filter params in the URL (the kind is in the path, `apiGroup` beside it). */
@@ -218,9 +213,8 @@ export function cronToHuman(cron: string): string {
     return interval === '1' ? 'Every hour' : `Every ${interval} hours`
   }
   if (minute === '0' && hour !== '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') return `Daily at ${hour}:00`
-  // Exclude step-minute ("*/N") here so it falls through to the interval branch
-  // below — otherwise "*/5 * * * *" rendered as "Every hour at :*/5" instead of
-  // "Every 5 minutes". A literal minute like "30" still reads "Every hour at :30".
+  // Exclude step-minute ("*/N") so it falls through to the interval branch
+  // ("Every N minutes"); a literal minute like "30" reads "Every hour at :30".
   if (minute !== '*' && !minute.startsWith('*/') && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
     return `Every hour at :${minute.padStart(2, '0')}`
   }

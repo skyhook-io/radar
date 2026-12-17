@@ -1,5 +1,6 @@
-import { Suspense, useEffect, useState } from 'react'
-import { Radio, Sparkles } from 'lucide-react'
+import { Suspense, useState } from 'react'
+import { Loader2, Radio, Sparkles } from 'lucide-react'
+import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { useDiagnose } from '../diagnose/DiagnoseContext'
 import { notReadyTooltip } from '../diagnose/LocalDiagnoseAction'
 import { useNavCustomization } from '../../context/NavCustomization'
@@ -10,15 +11,19 @@ import { McpCloudLine } from './McpCloudLine'
 
 const MCPSetupDialog = lazyNamed(() => import('./MCPSetupDialog'), 'MCPSetupDialog')
 
-function PendingEscapeCancel({ onCancel }: { onCancel: () => void }) {
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onCancel])
-  return null
+function PendingMcpDialog({ onCancel }: { onCancel: () => void }) {
+  return (
+    <DialogPortal
+      open
+      onClose={onCancel}
+      ariaLabel="Loading MCP setup"
+      className="w-full max-w-md rounded-xl border border-theme-border bg-theme-surface p-8 shadow-theme-lg"
+    >
+      <div className="flex min-h-[160px] items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
+      </div>
+    </DialogPortal>
+  )
 }
 
 // The Home card's AI entry, one row: start an investigation with the user's own
@@ -77,7 +82,7 @@ export function HomeAgentBlock({
       </div>
       {mcpDialogMounted && (
         <ErrorBoundary resetKey="mcp" overlay active={mcpDialogOpen} onDismiss={() => setMcpDialogOpen(false)}>
-          <Suspense fallback={mcpDialogOpen ? <PendingEscapeCancel onCancel={() => { setMcpDialogOpen(false); setMcpDialogMounted(false) }} /> : null}>
+          <Suspense fallback={mcpDialogOpen ? <PendingMcpDialog onCancel={() => { setMcpDialogOpen(false); setMcpDialogMounted(false) }} /> : null}>
             <MCPSetupDialog
               open={mcpDialogOpen}
               onClose={() => setMcpDialogOpen(false)}
