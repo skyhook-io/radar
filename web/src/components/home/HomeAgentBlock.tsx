@@ -62,7 +62,7 @@ export function HomeAgentBlock({
     <div className="flex min-w-0 items-center gap-2">
       {showInvestigate && <InvestigateLine />}
       <div className="ml-auto flex min-w-0 items-center gap-1.5 rounded-md border border-purple-500/25 bg-purple-500/5 px-2 py-1.5 text-[11px]">
-        <Radio className="h-3 w-3 shrink-0 animate-pulse text-purple-600 dark:text-purple-400" aria-hidden />
+        <Radio className="h-3 w-3 shrink-0 text-purple-600 dark:text-purple-400" aria-hidden />
         <Tooltip content={`Radar's MCP server is live at ${mcpUrl}: connect Claude Code, Cursor or any MCP client`} wrapperClassName="shrink-0">
           <span className="font-medium text-purple-600 dark:text-purple-400">
             {readOnly ? 'MCP live (read-only)' : 'MCP live'}

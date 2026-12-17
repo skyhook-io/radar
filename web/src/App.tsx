@@ -2119,7 +2119,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           The AI panel docks BELOW the navbar and pushes only the content region, so the
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
-      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
+      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base border-b border-theme-border/50">
         {/* The reserved width keeps search steady as cluster and namespace names change. */}
         <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
