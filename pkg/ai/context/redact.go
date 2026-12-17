@@ -140,7 +140,9 @@ var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128
 
 var basicAuthHeaderPattern = newFoldSecretPattern(`(?i)(\b(?:proxy-)?authorization["'\]]?[ \t]*[:=][ \t]*\[?[ \t]*["']?[ \t]*basic[ \t]+)[A-Za-z0-9+/_-]+={0,2}`, "authorization")
 var bearerSchemePrefix = regexp.MustCompile(`(?i)^bearer\s+`)
-var credentialURLPattern = newSecretPattern(`(?i)\b([a-z][a-z0-9+.-]*)://([^:/@\s]*:)[^/\s?#]+@([A-Za-z0-9._~:%\[\]-]*)`, "://")
+// The user name may hold an '@' (alice@example.org): as net/url does, the
+// password runs to the last '@' before the host.
+var credentialURLPattern = newSecretPattern(`(?i)\b([a-z][a-z0-9+.-]*)://([^:/\s]*:)[^/\s?#]+@([A-Za-z0-9._~:%\[\]-]*)`, "://")
 var sha256DigestPattern = regexp.MustCompile(`(?i)^sha256:[a-f0-9]{64}$`)
 var sha256DigestPrefixPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])sha256:$`)
 var containerIDSchemePrefixPattern = regexp.MustCompile(`(?i)\b(?:docker|containerd|cri-o):$`)

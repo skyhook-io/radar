@@ -102,6 +102,7 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		// only with the character before the match in sight.
 		"a\u017fecret_key=12345678":                                                       "a\u017fecret_key=[REDACTED]",
 		"a\u017fharedAccessKey=Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+Ab1+==":                "a\u017fharedAccessKey=[REDACTED]",
+		"dsn=postgres://alice@example.org:sample-secret@db/app":                           "dsn=postgres://alice@example.org:[REDACTED]@db/app",
 		"x a\u017fftp://u:hunter22@host/p":                                                "x a\u017fftp://u:[REDACTED]@host/p",
 		"client_secret=R7n2x4p)&grant_type=client_credentials":                            "client_secret=[REDACTED])&grant_type=client_credentials",
 		"f(a) client_secret=R7n2x4p)":                                                     "f(a) client_secret=[REDACTED])",
