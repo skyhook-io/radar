@@ -1109,8 +1109,12 @@ export interface HPAMetricSummary {
 
 /** Empty request or limit means a container leaves it unset, so the pod sum is unknown. */
 export interface HPAMetricSizing {
+  /** Set for a ContainerResource metric: the values are that container's, not the pod's. */
+  container?: string
   request?: string
   limit?: string
+  /** Some containers set a limit and others don't, so usage isn't capped as a whole. */
+  limitPartial?: boolean
   targetPerPod?: string
   requestMultiple?: number
   aboveLimit?: boolean

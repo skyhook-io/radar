@@ -172,23 +172,24 @@ function HPAObjectMetricSource({ object, namespace, onNavigate, showMetric = fal
 }
 
 function HPAMetricSizingLine({ sizing }: { sizing: HPAMetricSizing }) {
+  const limit = sizing.limit || (sizing.limitPartial ? 'not set on every container' : 'none')
   const parts = [
     sizing.targetPerPod && `target ${sizing.targetPerPod}`,
     `request ${sizing.request || 'not set on every container'}`,
-    `limit ${sizing.limit || 'none'}`,
+    `limit ${limit}`,
   ].filter(Boolean)
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-secondary">
-      <span>Per pod: {parts.join(' · ')}</span>
-      {sizing.requestMultiple !== undefined && sizing.requestMultiple !== 1 && (
-        <span className="text-theme-text-tertiary">scales up only above {sizing.requestMultiple}× the request</span>
+      <span>{sizing.container ? `Per container ${sizing.container}` : 'Per pod'}: {parts.join(' · ')}</span>
+      {sizing.requestMultiple !== undefined && (
+        <span className="text-theme-text-tertiary">target ≈ {sizing.requestMultiple}× the request</span>
       )}
       {sizing.aboveLimit && <Badge severity="warning" size="sm">target at or above the limit: never reached</Badge>}
     </div>
   )
 }
 
-// Kubernetes' defaults when spec.behavior leaves a direction unset.
+// Kubernetes' defaults for each field spec.behavior leaves unset.
 const BEHAVIOR_DEFAULTS = {
   scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }, { type: 'Pods', value: 4, periodSeconds: 15 }] },
   scaleDown: { stabilizationWindowSeconds: 300, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
@@ -201,24 +202,32 @@ function formatPolicy(p: { type: string; value: number; periodSeconds: number })
   return `${amount} per ${seconds(p.periodSeconds)}`
 }
 
+function Defaulted() {
+  return <span className="text-theme-text-tertiary"> (Kubernetes default)</span>
+}
+
 function HPABehaviorSection({ behavior }: { behavior?: any }) {
   const row = (direction: 'scaleUp' | 'scaleDown') => {
-    const set = behavior?.[direction]
+    const set = behavior?.[direction] ?? {}
     const defaults = BEHAVIOR_DEFAULTS[direction]
-    const window = set?.stabilizationWindowSeconds ?? defaults.stabilizationWindowSeconds
-    const select = set?.selectPolicy ?? defaults.selectPolicy
-    const policies = set?.policies?.length ? set.policies : defaults.policies
+    const window = set.stabilizationWindowSeconds ?? defaults.stabilizationWindowSeconds
+    const select = set.selectPolicy ?? defaults.selectPolicy
+    const policies = set.policies?.length ? set.policies : defaults.policies
+    const joiner = select === 'Min' ? ' or (whichever is smaller) ' : ' or (whichever is larger) '
     const value = select === 'Disabled' ? 'Disabled' : (
       <span>
-        {policies.map(formatPolicy).join(policies.length > 1 ? (select === 'Min' ? ' or (whichever is smaller) ' : ' or (whichever is larger) ') : '')}
+        {policies.map(formatPolicy).join(joiner)}
+        {!set.policies?.length && <Defaulted />}
         {', '}stabilization {window > 0 ? seconds(window) : 'none'}
-        {!set && <span className="text-theme-text-tertiary"> (Kubernetes default)</span>}
+        {set.stabilizationWindowSeconds === undefined && <Defaulted />}
+        {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
+        {set.tolerance !== undefined && <>, tolerance {set.tolerance}</>}
       </span>
     )
     return <Property label={direction === 'scaleUp' ? 'Scale up' : 'Scale down'} value={value} />
   }
   return (
-    <Section title="Behavior" defaultExpanded={!!behavior}>
+    <Section title="Behavior" defaultExpanded={true}>
       <PropertyList>
         {row('scaleUp')}
         {row('scaleDown')}

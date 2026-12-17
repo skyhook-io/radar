@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { HPARenderer } from './HPARenderer'
@@ -118,18 +119,22 @@ describe('HPARenderer', () => {
   })
 
   it('shows the scaling behavior, with Kubernetes defaults for an unset direction', () => {
-    const text = (data: any) => renderToString(<HPARenderer data={data} />).replace(/<!-- -->/g, '')
+    const text = (data: any) => new DOMParser().parseFromString(renderToString(<HPARenderer data={data} />), 'text/html').body.textContent ?? ''
     const html = text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: {
       scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }] },
       scaleDown: { stabilizationWindowSeconds: 600, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
     } } })
     expect(html).toContain('1 pod per 1m, stabilization none')
     expect(html).toContain('100% per 15s, stabilization 10m')
+    expect(html).not.toContain('(Kubernetes default)')
     const defaults = text(baseHPA)
-    expect(defaults).toContain('100% per 15s or (whichever is larger) 4 pods per 15s, stabilization none')
-    expect(defaults).toContain('stabilization 5m')
+    expect(defaults).toContain('100% per 15s or (whichever is larger) 4 pods per 15s (Kubernetes default), stabilization none (Kubernetes default)')
+    expect(defaults).toContain('stabilization 5m (Kubernetes default)')
     expect(defaults).toContain('(Kubernetes default)')
     expect(text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: { scaleDown: { selectPolicy: 'Disabled' } } } })).toContain('Disabled')
+    // A direction set only in part labels the fields it leaves to Kubernetes.
+    const partial = text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: { scaleDown: { selectPolicy: 'Max', tolerance: '0.05' } } } })
+    expect(partial).toContain('100% per 15s (Kubernetes default), stabilization 5m (Kubernetes default), tolerance 0.05')
   })
 
   it('sets a resource target beside the pod request and limit', () => {
@@ -139,9 +144,13 @@ describe('HPARenderer', () => {
     }
     const html = renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />).replace(/<!-- -->/g, '')
     expect(html).toContain('Per pod: target 1200m · request 100m · limit 2')
-    expect(html).toContain('scales up only above 12× the request')
+    expect(html).toContain('target ≈ 12× the request')
     expect(html).not.toContain('never reached')
     diagnosis.metrics[0].sizing = { request: '100m', limit: '1', targetPerPod: '1200m', requestMultiple: 12, aboveLimit: true }
     expect(renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />)).toContain('target at or above the limit: never reached')
+    diagnosis.metrics[0].sizing = { container: 'app', request: '100m', limitPartial: true, targetPerPod: '103m', requestMultiple: 1.03 }
+    const container = renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />).replace(/<!-- -->/g, '')
+    expect(container).toContain('Per container app: target 103m · request 100m · limit not set on every container')
+    expect(container).toContain('target ≈ 1.03× the request')
   })
 })

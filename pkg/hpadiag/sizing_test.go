@@ -81,10 +81,49 @@ func TestApplyPodTemplateUtilization(t *testing.T) {
 
 func TestApplyPodTemplateUnknownSums(t *testing.T) {
 	d := sized(cpuHPA(averageValue("1")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m"), container("log", "", "")}})
-	if d.Metrics[0].Sizing != nil || d.hasReason(ReasonTargetAboveLimit) {
-		t.Fatalf("a container without request or limit makes both sums unknown: %+v", d.Metrics[0].Sizing)
+	if got := d.Metrics[0].Sizing; got == nil || got.Request != "" || got.Limit != "" || !got.LimitPartial || d.hasReason(ReasonTargetAboveLimit) {
+		t.Fatalf("a container without request or limit makes both sums unknown, the limit partial: %+v", got)
 	}
 	if d := sized(cpuHPA(averageValue("1")), nil); d.Metrics[0].Sizing != nil {
 		t.Fatalf("no pod template: %+v", d.Metrics[0].Sizing)
+	}
+}
+
+func TestApplyPodTemplatePodLevelResources(t *testing.T) {
+	pod := &corev1.PodSpec{
+		Containers: []corev1.Container{container("app", "", ""), container("log", "", "")},
+		Resources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+		},
+	}
+	got := sized(cpuHPA(averageValue("1")), pod).Metrics[0].Sizing
+	if got == nil || got.Request != "200m" || got.Limit != "1" || got.LimitPartial || !got.AboveLimit || got.RequestMultiple != 5 {
+		t.Fatalf("pod-level resources bound the pod: %+v", got)
+	}
+}
+
+func TestApplyPodTemplateContainerResource(t *testing.T) {
+	q := resource.MustParse("300m")
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+		MaxReplicas: 3,
+		Metrics: []autoscalingv2.MetricSpec{{Type: autoscalingv2.ContainerResourceMetricSourceType, ContainerResource: &autoscalingv2.ContainerResourceMetricSource{
+			Name: corev1.ResourceCPU, Container: "app", Target: autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType, AverageValue: &q},
+		}}},
+	}}
+	pod := &corev1.PodSpec{
+		Containers: []corev1.Container{container("app", "150m", "250m"), container("log", "", "")},
+		Resources:  &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}},
+	}
+	got := sized(hpa, pod).Metrics[0].Sizing
+	if got == nil || got.Container != "app" || got.Request != "150m" || got.Limit != "250m" || !got.AboveLimit || got.RequestMultiple != 2 {
+		t.Fatalf("one container, pod-level values ignored: %+v", got)
+	}
+}
+
+func TestApplyPodTemplateKeepsMultiplesNearOne(t *testing.T) {
+	got := sized(cpuHPA(averageValue("103m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "")}}).Metrics[0].Sizing
+	if got == nil || got.RequestMultiple != 1.03 {
+		t.Fatalf("sizing = %+v", got)
 	}
 }
