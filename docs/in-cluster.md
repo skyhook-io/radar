@@ -477,15 +477,15 @@ Some features require additional permissions. Most are disabled by default for s
 
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
-| Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list |
+| Secrets | `rbac.secrets: true` | `false` | Show secrets in resource list without auth or Radar Cloud. With either, `rbac.secretAccess` decides Radar's Secret read instead |
 | Terminal | `rbac.podExec: true` | `false` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
-| Port Forward | `rbac.portForward: true` | `false` | Port forwarding to pods/services. Also the traffic-source fallback (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so this is only needed when a NetworkPolicy or routing blocks that direct path |
+| Port Forward | `rbac.portForward: true` | `false` | Radar's own tunnels to services it reads. Running in a pod, Radar tunnels only to Hubble and Calico Goldmane, when a NetworkPolicy or routing blocks their Service; Prometheus, Argo CD, Kubecost, Caretta and Agent Substrate need a reachable Service or a configured address. People can't port-forward through Radar running in a pod |
 | Logs | `rbac.podLogs: true` | `true` | View pod logs |
 | Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; with `rbac.secretAccess: auto` also turns on Secret read). When auth or cloud is on, the ServiceAccount gets no write grant; instead the chart emits `radar-helm` (cluster-wide writes on CRDs, storage, PriorityClasses, RuntimeClasses, PDBs and Namespaces; Radar Cloud binds it to owner and member) and `radar-helm-admin` (writes on RBAC objects, webhooks and APIServices; owner only, which makes owners effectively cluster administrators) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
-| RBAC view | `rbac.viewRBAC: true` | `false` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings in the resource browser. Off by default: cache-served reads bypass per-user RBAC, so granting this exposes the cluster's authorization graph to every authenticated Radar user |
+| RBAC view | `rbac.viewRBAC: true` | `false` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings and CertificateSigningRequests in the resource browser without auth. Off by default: without auth, granting this exposes the cluster's authorization graph to anyone who can reach Radar. With auth or Radar Cloud it is granted anyway, and each person sees what their own RBAC allows |
 | Webhooks view | `rbac.viewWebhooks: true` | `false` | Show admission webhook configurations. Off by default because they expose the cluster's admission-control posture; auto-enabled when auth or cloud mode enforces each user's own RBAC |
 | Admission policies view | `rbac.viewAdmissionPolicies: true` | `false` | Show native validating and mutating admission policies and bindings. Off by default because they expose admission-control coverage and gaps; auto-enabled when auth or cloud mode enforces each user's own RBAC |
-| Node runtime evidence | `rbac.viewNodeRuntime: true` | `false` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Enable only for a trusted no-auth audience; authenticated users need this permission on their own Kubernetes identity |
+| Node runtime evidence | `rbac.viewNodeRuntime: true` | `false` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Enable only for a trusted no-auth audience; authenticated users need this permission on their own Kubernetes identity. Refused with constrained impersonation, where kubelet evidence isn't collected |
 | Traffic TLS | `rbac.traffic: true` | `true` | Read the client certificates for Hubble Relay (Cilium) and Calico Goldmane: Secrets `hubble-relay-client-certs` and `whisker-backend-key-pair` only |
 
 Mutating admission policies use the version served by the cluster (v1, v1beta1 or v1alpha1). The policy drawer shows each CEL patch in order and links to its bindings. The binding narrows the policy’s matching rules. Authenticated users need their own cluster-scoped permissions to read these resources. The default Radar Cloud user tiers require an explicit grant for these two kinds.
@@ -500,7 +500,7 @@ rbac:
   secrets: false      # Keep disabled unless needed
   podExec: true       # Enable terminal feature (without auth)
   podLogs: true       # Enable log viewer (default)
-  portForward: true   # Enable port forwarding
+  portForward: true   # Radar's own fallback tunnels to Hubble and Calico Goldmane
   helm: false         # Enable Helm write operations (broad permissions)
 ```
 
@@ -644,7 +644,7 @@ part of the deployment boundary.
 
 2. **RBAC scope**: The default ClusterRole grants cluster-wide read access. For namespace-restricted access, set `rbac.create: false` and create a custom Role/RoleBinding. Radar will gracefully adapt to the available permissions.
 
-3. **Privileged features**: Terminal (`podExec`) and port forwarding give Radar's ServiceAccount significant access, which everyone who reaches an unauthenticated Radar uses. Only enable them in trusted environments. With [per-user authentication](authentication.md), shells run with each person's own access, so `podExec` isn't needed.
+3. **Privileged features**: Terminal (`podExec`) gives Radar's ServiceAccount significant access, which everyone who reaches an unauthenticated Radar uses. Only enable it in trusted environments. With [per-user authentication](authentication.md), shells run with each person's own access, so `podExec` isn't needed. Port forwarding (`portForward`) lets Radar's ServiceAccount reach any pod's ports past NetworkPolicy; people can't port-forward through Radar running in a pod, but anyone holding Radar's ServiceAccount token can.
 
 4. **Network access**: Consider using NetworkPolicies to restrict which pods can reach Radar.
 
@@ -707,8 +707,8 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `persistence.size` | PVC size | `1Gi` |
 | `rbac.podLogs` | Enable log viewer | `true` |
 | `rbac.podExec` | Let Radar's ServiceAccount exec into pods (terminal without auth; Radar doesn't use it with auth or Radar Cloud, but it still grants the exec outside user-token mode) | `false` |
-| `rbac.portForward` | Enable port forwarding | `false` |
-| `rbac.secrets` | Show secrets in resource list | `false` |
+| `rbac.portForward` | Let Radar's ServiceAccount port-forward, for Radar's own fallback tunnels to services it reads | `false` |
+| `rbac.secrets` | Show secrets in resource list without auth or Radar Cloud (does nothing with either) | `false` |
 | `rbac.helm` | Enable Helm write operations | `false` |
 | `rbac.viewRBAC` | Show RBAC objects in resource browser | `false` |
 | `rbac.viewWebhooks` | Show admission webhook configurations | `false` |

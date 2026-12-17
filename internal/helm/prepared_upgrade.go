@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,11 +147,23 @@ type CloudUpgradeValuesSummary struct {
 	// disableSelfUpgrade=true or with rbac.secretAccess=none.
 	DisableSelfUpgrade bool
 	SecretAccess       string
+	// DisableSelfUpgradeFlag is a --disable-self-upgrade in extraArgs, which
+	// turns self-upgrade off in Radar without the chart knowing.
+	DisableSelfUpgradeFlag bool
 	// DisableExec and KubernetesCredentials are the release's disableExec and
 	// auth.kubernetesCredentials, both of which keep the chart's
 	// ServiceAccount pods/exec rule out regardless of rbac.podExec.
 	DisableExec           bool
 	KubernetesCredentials string
+	// DisableHelmWrite and ImpersonationMode are the release's
+	// disableHelmWrite and auth.impersonation.mode. The chart refuses
+	// rbac.helm=true with the first, and rbac.selfUpgrade=true or
+	// rbac.portForward=true with constrained impersonation.
+	DisableHelmWrite  bool
+	ImpersonationMode string
+	// DisableHelmWriteFlag is a --disable-helm-write in extraArgs, which
+	// turns Helm writes off in Radar without the chart knowing.
+	DisableHelmWriteFlag bool
 }
 
 // PreparedChartSummary is the verified identity of a chart archive resolved
@@ -218,13 +231,26 @@ func (c *Client) CloudReleaseValues(namespace, name string) (CloudUpgradeValuesS
 	if err != nil {
 		return CloudUpgradeValuesSummary{}, err
 	}
-	return cloudReleaseValuesWith(actionConfig, name)
+	return cloudReleaseValuesWith(actionConfig, namespace, name)
 }
 
-func cloudReleaseValuesWith(actionConfig *action.Configuration, name string) (CloudUpgradeValuesSummary, error) {
+// cloudReleaseValuesWith refuses the release as PrepareCloudUpgrade would
+// before it reads values, so a caller that reads them first reports the same
+// error for a release that isn't deployed or isn't Radar's.
+func cloudReleaseValuesWith(actionConfig *action.Configuration, namespace, name string) (CloudUpgradeValuesSummary, error) {
+	inspection, err := inspectCloudReleaseWith(actionConfig, name)
+	if err != nil {
+		return CloudUpgradeValuesSummary{}, err
+	}
+	if inspection.State != CloudReleaseDeployed {
+		return CloudUpgradeValuesSummary{}, &CloudReleaseNotDeployedError{Name: name, Namespace: namespace, Inspection: inspection}
+	}
 	current, err := action.NewGet(actionConfig).Run(name)
 	if err != nil {
 		return CloudUpgradeValuesSummary{}, fmt.Errorf("get deployed Radar release: %w", err)
+	}
+	if err := validateOfficialRadarRelease(current); err != nil {
+		return CloudUpgradeValuesSummary{}, err
 	}
 	return summarizeCloudUpgradeValues(current)
 }
@@ -639,18 +665,22 @@ func summarizeCloudUpgradeValues(rel *release.Release) (CloudUpgradeValuesSummar
 		imageTag = rel.Chart.Metadata.AppVersion
 	}
 	summary := CloudUpgradeValuesSummary{
-		AuthMode:              stringValue(effective, "auth", "mode"),
-		CloudEnabled:          boolValue(effective, "cloud", "enabled"),
-		CloudExistingSecret:   stringValue(effective, "cloud", "existingSecret"),
-		CloudTokenSet:         stringValue(effective, "cloud", "token") != "",
-		ImageRepository:       stringValue(effective, "image", "repository"),
-		ImageTag:              stringValue(effective, "image", "tag"),
-		EffectiveImageTag:     imageTag,
-		RBAC:                  map[string]bool{},
-		DisableSelfUpgrade:    boolValue(effective, "disableSelfUpgrade"),
-		SecretAccess:          stringValue(effective, "rbac", "secretAccess"),
-		DisableExec:           boolValue(effective, "disableExec"),
-		KubernetesCredentials: stringValue(effective, "auth", "kubernetesCredentials"),
+		AuthMode:               stringValue(effective, "auth", "mode"),
+		CloudEnabled:           boolValue(effective, "cloud", "enabled"),
+		CloudExistingSecret:    stringValue(effective, "cloud", "existingSecret"),
+		CloudTokenSet:          stringValue(effective, "cloud", "token") != "",
+		ImageRepository:        stringValue(effective, "image", "repository"),
+		ImageTag:               stringValue(effective, "image", "tag"),
+		EffectiveImageTag:      imageTag,
+		RBAC:                   map[string]bool{},
+		DisableSelfUpgrade:     boolValue(effective, "disableSelfUpgrade"),
+		DisableSelfUpgradeFlag: extraArgsTurnOn(effective, "disable-self-upgrade"),
+		DisableHelmWriteFlag:   extraArgsTurnOn(effective, "disable-helm-write"),
+		SecretAccess:           stringValue(effective, "rbac", "secretAccess"),
+		DisableExec:            boolValue(effective, "disableExec"),
+		KubernetesCredentials:  stringValue(effective, "auth", "kubernetesCredentials"),
+		DisableHelmWrite:       boolValue(effective, "disableHelmWrite"),
+		ImpersonationMode:      stringValue(effective, "auth", "impersonation", "mode"),
 	}
 	if summary.AuthMode == "" {
 		summary.AuthMode = "none"
@@ -716,6 +746,43 @@ func stringValue(values map[string]any, path ...string) string {
 	value, _ := nestedValue(values, path...)
 	result, _ := value.(string)
 	return result
+}
+
+// extraArgsTurnOn reports whether extraArgs leave the boolean flag name set
+// to true. It reads -name, --name and --name=<bool> as Go's flag package
+// does, the last one winning, and stops at "--"; it doesn't stop at the first
+// non-flag argument, since it can't tell a flag's separate value from one, so
+// it may count a flag Go never reaches, which only keeps the opt-out. A value Helm's tpl or Kubernetes
+// fills in can't be read here, so it counts as true: adoption then keeps the
+// opt-out rather than grant what it turns off.
+func extraArgsTurnOn(values map[string]any, name string) bool {
+	args, _ := values["extraArgs"].([]any)
+	on := false
+	for _, arg := range args {
+		s, _ := arg.(string)
+		if s == "--" {
+			break
+		}
+		if strings.Contains(s, "{{") && strings.Contains(s, name) {
+			// Helm's tpl renders this entry, possibly into the flag itself.
+			on = true
+			continue
+		}
+		if !strings.HasPrefix(s, "-") {
+			continue
+		}
+		flagName, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(s, "-"), "-"), "=")
+		if flagName != name {
+			continue
+		}
+		switch parsed, err := strconv.ParseBool(value); {
+		case !hasValue, strings.Contains(value, "$("):
+			on = true
+		case err == nil:
+			on = parsed
+		}
+	}
+	return on
 }
 
 func boolValue(values map[string]any, path ...string) bool {

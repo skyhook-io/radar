@@ -4,6 +4,14 @@ Radar reads kagent 1.x (`api.kagent.dev`) configuration and, separately,
 Substrate's runtime. The workspace connects configuration findings, their Agent consumers and the
 revision new sessions run, with Substrate runtime evidence shown separately.
 
+Clusters serving the older `kagent.dev` Agent API also get a kagent entry in
+the Resources sidebar. Its Overview explains that the workspace requires
+kagent 1.x, and its Agents, MCP servers and Models links open the generic
+resource views for the legacy kinds the cluster serves. Those views use the
+existing read permissions; this does not add legacy workspace health or
+Substrate session support. When both Agent APIs are served, the workspace
+uses `api.kagent.dev`; legacy kinds remain under Other kinds.
+
 ## Screens and navigation
 
 The Resources sidebar's **Agents** row contains a **kagent** section:

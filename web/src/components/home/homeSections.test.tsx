@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
+
+const apps = vi.hoisted(() => ({ result: {} as { data?: unknown; isError?: boolean; error?: unknown } }))
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/client')>()),
+  useApplications: () => ({ isError: false, error: null, ...apps.result }),
+}))
+vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () => () => {} }))
+const resourceCounts = vi.hoisted(() => ({ data: undefined as unknown }))
+vi.mock('../../hooks/useResourceCounts', () => ({ useResourceCounts: () => ({ data: resourceCounts.data }) }))
+
+const { AllResourcesCard, ApplicationsCard, TopologyCard } = await import('./HomeSections')
+
+afterEach(() => {
+  apps.result = {}
+})
+
+const render = () => renderToStaticMarkup(<ApplicationsCard namespaces={[]} onNavigate={() => {}} />).replace(/&#x27;|&#39;/g, "'")
+const app = (name: string, health: string, latestRevisionAt?: string) => ({ key: name, name, health, category: 'service', workloads: [{ latestRevisionAt }] })
+
+describe('Home Applications card', () => {
+  it('counts the apps that need attention the way the line under it splits them', () => {
+    apps.result = { data: { applications: [app('a', 'Degraded'), app('b', 'Unhealthy'), app('c', 'Healthy')] } }
+    const out = render()
+    expect(out).toContain('3 apps · 2 need attention')
+    expect(out).toContain('1 degraded · 1 unhealthy')
+    expect(out).not.toContain('2 unhealthy')
+  })
+
+  it('keeps the last figures after a failed poll but no longer calls them healthy', () => {
+    apps.result = { data: { applications: [app('a', 'Healthy')] }, isError: true, error: new Error('boom') }
+    const out = render()
+    expect(out).toContain('1 app<')
+    expect(out).toContain('the applications didn’t refresh')
+    expect(out).not.toContain('are healthy')
+  })
+
+  it('says it couldn’t load rather than showing a bare card', () => {
+    apps.result = { isError: true, error: new Error('boom') }
+    expect(render()).toContain('Couldn’t load')
+  })
+
+  it('says an older Radar needs upgrading', () => {
+    apps.result = { isError: true, error: new RadarFeatureUnsupportedError('applications', {}) }
+    const out = render()
+    expect(out).toContain('Needs a newer Radar')
+    expect(out).not.toContain('Couldn’t load')
+  })
+
+  it('says when the latest rollouts happened, as moments', () => {
+    const at = new Date(Date.now() - 5 * 60_000).toISOString()
+    apps.result = { data: { applications: [app('a', 'Healthy', at)] } }
+    expect(render()).toContain('5m ago')
+  })
+})
+
+describe('Home All resources card', () => {
+  it('shows a group whose only kind was refused as unknown, not ≥0', () => {
+    resourceCounts.data = { counts: { Secret: 0 }, coverage: { Secret: { status: 'partial' } } }
+    try {
+      const out = renderToStaticMarkup(<AllResourcesCard namespaces={[]} apiResources={[{ group: '', kind: 'Secret', name: 'secrets', verbs: ['list'], namespaced: true, isCrd: false }] as never} onNavigate={() => {}} />)
+      expect(out).not.toContain('≥0')
+    } finally {
+      resourceCounts.data = undefined
+    }
+  })
+})
+
+describe('Home Topology card', () => {
+  const data = (namespaces: number, restricted: string[] = []) => ({
+    resourceCounts: { pods: {}, deployments: { total: 1 }, statefulSets: {}, daemonSets: {}, jobs: {}, cronJobs: {}, nodes: {}, pvcs: {}, services: 2, ingresses: 0, namespaces, restricted },
+  }) as never
+
+  it('counts namespaces it can list exactly', () => {
+    expect(renderToStaticMarkup(<TopologyCard data={data(4)} namespaces={[]} onNavigate={() => {}} />)).toContain('Across 4 namespaces.')
+  })
+
+  it('marks the count a floor when namespaces are restricted', () => {
+    expect(renderToStaticMarkup(<TopologyCard data={data(4, ['namespaces'])} namespaces={[]} onNavigate={() => {}} />)).toContain('Across ≥4 namespaces.')
+  })
+})

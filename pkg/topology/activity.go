@@ -25,7 +25,7 @@ import (
 //
 //   - rollout: a workload's rollout as the workload page reads it
 //     (health.WorkloadRollout), while it is under way or stalled.
-//   - awaiting: {label, detail}, a rollout parked until a person acts: an Argo
+//   - awaiting: {label, detail, gate?}, a rollout parked until a person acts: an Argo
 //     Rollout on a pause only a promote lifts, or a Flagger Canary at a
 //     confirmation gate.
 //   - inFlight: a GitOps controller's pass running or requested
@@ -70,7 +70,13 @@ func annotateRollout(data map[string]any, obj any, revisions *revisionIndex) {
 	}
 	data["rollout"] = rollout
 	if r, ok := obj.(*unstructured.Unstructured); ok && activity.Active && activity.Manual && r.GetDeletionTimestamp() == nil {
-		data["awaiting"] = map[string]any{"label": activity.Label, "detail": activity.Detail}
+		awaiting := map[string]any{"label": activity.Label, "detail": activity.Detail}
+		// The pause it waits at, for a Promote confirmed from this node
+		// (rollouts.PromoteAt).
+		if gate := health.ArgoPromotionGate(r); gate != "" {
+			awaiting["gate"] = gate
+		}
+		data["awaiting"] = awaiting
 	}
 }
 

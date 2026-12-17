@@ -17,7 +17,7 @@ import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResour
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
-import { serializeColumnFilters } from './components/resources/resource-utils'
+import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
 import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
@@ -45,6 +45,8 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { ImpersonationNoticeBanner } from './components/ImpersonationNoticeBanner'
+import { IdentityRefusalView, identityRefusalMessage } from './components/IdentityRefusalView'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
@@ -461,7 +463,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navRailEffectivePinned = navRailPinned && !railForcedSlim
 
   // Auth check — detect if auth is enabled but user is not authenticated
-  const { data: authMe, isPending: authMePending } = useAuthMe()
+  const { data: authMe, isPending: authMePending, error: authMeError } = useAuthMe()
+  const identityRefusal = identityRefusalMessage(authMeError)
 
   // Restore navigation path after session-expiry re-auth redirect.
   // The stored value is basename-relative, but strip defensively anyway:
@@ -1140,7 +1143,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // switching splash, pushing the centered loading logo off-center and showing an
   // empty drawer over a not-yet-loaded view. Gating both on the SAME readiness so
   // a drawer only ever sits over a real content surface.
-  const contentReady = !isSwitching && !authMePending &&
+  const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
 
   // The last context that was connected, so a screen about a cluster that
@@ -1165,7 +1168,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // publishes per-kind sync progress, render the app instead of the splash.
   // Resource views serve kinds as they become ready; everything else shows
   // the sync progress panel until 'connected'.
-  const shellDuringSync = !isSwitching && !authMePending &&
+  const shellDuringSync = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) &&
     connection.state === 'connecting' && !!connection.syncStatus?.kinds?.length
   const viewsSyncGated = shellDuringSync && mainView !== 'resources'
@@ -1616,7 +1619,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
-      navigate(gitOpsPath)
+      navigateToPath(gitOpsPath)
       return
     }
 
@@ -1626,7 +1629,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigate, navigateToResource])
+  }, [navigateToPath, navigateToResource])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')
@@ -2116,7 +2119,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           The AI panel docks BELOW the navbar and pushes only the content region, so the
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
-      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
+      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base border-b border-theme-border/50">
         {/* The reserved width keeps search steady as cluster and namespace names change. */}
         <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2282,8 +2285,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <AuthBarrier authMode="oidc" />
       )}
 
+      {identityRefusal && <IdentityRefusalView message={identityRefusal} />}
+
       {/* Connection error view - show when disconnected */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
         <DisconnectedView
           connection={connection}
           onRetry={retryConnection}
@@ -2293,14 +2298,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {/* A refused switch preserves whatever connection state the source was in. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
         <FailedSwitchView currentContext={connection.context} />
       )}
 
       {/* Connecting view — shown during initial connection or retry.
           Icon is pane-anchored so its screen position matches the
           host hub splash across cross-document transitions. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
         <PaneLoader
           label="Connecting to cluster"
           className="flex-1 min-h-0 bg-theme-base"
@@ -2363,6 +2368,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && <ImpersonationNoticeBanner />}
       {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
@@ -2552,7 +2558,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <TimelineView
             namespaces={namespaces}
             onResourceClick={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
@@ -2680,7 +2686,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'workload' && (
           <WorkloadViewRoute
             onNavigateToResource={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
           />
         )}

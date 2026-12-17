@@ -183,6 +183,9 @@ kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
   -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
 ```
 
+With [constrained impersonation](#constrained-impersonation), these reads also need
+`operate` in `ate-system`.
+
 To turn Substrate API reads off for everyone on an in-cluster Radar or Radar Hub,
 set `substrate.api.enabled=false`. A private local Radar's saved connection is not
 affected.
@@ -220,6 +223,16 @@ Two things still hold on a shared listener without authentication:
      configured for;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
+
+**Before turning sign-in off**, or disconnecting a release from Radar Cloud,
+check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
+Radar acts as its ServiceAccount, and `rbac.helm: true` then gives that account
+create, change and delete on every resource, while `rbac.podExec: true` lets it
+open a shell in any pod. Turn them off first unless everyone on that network
+should have that access. Disconnecting Radar Cloud while keeping `auth.mode: proxy`
+keeps sign-in only if your own auth proxy is then the only path to Radar: Radar
+accepts the user headers from any client that reaches it (see
+[Proxy Mode](#proxy-mode)).
 
 The browser request guard also covers `/metrics` and `/debug/pprof/*`. It refuses
 `Sec-Fetch-Site: cross-site` and `same-site`. Headerless requests still pass that
@@ -456,8 +469,8 @@ Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `
 
 **Helm-specific bindings (when `rbac.helm=true`).** Helm's pre-flight existence check needs cluster-scoped reads/writes that the K8s built-in `admin`/`edit`/`view` ClusterRoles don't grant. The chart emits two add-on ClusterRoles, split by trust tier:
 
-- `radar-helm` — create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Bound to `radar:owner` AND `radar:member`. Deleting a CRD deletes every object of that kind; deleting a Namespace deletes everything in it.
-- `radar-helm-admin` — the same verbs on RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. The chart binds it to `radar:owner` only. It has no `bind` or `escalate` verb, so Kubernetes still refuses an RBAC write that grants permissions the writer doesn't hold. But a mutating webhook can rewrite Pods as they are created, kube-system workloads too unless the provider protects them, and validating webhook and policy writes can remove those admission controls, so with `rbac.helm` on, treat owners as cluster administrators.
+- `radar-helm` — create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets. Bound to `radar:owner` and `radar:member` unless `cloud.defaultRbac.helm.owner` or `.member` is `false`, or that tier's own binding is off (`cloud.defaultRbac.owner` or `.member`). Deleting a CRD deletes every object of that kind; deleting a Namespace deletes everything in it.
+- `radar-helm-admin` — the same verbs on RBAC objects (Roles/Bindings, Cluster variants), validating/mutating webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. The chart binds it to `radar:owner` only, unless `cloud.defaultRbac.helm.ownerAdmin` or `.owner` is `false`, or `cloud.defaultRbac.owner` is. It has no `bind` or `escalate` verb, so Kubernetes still refuses an RBAC write that grants permissions the writer doesn't hold. But a mutating webhook can rewrite Pods as they are created, kube-system workloads too unless the provider protects them, and validating webhook and policy writes can remove those admission controls, so with `rbac.helm` on, treat owners as cluster administrators.
 
 Without `rbac.namespaces`, the default `admin`/`edit` bindings already let owners and members run Pods as, or impersonate, any ServiceAccount in any namespace, including Radar's own, whose ServiceAccount can impersonate any user or group. The owner/member split is not a security boundary on its own.
 
@@ -486,7 +499,7 @@ without a token can only read and receive an unavailable action result.
 **Requirements:**
 
 - Radar Cloud mode (`cloud.enabled: true`), with `cloud.defaultRbac.create=false`. With the default bindings, the API server would apply them to any token whose IdP groups are named `radar:owner`, `radar:member` or `radar:viewer`.
-- A verified tunnel: `wss://` with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
+- A verified tunnel: `wss://` (`ws://` only to a loopback address) with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
 - API servers that accept the token the control plane relays: the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`.
 - A non-empty `--oidc-groups-prefix` on the API servers. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
 
@@ -499,7 +512,7 @@ without a token can only read and receive an unavailable action result.
 **Other effects:**
 
 - The `radar:*` role groups only gate Radar's own settings. Radar never uses them when it checks Kubernetes permissions.
-- The chart drops the ServiceAccount's `pods/exec` and `pods/portforward` grants, since shells and port-forwards run on each person's token. Integrations that fall back to a ServiceAccount port-forward (Hubble, OpenCost) only work over their in-cluster Service.
+- The chart drops the ServiceAccount's `pods/exec` and `pods/portforward` grants: shells run on each person's token. Integrations that fall back to a ServiceAccount port-forward (Hubble, Calico Goldmane) only work over their in-cluster Service.
 
 Customer-facing documentation for Radar Cloud lives on [radarhq.io](https://radarhq.io). The authoritative reference for the Cloud-mode chart values is the comment block in [`deploy/helm/radar/values.yaml`](../deploy/helm/radar/values.yaml) under `cloud:`.
 
@@ -667,6 +680,7 @@ When auth is enabled:
 - The **namespace selector** only shows namespaces the user can access
 - **Topology, resources, events, dashboard** are filtered to accessible namespaces
 - **Cluster-scoped resources** (Nodes, PersistentVolumes, StorageClasses) are gated per-kind via `SubjectAccessReview` — a user sees them only if their own RBAC permits listing that kind, independent of namespace access
+- **Secrets** show metadata and key names by default. Use **Reveal** or **Copy** to load one hidden value. **Reveal full YAML** and **Load all to edit** load every value in that Secret. Radar checks your Kubernetes permissions and logs each request without recording the values.
 - **Helm releases** are read with the user's own identity, like everything else. Helm stores releases as Secrets, so a user gets Helm's own records only where their RBAC grants `list secrets` in the storage namespace — and the K8s built-in `view` role deliberately does not. Radar resolves the namespaces the user can actually read release storage in and reads only there. Elsewhere the Helm view falls back to the Helm metadata on objects the user can already read, with status and Helm history unknown (Flux's recorded history still shows if they can read the `HelmRelease`), and reads no Secret; see [Without access to Secrets](helm.md#without-access-to-secrets). `/api/helm/releases` itself still returns 403 when there are none. Write operations (install, upgrade, rollback, uninstall) are impersonated and need the matching RBAC.
 - **Write buttons** (restart, scale, exec, Helm install, etc.) only appear if the user has permission
 - Write operations return **403** from K8s if RBAC denies them (shown as an error toast)
@@ -690,7 +704,44 @@ When auth is enabled, Radar's ServiceAccount needs two additional permissions (a
 
 The ServiceAccount's existing read permissions (list pods, watch deployments, etc.) continue to power the shared cache. Impersonation is used for every call made on a user's behalf rather than served from the cache: writes, exec, logs, port-forward, and Helm release reads.
 
-**Treat the ServiceAccount as privileged.** Kubernetes RBAC can't limit `impersonate` to a subset of users or groups. Radar enforces the reserved-identity rule above where it accepts identities, but anyone holding the ServiceAccount's token can call the API server directly as any user or group, which is effectively cluster-admin. Run Radar in a dedicated namespace, restrict network access to it with NetworkPolicies, and make your auth proxy or ingress the only path to it.
+**Treat the ServiceAccount as privileged.** Kubernetes RBAC can't limit `impersonate` to a subset of users or groups. Radar enforces the reserved-identity rule above where it accepts identities, but anyone holding the ServiceAccount's token can call the API server directly as any user or group, which is effectively cluster-admin. Run Radar in a dedicated namespace, restrict network access to it with NetworkPolicies, and make your auth proxy or ingress the only path to it. [Constrained impersonation](#constrained-impersonation) caps what that power can do.
+
+<a id="constrained-impersonation"></a>
+## Constrained impersonation
+
+With sign-in on, Radar acts as each user, so by default it can do anything any user can, up to full admin. Constrained impersonation adds a ceiling the operator sets and Kubernetes enforces: every request Radar sends for a user must pass both the ceiling and that user's own permissions.
+
+**What it promises.** While acting as users, Radar can't go past the ceiling. That holds for admins too. Example: Alice is a cluster admin and can delete namespaces with her own credentials. Through Radar with a ceiling that doesn't list namespace deletion, that delete is refused; deleting a Deployment in a namespace the ceiling allows works, and in any other namespace it's refused.
+
+**What it doesn't promise:**
+
+- Radar's own reads are outside the ceiling. The ServiceAccount still fills the shared cache, including every Secret in the cluster when sign-in is on. Radar serves a Secret's values from that cache only where the ceiling allows reading Secrets (see below); lists, topology, timeline, issues and search show Secrets as before.
+- Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace.
+- Patch also creates missing objects through server-side apply, so `operate` and `edit` can create the types they may change.
+- GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. `operate` in Argo CD's own namespace can also change Argo CD's workloads, so treat it as Argo CD's full power.
+- Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
+- It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
+- Velero backup details need `operate` in Velero's namespace: they come from download requests, and a download request can also fetch the whole backup, Secrets included. See "Example: Velero backups" in the chart README's constrained impersonation section.
+
+**Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values, and custom resources that can hold credentials inline, such as MetalLB BGPPeers), `nodes` (cordon, uncordon and drain) and `node-debug` (node debug pods, root on the node). `nodes` and `node-debug` are cluster-wide, so they take no namespaces. With `disableExec` on, the chart refuses `shell` and `node-debug` grants. Helm actions need `edit` and `secrets` in the release's namespace, and so does changing one of those custom resources; `edit` alone doesn't reach them. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
+
+**Secret values.** Radar serves a Secret's values from its cache only where the ceiling would let it read Secrets for that user (`secrets` granted in the namespace). Elsewhere the Secret detail and its YAML keep the keys without values, and the response's `secretValuesWithheld` says why, with the same `error_code` and `ceiling` fields as a refusal; the Secrets list keeps its rows, also without values. Values Radar reads live as the user are refused by Kubernetes itself: pod environment rows keep the Secret's name and key and carry the refusal as their message, the Helm list falls back to the stamps on objects (see [Helm](helm.md#without-access-to-secrets)), upgrade impact's Helm manifest check reads unknown, naming `secrets` and the namespaces, and the Cluster API kubeconfig download is refused with the reason. With `rbac.secretAccess: none`, where Radar reads the Secrets list and Secret pages live as the user, those reads follow the ceiling too: a namespace without `secrets` reads as Radar's gap, naming the grant, and "All namespaces" lists only the namespaces where the ceiling allows it.
+
+**Kubelet metrics and configuration.** Upgrade impact reads them through `nodes/proxy`, which also opens a terminal in every pod on the node. The ceiling never grants it, so in constrained mode Radar doesn't request them at all, and the checks that need them read as not collected, with that reason.
+
+**Requirements.** Kubernetes 1.36 or newer, or 1.35 with the `ConstrainedImpersonation` feature gate on. At startup, and every five minutes after, Radar impersonates `radar:impersonation-probe` and creates a SelfSubjectReview through the ceiling. If that fails, Radar refuses every call it would make as a user with `impersonation_unavailable` (503), and the UI shows "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
+
+**Check it holds.** The ceiling only holds if nothing else grants Radar's ServiceAccount plain impersonation or admin rights. This must answer `no`:
+
+```bash
+kubectl auth can-i impersonate users --as=system:serviceaccount:<namespace>:<serviceaccount>
+```
+
+**Unsupported identities.** Radar refuses, at sign-in and before sending any request, users in the `system:masters` group (Kubernetes never lets constrained impersonation act as that group) and Kubernetes service accounts (usernames starting `system:serviceaccount:`, which need rules the chart doesn't grant). Each gets its own message and the error code `impersonation_identity_unsupported` (403). Sign in with another account.
+
+**How Radar explains a refusal.** Buttons, MCP tools and the dedicated permission endpoints (`/api/capabilities`, Rollouts, GitOps, pod debug, resource actions, delete) check both the user's permission and the ceiling for the exact resource, namespace and name, and say why an action is off: `user_denied`, `radar_ceiling` ("Not enabled for Radar on this cluster"), `identity_unsupported` or `check_failed`. For `radar_ceiling`, `/api/capabilities` also names the grant that would allow it, in `needs` (keyed like `reasons`). When a request is refused anyway, Radar asks Kubernetes whether the ceiling refused it, with a SelfSubjectAccessReview by its own ServiceAccount for `impersonate-on:user-info:<verb>` on the request's attributes, and answers `radar_ceiling` (403) if so; it never reads the API server's error text. When the user's own permissions refuse the request too, the user's denial leads: Radar asks with a SubjectAccessReview for the user by its own ServiceAccount, and if that says no it answers 403 with the usual Kubernetes refusal and no Radar code, and logs the ceiling refusal. If that review fails or gives no decision, or the request has a field or label selector, the answer stays `radar_ceiling`. The message names the capability and namespace the operator would grant ("Not enabled for Radar on this cluster: needs operate in shop."), and error bodies carry them as `ceiling: {capabilities, namespace}` (REST, Helm and resource actions) or as `needs: operate in shop` after the error code (MCP). Radar maps a refused request to its capability with a table that mirrors the chart's ceiling data; a test fails when the two drift. Otherwise the original error stands. An error carries one of these codes only when Radar itself made that refusal while serving the request, so text the API server echoes back (a label value, say) never earns one. Reviewed resource actions keep their public codes and add `reasonCode` (`radar_ceiling`, `identity_unsupported`, `impersonation_unavailable`); a refusal made before anything was sent reports `dispatch: not_dispatched`. Service curl answers the same way: `radar_ceiling` (403), `impersonation_identity_unsupported` (403) or `impersonation_unavailable` (503).
+
+**Freshness.** Kubernetes can take up to 10 seconds to apply a tightened ceiling, and Radar caches permission answers for up to a minute, so a changed ceiling can show the old answer briefly. Kubernetes still enforces the current one on every request.
 
 ## Session Cookies
 

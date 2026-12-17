@@ -43,7 +43,7 @@ export function SummaryTile({
   const value$ = loading ? (
     <div className="my-1 h-3.5 w-8 animate-pulse rounded bg-theme-hover" aria-hidden />
   ) : (
-    <div className={`text-sm font-semibold ${toneClass}`}>{value}</div>
+    <div className={`num text-sm font-semibold ${toneClass}`}>{value}</div>
   )
   const label$ = phoneLabel ? (
     <div className="text-xs text-theme-text-tertiary">

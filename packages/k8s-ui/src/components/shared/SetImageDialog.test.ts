@@ -58,6 +58,9 @@ describe('describeImageUpdateBehavior', () => {
     expect(describeImageUpdateBehavior({ type: 'onDelete' })).toContain(
       'until they are deleted',
     )
+    expect(describeImageUpdateBehavior({ type: 'recreate' })).toContain(
+      'This controller uses Recreate',
+    )
     expect(
       describeImageUpdateBehavior({ type: 'partitioned', partition: 3 }),
     ).toContain('ordinal 3 or higher')

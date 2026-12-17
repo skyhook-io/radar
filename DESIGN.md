@@ -21,15 +21,15 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 ### Backgrounds
 | Token | CSS Variable | Light | Dark | Use for |
 |-------|-------------|-------|------|---------|
-| `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#0B0F1E` | Page background, header, toolbar chrome |
-| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#14192A` | Panels: cards, tables, side panes, graph nodes |
-| `bg-theme-raised` | `--bg-raised` | = surface | = surface | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
-| `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= base) is a drawer opened to full page |
-| `bg-theme-well` | `--bg-well` | = base | = base | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
-| `bg-theme-field` | `--bg-field` | = base | = base | Text inputs, selects and checkboxes drawn as wells |
-| `bg-theme-elevated` | `--bg-elevated` | `#E6ECF5` | `#1E2338` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
-| `bg-theme-hover` | `--bg-hover` | `#DDE5F2` | `#282E48` | Hover states on interactive elements |
-| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#1C2840` | Active/pressed states |
+| `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#050B14` | Page background, header, toolbar chrome |
+| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#0E1A2C` | Panels: cards, tables, side panes, graph nodes |
+| `bg-theme-raised` | `--bg-raised` | `#FFFFFF` | `#17253D` | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= sheet) is a drawer opened to full page |
+| `bg-theme-well` | `--bg-well` | `#F1F4F9` | `#0A1626` | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
+| `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
+| `bg-theme-elevated` | `--bg-elevated` | `#EBEFF6` | `#142238` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
+| `bg-theme-hover` | `--bg-hover` | `#E1E7F2` | `#1F2F4A` | Hover states on interactive elements |
+| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#283B59` tinted with brand | Active/pressed states |
 
 ### Text
 | Token | CSS Variable | Light | Dark | Use for |
@@ -43,8 +43,8 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 ### Borders
 | Token | CSS Variable | Light | Dark | Use for |
 |-------|-------------|-------|------|---------|
-| `border-theme-border` | `--border-default` | `#D8E0EE` | `#222840` | Standard borders (cards, inputs, dividers) |
-| `border-theme-border-light` | `--border-light` | `#CDD6E8` | `#2C324A` | Slightly heavier borders |
+| `border-theme-border` | `--border-default` | `#D8E0EE` | `#22304A` | Standard borders (cards, inputs, dividers) |
+| `border-theme-border-light` | `--border-light` | `#CDD6E8` | `#2A3853` | Slightly heavier borders |
 | `border-theme-border-subtle` | `--border-subtle` | `rgba(74,100,180,0.07)` | `rgba(255,255,255,0.04)` | Very subtle separators |
 
 ### Brand & Accent
@@ -66,7 +66,7 @@ One place each, so a change of look is a change there, not at every use:
 | Text on a brand fill | `--on-brand` (`text-on-brand`) in `variables.css` | `.btn-brand`, current-step and count chips on `bg-accent` / `bg-skyhook-*` |
 | Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
 | Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
-| Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's rings and counts) |
+| Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's counts and amounts) |
 | Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
 | Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
 
@@ -76,9 +76,11 @@ New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a work
 | Color | Variable | Hex | Use for |
 |-------|----------|-----|---------|
 | Success | `--color-success` | `#22C55E` | Healthy, running, active, ready |
-| Warning | `--color-warning` | `#F59E0B` | Degraded, pending, suspended |
+| Warning | `--color-warning` | `#F59E0B` | Degraded, pending |
 | Error | `--color-error` | `#EF4444` | Unhealthy, failed, crashloop |
 | Info | `--color-info` | `#3B82F6` | Completed, informational |
+
+A state someone chose on purpose, such as a suspended Flux object or Argo CD application, is neutral (sky), not a warning.
 
 Crossplane’s declared reconciliation pause is neutral context alongside recorded readiness and independent errors. A requested operation that pause may defer, such as deletion cleanup, gets an inline warning.
 
@@ -301,6 +303,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
 | Side drawer | `TRANSITION_DRAWER`; backdrop uses `'drawer'` | 300ms both ways |
 | Hover-revealed row action (row content that swaps for an action on hover / keyboard focus) | `HOVER_REVEAL_REST` on what it replaces, `HOVER_REVEAL_ACTION` on the overlay that brings the action in, `HOVER_REVEAL_HIT` on the control inside it, all in one `group` | `DURATION_HOVER_REVEAL_IN` 200ms after `HOVER_INTENT_DELAY` 60ms / `DURATION_HOVER_REVEAL_OUT` 120ms with no delay, 3px of travel. Slower than the menu clock to match Radar's 150–200ms hover effects; the delay stops actions rippling in as the pointer sweeps a long list. Only the control takes clicks, and only while shown |
+| Card that opens a page (Home cards) | `CARD_HOVER_LIFT` on the card with a hover border in its own tone, `CARD_HOVER_CHEVRON` on its chevron, in one `group`. A card whose body has its own links puts the `group` on its header and doesn't rise | 200ms on the UI curve: rises 2px onto `shadow-theme-lg`, settles back while pressed (100ms); the chevron slides 4px and takes the accent |
 | Dock height, drawer↔fullscreen morph | `DURATION_DOCK`, `DURATION_DRAWER_MORPH` | Deliberately their own clocks — direct manipulation, not a reveal |
 
 The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out of the gate, gentle settle: the click reads as the cause of the motion and content is legible early).

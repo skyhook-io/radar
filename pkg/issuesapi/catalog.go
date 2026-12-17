@@ -70,7 +70,7 @@ var catalogOrder = []Category{
 	CategoryVolumeMountFailed, CategoryVolumeAccessModeConflict, CategoryVolumeFaulted, CategoryVolumeDegraded,
 	CategoryBackupFailed, CategoryBackupTargetUnavailable, CategoryBackupStalled,
 	// Scaling
-	CategoryRolloutStalled, CategoryHPALimitedOrFailed,
+	CategoryRolloutStalled, CategoryHPALimitedOrFailed, CategoryPodResizeFailed,
 	// Security
 	CategoryRBACForbidden, CategoryCertificateNotReady, CategoryCertificateRenewalFailed, CategoryPodSecurityViolation,
 	// Control plane
@@ -94,7 +94,7 @@ var categoriesWithoutDetector = map[Category]bool{
 
 var categoryDescription = map[Category]string{
 	// Scheduling
-	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints.",
+	CategoryUnschedulable:            "Pods can't be placed on any node — none satisfies their CPU/memory requests, node selector, affinity, taints, or topology constraints — or a Job controller can't create Pods because its Workload or PodGroup is missing or invalid.",
 	CategoryQuotaExceeded:            "A ResourceQuota or LimitRange rejected the workload — the namespace is out of its CPU, memory, or object budget.",
 	CategoryAdmissionWebhookBlocking: "An admission webhook denied the request or its call failed, or the API server timed out creating the resource (for example while waiting on slow webhooks), blocking resource creation.",
 	CategoryQueueAdmissionBlocked:    "Kueue will not admit a batch run as configured (the queue offers no quota for a requested resource, its namespace or queue is wrong, or an admission check rejected it), or a queue admits nothing because its configuration is broken.",
@@ -144,6 +144,7 @@ var categoryDescription = map[Category]string{
 	// Scaling
 	CategoryRolloutStalled:     "A workload rollout is stuck — the new revision isn't progressing (progressDeadlineExceeded).",
 	CategoryHPALimitedOrFailed: "A HorizontalPodAutoscaler can't scale — missing metrics, pinned at max replicas, or scaling errors.",
+	CategoryPodResizeFailed:    "An in-place resource resize was rejected as infeasible on the node or hit a runtime error while applying.",
 	// Security
 	CategoryRBACForbidden:            "A workload can't create its pods — its controller's ServiceAccount is denied pod creation by RBAC.",
 	CategoryCertificateNotReady:      "A certificate needs attention: cert-manager issuance is failing or pending, a CloudNativePG certificate is expiring or expired, a live Ingress or Gateway uses an invalid or nearly expired TLS Secret, or an RKE2/K3s node monitor reported a certificate warning. Retained node warnings with stale or incomplete evidence have unverified current status.",

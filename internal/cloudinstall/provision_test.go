@@ -3,8 +3,12 @@ package cloudinstall
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -128,7 +132,12 @@ func TestAdoptionSelfUpgradeFollowsTheRelease(t *testing.T) {
 	}{
 		{name: "default, plain release", current: helm.CloudUpgradeValuesSummary{SecretAccess: "auto"}},
 		{name: "default, disableSelfUpgrade", current: helm.CloudUpgradeValuesSummary{DisableSelfUpgrade: true}, wantDisable: true, wantReason: "disableSelfUpgrade: true"},
+		{name: "default, --disable-self-upgrade in extraArgs", current: helm.CloudUpgradeValuesSummary{DisableSelfUpgradeFlag: true}, wantDisable: true, wantReason: "--disable-self-upgrade in extraArgs"},
 		{name: "default, secretAccess none", current: helm.CloudUpgradeValuesSummary{SecretAccess: "none"}, wantDisable: true, wantReason: "rbac.secretAccess: none"},
+		{name: "default, rbac.create false", current: helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"create": false}}, wantDisable: true, wantReason: "rbac.create: false"},
+		{name: "default, rbac.create true", current: helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"create": true}}, wantDisable: false},
+		{name: "default, constrained impersonation", current: helm.CloudUpgradeValuesSummary{ImpersonationMode: "constrained"}, wantDisable: true, wantReason: "auth.impersonation.mode: constrained"},
+		{name: "default, legacy impersonation", current: helm.CloudUpgradeValuesSummary{ImpersonationMode: "legacy"}, wantDisable: false},
 		{name: "explicit on wins", explicit: &on, current: helm.CloudUpgradeValuesSummary{DisableSelfUpgrade: true}},
 		{name: "explicit off", explicit: &off, wantDisable: true},
 	} {
@@ -305,5 +314,142 @@ func TestValidateProvisionConfigCloudURLTransportPolicy(t *testing.T) {
 				t.Fatalf("validateProvisionConfig(%q) unexpectedly succeeded", raw)
 			}
 		})
+	}
+}
+
+func TestAdoptionRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		current  helm.CloudUpgradeValuesSummary
+		features bool
+		reason   string
+	}{
+		{name: "no auth", current: helm.CloudUpgradeValuesSummary{AuthMode: "none"}},
+		{name: "proxy auth", current: helm.CloudUpgradeValuesSummary{AuthMode: "proxy"}},
+		{name: "OIDC, which the chart refuses with Radar Cloud", current: helm.CloudUpgradeValuesSummary{AuthMode: "oidc"}, reason: `auth.mode="oidc" is incompatible`},
+		{name: "already paired", current: helm.CloudUpgradeValuesSummary{AuthMode: "none", CloudExistingSecret: "radar-cloud-config"}, reason: "already configured"},
+		{name: "Cloud on", current: helm.CloudUpgradeValuesSummary{AuthMode: "none", CloudEnabled: true}, reason: "already configured"},
+		{name: "disableHelmWrite without Cloud features", current: helm.CloudUpgradeValuesSummary{AuthMode: "none", DisableHelmWrite: true}},
+		{name: "disableHelmWrite with Cloud features", current: helm.CloudUpgradeValuesSummary{AuthMode: "none", DisableHelmWrite: true}, features: true, reason: "disableHelmWrite: true, and Cloud features turn on Helm installs through Radar. Connect without Cloud features"},
+		{name: "--disable-helm-write with Cloud features", current: helm.CloudUpgradeValuesSummary{AuthMode: "none", DisableHelmWriteFlag: true}, features: true, reason: "--disable-helm-write in extraArgs, and Cloud features turn on Helm installs through Radar. Connect without Cloud features"},
+		{name: "constrained impersonation without Cloud features", current: helm.CloudUpgradeValuesSummary{AuthMode: "proxy", ImpersonationMode: "constrained"}},
+		{name: "constrained impersonation with Cloud features", current: helm.CloudUpgradeValuesSummary{AuthMode: "proxy", ImpersonationMode: "constrained"}, features: true, reason: "doesn't allow the port-forward Cloud features turn on"},
+		{name: "Cloud features on a plain release", current: helm.CloudUpgradeValuesSummary{AuthMode: "none"}, features: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := adoptionRefusal("radar", "radar", tc.current, tc.features)
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("adoptionRefusal() = %v, want nil", err)
+				}
+				return
+			}
+			var incompatible *ExistingReleaseIncompatibleError
+			if !errors.As(err, &incompatible) || !strings.Contains(incompatible.Reason, tc.reason) {
+				t.Fatalf("adoptionRefusal() = %v, want an ExistingReleaseIncompatibleError with %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+type adoptionOrderHelm struct {
+	current    helm.CloudUpgradeValuesSummary
+	prepared   bool
+	prepareErr error
+}
+
+func (h *adoptionOrderHelm) CloudReleaseValues(string, string) (helm.CloudUpgradeValuesSummary, error) {
+	return h.current, nil
+}
+
+func (h *adoptionOrderHelm) PrepareCloudUpgrade(context.Context, *helm.InstallRequest, string) (*helm.PreparedUpgrade, error) {
+	h.prepared = true
+	if h.prepareErr != nil {
+		return nil, h.prepareErr
+	}
+	return nil, errors.New("template error from the chart")
+}
+
+func (h *adoptionOrderHelm) PrepareFreshInstall(context.Context, *helm.InstallRequest, string) (*helm.PreparedInstall, error) {
+	return nil, errors.New("not an adoption")
+}
+
+// The chart refuses an OIDC release with Radar Cloud, so the release has to be
+// read and refused before the new chart is rendered.
+func TestPrepareRefusesAnOIDCReleaseBeforeRenderingTheChart(t *testing.T) {
+	hc := &adoptionOrderHelm{current: helm.CloudUpgradeValuesSummary{AuthMode: "oidc"}}
+	_, err := prepare(context.Background(), hc, fake.NewSimpleClientset(), PrepareConfig{AdoptExisting: true})
+	var incompatible *ExistingReleaseIncompatibleError
+	if !errors.As(err, &incompatible) || !strings.Contains(incompatible.Reason, `auth.mode="oidc"`) {
+		t.Fatalf("prepare() = %v, want an ExistingReleaseIncompatibleError for auth.mode", err)
+	}
+	if hc.prepared {
+		t.Fatal("prepare() rendered the chart before refusing the release")
+	}
+}
+
+func TestPrepareRefusesAnUnknownAuthModeWithoutRepeatingIt(t *testing.T) {
+	const stored = "rhc_SENTINELSECRETVALUE0123456789"
+	hc := &adoptionOrderHelm{current: helm.CloudUpgradeValuesSummary{AuthMode: stored}}
+	_, err := prepare(context.Background(), hc, fake.NewSimpleClientset(), PrepareConfig{AdoptExisting: true})
+	var incompatible *ExistingReleaseIncompatibleError
+	if !errors.As(err, &incompatible) || !strings.Contains(incompatible.Reason, "auth.mode must be none or proxy") {
+		t.Fatalf("prepare() = %v, want an ExistingReleaseIncompatibleError for auth.mode", err)
+	}
+	if strings.Contains(err.Error(), stored) {
+		t.Fatalf("prepare() error repeats the stored auth.mode: %v", err)
+	}
+	if hc.prepared {
+		t.Fatal("prepare() rendered the chart before refusing the release")
+	}
+}
+
+// A release the chart refuses, such as one whose extraArgs set --cluster-name,
+// is reported with the chart's own reason, not as a template error.
+func TestPrepareReportsTheChartsRefusalAsTheReason(t *testing.T) {
+	const reason = "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
+	hc := &adoptionOrderHelm{
+		current:    helm.CloudUpgradeValuesSummary{AuthMode: "none"},
+		prepareErr: fmt.Errorf("render chart: execution error at (radar/templates/validate.yaml:2:4): %s", reason),
+	}
+	_, err := prepare(context.Background(), hc, fake.NewSimpleClientset(), PrepareConfig{AdoptExisting: true})
+	var incompatible *ExistingReleaseIncompatibleError
+	if !errors.As(err, &incompatible) || incompatible.Reason != reason {
+		t.Fatalf("prepare() = %v, want an ExistingReleaseIncompatibleError with the chart's reason", err)
+	}
+}
+
+// Helm's own error, rendered from the chart, is what chartRefusal reads, so
+// a change in how Helm reports a template failure shows here.
+func TestChartRefusalReadsHelmsRenderError(t *testing.T) {
+	ch, err := loader.Load("../../deploy/helm/radar")
+	if err != nil {
+		t.Fatalf("load chart: %v", err)
+	}
+	install := action.NewInstall(&action.Configuration{})
+	install.ClientOnly = true
+	install.DryRun = true
+	install.ReleaseName = "radar"
+	install.Namespace = "radar"
+	values := map[string]interface{}{
+		"cloud": map[string]interface{}{
+			"enabled":        true,
+			"url":            "wss://hub.example/agent",
+			"clusterName":    "c1",
+			"existingSecret": "radar-cloud",
+		},
+		"extraArgs": []interface{}{"--cluster-name=other"},
+	}
+	_, err = install.Run(ch, values)
+	if err == nil {
+		t.Fatal("the chart rendered values it should refuse")
+	}
+	reason, ok := chartRefusal(err)
+	if !ok {
+		t.Fatalf("chartRefusal didn't recognize Helm's error: %v", err)
+	}
+	want := "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
+	if reason != want {
+		t.Fatalf("reason = %q, want %q", reason, want)
 	}
 }

@@ -92,6 +92,16 @@ func TestLocalIssueInvestigationObservesRecovery(t *testing.T) {
 		t.Fatalf("open investigation: %d %s", result.Code, result.Body)
 	}
 
+	runs := srv.aiRunManager()
+	bound := runs.Get(run.ID)
+	connectionID := k8s.ServingConnectionID()
+	if got := runs.OriginalIssue(t.Context(), bound, connectionID); got.Status != "active" {
+		t.Fatalf("verification missed active issue: %+v", got)
+	}
+	if got := runs.OriginalIssue(t.Context(), bound, "other"); got.Status != "unknown" {
+		t.Fatalf("verification crossed connections: %+v", got)
+	}
+
 	pod = pod.DeepCopy()
 	pod.ResourceVersion = "2"
 	pod.Spec.NodeName = "worker"
@@ -111,6 +121,9 @@ func TestLocalIssueInvestigationObservesRecovery(t *testing.T) {
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		observation, result = readObservation()
 		if result.Code == 200 && observation.Status == "cleared" {
+			if got := runs.OriginalIssue(t.Context(), bound, connectionID); got.Status != "cleared" {
+				t.Fatalf("verification missed recovery: %+v", got)
+			}
 			if observation.Evidence != "The pod is scheduled." || observation.CheckedAt.IsZero() {
 				t.Fatalf("clearance missing evidence or time: %+v", observation)
 			}

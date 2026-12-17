@@ -47,20 +47,21 @@ async function openMenu() {
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Row actions"]')!.click())
   await act(async () => { await vi.advanceTimersByTimeAsync(1) })
 }
-const action = () => host.querySelector<HTMLButtonElement>('[role="menuitem"]')!
+// The menu is portaled to the body, outside the row it opens from.
+const action = () => document.body.querySelector<HTMLButtonElement>('[role="menuitem"]')!
 
 it('shows the unavailable note only in the open menu after a failed check and permits the action', async () => {
   let reject: (error: Error) => void
   answer = () => new Promise((_, fail) => { reject = fail })
   expect(requests.mock.calls.some(([url]) => String(url).includes('/gitops/capabilities/'))).toBe(false)
-  expect(host.textContent).not.toContain(note)
+  expect(document.body.textContent).not.toContain(note)
   await openMenu()
-  expect(host.textContent).not.toContain(note)
+  expect(document.body.textContent).not.toContain(note)
   await act(async () => {
     reject!(new Error('Permission check failed'))
     await vi.advanceTimersByTimeAsync(1)
   })
-  const menu = host.querySelector('[role="menu"]')!
+  const menu = document.body.querySelector('[role="menu"]')!
   expect(menu.querySelector('p')!.textContent).toBe(note)
   expect(menu.querySelector('p')!.className).toContain('text-theme-text-secondary')
   expect(menu.querySelectorAll('button')).toHaveLength(1)
@@ -69,20 +70,20 @@ it('shows the unavailable note only in the open menu after a failed check and pe
   await act(async () => action().click())
   expect(sync).toHaveBeenCalledOnce()
   await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-  expect(host.querySelector('[role="menu"]')).toBeNull()
-  expect(host.textContent).not.toContain(note)
+  expect(document.body.querySelector('[role="menu"]')).toBeNull()
+  expect(document.body.textContent).not.toContain(note)
 })
 
 it('shows the unavailable note and enables an expired denial while checks remain pending', async () => {
   answer = async () => Response.json({ actions: { sync: { allowed: false, denied: [{ verb: 'patch', resource: 'applications', group: 'argoproj.io', namespace: 'argocd', name: 'demo' }] } } })
   await openMenu()
   expect(action().getAttribute('aria-disabled')).toBe('true')
-  expect(host.textContent).not.toContain(note)
+  expect(document.body.textContent).not.toContain(note)
   answer = () => new Promise<Response>(() => {})
   await act(async () => { await vi.advanceTimersByTimeAsync(119_998) })
   expect(action().getAttribute('aria-disabled')).toBe('true')
   await act(async () => { await vi.advanceTimersByTimeAsync(2) })
-  expect(host.querySelector('[role="menu"]')!.textContent).toContain(note)
+  expect(document.body.querySelector('[role="menu"]')!.textContent).toContain(note)
   expect(action().disabled).toBe(false)
   expect(action().getAttribute('aria-disabled')).not.toBe('true')
   await act(async () => action().click())
@@ -95,6 +96,6 @@ it('keeps a denied action disabled while the row menu closes', async () => {
   expect(action().getAttribute('aria-disabled')).toBe('true')
 
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Row actions"]')!.click())
-  expect(host.querySelector('[role="menu"]')?.hasAttribute('inert')).toBe(true)
+  expect(document.body.querySelector('[role="menu"]')?.hasAttribute('inert')).toBe(true)
   expect(action().getAttribute('aria-disabled')).toBe('true')
 })

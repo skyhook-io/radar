@@ -100,18 +100,20 @@ rbac:
   # Details: docs/authentication.md#cloud-mode-helm-bindings.
   helm: false
 
-  # Allow reading secrets (shows secrets in the resource list, and backs the
-  # Helm releases view in no-auth installs since Helm stores releases in Secrets).
-  # Auto-enabled when rbac.helm is on, when auth is on (auth.mode != none), or in
-  # cloud mode. Under auth/cloud every Secret read is re-checked against the
-  # requesting user's own RBAC, so the ServiceAccount grant only lets the shared
-  # cache hold Secrets; it does not expose them to users who can't read them
-  # themselves. Like viewRBAC and viewWebhooks, this flag therefore only changes
-  # no-auth installs. The grant is cluster-wide get/list/watch on all Secrets, and
-  # setting this to false does not remove it in those modes: read the rendered
-  # ClusterRole. rbac.secrets does not control Radar's own Secret reads when auth
-  # or cloud mode is on: to remove them, set rbac.secretAccess to none or manual.
-  # Also grants VictoriaMetrics VMAgent, VMCluster and VMSingle reads (inline credentials).
+  # Let Radar's ServiceAccount read Secrets in every namespace, or those in
+  # rbac.namespaces (get, list, watch), plus objects that can hold credentials
+  # inline: VictoriaMetrics
+  # VMAgent/VMCluster/VMSingle, and the MetalLB, kagent, External Secrets
+  # generator, Logging operator and ClickHouse kinds listed under rbac.secretAccess
+  # when their rbac.crdGroups entry is on. Without auth or Radar Cloud this shows Secrets in the
+  # resource list and backs the Helm releases view, since Helm stores releases
+  # in Secrets. rbac.helm turns the same read on.
+  # With auth or Radar Cloud this setting does nothing. Under
+  # rbac.secretAccess=auto the ServiceAccount gets the read anyway, so the
+  # shared cache can hold Secrets, and each person still sees only the Secrets
+  # their own RBAC allows; setting false does not remove it. Use
+  # rbac.secretAccess to change Radar's own Secret read. Under manual and none
+  # the chart refuses rbac.secrets=true.
   secrets: false
 
   # Radar's own access to Secrets: auto, manual or none.
@@ -134,11 +136,12 @@ rbac:
   # list, certificates from TLS Secrets, background Helm release checks) say
   # Secrets aren't collected. A signed-in person still sees what their own
   # RBAC allows, for example their Helm releases.
-  # With manual or none, the chart refuses to render if rbac.secrets,
-  # rbac.traffic or rbac.crdGroups.all is true, or if rbac.helm is true without
-  # auth or Radar Cloud. With none it also refuses rbac.selfUpgrade, and
-  # rbac.additionalRules or rbac.additionalCrdGroups entries that would grant
-  # those reads again.
+  # With manual or none, the chart refuses to render if rbac.secrets or
+  # rbac.crdGroups.all is true, or if rbac.helm is true without auth or Radar
+  # Cloud. With none it also refuses rbac.selfUpgrade, and rbac.additionalRules
+  # or rbac.additionalCrdGroups entries that would grant those reads again.
+  # rbac.traffic can stay on: the chart drops its Secret rule, and the install
+  # notes list it until you set it to false.
   secretAccess: auto
 
   # Allow reading RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings)
@@ -172,11 +175,14 @@ rbac:
   # opt-in because policies expose admission-control coverage and gaps.
   viewAdmissionPolicies: false
 
-  # Allow the no-auth in-cluster Radar identity to read kubelet metrics and
-  # effective configuration through nodes/proxy for upgrade-impact checks.
-  # This exposes node-level runtime and configuration details to anyone who
-  # can reach that Radar instance. Enable only when that audience is trusted.
-  # Authenticated users need this permission on their own Kubernetes identity.
+  # Let Radar's ServiceAccount get nodes/proxy, to read kubelet metrics and
+  # effective configuration for upgrade-impact checks. Radar reads through it
+  # only without auth or Radar Cloud, where it exposes node-level runtime and
+  # configuration details to anyone who can reach Radar: enable it only when
+  # that audience is trusted. With auth or Radar Cloud each person needs
+  # nodes/proxy on their own identity, and this setting still grants it to the
+  # ServiceAccount, in every mode. With rbac.namespaces it does nothing:
+  # nodes/proxy is cluster-scoped.
   viewNodeRuntime: false
 
   # Allow Radar's ServiceAccount to exec into pods (the terminal without auth).
@@ -190,11 +196,15 @@ rbac:
   # This is relatively safe - only reads logs, no write access
   podLogs: true
 
-  # Allow port forwarding (enables port forward feature).
-  # Also the fallback path for traffic sources (Hubble/Caretta): Radar dials
-  # the metrics/relay Service directly first, so in-cluster installs normally
-  # don't need this — only enable it if network policy or routing blocks
-  # Radar's namespace from reaching the service directly.
+  # Let Radar's ServiceAccount port-forward to pods, for Radar's own tunnels
+  # to services it reads. Radar running in a cluster tunnels only to Hubble
+  # and Calico Goldmane, when network policy or routing blocks their Service;
+  # Prometheus, Argo CD, Kubecost, Caretta and Agent Substrate it reaches
+  # through their Service only. A Radar that reads this cluster from
+  # elsewhere through a kubeconfig (rbacOnly) tunnels to all of them, so set
+  # it there. People can't port-forward through Radar running in a cluster,
+  # whatever this says.
+  # No effect in user-token mode (auth.kubernetesCredentials).
   portForward: false
 
   # Allow Radar Cloud to trigger one-click in-app upgrades without customers
@@ -207,9 +217,12 @@ rbac:
   # already configured on the live container (including private mirrors).
   selfUpgrade: false
 
-  # Traffic visibility (Hubble/Cilium and Calico Goldmane)
-  # Grants read access ONLY to the hubble-relay-client-certs and
-  # whisker-backend-key-pair secrets, the client certificates for TLS auth
+  # Traffic visibility (Hubble/Cilium and Calico Goldmane): read only the
+  # hubble-relay-client-certs and whisker-backend-key-pair Secrets, the client
+  # certificates Radar presents to Hubble Relay and Calico Goldmane over TLS.
+  # Under rbac.secretAccess none or manual the chart drops this rule; under
+  # manual you can grant the read yourself. Setting false does not remove
+  # Secret read that other settings grant.
   traffic: true
 
   # Metrics (pods/nodes) from metrics-server (metrics.k8s.io API).
@@ -234,6 +247,7 @@ rbac:
     awx: true               # awx.ansible.com
     calico: true            # projectcalico.org, crd.projectcalico.org (Calico policies, IPPools, HostEndpoints, Tiers)
     certManager: true       # cert-manager.io, acme.cert-manager.io
+    chaosMesh: true         # chaos-mesh.org (PodChaos, NetworkChaos, StressChaos, DNSChaos, HTTPChaos, IOChaos, TimeChaos, Schedules)
     cilium: true            # cilium.io (CiliumClusterwideNetworkPolicy etc. in topology)
     clickhouse: true        # clickhouse-keeper.altinity.com (Altinity ClickHouse Keeper installations); clickhouse.altinity.com installations, templates and operator configurations only when Secrets are granted, as they can hold plaintext user passwords
     cloudnativePg: true     # postgresql.cnpg.io, barmancloud.cnpg.io (CloudNativePG: Clusters, Poolers, Backups, ObjectStores)
@@ -466,12 +480,75 @@ auth:
   # radar:ai:reader background identities read through the ServiceAccount,
   # checked against their own bindings first. Requires
   # cloud.defaultRbac.create=false: people's access comes from your own RBAC.
-  # rbac.podExec and rbac.portForward are ignored: shells and port-forwards
-  # run on each person's token, so the ServiceAccount never needs them.
-  # Needs a verified tunnel (wss://, cloud.insecureSkipVerify=false). Your
+  # rbac.podExec and rbac.portForward are ignored: shells run on each
+  # person's token, and the chart grants the ServiceAccount no pods/portforward,
+  # so Radar's own fallback tunnels can't open.
+  # Needs a verified tunnel (wss://, or ws:// only to a loopback address, and
+  # cloud.insecureSkipVerify=false). Your
   # API server must accept the tokens your identity provider issues to your
   # self-managed Radar Cloud control plane.
   kubernetesCredentials: impersonate
+  # How far Radar may go when it acts as a signed-in person
+  # (kubernetesCredentials=impersonate, with auth or cloud on).
+  impersonation:
+    # "legacy" (default): Radar may impersonate anyone and do anything that
+    # person can, up to cluster-admin.
+    # "constrained": Kubernetes also checks every request Radar sends as a
+    # person against the ceiling set below, so Radar can't go past it, even
+    # for admins. Needs Kubernetes 1.36+
+    # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
+    # 1.23.2 or later. Not with kubernetesCredentials=user-token.
+    # The ceiling only holds if nothing outside this chart grants Radar's
+    # ServiceAccount impersonation or admin rights. Radar's own reads (its
+    # cache, which holds every Secret when auth is on) are outside it.
+    mode: legacy
+    # What Radar may do as a person beyond reading (constrained only), as
+    # named grants. A map, so values files merge grant by grant. Each grant
+    # allows capabilities in namespaces; grants add up. Grant in the namespace
+    # where the object you click lives (argocd for Argo CD Applications,
+    # velero for Velero). Reading (logs, Helm lists, revisions, metrics,
+    # upgrade checks) is always on.
+    #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
+    #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            Kueue Workload stop and resume, plus network-trace probes,
+    #            Velero backup details and Agent Substrate's API. Code runs in
+    #            those namespaces as any ServiceAccount there
+    #   edit     operate, plus YAML apply, edit and delete on built-in workload
+    #            types and the CRD groups of the rbac.crdGroups collections on,
+    #            except the kinds secrets covers
+    #   shell    pod terminals and debug containers
+    #   secrets  Secret values: the Secret page and YAML, pod environment
+    #            values, Helm values, status and history. Also reading the
+    #            custom resources that can hold credentials inline: MetalLB
+    #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
+    #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
+    #            Webhooks, Logging operator outputs, ClickHouse installations,
+    #            templates and operator configurations, and Trivy
+    #            ExposedSecretReports. Off unless granted.
+    #            Helm actions, and changing those custom resources, need edit
+    #            and secrets in the same namespace
+    #   nodes    cordon, uncordon and drain. Cluster-wide: list no namespaces
+    #   node-debug  node debug pods (created in default), root on the node.
+    #            Cluster-wide: list no namespaces
+    # Each namespace gets a RoleBinding to <release>-ceiling-<capability>, so
+    # it must exist. Not Radar's own namespace, and inside rbac.namespaces when
+    # set. Example:
+    #   grants:
+    #     prod: {allow: [operate], namespaces: [shop, payments]}
+    #     staging: {allow: [edit, secrets], namespaces: [staging]}
+    #     platform: {allow: [nodes]}
+    grants: {}
+    # Cluster-level actions. Empty by default, so deleting a namespace is
+    # impossible unless named here. Each entry names a cluster-scoped type and
+    # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
+    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}. Built-in
+    # namespaced types are refused, but the chart can't tell a namespaced CRD
+    # apart: one named here would be allowed in every namespace.
+    clusterScoped: []
+    # Raw ceiling rules for experts, bound cluster-wide, in RBAC rule form
+    # with verbs written as impersonate-on:user-info:<verb>. The "impersonate"
+    # verb and any verb with "*" are refused.
+    extraRules: []
   # Proxy mode settings
   proxy:
     userHeader: "X-Forwarded-User"
@@ -543,7 +620,7 @@ auth:
 # deployments.
 cloud:
   enabled: false
-  # Cloud WebSocket URL. Must start with ws:// or wss://. Example:
+  # Cloud WebSocket URL. Must start with wss:// (ws:// only for localhost or a loopback address). Example:
   # wss://api.radarhq.io/agent
   url: ""
   # Human-readable cluster identifier from the Cloud install wizard.
@@ -567,7 +644,7 @@ cloud:
   # cluster, and joins again with the key every time it starts. Requires
   # replicaCount: 1.
   # Hub address, e.g. https://hub.example.com. http:// works only for
-  # localhost.
+  # localhost or a loopback address.
   hubURL: ""
   enrollment:
     # Enrollment key (rhe_...). An owner creates one in Radar Hub under
@@ -921,10 +998,15 @@ remoteCluster:
 #     it. Radar rejects a duplicate key on --prometheus-cluster-label and exits
 #     before starting, so set those through `traffic.prometheusClusterLabels`
 #     rather than here.
+#
+# A flag that decides what one of the chart's settings decides about access,
+# sign-in or Radar Cloud, such as --auth-mode, is refused wherever the chart
+# sets it, whatever its value: change the setting instead. The flags, and
+# where each is refused, are in "Values the chart refuses" in the chart README.
 extraArgs: []
 #  - --kubeconfig-dir=/kubeconfigs
 #  - --list-page-size=200
-#  - "--cluster-name={{ .Release.Name }}"
+#  - "--namespace={{ .Release.Namespace }}"
 
 # Additional environment variables
 env: []

@@ -25,7 +25,8 @@ import { ForceDeleteConfirmDialog, type CascadeDependent, type CascadeDetail } f
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
-import type { SelectedResource, WorkloadRevision } from '../../types'
+import type { AccessReason, CeilingNeed, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
+import { accessReasonCopy, deniedAccessCopy, isRadarAccessReason, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
 import { getDefaultContainerName, getDefaultLogContainerName, getExecContainerNames, getInitContainerNames, getLogContainerNames } from '../resources/resource-utils'
@@ -64,6 +65,15 @@ type ArgoSyncRequest = {
   isErrorShownInline?: () => boolean
 } & Partial<ArgoSyncOpts>
 
+// The capability key that gates writing each workload kind (restart, set
+// image, pause, rollback).
+const WORKLOAD_WRITE_KEYS: Record<string, string> = {
+  deployments: 'workloadWrites.deployments',
+  statefulsets: 'workloadWrites.statefulSets',
+  daemonsets: 'workloadWrites.daemonSets',
+  rollouts: 'workloadWrites.rollouts',
+}
+
 interface ResourceActionsBarProps {
   gitOpsActionDisabledReasons?: Record<string, string | undefined>
   resource: SelectedResource
@@ -92,6 +102,8 @@ interface ResourceActionsBarProps {
 
   // Capabilities (injected by platform)
   canExec?: boolean
+  /** Whether the node terminal can run; follows canExec when absent. */
+  canOpenNodeTerminal?: boolean
   canViewLogs?: boolean
   canPortForward?: boolean
 
@@ -113,6 +125,16 @@ interface ResourceActionsBarProps {
   // Delete
   onDelete?: (params: { kind: string; group?: string; namespace: string; name: string; force: boolean }, callbacks?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => void
   isDeleting?: boolean
+  /** The caller's delete permission for this object; absent means unknown, and Delete stays enabled. */
+  deleteAccess?: DeleteAccess
+  /** Used for the reason copy when deleteAccess denies. */
+  impersonation?: ImpersonationCapability
+  /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
+  capabilityReasons?: Record<string, AccessReason>
+  /** Capabilities.needs for the same namespace, naming what the operator would grant. */
+  capabilityNeeds?: Record<string, CeilingNeed>
+  /** Per-action verdicts that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
+  workloadActionAccess?: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>>
   cascadeDependents?: CascadeDependent[]
   cascadeLoading?: boolean
   onDeletePreviewOpenChange?: (open: boolean) => void
@@ -240,10 +262,10 @@ export function ResourceActionsBar({
   resource, data, leadingActions, viewSwitch, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
-  canExec, canViewLogs, canPortForward,
+  canExec, canOpenNodeTerminal, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, capabilityNeeds, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -285,6 +307,11 @@ export function ResourceActionsBar({
 
   // Delete confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const deleteDeniedCopy = deniedAccessCopy(deleteAccess?.delete, impersonation)
+  // Force delete patches finalizers away only when there are some; without
+  // them it is a plain delete, so delete access is enough.
+  const forceNeedsPatch = (data?.metadata?.finalizers?.length ?? 0) > 0
+  const forceDeleteDeniedCopy = deniedAccessCopy(forceNeedsPatch ? deleteAccess?.forceDelete : deleteAccess?.delete, impersonation)
   const deleteMounted = useRef(true)
   useEffect(() => {
     deleteMounted.current = true
@@ -396,6 +423,22 @@ export function ResourceActionsBar({
   const restartActionId = actionIdFor('restart')
   const restartMode = resolveReviewedActionMode(resourceActionAdapter, restartActionId)
   const restartUnknown = restartMode === 'unknown'
+  const radarBlocked = (key: string | undefined) =>
+    key ? radarCapabilityCopy({ reasons: capabilityReasons, needs: capabilityNeeds, impersonation }, key) : undefined
+  const workloadWriteBlocked = radarBlocked(WORKLOAD_WRITE_KEYS[kind])
+  const workloadActionBlocked = (action: 'setImage' | 'restart' | 'rollback') => {
+    const verdict = workloadActionAccess?.[action]
+    if (verdict?.allowed) return undefined
+    const reason = verdict?.reason
+    return (isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined) ?? workloadWriteBlocked
+  }
+  const setImageBlocked = workloadActionBlocked('setImage')
+  const restartBlocked = workloadActionBlocked('restart')
+  const rollbackBlocked = workloadActionBlocked('rollback')
+  const cronTriggerBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.createJobs') : undefined
+  const cronSuspendBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.cronJobs') : undefined
+  const submitBlocked = isWorkflowTemplate ? radarBlocked('workloadWrites.createWorkflows') : undefined
+  const blockedLabel = (action: string, reason: string | undefined) => reason ? `Can't ${action}: ${reason}` : undefined
   const pauseActionId = actionIdFor('pause')
   const resumeActionId = actionIdFor('resume')
   const deploymentPaused = data?.spec?.paused === true
@@ -559,7 +602,7 @@ export function ResourceActionsBar({
       {/* Node actions */}
       {kind === 'nodes' && isCoreNode(data) && (
         <>
-          {canExec && onOpenNodeTerminal && (
+          {(canOpenNodeTerminal ?? canExec) && onOpenNodeTerminal && (
             <button
               onClick={() => onOpenNodeTerminal({ nodeName: resource.name })}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
@@ -624,20 +667,24 @@ export function ResourceActionsBar({
       {supportsWorkloadActions && (
         <>
           {onLoadImages && onSetImages && !data?.metadata?.deletionTimestamp && (
-            <button
-              onClick={() => setShowSetImage(true)}
-              className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
-            >
-              <Box className="w-3.5 h-3.5" />
-              Set image
-            </button>
+            <Tooltip content={setImageBlocked} disabled={!setImageBlocked} delay={150}>
+              <button
+                onClick={() => setShowSetImage(true)}
+                disabled={!!setImageBlocked}
+                aria-label={blockedLabel('set image', setImageBlocked)}
+                className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Box className="w-3.5 h-3.5" />
+                Set image
+              </button>
+            </Tooltip>
           )}
           {onRestart && (
             <>
-              <Tooltip content={supportUnknownReason} disabled={!restartUnknown} delay={150}>
+              <Tooltip content={restartBlocked ?? supportUnknownReason} disabled={!restartUnknown && !restartBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (restartUnknown) return
+                    if (restartUnknown || restartBlocked) return
                     if (restartMode === 'd4' && restartActionId) {
                       const subjectKind = displayKindName(resource.kind, data?.kind)
                       startReviewedAction({
@@ -658,7 +705,8 @@ export function ResourceActionsBar({
                       uid: data?.metadata?.uid,
                     })
                   }}
-                  disabled={effectiveRestarting || restartUnknown}
+                  disabled={effectiveRestarting || restartUnknown || !!restartBlocked}
+                  aria-label={blockedLabel('restart', restartBlocked)}
                   aria-busy={effectiveRestarting}
                   aria-describedby={restartUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
@@ -676,10 +724,10 @@ export function ResourceActionsBar({
             <DeploymentPauseButton
               paused={deploymentPaused}
               busy={effectivePausingDeployment || effectiveResumingDeployment}
-              disabledReason={deploymentPauseUnknown ? supportUnknownReason : undefined}
+              disabledReason={deploymentPauseUnknown ? supportUnknownReason : workloadWriteBlocked}
               disabledReasonId={deploymentPauseUnknown ? supportUnknownId : undefined}
               onClick={() => {
-                if (deploymentPauseUnknown) return
+                if (deploymentPauseUnknown || workloadWriteBlocked) return
                 if (deploymentPauseMode === 'd4' && deploymentPauseActionId) {
                   startReviewedAction({
                     slot: deploymentPaused ? 'resume' : 'pause',
@@ -701,13 +749,14 @@ export function ResourceActionsBar({
             />
           )}
           {isRollbackKind && onRollback && (
-            <Tooltip content={hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists'} delay={150}>
+            <Tooltip content={rollbackBlocked ?? (hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists')} delay={150}>
               <button
                 onClick={() => setShowRevisions(true)}
-                disabled={!hasMultipleRevisions}
+                disabled={!hasMultipleRevisions || !!rollbackBlocked}
+                aria-label={blockedLabel('roll back', rollbackBlocked)}
                 className={clsx(
                   "flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors",
-                  hasMultipleRevisions
+                  hasMultipleRevisions && !rollbackBlocked
                     ? "text-white bg-amber-600 hover:bg-amber-700"
                     : "text-theme-text-disabled bg-theme-elevated"
                 )}
@@ -721,13 +770,14 @@ export function ResourceActionsBar({
       )}
 
       {isWorkflowTemplate && (onSubmitWorkflowTemplate ? (
-        <Tooltip content="Start a run of this template" delay={150}>
+        <Tooltip content={submitBlocked ?? 'Start a run of this template'} delay={150}>
           <button
             onClick={() => {
               setSubmitDraft({ target: resourceTarget, template: data, opening: (submitDraft?.opening ?? 0) + 1 })
               setSubmitOpen(true)
             }}
-            disabled={isSubmittingWorkflowTemplate || submitPending || !data}
+            disabled={isSubmittingWorkflowTemplate || submitPending || !data || !!submitBlocked}
+            aria-label={blockedLabel('submit', submitBlocked)}
             aria-busy={isSubmittingWorkflowTemplate || submitPending}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg"
           >
@@ -748,10 +798,10 @@ export function ResourceActionsBar({
       {kind === 'cronjobs' && (
         <>
           {onTriggerCronJob && (
-            <Tooltip content={supportUnknownReason} disabled={!cronTriggerUnknown} delay={150}>
+            <Tooltip content={cronTriggerBlocked ?? supportUnknownReason} disabled={!cronTriggerUnknown && !cronTriggerBlocked} delay={150}>
               <button
                 onClick={() => {
-                  if (cronTriggerUnknown) return
+                  if (cronTriggerUnknown || cronTriggerBlocked) return
                   if (cronTriggerMode === 'd4' && cronTriggerActionId) {
                     startReviewedAction({
                       slot: 'trigger',
@@ -770,7 +820,8 @@ export function ResourceActionsBar({
                     void Promise.resolve(onTriggerCronJob({ namespace: resource.namespace, name: resource.name })).catch(() => {})
                   }
                 }}
-                disabled={effectiveTriggeringCronJob || cronTriggerUnknown}
+                disabled={effectiveTriggeringCronJob || cronTriggerUnknown || !!cronTriggerBlocked}
+                aria-label={blockedLabel('trigger', cronTriggerBlocked)}
                 aria-describedby={cronTriggerUnknown ? supportUnknownId : undefined}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -781,10 +832,10 @@ export function ResourceActionsBar({
           )}
           {data?.spec?.suspend ? (
             onResumeCronJob && (
-              <Tooltip content={supportUnknownReason} disabled={!cronResumeUnknown} delay={150}>
+              <Tooltip content={cronSuspendBlocked ?? supportUnknownReason} disabled={!cronResumeUnknown && !cronSuspendBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (cronResumeUnknown) return
+                    if (cronResumeUnknown || cronSuspendBlocked) return
                     if (cronResumeMode === 'd4' && resumeActionId) {
                       startReviewedAction({
                         slot: 'cronjob-resume',
@@ -802,7 +853,8 @@ export function ResourceActionsBar({
                       name: resource.name,
                     })
                   }}
-                  disabled={effectiveResumingCronJob || cronResumeUnknown}
+                  disabled={effectiveResumingCronJob || cronResumeUnknown || !!cronSuspendBlocked}
+                  aria-label={blockedLabel('resume', cronSuspendBlocked)}
                   aria-describedby={cronResumeUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -813,10 +865,10 @@ export function ResourceActionsBar({
             )
           ) : (
             onSuspendCronJob && (
-              <Tooltip content={supportUnknownReason} disabled={!cronSuspendUnknown} delay={150}>
+              <Tooltip content={cronSuspendBlocked ?? supportUnknownReason} disabled={!cronSuspendUnknown && !cronSuspendBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (cronSuspendUnknown) return
+                    if (cronSuspendUnknown || cronSuspendBlocked) return
                     if (cronSuspendMode === 'd4' && cronSuspendActionId) {
                       startReviewedAction({
                         slot: 'suspend',
@@ -834,7 +886,8 @@ export function ResourceActionsBar({
                       name: resource.name,
                     })
                   }}
-                  disabled={effectiveSuspendingCronJob || cronSuspendUnknown}
+                  disabled={effectiveSuspendingCronJob || cronSuspendUnknown || !!cronSuspendBlocked}
+                  aria-label={blockedLabel('suspend', cronSuspendBlocked)}
                   aria-describedby={cronSuspendUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -1018,12 +1071,12 @@ export function ResourceActionsBar({
       )}
 
       {onDelete && !((kind === 'node' || kind === 'nodes') && isCoreNode(data) && data?.metadata?.deletionTimestamp) && (
-        <Tooltip content={isDeleting ? 'Deleting resource' : 'Delete resource'}>
+        <Tooltip content={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}>
           <button
-            aria-label={isDeleting ? 'Deleting resource' : 'Delete resource'}
-            disabled={isDeleting}
+            aria-label={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}
+            disabled={isDeleting || !!deleteDeniedCopy}
             onClick={() => setShowDeleteConfirm(true)}
-            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors"
+            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:text-theme-text-secondary disabled:hover:border-theme-border-light disabled:hover:bg-transparent"
           >
             {isDeleting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
           </button>
@@ -1046,6 +1099,7 @@ export function ResourceActionsBar({
         cascadeLoading={cascadeLoading}
         cascadeRootResolved={cascadeRootResolved}
         cascadePreviewFailed={cascadePreviewFailed}
+        forceDisabledReason={forceDeleteDeniedCopy}
       />
 
       {onLoadImages && onSetImages && (
@@ -1192,6 +1246,7 @@ export function ResourceActionsBar({
 
 function DeploymentPauseButton({ paused, busy, disabledReason, disabledReasonId, onClick }: { paused: boolean; busy?: boolean; disabledReason?: string; disabledReasonId?: string; onClick: () => void }) {
   const Icon = paused ? Play : Pause
+  const label = paused ? 'Resume rollout' : 'Pause rollout'
   return (
     <>
       <Tooltip content={disabledReason || (paused ? 'Roll out any pod template changes held while paused' : 'Hold pod template changes until the rollout is resumed')} delay={150}>
@@ -1200,10 +1255,11 @@ function DeploymentPauseButton({ paused, busy, disabledReason, disabledReasonId,
           disabled={busy || Boolean(disabledReason)}
           aria-busy={busy}
           aria-describedby={disabledReasonId}
+          aria-label={disabledReason && !disabledReasonId ? `Can't ${label.toLowerCase()}: ${disabledReason}` : undefined}
           className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Icon className={`w-3.5 h-3.5 ${busy ? 'animate-pulse' : ''}`} />
-          {paused ? 'Resume rollout' : 'Pause rollout'}
+          {label}
         </button>
       </Tooltip>
       <span className="sr-only" aria-live="polite">

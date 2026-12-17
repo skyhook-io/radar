@@ -96,6 +96,7 @@ const (
 	CategoryBackupStalled            Category = "backup_stalled"
 	CategoryRolloutStalled           Category = "rollout_stalled"
 	CategoryHPALimitedOrFailed       Category = "hpa_limited_or_failed"
+	CategoryPodResizeFailed          Category = "pod_resize_failed"
 	CategoryRBACForbidden            Category = "rbac_forbidden"
 	CategoryCertificateNotReady      Category = "certificate_not_ready"
 	CategoryCertificateRenewalFailed Category = "certificate_renewal_failed"
@@ -186,6 +187,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryBackupStalled:            GroupStorage,
 	CategoryRolloutStalled:           GroupScaling,
 	CategoryHPALimitedOrFailed:       GroupScaling,
+	CategoryPodResizeFailed:          GroupScaling,
 	CategoryRBACForbidden:            GroupSecurity,
 	CategoryCertificateNotReady:      GroupSecurity,
 	CategoryCertificateRenewalFailed: GroupSecurity,
@@ -435,8 +437,47 @@ type CreatedObjects struct {
 
 // ClusterContext is cluster-wide context attached to an issues response.
 // DNSConfig holds the CoreDNS rules and the DNS signals that make them relevant.
+// ActiveChaos lists active Chaos Mesh experiments targeting the queried scope.
 type ClusterContext struct {
-	DNSConfig *ClusterDNSContext `json:"dns_config,omitempty"`
+	DNSConfig   *ClusterDNSContext   `json:"dns_config,omitempty"`
+	ActiveChaos *ClusterChaosContext `json:"active_chaos,omitempty"`
+}
+
+// ClusterChaosContext lists active Chaos Mesh experiments targeting the
+// queried scope, including cross-namespace experiments the caller can read.
+type ClusterChaosContext struct {
+	Experiments []ChaosExperimentSummary `json:"experiments"`
+	Omitted     int                      `json:"omitted,omitempty"`
+	Hint        string                   `json:"hint,omitempty"`
+}
+
+// ChaosExperimentState reports the observed lifecycle state of a Chaos Mesh
+// experiment or Schedule relative to the queried scope.
+type ChaosExperimentState string
+
+const (
+	ChaosStateInjecting        ChaosExperimentState = "injecting"
+	ChaosStateRecovering       ChaosExperimentState = "recovering"
+	ChaosStateRecentlyInjected ChaosExperimentState = "recently_injected"
+	ChaosStateSelected         ChaosExperimentState = "selected"
+	ChaosStateScheduled        ChaosExperimentState = "scheduled"
+)
+
+// ChaosExperimentSummary describes one active Chaos Mesh experiment or
+// recurring Schedule targeting workloads in the queried scope.
+type ChaosExperimentSummary struct {
+	Ref          Ref                  `json:"ref"`
+	State        ChaosExperimentState `json:"state"`
+	ChaosKind    string               `json:"chaos_kind,omitempty"`
+	Action       string               `json:"action,omitempty"`
+	Mode         string               `json:"mode,omitempty"`
+	Schedule     string               `json:"schedule,omitempty"`
+	LastRun      string               `json:"last_run,omitempty"`
+	Namespaces   []string             `json:"namespaces,omitempty"`
+	Selector     string               `json:"selector,omitempty"`
+	Duration     string               `json:"duration,omitempty"`
+	InjectedPods int                  `json:"injected_pods,omitempty"`
+	ScheduledBy  *Ref                 `json:"scheduled_by,omitempty"`
 }
 
 // ClusterDNSContext is attached when DNS is already the subject: DNS failures

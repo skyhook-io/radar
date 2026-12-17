@@ -6,9 +6,10 @@ import { Section, PropertyList, Property, AlertBanner } from '../../ui/drawer-co
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { showApiError } from '../../ui/Toast'
 import { ReflectorSummary, ReflectorSection, isReflectorMirror, reflectorEditNotice } from './ReflectorSection'
-import type { SecretCertificateInfo, CertificateInfo, Relationships, ResourceRef } from '../../../types'
+import type { SecretCertificateInfo, CertificateInfo, Relationships, ResourceRef, SecretValuesWithheld } from '../../../types'
 import { formatDuration } from '../resource-utils'
 import { cleanResourceForYaml } from '../../../utils/yaml'
+import { hasMaskedSecretData, secretRevisionKey, useSecretReveal } from '../../shared/SecretReveal'
 import { copyText } from '../../../utils/clipboard'
 import { isFetchError } from '../../../types/fetch-error'
 
@@ -17,6 +18,8 @@ interface SecretRendererProps {
   relationships?: Relationships
   onNavigate?: (ref: ResourceRef) => void
   certificateInfo?: SecretCertificateInfo
+  /** Why the server sent the keys without their values. */
+  valuesWithheld?: SecretValuesWithheld
   resourceData?: any
   onSaveSecretValue?: (yaml: string) => Promise<void>
   isSaving?: boolean
@@ -30,8 +33,15 @@ function formatDate(dateStr: string): string {
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export function SecretRenderer({ data, relationships, onNavigate, certificateInfo, resourceData, onSaveSecretValue, isSaving }: SecretRendererProps) {
-  const [revealed, setRevealed] = useState<Set<string>>(new Set())
+export function SecretRenderer(props: SecretRendererProps) {
+  return <SecretDetails key={props.valuesWithheld ? "withheld" : secretRevisionKey(props.data)} {...props} />
+}
+
+function SecretDetails({ data, relationships, onNavigate, certificateInfo, valuesWithheld, resourceData, onSaveSecretValue, isSaving }: SecretRendererProps) {
+  const [revealed, setRevealed] = useState(new Map<string, string | null>())
+  const { load, busy, error } = useSecretReveal()
+  const masked = hasMaskedSecretData(data)
+  const [editData, setEditData] = useState<Record<string, string> | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(copyTimer.current), [])
@@ -43,16 +53,49 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
   const dataKeys = Object.keys(data.data || {})
   const isImmutable = data.immutable === true
 
-  function toggleReveal(key: string) {
-    setRevealed(prev => {
-      const next = new Set(prev)
-      if (next.has(key)) {
+  async function readKey(key: string, copyId?: string) {
+    if (!copyId && revealed.has(key)) {
+      setRevealed(prev => {
+        const next = new Map(prev)
         next.delete(key)
-      } else {
-        next.add(key)
+        return next
+      })
+      return
+    }
+    const visible = revealed.get(key)
+    if (copyId && typeof visible === 'string') {
+      await copyValue(copyId, visible)
+      return
+    }
+    if (masked && copyId && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      // Start writing during the click. Safari drops user activation across the fetch.
+      const content = load(data.metadata, { key }).then(values => {
+        if (!values) throw new Error('Reveal cancelled')
+        const text = decodeBase64(values[key])
+        if (text === null) {
+          showApiError('Cannot copy binary data', 'This key does not contain text.')
+          throw new Error('Binary data')
+        }
+        return new Blob([text], { type: 'text/plain' })
+      })
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': content })])
+        markCopied(copyId)
+      } catch {
+        // A denied clipboard write may reject before the reveal has finished.
+        if (await content.catch(() => null)) copyFailed()
       }
-      return next
-    })
+      return
+    }
+    const values = masked ? await load(data.metadata, { key }) : data.data
+    if (!values) return
+    const value = decodeBase64(values[key])
+    if (copyId) {
+      if (value === null) showApiError('Cannot copy binary data', 'This key does not contain text.')
+      else await copyValue(copyId, value)
+      return
+    }
+    setRevealed(prev => new Map(prev).set(key, value))
   }
 
   function decodeBase64(value: string): string | null {
@@ -64,16 +107,27 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
   }
 
   async function copyValue(copyId: string, decodedValue: string): Promise<void> {
-    if (!await copyText(decodedValue)) {
-      showApiError("Couldn't copy the value", 'The browser blocked clipboard access.')
-      return
-    }
+    if (await copyText(decodedValue)) markCopied(copyId)
+    else copyFailed()
+  }
+
+  function copyFailed() {
+    showApiError("Couldn't copy the value", "Reveal the value and click Copy again, or copy it manually.")
+  }
+
+  function markCopied(copyId: string) {
     setCopied(copyId)
     clearTimeout(copyTimer.current)
     copyTimer.current = setTimeout(() => setCopied(null), 2000)
   }
 
-  function startEdit(key: string, decoded: string) {
+  async function startEdit(key: string, decoded: string) {
+    // This editor submits the entire manifest. Never save null placeholders.
+    if (masked) {
+      const values = await load(data.metadata, { all: true })
+      if (!values) return
+      setEditData(values)
+    }
     setEditingKey(key)
     setEditValue(decoded)
     setSaveError(null)
@@ -81,15 +135,16 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
 
   function cancelEdit() {
     setEditingKey(null)
+    setEditData(null)
     setEditValue('')
     setShowSaveConfirm(false)
     setSaveError(null)
   }
 
   const handleSave = useCallback(async (key: string, newValue: string) => {
-    if (!onSaveSecretValue || !resourceData) return
+    if (!onSaveSecretValue || !resourceData || (masked && !editData)) return
     const cleaned = cleanResourceForYaml(resourceData)
-    if (!cleaned.data) cleaned.data = {}
+    if (editData) cleaned.data = { ...editData }
     // btoa is byte-only; round-trip through encodeURIComponent/unescape so non-ASCII secret values survive base64 encoding.
     cleaned.data[key] = btoa(unescape(encodeURIComponent(newValue)))
     const yaml = yamlStringify(cleaned, { lineWidth: 0, indent: 2 })
@@ -97,6 +152,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
     try {
       await onSaveSecretValue(yaml)
       setEditingKey(null)
+      setEditData(null)
       setEditValue('')
       setShowSaveConfirm(false)
     } catch (error) {
@@ -104,7 +160,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
       setShowSaveConfirm(false)
       setSaveError(secretSaveErrorMessage(error))
     }
-  }, [onSaveSecretValue, resourceData])
+  }, [onSaveSecretValue, resourceData, masked, editData])
 
   // Auto-resize textarea
   useEffect(() => {
@@ -131,20 +187,30 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
         </SecretCertificates>
       ) : reflectionSummary}
 
-      {dataKeys.length > 0 && (
+      {valuesWithheld ? (
+        <AlertBanner variant="warning" title="Values not shown" message={valuesWithheld.error} />
+      ) : dataKeys.length > 0 && (
         <div className="flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-500/30 rounded text-amber-400 text-sm">
           <AlertTriangle className="w-4 h-4 flex-shrink-0" />
           <span>
             Secret values are sensitive. Reveal carefully — anyone who can see your
-            screen will see the plaintext.
+            screen will see the plaintext.{masked && ' Access is logged. Editing loads all values.'}
           </span>
         </div>
       )}
 
       <Section title="Data" defaultExpanded contentClassName="">
-        <div className="space-y-2">
+        <div className="space-y-2 ph-no-capture">
+          {error && <div role="alert"><AlertBanner variant="error" title="Cannot reveal Secret" message={error} /></div>}
           {dataKeys.map((key) => {
-            const decoded = decodeBase64(data.data[key])
+            if (valuesWithheld) {
+              return (
+                <div key={key} className="card-inner">
+                  <span className="text-sm text-theme-text-primary truncate">{key}</span>
+                </div>
+              )
+            }
+            const decoded = revealed.has(key) ? revealed.get(key) : masked ? undefined : decodeBase64(data.data[key])
             const isBinary = decoded === null
             // A refresh can rotate the value while a clipboard write is pending.
             const copyId = JSON.stringify([data.metadata?.uid, data.metadata?.resourceVersion, key])
@@ -161,16 +227,19 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
                   <div className="flex items-center gap-1 shrink-0">
                     {revealed.has(key) && !isBinary && !isEditing && canEdit && (
                       <button
-                        onClick={() => startEdit(key, decoded)}
+                        disabled={busy}
+                        onClick={() => startEdit(key, decoded!)}
                         className="p-1 text-theme-text-tertiary hover:text-blue-400 transition-colors"
-                        title="Edit value"
+                        title={masked ? 'Load all values to edit this key' : 'Edit value'}
                       >
                         <Pencil className="w-3.5 h-3.5" />
+                        {masked && <span className="text-xs">Load all to edit</span>}
                       </button>
                     )}
                     {!isBinary && !isEditing && (
                       <button
-                        onClick={() => copyValue(copyId, decoded)}
+                        disabled={busy}
+                        onClick={() => readKey(key, copyId)}
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary transition-colors"
                         title={isCopied ? 'Copied' : 'Copy value'}
                         aria-label={isCopied ? `Copied value for ${key}` : `Copy value for ${key}`}
@@ -184,7 +253,8 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
                     )}
                     {!isEditing && (
                       <button
-                        onClick={() => toggleReveal(key)}
+                        disabled={busy}
+                        onClick={() => readKey(key)}
                         className="inline-flex items-center gap-1 text-xs text-theme-text-secondary hover:text-theme-text-primary px-1.5 py-0.5 rounded hover:bg-theme-elevated transition-colors"
                       >
                         {revealed.has(key) ? (
@@ -212,6 +282,7 @@ export function SecretRenderer({ data, relationships, onNavigate, certificateInf
                       style={{ minHeight: '60px' }}
                       disabled={isSaving}
                     />
+                    <p className="mt-1 text-xs text-theme-text-secondary">If this Secret changes in the cluster, Radar clears your unsaved edit.</p>
                     {saveError && (
                       <div role="alert" className="mt-2">
                         <AlertBanner variant="error" title="Not saved" message={saveError.reason} />

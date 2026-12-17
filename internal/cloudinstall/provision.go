@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -42,9 +43,11 @@ const (
 	// skyhook` serves) so the driver installs exactly what users get today.
 	chartRepo = "https://skyhook-io.github.io/helm-charts"
 	chartName = "radar"
-	// MinimumCloudChartVersion is the first chart that turns Cloud's forwarded
-	// identity into enforced Kubernetes impersonation RBAC.
-	MinimumCloudChartVersion = "1.5.4"
+	// MinimumCloudChartVersion is the oldest chart Radar Cloud installs or
+	// adopts. Charts before 1.16.0 turn rbac.helm, which Cloud installs set,
+	// into create, update, patch and delete on every resource for Radar's own
+	// ServiceAccount, exec included, even though Cloud runs Helm as each user.
+	MinimumCloudChartVersion = "1.16.0"
 
 	preflightCloudURL  = "wss://preflight.invalid/agent"
 	preflightClusterID = "preflight-cluster-id"
@@ -156,10 +159,21 @@ func adoptionSelfUpgradeOffReason(current helm.CloudUpgradeValuesSummary) string
 	switch {
 	case current.DisableSelfUpgrade:
 		return "disableSelfUpgrade: true"
+	case current.DisableSelfUpgradeFlag:
+		return "--disable-self-upgrade in extraArgs"
 	case current.SecretAccess == "none":
 		return "rbac.secretAccess: none"
+	case hasFalse(current.RBAC, "create"):
+		return "rbac.create: false"
+	case current.ImpersonationMode == "constrained":
+		return "auth.impersonation.mode: constrained"
 	}
 	return ""
+}
+
+func hasFalse(values map[string]bool, key string) bool {
+	value, ok := values[key]
+	return ok && !value
 }
 
 type ProvisionMode string
@@ -360,12 +374,77 @@ func (e *TokenSecretExistsError) Error() string {
 		e.Name, e.Namespace)
 }
 
+// adoptionRefusal says why a deployed release can't be connected to Radar
+// Cloud, or nil when it can.
+func adoptionRefusal(namespace, release string, current helm.CloudUpgradeValuesSummary, enableCloudFeatures bool) error {
+	if current.CloudEnabled || current.CloudTokenSet || current.CloudExistingSecret != "" {
+		return &ExistingReleaseIncompatibleError{
+			Namespace: namespace, Release: release,
+			Reason: "Cloud connection values are already configured; recover or disconnect the existing pairing instead of replacing it",
+		}
+	}
+	if current.AuthMode != "none" && current.AuthMode != "proxy" {
+		// Only a known mode is named: a value set with schema validation
+		// skipped can be anything, a misplaced credential included.
+		reason := "auth.mode must be none or proxy for Radar Cloud's sign-in"
+		if current.AuthMode == "oidc" {
+			reason = `auth.mode="oidc" is incompatible with Cloud proxy authentication`
+		}
+		return &ExistingReleaseIncompatibleError{Namespace: namespace, Release: release, Reason: reason}
+	}
+	// Cloud features set rbac.helm and rbac.portForward, which the chart
+	// refuses with these settings; the person chose the features, not those
+	// values, so the reason names the choice.
+	if enableCloudFeatures {
+		reason := ""
+		switch {
+		case current.DisableHelmWrite:
+			reason = "the release sets disableHelmWrite: true, and Cloud features turn on Helm installs through Radar. Connect without Cloud features"
+		case current.DisableHelmWriteFlag:
+			reason = "the release passes --disable-helm-write in extraArgs, and Cloud features turn on Helm installs through Radar. Connect without Cloud features"
+		case current.ImpersonationMode == "constrained":
+			reason = "the release sets auth.impersonation.mode: constrained, which doesn't allow the port-forward Cloud features turn on. Connect without Cloud features"
+		}
+		if reason != "" {
+			return &ExistingReleaseIncompatibleError{Namespace: namespace, Release: release, Reason: reason}
+		}
+	}
+	return nil
+}
+
+// chartValidationError matches the error Helm returns when the chart's own
+// checks refuse the values; the message after it is written for the person
+// adopting the release and never repeats a credential.
+var chartValidationError = regexp.MustCompile(`(?s)execution error at \([^()]*/templates/validate\.yaml:[0-9:]+\): (.+)`)
+
+// chartRefusal returns the chart's own explanation when it refused the
+// release's values, such as an extraArgs flag that would override the
+// connection Radar Cloud sets up.
+func chartRefusal(err error) (string, bool) {
+	m := chartValidationError.FindStringSubmatch(err.Error())
+	if m == nil {
+		return "", false
+	}
+	return strings.TrimSpace(m[1]), true
+}
+
+// releasePreparer is the part of *helm.Client that Prepare uses.
+type releasePreparer interface {
+	CloudReleaseValues(namespace, name string) (helm.CloudUpgradeValuesSummary, error)
+	PrepareCloudUpgrade(ctx context.Context, req *helm.InstallRequest, minimumStableVersion string) (*helm.PreparedUpgrade, error)
+	PrepareFreshInstall(ctx context.Context, req *helm.InstallRequest, minimumStableVersion string) (*helm.PreparedInstall, error)
+}
+
 // Prepare performs all chart/release/Secret checks that can run before Hub
 // enrollment. It has no Kubernetes write side effects.
 func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg PrepareConfig) (*PreparedProvision, error) {
 	if hc == nil || kc == nil {
 		return nil, fmt.Errorf("prepare cloud install: nil helm or kubernetes client")
 	}
+	return prepare(ctx, hc, kc, cfg)
+}
+
+func prepare(ctx context.Context, hc releasePreparer, kc kubernetes.Interface, cfg PrepareConfig) (*PreparedProvision, error) {
 	namespace := cfg.namespace()
 	if err := CheckTokenSecretAvailable(ctx, kc, namespace); err != nil {
 		return nil, err
@@ -373,10 +452,20 @@ func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg 
 	disableSelfUpgrade := cfg.DisableSelfUpgrade != nil && *cfg.DisableSelfUpgrade
 	values := cloudInstallValues(preflightCloudURL, preflightClusterID, disableSelfUpgrade)
 	if cfg.AdoptExisting {
+		// Read the release before rendering the new chart with cloud.enabled:
+		// the chart refuses some releases (auth.mode=oidc, for one), and the
+		// reason belongs in an ExistingReleaseIncompatibleError, not a template
+		// error.
+		current, err := hc.CloudReleaseValues(namespace, cfg.releaseName())
+		if err != nil {
+			return nil, err
+		}
+		if err := adoptionRefusal(namespace, cfg.releaseName(), current, cfg.EnableCloudFeatures); err != nil {
+			return nil, err
+		}
 		var offReason string
-		var err error
 		disableSelfUpgrade, offReason, err = adoptionSelfUpgrade(cfg.DisableSelfUpgrade, func() (helm.CloudUpgradeValuesSummary, error) {
-			return hc.CloudReleaseValues(namespace, cfg.releaseName())
+			return current, nil
 		})
 		if err != nil {
 			return nil, err
@@ -388,19 +477,22 @@ func Prepare(ctx context.Context, hc *helm.Client, kc kubernetes.Interface, cfg 
 			Values: values,
 		}, MinimumCloudChartVersion)
 		if err != nil {
+			if reason, ok := chartRefusal(err); ok {
+				return nil, &ExistingReleaseIncompatibleError{Namespace: namespace, Release: cfg.releaseName(), Reason: reason}
+			}
 			return nil, err
 		}
-		current := prepared.CurrentValues()
-		if current.CloudEnabled || current.CloudTokenSet || current.CloudExistingSecret != "" {
-			return nil, &ExistingReleaseIncompatibleError{
-				Namespace: namespace, Release: cfg.releaseName(),
-				Reason: "Cloud connection values are already configured; recover or disconnect the existing pairing instead of replacing it",
-			}
+		// PrepareCloudUpgrade read the release again and pinned that revision,
+		// which is the one the upgrade replaces. Check it too, in case the
+		// release changed between the two reads.
+		pinned := prepared.CurrentValues()
+		if err := adoptionRefusal(namespace, cfg.releaseName(), pinned, cfg.EnableCloudFeatures); err != nil {
+			return nil, err
 		}
-		if current.AuthMode != "none" && current.AuthMode != "proxy" {
+		if cfg.DisableSelfUpgrade == nil && adoptionSelfUpgradeOffReason(pinned) != offReason {
 			return nil, &ExistingReleaseIncompatibleError{
 				Namespace: namespace, Release: cfg.releaseName(),
-				Reason: fmt.Sprintf("auth.mode=%q is incompatible with Cloud proxy authentication", current.AuthMode),
+				Reason: "the release changed while it was being prepared; try again",
 			}
 		}
 		return &PreparedProvision{

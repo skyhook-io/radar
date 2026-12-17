@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -40,6 +42,9 @@ func handleCurlService(ctx context.Context, _ *mcp.CallToolRequest, in curlServi
 	audit := auth.AuditActionDetails{Action: "curl_service", Kind: "Service", Namespace: in.Namespace, Name: in.Name, Source: "mcp", Outcome: "failed"}
 	defer func() { auth.AuditLogAction(r, audit) }()
 	result, err := servicehttp.DoForMCP(ctx, servicehttp.Request{Namespace: in.Namespace, Name: in.Name, Port: in.Port, Scheme: in.Scheme, Path: in.Path})
+	if failure := (*servicehttp.Error)(nil); errors.As(err, &failure) && failure.Code != "" {
+		return nil, nil, fmt.Errorf("%s (error_code: %s)", failure.Message, failure.Code)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

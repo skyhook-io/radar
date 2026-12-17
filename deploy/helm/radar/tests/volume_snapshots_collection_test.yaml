@@ -1,8 +1,11 @@
 suite: CSI VolumeSnapshot collection reads the three snapshot kinds and the group snapshot kinds
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants read access to snapshots, contents and classes by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -17,6 +20,8 @@ tests:
             resources: ["volumegroupsnapshots", "volumegroupsnapshotcontents", "volumegroupsnapshotclasses"]
             verbs: ["get", "list", "watch"]
   - it: removes the grant when disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.volumeSnapshots: false
     asserts:

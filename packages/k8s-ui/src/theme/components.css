@@ -373,3 +373,14 @@
     animation: none;
   }
 }
+
+/* React Flow's own stylesheet loads with the graph chunk, after the app's
+   rules, so its white control buttons win over plain overrides; its variables
+   are read whatever the order. */
+.react-flow {
+  --xy-controls-button-background-color: var(--bg-raised);
+  --xy-controls-button-background-color-hover: var(--bg-elevated);
+  --xy-controls-button-color: var(--text-tertiary);
+  --xy-controls-button-color-hover: var(--text-primary);
+  --xy-controls-button-border-color: var(--border-default);
+}

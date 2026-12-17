@@ -1,19 +1,33 @@
-{{- /* Every sentence here is taken from the Radar docs (docs/*.md, radarhq.io/docs)
-       and the ingress/HTTPRoute commands from Helm's `helm create` NOTES.txt
+{{- /* Every sentence here is taken from the Radar docs (docs/*.md, radarhq.io/docs,
+       and the chart README's "What each access setting grants") and the
+       ingress/HTTPRoute commands from Helm's `helm create` NOTES.txt
        scaffold. Keep it that way: don't add claims the docs don't make.
        Never print a value that can hold a credential. cloud.url is named, not
        printed, because a URL can carry userinfo or a token in its query. */ -}}
+{{- $mode := .Values.auth.mode -}}
+{{- $signIn := or .Values.cloud.enabled (ne $mode "none") -}}
+{{- $userToken := include "radar.userTokenMode" . | eq "true" -}}
+{{- $restricted := include "radar.secretAccessRestricted" . | eq "true" -}}
+{{- $where := ternary "in the namespaces in rbac.namespaces" "in every namespace" (not (empty .Values.rbac.namespaces)) -}}
 {{- if .Values.rbacOnly }}
 Installed only Radar's RBAC in this cluster (rbacOnly=true): no Radar pod runs here.
+{{- if and .Values.cloud.enabled (eq (toString (dig "defaultRbac" "create" nil .Values.cloud)) "true") }}
 Radar Cloud people get their access in this cluster from these bindings when a Radar
 in another cluster reads this one through a kubeconfig.
+{{- else if .Values.cloud.enabled }}
+With cloud.defaultRbac.create=false this chart binds nothing for Radar Cloud people:
+when a Radar in another cluster reads this one through a kubeconfig, their access
+here comes from bindings you create.
+{{- else }}
+A Radar in another cluster uses this ServiceAccount's access when it reads this one
+through a kubeconfig.
+{{- end }}
 {{- else }}
 {{- $fullName := include "radar.fullname" . -}}
 {{- $ns := .Release.Namespace -}}
 {{- $port := .Values.service.port -}}
 {{- $basePath := include "radar.basePath" . -}}
 {{- $authDocs := "https://radarhq.io/docs/configuration/authentication" -}}
-{{- $mode := .Values.auth.mode -}}
 {{- $routed := or .Values.ingress.enabled .Values.httpRoute.enabled -}}
 {{- $proxyAuth := printf "Authentication: proxy (auth.mode=proxy). Users authenticate through the proxy,\nwhich forwards their identity to Radar via HTTP headers. The auth proxy should\nbe the only path to Radar.\nSetup: %s" $authDocs -}}
 {{- if include "radar.cloudEnrollmentMode" . | eq "true" }}
@@ -93,11 +107,129 @@ other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
 {{- end }}
-{{- if and .Values.rbac.create (or .Values.cloud.enabled (ne $mode "none")) (include "radar.secretAccessRestricted" . | eq "false") }}
+{{- if include "radar.constrainedImpersonation" . | eq "true" }}
 
-Radar's ServiceAccount can read Secrets in {{ if .Values.rbac.namespaces }}the namespaces in rbac.namespaces{{ else }}every namespace{{ end }}.
+Constrained impersonation. Radar may read as each person, and also:
+{{- range $name, $grant := .Values.auth.impersonation.grants | default dict }}
+  {{ $name }}: {{ join ", " $grant.allow }} {{ if $grant.namespaces }}in {{ join ", " $grant.namespaces }}{{ else }}cluster-wide{{ end }}
+{{- else }}
+  nothing else (no grants).
+{{- end }}
+Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
+{{- end }}
+{{- end }}
+{{- if not .Values.rbac.create }}
+
+rbac.create=false: this chart created no roles or bindings.
+{{- if dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict) }} Radar reads another
+cluster, so that cluster decides what Radar and{{ if .Values.cloud.enabled }} Radar Cloud{{ end }} people can do there:
+the kubeconfig's identity for Radar, and the bindings there, such as an
+rbacOnly install's, for people.
+{{- else }} Radar has only the
+access you grant its ServiceAccount{{ if .Values.cloud.enabled }}, and Radar Cloud people only what you bind
+to their groups{{ end }}.
+{{- end }}
+{{- else }}
+{{- if and (include "radar.helmEnabled" . | eq "true") (not $signIn) }}
+
+Warning: rbac.helm=true without authentication gives Radar's ServiceAccount
+{{- if empty .Values.rbac.namespaces }}
+create, update, patch and delete on every resource type in every namespace,
+cluster-scoped ones included, and Secret read. Anyone who can reach Radar can
+use it.
+{{- else }}
+create, update, patch and delete on every resource type {{ $where }},
+and Secret read. Anyone who can reach Radar can use it.
+{{- end }}
+{{- else if include "radar.helmEnabled" . | eq "true" }}
+{{- $helmRole := printf "%s-helm" (include "radar.fullname" .) }}
+
+rbac.helm=true publishes the {{ $helmRole }} and {{ $helmRole }}-admin roles, which let
+people install, upgrade, roll back and uninstall Helm releases as themselves
+through Radar.
+{{- if and .Values.cloud.enabled (eq (toString (dig "defaultRbac" "create" nil .Values.cloud)) "true") }}
+Radar Cloud binds {{ $helmRole }} to owners and members, and {{ $helmRole }}-admin to
+owners, except where cloud.defaultRbac.helm or a tier switch turns one off.
+{{- else }}
+Bind them to the people who need them.
+{{- end }}
+{{- end }}
+{{- if and $signIn (not $restricted) }}
+
+Radar's ServiceAccount can read Secrets {{ $where }}.
 Each person still sees only the Secrets their own RBAC allows. To remove this
 access, set rbac.secretAccess=none, or manual to grant it yourself in the
 namespaces you choose.
+{{- end }}
+{{- $system := include "radar.cloudSystemRbac" . | eq "true" }}
+{{- $ai := include "radar.cloudAiRbac" . | eq "true" }}
+{{- if or $system $ai }}
+
+Radar Cloud's background identities can read {{ ternary "only in the namespaces listed in rbac.namespaces" "across the cluster" (not (empty .Values.rbac.namespaces)) }}:
+{{- if $system }}
+  radar:system, for alerts and the timeline{{ if not $restricted }}, Secrets included{{ end }}. Turn it off with cloud.systemRbac=false.
+{{- end }}
+{{- if $ai }}
+  radar:ai:reader, for automatic Diagnose. Turn it off with cloud.aiRbac=false.
+{{- end }}
+{{- end }}
+{{- $review := list }}
+{{- if and $signIn .Values.rbac.secrets }}
+{{- $review = append $review "rbac.secrets=true does nothing with authentication or Radar Cloud: rbac.secretAccess decides Radar's own Secret read." }}
+{{- end }}
+{{- if .Values.rbac.podExec }}
+{{- if .Values.disableExec }}
+{{- $review = append $review "rbac.podExec=true does nothing: disableExec=true wins." }}
+{{- else if $userToken }}
+{{- $review = append $review "rbac.podExec=true does nothing in user-token mode." }}
+{{- else if $signIn }}
+{{- $review = append $review "rbac.podExec=true grants Radar's ServiceAccount exec, which Radar doesn't use with authentication or Radar Cloud: shells run as each person." }}
+{{- end }}
+{{- end }}
+{{- if and .Values.rbac.traffic (eq (toString .Values.rbac.secretAccess) "manual") }}
+{{- $review = append $review "rbac.traffic=true does nothing under rbac.secretAccess=manual: the chart grants no Secret read there, so Hubble and Calico Goldmane traffic need the hubble-relay-client-certs and whisker-backend-key-pair Secrets granted another way. Set rbac.traffic=false to drop this note." }}
+{{- else if and .Values.rbac.traffic (eq (toString .Values.rbac.secretAccess) "none") }}
+{{- $review = append $review "rbac.traffic=true does nothing under rbac.secretAccess=none: Radar reads no Secrets in that mode, so Hubble and Calico Goldmane traffic that needs their TLS certificates stays off. Use rbac.secretAccess=manual and grant those two Secrets to turn it on, or set rbac.traffic=false to drop this note." }}
+{{- end }}
+{{- if and .Values.rbac.portForward $userToken }}
+{{- $review = append $review "rbac.portForward=true does nothing in user-token mode, until the release switches to impersonate." }}
+{{- end }}
+{{- if $signIn }}
+{{- range $key := list "viewRBAC" "viewWebhooks" "viewAdmissionPolicies" }}
+{{- if eq (toString (index $.Values.rbac $key)) "true" }}
+{{- $review = append $review (printf "rbac.%s=true does nothing with authentication or Radar Cloud, where each person reads these with their own access." $key) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.rbac.viewNodeRuntime (not .Values.rbac.namespaces) }}
+{{- $review = append $review "rbac.viewNodeRuntime=true grants Radar's ServiceAccount nodes/proxy, which Radar doesn't read through with authentication or Radar Cloud: each person needs it on their own identity." }}
+{{- end }}
+{{- end }}
+{{- if and .Values.rbac.viewNodeRuntime .Values.rbac.namespaces }}
+{{- $review = append $review "rbac.viewNodeRuntime=true does nothing with rbac.namespaces: nodes/proxy is cluster-scoped, and the grant is bound only in the listed namespaces." }}
+{{- end }}
+{{- if and .Values.rbac.selfUpgrade .Values.cloud.enabled (not .Values.rbacOnly) (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict))) }}
+{{- $without := "" }}
+{{- if eq (toString .Values.rbac.secretAccess) "manual" }}
+{{- $without = "rbac.secretAccess=manual" }}
+{{- else if .Values.rbac.namespaces }}
+{{- $without = "rbac.namespaces" }}
+{{- end }}
+{{- if $without }}
+{{- $review = append $review (printf "rbac.selfUpgrade=true with %s also needs list on Secrets in Radar's own namespace, which the chart doesn't grant there. Grant it yourself to keep upgrades from Radar Cloud." $without) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.rbac.selfUpgrade .Values.rbacOnly }}
+{{- $review = append $review "rbac.selfUpgrade=true does nothing in an rbacOnly install: no Radar runs here to upgrade." }}
+{{- else if and .Values.rbac.selfUpgrade (not .Values.cloud.enabled) }}
+{{- $review = append $review "rbac.selfUpgrade=true grants a Role that only upgrades from Radar Cloud use." }}
+{{- else if and .Values.rbac.selfUpgrade (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict)) }}
+{{- $review = append $review "rbac.selfUpgrade=true grants a Role Radar doesn't use while it reads another cluster: Radar turns upgrades from Radar Cloud off there." }}
+{{- end }}
+{{- with $review }}
+
+Access settings to review:
+{{- range . }}
+  - {{ . }}
+{{- end }}
 {{- end }}
 {{- end }}

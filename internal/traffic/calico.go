@@ -314,7 +314,7 @@ func whiskerReadError(err error, kind, namespace, name string) error {
 	case apierrors.IsNotFound(err):
 		return fmt.Errorf("%w, so %s %s/%s is missing. Turn on Whisker: the steps are below", errWhiskerMissing, kind, namespace, name)
 	case apierrors.IsForbidden(err):
-		return fmt.Errorf("Radar can't read %s %s/%s, which it needs to connect to Calico Goldmane. Give Radar get access to it (in the Helm chart, keep rbac.traffic on).", kind, namespace, name)
+		return fmt.Errorf("Radar can't read %s %s/%s, which it needs to connect to Calico Goldmane. Give Radar get access to it (in the Helm chart, keep rbac.traffic on; under rbac.secretAccess=manual, grant it outside the chart).", kind, namespace, name)
 	}
 	return fmt.Errorf("reading %s %s/%s: %v", kind, namespace, name, err)
 }
@@ -398,7 +398,7 @@ func calicoConnectError(directErr, forwardErr error) string {
 
 // dialLocked opens a gRPC connection and keeps it only if Goldmane answers.
 func (c *CalicoSource) dialLocked(ctx context.Context, addr string, creds credentials.TransportCredentials) error {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	conn, err := dialRelay(addr, creds)
 	if err != nil {
 		return err
 	}

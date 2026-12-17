@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -575,18 +575,6 @@ func TestValidateNamespaceFanout(t *testing.T) {
 	}
 }
 
-type startupCloseStore struct {
-	timeline.EventStore
-	release <-chan struct{}
-	closed  chan<- struct{}
-}
-
-func (s startupCloseStore) Close() error {
-	<-s.release
-	defer close(s.closed)
-	return s.EventStore.Close()
-}
-
 func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
 	for _, scenario := range []string{"access", "subsystems", "admission"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -609,17 +597,7 @@ func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
 			})
 			t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
 			binding := make(chan *timeline.StoreBinding, 1)
-			release, closed := make(chan struct{}), make(chan struct{})
-			releaseClose := sync.OnceFunc(func() { close(release) })
-			defer releaseClose()
 			k8s.RegisterTimelineInit(func(b *timeline.StoreBinding) error {
-				if scenario == "access" {
-					if err := b.InitStore(timeline.DefaultStoreConfig()); err != nil {
-						t.Error(err)
-					} else {
-						timeline.SetStoreForTest(startupCloseStore{b.Store(), release, closed})
-					}
-				}
 				binding <- b
 				if scenario == "subsystems" {
 					return errors.New("cannot initialize timeline")
@@ -631,12 +609,6 @@ func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
 			t.Cleanup(func() { clusterConnectionProbe = previousProbe })
 			clusterConnectionProbe = func(ctx context.Context) error {
 				if scenario == "access" {
-					select {
-					case b := <-binding:
-						binding <- b
-					case <-ctx.Done():
-						return ctx.Err()
-					}
 					return errors.New("connection refused")
 				}
 				return nil
@@ -656,16 +628,18 @@ func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
 				t.Fatal("startup waited for the failed candidate's timeline to close")
 			}
 			if scenario == "access" {
-				releaseClose()
 				select {
-				case <-closed:
-				case <-time.After(5 * time.Second):
-					t.Fatal("access failure did not close the startup timeline")
+				case <-binding:
+					t.Fatal("access failure initialized the startup timeline")
+				default:
 				}
 			}
 			if k8s.Current() != build || !build.PortForwards().Closed() || build.ID() != "" ||
-				!(<-binding).Retired() || k8s.ServingConnectionID() != "" {
+				k8s.ServingConnectionID() != "" {
 				t.Fatal("startup failure left the candidate open or lost its identity")
+			}
+			if scenario != "access" && !(<-binding).Retired() {
+				t.Fatal("startup failure left the timeline binding open")
 			}
 			if promoted, syncing := build.SnapshotCaches(); promoted != nil || syncing != nil {
 				t.Fatal("startup failure left a cache attached")
@@ -683,5 +657,95 @@ func TestInitializeClusterClosesFailedCandidate(t *testing.T) {
 				t.Fatalf("startup failure status = %+v", status)
 			}
 		})
+	}
+}
+
+func stubBootProbes(t *testing.T, probeErr error, initErr error) (probes, inits *int, order *[]string) {
+	t.Helper()
+	k8s.ResetTestState()
+	t.Cleanup(k8s.ResetTestState)
+	previousProbe, previousInit := clusterConnectionProbe, initSubsystems
+	t.Cleanup(func() { clusterConnectionProbe, initSubsystems = previousProbe, previousInit })
+	probes, inits, order = new(int), new(int), &[]string{}
+	clusterConnectionProbe = func(context.Context) error {
+		*probes++
+		*order = append(*order, "version")
+		return probeErr
+	}
+	initSubsystems = func(*k8s.Connection, context.Context, func(string)) error {
+		*inits++
+		*order = append(*order, "subsystems")
+		return initErr
+	}
+	return probes, inits, order
+}
+
+func TestInitializeClusterSkipsSubsystemsWhenVersionCheckFails(t *testing.T) {
+	_, inits, _ := stubBootProbes(t, errors.New("getting credentials: exec: executable kubelogin failed with exit code 1"), nil)
+
+	InitializeCluster()
+
+	if *inits != 0 {
+		t.Fatalf("subsystem init ran %d times after a failed version check, want 0", *inits)
+	}
+	if status := k8s.GetConnectionStatus(); status.State != k8s.StateDisconnected || status.ErrorType != "auth" {
+		t.Fatalf("status = %+v, want disconnected with auth error", status)
+	}
+}
+
+func TestInitializeClusterStartsSubsystemsAfterVersionCheckPasses(t *testing.T) {
+	_, _, order := stubBootProbes(t, nil, errors.New("stop after init"))
+
+	InitializeCluster()
+
+	if strings.Join(*order, ",") != "version,subsystems" {
+		t.Fatalf("boot order = %v, want version check then subsystem init", *order)
+	}
+}
+
+func bootWithHungPlugin(t *testing.T, endpoint string) {
+	t.Helper()
+	stubBootProbes(t, fmt.Errorf("auth plugin timeout: %w", context.DeadlineExceeded), nil)
+	prevExec := k8s.SetTestContextUsesExec(true)
+	prevConfig := k8s.SetTestConfig(&rest.Config{Host: endpoint, TLSClientConfig: rest.TLSClientConfig{Insecure: true}})
+	t.Cleanup(func() {
+		k8s.SetTestContextUsesExec(prevExec)
+		k8s.SetTestConfig(prevConfig)
+	})
+	InitializeCluster()
+}
+
+func TestInitializeClusterHandsAHungPluginToServerRecovery(t *testing.T) {
+	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(endpoint.Close)
+
+	bootWithHungPlugin(t, endpoint.URL)
+
+	if status := k8s.GetConnectionStatus(); status.ErrorType != "auth-plugin-stuck" {
+		t.Fatalf("errorType = %q, want auth-plugin-stuck", status.ErrorType)
+	}
+	if !k8s.RuntimeAuthRecoveryOwed() {
+		t.Fatal("the server's reconnect loop does not own a hung plugin; the page would retry it itself")
+	}
+}
+
+func TestInitializeClusterKeepsTimeoutWhenEndpointDoesNotAnswer(t *testing.T) {
+	// Accepts connections and never answers, like a network with no route
+	// before the VPN is up.
+	blackhole, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = blackhole.Close() })
+
+	bootWithHungPlugin(t, "https://"+blackhole.Addr().String())
+
+	if status := k8s.GetConnectionStatus(); status.ErrorType != "timeout" {
+		t.Fatalf("errorType = %q, want timeout", status.ErrorType)
+	}
+	if k8s.RuntimeAuthRecoveryOwed() {
+		t.Fatal("an unreachable endpoint was handed to the sign-in recovery loop")
 	}
 }

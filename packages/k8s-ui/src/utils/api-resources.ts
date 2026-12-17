@@ -285,6 +285,7 @@ export function formatGroupName(group: string): string {
     'agents.x-k8s.io': 'Agents',
     'extensions.agents.x-k8s.io': 'Agents',
     'api.kagent.dev': 'Agents',
+    'kagent.dev': 'Agents',
     'batch.volcano.sh': 'Volcano',
     'scheduling.volcano.sh': 'Volcano',
     'flow.volcano.sh': 'Volcano',

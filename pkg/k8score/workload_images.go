@@ -581,6 +581,9 @@ func classifyWorkloadUpdateBehavior(normalizedKind string, root *unstructured.Un
 		if strategy == "OnDelete" {
 			return WorkloadUpdateBehavior{Type: "onDelete"}
 		}
+		if strategy == "Recreate" {
+			return WorkloadUpdateBehavior{Type: "recreate"}
+		}
 		partition, found, _ := unstructured.NestedInt64(root.Object, "spec", "updateStrategy", "rollingUpdate", "partition")
 		if found && partition > 0 {
 			return WorkloadUpdateBehavior{Type: "partitioned", Partition: &partition}
