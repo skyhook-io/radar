@@ -54,10 +54,21 @@ type traefikRouteRow struct {
 	Middlewares []traefikRefFact     `json:"middlewares"`
 	Services    []traefikBackendFact `json:"services"`
 	TLS         traefikTLSFact       `json:"tls"`
-	Problems    []string             `json:"problems"`
+	// GatewayRoutes: Gateway API routes the caller can read that name one
+	// of the rule's hosts, exactly or under a wildcard.
+	GatewayRoutes []traefikGatewayRouteRef `json:"gatewayRoutes,omitempty"`
+	Problems      []string                 `json:"problems"`
 	// serviceMiddlewares: Middlewares the rule names on a backend, so the
 	// Middleware drawer keeps a rule that uses one only there.
 	serviceMiddlewares [][2]string
+}
+
+type traefikGatewayRouteRef struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Hostname is the route's hostname that matched, as written.
+	Hostname string `json:"hostname"`
 }
 
 // traefikRefFact: Exists is nil when Radar can't tell, never false for
@@ -123,6 +134,9 @@ type traefikRoutesInput struct {
 	Now                   time.Time
 	// Limit caps the full rows; 0 is no cap.
 	Limit int
+	// GatewayRoutes: HTTPRoutes and GRPCRoutes the caller can read, for
+	// gateway_route_host.
+	GatewayRoutes []*unstructured.Unstructured
 }
 
 // buildTraefikRoutes composes one row per rule of the selected IngressRoutes
@@ -209,6 +223,7 @@ func buildTraefikRoutes(in traefikRoutesInput) (rows []traefikRouteRow, uses []t
 	for _, i := range full {
 		rows = append(rows, all[i])
 	}
+	markGatewayRouteHosts(rows, in.GatewayRoutes)
 	for key, refs := range users {
 		uses = append(uses, traefikMiddlewareUse{Namespace: key[0], Name: key[1], UsedBy: len(refs)})
 	}
@@ -451,10 +466,57 @@ func markDuplicateHosts(rows []traefikRouteRow) {
 	}
 }
 
+// markGatewayRouteHosts lists, per rule, the Gateway API routes that name one
+// of its Host() values: the same name, or a wildcard hostname covering it.
+// It's a migration hint, not a conflict verdict: whether both reach the same
+// Traefik entry point depends on the Gateway listener and the static
+// configuration, which Radar doesn't join here. HostRegexp values and routes
+// without hostnames (they take the listener's) aren't compared.
+func markGatewayRouteHosts(rows []traefikRouteRow, routes []*unstructured.Unstructured) {
+	if len(routes) == 0 {
+		return
+	}
+	for i := range rows {
+		r := &rows[i]
+		hosts := traefik.RuleExactHosts(r.Match)
+		if len(hosts) == 0 {
+			continue
+		}
+		for _, route := range routes {
+			names, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
+			for _, name := range names {
+				if !slices.ContainsFunc(hosts, func(h string) bool { return gatewayHostnameMatches(name, h) }) {
+					continue
+				}
+				r.GatewayRoutes = append(r.GatewayRoutes, traefikGatewayRouteRef{Kind: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName(), Hostname: name})
+				break
+			}
+		}
+		if len(r.GatewayRoutes) > 0 && !slices.Contains(r.Problems, "gateway_route_host") {
+			r.Problems = append(r.Problems, "gateway_route_host")
+		}
+	}
+}
+
+// gatewayHostnameMatches: a Gateway API hostname's "*." prefix matches one or
+// more leading labels.
+func gatewayHostnameMatches(hostname, host string) bool {
+	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
+	host = strings.TrimSuffix(host, ".")
+	if suffix, ok := strings.CutPrefix(hostname, "*"); ok {
+		return strings.HasPrefix(suffix, ".") && strings.HasSuffix(host, suffix) && len(host) > len(suffix)
+	}
+	return hostname == host
+}
+
 var (
-	traefikRouteGroups      = []string{"traefik.io", "traefik.containo.us"}
-	traefikIngressRouteKind = integration.WorkspaceKind{Key: "ingressroutes", Group: "traefik.io", Kind: "IngressRoute", Resource: "ingressroutes"}
-	traefikMiddlewareKind   = integration.WorkspaceKind{Key: "middlewares", Group: "traefik.io", Kind: "Middleware", Resource: "middlewares"}
+	traefikRouteGroups       = []string{"traefik.io", "traefik.containo.us"}
+	traefikIngressRouteKind  = integration.WorkspaceKind{Key: "ingressroutes", Group: "traefik.io", Kind: "IngressRoute", Resource: "ingressroutes"}
+	traefikMiddlewareKind    = integration.WorkspaceKind{Key: "middlewares", Group: "traefik.io", Kind: "Middleware", Resource: "middlewares"}
+	traefikGatewayRouteKinds = []integration.WorkspaceKind{
+		{Key: "httproutes", Group: "gateway.networking.k8s.io", Kind: "HTTPRoute", Resource: "httproutes"},
+		{Key: "grpcroutes", Group: "gateway.networking.k8s.io", Kind: "GRPCRoute", Resource: "grpcroutes"},
+	}
 )
 
 // traefikRouteRowLimit caps the list; traefikMiddlewareRouteLimit caps the
@@ -541,6 +603,15 @@ func (s *Server) handleTraefikRoutes(w http.ResponseWriter, r *http.Request) {
 	resp.Coverage["middlewares"] = mwAccess.Coverage()
 	resp.Coverage["services"] = svcAccess.Coverage()
 	resp.Coverage["secrets"] = traefikSecretsCoverage(s.secretReadableNamespaces(r, namespaces), namespaces)
+	// The Middleware drawer lists users only; it never shows gateway_route_host.
+	var gatewayRoutes []*unstructured.Unstructured
+	if middleware == "" {
+		for _, k := range traefikGatewayRouteKinds {
+			acc, list := s.readWorkspaceKind(scoped, cache, k, namespaces, []string{k.Group}, budget)
+			resp.Coverage[k.Key] = acc.Coverage()
+			gatewayRoutes = append(gatewayRoutes, list...)
+		}
+	}
 
 	assessor := k8s.NewTraefikRouteAssessor(cache, conn.DynamicResourceCache(), discovery)
 	certMemo := map[[2]string]traefikCertAnswer{}
@@ -582,7 +653,8 @@ func (s *Server) handleTraefikRoutes(w http.ResponseWriter, r *http.Request) {
 			}
 			return a.state, a.notAfter
 		},
-		Now: time.Now(),
+		Now:           time.Now(),
+		GatewayRoutes: gatewayRoutes,
 	}
 	mwTruncated := false
 	switch {

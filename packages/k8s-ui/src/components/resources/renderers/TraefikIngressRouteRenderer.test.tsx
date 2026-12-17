@@ -120,3 +120,12 @@ it('flags a backend port the Service does not expose', () => {
   expect(html).toContain('no port 8080 on this Service')
   expect(render([facts()])).not.toContain('no port')
 })
+
+it('names the Gateway API routes that share a host, and a duplicate IngressRoute rule', () => {
+  const html = render([facts({ gatewayRoutes: [{ kind: 'HTTPRoute', namespace: 'edge', name: 'wild', hostname: '*.example.com' }], problems: ['gateway_route_host', 'duplicate_host'] })])
+  expect(html).toContain('Host also routed by')
+  expect(html).toContain('HTTPRoute edge/wild')
+  expect(html).toContain('(*.example.com)')
+  expect(html).toContain('Another IngressRoute has the same rule on an overlapping entry point')
+  expect(render([facts()])).not.toContain('Host also routed by')
+})

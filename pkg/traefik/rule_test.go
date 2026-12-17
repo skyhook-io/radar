@@ -41,3 +41,13 @@ func TestNormalizeMatch(t *testing.T) {
 		t.Errorf("arguments of one Host call should be sorted: %q vs %q", a, b)
 	}
 }
+
+func TestRuleExactHostsSkipsRegexps(t *testing.T) {
+	got := RuleExactHosts("Host(`A.example.com`) || HostRegexp(`^.+\\.example\\.com$`)")
+	if !reflect.DeepEqual(got, []string{"a.example.com"}) {
+		t.Errorf("RuleExactHosts = %#v", got)
+	}
+	if got := RuleExactHosts("HostRegexp(`^x$`)"); got != nil {
+		t.Errorf("only a regexp: %#v", got)
+	}
+}

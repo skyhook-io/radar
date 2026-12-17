@@ -12,7 +12,13 @@ import (
 // verbatim, de-duplicated, in order. It reads only those calls, not the full
 // rule grammar, and returns nil when one is malformed or none is present, so
 // a caller shows the raw rule instead. HostSNI is TCP and isn't read.
-func RuleHosts(match string) []string {
+func RuleHosts(match string) []string { return ruleHosts(match, true) }
+
+// RuleExactHosts is RuleHosts without HostRegexp patterns: the literal,
+// lowercased names in Host() calls.
+func RuleExactHosts(match string) []string { return ruleHosts(match, false) }
+
+func ruleHosts(match string, withRegexp bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	for i := 0; i < len(match); {
@@ -22,6 +28,10 @@ func RuleHosts(match string) []string {
 		}
 		if !ok {
 			return nil
+		}
+		if name != "Host" && !withRegexp {
+			i = next
+			continue
 		}
 		for _, a := range args {
 			if name == "Host" {

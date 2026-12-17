@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -534,5 +535,62 @@ func TestBuildTraefikRoutesRefusedBackendCountedWithoutTraefikPods(t *testing.T)
 	rows, _, _ := buildTraefikRoutes(in)
 	if b := rows[0].Services[0]; b.ReadyPods == nil || *b.ReadyPods != 1 {
 		t.Errorf("a refusal the caller can't see must not hide the count: %+v", b)
+	}
+}
+
+func TestBuildTraefikRoutesGatewayRouteHost(t *testing.T) {
+	f := tFixture{}
+	httpRoute := func(ns, name string, hostnames ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+			"metadata": map[string]any{"namespace": ns, "name": name},
+			"spec":     map[string]any{"hostnames": hostnames},
+		}}
+	}
+	in := f.input(tRoute("shop", "web", nil, nil,
+		tRule("Host(`shop.example.com`)", nil),
+		tRule("Host(`api.example.com`) && PathPrefix(`/v1`)", nil),
+		tRule("HostRegexp(`^.+\\.example\\.com$`)", nil),
+		tRule("Host(`other.test`)", nil),
+	))
+	in.GatewayRoutes = []*unstructured.Unstructured{
+		httpRoute("shop", "web-gw", "SHOP.example.com"),
+		httpRoute("edge", "wild", "*.example.com"),
+		httpRoute("edge", "no-hosts"),
+	}
+	rows, _, _ := buildTraefikRoutes(in)
+	got := map[int][]string{}
+	for _, r := range rows {
+		for _, g := range r.GatewayRoutes {
+			got[r.Rule] = append(got[r.Rule], g.Kind+" "+g.Namespace+"/"+g.Name+" "+g.Hostname)
+		}
+		if hasProblem(r, "gateway_route_host") != (len(r.GatewayRoutes) > 0) {
+			t.Errorf("rule %d: problem and list disagree: %+v", r.Rule, r)
+		}
+	}
+	want := map[int][]string{
+		0: {"HTTPRoute shop/web-gw SHOP.example.com", "HTTPRoute edge/wild *.example.com"},
+		1: {"HTTPRoute edge/wild *.example.com"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("gateway routes = %v, want %v", got, want)
+	}
+}
+
+func TestGatewayHostnameMatches(t *testing.T) {
+	for _, tc := range []struct {
+		hostname, host string
+		want           bool
+	}{
+		{"shop.example.com", "shop.example.com", true},
+		{"*.example.com", "shop.example.com", true},
+		{"*.example.com", "a.b.example.com", true},
+		{"*.example.com", "example.com", false},
+		{"*.example.com", "badexample.com", false},
+		{"shop.example.com.", "shop.example.com", true},
+	} {
+		if got := gatewayHostnameMatches(tc.hostname, tc.host); got != tc.want {
+			t.Errorf("gatewayHostnameMatches(%q, %q) = %v", tc.hostname, tc.host, got)
+		}
 	}
 }

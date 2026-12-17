@@ -61,6 +61,31 @@ export function tlsLine(tls: TraefikTLSFact, now = Date.now()): { text: string; 
   }
 }
 
+// Both notes are hints: Radar doesn't join Gateway listeners or Traefik's
+// static configuration to entry points, so it can't say which router wins.
+function HostOverlap({ row, onNavigate }: { row: TraefikRouteFacts; onNavigate?: (ref: ResourceRef) => void }) {
+  const gateway = row.gatewayRoutes ?? []
+  const duplicate = row.problems.includes('duplicate_host')
+  if (!duplicate && gateway.length === 0) return null
+  return (
+    <div className="space-y-0.5 pl-1 text-xs text-theme-text-secondary">
+      {duplicate && <div>Another IngressRoute has the same rule on an overlapping entry point.</div>}
+      {gateway.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span>Host also routed by</span>
+          {gateway.map((g) => (
+            <span key={`${g.kind}/${g.namespace}/${g.name}`} className="inline-flex items-center gap-1">
+              <RefLink refTo={{ kind: `${g.kind.toLowerCase()}s`, group: 'gateway.networking.k8s.io', namespace: g.namespace, name: g.name }} onNavigate={onNavigate}>{g.kind} {g.namespace}/{g.name}</RefLink>
+              <span className="text-theme-text-tertiary">({g.hostname})</span>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="text-theme-text-tertiary">Where both reach one Traefik entry point, Traefik sends the request to the router with the higher priority (by default the longer rule).</div>
+    </div>
+  )
+}
+
 export function TraefikRequestPath({ facts, middlewareUse, middlewareUsePartial, onNavigate }: { facts: TraefikRouteFacts[]; middlewareUse?: Record<string, number>; middlewareUsePartial?: boolean; onNavigate?: (ref: ResourceRef) => void }) {
   const group = facts[0]?.ref.group || 'traefik.io'
   const tls = facts[0] ? tlsLine(facts[0].tls) : null
@@ -68,7 +93,8 @@ export function TraefikRequestPath({ facts, middlewareUse, middlewareUsePartial,
     <Section title="Request path" defaultExpanded={true}>
       <div className="space-y-3">
         {facts.map((row) => (
-          <div key={row.rule} className="flex flex-wrap items-center gap-1.5 text-xs">
+          <div key={row.rule} className="space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {row.parents?.length ? row.parents.map((p) => (
               <span key={`${p.namespace}/${p.name}`} className="inline-flex items-center gap-1 text-theme-text-tertiary">
                 after
@@ -107,6 +133,8 @@ export function TraefikRequestPath({ facts, middlewareUse, middlewareUsePartial,
                 {s.kind === 'Service' && <FactValue fact={podsFact(s)} />}
               </span>
             ))}
+          </div>
+          <HostOverlap row={row} onNavigate={onNavigate} />
           </div>
         ))}
         {tls && (
