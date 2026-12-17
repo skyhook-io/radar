@@ -431,46 +431,46 @@ func TestLogStreamTailNarrowHint(t *testing.T) {
 		{
 			name:      "pod no filters",
 			tailLines: 200,
-			want:      "log stream tailed to 200 lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
+			want:      "log stream tailed to 200 lines (cap reached) — raise tail_lines for earlier lines, or filter with since= (e.g. 10m), grep= regex, container=",
 		},
 		{
 			name:      "pod since set",
 			tailLines: 200,
 			hasSince:  true,
-			want:      "log stream tailed to 200 lines (cap reached) — narrow with grep= regex, container=, or raise tail_lines",
+			want:      "log stream tailed to 200 lines (cap reached) — raise tail_lines for earlier lines, or filter with grep= regex, container=",
 		},
 		{
 			name:         "pod container scoped",
 			tailLines:    200,
 			hasContainer: true,
-			want:         "log stream tailed to 200 lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, or raise tail_lines",
+			want:         "log stream tailed to 200 lines (cap reached) — raise tail_lines for earlier lines, or filter with since= (e.g. 10m), grep= regex",
 		},
 		{
 			name:         "pod since and container scoped",
 			tailLines:    200,
 			hasSince:     true,
 			hasContainer: true,
-			want:         "log stream tailed to 200 lines (cap reached) — narrow with grep= regex, or raise tail_lines",
+			want:         "log stream tailed to 200 lines (cap reached) — raise tail_lines for earlier lines, or filter with grep= regex",
 		},
 		{
 			name:      "pod grep only",
 			tailLines: 200,
 			hasGrep:   true,
-			want:      "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines or narrow with since= (e.g. 10m), container=",
+			want:      "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines",
 		},
 		{
 			name:         "pod grep and container scoped",
 			tailLines:    200,
 			hasGrep:      true,
 			hasContainer: true,
-			want:         "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines or narrow with since= (e.g. 10m)",
+			want:         "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines",
 		},
 		{
 			name:      "pod grep and since",
 			tailLines: 200,
 			hasSince:  true,
 			hasGrep:   true,
-			want:      "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines or narrow with container=",
+			want:      "grep= only scanned the fetched tail (tail_lines=200 cap reached) — raise tail_lines",
 		},
 		{
 			name:         "pod all filters set",
@@ -484,7 +484,14 @@ func TestLogStreamTailNarrowHint(t *testing.T) {
 			name:      "workload no filters multi-container",
 			multiPod:  true,
 			tailLines: 100,
-			want:      "at least one pod's log stream tailed to 100 lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
+			want:      "at least one pod's log stream tailed to 100 lines (cap reached) — raise tail_lines for earlier lines, or filter with since= (e.g. 10m), grep= regex, container=",
+		},
+		{
+			name:      "workload grep multi-container",
+			multiPod:  true,
+			tailLines: 100,
+			hasGrep:   true,
+			want:      "grep= only scanned each container's fetched tail (at least one reached tail_lines=100) — raise tail_lines, or narrow with container=",
 		},
 		{
 			name:         "workload grep and container scoped",
@@ -492,7 +499,7 @@ func TestLogStreamTailNarrowHint(t *testing.T) {
 			tailLines:    100,
 			hasGrep:      true,
 			hasContainer: true,
-			want:         "grep= only scanned each container's fetched tail (at least one reached tail_lines=100) — raise tail_lines or narrow with since= (e.g. 10m)",
+			want:         "grep= only scanned each container's fetched tail (at least one reached tail_lines=100) — raise tail_lines",
 		},
 		{
 			name:         "workload all filters set",
@@ -561,10 +568,10 @@ func TestHandleGetPodLogsTailoredNarrowHint(t *testing.T) {
 			banSubstrings:  []string{"since=", "grep= regex", "container="},
 		},
 		{
-			name:           "grep only explains scan window and omits grep and container suggestions",
+			name:           "grep only explains scan window and omits since, grep, and container suggestions",
 			input:          podLogsInput{Namespace: "shop", Name: "api", Grep: "ERROR", TailLines: 2},
-			wantSubstrings: []string{"grep= only scanned the fetched tail (tail_lines=2 cap reached)", "raise tail_lines", "since="},
-			banSubstrings:  []string{"grep= regex", "container="},
+			wantSubstrings: []string{"grep= only scanned the fetched tail (tail_lines=2 cap reached)", "raise tail_lines"},
+			banSubstrings:  []string{"since=", "grep= regex", "container="},
 		},
 		{
 			name:      "under tail cap emits no hint",
@@ -667,13 +674,15 @@ func TestHandleGetWorkloadLogsTailoredNarrowHintAndBundleCapPrecedence(t *testin
 		if err := json.Unmarshal([]byte(extractText(t, res)), &unfiltered); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		for _, want := range []string{"grep= only scanned each container's fetched tail (at least one reached tail_lines=2)", "raise tail_lines", "since=", "container="} {
+		for _, want := range []string{"grep= only scanned each container's fetched tail (at least one reached tail_lines=2)", "raise tail_lines", "container="} {
 			if !strings.Contains(unfiltered.NarrowHint, want) {
 				t.Errorf("narrowHint %q missing %q", unfiltered.NarrowHint, want)
 			}
 		}
-		if strings.Contains(unfiltered.NarrowHint, "grep= regex") {
-			t.Errorf("narrowHint %q must not suggest grep= regex", unfiltered.NarrowHint)
+		for _, ban := range []string{"grep= regex", "since="} {
+			if strings.Contains(unfiltered.NarrowHint, ban) {
+				t.Errorf("narrowHint %q must not suggest %q", unfiltered.NarrowHint, ban)
+			}
 		}
 
 		resFiltered, _, err := handleGetWorkloadLogs(t.Context(), nil, getWorkloadLogsInput{
