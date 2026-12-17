@@ -87,8 +87,11 @@ import (
 
 // Server is the Explorer HTTP server
 type Server struct {
-	secretReveals           secretRevealLimits
-	contextSwitch           k8s.ContextSwitchTracker
+	secretReveals secretRevealLimits
+	contextSwitch k8s.ContextSwitchTracker
+	// gpuFleetSnapshot, when set, replaces the bound connection's fleet GPU
+	// advisory read (tests).
+	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
@@ -763,6 +766,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
 			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
+			r.Get("/gpus/advisories", s.handleGPUsAdvisories)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -1732,6 +1736,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
+		GPUAdvisoryFleet:             true,
 	}
 }
 

@@ -364,6 +364,8 @@ type FeatureCapabilities struct {
 	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
 	// Capabilities.GPUAdvisory is on.
 	GPUAdvisory bool `json:"gpuAdvisory"`
+	// GET /api/gpus/advisories, served only while Capabilities.GPUAdvisory is on.
+	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
 
 	// Capabilities' impersonation and reasons, error_code radar_ceiling,
 	// impersonation_identity_unsupported and impersonation_unavailable, and
