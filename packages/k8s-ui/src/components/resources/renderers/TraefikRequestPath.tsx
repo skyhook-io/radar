@@ -63,10 +63,12 @@ export function tlsLine(tls: TraefikTLSFact, now = Date.now()): { text: string; 
 
 // Both notes are hints: Radar doesn't join Gateway listeners or Traefik's
 // static configuration to entry points, so it can't say which router wins.
+const sharesHost = (row: TraefikRouteFacts) => row.problems.includes('duplicate_host') || (row.gatewayRoutes?.length ?? 0) > 0
+
 function HostOverlap({ row, onNavigate }: { row: TraefikRouteFacts; onNavigate?: (ref: ResourceRef) => void }) {
   const gateway = row.gatewayRoutes ?? []
   const duplicate = row.problems.includes('duplicate_host')
-  if (!duplicate && gateway.length === 0) return null
+  if (!sharesHost(row)) return null
   return (
     <div className="space-y-0.5 pl-1 text-xs text-theme-text-secondary">
       {duplicate && <div>Another IngressRoute has the same rule on an overlapping entry point.</div>}
@@ -81,7 +83,6 @@ function HostOverlap({ row, onNavigate }: { row: TraefikRouteFacts; onNavigate?:
           ))}
         </div>
       )}
-      <div className="text-theme-text-tertiary">Where both reach one Traefik entry point, Traefik sends the request to the router with the higher priority (by default the longer rule).</div>
     </div>
   )
 }
@@ -142,6 +143,7 @@ export function TraefikRequestPath({ facts, middlewareUse, middlewareUsePartial,
             {tls.severity ? <Badge severity={tls.severity} size="sm">{tls.text}</Badge> : tls.text}
           </div>
         )}
+        {facts.some(sharesHost) && <div className="text-xs text-theme-text-tertiary">Where two routers for one host reach the same Traefik entry point, Traefik sends the request to the one with the higher priority (by default the longer rule).</div>}
         {/* Radar doesn't read Traefik's static configuration. */}
         {facts.length > 0 && <div className="text-xs text-theme-text-tertiary">Middlewares an entry point adds in Traefik's static configuration aren't shown.</div>}
       </div>

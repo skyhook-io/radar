@@ -127,5 +127,7 @@ it('names the Gateway API routes that share a host, and a duplicate IngressRoute
   expect(html).toContain('HTTPRoute edge/wild')
   expect(html).toContain('(*.example.com)')
   expect(html).toContain('Another IngressRoute has the same rule on an overlapping entry point')
+  expect(html).toContain('higher priority')
   expect(render([facts()])).not.toContain('Host also routed by')
+  expect(render([facts()])).not.toContain('higher priority')
 })
