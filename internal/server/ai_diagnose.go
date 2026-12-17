@@ -801,7 +801,9 @@ func (s *Server) handleDiagnoseRunStream(w http.ResponseWriter, r *http.Request)
 	// the live tail. It deliberately has no SSE id: Last-Event-ID must continue to
 	// point at the last durable run event, so reconnect replay cannot skip data.
 	replayComplete := func() {
-		sendSSEEvent(w, flusher, "replay_complete", map[string]string{"type": "replay_complete"})
+		sendSSEEvent(w, flusher, "replay_complete", map[string]string{
+			"type": "replay_complete", "recordedAt": time.Now().UTC().Format(time.RFC3339Nano),
+		})
 	}
 	terminal, ok := sendDiagnoseBacklog(backlog, send, replayComplete)
 	if !ok || terminal {
