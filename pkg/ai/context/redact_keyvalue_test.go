@@ -90,6 +90,11 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"\x1b[31mERROR token=Q7neR3pL8xB2\x1b[0m status=401":                                                                             "\x1b[31mERROR token=[REDACTED]\x1b[0m status=401",
 		"token=abcd1234efgh... status=401":                                                                                               "token=[REDACTED]... status=401",
 		"Can you open [logs](https://h/?sig=AbCdEf0123456789)?":                                                                          "Can you open [logs](https://h/?sig=[REDACTED])?",
+		"\x1b[36mtoken=Q7neR3pL8xB2\x1b[0m status=401":                                                                                   "\x1b[36mtoken=[REDACTED]\x1b[0m status=401",
+		"\x1b[36mapi_key=abcd1234efgh\x1b[0m":                                                                                            "\x1b[36mapi_key=[REDACTED]\x1b[0m",
+		"\x1b[31mAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                                     "\x1b[31mAccountKey=[REDACTED]\x1b[0m",
+		"<code>token=abcd1234efgh</code>":                                                                                                "<code>token=[REDACTED]</code>",
+		"Check *token=abcd1234efgh* in the logs.":                                                                                        "Check *token=[REDACTED]* in the logs.",
 		"SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==...":                                                                            "SharedAccessKey=[REDACTED]...",
 		"\x1b[31mERROR SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==\x1b[0m":                                                          "\x1b[31mERROR SharedAccessKey=[REDACTED]\x1b[0m",
 	} {
@@ -118,7 +123,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", `{"msg":"api_key=........","status":200}`,
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
 		"--set-file private_key=~/.ssh/id_ed25519", "api_key=/run/secrets/stripe_api_key",
@@ -193,6 +198,11 @@ func TestRedactSecretsProviderBoundaries(t *testing.T) {
 			if got, want := RedactSecrets(in), `{"msg":"x`+esc+`[REDACTED]","n":1}`; got != want {
 				t.Errorf("%s after %s: got %s", name, esc, got)
 			}
+		}
+	}
+	for name, tok := range tokens {
+		if got, want := RedactSecrets("\x1b[31m"+tok+"\x1b[0m"), "\x1b[31m[REDACTED]\x1b[0m"; got != want {
+			t.Errorf("%s after a color: got %q", name, got)
 		}
 	}
 	for _, prefix := range []string{"ghp_", "gho_", "ghs_", "ghu_", "ghr_"} {
