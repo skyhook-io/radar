@@ -27,6 +27,7 @@ import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../../utils/ba
 import { formatCompactAge } from '../../../utils/format'
 import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
 import { useNow } from '../../../hooks/useNow'
+import { useRefitOnResize } from '../../../hooks/useRefitOnResize'
 import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
 import { getTopologyIcon } from '../../../utils/resource-icons'
@@ -147,11 +148,15 @@ function GitOpsTreeGraphInner({
     return () => window.clearTimeout(id)
   }, [tree, builtAt])
 
+  const refit = useRefitOnResize(() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15 }))
+  const { release } = refit
+
   useEffect(() => {
     if (nodes.length === 0) return
+    release()
     const id = window.setTimeout(() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 }), 0)
     return () => window.clearTimeout(id)
-  }, [nodes.length, edges.length, preset, query, reactFlow])
+  }, [nodes.length, edges.length, preset, query, filters, reactFlow, release])
 
   const handleNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     const gitOpsNode = node.data.node as GitOpsTreeNode | undefined
@@ -192,14 +197,14 @@ function GitOpsTreeGraphInner({
   }
 
   return (
-    <div className="relative h-full min-h-0 min-w-0">
+    <div ref={refit.ref} className="relative h-full min-h-0 min-w-0">
       {showToolbar && (
         <GitOpsTreeToolbar
           preset={preset}
           onPresetChange={setPreset}
           query={query}
           onQueryChange={setQuery}
-          onFit={() => reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 })}
+          onFit={() => { release(); reactFlow.fitView({ padding: 0.18, maxZoom: 1.15, duration: 180 }) }}
         />
       )}
       <ReactFlow
@@ -207,6 +212,7 @@ function GitOpsTreeGraphInner({
         edges={edges}
         nodeTypes={nodeTypes}
         onNodeClick={handleNodeClick}
+        onMoveStart={refit.onUserMove}
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable
@@ -224,6 +230,8 @@ function GitOpsTreeGraphInner({
           className="opacity-40"
         />
         <Controls
+          position="bottom-right"
+          onFitView={release}
           className="!border-theme-border !bg-theme-surface"
           showInteractive={false}
         />
