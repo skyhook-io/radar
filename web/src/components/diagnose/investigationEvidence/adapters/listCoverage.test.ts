@@ -447,9 +447,9 @@ describe("a list Radar read all of", () => {
       throw new Error("expected an inventory card");
     }
     expect(inventory.latest.title).toBe("Pods in alpha matching app=api");
-    expect(inventory.latest.summary).toBe("1 returned · label app=api");
+    expect(inventory.latest.summary).toBe("1 returned");
     expect(inventory.latest.data.labelSelector).toBe("app=api");
-    expect(inventory.latest.data.coverageNote).toBe(summary);
+    expect(inventory.latest.data.coverageNote).toBeUndefined();
 
     const entries = namedInventoryRows(
       inventory.latest.data.resources,
@@ -474,10 +474,10 @@ describe("a list Radar read all of", () => {
     expect(html).not.toContain("data-story-inventory-absent");
     expect(html).toContain("data-story-inventory-unread");
     expect(html).toContain(
-      "alpha/web-1: not among the rows matching app=api",
+      "alpha/web-1: not among rows matching &quot;app=api&quot;",
     );
     expect(html).toContain(
-      "web-2: not among rows matching app=api in the namespaces read (alpha)",
+      "web-2: not among rows matching &quot;app=api&quot; in the namespaces read (alpha)",
     );
 
     const unnamedEntries = namedInventoryRows(
@@ -502,10 +502,10 @@ describe("a list Radar read all of", () => {
     );
     expect(unnamedHtml).not.toContain("data-story-inventory-absent");
     expect(unnamedHtml).toContain(
-      "web-3: not among rows matching app=api in the 20 namespaces read",
+      "web-3: not among rows matching &quot;app=api&quot; in the 20 namespaces read",
     );
     expect(unnamedHtml).toContain(
-      "beta/web-4: not among rows matching app=api in this listing, which read 20 namespaces without naming them all; beta may not have been one",
+      "beta/web-4: not among rows matching &quot;app=api&quot; in this listing, which read 20 namespaces without naming them all; beta may not have been one",
     );
   });
 });

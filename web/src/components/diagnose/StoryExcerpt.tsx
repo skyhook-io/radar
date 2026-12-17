@@ -91,20 +91,20 @@ export function StoryExcerpt({
                   {entry.readUnnamed
                     ? entry.readUnnamed.namespace
                       ? entry.labelSelector
-                        ? `${entry.label}: not among rows matching ${entry.labelSelector} in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
+                        ? `${entry.label}: not among rows matching "${entry.labelSelector}" in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
                         : `${entry.label}: not in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
                       : entry.labelSelector
-                        ? `${entry.label}: not among rows matching ${entry.labelSelector} in the ${entry.readUnnamed.count} namespaces read`
+                        ? `${entry.label}: not among rows matching "${entry.labelSelector}" in the ${entry.readUnnamed.count} namespaces read`
                         : `${entry.label}: not in the ${entry.readUnnamed.count} namespaces read`
                     : entry.notRead
                       ? `${entry.label}: ${entry.notRead} was not read`
                       : entry.readOnlyIn
                         ? entry.labelSelector
-                          ? `${entry.label}: not among rows matching ${entry.labelSelector} in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
+                          ? `${entry.label}: not among rows matching "${entry.labelSelector}" in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
                           : `${entry.label}: not in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
                         : entry.matches === 0
                           ? entry.labelSelector
-                            ? `${entry.label}: not among the rows matching ${entry.labelSelector}`
+                            ? `${entry.label}: not among rows matching "${entry.labelSelector}"`
                             : `Not in this listing: ${entry.label}`
                           : `${entry.label}: ${entry.matches} entries match in this listing`}
                 </p>

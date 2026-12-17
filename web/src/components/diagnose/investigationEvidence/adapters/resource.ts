@@ -376,7 +376,7 @@ export function adaptListResources(
       title,
       summary: [
         `${resources.length} returned`,
-        labelSelector ? `label ${labelSelector}` : undefined,
+        options.title && labelSelector ? `label ${labelSelector}` : undefined,
         nonEmptyString(args?.group) ? args.group : undefined,
         namespacesRead && (coverage?.partial || coverage?.narrowed)
           ? `only ${namespacesReadCount > 2 ? `${namespacesReadCount} namespaces` : namespacesRead.join(", ")} read`
@@ -395,7 +395,7 @@ export function adaptListResources(
               namespacesReadOmitted: coverage!.namespacesReadOmitted,
             }
           : {}),
-        ...(coverage && (coverage.partial || coverage.narrowed || labelSelector)
+        ...(coverage && (coverage.partial || coverage.narrowed)
           ? { coverageNote: coverage.summary }
           : {}),
       },
