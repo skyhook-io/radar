@@ -34,6 +34,13 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 			Instructions: instructions,
 			SetCacheable: privateCacheScope,
 			SchemaCache:  sharedSchemaCache,
+			// Radar serves MCP over stateless HTTP and filters tools/list per
+			// cluster discovery without pushing notifications/tools/list_changed,
+			// so advertise tools.listChanged=false truthfully.
+			Capabilities: &mcpsdk.ServerCapabilities{
+				Logging: &mcpsdk.LoggingCapabilities{},
+				Tools:   &mcpsdk.ToolCapabilities{ListChanged: false},
+			},
 		},
 	)
 
@@ -45,9 +52,9 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	// schema is additionalProperties:false, so without this one wrong argument
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
-	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
+	server.AddReceivingMiddleware(filterToolsByClusterCapabilities)
 	// Each call wraps the handler built so far, so this one runs first and every
-	// middleware above it, the vulnerability filter included, reads the same
+	// middleware above it, the capability filter included, reads the same
 	// connection as the tool.
 	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
