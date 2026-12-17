@@ -152,7 +152,7 @@ controller snapshots, with the same freshness limits as the recorded phase.
 
 | Resource | Group | Topology | Detail View | AI Summary |
 |---|---|---|---|---|
-| Canary | flagger.app | No dedicated nodes or edges; primary navigation is in Related Resources | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
+| Canary | flagger.app | Drawn whether or not it has an owner, with a manages edge to the workload its `targetRef` names; a Canary at its confirmation gate reads as waiting for approval, and a collapsed namespace counts it | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
 | MetricTemplate | flagger.app | No new edges | Provider and query configuration | Provider type and configuration state |
 
 **Access limitation:** existing namespace-authorized REST, YAML and MCP paths can
