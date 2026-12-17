@@ -14,9 +14,8 @@ const node: TopologyNode = {
 
 const topology: Topology = { nodes: [node], edges: [] } as unknown as Topology
 
-vi.mock('@skyhook-io/k8s-ui', async importOriginal => ({
-  ...(await importOriginal<typeof import('@skyhook-io/k8s-ui')>()),
-  TopologyGraph: ({ onNodeClick }: { onNodeClick: (n: TopologyNode) => void }) => (
+vi.mock('./components/topology/TopologyCanvas', () => ({
+  TopologyCanvas: ({ onNodeClick }: { onNodeClick: (n: TopologyNode) => void }) => (
     <button type="button" data-testid="topology-node" onClick={() => onNodeClick(node)}>web</button>
   ),
 }))
