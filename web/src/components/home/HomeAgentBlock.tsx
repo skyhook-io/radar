@@ -9,7 +9,11 @@ import { Tooltip } from '../ui/Tooltip'
 import { ErrorBoundary } from '../ui/ErrorBoundary'
 import { McpCloudLine } from './McpCloudLine'
 
-const MCPSetupDialog = lazyNamed(() => import('./MCPSetupDialog'), 'MCPSetupDialog')
+const loadMcpSetupDialog = () => import('./MCPSetupDialog')
+const MCPSetupDialog = lazyNamed(loadMcpSetupDialog, 'MCPSetupDialog')
+const preloadMcpSetupDialog = () => {
+  void loadMcpSetupDialog().catch(() => {})
+}
 
 function PendingMcpDialog({ onCancel }: { onCancel: () => void }) {
   return (
@@ -70,6 +74,8 @@ export function HomeAgentBlock({
         </Tooltip>
         <button
           type="button"
+          onPointerEnter={preloadMcpSetupDialog}
+          onFocus={preloadMcpSetupDialog}
           onClick={() => {
             setMcpDialogMounted(true)
             setMcpDialogOpen(true)

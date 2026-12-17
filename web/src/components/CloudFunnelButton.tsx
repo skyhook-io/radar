@@ -41,8 +41,14 @@ import {
   useClusterInfo,
 } from '../api/client'
 
-const CloudConnectFlow = lazyNamed(() => import('./CloudConnectFlow'), 'CloudConnectFlow')
-const SelfManagedStart = lazyNamed(() => import('./SelfManagedStart'), 'SelfManagedStart')
+const loadCloudConnectFlow = () => import('./CloudConnectFlow')
+const loadSelfManagedStart = () => import('./SelfManagedStart')
+const CloudConnectFlow = lazyNamed(loadCloudConnectFlow, 'CloudConnectFlow')
+const SelfManagedStart = lazyNamed(loadSelfManagedStart, 'SelfManagedStart')
+const preloadCloudModals = () => {
+  void loadCloudConnectFlow().catch(() => {})
+  void loadSelfManagedStart().catch(() => {})
+}
 const CLOUD_PANEL_FALLBACK = (
   <div className="flex min-h-[240px] items-center justify-center px-8 py-12">
     <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
@@ -381,6 +387,8 @@ export function CloudFunnelButton() {
         disabled={open}
       >
         <button
+          onPointerEnter={preloadCloudModals}
+          onFocus={preloadCloudModals}
           onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
