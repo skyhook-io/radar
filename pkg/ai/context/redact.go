@@ -124,7 +124,7 @@ var keyValueSecretPattern = secretPattern{
 // (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa). A path must
 // hold a '.', '_' or '-', which base64 never does, so a key with slashes
 // in it is not taken for a path.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{N}._+@-]+/+)+[\p{L}\p{N}._+@-]+|(?:\.{0,2}|~)?/+[\p{L}\p{N}._+@-]+)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {
@@ -283,7 +283,11 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 					if strings.HasPrefix(after, "[REDACTED") {
 						v = strings.TrimRight(v, "/")
 					}
-					v = trimClosingPunctuation(v)
+					// Before '&', the next query or form parameter, a value
+					// ends no sentence or bracket: its marks are its own.
+					if !strings.HasPrefix(after, "&") && !strings.HasPrefix(after, `\u0026`) {
+						v = trimClosingPunctuation(v)
+					}
 					// Punctuation alone (api_key=????????) is no value.
 					if v == "" {
 						return match
