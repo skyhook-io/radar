@@ -106,14 +106,15 @@ var azureAccountKeyPattern = secretPattern{
 // a terminal escape, so a JSON string, a query string, the fields of a
 // delimited line, a Markdown code span or a log color around it survives.
 // It cannot start with '$', '{' or '[' (a variable reference, a JSON array
-// or map). Go's JSON encoding writes & as \u0026 and a line break as \n,
+// or map), except where an earlier rule redacted only the start of the
+// value (api_key=sk-…_rest), whose rest is redacted with it. Go's JSON encoding writes & as \u0026 and a line break as \n,
 // so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
 		`(?:\b|\\u0026|\\[nrt]|\x1b\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt]|\x1b\[[0-9;:]*m)(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`)(\[REDACTED\][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -125,7 +126,7 @@ var keyValueSecretPattern = secretPattern{
 // isSourceName tells a path from a key with slashes in it: a path is in
 // lower case, or rooted and holds a '.', '_' or '-'; base64 mixes cases
 // and holds none of those.
-var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]+/*|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+/*)$`)
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~)/+)?(?:[\p{L}\p{M}\p{N}._+@-]+/+)+[\p{L}\p{M}\p{N}._+@-]*|(?:\.{0,2}|~)?/+[\p{L}\p{M}\p{N}._+@-]+/*)$`)
 
 func isSourceName(v string) bool {
 	if !sourceNamePattern.MatchString(v) {

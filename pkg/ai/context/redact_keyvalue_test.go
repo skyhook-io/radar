@@ -168,7 +168,7 @@ func TestRedactSecretsKeyValueNearMisses(t *testing.T) {
 		"kubectl create secret generic app --from-file=private_key=certs/tls.key", "api_key=secrets/stripe-api-key", "helm upgrade app chart --set-file tls.private_key=certs/server.key",
 		"kubectl create secret generic app --from-file=private_key=/run/secrets/tls", `{"msg":"auth:token=none:status=401:user=bob","n":1}`,
 		`{"msg":"auth:token=:status=401:user=bob","n":1}`, "\x1b[31mERROR token=none\x1b[0m status=401",
-		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", `level=error private_key=/etc/tls/ error="is a directory"`, "private_key=/etc/tls//", "env mapping: api_key=STRIPE__API_KEY", "kubectl create secret generic ssh --from-file=private_key=/home/jose\u0301/.ssh/id_ed25519", "kubectl create secret generic app --from-file=private_key=//tls.key", "kubectl create secret generic app --from-file=private_key=//run/secrets/tls.key", "kubectl create secret generic app --from-file=private_key=/etc/tls//server.key", "kubectl create secret generic ssh --from-file=private_key=/home/josé/.ssh/id_ed25519", `{"msg":"password = hunter2","status":401}`, `if password == "" {`, `if (password === "") {`, "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
+		"ERROR token=\x1b[31mnone\x1b[0m status=401", "status=401 token=empty...", "Did you see [the error](https://h/?token=expired)?", "\x1b[36mtoken=none\x1b[0m", "<code>token=none</code>", "Set api_key=<your-api-key> in the config.", "Check *token=expired* in the logs.", "See **[logs](https://h/?token=expired)**.", "(see token=expired)", "token=disabled", `level=error private_key=secrets/ error="is a directory"`, `level=error private_key=/etc/tls/ error="is a directory"`, "private_key=/etc/tls//", "env mapping: api_key=STRIPE__API_KEY", "kubectl create secret generic ssh --from-file=private_key=/home/jose\u0301/.ssh/id_ed25519", "kubectl create secret generic app --from-file=private_key=//tls.key", "kubectl create secret generic app --from-file=private_key=//run/secrets/tls.key", "kubectl create secret generic app --from-file=private_key=/etc/tls//server.key", "kubectl create secret generic ssh --from-file=private_key=/home/josé/.ssh/id_ed25519", `{"msg":"password = hunter2","status":401}`, `if password == "" {`, `if (password === "") {`, "ssh-add private_key=/home/alice@corp.example/.ssh/id_rsa", "kubectl create secret generic app --from-file=private_key=/etc/letsencrypt/live/${DOMAIN}/privkey.pem", "api_key=sk-$(cat /run/openai)", "api_key=sk-live-{{.Values.apiKey}}", "api_key=sk-${OPENAI_KEY}", "auth failed (token=expired)\u00a0status=401", "The request failed (token=expired)[[radar:evidence=0]].", "token=expired[1]", "**[the error](https://h/?token=expired)**", "auth failed (pod (default) token=expired)", "auth failed (api_key=REVOKED)", "api_key=????????", `{"msg":"token=!!!!!!!!","status":200}`, "(**token=expired**).", "([logs](https://h/?token=expired)).",
 		"kubectl create secret generic app --from-file=private_key=certs/localhost+2-key.pem", "level=info msg=\"auth failed (token=expired)!\" status=401", `{"msg":"api_key=........","status":200}`,
 		"kubectl create secret generic app --from-file=AccountKey=/var/run/secrets/azure/key",
 		"kubectl create secret generic app --from-file=SharedAccessKey=/var/run/secrets/azure/key",
@@ -244,15 +244,19 @@ func TestRedactSecretsKeyValueEveryName(t *testing.T) {
 // An Azure key's '/' and '+' are base64's, unlike a mount path's.
 func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 	for in, want := range map[string]string{
-		"SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0=":  "SharedAccessKey=[REDACTED]",
-		"AccountKey=/b1Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0Wx1Yz2==": "AccountKey=[REDACTED]",
-		"**SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==**":          "**SharedAccessKey=[REDACTED]**",
-		"AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}":                       "AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}",
-		"SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234":               "SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234",
-		"auth [SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+] failed":        "auth [SharedAccessKey=[REDACTED]] failed",
-		"[AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==]":                 "[AccountKey=[REDACTED]]",
-		"AccountKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8;EndpointSuffix=x":   "AccountKey=[REDACTED];EndpointSuffix=x",
-		"AccountKey=/var/run/secrets/azure/key":                         "AccountKey=/var/run/secrets/azure/key",
+		"SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0=":                "SharedAccessKey=[REDACTED]",
+		"AccountKey=/b1Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8+Qr9/St0+Uv0Wx1Yz2==":               "AccountKey=[REDACTED]",
+		"**SharedAccessKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==**":                        "**SharedAccessKey=[REDACTED]**",
+		"AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}":                                     "AccountKey=${AZURE_STORAGE_ACCOUNT_KEY}",
+		"SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234":                             "SharedAccessKey=abcdefghijklmnopqrstuvwxyz-1234",
+		"api_key=sk-92Wbxj3Mk7Ka6f8NmH4a_XquLyC5zBUw":                                 "api_key=[REDACTED]",
+		"api_key=sk-92Wbxj3Mk7Ka6f8NmH4a-XquLyC5zBUw&x=1":                             "api_key=[REDACTED]&x=1",
+		"see sk-92Wbxj3Mk7Ka6f8NmH4a and api_key=[REDACTED] in docs":                  "see [REDACTED] and api_key=[REDACTED] in docs",
+		`{"msg":"GET /?api_key=Q7neR3pL8xB2\u0026sig=AbCdEf0123456789","status":200}`: `{"msg":"GET /?api_key=[REDACTED]\u0026sig=[REDACTED]","status":200}`,
+		"auth [SharedAccessKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+] failed":                      "auth [SharedAccessKey=[REDACTED]] failed",
+		"[AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==]":                               "[AccountKey=[REDACTED]]",
+		"AccountKey=Ab1/Cd2+Ef3/Gh4+Ij5/Kl6+Mn7/Op8;EndpointSuffix=x":                 "AccountKey=[REDACTED];EndpointSuffix=x",
+		"AccountKey=/var/run/secrets/azure/key":                                       "AccountKey=/var/run/secrets/azure/key",
 	} {
 		if got := RedactKnownSecrets(in); got != want {
 			t.Errorf("RedactKnownSecrets(%q) = %q, want %q", in, got, want)
