@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])>\\\x60]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt])((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])>\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -113,7 +113,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt])(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt])(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s&|:"',;}\]\\\x60={\[$][^\s&|:"',;}\]\\\x60\x1b]{7,})`),
+		`)([^\s&|:"',;}\]\\\x60\x1b={\[$][^\s&|:"',;}\]\\\x60\x1b]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -270,9 +270,8 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				end := loc[2*n+1]
 				if p.value != nil {
 					// A sentence may end right after the value.
-					if strings.HasSuffix(v, ".") {
-						v, end = v[:len(v)-1], end-1
-					}
+					v = strings.TrimRight(v, ".")
+					end = loc[2*n] + len(v)
 					// A mount path (AccountKey=/var/run/secrets/azure/key)
 					// is base64's alphabet too.
 					if !p.value.MatchString(v) || isSourceName(v) {
@@ -315,8 +314,11 @@ func trimProsePunctuation(v string) (trimmed string, closed bool) {
 	for i := 0; i < 2 && v != ""; i++ {
 		switch {
 		case strings.HasSuffix(v, "."):
-			// An ellipsis is one mark.
+			// An ellipsis is one mark, and like a bracket it ends a word
+			// (token=empty...).
+			n := len(v)
 			v = strings.TrimRight(v, ".")
+			closed = closed || n-len(v) > 1
 		case strings.HasSuffix(v, "**") && strings.Count(v, "*") == 2:
 			v = v[:len(v)-2]
 			closed = true
