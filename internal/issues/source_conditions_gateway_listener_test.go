@@ -24,7 +24,7 @@ func cond(c listenerCond, generation int64) map[string]any {
 // gatewayWithListeners builds an Accepted, Programmed Gateway at generation 2
 // whose listeners report the given conditions (observed at generation 2).
 func gatewayWithListeners(listeners map[string][]listenerCond) *unstructured.Unstructured {
-	var ls []any
+	var ls, spec []any
 	for _, name := range []string{"http", "https", "admin"} {
 		conds, ok := listeners[name]
 		if !ok {
@@ -35,9 +35,11 @@ func gatewayWithListeners(listeners map[string][]listenerCond) *unstructured.Uns
 			cs = append(cs, cond(c, 2))
 		}
 		ls = append(ls, map[string]any{"name": name, "conditions": cs})
+		spec = append(spec, map[string]any{"name": name})
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": "edge", "namespace": "infra", "generation": int64(2)},
+		"spec":     map[string]any{"listeners": spec},
 		"status": map[string]any{
 			"conditions": []any{
 				cond(listenerCond{"Accepted", "True", "ListenersNotValid", ""}, 2),
@@ -121,5 +123,44 @@ func TestGatewayNotProgrammedIsNotRepeatedPerListener(t *testing.T) {
 	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
 	if len(got) != 1 || got[0].Reason != "Programmed: AddressNotAssigned" || strings.Contains(got[0].Message, "listener") {
 		t.Fatalf("want only the Gateway-level issue, got %+v", got)
+	}
+}
+
+func TestTransientGatewayProgrammedDoesNotHideAListenerFault(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{
+		"http": {{"Programmed", "False", "Invalid", "listener is invalid"}},
+	})
+	_ = unstructured.SetNestedSlice(gw.Object, []any{
+		cond(listenerCond{"Accepted", "True", "Accepted", ""}, 2),
+		cond(listenerCond{"Programmed", "False", "Pending", "waiting"}, 2),
+	}, "status", "conditions")
+	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+	if len(got) != 1 || got[0].Reason != "Programmed: Invalid" || got[0].Message != "listener http: listener is invalid" {
+		t.Fatalf("want the listener's own issue, got %+v", got)
+	}
+}
+
+func TestListenerRemovedFromTheSpecRaisesNothing(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{"https": {badCert}})
+	_ = unstructured.SetNestedSlice(gw.Object, []any{map[string]any{"name": "http"}}, "spec", "listeners")
+	if got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw); len(got) != 0 {
+		t.Fatalf("status left for a removed listener must not raise, got %+v", got)
+	}
+}
+
+func TestGroupedListenersWithAMissingTransitionHaveAPartialOnset(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{"http": {badCert}, "https": {badCert}})
+	listeners, _, _ := unstructured.NestedSlice(gw.Object, "status", "listeners")
+	delete(listeners[1].(map[string]any)["conditions"].([]any)[0].(map[string]any), "lastTransitionTime")
+	_ = unstructured.SetNestedSlice(gw.Object, listeners, "status", "listeners")
+	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+	if len(got) != 1 {
+		t.Fatalf("want 1 issue, got %+v", got)
+	}
+	if c := got[0].OnsetCoverage; c == nil || c.Known != 1 || c.Unknown != 1 {
+		t.Errorf("onset coverage = %+v, want 1 known and 1 unknown", c)
+	}
+	if got[0].IssueTiming != "" {
+		t.Errorf("timing %q claimed for a partly unknown onset", got[0].IssueTiming)
 	}
 }

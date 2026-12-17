@@ -369,8 +369,21 @@ var gatewayListenerFailures = []struct{ condType, status string }{
 // Gateway-level issue already says it.
 func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
 	listeners, _, _ := unstructured.NestedSlice(u.Object, "status", "listeners")
-	gatewayProgrammed, _ := conditions.Find(u, "Programmed")
 	generation := u.GetGeneration()
+	// Only an actionable Gateway-level Programmed failure covers a listener's
+	// own: a transient one (Pending) raises nothing and must not hide it.
+	gatewayNotProgrammed := false
+	if c, ok := conditions.Find(u, "Programmed"); ok && c.Status == "False" && !conditions.IsInProgressForIssues(c.Reason) {
+		gatewayNotProgrammed = true
+	}
+	declared := map[string]bool{}
+	specListeners, _, _ := unstructured.NestedSlice(u.Object, "spec", "listeners")
+	for _, l := range specListeners {
+		if lm, ok := l.(map[string]any); ok {
+			name, _ := lm["name"].(string)
+			declared[name] = true
+		}
+	}
 	type group struct {
 		condType, reason string
 		members          []gwListenerCond
@@ -383,6 +396,10 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 			continue
 		}
 		section, _ := lm["name"].(string)
+		if !declared[section] {
+			// Status left behind for a listener the spec no longer declares.
+			continue
+		}
 		conds, _ := lm["conditions"].([]any)
 		byType := map[string]map[string]any{}
 		for _, c := range conds {
@@ -403,7 +420,7 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 			if conditions.IsInProgressForIssues(reason) || gatewayConditionOlderThan(cm, generation) {
 				continue
 			}
-			if f.condType == "Programmed" && gatewayProgrammed.Status == "False" {
+			if f.condType == "Programmed" && gatewayNotProgrammed {
 				break
 			}
 			msg, _ := cm["message"].(string)
@@ -423,16 +440,38 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 	for _, key := range order {
 		g := groups[key]
 		sort.SliceStable(g.members, func(i, j int) bool { return g.members[i].section < g.members[j].section })
-		var oldest time.Time
-		for _, m := range g.members {
-			if m.transitionKnown && (oldest.IsZero() || m.transitionAt.Before(oldest)) {
-				oldest = m.transitionAt
-			}
-		}
-		message := strings.TrimSpace(gatewayRouteMessage("", g.members))
-		out = append(out, newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, condTypeReason(g.condType, g.reason), message, oldest, !oldest.IsZero(), "listener:"+g.condType+":"+g.reason, u.GetCreationTimestamp().Time))
+		out = append(out, newGroupedConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), condTypeReason(g.condType, g.reason), strings.TrimSpace(gatewayRouteMessage("", g.members)), g.members, "listener:"+g.condType+":"+g.reason, u.GetCreationTimestamp().Time))
 	}
 	return out
+}
+
+// newGroupedConditionIssue raises one issue for listeners sharing a failure.
+// first_seen anchors on the OLDEST listener transition: a later listener
+// joining the same fault doesn't make it a new problem. Members without a
+// usable transition make the onset partial, never exact.
+func newGroupedConditionIssue(gvr schema.GroupVersionResource, kind, ns, name, reason, message string, members []gwListenerCond, fp string, createdAt time.Time) Issue {
+	now := time.Now()
+	var oldest time.Time
+	known, unknown := 0, 0
+	for _, m := range members {
+		if !m.transitionKnown || m.transitionAt.IsZero() || m.transitionAt.After(now) {
+			unknown++
+			continue
+		}
+		known++
+		if oldest.IsZero() || m.transitionAt.Before(oldest) {
+			oldest = m.transitionAt
+		}
+	}
+	issue := newConditionIssue(gvr, kind, ns, name, SeverityWarning, reason, message, oldest, !oldest.IsZero(), fp, createdAt)
+	if unknown > 0 && len(members) > 1 {
+		issue.OnsetCoverage = &issuesapi.OnsetCoverage{Known: known, Unknown: unknown}
+	}
+	if known > 0 && unknown > 0 {
+		issue.IssueTiming = ""
+		issue.IssueTimingBasis = ""
+	}
+	return issue
 }
 
 // gatewayConditionOlderThan reports a condition recorded for an earlier
@@ -593,33 +632,8 @@ func detectGatewayRouteParentIssues(gvr schema.GroupVersionResource, kind string
 		g := groups[gk]
 		// Stable output regardless of the order listeners appear in status.parents.
 		sort.SliceStable(g.members, func(i, j int) bool { return g.members[i].section < g.members[j].section })
-		// first_seen anchors on the OLDEST listener transition: the gateway
-		// attachment has been failing since the first listener broke; a later
-		// listener joining the same fault doesn't make it a new problem.
-		now := time.Now()
-		var oldest time.Time
-		known, unknown := 0, 0
-		for _, m := range g.members {
-			if m.transitionKnown && !m.transitionAt.IsZero() && !m.transitionAt.After(now) {
-				known++
-			} else {
-				unknown++
-				continue
-			}
-			if oldest.IsZero() || m.transitionAt.Before(oldest) {
-				oldest = m.transitionAt
-			}
-		}
 		fp := g.condType + ":" + g.gwKey + ":" + g.reason
-		message := gatewayRouteMessage(g.gwLabel, g.members)
-		issue := newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(g.condType, g.reason), message, oldest, !oldest.IsZero(), fp, createdAt)
-		if unknown > 0 && len(g.members) > 1 {
-			issue.OnsetCoverage = &issuesapi.OnsetCoverage{Known: known, Unknown: unknown}
-		}
-		if known > 0 && unknown > 0 {
-			issue.IssueTiming = ""
-			issue.IssueTimingBasis = ""
-		}
+		issue := newGroupedConditionIssue(gvr, kind, ns, name, condTypeReason(g.condType, g.reason), gatewayRouteMessage(g.gwLabel, g.members), g.members, fp, createdAt)
 		out = append(out, issue)
 	}
 	return out
