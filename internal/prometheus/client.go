@@ -114,10 +114,10 @@ type Client struct {
 	// gate and drive the shared port-forward for the retired context.
 	retired bool
 
-	cache       *k8s.ResourceCache
-	scans       *RightsizingScanManager
+	cache            *k8s.ResourceCache
+	scans            *RightsizingScanManager
 	gpuAdvisoryFleet *gpuAdvisoryFleet
-	unsubscribe func()
+	unsubscribe      func()
 
 	// K8s clients for discovery
 	forwards    *portforward.Manager

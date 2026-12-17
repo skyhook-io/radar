@@ -382,6 +382,7 @@ func TestGPUFleet_RefreshEndsWhenTheNodesDueAtItsStartWereRead(t *testing.T) {
 	f := newTestFleet(t, cache, q, settings)
 	clock := &fleetClock{t: advisoryNow}
 	f.now = clock.now
+	f.running = true // test drives runPass and clock synchronously
 	f.runPass(context.Background())
 
 	// By the next pass n2 and n3 are due again and n3 is cut: a backlog that
@@ -933,6 +934,7 @@ func TestGPUFleet_RetriesSoonWhileThePodCacheSyncs(t *testing.T) {
 func TestGPUFleet_UnreachablePrometheusIsTheFleetStatus(t *testing.T) {
 	cache := fleetCluster(t, 1)
 	f := newTestFleet(t, cache, advisoryQuerier(), longFleetSettings)
+	f.running = true // test drives runPass synchronously; avoid racing a background loop against id.Store
 	f.deps = func(context.Context) gpuDeps { return gpuDeps{cache: cache, connectErr: ErrPrometheusNotFound} }
 	f.runPass(context.Background())
 	if s := f.snapshot(); s.Status != GPUFleetPrometheusUnavailable {
