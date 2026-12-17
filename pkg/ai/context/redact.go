@@ -87,7 +87,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s;&|:*,"'}\])><\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:\b|\\[nrt]|\x1b\[[0-9;]*m)((?:AccountKey|SharedAccessKey)=)([^\s\p{Z};&|:*,"'}\[\])><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -113,7 +113,7 @@ var keyValueSecretPattern = secretPattern{
 		`(?:\b|\\u0026|\\[nrt]|\x1b\[[0-9;]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-]|\\u0026|\\[nrt]|\x1b\[[0-9;]*m)(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s&|:"',;}\]\\\x60\x1b<={\[$][^\s&|:"',;}\]\\\x60\x1b<]{7,})`),
+		`)([^\s\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
 	keyValue:     true,
 }
@@ -239,7 +239,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	result := text
 	if present(credentialURLPattern) {
 		re := credentialURLPattern.re
-		result = replaceAllSubmatchFunc(re, result, func(match string, loc []int) string {
+		result = replaceAllSubmatchFunc(re, result, func(match string, loc []int, _ string) string {
 			parts := make([]string, 4)
 			for i := range parts {
 				parts[i] = match[loc[2*i]:loc[2*i+1]]
@@ -259,7 +259,7 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = replaceAllSubmatchFunc(pattern, result, func(match string, loc []int) string {
+		result = replaceAllSubmatchFunc(pattern, result, func(match string, loc []int, after string) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
@@ -280,8 +280,8 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 				if p.keyValue {
 					// The value ends where a secret another rule already
 					// redacted starts (token=abcd1234/[REDACTED]).
-					if i := strings.Index(v, "[REDACTED"); i >= 0 {
-						v = strings.TrimRight(v[:i], "/")
+					if strings.HasPrefix(after, "[REDACTED") {
+						v = strings.TrimRight(v, "/")
 					}
 					v = trimClosingPunctuation(v)
 					// Punctuation alone (api_key=????????) is no value.
@@ -314,14 +314,19 @@ var statusWords = map[string]bool{
 // trimClosingPunctuation drops the marks that may end a sentence, a
 // bracket or Markdown emphasis after a key=value value, so they stay
 // outside the redaction: "(token=…).", "[logs](https://h/?sig=…)",
-// "<https://h/?api_key=…>", "**token=…**". A ')' stays when the value
-// opened it. A value's own last character among them stays visible too.
+// "<https://h/?api_key=…>", "**token=…**". A ')' stays when it closes a
+// '(' in the value. A value's own last character among them stays visible too.
 func trimClosingPunctuation(v string) string {
+	// A ')' closes one the value opened while there are as many '('.
+	excess := strings.Count(v, ")") - strings.Count(v, "(")
 	for v != "" {
 		switch c := v[len(v)-1]; {
-		case c == ')' && strings.Contains(v, "("):
+		case c == ')' && excess <= 0:
 			return v
-		case strings.IndexByte(".?!*)>", c) >= 0:
+		case c == ')':
+			excess--
+			v = v[:len(v)-1]
+		case strings.IndexByte(".?!*>", c) >= 0:
 			v = v[:len(v)-1]
 		default:
 			return v
@@ -334,7 +339,7 @@ func trimClosingPunctuation(v string) string {
 // match's submatch offsets (relative to the match). Matching the match
 // again on its own can fail: a \b before it saw the character it now
 // lacks.
-func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, loc []int) string) string {
+func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, loc []int, after string) string) string {
 	// Most text matches nothing, and finding no match is cheaper without
 	// submatches to track.
 	if !re.MatchString(s) {
@@ -352,7 +357,7 @@ func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, l
 			}
 		}
 		b.WriteString(s[last:start])
-		b.WriteString(fn(s[start:start+l[1]], l))
+		b.WriteString(fn(s[start:start+l[1]], l, s[start+l[1]:]))
 		last = start + l[1]
 	}
 	b.WriteString(s[last:])
