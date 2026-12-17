@@ -1,5 +1,5 @@
 import { Globe, ArrowRight, Network, Filter } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown, type ConditionTone } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
@@ -38,6 +38,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
   const served = hostnames.length === 0 || hostnames.some((h: string) => h.startsWith('*.'))
     ? routeServedHostnames(data, parentGateways)
     : undefined
+  const showServed = !!served && (served.anyHost || served.hosts.length > 0 || served.uncertain.length > 0)
 
   const toParentRef = (ref: any) => gatewayParentResourceRef(ref, routeNs)
   const toBackendRef = (ref: any) => gatewayBackendResourceRef(ref, routeNs)
@@ -85,11 +86,12 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                   })}
                 </div>
               ) : (
-                <span className="text-xs text-theme-text-tertiary">Any</span>
+                // With a Serves row below, "Any" would read as a contradiction of it.
+                <span className="text-xs text-theme-text-tertiary">{showServed ? 'Not set' : 'Any'}</span>
               )
             }
           />
-          {served && (served.anyHost || served.hosts.length > 0 || served.uncertain.length > 0) && (
+          {served && showServed && (
             <Property
               label="Serves"
               value={
@@ -290,7 +292,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                       </Badge>
                     )}
                   </div>
-                  <ConditionsSection variant="plain" conditions={conditions} getConditionTone={parentConditionTone} />
+                  <ConditionsSection variant="plain" conditions={conditions} />
                 </div>
               )
             })}
@@ -299,12 +301,6 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
       )}
     </>
   )
-}
-
-// PartiallyInvalid is the one route condition whose True is the problem.
-function parentConditionTone(c: any): ConditionTone | undefined {
-  if (c.type !== 'PartiallyInvalid') return undefined
-  return c.status === 'True' ? 'fail' : c.status === 'False' ? 'ok' : 'unknown'
 }
 
 function summarizeHeaderModifier(modifier: any): string {

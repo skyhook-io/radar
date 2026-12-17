@@ -30,6 +30,9 @@ describe('HTTPRouteRenderer parents', () => {
     const out = html(route([ok('edge', 'https')]), gateways)
     expect(out).toContain('Serves')
     expect(out).toContain('shop.example.com')
+    expect(out).toContain('HostnamesNot set')
     expect(html(route([ok('edge', 'https')], ['shop.example.com']), gateways)).not.toContain('Serves')
+    // Without the Gateway there is no Serves row, so the spec's own meaning stays.
+    expect(html(route([ok('edge', 'https')]))).toContain('HostnamesAny')
   })
 })

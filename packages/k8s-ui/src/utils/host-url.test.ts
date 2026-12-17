@@ -290,6 +290,19 @@ describe('routeServedHostnames', () => {
       .toEqual({ hosts: [], anyHost: true, except: ['*.example.com', 'admin.example.com'], uncertain: [] })
   })
 
+  it('does not except a name another listener or parent serves to the route', () => {
+    const shared = gw('shop', 'shared', [
+      listener('any', 'HTTP', 80),
+      listener('admin', 'HTTP', 80, { hostname: 'admin.example.com' }),
+      listener('wild', 'HTTP', 80, { hostname: '*.example.com' }),
+    ])
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared' }]), [shared]))
+      .toEqual({ hosts: ['*.example.com', 'admin.example.com'], anyHost: true, except: [], uncertain: [] })
+    const other = gw('shop', 'other', [listener('any', 'HTTP', 80)])
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared', sectionName: 'any' }, { name: 'other' }]), [shared, other]))
+      .toEqual({ hosts: [], anyHost: true, except: [], uncertain: [] })
+  })
+
   it('keeps hosts admitted only through a namespace selector apart', () => {
     const selector = gw('infra', 'edge', [listener('https', 'HTTPS', 443, { hostname: 'shop.example.com', allowedRoutes: { namespaces: { from: 'Selector' } } })])
     expect(routeServedHostnames(withHosts([], [{ name: 'edge', namespace: 'infra' }]), [selector]))

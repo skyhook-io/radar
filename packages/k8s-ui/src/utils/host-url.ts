@@ -344,7 +344,8 @@ export function routeServedHostnames(route: any, gateways: GatewayLookup[] | und
   const routeHosts: string[] = route?.spec?.hostnames?.length ? route.spec.hostnames : ['']
   const lookups = new Map(gateways.map(g => [`${g.namespace}/${g.name}`, g]))
   const hosts = new Set<string>()
-  const except = new Set<string>()
+  // Each served name with the names a narrower listener takes from it there.
+  const covering: Array<{ host: string; except: string[] }> = []
   const uncertain = new Set<string>()
   let anyHost = false
   for (const ref of routeParentRefs(route)) {
@@ -377,12 +378,13 @@ export function routeServedHostnames(route: any, gateways: GatewayLookup[] | und
         }
         if (served === '') anyHost = true
         else hosts.add(served)
-        if (!served || served.startsWith('*.')) {
-          for (const o of narrower) if (intersectHostnames(served, o) === o) except.add(o)
-        }
+        const shadowed = !served || served.startsWith('*.') ? narrower.filter(o => intersectHostnames(served, o) === o) : []
+        covering.push({ host: served, except: shadowed })
       }
     }
   }
+  // A name is excepted only when no other listener or parent serves it to the route.
+  const except = new Set(covering.flatMap(c => c.except).filter(e => !covering.some(c => !c.except.includes(e) && intersectHostnames(c.host, e) === e)))
   for (const h of hosts) uncertain.delete(h)
   if (anyHost) uncertain.delete('')
   return { hosts: [...hosts].sort(), anyHost, except: [...except].sort(), uncertain: [...uncertain].sort() }
