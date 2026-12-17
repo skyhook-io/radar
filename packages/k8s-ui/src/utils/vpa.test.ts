@@ -20,6 +20,13 @@ describe('vpaTargetRequests', () => {
     ] } } } }
     expect(vpaTargetRequests(deploy)).toEqual({ app: { cpu: '100m', memory: '128Mi' }, sidecar: {} })
   })
+  it('reads init containers, where sidecars live', () => {
+    const deploy = { apiVersion: 'apps/v1', kind: 'Deployment', spec: { template: { spec: {
+      initContainers: [{ name: 'log-agent', restartPolicy: 'Always', resources: { requests: { cpu: '20m' } } }],
+      containers: [{ name: 'app' }],
+    } } } }
+    expect(vpaTargetRequests(deploy)).toEqual({ 'log-agent': { cpu: '20m' }, app: {} })
+  })
   it('reads a CloudNativePG Cluster as its postgres container', () => {
     const pg = { apiVersion: 'postgresql.cnpg.io/v1', kind: 'Cluster', spec: { resources: { requests: { cpu: '250m', memory: '512Mi' } } } }
     expect(vpaTargetRequests(pg)).toEqual({ postgres: { cpu: '250m', memory: '512Mi' } })
