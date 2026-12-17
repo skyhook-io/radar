@@ -35,7 +35,7 @@ import { GroupNode } from './GroupNode'
 import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { buildHierarchicalElkGraph, applyHierarchicalLayout, computeGroupHealth, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel, type EdgeRoute } from './layout'
+import { buildHierarchicalElkGraph, applyHierarchicalLayout, computeGroupHealth, getGroupKey, isGroupEffectivelyCollapsed, acquireLayoutWorker, releaseLayoutWorker, type GroupDisplayLevel, type EdgeRoute } from './layout'
 import { ElkRoutedEdge } from './ElkRoutedEdge'
 import { placementOverlaps, pickEdgeRoutes } from './layout-continuity'
 import type { Topology, TopologyNode, TopologyEdge, ViewMode, GroupingMode, HealthStatus } from '../../types'
@@ -541,6 +541,13 @@ export function TopologyGraph({
   // Bumped each time an ELK layout lands; the visual-sync effect depends on it so a
   // probe that arrives mid-layout still gets its fresh styles re-applied afterward.
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+
+  // Keep the layout worker warm while Topology is mounted; releasing on unmount
+  // arms the idle teardown grace window once the last consumer leaves.
+  useEffect(() => {
+    acquireLayoutWorker()
+    return () => releaseLayoutWorker()
+  }, [])
 
   // Wrap onNodesChange to track user-dragged positions so they survive re-layouts.
   const onNodesChange = useCallback((changes: NodeChange<Node>[]) => {

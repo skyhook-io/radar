@@ -110,6 +110,10 @@ if (existsSync(assetsDir)) {
       offenders.push(`assets/${name}: emitted Oniguruma WASM binary — use shiki/engine/javascript instead`)
       continue
     }
+    if (/^elk-worker/i.test(name)) {
+      offenders.push(`assets/${name}: emitted standalone ELK nested-worker script — import elkjs/lib/elk.bundled.js directly inside layout.worker.ts`)
+      continue
+    }
     if (!name.endsWith('.js')) continue
     const content = readFileSync(join(assetsDir, name), 'utf8')
     for (const rule of FORBIDDEN_DIST_MARKERS) {
