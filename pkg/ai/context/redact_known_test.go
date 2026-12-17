@@ -29,6 +29,15 @@ func TestRedactKnownSecrets(t *testing.T) {
 	if got := RedactKnownSecrets("key:\n" + key + "\nok"); strings.Contains(got, "MIIEowIBAAKCAQEAx1") || !strings.HasSuffix(got, "\nok") {
 		t.Errorf("private key: got %q", got)
 	}
+	// RedactSecrets hides the long runs that RedactKnownSecrets keeps.
+	for _, in := range []string{
+		"GET /api/v1/namespaces/production/deployments/checkout/pods",
+		"request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	} {
+		if got := RedactSecrets(in); !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("RedactSecrets(%q) = %q, want a redaction", in, got)
+		}
+	}
 	// The catch-all still runs in RedactSecrets.
 	long := strings.Repeat("Ab1+", 15)
 	if got := RedactKnownSecrets("blob " + long); got != "blob "+long {
