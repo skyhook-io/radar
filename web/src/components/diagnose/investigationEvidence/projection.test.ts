@@ -1532,8 +1532,8 @@ describe("strict evidence adapters", () => {
 
   it("retires crash evidence when expected-absence previous log rows omit the logs stub", () => {
     const proof = completeLogProof();
-    const { logs: _omittedStub, ...previousWithoutLogs } =
-      proof.logsPrevious[0];
+    const previousWithoutLogs = { ...proof.logsPrevious[0] };
+    delete (previousWithoutLogs as { logs?: unknown }).logs;
     const result = projectInvestigationEvidence(
       [
         {
