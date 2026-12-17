@@ -47,9 +47,8 @@ function getServerDarkSnapshot(): boolean {
  * paper cut-outs in dark, where the paper reads better. `size` is the
  * rendered width and height in px.
  *
- * Mounts only the active theme's SVG (following `html.dark`, the same source
- * of truth used by theme CSS and embedding hosts like Radar Hub) instead of
- * hiding the inactive theme via CSS.
+ * Mounts only the active theme's SVG, following `html.dark` (the same source
+ * of truth used by theme CSS and embedding hosts like Radar Hub).
  */
 export function Drawing({ drawing, tone, size = 44, className }: {
   drawing: ReactElement

@@ -1,4 +1,4 @@
-import { Component, Suspense, type ReactNode } from 'react'
+import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react'
 import { PageArtProvider, type PageArtRenderer } from '@skyhook-io/k8s-ui/components/ui/PageArt'
 import { lazyNamed } from '../../utils/lazyNamed'
 
@@ -11,6 +11,10 @@ class PageArtBoundary extends Component<{ children: ReactNode }, { failed: boole
 
   static getDerivedStateFromError() {
     return { failed: true }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[PageArtBoundary]', error, info.componentStack)
   }
 
   render() {
