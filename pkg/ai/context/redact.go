@@ -225,7 +225,28 @@ func RedactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	return redactBase64Secrets(applyPatterns(text, freeTextSecretPatterns), nil)
+	return redactBase64Secrets(RedactKnownSecrets(text), nil)
+}
+
+// RedactKnownSecrets is RedactSecrets without the base64 catch-all, for
+// text people read, such as a log viewer. It redacts secrets with a known
+// shape (provider tokens, JWTs, private keys, credentials in URLs,
+// password= and env-style assignments) and leaves other long runs of
+// base64 characters (letters, digits, '+', '/' and '='): in logs those are
+// mostly URL and file paths, hashes and IDs, which the catch-all would
+// hide. A secret with no known shape stays.
+//
+// Shapes that span lines, a private key's body and a password printed on
+// the line after its label, are caught only when those lines are passed
+// together. Of such a password, only the first word is taken, and only
+// when it has 8 or more characters. Called one line at a time, it redacts a private key's BEGIN
+// line but not its body lines. Neither does RedactSecrets reliably: its
+// catch-all only takes body lines of 50 or more characters.
+func RedactKnownSecrets(text string) string {
+	if text == "" {
+		return text
+	}
+	return applyPatterns(text, freeTextSecretPatterns)
 }
 
 // RedactProse is RedactSecrets for model-written text. Evidence refs
