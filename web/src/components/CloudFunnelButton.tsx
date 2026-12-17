@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Suspense, useEffect, useId, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bell, Check, Cloud, Globe, History, Sparkles, Users, X } from 'lucide-react'
+import { Bell, Check, Cloud, Globe, History, Loader2, Sparkles, Users, X } from 'lucide-react'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { Tooltip } from './ui/Tooltip'
-import { CloudConnectFlow } from './CloudConnectFlow'
-import { SelfManagedStart } from './SelfManagedStart'
+import { ErrorBoundary } from './ui/ErrorBoundary'
+import { lazyNamed } from '../utils/lazyNamed'
 import {
   type CloudHintEntry,
   type CloudHintSubject,
@@ -40,6 +40,20 @@ import {
   useCloudInstallStatus,
   useClusterInfo,
 } from '../api/client'
+
+const loadCloudConnectFlow = () => import('./CloudConnectFlow')
+const loadSelfManagedStart = () => import('./SelfManagedStart')
+const CloudConnectFlow = lazyNamed(loadCloudConnectFlow, 'CloudConnectFlow')
+const SelfManagedStart = lazyNamed(loadSelfManagedStart, 'SelfManagedStart')
+const preloadCloudModals = () => {
+  void loadCloudConnectFlow().catch(() => {})
+  void loadSelfManagedStart().catch(() => {})
+}
+const CLOUD_PANEL_FALLBACK = (
+  <div className="flex min-h-[240px] items-center justify-center px-8 py-12">
+    <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
+  </div>
+)
 
 // OSS → Cloud funnel: a quiet globe button in the top bar that opens a modal
 // pitching Radar Cloud: Radar for you and your team, every cluster, around the
@@ -373,6 +387,8 @@ export function CloudFunnelButton() {
         disabled={open}
       >
         <button
+          onPointerEnter={preloadCloudModals}
+          onFocus={preloadCloudModals}
           onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
@@ -416,23 +432,31 @@ export function CloudFunnelButton() {
             <div className="px-8 pt-7">
               <Eyebrow />
             </div>
-            <CloudConnectFlow
-              status={flowForView}
-              blocked={blocked}
-              exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
-              tagUrl={tag}
-              connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
-              where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
-              onStatus={applyStatus}
-              onExit={() => exitFlow(outcomeOf(flowForView))}
-            />
+            <ErrorBoundary resetKey="cloud-flow" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <CloudConnectFlow
+                  status={flowForView}
+                  blocked={blocked}
+                  exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
+                  tagUrl={tag}
+                  connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
+                  where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
+                  onStatus={applyStatus}
+                  onExit={() => exitFlow(outcomeOf(flowForView))}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         ) : selfManaged ? (
           <>
             <div className="shrink-0 px-8 pt-7">
               <Eyebrow />
             </div>
-            <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+            <ErrorBoundary resetKey="cloud-self" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+              </Suspense>
+            </ErrorBoundary>
           </>
         ) : (
           <>

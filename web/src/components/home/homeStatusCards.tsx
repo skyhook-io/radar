@@ -12,7 +12,7 @@ import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
-import { getArgoApplicationStatus, getRolloutStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
+import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
@@ -43,7 +43,7 @@ import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
-import { getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
+import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
 
 const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
 const levelTone = (level: string): CardTone =>

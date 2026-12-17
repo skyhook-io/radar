@@ -19,8 +19,8 @@ export {
   normalizeFluxKustomization,
   normalizeFluxHelmRelease,
   buildFluxSourceUrlMap,
-  isGitOpsCountGroup,
 } from './GitOpsTableView'
+export { isGitOpsCountGroup } from './gitops-count-group'
 export type {
   GitOpsTableViewProps,
   GitOpsRow,
@@ -45,7 +45,8 @@ export {
   gitOpsDetailGroup,
   isDestinationRef,
 } from './detail-helpers'
-export { SyncOptionsDialog, argoSyncOptionsForRequest } from './SyncOptionsDialog'
+export { SyncOptionsDialog } from './SyncOptionsDialog'
+export { argoSyncOptionsForRequest } from './sync-options'
 export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'
 export { RollbackDialog } from './RollbackDialog'
 export type { RollbackDialogProps } from './RollbackDialog'

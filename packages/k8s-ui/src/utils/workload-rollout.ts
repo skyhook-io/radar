@@ -1,4 +1,5 @@
 import type { WorkloadPodInfo } from '../types/core'
+import { healthColors, type StatusBadge } from '../components/resources/resource-primitives'
 
 /** Every CanaryStep variant Argo defines; raw JSON is unreadable in a step list. */
 export function canaryStepLabel(step: any): string {
@@ -414,4 +415,11 @@ export function rolloutActivityLevel(activity: WorkloadRolloutActivity): 'health
 export function rolloutActivityBadge(activity: WorkloadRolloutActivity): { text: string; color: string; level: 'healthy' | 'neutral' | 'degraded' | 'unhealthy' } {
   const level = rolloutActivityLevel(activity)
   return { text: activity.label, color: `status-${level}`, level }
+}
+
+export function getRolloutStatus(rollout: any): StatusBadge {
+  if (!isArgoRolloutResource(rollout)) {
+    return { text: rollout.status?.phase || 'Unknown', color: healthColors.unknown, level: 'unknown' }
+  }
+  return rolloutActivityBadge(getWorkloadRolloutActivity(rollout, 'rollout'))
 }

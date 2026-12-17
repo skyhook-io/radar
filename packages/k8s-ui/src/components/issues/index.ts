@@ -2,7 +2,8 @@
 // module-internal and don't collide at the top-level barrel with the Checks
 // queue's identically-named helpers when both land. Issue-prefixed public
 // names are safe to surface.
-export { IssueRow, IssuesView, issueRowKey } from './IssuesView';
+export { IssueRow, IssuesView } from './IssuesView';
+export { issueRowKey } from './issue-row-key';
 export type { IssueDiagnosisSource, IssueRowProps, IssueRowSlotContext, IssuesViewProps } from './IssuesView';
 export { ResourceIssuesSection } from './ResourceIssuesSection';
 export { ActiveChaosNotice, chaosStateLabel, formatChaosDetails, formatChaosTarget } from './ActiveChaosNotice';
