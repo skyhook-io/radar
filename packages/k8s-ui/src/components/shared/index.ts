@@ -11,6 +11,7 @@ export { SetImageDialog, SET_IMAGE_WRITES, setImageWrites, setImageSelectionKey,
 export { GitOpsWriteWarning, type GitOpsWriteWarningProps } from './GitOpsWriteWarning'
 export { CreateResourceDialog, type CreateResourceDialogProps, type ApplyResult } from './CreateResourceDialog'
 export { HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from './ManagedByChip'
+export { OutsideEditChip } from './OutsideEditChip'
 export { DetailShell, DetailTabStrip, DetailTabButton, type DetailShellProps, type DetailShellTab, type DetailTabStripProps, type DetailTabButtonProps } from './DetailShell'
 export { classifyDiffLine, hasDiffBodyChange, DiffLine } from './UnifiedDiff'
 
