@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"regexp"
 	"regexp/syntax"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -16,6 +18,10 @@ import (
 // and on random text built from the patterns' own fragments.
 
 var base64RunReference = regexp.MustCompile(`[A-Za-z0-9+/=]{50,}`)
+
+func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool) string {
+	return redactSpans(text, secretSpans(text, patterns, skipAbsent))
+}
 
 func checkRedactionUnchanged(t *testing.T, in string) {
 	t.Helper()
@@ -196,27 +202,40 @@ func sampleClassRune(rng *rand.Rand, ranges []rune) rune {
 
 var precheckedPatterns = append([]secretPattern{credentialURLPattern, basicAuthHeaderPattern}, freeTextSecretPatterns...)
 
-// generatedSamples holds, for every pattern, random strings it matches,
-// some placed among other text.
-var generatedSamples = func() []string {
+// samplesByPattern holds, for every pattern, random strings it matches,
+// some placed among other text: 60 for each of the many provider tokens,
+// which share one shape, and 400 for any other.
+var samplesByPattern = func() [][]string {
 	rng := rand.New(rand.NewSource(2))
 	contexts := []string{"", " ", "x=", "\n", "\"", "é ", "["}
-	var samples []string
+	provider := map[*regexp.Regexp]bool{}
+	for _, p := range providerTokenPatterns {
+		provider[p.re] = true
+	}
+	var all [][]string
 	for _, p := range precheckedPatterns {
 		re, err := syntax.Parse(p.re.String(), syntax.Perl)
 		if err != nil {
 			panic(err)
 		}
-		for range 400 {
+		n := 400
+		if provider[p.re] {
+			n = 60
+		}
+		var samples []string
+		for range n {
 			var b strings.Builder
 			b.WriteString(contexts[rng.Intn(len(contexts))])
 			writeSample(rng, re, &b)
 			b.WriteString(contexts[rng.Intn(len(contexts))])
 			samples = append(samples, b.String())
 		}
+		all = append(all, samples)
 	}
-	return samples
+	return all
 }()
+
+var generatedSamples = slices.Concat(samplesByPattern...)
 
 // Each pattern is run only when its text holds one of its literals, so a
 // pattern without any would never run.
@@ -232,35 +251,63 @@ func TestEveryPatternHasLiterals(t *testing.T) {
 func TestGeneratedSamplesMatch(t *testing.T) {
 	for i, p := range precheckedPatterns {
 		matched := 0
-		for _, sample := range generatedSamples[400*i : 400*(i+1)] {
+		for _, sample := range samplesByPattern[i] {
 			if p.re.MatchString(sample) {
 				matched++
 			}
 		}
-		if matched < 200 {
-			t.Errorf("only %d of 400 samples match %s", matched, p.re)
+		if n := len(samplesByPattern[i]); matched < n/2 {
+			t.Errorf("only %d of %d samples match %s", matched, n, p.re)
 		}
 	}
 }
 
-// A non-ASCII byte anywhere makes the text non-ASCII, so case-insensitive
-// patterns run without the literal check (Go folds ſ to s, K to k).
-func TestIsASCIIEveryPosition(t *testing.T) {
-	for c := range 256 {
-		if got := isASCII(string([]byte{'a', byte(c), 'a'})); got != (c < 0x80) {
-			t.Errorf("isASCII with byte %#x = %v", c, got)
+// The literal finder sees a literal at every position, beside any byte,
+// in its own case only or, for a case-insensitive pattern, in any ASCII
+// case; and only Go's two non-ASCII folds of ASCII letters (the Kelvin
+// sign, the long s) make every case-insensitive pattern run.
+func TestLiteralSetFindsEveryPosition(t *testing.T) {
+	patterns := []secretPattern{
+		{re: regexp.MustCompile(`AKIA`), literals: []string{"AKIA"}},
+		{re: regexp.MustCompile(`(?i)sk_live`), foldLiterals: []string{"sk_live"}},
+		{re: regexp.MustCompile(`s\.`), literals: []string{"s."}},
+	}
+	set := literalSetFor(patterns)
+	has := func(text string, i int) bool {
+		m := set.masks[i+2]
+		found := set.find(text)
+		return found.any(m.exact) || found.any(m.fold)
+	}
+	for n := 0; n <= 12; n++ {
+		for _, fill := range []string{"a", "\x80", "é", "\x1b"} {
+			pad := strings.Repeat(fill, n)
+			for _, tc := range []struct {
+				text    string
+				pattern int
+				want    bool
+			}{
+				{pad + "AKIA" + pad, 0, true},
+				{pad + "akia" + pad, 0, false},
+				{pad + "AKI" + pad, 0, false},
+				{pad + "SK_LIVE" + pad, 1, true},
+				{pad + "Sk_LiVe" + pad, 1, true},
+				{pad + "sk-live" + pad, 1, false},
+				{pad + "s.", 2, true},
+				{"s." + pad, 2, true},
+				{pad + "s", 2, false},
+			} {
+				if got := has(tc.text, tc.pattern); got != tc.want {
+					t.Errorf("find(%q) for pattern %d = %v", tc.text, tc.pattern, got)
+				}
+			}
 		}
 	}
-	for n := 1; n <= 24; n++ {
-		if !isASCII(strings.Repeat("a", n)) {
-			t.Errorf("isASCII(%d ASCII bytes) = false", n)
+	for _, trap := range []string{"\u017fk_live", "sk_live\u212a"} {
+		if strings.ContainsRune(trap, 0x17f) == strings.ContainsRune(trap, 0x212a) {
+			continue
 		}
-		for i := range n {
-			b := []byte(strings.Repeat("a", n))
-			b[i] = 0x80
-			if isASCII(string(b)) {
-				t.Errorf("isASCII misses a non-ASCII byte at %d of %d", i, n)
-			}
+		if got := applyPatternsChecked(trap, patterns, true); got != applyPatternsChecked(trap, patterns, false) {
+			t.Errorf("pre-check changed the output for %q", trap)
 		}
 	}
 }
@@ -276,31 +323,42 @@ func TestBase64RunsEveryByte(t *testing.T) {
 }
 
 func TestRedactionPrecheckIsExact(t *testing.T) {
-	for _, in := range generatedSamples {
-		checkRedactionUnchanged(t, in)
-	}
-	for _, in := range precheckCorpus {
-		checkRedactionUnchanged(t, in)
-		// The same input after long ASCII text: the checks must read the
-		// whole line, not a prefix.
-		for _, n := range []int{31, 64, 127, 256, 1031} {
-			checkRedactionUnchanged(t, strings.Repeat(" ", n)+in)
-		}
-	}
-	rng := rand.New(rand.NewSource(1))
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
-	for range 20000 {
-		var b strings.Builder
-		for range 1 + rng.Intn(12) {
-			if rng.Intn(3) == 0 {
-				for range 1 + rng.Intn(70) {
-					b.WriteByte(alphabet[rng.Intn(len(alphabet))])
+	const shards = 8
+	for shard := range shards {
+		t.Run(strconv.Itoa(shard), func(t *testing.T) {
+			t.Parallel()
+			for i, in := range generatedSamples {
+				if i%shards == shard {
+					checkRedactionUnchanged(t, in)
 				}
-			} else {
-				b.WriteString(precheckFragments[rng.Intn(len(precheckFragments))])
 			}
-		}
-		checkRedactionUnchanged(t, b.String())
+			for i, in := range precheckCorpus {
+				if i%shards != shard {
+					continue
+				}
+				checkRedactionUnchanged(t, in)
+				// The same input after long ASCII text: the checks must read
+				// the whole line, not a prefix.
+				for _, n := range []int{31, 64, 127, 256, 1031} {
+					checkRedactionUnchanged(t, strings.Repeat(" ", n)+in)
+				}
+			}
+			rng := rand.New(rand.NewSource(int64(shard)))
+			const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+			for range 20000 / shards {
+				var b strings.Builder
+				for range 1 + rng.Intn(12) {
+					if rng.Intn(3) == 0 {
+						for range 1 + rng.Intn(70) {
+							b.WriteByte(alphabet[rng.Intn(len(alphabet))])
+						}
+					} else {
+						b.WriteString(precheckFragments[rng.Intn(len(precheckFragments))])
+					}
+				}
+				checkRedactionUnchanged(t, b.String())
+			}
+		})
 	}
 }
 

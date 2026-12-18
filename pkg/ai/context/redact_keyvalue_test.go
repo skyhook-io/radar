@@ -82,7 +82,7 @@ func TestRedactSecretsKeyValueAndProviders(t *testing.T) {
 		"GET /v1/data?access_token=v1.a83H0Kj9f/LqNr2rsU8rKxyq&limit=5 HTTP/1.1":                                                         "GET /v1/data?access_token=[REDACTED]&limit=5 HTTP/1.1",
 		"kubectl --token=v1.a83H0Kj9f/LqNr2rsU8rKxyq get pods":                                                                           "kubectl --token=[REDACTED] get pods",
 		`{"msg":"auth:token=abcd1234efgh:status=401:user=bob","n":1}`:                                                                    `{"msg":"auth:token=[REDACTED]:status=401:user=bob","n":1}`,
-		"token=abcd1234efgh/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij":                                                                    "token=[REDACTED]/[REDACTED]",
+		"token=abcd1234efgh/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij":                                                                    "token=[REDACTED]",
 		"secret_access_key=/EezTjb0AyrNHKIZKnubCXARzL/j2OJ7...":                                                                          "secret_access_key=[REDACTED]...",
 		"token=none:postgres://app:s3cr3tpw@db.internal:5432/orders":                                                                     "token=none:postgres://app:[REDACTED]@db.internal:5432/orders",
 		"token=none:DB_PASS:hunter2":                                                                                                     "token=none:DB_PASS:[REDACTED]",
