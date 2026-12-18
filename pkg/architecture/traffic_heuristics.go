@@ -210,8 +210,9 @@ func detectSharedBackbones(nodesByID map[string]*Node, edgesMap map[string]*edge
 		}
 	}
 
-	callersByTarget := map[string]map[string]bool{}
-	callerNSByTarget := map[string]map[string]bool{}
+	callersByTarget := make(map[string]map[string]bool, len(nodesByID)/2)
+	firstCallerNS := make(map[string]string, len(nodesByID)/2)
+	multiCallerNS := make(map[string]bool)
 	for _, acc := range edgesMap {
 		e := acc.edge
 		src := nodesByID[e.Source]
@@ -222,13 +223,18 @@ func detectSharedBackbones(nodesByID map[string]*Node, edgesMap map[string]*edge
 		if src.Layer == LayerPlatform || src.Layer == LayerEntry || dst.Layer == LayerPlatform || dst.Layer == LayerEntry || dst.Layer == LayerExternal {
 			continue
 		}
-		if callersByTarget[dst.ID] == nil {
-			callersByTarget[dst.ID] = map[string]bool{}
-			callerNSByTarget[dst.ID] = map[string]bool{}
+		set := callersByTarget[dst.ID]
+		if set == nil {
+			set = make(map[string]bool, 4)
+			callersByTarget[dst.ID] = set
 		}
-		callersByTarget[dst.ID][src.ID] = true
-		if src.Namespace != "" {
-			callerNSByTarget[dst.ID][src.Namespace] = true
+		set[src.ID] = true
+		if src.Namespace != "" && !multiCallerNS[dst.ID] {
+			if prev, ok := firstCallerNS[dst.ID]; !ok {
+				firstCallerNS[dst.ID] = src.Namespace
+			} else if prev != src.Namespace {
+				multiCallerNS[dst.ID] = true
+			}
 		}
 	}
 
@@ -245,7 +251,7 @@ func detectSharedBackbones(nodesByID map[string]*Node, edgesMap map[string]*edge
 		// Never treat a service that is primarily an Entry/Frontend (small fan-in vs large fan-out)
 		// or a 2-caller helper as a shared backbone.
 		scopeSize := nsBizCount[n.Namespace]
-		if len(callerNSByTarget[id]) > 1 || scopeSize < c {
+		if multiCallerNS[id] || scopeSize < c {
 			scopeSize = totalBiz
 		}
 		if scopeSize < 8 {
@@ -380,6 +386,39 @@ func splitFlatNamespacesByTraffic(
 		minModularityQ        = 0.30
 	)
 
+	// Pre-index workload -> candidate domain ID and partition relevant edges once in O(N + E)
+	// instead of scanning all cluster edges inside every candidate domain (O(D * E)).
+	workloadDomain := make(map[string]string)
+	for _, dom := range domains {
+		if dom.Source != "namespace" || len(dom.NodeIDs) < minDomainSizeForSplit {
+			continue
+		}
+		for _, id := range dom.NodeIDs {
+			if n := nodesByID[id]; n != nil && n.Layer != LayerEntry {
+				workloadDomain[id] = dom.ID
+			}
+		}
+	}
+	var edgesByDom map[string][]*edgeAcc
+	if len(workloadDomain) > 0 {
+		edgesByDom = make(map[string][]*edgeAcc, len(domains))
+		for _, acc := range edgesMap {
+			e := acc.edge
+			if e.Source == e.Target {
+				continue
+			}
+			tDom := workloadDomain[e.Target]
+			if tDom == "" {
+				continue
+			}
+			if workloadDomain[e.Source] == tDom {
+				edgesByDom[tDom] = append(edgesByDom[tDom], acc)
+			} else if src := nodesByID[e.Source]; src != nil && src.Layer == LayerEntry {
+				edgesByDom[tDom] = append(edgesByDom[tDom], acc)
+			}
+		}
+	}
+
 	out := make([]Domain, 0, len(domains))
 	for _, dom := range domains {
 		if dom.Source != "namespace" || len(dom.NodeIDs) < minDomainSizeForSplit {
@@ -387,7 +426,7 @@ func splitFlatNamespacesByTraffic(
 			continue
 		}
 
-		subDomains, ok := detectTrafficCommunities(dom, nodesByID, edgesMap, minModularityQ)
+		subDomains, ok := detectTrafficCommunities(dom, nodesByID, edgesByDom[dom.ID], minModularityQ)
 		if !ok {
 			out = append(out, dom)
 			continue
@@ -410,7 +449,7 @@ func splitFlatNamespacesByTraffic(
 func detectTrafficCommunities(
 	dom Domain,
 	nodesByID map[string]*Node,
-	edgesMap map[string]*edgeAcc,
+	domainEdges []*edgeAcc,
 	minQ float64,
 ) ([]Domain, bool) {
 	// Cluster workload nodes (service/worker/data) only; Ingress/HTTPRoute Entry nodes
@@ -429,7 +468,7 @@ func detectTrafficCommunities(
 		}
 		workloadSet[id] = true
 	}
-	if len(workloadSet) < 6 {
+	if len(workloadSet) < 6 || len(domainEdges) == 0 {
 		return nil, false
 	}
 
@@ -441,7 +480,7 @@ func detectTrafficCommunities(
 	entryTargets := make(map[string][]string, len(entryIDs))
 
 	hasObserved := false
-	for _, acc := range edgesMap {
+	for _, acc := range domainEdges {
 		e := acc.edge
 		if e.Source == e.Target {
 			continue

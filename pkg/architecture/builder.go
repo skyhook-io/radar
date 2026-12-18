@@ -2,6 +2,7 @@ package architecture
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -9,7 +10,6 @@ import (
 
 type edgeAcc struct {
 	edge            Edge
-	ev              map[string]bool
 	obsCount        int
 	obsEvCount      int
 	staticEvCount   int
@@ -628,7 +628,7 @@ func Build(snap Snapshot) *Graph {
 	const maxGraphEdges = 25000
 	const maxServiceFanout = 32
 	edgesCapped := false
-	edgesMap := make(map[string]*edgeAcc)
+	edgesMap := make(map[string]*edgeAcc, min(maxGraphEdges, len(snap.Workloads)*2+len(snap.Entries)))
 	addEdge := func(src, dst string, kind EdgeKind, protocol string, port int, evidence string, obs *ObservedEdgeMetrics) {
 		if src == "" || dst == "" || src == dst {
 			return
@@ -652,7 +652,6 @@ func Build(snap Snapshot) *Graph {
 					Protocol: protocol,
 					Port:     port,
 				},
-				ev: map[string]bool{},
 			}
 			edgesMap[key] = acc
 		}
@@ -668,14 +667,13 @@ func Build(snap Snapshot) *Graph {
 		}
 		// Keep separate evidence budgets for observed vs. static/declaration evidence so
 		// noisy multi-flow observations never evict ServiceEntry or config explanations.
-		if evidence != "" && !acc.ev[evidence] {
+		// Evidence is capped at 8 items total, so slices.Contains avoids per-edge map allocations.
+		if evidence != "" && !slices.Contains(acc.edge.Evidence, evidence) {
 			isObsEv := obs != nil
 			if isObsEv && acc.obsEvCount < maxObsEdgeEvidence {
-				acc.ev[evidence] = true
 				acc.obsEvCount++
 				acc.edge.Evidence = append(acc.edge.Evidence, evidence)
 			} else if !isObsEv && acc.staticEvCount < maxStaticEdgeEvidence {
-				acc.ev[evidence] = true
 				acc.staticEvCount++
 				acc.edge.Evidence = append(acc.edge.Evidence, evidence)
 			}

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { clsx } from 'clsx'
 import {
@@ -624,8 +625,8 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
 }
 
 export const NODE_TYPES = {
-  archComponent: ArchComponentNode,
-  domainBox: DomainContainerNode,
+  archComponent: memo(ArchComponentNode),
+  domainBox: memo(DomainContainerNode),
 }
 
 export const describeArchNode: NonNullable<GraphExportButtonProps['describeNode']> = ({ type, data }) => {

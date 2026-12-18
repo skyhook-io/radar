@@ -10,7 +10,6 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/architecture"
-	"github.com/skyhook-io/radar/pkg/rbac"
 )
 
 const archMaxSince = 24 * time.Hour
@@ -55,14 +54,11 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	includeTraffic := rawIncludeTraffic != "false" && rawIncludeTraffic != "0"
 	since := quantizeArchSince(r.URL.Query().Get("since"))
 
-	// Only use RBAC index when the caller is authorized to read cluster RBAC;
-	// prevents leaking protected ClusterRole names or operator signals to restricted users.
-	var rbacIdx *rbac.Index
+	// Only enable ClusterRole-based operator detection when the caller is authorized
+	// to read cluster RBAC; leave rbacIdx nil so internal/architecture builds the
+	// lightweight ClusterRole-only index lazily on memo cache misses (never on cache hits or 304s).
 	canReadRBAC := s.canRead(r, "rbac.authorization.k8s.io", "clusterrolebindings", "", "list") &&
 		s.canRead(r, "rbac.authorization.k8s.io", "clusterroles", "", "list")
-	if canReadRBAC {
-		rbacIdx = s.buildRBACIndex(r.Context(), cache)
-	}
 
 	var sigOpts archsvc.SignalOptions
 	rawSignals := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("signals")))
@@ -83,7 +79,7 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	graph, etag, jsonBytes, err := archsvc.BuildEncoded(r.Context(), conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, sigOpts)
+	graph, etag, jsonBytes, err := archsvc.BuildEncoded(r.Context(), conn, namespaces, includeTraffic, since, nil, canReadRBAC, sigOpts)
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return

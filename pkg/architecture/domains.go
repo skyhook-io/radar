@@ -254,7 +254,6 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 				Contracted:       true,
 				DirectionUnknown: c.directionUnknown,
 			},
-			ev: map[string]bool{c.evidence: true},
 		}
 	}
 }

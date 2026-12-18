@@ -92,6 +92,26 @@ export function ArchitectureGraphSurface({
 
   const { fitView, fitBounds, getViewport } = useReactFlow()
   const containerRef = useRef<HTMLDivElement>(null)
+  // Cache container dimensions via ResizeObserver so 60fps onMove pan/zoom never triggers
+  // a forced synchronous layout reflow (style write -> getBoundingClientRect read).
+  const containerSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 })
+  const lastInvZoomRef = useRef<string>('')
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const updateSize = (width: number, height: number) => {
+      containerSizeRef.current = { width, height }
+    }
+    const rect = el.getBoundingClientRect()
+    updateSize(rect.width, rect.height)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect
+      if (box) updateSize(box.width, box.height)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   // Semantic Level-of-Detail (LOD): only re-renders on crossing the zoom threshold.
   // Below 0.56x, secondary micro-badges & edge labels fade out cleanly with zero layout jump.
   const isMacroZoom = useStore((s) => s.transform[2] < MACRO_LOD_ZOOM)
@@ -127,8 +147,14 @@ export function ArchitectureGraphSurface({
 
   const evaluateViewport = useCallback((vp: Viewport) => {
     // 60fps CSS-only zoom compensation for collapsed district labels (zero React re-renders).
+    // Only touch the CSS custom property when the value actually changes so panning (constant zoom)
+    // never invalidates styles across the full React Flow DOM subtree.
     const inv = Math.min(6, Math.max(1, 1 / Math.max(vp.zoom, 0.12)))
-    containerRef.current?.style.setProperty('--arch-inv-zoom', inv.toFixed(3))
+    const invStr = inv.toFixed(3)
+    if (invStr !== lastInvZoomRef.current) {
+      lastInvZoomRef.current = invStr
+      containerRef.current?.style.setProperty('--arch-inv-zoom', invStr)
+    }
 
     const quantizedPct = Math.max(5, Math.round(vp.zoom * 20) * 5)
     setZoomHudPct((prev) => (prev === quantizedPct ? prev : quantizedPct))
@@ -136,15 +162,21 @@ export function ArchitectureGraphSurface({
     const geos = liveDomainGeoRef.current
     if (geos.length <= 1) return
 
-    const rect = containerRef.current?.getBoundingClientRect()
+    let { width, height } = containerSizeRef.current
+    if (width === 0 && height === 0 && containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect()
+      width = rect.width
+      height = rect.height
+      containerSizeRef.current = { width, height }
+    }
     const res = computeExpandedDomains(
       geos,
       {
         x: vp.x,
         y: vp.y,
         zoom: vp.zoom,
-        width: rect?.width ?? 0,
-        height: rect?.height ?? 0,
+        width,
+        height,
       },
       expandedIdsRef.current,
       { autoZoomEnabled: autoZoomRef.current },
@@ -328,19 +360,37 @@ export function ArchitectureGraphSurface({
     return set
   }, [activeFocusId, visibleEdges, projectedEdges, externalHighlightedIds])
 
+  // Precompute collapsed district lens rollups independently of hover/selection so
+  // mouseenter/mouseleave never recomputes rollups or clones unchanged domainBox nodes.
+  const domainLensRollups = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeDomainLensRollup>>()
+    if (!useSemanticZoom || !lensOverlay) return map
+    for (const n of nodes) {
+      if (n.type !== 'domainBox') continue
+      const d = n.data as DomainContainerData
+      if (!expandedDomainIds.has(d.domain.id)) {
+        map.set(d.domain.id, computeDomainLensRollup(d.domain, lensOverlay))
+      }
+    }
+    return map
+  }, [nodes, useSemanticZoom, expandedDomainIds, lensOverlay])
+
   // Semantic-zoom node projection: collapsed domains mount ZERO child DOM nodes and
   // render their crisp zoom-compensated District Card with rolled-up Lens badges.
-  const styledNodes = useMemo(() => {
+  // Memoized separately from hover/selection so mouseenter/mouseleave never re-projects
+  // or clones domainBox nodes (zero DomainContainerNode re-renders on hover).
+  const projectedNodes = useMemo(() => {
     const out: Node[] = []
     for (const n of nodes) {
       if (n.type === 'domainBox') {
         const d = n.data as DomainContainerData
         const collapsed = useSemanticZoom && !expandedDomainIds.has(d.domain.id)
         const budgetCapped = collapsed && budgetCappedIds.has(d.domain.id)
-        const lensRollup = collapsed ? computeDomainLensRollup(d.domain, lensOverlay) : undefined
+        const lensRollup = collapsed ? domainLensRollups.get(d.domain.id) : undefined
+        const draggable = !collapsed
         out.push({
           ...n,
-          draggable: !collapsed,
+          draggable,
           data: {
             ...d,
             collapsed,
@@ -357,10 +407,25 @@ export function ArchitectureGraphSurface({
           continue
         }
       }
-      if (n.type !== 'archComponent') {
-        out.push(n)
-        continue
-      }
+      out.push(n)
+    }
+    return out
+  }, [
+    nodes,
+    useSemanticZoom,
+    expandedDomainIds,
+    budgetCappedIds,
+    domainLensRollups,
+    stableZoomToDomain,
+  ])
+
+  const styledNodes = useMemo(() => {
+    if (!neighborhood && !selectedNodeId && !lensOverlay) {
+      return projectedNodes
+    }
+    let changed = false
+    const out = projectedNodes.map((n) => {
+      if (n.type !== 'archComponent') return n
       const d = n.data as ArchFlowNodeData
       const lensDeco = lensOverlay?.nodes.get(n.id)
       const dimmed = neighborhood ? !neighborhood.has(n.id) : Boolean(lensDeco?.dimmed)
@@ -372,26 +437,16 @@ export function ArchitectureGraphSurface({
         d.selected === selected &&
         d.lensDeco === lensDeco
       ) {
-        out.push(n)
-      } else {
-        out.push({
-          ...n,
-          data: { ...d, dimmed, highlighted, selected, lensDeco },
-        })
+        return n
       }
-    }
-    return out
-  }, [
-    nodes,
-    useSemanticZoom,
-    expandedDomainIds,
-    budgetCappedIds,
-    neighborhood,
-    activeFocusId,
-    selectedNodeId,
-    lensOverlay,
-    stableZoomToDomain,
-  ])
+      changed = true
+      return {
+        ...n,
+        data: { ...d, dimmed, highlighted, selected, lensDeco },
+      }
+    })
+    return changed ? out : projectedNodes
+  }, [projectedNodes, neighborhood, activeFocusId, selectedNodeId, lensOverlay])
 
   const styledEdges = useMemo(() => {
     if (!activeFocusId) {

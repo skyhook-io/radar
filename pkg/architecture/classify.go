@@ -300,7 +300,7 @@ func primaryContainer(containers []ContainerInput) (ContainerInput, bool) {
 		return ContainerInput{}, false
 	}
 	// Prefer a non-sidecar data container, then any non-sidecar container, else first.
-	var firstNonSidecar *ContainerInput
+	firstNonSidecarIdx := -1
 	for i := range containers {
 		c := containers[i]
 		if isSidecarContainer(c) || c.IsInit {
@@ -309,13 +309,12 @@ func primaryContainer(containers []ContainerInput) (ContainerInput, bool) {
 		if _, ok := matchDataImage(c.Image); ok {
 			return c, true
 		}
-		if firstNonSidecar == nil {
-			cp := c
-			firstNonSidecar = &cp
+		if firstNonSidecarIdx < 0 {
+			firstNonSidecarIdx = i
 		}
 	}
-	if firstNonSidecar != nil {
-		return *firstNonSidecar, true
+	if firstNonSidecarIdx >= 0 {
+		return containers[firstNonSidecarIdx], true
 	}
 	return containers[0], true
 }
