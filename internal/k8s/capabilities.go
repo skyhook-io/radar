@@ -327,6 +327,7 @@ type FeatureCapabilities struct {
 	// GET /api/capacity carries kueueAdmission when Kueue is detected.
 	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
+	PodFileEdit             bool `json:"podFileEdit"`             // PUT /api/pods/{namespace}/{name}/files/content
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
