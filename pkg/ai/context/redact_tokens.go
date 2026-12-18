@@ -22,9 +22,9 @@ var providerTokenPatterns = []secretPattern{
 	newTokenPattern(`AGE-SECRET-KEY-1[0-9A-Z]{58}`, "AGE-SECRET-KEY-1"),                                                       // age
 
 	// Clouds and hosting.
-	newTokenPattern(`sha256~[A-Za-z0-9_-]{43}`, "sha256~"),                  // OpenShift users
-	newTokenPattern(`[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}`, "Q~"), // Azure AD client secrets
-	newTokenPattern(`ABSK[A-Za-z0-9+/]{109,269}={0,2}`, "ABSK"),             // Amazon Bedrock, long-lived
+	newTokenPattern(`sha256~[A-Za-z0-9_-]{43}`, "sha256~"),                   // OpenShift users
+	newTokenPattern(`[A-Za-z0-9_~.-]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}`, "Q~"), // Azure AD client secrets
+	newTokenPattern(`ABSK[A-Za-z0-9+/]{109,269}={0,2}`, "ABSK"),              // Amazon Bedrock, long-lived
 	// Amazon Bedrock, short-lived: the base64 of a signed URL. Its fixed
 	// start alone, as docs print it, is no key.
 	newTokenPattern(`bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+/]+={0,2}`, "bedrock-api-key-"),
@@ -37,14 +37,15 @@ var providerTokenPatterns = []secretPattern{
 	keepNames(newTokenPattern(`tk-us-[A-Za-z0-9_-]{48}`, "tk-us-")),                      // Scalingo
 
 	// Build, deploy and packages.
-	newTokenPattern(`pul-[a-f0-9]{40}`, "pul-"),                                                    // Pulumi
-	newTokenPattern(`AKCp[A-Za-z0-9]{69}`, "AKCp"),                                                 // Artifactory
-	newTokenPattern(`[ps]at\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}`, "pat.", "sat."), // Harness
-	newTokenPattern(`pn[ub]_[A-Za-z0-9]{36}`, "pnu_", "pnb_"),                                      // Prefect
-	newTokenPattern(`pypi-AgE[A-Za-z0-9_-]{60,}`, "pypi-AgE"),                                      // PyPI
-	newTokenPattern(`rubygems_[a-f0-9]{48}`, "rubygems_"),                                          // RubyGems
-	newTokenPattern(`CLOJARS_[A-Za-z0-9]{60}`, "CLOJARS_"),                                         // Clojars
-	newTokenPattern(`GR1348941[A-Za-z0-9_-]{20}`, "GR1348941"),                                     // GitLab runner registration
+	newTokenPattern(`pul-[a-f0-9]{40}`, "pul-"),                                         // Pulumi
+	newTokenPattern(`AKCp[A-Za-z0-9]{69}`, "AKCp"),                                      // Artifactory
+	newTokenPattern(`pat\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}`, "pat."), // Harness personal
+	newTokenPattern(`sat\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}`, "sat."), // Harness service accounts
+	newTokenPattern(`pn[ub]_[A-Za-z0-9]{36}`, "pnu_", "pnb_"),                           // Prefect
+	newTokenPattern(`pypi-AgE[A-Za-z0-9_-]{60,}`, "pypi-AgE"),                           // PyPI
+	newTokenPattern(`rubygems_[a-f0-9]{48}`, "rubygems_"),                               // RubyGems
+	newTokenPattern(`CLOJARS_[A-Za-z0-9]{60}`, "CLOJARS_"),                              // Clojars
+	newTokenPattern(`GR1348941[A-Za-z0-9_-]{20}`, "GR1348941"),                          // GitLab runner registration
 	// Infracost. In hex of one case, a file's content hash
 	// (/assets/ico-9f86d081884c7d659a2feaa0c55ad015.svg): a key mixes cases.
 	keep(newTokenPattern(`ico-[A-Za-z0-9]{32}`, "ico-"), `^ico-(?:[0-9a-f]+|[0-9A-F]+)$`),
@@ -63,16 +64,16 @@ var providerTokenPatterns = []secretPattern{
 	// Hugging Face. CamelCase or a single case is a code identifier
 	// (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); 34 random letters are that by
 	// about 2 in 10,000.
-	keep(newTokenPattern(`(?:hf|api_org)_[A-Za-z0-9]{34}`, "hf_", "api_org_"), `^(?:hf|api_org)_(?:(?:[A-Z][a-z]+)+|[a-z]+|[A-Z]+)$`),
+	keep(newTokenPattern(`hf_[A-Za-z0-9]{34}`, "hf_"), codeNamePattern),
+	keep(newTokenPattern(`api_org_[A-Za-z0-9]{34}`, "api_org_"), codeNamePattern),
 
 	// Business tools.
-	newTokenPattern(`xoxe(?:\.xox[bp])?-[0-9]-[A-Za-z0-9]{100,}`, "xoxe"),                         // Slack configuration tokens
+	newTokenPattern(`xoxe(?:\.xox[bp])?-[0-9]-[A-Za-z0-9-]{100,}`, "xoxe"),                        // Slack configuration and refresh tokens
 	newTokenPattern(`shp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}`, "shpat_", "shpca_", "shppa_", "shpss_"), // Shopify
 	newTokenPattern(`PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}`, "PMAK-"),                              // Postman
 	newTokenPattern(`lin_api_[A-Za-z0-9]{40}`, "lin_api_"),                                        // Linear
 	newTokenPattern(`ntn_[0-9]{11}[A-Za-z0-9]{35}`, "ntn_"),                                       // Notion
 	newTokenPattern(`pat[A-Za-z0-9]{14}\.[a-f0-9]{64}`, "pat"),                                    // Airtable
-	newTokenPattern(`SK[0-9a-fA-F]{32}`, "SK"),                                                    // Twilio
 	newTokenPattern(`xkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}`, "xkeysib-"),                           // Brevo
 	newTokenPattern(`p8e-[A-Za-z0-9]{32}`, "p8e-"),                                                // Adobe
 	newTokenPattern(`fio-u-[A-Za-z0-9_=-]{64}`, "fio-u-"),                                         // Frame.io
@@ -81,7 +82,8 @@ var providerTokenPatterns = []secretPattern{
 	newTokenPattern(`EAA[MC][A-Za-z0-9]{100,}`, "EAAM", "EAAC"),                                   // Facebook pages
 
 	// Payments and shipping.
-	newTokenPattern(`EAAA[A-Za-z0-9_-]{60}`, "EAAA"),                             // Square access tokens
+	// Square access tokens. In upper-case hex, a digest.
+	keep(newTokenPattern(`EAAA[A-Za-z0-9_-]{60}`, "EAAA"), `^[0-9A-F]+$`),
 	newTokenPattern(`sq0(?:atp|csp)-[A-Za-z0-9_-]{22,60}`, "sq0atp-", "sq0csp-"), // Square tokens and application secrets
 	newTokenPattern(`FLWSECK(?:_TEST)?-[A-Za-z0-9]{12,40}(?:-X)?`, "FLWSECK"),    // Flutterwave
 	newTokenPattern(`EZ[AT]K[A-Za-z0-9]{54}`, "EZAK", "EZTK"),                    // EasyPost
@@ -89,17 +91,25 @@ var providerTokenPatterns = []secretPattern{
 	newTokenPattern(`duffel_(?:live|test)_[A-Za-z0-9_=-]{43}`, "duffel_"),        // Duffel
 }
 
+// codeNamePattern matches a prefixed CamelCase or single-case name.
+const codeNamePattern = `^(?:hf|api_org)_(?:(?:[A-Z][a-z]+)+|[a-z]+|[A-Z]+)$`
+
 // newTokenPattern is a pattern for a whole token: it redacts what expr
 // matches where a token can start (tokenStart), unless more of a word
-// follows. expr has no groups of its own.
+// follows. expr has no groups of its own, and starts with the token's fixed
+// prefix if it has one: an alternation there counts as none.
 func newTokenPattern(expr string, literals ...string) secretPattern {
-	start := tokenStart
+	start, bare := tokenStart, regexp.MustCompile(expr)
+	prefix, _ := bare.LiteralPrefix()
 	// A '\' can only start a JSON escape before one of these letters.
-	if prefix, _ := regexp.MustCompile(expr).LiteralPrefix(); prefix != "" && !strings.ContainsRune("bfnrtu", rune(prefix[0])) {
+	if prefix != "" && !strings.ContainsRune("bfnrtu", rune(prefix[0])) {
 		start = tokenStartAfterBackslash
 	}
 	p := newSecretPattern(start+`(`+expr+`)`, literals...)
 	p.wholeToken = true
+	if prefix != "" {
+		p.bare = bare
+	}
 	return p
 }
 

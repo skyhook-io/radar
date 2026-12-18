@@ -19,6 +19,10 @@ type secretPattern struct {
 	// foldLiterals: the same for a case-insensitive pattern, compared with
 	// the lower-cased text. Lower case only.
 	foldLiterals []string
+	// bare, when set, matches any text re matches, and starts with a literal
+	// Go searches for directly. It is tried first: most lines hold "pat"
+	// (path, pattern), none an Airtable token, and re is slow to say so.
+	bare *regexp.Regexp
 	// keyValue marks keyValueSecretPattern: a value that names where the
 	// credential comes from (an env var name, a file path) stays.
 	keyValue bool
@@ -273,8 +277,9 @@ func applyPatterns(text string, patterns []secretPattern) string {
 // patterns redact in text. Every pattern matches the text as it came, never
 // another's output, so their order does not matter and one that takes part
 // of a secret (a provider's token shape inside a longer key) cannot hide
-// the rest of it from another. With skipAbsent, it skips patterns whose
-// literals the text does not hold, which changes nothing but the cost.
+// the rest of it from another. With skipAbsent, it skips patterns the
+// text cannot match, by their literals and bare, which changes nothing but
+// the cost.
 func secretSpans(text string, patterns []secretPattern, skipAbsent bool) []span {
 	set := literalSetFor(patterns)
 	var found literalBits
@@ -324,6 +329,9 @@ func secretSpans(text string, patterns []secretPattern, skipAbsent bool) []span 
 			continue
 		}
 		p := &patterns[i]
+		if skipAbsent && p.bare != nil && !p.bare.MatchString(text) {
+			continue
+		}
 		for _, l := range findAllSubmatches(p.re, text) {
 			if s, ok := p.secret(text, l); ok {
 				spans = append(spans, s)

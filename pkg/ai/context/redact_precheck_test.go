@@ -302,12 +302,9 @@ func TestLiteralSetFindsEveryPosition(t *testing.T) {
 			}
 		}
 	}
-	for _, trap := range []string{"\u017fk_live", "sk_live\u212a"} {
-		if strings.ContainsRune(trap, 0x17f) == strings.ContainsRune(trap, 0x212a) {
-			continue
-		}
-		if got := applyPatternsChecked(trap, patterns, true); got != applyPatternsChecked(trap, patterns, false) {
-			t.Errorf("pre-check changed the output for %q", trap)
+	for _, trap := range []string{"\u017fk_live", "s\u212a_live"} {
+		if got := applyPatternsChecked(trap, patterns, true); got != "[REDACTED]" {
+			t.Errorf("applyPatternsChecked(%q) = %q", trap, got)
 		}
 	}
 }

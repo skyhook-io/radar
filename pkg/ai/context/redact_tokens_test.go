@@ -79,7 +79,6 @@ func TestProviderTokens(t *testing.T) {
 		"Linear":                     "lin_api_" + testAlnum(40),
 		"Notion":                     "ntn_12345678901" + testAlnum(35),
 		"Airtable":                   "pat" + testAlnum(14) + "." + testHex(64),
-		"Twilio":                     "SK" + testHex(32),
 		"Brevo":                      "xkeysib-" + testHex(64) + "-" + testAlnum(16),
 		"Adobe":                      "p8e-" + testAlnum(32),
 		"Frame.io":                   "fio-u-" + testAlnum(64),
@@ -110,6 +109,12 @@ func TestProviderTokens(t *testing.T) {
 			if got, want := RedactKnownSecrets(before+token+after), before+"[REDACTED]"+after; got != want {
 				t.Errorf("%s:\n got %q\nwant %q", name, got, want)
 			}
+		}
+		// In a custom resource's spec.
+		spec := map[string]any{"args": []any{"--use", "x " + token + " y"}}
+		RedactInlineSecrets(spec)
+		if got := spec["args"].([]any)[1]; got != "x [REDACTED] y" {
+			t.Errorf("%s in a spec: got %q", name, got)
 		}
 		// Part of a longer word is no token.
 		if in := "x" + token; applyPatterns(in, providerTokenPatterns) != in {
@@ -246,7 +251,12 @@ func TestProviderTokenBoundaries(t *testing.T) {
 		// After a literal backslash, JSON's \\.
 		`{"msg":"C:\\cache\\shpat_` + hex(32) + `"}`: `{"msg":"C:\\cache\\[REDACTED]"}`,
 		// A single case after hf_ is a name; upper-case hex after ico-, a hash.
-		"hf_" + "downloadpretrainedmodelweightsfile": "hf_" + "downloadpretrainedmodelweightsfile",
+		"hf_" + "downloadpretrainedmodelweightsfile":                           "hf_" + "downloadpretrainedmodelweightsfile",
+		`{"msg":"C:\\cache\\hf_` + "QXrtYBnmKpLSdfGHjkZAwcVEuiOOplMNqr" + `"}`: `{"msg":"C:\\cache\\[REDACTED]"}`,
+		"client_credential=a-b8Q~" + mixed(34) + " ok":                         "client_credential=[REDACTED] ok",
+		"refresh xoxe-1-" + "1234567890ab-1234567890ab-" + hex(90) + " ok":     "refresh [REDACTED] ok",
+		// A digest in upper case.
+		"app@sha256:EAAA" + strings.Repeat("0123456789ABCDEF", 4)[:60]: "app@sha256:EAAA" + strings.Repeat("0123456789ABCDEF", 4)[:60],
 		// A service called hvs, in a namespace with a long name.
 		"lookup hvs.production-observability.svc.cluster.local: no such host": "lookup hvs.production-observability.svc.cluster.local: no such host",
 		// A CamelCase name after hf_ is a code identifier.
