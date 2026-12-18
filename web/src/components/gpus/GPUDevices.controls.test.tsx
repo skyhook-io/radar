@@ -12,6 +12,7 @@ let response: Partial<GPUDevicesResponse> | undefined = {}
 let queryState: { isPending?: boolean; isError?: boolean; error?: unknown } = {}
 
 vi.mock('../../api/gpus', () => ({
+  useGPUFleetTelemetry: () => ({ supported: false, data: undefined, isPending: false, error: null }),
   useGPUDevices: (args: { classId?: string; q?: string; offset: number }) => {
     calls.push({ classId: args.classId, q: args.q, offset: args.offset })
     return {
