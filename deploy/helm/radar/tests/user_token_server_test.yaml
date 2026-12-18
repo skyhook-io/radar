@@ -1,0 +1,303 @@
+suite: user-token server
+templates:
+  - templates/deployment.yaml
+  - templates/user-token-server-ca.yaml
+  - templates/validate.yaml
+set:
+  cloud.enabled: true
+  cloud.token: rhc_test
+  cloud.url: wss://hub.example.com/agent
+  cloud.clusterName: test
+  cloud.defaultRbac.create: false
+  auth.kubernetesCredentials: user-token
+tests:
+  - it: sets nothing by default
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_SERVER
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/user-token-server-ca"]
+  - it: renders no CA ConfigMap by default
+    template: templates/user-token-server-ca.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: passes the address, CA file and server name
+    template: templates/deployment.yaml
+    set:
+      auth.userTokenServer.url: " https://oidc-proxy.auth.svc:443 "
+      auth.userTokenServer.caBundle: |
+        -----BEGIN CERTIFICATE-----
+        MIIB
+        -----END CERTIFICATE-----
+      auth.userTokenServer.tlsServerName: oidc-proxy.auth.svc
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_SERVER
+            value: https://oidc-proxy.auth.svc:443
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+            value: /etc/radar/user-token-server-ca/ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME
+            value: oidc-proxy.auth.svc
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: user-token-server-ca
+            mountPath: /etc/radar/user-token-server-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: user-token-server-ca
+            configMap:
+              name: RELEASE-NAME-radar-user-token-server-ca
+              items:
+                - key: ca.crt
+                  path: ca.crt
+      - exists:
+          path: spec.template.metadata.annotations["checksum/user-token-server-ca"]
+  - it: puts the CA in a ConfigMap
+    template: templates/user-token-server-ca.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.auth.svc
+      auth.userTokenServer.caBundle: |
+        -----BEGIN CERTIFICATE-----
+        MIIB
+        -----END CERTIFICATE-----
+    asserts:
+      - equal:
+          path: data["ca.crt"]
+          value: |
+            -----BEGIN CERTIFICATE-----
+            MIIB
+            -----END CERTIFICATE-----
+  - it: mounts no CA without caBundle, so Radar uses the system roots
+    template: templates/deployment.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_SERVER
+            value: https://oidc-proxy.example.com
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+      - notContains:
+          path: spec.template.spec.volumes
+          any: true
+          content:
+            name: user-token-server-ca
+  - it: refuses the setting outside user-token mode
+    template: templates/validate.yaml
+    set:
+      auth.kubernetesCredentials: impersonate
+      cloud.defaultRbac.create: true
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.userTokenServer needs auth.kubernetesCredentials=user-token"
+  - it: refuses a plain http address
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: http://oidc-proxy.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be an https:// address"
+  - it: refuses an address with user info
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://u:p@oidc-proxy.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be an https:// address"
+  - it: refuses a blank address
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: "   "
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.userTokenServer.url is blank"
+  - it: refuses a CA or server name without an address
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.tlsServerName: oidc-proxy
+    asserts:
+      - failedTemplate:
+          errorPattern: "tlsServerName need auth.userTokenServer.url"
+  - it: refuses a CA bundle without a certificate
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundle: "  "
+    asserts:
+      - failedTemplate:
+          errorPattern: "caBundle holds no PEM certificate"
+  - it: refuses a server name that isn't a host name
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.tlsServerName: oidc-proxy:443
+    asserts:
+      - failedTemplate:
+          errorPattern: "tlsServerName must be a host name"
+  - it: refuses an image that predates the setting
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      image.tag: 1.24.1
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires a Radar release after 1.24.1"
+  - it: refuses the flag in extraArgs
+    template: templates/validate.yaml
+    set:
+      extraArgs:
+        - --auth-k8s-user-token-server=https://elsewhere.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --auth-k8s-user-token-server conflicts with auth.userTokenServer.url"
+  - it: refuses the variable in env
+    template: templates/validate.yaml
+    set:
+      env:
+        - name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+          value: /tmp/ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE"
+  - it: mounts the CA from an existing ConfigMap, under ca.crt by default
+    template: templates/deployment.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.auth.svc
+      auth.userTokenServer.caBundleExistingConfigMap: proxy-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: user-token-server-ca
+            configMap:
+              name: proxy-ca
+              items:
+                - key: ca.crt
+                  path: ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+            value: /etc/radar/user-token-server-ca/ca.crt
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/user-token-server-ca"]
+  - it: mounts the CA from an existing Secret and key
+    template: templates/deployment.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.auth.svc
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingKey: tls-ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: user-token-server-ca
+            secret:
+              secretName: proxy-tls
+              items:
+                - key: tls-ca.pem
+                  path: ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+            value: /etc/radar/user-token-server-ca/ca.crt
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/user-token-server-ca"]
+  - it: renders no CA ConfigMap for an existing source
+    template: templates/user-token-server-ca.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.auth.svc
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: refuses two CA sources
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingConfigMap: proxy-ca
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+    asserts:
+      - failedTemplate:
+          errorPattern: "set only one of caBundle, caBundleExistingConfigMap and caBundleExistingSecret"
+  - it: refuses a key without an existing ConfigMap or Secret
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingKey: tls.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "caBundleExistingKey names the key in caBundleExistingConfigMap or caBundleExistingSecret"
+  - it: refuses an existing CA source without an address
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+    asserts:
+      - failedTemplate:
+          errorPattern: "need auth.userTokenServer.url"
+  - it: refuses a blank existing Secret name
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingSecret: "  "
+    asserts:
+      - failedTemplate:
+          errorPattern: "caBundleExistingSecret must be the name of a Secret in Radar's namespace"
+  - it: refuses a ConfigMap name that isn't one
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingConfigMap: Proxy_CA
+    asserts:
+      - failedTemplate:
+          errorPattern: "caBundleExistingConfigMap must be the name of a ConfigMap"
+  - it: refuses a key name with a slash
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingKey: ../ca.crt
+    asserts:
+      - failedTemplate:
+          errorPattern: "caBundleExistingKey must be a key name"
+  - it: refuses an empty query or fragment in the address
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: "https://oidc-proxy.example.com?"
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be an https:// address"
+  - it: refuses an empty CA file variable that would replace the chart's, with an existing source
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.example.com
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      env:
+        - name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+          value: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "the empty value replaces the one the chart sets"

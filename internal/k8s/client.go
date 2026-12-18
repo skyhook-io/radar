@@ -119,9 +119,10 @@ var (
 	// remoteCluster is set by --remote-cluster: Radar runs in a pod on one
 	// cluster and reads another through a mounted kubeconfig.
 	remoteCluster bool
-	// remoteServer is the API server remote cluster mode started on; a
-	// rewritten kubeconfig may rotate credentials but not change it.
-	remoteServer string
+	// pinnedServer is the API server Radar started on, in remote cluster mode
+	// or with a user-token server set; a rewritten kubeconfig may rotate
+	// credentials but not change it.
+	pinnedServer string
 )
 
 // SetEnrichedKubeconfigFromShell records that the desktop app's enrichEnv()
@@ -383,9 +384,9 @@ func doInit(opts InitOptions) error {
 		return err
 	}
 
-	remoteServer = ""
-	if remoteCluster {
-		remoteServer = config.Host
+	pinnedServer = ""
+	if remoteCluster || UserTokenServerSet() {
+		pinnedServer = config.Host
 	}
 	newCandidateLocked(config, clients, namespaceScopeOverride)
 
@@ -1669,13 +1670,13 @@ func isRemoteCluster() bool {
 	return remoteCluster && !isInClusterLocked()
 }
 
-// remoteServerChanged reports whether config, prepared from a rewritten
-// kubeconfig in remote cluster mode, names another API server than the one
-// Radar started on.
-func remoteServerChanged(config *rest.Config) bool {
+// pinnedServerChanged reports whether config, prepared from a rewritten
+// kubeconfig in remote cluster mode or with a user-token server set, names
+// another API server than the one Radar started on.
+func pinnedServerChanged(config *rest.Config) bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
-	return remoteCluster && !isInClusterLocked() && config.Host != remoteServer
+	return pinnedServer != "" && !isInClusterLocked() && config.Host != pinnedServer
 }
 
 // MayDialServiceAddresses reports whether a Service name, ClusterIP or Pod IP

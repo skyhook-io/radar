@@ -839,7 +839,7 @@ func ResetTestState() {
 	activeSourceConfig = nil
 	initializationStarted = false
 	remoteCluster = false
-	remoteServer = ""
+	pinnedServer = ""
 	kubeconfigDirectoryFileCount = 0
 	kubeconfigDirectoryPaths = nil
 	kubeconfigEnvWasIgnored = false

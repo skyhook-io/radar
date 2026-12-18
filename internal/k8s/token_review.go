@@ -14,7 +14,6 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
@@ -71,9 +70,7 @@ func reviewUserToken(ctx context.Context, token string, key [sha256.Size]byte) (
 	if base == nil {
 		return pkgauth.User{}, fmt.Errorf("K8s config not initialized")
 	}
-	cfg := rest.AnonymousClientConfig(base)
-	cfg.BearerToken = token
-	client, err := kubernetes.NewForConfig(cfg)
+	client, err := kubernetes.NewForConfig(userTokenConfig(base, token))
 	if err != nil {
 		return pkgauth.User{}, err
 	}
