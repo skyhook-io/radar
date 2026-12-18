@@ -424,16 +424,42 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
   )
 }
 
+export interface DomainTopComponent {
+  name: string
+  layer: ArchLayer
+  status: string
+}
+
 export interface DomainContainerData extends Record<string, unknown> {
   domain: ArchDomain
   width: number
   height: number
   techs?: string[]
+  topComponents?: DomainTopComponent[]
   collapsed?: boolean
   budgetCapped?: boolean
+  hasInbound?: boolean
+  hasOutbound?: boolean
   lensRollup?: DomainLensRollup
   onFocusDomain: (id: string) => void
   onZoomToDomain?: (id: string) => void
+}
+
+function layerChipDotClass(layer: ArchLayer, status: string): string {
+  if (status === 'unhealthy' || status === 'error') return 'bg-red-500'
+  if (status === 'degraded' || status === 'warning') return 'bg-amber-500'
+  switch (layer) {
+    case 'entry':
+      return 'bg-indigo-500'
+    case 'data':
+      return 'bg-emerald-500'
+    case 'worker':
+      return 'bg-amber-500'
+    case 'platform':
+      return 'bg-slate-400'
+    default:
+      return 'bg-skyhook-500'
+  }
 }
 
 function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
@@ -442,24 +468,88 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
     width,
     height,
     techs = [],
+    topComponents = [],
     collapsed = false,
     budgetCapped = false,
+    hasInbound = false,
+    hasOutbound = false,
     lensRollup,
     onFocusDomain,
     onZoomToDomain,
   } = data
   const sourceBadge = domainSourceLabel(domain.source)
   const isInfraGroup = domain.source === 'infrastructure'
-  // Compact single-line face for small 1-2 node districts so their name gets ~2x larger typography at macro zoom.
+  const isPureDataGroup =
+    !isInfraGroup &&
+    domain.counts.data > 0 &&
+    domain.counts.service === 0 &&
+    domain.counts.entry === 0 &&
+    domain.counts.worker === 0
+
+  // Compact face for small 1-2 node districts so their name gets maximum readable typography at macro zoom.
   const isCompactDistrict = height < 240 || domain.nodeIds.length <= 2
-  // Cap zoom-compensated scale so the district summary never overflows its real bounding box.
-  const maxFitScale = isCompactDistrict
-    ? Math.max(1, Math.min(width / 208, height / 70, 3.0))
-    : Math.max(1, Math.min(width / 244, height / 122, 5.2))
+  // Large collapsed groups have generous interior space — populate them with top component chips
+  // (prioritizing degraded/entry/high-caller workloads) so users immediately see what's inside.
+  const showComponentPreview =
+    !isCompactDistrict &&
+    domain.nodeIds.length >= 6 &&
+    width >= 680 &&
+    height >= 280 &&
+    topComponents.length > 0
+  const maxPreviewChips = width >= 980 ? 6 : 4
+  const previewChips = showComponentPreview ? topComponents.slice(0, maxPreviewChips) : []
+  const previewRemainder = showComponentPreview ? Math.max(0, domain.nodeIds.length - previewChips.length) : 0
+
+  // Content-aware fit scale: size each district's label to use its real box dimensions
+  // without overflowing or truncating (avoids tiny text inside 1-4 node boxes while keeping
+  // huge boxes from turning into oversized billboards).
+  let maxFitScale: number
+  if (isCompactDistrict) {
+    const iconExtra = isInfraGroup || isPureDataGroup ? 18 : 0
+    const w1 = Math.max(94, domain.name.length * 7.6 + 64 + iconExtra)
+    const h1 = lensRollup?.pill ? 68 : 42
+    const w2 = Math.max(108, Math.ceil(domain.name.length / 2) * 8.0 + 64 + iconExtra)
+    const h2 = lensRollup?.pill ? 86 : 62
+    const fit1 = Math.min((width - 28) / w1, (height - 22) / h1)
+    const fit2 = Math.min((width - 28) / w2, (height - 22) / h2)
+    maxFitScale = Math.max(1, Math.min(Math.max(fit1, fit2), 3.8))
+  } else if (showComponentPreview) {
+    const targetW = width >= 980 ? 310 : 250
+    const previewRows = Math.ceil((previewChips.length + (previewRemainder > 0 ? 1 : 0)) / (width >= 980 ? 3 : 2))
+    const targetH = (domain.name.length > 22 ? 106 : 90) + 14 + previewRows * 24 + (budgetCapped ? 18 : 0)
+    maxFitScale = Math.max(1, Math.min((width - 40) / targetW, (height - 32) / targetH, 4.0))
+  } else {
+    const badgeCount =
+      (domain.counts.entry > 0 ? 1 : 0) +
+      (domain.counts.service > 0 ? 1 : 0) +
+      (domain.counts.worker > 0 ? 1 : 0) +
+      (domain.counts.data > 0 ? 1 : 0) +
+      (domain.counts.platform > 0 ? 1 : 0) +
+      Math.min(2, techs.length) +
+      (lensRollup?.pill ? 1 : 0)
+    const estBadgeW = Math.min(250, Math.max(125, badgeCount * 58))
+    const estNameW = Math.min(250, Math.max(145, domain.name.length * 8.2 + 48))
+    const estW = Math.max(162, estNameW, estBadgeW)
+    const estH = (domain.name.length > 22 ? 104 : 88) + (budgetCapped ? 18 : 0)
+    maxFitScale = Math.max(1, Math.min((width - 36) / estW, (height - 28) / estH, 4.4))
+  }
   const scaleExpr = `min(var(--arch-inv-zoom, 1), ${maxFitScale.toFixed(2)})`
-  const innerMaxWidthExpr = `calc(${Math.max(180, Math.round(width - 24))}px / ${scaleExpr})`
+  const innerMaxWidthExpr = `calc(${Math.max(92, Math.round(width - 24))}px / ${scaleExpr})`
 
   if (collapsed) {
+    const accentHandle = isInfraGroup
+      ? '!bg-slate-400'
+      : isPureDataGroup
+        ? '!bg-emerald-500'
+        : '!bg-skyhook-500'
+    const kicker = isInfraGroup
+      ? 'INFRASTRUCTURE'
+      : isPureDataGroup
+        ? 'DATA STORE GROUP'
+        : sourceBadge
+          ? sourceBadge.toUpperCase()
+          : 'GROUP'
+
     return (
       <div
         style={{ width, height }}
@@ -469,29 +559,43 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
           else onFocusDomain(domain.id)
         }}
         className={clsx(
-          'relative rounded-2xl border-2 border-l-[6px] shadow-theme-sm hover:shadow-theme-md transition-all duration-200 cursor-pointer select-none flex items-center justify-center overflow-hidden pointer-events-auto',
+          'group relative rounded-2xl border-[1.5px] transition-all duration-200 cursor-pointer select-none flex items-center justify-center pointer-events-auto',
+          'shadow-[0_6px_0_-2px_var(--bg-elevated),0_6px_0_-0.5px_var(--border-light),0_12px_24px_-12px_rgba(15,23,42,0.16)]',
+          'hover:shadow-[0_6px_0_-2px_var(--bg-elevated),0_6px_0_-0.5px_var(--accent),0_14px_28px_-12px_rgba(15,23,42,0.22)]',
           isInfraGroup
             ? 'border-dashed bg-theme-well/95 hover:bg-theme-surface'
-            : 'bg-theme-surface/95 hover:bg-theme-surface',
+            : isPureDataGroup
+              ? 'bg-emerald-50/75 dark:bg-emerald-950/40 hover:bg-emerald-50/95 dark:hover:bg-emerald-950/55'
+              : 'bg-theme-surface hover:bg-theme-raised',
           lensRollup?.ring
             ? clsx('border-theme-border', lensRingClass(lensRollup.ring))
             : isInfraGroup
-              ? 'border-slate-400/75 dark:border-theme-border-light border-l-slate-400 dark:border-l-slate-500 hover:border-slate-500'
-              : 'border-slate-300/95 dark:border-theme-border-light border-l-skyhook-500 hover:border-skyhook-500/80',
+              ? 'border-slate-400/75 dark:border-theme-border-light hover:border-slate-500'
+              : isPureDataGroup
+                ? 'border-emerald-500/55 dark:border-emerald-400/45 hover:border-emerald-500'
+                : 'border-theme-border-light hover:border-accent',
           lensRollup?.dimmed && 'opacity-30',
         )}
       >
         <Handle
           type="target"
           position={Position.Left}
-          className={clsx('!w-3 !h-3 !border-2 !border-theme-surface', isInfraGroup ? '!bg-slate-400' : '!bg-skyhook-500')}
+          className={clsx(
+            hasInbound
+              ? clsx('!w-3 !h-3 !border-2 !border-theme-surface', accentHandle)
+              : '!opacity-0 !pointer-events-none !w-2 !h-2',
+          )}
         />
         <Handle
           type="source"
           position={Position.Right}
-          className={clsx('!w-3 !h-3 !border-2 !border-theme-surface', isInfraGroup ? '!bg-slate-400' : '!bg-skyhook-500')}
+          className={clsx(
+            hasOutbound
+              ? clsx('!w-3 !h-3 !border-2 !border-theme-surface', accentHandle)
+              : '!opacity-0 !pointer-events-none !w-2 !h-2',
+          )}
         />
-        {/* Zoom-compensated Google Maps District face: uses full box width + 2-line wrap so names don't clip */}
+        {/* Zoom-compensated Layered Stack face: uses real box dimensions + 2-line wrap so names stay crisp and never clip */}
         {isCompactDistrict ? (
           <div
             style={{
@@ -500,14 +604,15 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
             }}
             className="flex flex-col items-center gap-1 px-2.5 py-1.5 origin-center transition-transform duration-75"
           >
-            <div className="flex items-center gap-1.5 max-w-full">
-              {isInfraGroup && <Layers className="w-3 h-3 text-theme-text-tertiary shrink-0" />}
-              <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
-              <span className="text-[12px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
+            <div className="flex items-center justify-center gap-1.5 max-w-full">
+              {isInfraGroup && <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />}
+              {isPureDataGroup && <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+              <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(domain.status))} />
+              <span className="text-[12.5px] leading-snug font-semibold text-theme-text-primary text-center line-clamp-2 break-words">
                 {domain.name}
-              </span>
-              <span className="text-[10px] font-semibold text-theme-text-tertiary shrink-0">
-                {domain.nodeIds.length}
+                <span className="ml-1.5 whitespace-nowrap text-[10.5px] font-mono font-normal text-theme-text-tertiary">
+                  ·&nbsp;{domain.nodeIds.length}
+                </span>
               </span>
             </div>
             {lensRollup?.pill && (
@@ -520,28 +625,30 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
           <div
             style={{
               transform: `scale(${scaleExpr})`,
-              minWidth: 216,
+              minWidth: showComponentPreview ? (width >= 980 ? 290 : 230) : 156,
               maxWidth: innerMaxWidthExpr,
             }}
-            className="flex flex-col gap-1.5 px-3 py-2.5 text-left origin-center transition-transform duration-75"
+            className="flex flex-col gap-1.5 px-3.5 py-2.5 text-left origin-center transition-transform duration-75"
           >
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2.5">
+              <span className="text-[9px] font-semibold uppercase tracking-wider text-theme-text-tertiary whitespace-nowrap">
+                {kicker} · {domain.nodeIds.length} {domain.nodeIds.length === 1 ? 'component' : 'components'}
+              </span>
+              <span className={clsx('h-2 w-2 rounded-full shrink-0', statusDotClass(domain.status))} />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 {isInfraGroup && <Layers className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />}
-                <span className={clsx('h-2.5 w-2.5 rounded-full shrink-0', statusDotClass(domain.status))} />
-                <span className="text-[13px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
+                {isPureDataGroup && <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                <span className="text-[13.5px] leading-tight font-bold text-theme-text-primary line-clamp-2 break-words">
                   {domain.name}
                 </span>
               </div>
-              <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+              <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary group-hover:text-accent-text shrink-0 transition-colors" />
             </div>
 
-            <div className="text-[11px] text-theme-text-secondary truncate">
-              {domain.nodeIds.length} {domain.nodeIds.length === 1 ? 'component' : 'components'}
-              {sourceBadge ? ` · ${sourceBadge}` : ''}
-            </div>
-
-            <div className="flex items-center gap-1 flex-wrap">
+            <div className="flex items-center gap-1 flex-wrap pt-0.5">
               {lensRollup?.pill && <LensPillBadge pill={lensRollup.pill} />}
               {domain.counts.entry > 0 && <Badge tone="accent2" size="sm">{domain.counts.entry} entry</Badge>}
               {domain.counts.service > 0 && <Badge tone="accent1" size="sm">{domain.counts.service} svc</Badge>}
@@ -553,9 +660,30 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
               ))}
             </div>
 
-            <div className="text-[10px] text-accent-text/90 font-medium pt-0.5">
-              {budgetCapped ? 'Zoom closer to expand' : 'Zoom or click to explore'}
-            </div>
+            {showComponentPreview && (
+              <div className="mt-1 pt-2 border-t border-theme-border/60 flex items-center gap-1 flex-wrap">
+                {previewChips.map((c) => (
+                  <span
+                    key={c.name}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-theme-well/90 border border-theme-border/70 text-[10px] font-mono text-theme-text-secondary max-w-[126px]"
+                  >
+                    <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', layerChipDotClass(c.layer, c.status))} />
+                    <span className="truncate">{c.name}</span>
+                  </span>
+                ))}
+                {previewRemainder > 0 && (
+                  <span className="px-1 text-[10px] font-medium text-theme-text-tertiary whitespace-nowrap">
+                    +{previewRemainder} more
+                  </span>
+                )}
+              </div>
+            )}
+
+            {budgetCapped && (
+              <div className="text-[10px] text-theme-text-tertiary font-medium pt-0.5">
+                Zoom closer to expand
+              </div>
+            )}
           </div>
         )}
       </div>

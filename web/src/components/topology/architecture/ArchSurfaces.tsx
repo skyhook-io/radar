@@ -375,6 +375,19 @@ export function ArchitectureGraphSurface({
     return map
   }, [nodes, useSemanticZoom, expandedDomainIds, lensOverlay])
 
+  // Track which collapsed domain boxes actually have incoming/outgoing cross-domain edges
+  // so standalone groups don't render stray connector dots on their sides.
+  const domainEdgeHandles = useMemo(() => {
+    const inbound = new Set<string>()
+    const outbound = new Set<string>()
+    if (!useSemanticZoom) return { inbound, outbound }
+    for (const e of projectedEdges) {
+      if (e.target.startsWith('box:')) inbound.add(e.target)
+      if (e.source.startsWith('box:')) outbound.add(e.source)
+    }
+    return { inbound, outbound }
+  }, [projectedEdges, useSemanticZoom])
+
   // Semantic-zoom node projection: collapsed domains mount ZERO child DOM nodes and
   // render their crisp zoom-compensated District Card with rolled-up Lens badges.
   // Memoized separately from hover/selection so mouseenter/mouseleave never re-projects
@@ -387,6 +400,8 @@ export function ArchitectureGraphSurface({
         const collapsed = useSemanticZoom && !expandedDomainIds.has(d.domain.id)
         const budgetCapped = collapsed && budgetCappedIds.has(d.domain.id)
         const lensRollup = collapsed ? domainLensRollups.get(d.domain.id) : undefined
+        const hasInbound = collapsed && domainEdgeHandles.inbound.has(n.id)
+        const hasOutbound = collapsed && domainEdgeHandles.outbound.has(n.id)
         const draggable = !collapsed
         out.push({
           ...n,
@@ -396,6 +411,8 @@ export function ArchitectureGraphSurface({
             collapsed,
             budgetCapped,
             lensRollup,
+            hasInbound,
+            hasOutbound,
             onZoomToDomain: stableZoomToDomain,
           },
         })
@@ -416,6 +433,7 @@ export function ArchitectureGraphSurface({
     expandedDomainIds,
     budgetCappedIds,
     domainLensRollups,
+    domainEdgeHandles,
     stableZoomToDomain,
   ])
 

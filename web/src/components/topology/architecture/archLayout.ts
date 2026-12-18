@@ -563,6 +563,18 @@ export async function computeGroupedLayout(
             height: box.height,
             nodeCount: box.nodes.length,
           })
+          const layerRank: Record<string, number> = { entry: 0, service: 1, data: 2, worker: 3, platform: 4, external: 5 }
+          const statusRank = (s: string) => (s === 'unhealthy' || s === 'error' ? 0 : s === 'degraded' || s === 'warning' ? 1 : 2)
+          const topComponents = [...box.nodes]
+            .sort(
+              (a, b) =>
+                statusRank(a.status) - statusRank(b.status) ||
+                (layerRank[a.layer] ?? 9) - (layerRank[b.layer] ?? 9) ||
+                (b.callerCount ?? 0) - (a.callerCount ?? 0) ||
+                a.name.localeCompare(b.name),
+            )
+            .slice(0, 6)
+            .map((n) => ({ name: n.name, layer: n.layer, status: n.status }))
           rfNodes.push({
             id: boxNodeId,
             type: 'domainBox',
@@ -576,6 +588,7 @@ export async function computeGroupedLayout(
               width: box.width,
               height: box.height,
               techs,
+              topComponents,
               collapsed: false,
               onFocusDomain,
             },
