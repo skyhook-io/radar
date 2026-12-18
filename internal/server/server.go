@@ -201,6 +201,7 @@ type Server struct {
 	yamlSchemaBundleCache map[string]yamlSchemaBundleCacheEntry
 	yamlSchemaCacheBytes  int
 	yamlSchemaFetchGroup  singleflight.Group
+	outsideChangesFlight  singleflight.Group
 
 	// accessReviews collapses identical access reviews in flight at once.
 	accessReviews pkgauth.AccessReviews
@@ -680,6 +681,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/gitops/tree/{kind}/{namespace}/{name}", s.handleGitOpsTree)
 			r.Get("/gitops/destination/{kind}/{namespace}/{name}", s.handleGitOpsDestination)
 			r.Get("/gitops/insights/{kind}/{namespace}/{name}", s.handleGitOpsInsights)
+			r.Get("/gitops/outside-changes/{kind}/{namespace}/{name}", s.handleGitOpsOutsideChanges)
 			r.Get("/gitops/managed-resources", s.handleGitOpsManagedResources)
 			r.Post("/gitops/write-evidence", s.handleGitOpsWriteEvidence)
 
@@ -1737,6 +1739,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
+		GitOpsOutsideChanges:         true,
 	}
 }
 
