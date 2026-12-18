@@ -101,6 +101,33 @@ func (m *PortForwardManager) listForAdmission(admissionID string) []*PortForward
 	return sessions
 }
 
+// holdsLocalPort reports whether a live forward owns the local port,
+// including one still starting that has not bound it yet.
+func (m *PortForwardManager) holdsLocalPort(port int) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, session := range m.sessions {
+		if session.LocalPort == port && (session.Status == "starting" || session.Status == "running") {
+			return true
+		}
+	}
+	return false
+}
+
+// autoLocalPort picks the local port for a forward that did not ask for one:
+// the remote port when free (see findLocalPort), otherwise an ephemeral one.
+// A forward binds only after its Kubernetes connection is set up, so a port
+// another forward has chosen can still look free to the probe.
+func (m *PortForwardManager) autoLocalPort(remotePort int, listenAddr string) (int, error) {
+	if m.holdsLocalPort(remotePort) {
+		remotePort = 0
+	}
+	return findLocalPort(remotePort, listenAddr)
+}
+
 func (m *PortForwardManager) stopForAdmission(sessionID, admissionID string) bool {
 	if m == nil || admissionID == "" {
 		return false
@@ -302,7 +329,7 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 	// port is already taken or cannot be bound.
 	localPort := req.LocalPort
 	if localPort == 0 {
-		port, err := findLocalPort(req.PodPort, listenAddr)
+		port, err := s.portForwards.autoLocalPort(req.PodPort, listenAddr)
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to find free port")
 			return
