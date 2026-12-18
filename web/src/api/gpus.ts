@@ -512,10 +512,10 @@ export interface GPUFleetTelemetryResponse {
 // Live Compute and GPU memory for the Devices and Workloads tabs. An older
 // Radar has no endpoint: supported is false and the columns stay hidden.
 export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enabled?: boolean; nodesOnly?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuFleetTelemetry')
   const base = getApiBase()
-  const supported = support === 'supported'
+  const supported = gpusEnabled && support === 'supported'
   const nsKey = [...namespaces].sort().join(',')
   const view = options?.nodesOnly ? 'nodes' : ''
   const query = useQuery<GPUFleetTelemetryResponse>({
@@ -528,7 +528,7 @@ export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enab
         const suffix = qs.size > 0 ? `?${qs}` : ''
         return fetchJSON<GPUFleetTelemetryResponse>(`/gpus/telemetry${suffix}`, signal, base)
       }),
-    enabled: !gpusDisabled && supported && (options?.enabled ?? true),
+    enabled: supported && (options?.enabled ?? true),
     staleTime: 15_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>

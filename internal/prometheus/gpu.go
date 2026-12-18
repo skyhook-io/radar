@@ -126,17 +126,6 @@ const (
 	GPUTargetScopeWorkload GPUTargetScope = "workload"
 )
 
-// GPUMeasurementUnit names the granularity of a DCGM telemetry device row inside
-// a cluster summary bucket so physical GPUs, MIG slices, and MIG compute
-// instances are never mixed into one rollup bucket.
-type GPUMeasurementUnit string
-
-const (
-	GPUMeasurementUnitPhysicalGPU        GPUMeasurementUnit = "physical_gpu"
-	GPUMeasurementUnitMIGSlice           GPUMeasurementUnit = "mig_slice"
-	GPUMeasurementUnitMIGComputeInstance GPUMeasurementUnit = "mig_compute_instance"
-)
-
 const (
 	dcgmMetricGREngineUtilRatio = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
 	dcgmMetricGREngineActive    = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
@@ -2492,28 +2481,6 @@ type gpuSummaryBucketKey struct {
 	computeMetricFamily GPUMetricFamily
 }
 
-func gpuDeviceMeasurementUnit(d GPUDeviceTelemetry) GPUMeasurementUnit {
-	if strings.TrimSpace(d.MIGComputeInstanceID) != "" {
-		return GPUMeasurementUnitMIGComputeInstance
-	}
-	if strings.TrimSpace(d.MIGProfile) != "" || strings.TrimSpace(d.MIGInstanceID) != "" {
-		return GPUMeasurementUnitMIGSlice
-	}
-	return GPUMeasurementUnitPhysicalGPU
-}
-
-func gpuSummaryPhysicalIdentity(d GPUDeviceTelemetry) string {
-	switch {
-	case d.UUID != "":
-		return d.UUID
-	case d.GPU != "":
-		return "gpu:" + d.GPU
-	case d.Device != "":
-		return "device:" + d.Device
-	}
-	return ""
-}
-
 // SummarizeClusterGPUTelemetry projects an instant cluster GPUTelemetryResponse
 // into a bounded O(buckets) GPUClusterSummaryResponse keyed by
 // (product, sharing, migProfile, measurementUnit, computeMetricFamily).
@@ -2538,14 +2505,14 @@ func SummarizeClusterGPUTelemetry(resp GPUTelemetryResponse) GPUClusterSummaryRe
 	// exclude parent rows when any MIG slice/compute-instance exists for the same card.
 	partitioned := map[string]bool{}
 	for _, d := range resp.Devices {
-		if id := gpuSummaryPhysicalIdentity(d); id != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
+		if id := physicalGPUIdentity(d); id != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
 			partitioned[d.Node+"\x00"+id] = true
 		}
 	}
 	byKey := make(map[gpuSummaryBucketKey]*GPUTelemetryBucket)
 	for _, d := range resp.Devices {
 		unit := gpuDeviceMeasurementUnit(d)
-		if unit == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+gpuSummaryPhysicalIdentity(d)] {
+		if unit == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+physicalGPUIdentity(d)] {
 			continue
 		}
 		out.TotalDevices++
