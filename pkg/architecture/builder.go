@@ -1221,10 +1221,18 @@ func Build(snap Snapshot) *Graph {
 						ev = fmt.Sprintf("%s -> Service %s", cand.envName, svc.Name)
 					}
 					svcKey := svc.Namespace + "/" + svc.Name
+					targets := serviceToNodes[svcKey]
+					// Skip mounted ConfigMap references to a headless/umbrella Service that selects
+					// the caller itself (e.g. Bitnami Redis master+replicas sharing a redis-scripts
+					// ConfigMap that mentions redis-headless): a shared chart script is not directional
+					// evidence that one peer calls another. Explicit env vars (e.g. REDIS_MASTER_HOST)
+					// still resolve normally.
+					if strings.HasPrefix(cand.envName, "ConfigMap ") && slices.Contains(targets, srcID) {
+						continue
+					}
 					if extHost := externalNameResolvedHost[svcKey]; extHost != "" {
 						ev += " -> " + extHost
 					}
-					targets := serviceToNodes[svcKey]
 					if len(targets) <= maxServiceFanout {
 						for _, dstID := range targets {
 							addEdge(srcID, dstID, EdgeInferred, proto, firstNonZero(cand.port, firstPort(svc.Ports)), ev, nil)

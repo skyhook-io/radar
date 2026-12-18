@@ -580,6 +580,12 @@ export async function computeGroupedLayout(
               onFocusDomain,
             },
           })
+          // Clamp child drags below the domain header strip (y >= DOMAIN_PAD_TOP - 8)
+          // so cards can never be dragged on top of the group title or Isolate button.
+          const childExtent: [[number, number], [number, number]] = [
+            [0, DOMAIN_PAD_TOP - 8],
+            [box.width, box.height],
+          ]
           for (const n of box.nodes) {
             const rel = box.relPos.get(n.id) ?? { x: DOMAIN_PAD_X, y: DOMAIN_PAD_TOP }
             absYByNodeId.set(n.id, y + rel.y)
@@ -587,7 +593,7 @@ export async function computeGroupedLayout(
               id: n.id,
               type: 'archComponent',
               parentId: boxNodeId,
-              extent: 'parent',
+              extent: childExtent,
               position: rel,
               data: { arch: n, dimmed: false, highlighted: false, selected: false },
             })

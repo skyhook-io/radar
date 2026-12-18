@@ -1705,6 +1705,71 @@ func TestBuild_SystemNamespaceOperatorClassification(t *testing.T) {
 	}
 }
 
+func TestBuild_SharedConfigMapSelfHeadlessServiceNoFalseCycle(t *testing.T) {
+	// Reproduces Bitnami Redis chart pattern: redis-master and redis-replicas both
+	// mount shared ConfigMap redis-scripts (which contains start-replica.sh referencing
+	// redis-headless), and redis-headless selects BOTH workloads. Only redis-replicas has
+	// the explicit REDIS_MASTER_HOST env var pointing to redis-headless.
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind:              "StatefulSet",
+				Namespace:         "redis",
+				Name:              "redis-master",
+				Status:            "healthy",
+				PodLabels:         map[string]string{"app.kubernetes.io/name": "redis", "app.kubernetes.io/component": "master"},
+				MountedConfigMaps: []string{"redis-scripts"},
+				Containers:        []ContainerInput{{Name: "redis", Image: "bitnami/redis:7.2"}},
+			},
+			{
+				Kind:              "StatefulSet",
+				Namespace:         "redis",
+				Name:              "redis-replicas",
+				Status:            "healthy",
+				PodLabels:         map[string]string{"app.kubernetes.io/name": "redis", "app.kubernetes.io/component": "replica"},
+				MountedConfigMaps: []string{"redis-scripts"},
+				Containers: []ContainerInput{{
+					Name:  "redis",
+					Image: "bitnami/redis:7.2",
+					Env:   []EnvInput{{Name: "REDIS_MASTER_HOST", Value: "redis-headless"}},
+				}},
+			},
+		},
+		Services: []ServiceInput{
+			{
+				Namespace: "redis",
+				Name:      "redis-headless",
+				Selector:  map[string]string{"app.kubernetes.io/name": "redis"},
+				Ports:     []ServicePortInput{{Port: 6379}},
+			},
+		},
+		ConfigMaps: map[string]map[string]string{
+			"redis/redis-scripts": {
+				"start-master.sh":  "#!/bin/bash\nexec redis-server",
+				"start-replica.sh": "#!/bin/bash\nexec redis-server --replicaof redis-headless.redis.svc.cluster.local 6379",
+			},
+		},
+	}
+
+	g := Build(snap)
+	hasReplicaToMaster := false
+	hasMasterToReplica := false
+	for _, e := range g.Edges {
+		if e.Source == "wl/redis/StatefulSet/redis-replicas" && e.Target == "wl/redis/StatefulSet/redis-master" {
+			hasReplicaToMaster = true
+		}
+		if e.Source == "wl/redis/StatefulSet/redis-master" && e.Target == "wl/redis/StatefulSet/redis-replicas" {
+			hasMasterToReplica = true
+		}
+	}
+	if !hasReplicaToMaster {
+		t.Fatalf("expected redis-replicas -> redis-master edge via REDIS_MASTER_HOST, got edges: %+v", g.Edges)
+	}
+	if hasMasterToReplica {
+		t.Fatalf("must not emit bogus redis-master -> redis-replicas edge from shared mounted ConfigMap referencing self-selecting headless Service")
+	}
+}
+
 func slicesContains(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {
