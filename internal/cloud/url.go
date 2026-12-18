@@ -20,35 +20,82 @@ func IsLoopbackHostname(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// FrontendOrigin derives the Hub's user-facing origin from a Hub-provided URL
-// (typically connect_url). Presenters build cluster links from Hub responses
-// rather than hardcoding a hosted domain, so self-hosted hubs link correctly.
-func FrontendOrigin(hubProvidedURL string) string {
-	u, err := url.Parse(hubProvidedURL)
+// FrontendOrigin returns the Hub's user-facing address from the frontend
+// address the Hub reports or the operator configured. Presenters build cluster
+// links from it rather than hardcoding a hosted domain, so self-hosted hubs
+// link correctly. A Hub served under a path keeps that path; a path Radar
+// can't use is dropped.
+func FrontendOrigin(frontendURL string) string {
+	u, err := url.Parse(frontendURL)
 	if err != nil {
 		return ""
 	}
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+	base := strings.TrimRight(u.EscapedPath(), "/")
+	if !validHubBasePath(base) {
+		base = ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: base}).String()
+}
+
+// FrontendOriginFromConnectURL returns the Hub's user-facing address from a
+// connect_url, which is that address followed by /connect/<id>.
+func FrontendOriginFromConnectURL(connectURL string) string {
+	u, err := url.Parse(connectURL)
+	if err != nil {
+		return ""
+	}
+	base := strings.TrimRight(u.EscapedPath(), "/")
+	if i := strings.LastIndex(base, "/connect/"); i >= 0 && !strings.Contains(base[i+len("/connect/"):], "/") {
+		base = base[:i]
+	}
+	return FrontendOrigin(u.Scheme + "://" + u.Host + base)
+}
+
+// validHubBasePath reports whether p is empty or a path a Hub can be served
+// under: plain segments that mean the same to every proxy on the way, so no
+// escapes, no empty segment and no "." or "..".
+func validHubBasePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, c := range seg {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			case c == '-' || c == '.' || c == '_' || c == '~':
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ClusterURL is the Hub frontend page for one connected cluster.
-func ClusterURL(hubProvidedURL, clusterID string) string {
-	return FrontendOrigin(hubProvidedURL) + "/c/" + url.PathEscape(clusterID)
+func ClusterURL(frontendURL, clusterID string) string {
+	return FrontendOrigin(frontendURL) + "/c/" + url.PathEscape(clusterID)
 }
 
 // ClustersURL is the Hub frontend clusters list.
-func ClustersURL(hubProvidedURL string) string {
-	return FrontendOrigin(hubProvidedURL) + "/clusters"
+func ClustersURL(frontendURL string) string {
+	return FrontendOrigin(frontendURL) + "/clusters"
 }
 
 // NormalizeHubOrigin validates raw as a Hub origin and returns it with any
 // trailing slash removed, so consumers can concatenate paths onto it safely.
+// A Hub served under a path keeps that path.
 func NormalizeHubOrigin(raw string) (string, error) {
 	if err := ValidateHubOrigin(raw); err != nil {
 		return "", err
 	}
 	u, _ := url.Parse(raw) // ValidateHubOrigin already parsed and validated it.
-	u.Path = ""
+	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""
 	return u.String(), nil
 }
@@ -99,8 +146,13 @@ func ValidateHubOrigin(raw string) error {
 	if u.User != nil {
 		return errors.New("Hub API origin must not include credentials")
 	}
-	if path := u.EscapedPath(); path != "" && path != "/" {
-		return errors.New("Hub API origin must not include a path")
+	// A Hub can be served under a path, such as https://example.com/hub.
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if !validHubBasePath(path) {
+		return errors.New(`Hub API origin has a path Radar can't use: each part may contain only letters, digits, ".", "_", "~" and "-"`)
+	}
+	if strings.HasSuffix(path, "/api") {
+		return errors.New("Hub API origin must not end in /api: use the Hub's address, like https://hub.example.com")
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return errors.New("Hub API origin must not include a query string or fragment")
@@ -150,8 +202,9 @@ func ValidateWebSocketURL(raw string) error {
 }
 
 // HubOriginFromWebSocketURL derives the Hub API origin from an agent endpoint.
-// Agent URLs are issued as ws(s)://host/agent; status calls use the same
-// authority over http(s) and never carry path/query data across protocols.
+// Agent URLs are issued as ws(s)://host/agent, or ws(s)://host/<path>/agent by
+// a Hub served under a path; status calls use the same authority over http(s)
+// and keep that path. Any other path, and query data, never cross protocols.
 func HubOriginFromWebSocketURL(raw string) (string, error) {
 	if err := ValidateWebSocketURL(raw); err != nil {
 		return "", err
@@ -165,7 +218,13 @@ func HubOriginFromWebSocketURL(raw string) (string, error) {
 	} else {
 		u.Scheme = "http"
 	}
-	u.Path = ""
+	base := ""
+	if p := strings.TrimRight(u.EscapedPath(), "/"); strings.HasSuffix(p, "/agent") {
+		if b := strings.TrimSuffix(p, "/agent"); validHubBasePath(b) && !strings.HasSuffix(b, "/api") {
+			base = b
+		}
+	}
+	u.Path = base
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.ForceQuery = false
