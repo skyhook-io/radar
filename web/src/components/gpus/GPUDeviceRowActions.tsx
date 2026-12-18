@@ -22,7 +22,7 @@ import { useResource } from '../../api/client'
 import { getApiBase } from '../../api/config'
 import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
-import { ACCESS_STALE_MS } from '../resources/KueueWorkloadActiveAction'
+import { ACCESS_STALE_MS, radarRefusalCopy } from '../resources/KueueWorkloadActiveAction'
 import { accessItemState, isReplaced, supports, useDialogLifetime } from './rowActionState'
 
 export type NodeAction = 'cordon' | 'uncordon' | 'drain'
@@ -43,6 +43,7 @@ export interface NodeObject {
 interface AccessState {
   pending: boolean
   value?: string
+  radarRefusal?: string
 }
 
 export interface DeviceActionInput {
@@ -85,11 +86,11 @@ export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEn
     const entry = { action, label: action === 'drain' ? 'Drain' : cordoned ? 'Uncordon' : 'Cordon', danger: action === 'drain' }
     const access = action === 'drain' ? input.drainAccess : input.toggleAccess
     if (input.nodeReadOnly) return { ...entry, ...disabled("You don't have permission to read this node.") }
-    if (input.node.pending || input.node.error) return { ...entry, ...accessItemState(input.node.pending, undefined, input.node.error, action) }
+    if (input.node.pending || input.node.error) return { ...entry, ...accessItemState(input.node.pending, undefined, undefined, input.node.error, action) }
     if (replaced) return { ...entry, ...disabled('A different node now has this name. Wait for the list to refresh.') }
     if (removing) return { ...entry, ...disabled(REMOVING_REASON) }
     if (action === 'drain' && quarantined) return { ...entry, ...disabled(QUARANTINED_REASON) }
-    return { ...entry, ...accessItemState(access.pending, access.value, false, action, 'this node') }
+    return { ...entry, ...accessItemState(access.pending, access.value, access.radarRefusal, false, action, 'this node') }
   })
 }
 
@@ -115,8 +116,8 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const accessQuery = (action: NodeAction) => ({
     queryKey: ['resource-action-access', NODE_ACTION_IDS[action], apiBase, connectionId ?? '', '', name, uid],
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      (await checkResourceActionAccess(NODE_ACTION_IDS[action], { name }, { apiBase, connectionId, signal })).access,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      checkResourceActionAccess(NODE_ACTION_IDS[action], { name }, { apiBase, connectionId, signal }),
     enabled: active && !!uid && supported[action],
     staleTime: ACCESS_STALE_MS,
     retry: false,
@@ -142,8 +143,8 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
       rowUid: row.nodeUid,
       rowUnschedulable: row.unschedulable,
       node: { pending: resource.isPending, error: resource.isError, data: resource.data },
-      toggleAccess: { pending: !!uid && toggleAccess.isPending, value: toggleAccess.data },
-      drainAccess: { pending: !!uid && drainAccess.isPending, value: drainAccess.data },
+      toggleAccess: { pending: !!uid && toggleAccess.isPending, value: toggleAccess.data?.access, radarRefusal: radarRefusalCopy(toggleAccess.data) },
+      drainAccess: { pending: !!uid && drainAccess.isPending, value: drainAccess.data?.access, radarRefusal: radarRefusalCopy(drainAccess.data) },
     }),
     // Called as the menu opens, before its queries are enabled.
     recheck: () => {
