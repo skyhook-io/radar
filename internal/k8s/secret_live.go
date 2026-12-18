@@ -250,6 +250,13 @@ func GetSecretLive(ctx context.Context, namespace, name string) (*corev1.Secret,
 // byte budget, and with the cause when a cluster-wide list fails or ctx ends.
 // A per-namespace failure is reported in Failed instead.
 func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (LiveSecretList, error) {
+	return ListSecretsLiveWithSelector(ctx, namespaces, maxItems, "")
+}
+
+// ListSecretsLiveWithSelector is ListSecretsLive with an optional Kubernetes
+// labelSelector passed to the API server so non-matching Secrets do not consume
+// the item or byte budget.
+func ListSecretsLiveWithSelector(ctx context.Context, namespaces []string, maxItems int, labelSelector string) (LiveSecretList, error) {
 	if maxItems < 1 {
 		return LiveSecretList{}, fmt.Errorf("maxItems must be positive")
 	}
@@ -272,7 +279,7 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 	}
 
 	if namespaces == nil {
-		items, err := listSecretNamespace(ctx, client, metav1.NamespaceAll, budget)
+		items, err := listSecretNamespace(ctx, client, metav1.NamespaceAll, budget, labelSelector)
 		if budget.exceeded() {
 			return LiveSecretList{}, ErrLiveSecretListTooLarge
 		}
@@ -308,7 +315,7 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 				mu.Unlock()
 				return
 			}
-			items, err := listSecretNamespace(ctx, client, ns, budget)
+			items, err := listSecretNamespace(ctx, client, ns, budget, labelSelector)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -346,9 +353,9 @@ func (l *LiveSecretList) fail(namespace string, err error) {
 // listSecretNamespace lists every page of one namespace (or all of them).
 // A page whose body is over its allowance is asked for again with half the
 // limit; later pages grow back while they come in well under it.
-func listSecretNamespace(ctx context.Context, client kubernetes.Interface, namespace string, budget *liveSecretBudget) ([]*corev1.Secret, error) {
+func listSecretNamespace(ctx context.Context, client kubernetes.Interface, namespace string, budget *liveSecretBudget, labelSelector string) ([]*corev1.Secret, error) {
 	var items []*corev1.Secret
-	options := metav1.ListOptions{}
+	options := metav1.ListOptions{LabelSelector: labelSelector}
 	pageSize := liveSecretPageSize
 	for {
 		remaining, err := budget.reserve(ctx)

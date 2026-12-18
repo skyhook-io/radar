@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DashboardResponse } from '../../api/client'
@@ -14,6 +16,7 @@ const state = vi.hoisted(() => ({
   kagent: {} as Q,
   kagentSupport: 'supported',
   veleroAttention: 0,
+  recentChanges: { data: undefined as unknown, truncated: false, isError: false },
 }))
 const q = (x: Q) => ({ isError: false, error: null, ...x })
 vi.mock('../../api/client', async (importOriginal) => ({
@@ -46,8 +49,12 @@ vi.mock('../../api/kagent', async (importOriginal) => ({
   useKagentWorkspace: () => q(state.kagent),
 }))
 vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () => () => {} }))
+vi.mock('../../api/timelineSource', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/timelineSource')>()),
+  useRecentChangesRing: () => state.recentChanges,
+}))
 
-const { AgentsCard, BackupsCard, GitOpsCard, PostgresCard, RolloutsCard } = await import('./homeStatusCards')
+const { AgentsCard, BackupsCard, ChangesCard, GitOpsCard, PostgresCard, RolloutsCard } = await import('./homeStatusCards')
 
 afterEach(() => {
   state.lists = {}
@@ -58,6 +65,7 @@ afterEach(() => {
   state.kagent = {}
   state.kagentSupport = 'supported'
   state.veleroAttention = 0
+  state.recentChanges = { data: undefined, truncated: false, isError: false }
 })
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el).replace(/&#x27;|&#39;/g, "'")
@@ -375,5 +383,48 @@ describe('Final review card states', () => {
     state.lists.kustomizations = { data: [{ metadata: { name: 'k', generation: 1 }, status: { observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True' }] } }], coverage: { status: 'complete' } }
     const both = html(<GitOpsCard namespaces={[]} apiResources={[{ name: 'applications', group: 'argoproj.io' }, { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' }] as never} onNavigate={() => {}} data={{} as DashboardResponse} />)
     expect(both).toContain('2 GitOps objects</span>')
+  })
+})
+
+describe('ChangesCard markers', () => {
+  it('snaps marker positions to track slots so 5s ticks stay stable within a slot and advance across slots', () => {
+    vi.useFakeTimers()
+    const baseNow = Date.parse('2026-12-18T12:00:00Z')
+    vi.setSystemTime(baseNow)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    state.recentChanges = {
+      data: [{
+        id: 'evt-1',
+        kind: 'Deployment',
+        namespace: 'default',
+        name: 'api',
+        eventType: 'update',
+        timestamp: new Date(baseNow - 2 * 3_600_000).toISOString(),
+      }],
+      truncated: false,
+      isError: false,
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      act(() => { root.render(<ChangesCard namespaces={[]} onNavigate={() => {}} />) })
+      const marker = () => Array.from(container.querySelectorAll('span')).find((el) => el.style.left.includes('clamp('))
+      const initialLeft = marker()?.style.left
+      expect(initialLeft).toBeTruthy()
+
+      // Within the 6h window (180s per slot), a 5s tick keeps left identical so no CSS transition fires.
+      act(() => { vi.advanceTimersByTime(5_000) })
+      expect(marker()?.style.left).toBe(initialLeft)
+
+      // Advancing past a slot boundary moves the marker to the next slot.
+      act(() => { vi.advanceTimersByTime(180_000) })
+      expect(marker()?.style.left).not.toBe(initialLeft)
+    } finally {
+      act(() => { root.unmount() })
+      container.remove()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 })

@@ -32,7 +32,7 @@ import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, prot
 let elkPromise: Promise<ELK> | null = null
 function loadElk(): Promise<ELK> {
   elkPromise ??= import('elkjs/lib/elk.bundled.js')
-    .then(({ default: ELKImpl }) => new ELKImpl())
+    .then(({ default: ELKImpl }) => new ELKImpl({ algorithms: ['layered'] }))
     .catch((err) => {
       // Let a later layout try again where the browser refetches failed
       // modules. Chromium caches the failure until reload, so there the

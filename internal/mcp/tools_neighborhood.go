@@ -144,7 +144,7 @@ func handleGetNeighborhood(ctx context.Context, req *mcp.CallToolRequest, input 
 		if sub.RootUnavailable != "" {
 			return nil, nil, dynamicPlanError(ctx, input.Kind, input.Group, input.Namespace, "read", sub.RootUnavailable)
 		}
-		if s := notFoundSuggestion(ctx, input.Kind, input.Namespace, input.Name); s != "" {
+		if s := notFoundSuggestionWithGroup(ctx, input.Kind, input.Group, input.Namespace, input.Name); s != "" {
 			return nil, nil, fmt.Errorf("resource not found in topology: %s/%s/%s — %s", input.Kind, input.Namespace, input.Name, s)
 		}
 		return nil, nil, fmt.Errorf("resource not found in topology: %s/%s/%s", input.Kind, input.Namespace, input.Name)

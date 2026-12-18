@@ -223,28 +223,29 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	if obj.GetKind() != "" {
 		kindForLookup = obj.GetKind()
 	}
-	apiGroup := resourceid.GroupFromAPIVersion(obj.GetAPIVersion())
 	var gvr schema.GroupVersionResource
-	var ok bool
-	if apiGroup != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kindForLookup, apiGroup)
-		if !ok {
-			if fallbackGVR, fallbackOK := m.discovery.GetGVR(kindForLookup); fallbackOK && fallbackGVR.Group == apiGroup {
-				gvr, ok = fallbackGVR, true
-			}
+	if apiVersion := obj.GetAPIVersion(); apiVersion != "" {
+		res, err := m.discovery.ResolveResourceForAPIVersion(kindForLookup, apiVersion)
+		if err != nil {
+			return nil, schema.GroupVersionResource{}, nil, err
 		}
+		gvr = schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 	} else {
+		var ok bool
 		gvr, ok = m.discovery.GetGVR(kindForLookup)
+		if !ok {
+			return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, kindForLookup)
+		}
 	}
-	if !ok {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", kindForLookup)
+	requestedGVR, requestedOK := m.discovery.GetGVRWithGroupVersion(opts.Kind, gvr.Group, gvr.Version)
+	if !requestedOK {
+		requestedGVR, requestedOK = m.discovery.GetGVRWithGroup(opts.Kind, gvr.Group)
 	}
-	requestedGVR, requestedOK := m.discovery.GetGVRWithGroup(opts.Kind, apiGroup)
 	if !requestedOK {
 		requestedGVR, requestedOK = m.discovery.GetGVR(opts.Kind)
 	}
 	if !requestedOK {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", opts.Kind)
+		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, opts.Kind)
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
@@ -377,19 +378,14 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 		obj.SetNamespace(opts.NamespaceOverride)
 	}
 
-	// Resolve GVR using group from apiVersion for disambiguation
-	group := resourceid.GroupFromAPIVersion(apiVersion)
-
-	var gvr schema.GroupVersionResource
-	var ok bool
-	if group != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kind, group)
-	} else {
-		gvr, ok = m.discovery.GetGVR(kind)
+	// Resolve GVR using the exact group and version from apiVersion so
+	// multi-version resources (e.g., v1beta1 when v1 is preferred) target the
+	// endpoint matching the submitted manifest.
+	res, err := m.discovery.ResolveResourceForAPIVersion(kind, apiVersion)
+	if err != nil {
+		return nil, err
 	}
-	if !ok {
-		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
-	}
+	gvr := schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 
 	if err := rejectMaskedSecret(obj, gvr); err != nil {
 		return nil, err

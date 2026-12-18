@@ -169,12 +169,9 @@ type Capabilities struct {
 	// Needs names, for each capability the ceiling refused, what the operator
 	// would grant to allow it ("operate in shop"), keyed like Reasons.
 	Needs map[string]CeilingNeed `json:"needs,omitempty"`
-	// GPUAdvisory: the operator turned on the GPU efficiency advisory
-	// (RADAR_GPU_ADVISORY=on or validation). Off by default.
+	// GPUAdvisory: always true on current Radar; kept for older Hub clients
+	// that check this flag alongside features.gpuAdvisory.
 	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
-	// GPUAdvisoryValidation: RADAR_GPU_ADVISORY=validation, so the UI also
-	// shows why each GPU did not fire. Absent means it shows firing GPUs only.
-	GPUAdvisoryValidation bool `json:"gpuAdvisoryValidation,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -245,6 +242,7 @@ type FeatureCapabilities struct {
 	SubstrateHealthMetrics bool `json:"substrateHealthMetrics"`
 	ResourceIssues         bool `json:"resourceIssues"`        // GET /api/issues/resource/{kind}/{namespace}/{name}
 	ResourceIssueCoverage  bool `json:"resourceIssueCoverage"` // Resource issues with ?coverage=1
+	ResourceActiveChaos    bool `json:"resourceActiveChaos"`   // GET /api/issues/resource/{kind}/{namespace}/{name}/chaos
 	// Resource issues with ?correlate=<issueID>: that issue's correlated
 	// changes over a window anchored on when it was first seen; and
 	// GET /api/issues/recent-changes, the one change each listed issue row
@@ -363,6 +361,8 @@ type FeatureCapabilities struct {
 	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
 	// Capabilities.GPUAdvisory is on.
 	GPUAdvisory bool `json:"gpuAdvisory"`
+	// GET /api/gpus/advisories, served only while Capabilities.GPUAdvisory is on.
+	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
 
 	// Capabilities' impersonation and reasons, error_code radar_ceiling,
 	// impersonation_identity_unsupported and impersonation_unavailable, and

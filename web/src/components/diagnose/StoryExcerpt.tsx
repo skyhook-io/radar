@@ -10,17 +10,20 @@ import {
 } from "./investigationEvidence/bodies/inventory";
 import { RankingRow } from "./investigationEvidence/bodies/ranking";
 import { PostureFindingRow } from "./investigationEvidence/bodies/posture";
+import { ChaosExperimentRow } from "./investigationEvidence/bodies/network";
 import { MetricsBody } from "./investigationEvidence/bodies/metrics";
 import type { StoryExcerpt as Excerpt } from "./investigationEvidence/excerpt";
 import type { InvestigationEvidenceData } from "./investigationEvidence";
 import type { MetricsChangeCoverage } from "./investigationMetrics";
 
-// A name a partial listing lacks is unknown where the listing did not look,
-// not absent.
+// A name a partial or label-filtered listing lacks is not proven absent:
+// either the listing did not look there, or the resource did not match the
+// selector.
 const unread = (entry: NamedInventoryRow) =>
   entry.notRead !== undefined ||
   entry.readOnlyIn !== undefined ||
-  entry.readUnnamed !== undefined;
+  entry.readUnnamed !== undefined ||
+  entry.labelSelector !== undefined;
 
 /** The inline slice of a placed card, rendered from Radar's record. */
 export function StoryExcerpt({
@@ -87,14 +90,22 @@ export function StoryExcerpt({
                 >
                   {entry.readUnnamed
                     ? entry.readUnnamed.namespace
-                      ? `${entry.label}: not in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
-                      : `${entry.label}: not in the ${entry.readUnnamed.count} namespaces read`
+                      ? entry.labelSelector
+                        ? `${entry.label}: not among rows matching "${entry.labelSelector}" in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
+                        : `${entry.label}: not in this listing, which read ${entry.readUnnamed.count} namespaces without naming them all; ${entry.readUnnamed.namespace} may not have been one`
+                      : entry.labelSelector
+                        ? `${entry.label}: not among rows matching "${entry.labelSelector}" in the ${entry.readUnnamed.count} namespaces read`
+                        : `${entry.label}: not in the ${entry.readUnnamed.count} namespaces read`
                     : entry.notRead
                       ? `${entry.label}: ${entry.notRead} was not read`
                       : entry.readOnlyIn
-                        ? `${entry.label}: not in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
+                        ? entry.labelSelector
+                          ? `${entry.label}: not among rows matching "${entry.labelSelector}" in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
+                          : `${entry.label}: not in the namespaces read (${entry.readOnlyIn.slice(0, 3).join(", ")}${entry.readOnlyIn.length > 3 ? ` and ${entry.readOnlyIn.length - 3} more` : ""})`
                         : entry.matches === 0
-                          ? `Not in this listing: ${entry.label}`
+                          ? entry.labelSelector
+                            ? `${entry.label}: not among rows matching "${entry.labelSelector}"`
+                            : `Not in this listing: ${entry.label}`
                           : `${entry.label}: ${entry.matches} entries match in this listing`}
                 </p>
               ),
@@ -127,6 +138,26 @@ export function StoryExcerpt({
                 divider={index > 0}
               />
             ))}
+          </div>
+        </div>
+      );
+    case "chaos":
+      return (
+        <div data-story-chaos-experiments className={padding}>
+          <div className="space-y-1.5">
+            {excerpt.experiments.map((exp) => (
+              <ChaosExperimentRow
+                key={`${exp.ref.kind}-${exp.ref.namespace ?? ""}-${exp.ref.name}`}
+                experiment={exp}
+              />
+            ))}
+            {(excerpt.omitted ?? 0) > 0 ? (
+              <p className="text-xs text-theme-text-tertiary">
+                {excerpt.omitted} more{" "}
+                {excerpt.omitted === 1 ? "experiment is" : "experiments are"}{" "}
+                not shown.
+              </p>
+            ) : null}
           </div>
         </div>
       );

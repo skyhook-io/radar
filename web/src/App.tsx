@@ -17,7 +17,7 @@ import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResour
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
-import { serializeColumnFilters } from './components/resources/resource-utils'
+import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
 import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
@@ -99,7 +99,14 @@ const AuditView = lazyNamed(() => import('./components/audit/AuditView'), 'Audit
 const IssuesPane = lazyNamed(() => import('./components/issues/IssuesPane'), 'IssuesPane')
 const WorkloadViewRoute = lazyNamed(() => import('./components/workload/WorkloadView'), 'WorkloadViewRoute')
 const CompareViewRoute = lazyNamed(() => import('./components/compare/CompareViewRoute'), 'CompareViewRoute')
-const ResourceDetailDrawer = lazyNamed(() => import('./components/resources/ResourceDetailDrawer'), 'ResourceDetailDrawer')
+let resourceDetailDrawerPromise: Promise<typeof import('./components/resources/ResourceDetailDrawer')> | null = null
+function loadResourceDetailDrawer() {
+  return (resourceDetailDrawerPromise ??= import('./components/resources/ResourceDetailDrawer').catch((err) => {
+    resourceDetailDrawerPromise = null
+    throw err
+  }))
+}
+const ResourceDetailDrawer = lazyNamed(loadResourceDetailDrawer, 'ResourceDetailDrawer')
 const HelmReleaseDrawer = lazyNamed(() => import('./components/helm/HelmReleaseDrawer'), 'HelmReleaseDrawer')
 const DiagnoseSurface = lazyNamed(() => import('./components/diagnose/DiagnoseSurface'), 'DiagnoseSurface')
 const BottomDock = lazyNamed(() => import('./components/dock/BottomDock'), 'BottomDock')
@@ -1407,7 +1414,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {
@@ -2119,7 +2126,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           The AI panel docks BELOW the navbar and pushes only the content region, so the
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
-      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
+      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base border-b border-theme-border/50">
         {/* The reserved width keeps search steady as cluster and namespace names change. */}
         <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2374,7 +2381,17 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* inert while a fullscreen detail overlay covers the views — keeps the
           retained background list out of the focus order + a11y tree (the visual
           cover already blocks pointer events). */}
-      {(contentReady || shellDuringSync) && <div className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'} inert={expandedView}>
+      {(contentReady || shellDuringSync) && <div
+        className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'}
+        inert={expandedView}
+        onPointerDownCapture={(e) => {
+          if (resourceDetailDrawerPromise || mainView !== 'resources') return
+          if (e.pointerType === 'touch' || e.button !== 0) return
+          if (!(e.target instanceof Element)) return
+          if (!e.target.closest('tbody tr') || e.target.closest('button, a, input, [role="checkbox"]')) return
+          void loadResourceDetailDrawer().catch(() => {})
+        }}
+      >
         {/* A view without a phone layout keeps its desktop width on a phone and
             scrolls sideways; `contents` leaves every other layout untouched. */}
         <div className={phoneScroll ? 'flex flex-1 min-h-0 min-w-[800px]' : 'contents'}>
