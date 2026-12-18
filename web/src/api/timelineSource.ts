@@ -828,35 +828,60 @@ function createRingEventsHook(opts: {
     if (windowNeeded) {
       // Every signal follows the query that serves the data: the ring keeps
       // polling in the background, but its flags describe data the consumer
-      // is not looking at.
+      // is not looking at. Lazy getters keep TanStack Query's tracked-props
+      // tracking per caller so consumers that ignore isFetching skip poll re-renders.
       return {
         data,
-        isLoading: windowQuery.isLoading,
-        isFetching: windowQuery.isFetching,
-        isError: windowQuery.isError,
-        error: windowQuery.error,
+        get isLoading() {
+          return windowQuery.isLoading
+        },
+        get isFetching() {
+          return windowQuery.isFetching
+        },
+        get isError() {
+          return windowQuery.isError
+        },
+        get error() {
+          return windowQuery.error
+        },
         refetch: () => {
           windowQuery.refetch()
         },
-        coverage: windowQuery.data?.coverage,
-        truncated: windowQuery.data?.truncated,
+        get coverage() {
+          return windowQuery.data?.coverage
+        },
+        get truncated() {
+          return windowQuery.data?.truncated
+        },
       }
     }
 
     return {
       data,
-      isLoading: ring.isLoading,
-      isFetching: ring.isFetching,
-      isError: ring.isError,
-      error: ring.error,
+      get isLoading() {
+        return ring.isLoading
+      },
+      get isFetching() {
+        return ring.isFetching
+      },
+      get isError() {
+        return ring.isError
+      },
+      get error() {
+        return ring.error
+      },
       refetch: () => {
         // Manual refresh is the resync backstop: flag the ring so the next
         // fetch reloads it whole instead of trusting accumulated state.
         retainedForceResync.add(JSON.stringify(queryKey))
         ring.refetch()
       },
-      coverage: ring.data?.coverage,
-      truncated: ring.data?.truncated,
+      get coverage() {
+        return ring.data?.coverage
+      },
+      get truncated() {
+        return ring.data?.truncated
+      },
     }
   }
 }

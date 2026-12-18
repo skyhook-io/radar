@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, memo, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ConnectionProvider, useConnection } from './ConnectionContext'
+import { ContextSwitchProvider, useContextSwitch } from './ContextSwitchContext'
 import { resetConnectionBindingForTest } from '../api/connectionBinding'
 import type { ConnectionState } from './ConnectionContext'
 
@@ -91,4 +92,86 @@ it('a handover that lands on a different connection still refreshes', async () =
   const invalidate = vi.spyOn(client, 'invalidateQueries')
   await deliver({ ...connected, connectionId: 'n-2' } as ConnectionState, true)
   expect(invalidate).toHaveBeenCalled()
+})
+
+it('unchanged 30s connection polls do not re-render ConnectionContext or ContextSwitchContext consumers', async () => {
+  let payload: Record<string, unknown> = {
+    state: 'connected',
+    context: 'A',
+    clusterName: 'cluster-a',
+    connectionId: 'n-1',
+  }
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const connRenders = vi.fn()
+  const switchRenders = vi.fn()
+  const ConnConsumer = memo(function ConnConsumer() {
+    const { connection } = useConnection()
+    useEffect(() => {
+      connRenders({ state: connection.state, apiUnreachableSince: connection.apiUnreachableSince ?? null })
+    })
+    return null
+  })
+  const SwitchConsumer = memo(function SwitchConsumer() {
+    const { isSwitching } = useContextSwitch()
+    useEffect(() => {
+      switchRenders(isSwitching)
+    })
+    return null
+  })
+
+  const localClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const localEl = document.createElement('div')
+  document.body.appendChild(localEl)
+  const localRoot = createRoot(localEl)
+  try {
+    await act(async () => {
+      localRoot.render(
+        <QueryClientProvider client={localClient}>
+          <ConnectionProvider>
+            <ContextSwitchProvider>
+              <ConnConsumer />
+              <SwitchConsumer />
+            </ContextSwitchProvider>
+          </ConnectionProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(connRenders).toHaveBeenLastCalledWith({ state: 'connected', apiUnreachableSince: null })
+    const connBefore = connRenders.mock.calls.length
+    const switchBefore = switchRenders.mock.calls.length
+
+    // Two 30s polls returning identical payloads must not re-render consumers.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000)
+    })
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(connRenders).toHaveBeenCalledTimes(connBefore)
+    expect(switchRenders).toHaveBeenCalledTimes(switchBefore)
+
+    // When a connection field actually changes, consumers update on the next poll.
+    payload = { ...payload, apiUnreachableSince: '2026-12-18T00:00:00Z' }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_500)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(connRenders).toHaveBeenLastCalledWith({ state: 'connected', apiUnreachableSince: '2026-12-18T00:00:00Z' })
+    // ContextSwitchProvider re-rendered from the connection update, but its own value stayed memoized.
+    expect(switchRenders).toHaveBeenCalledTimes(switchBefore)
+  } finally {
+    act(() => localRoot.unmount())
+    localClient.clear()
+    localEl.remove()
+  }
 })

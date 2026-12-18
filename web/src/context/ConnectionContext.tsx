@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { automaticRequestHeaders, getApiBase } from '../api/config'
 import { readErrorBody } from '../api/httpErrors'
@@ -33,6 +33,26 @@ export interface ConnectionState {
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
   syncStatus?: SyncStatusSnapshot
+}
+
+const CONNECTION_STATE_FIELDS = {
+  state: true,
+  context: true,
+  clusterName: true,
+  error: true,
+  errorType: true,
+  progressMessage: true,
+  disconnectedAt: true,
+  connectionId: true,
+  apiUnreachableSince: true,
+  autoRetryStopped: true,
+  syncStatus: true,
+} satisfies Record<keyof ConnectionState, true>
+
+const CONNECTION_STATE_KEYS = Object.keys(CONNECTION_STATE_FIELDS) as (keyof ConnectionState)[]
+
+function isSameConnectionState(a: ConnectionState, b: ConnectionState): boolean {
+  return CONNECTION_STATE_KEYS.every((k) => a[k] === b[k])
 }
 
 interface ConnectionStatusResponse extends ConnectionState {
@@ -317,7 +337,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // views fetched during the outage may have failed or gone stale.
     const becameConnected = data.state === 'connected' &&
       (current.state !== 'connected' || (Boolean(current.apiUnreachableSince) && !data.apiUnreachableSince))
-    setConnection({
+    const nextConnection: ConnectionState = {
       state: data.state,
       context: data.context,
       clusterName: data.clusterName,
@@ -329,7 +349,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       apiUnreachableSince: data.apiUnreachableSince,
       autoRetryStopped: data.autoRetryStopped,
       syncStatus: data.syncStatus,
-    })
+    }
+    setConnection(prev => (isSameConnectionState(prev, nextConnection) ? prev : nextConnection))
     if (becameConnected) {
       refreshCachesOnConnect()
     }
@@ -525,11 +546,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
   }, [connection.context, connection.errorType, connection.state, queryClient])
 
+  const { isPending: retryPending, mutate: mutateRetry } = retryMutation
   const retry = useCallback(() => {
-    if (retryMutation.isPending || autoRetryInFlightRef.current) return
+    if (retryPending || autoRetryInFlightRef.current) return
     manualRetryPendingRef.current = true
-    retryMutation.mutate()
-  }, [retryMutation])
+    mutateRetry()
+  }, [retryPending, mutateRetry])
 
   // Handler for SSE connection_state events
   const updateFromSSE = useCallback((status: ConnectionState, opts?: { handover: boolean }) => {
@@ -554,9 +576,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       // last polled snapshot while still connecting, or each SSE progress
       // frame would flicker the progressive shell back to the splash.
       if (status.state === 'connecting' && !status.syncStatus && prev.state === 'connecting') {
-        return { ...status, syncStatus: prev.syncStatus }
+        const merged = { ...status, syncStatus: prev.syncStatus }
+        return isSameConnectionState(prev, merged) ? prev : merged
       }
-      return status
+      return isSameConnectionState(prev, status) ? prev : status
     })
 
     // A frame that only says the API server stopped answering is not a
@@ -576,13 +599,18 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   // poll. Consume the terminal switch result alongside the matching connection.
   const polledSwitch = data?.contextSwitch
   const switchMatchesConnection = data?.state === connection.state && data?.context === connection.context
-  const value: ConnectionContextValue = {
-    connection,
-    contextSwitch: switchInProgress(polledSwitch) || switchMatchesConnection ? polledSwitch : undefined,
-    retry,
-    isRetrying: retryMutation.isPending || isAutoRetrying,
-    updateFromSSE,
-  }
+  const contextSwitch = switchInProgress(polledSwitch) || switchMatchesConnection ? polledSwitch : undefined
+  const isRetrying = retryPending || isAutoRetrying
+  const value = useMemo<ConnectionContextValue>(
+    () => ({
+      connection,
+      contextSwitch,
+      retry,
+      isRetrying,
+      updateFromSSE,
+    }),
+    [connection, contextSwitch, retry, isRetrying, updateFromSSE],
+  )
 
   return (
     <ConnectionContext.Provider value={value}>
