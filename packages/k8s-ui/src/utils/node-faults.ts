@@ -33,10 +33,22 @@ export function getNodeFaultConditionTone(cond: { type?: string; status?: string
 }
 
 // Mirror of quarantinedByNVSentinel in internal/k8s/detect_node.go: NVSentinel
-// holds the node in quarantine (by cordon, taint or both) and its node-drainer
-// owns the evacuation. An empty or "[]" value is no quarantine, and a dry run
-// neither cordons nor drains.
+// holds the node in quarantine (by cordon, taint or both). An empty or "[]"
+// value is no quarantine, and a dry run neither cordons nor drains.
 export function nvsentinelQuarantineActive(annotations: Record<string, string> | undefined): boolean {
   const v = (annotations?.quarantineHealthEvent ?? '').trim()
   return v !== '' && v !== '[]' && annotations?.quarantineHealthEventDryRun !== 'True'
+}
+
+// Whether NVSentinel's node-drainer currently owns evacuation for this node.
+// When dgxc.nvidia.com/nvsentinel-state is drain-failed (terminal) or
+// drain-stopped (halted by a rule set), NVSentinel is no longer draining the
+// node and its runbook expects manual draining.
+export function nvsentinelDrainOwned(
+  annotations: Record<string, string> | undefined,
+  labels?: Record<string, string>,
+): boolean {
+  if (!nvsentinelQuarantineActive(annotations)) return false
+  const state = (labels?.['dgxc.nvidia.com/nvsentinel-state'] ?? '').trim()
+  return state !== 'drain-failed' && state !== 'drain-stopped'
 }

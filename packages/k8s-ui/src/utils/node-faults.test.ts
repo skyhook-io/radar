@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { NODE_FAULT_CONDITIONS, getNodeFaultConditionTone, nvsentinelQuarantineActive } from './node-faults'
+import { NODE_FAULT_CONDITIONS, getNodeFaultConditionTone, nvsentinelDrainOwned, nvsentinelQuarantineActive } from './node-faults'
 
 const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../pkg/health/testdata/node_faults.json', import.meta.url)), 'utf8'))
 
@@ -39,5 +39,19 @@ describe('nvsentinelQuarantineActive', () => {
     ['only a leftover cordon label', { other: 'x' }, false],
   ])('%s', (_name, annotations, want) => {
     expect(nvsentinelQuarantineActive(annotations as Record<string, string> | undefined)).toBe(want)
+  })
+})
+
+describe('nvsentinelDrainOwned', () => {
+  const quarantine = { quarantineHealthEvent: '{"checkName":"GpuMemWatch"}' }
+  it.each([
+    ['active quarantine without state label', quarantine, undefined, true],
+    ['quarantined state', quarantine, { 'dgxc.nvidia.com/nvsentinel-state': 'quarantined' }, true],
+    ['draining state', quarantine, { 'dgxc.nvidia.com/nvsentinel-state': 'draining' }, true],
+    ['drain-failed terminal state allows manual drain', quarantine, { 'dgxc.nvidia.com/nvsentinel-state': 'drain-failed' }, false],
+    ['drain-stopped state allows manual drain', quarantine, { 'dgxc.nvidia.com/nvsentinel-state': 'drain-stopped' }, false],
+    ['no active quarantine', undefined, { 'dgxc.nvidia.com/nvsentinel-state': 'draining' }, false],
+  ])('%s', (_name, annotations, labels, want) => {
+    expect(nvsentinelDrainOwned(annotations, labels)).toBe(want)
   })
 })

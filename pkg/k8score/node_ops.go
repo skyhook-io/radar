@@ -50,6 +50,9 @@ type DrainOptions struct {
 	// the node would be evicted, DrainNode evicts nothing and lists it in UnapprovedPods.
 	// A non-nil empty slice approves no evictions. Terminating pods need no approval.
 	ApprovedPodUIDs []types.UID
+	// SkipCordon skips DrainNode's initial name-only cordon when the caller has already
+	// applied a UID-bound cordon before calling DrainNode.
+	SkipCordon bool
 }
 
 // DrainResult reports what happened during a drain operation.
@@ -167,9 +170,12 @@ func drainTimeout(opts DrainOptions) time.Duration {
 func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string, opts DrainOptions) (*DrainResult, error) {
 	opts.Timeout = drainTimeout(opts)
 
-	// Cordon first to prevent new pods from being scheduled
-	if err := CordonNode(ctx, client, nodeName); err != nil {
-		return nil, fmt.Errorf("cordon before drain: %w", err)
+	// Cordon first to prevent new pods from being scheduled, unless the caller already
+	// applied a UID-bound cordon.
+	if !opts.SkipCordon {
+		if err := CordonNode(ctx, client, nodeName); err != nil {
+			return nil, fmt.Errorf("cordon before drain: %w", err)
+		}
 	}
 
 	// List all pods on this node

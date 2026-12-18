@@ -15,7 +15,7 @@ import {
   type RowActionItem,
 } from '@skyhook-io/k8s-ui'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
-import { nvsentinelQuarantineActive } from '@skyhook-io/k8s-ui/utils/node-faults'
+import { nvsentinelDrainOwned, nvsentinelQuarantineActive } from '@skyhook-io/k8s-ui/utils/node-faults'
 import { isConnectionChangedError, isResourceActionDispatchUncertain, isTargetReplacedError } from '@skyhook-io/k8s-ui/utils/resource-actions'
 import type { GPUDeviceRow } from '../../api/gpus'
 import { useResource } from '../../api/client'
@@ -35,7 +35,7 @@ export const NODE_ACTION_IDS: Record<NodeAction, string> = {
 }
 
 export interface NodeObject {
-  metadata?: { name?: string; uid?: string; annotations?: Record<string, string>; deletionTimestamp?: string }
+  metadata?: { name?: string; uid?: string; annotations?: Record<string, string>; labels?: Record<string, string>; deletionTimestamp?: string }
   spec?: { unschedulable?: boolean; taints?: unknown[] }
   status?: unknown
 }
@@ -80,7 +80,7 @@ export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEn
   const replaced = isReplaced(input.rowUid, data?.metadata?.uid)
   // Removal and quarantine are read from the node, so they only apply once it is.
   const removing = !!data && getNodeLifecycle(data).removing
-  const quarantined = !!data && nvsentinelQuarantineActive(data.metadata?.annotations)
+  const quarantined = !!data && nvsentinelDrainOwned(data.metadata?.annotations, data.metadata?.labels)
 
   return actions.map((action) => {
     const entry = { action, label: action === 'drain' ? 'Drain' : cordoned ? 'Uncordon' : 'Cordon', danger: action === 'drain' }
@@ -132,6 +132,7 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
     available,
     resource,
     quarantined: nvsentinelQuarantineActive(resource.data?.metadata?.annotations),
+    drainOwnedByNVSentinel: nvsentinelDrainOwned(resource.data?.metadata?.annotations, resource.data?.metadata?.labels),
     removing: !!resource.data && getNodeLifecycle(resource.data).removing,
     locator,
     // The session follows whatever node now has the name, so a refusal
@@ -239,7 +240,7 @@ export function GPUDeviceRowActions({ row, nodeReadOnly, onStart }: { row: GPUDe
 
 const REVIEWED_DRAIN_CAVEAT =
   'An estimate, not a guarantee: pods, budgets and permissions can change before the drain runs. ' +
-  'The drain evicts only the pods in this plan and evicts none if other pods it would evict have arrived on the node since. ' +
+  'The drain evicts only the pods in this plan (plus any already terminating) and evicts none if other pods it would evict have arrived on the node since. ' +
   'It waits up to 45 seconds for evictions and pod deletion, retrying when a disruption budget temporarily blocks eviction. ' +
   'A pod covered by more than one budget is refused outright.'
 
@@ -294,7 +295,7 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
   // The node may change while the dialog is open; the menu's guards still hold.
   const incompleteReason = t.removing
     ? REMOVING_REASON
-    : t.quarantined
+    : t.drainOwnedByNVSentinel
       ? QUARANTINED_REASON
       : !draft?.preview
         ? undefined
@@ -310,7 +311,7 @@ function DrainDialog({ row, adapter, onDone }: { row: GPUDeviceRow; adapter: Res
   }
 
   return (
-    <ReviewedActionDialog session={session} adapter={adapter} incompleteReason={incompleteReason}>
+    <ReviewedActionDialog session={session} adapter={adapter} incompleteReason={incompleteReason} dialogClassName="w-full max-w-3xl">
       <DrainPlanContent
         nodeName={t.name}
         plan={plan}

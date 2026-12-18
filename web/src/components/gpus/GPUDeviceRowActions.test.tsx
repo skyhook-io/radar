@@ -26,9 +26,9 @@ const QUARANTINED = 'NVSentinel quarantined this node; its node-drainer evacuate
 const REPLACED = 'A different node now has this name. Wait for the list to refresh.'
 const NO_READ = "You don't have permission to read this node."
 
-function node(overrides: { unschedulable?: boolean; uid?: string; annotations?: Record<string, string>; taints?: unknown[]; deletionTimestamp?: string } = {}) {
+function node(overrides: { unschedulable?: boolean; uid?: string; annotations?: Record<string, string>; labels?: Record<string, string>; taints?: unknown[]; deletionTimestamp?: string } = {}) {
   return {
-    metadata: { name: 'gpu-1', uid: overrides.uid ?? 'node-uid', annotations: overrides.annotations, deletionTimestamp: overrides.deletionTimestamp },
+    metadata: { name: 'gpu-1', uid: overrides.uid ?? 'node-uid', annotations: overrides.annotations, labels: overrides.labels, deletionTimestamp: overrides.deletionTimestamp },
     spec: { unschedulable: overrides.unschedulable, taints: overrides.taints },
     status: { conditions: [{ type: 'Ready', status: 'True' }] },
   }
@@ -79,17 +79,20 @@ describe('deviceRowActionEntries', () => {
     expect(entries.map((e) => e.disabledReason)).toEqual([REMOVING, REMOVING])
   })
 
-  it('disables only Drain while NVSentinel holds an active quarantine', () => {
+  it('disables only Drain while NVSentinel owns draining, and re-enables Drain on drain-failed or drain-stopped', () => {
     const quarantine = '{"checkName":"GpuMemWatch"}'
-    const withAnnotations = (annotations: Record<string, string>) =>
-      summary(input({ node: { pending: false, error: false, data: node({ unschedulable: true, annotations }) } }))
-    expect(withAnnotations({ quarantineHealthEvent: quarantine }).map((e) => [e.label, e.disabledReason])).toEqual([
+    const withMeta = (annotations: Record<string, string>, labels?: Record<string, string>) =>
+      summary(input({ node: { pending: false, error: false, data: node({ unschedulable: true, annotations, labels }) } }))
+    expect(withMeta({ quarantineHealthEvent: quarantine }).map((e) => [e.label, e.disabledReason])).toEqual([
       ['Uncordon', undefined],
       ['Drain', QUARANTINED],
     ])
-    expect(withAnnotations({ quarantineHealthEvent: '[]' })[1].disabledReason).toBeUndefined()
-    expect(withAnnotations({ quarantineHealthEvent: '' })[1].disabledReason).toBeUndefined()
-    expect(withAnnotations({ quarantineHealthEvent: quarantine, quarantineHealthEventDryRun: 'True' })[1].disabledReason).toBeUndefined()
+    expect(withMeta({ quarantineHealthEvent: quarantine }, { 'dgxc.nvidia.com/nvsentinel-state': 'draining' })[1].disabledReason).toBe(QUARANTINED)
+    expect(withMeta({ quarantineHealthEvent: quarantine }, { 'dgxc.nvidia.com/nvsentinel-state': 'drain-failed' })[1].disabledReason).toBeUndefined()
+    expect(withMeta({ quarantineHealthEvent: quarantine }, { 'dgxc.nvidia.com/nvsentinel-state': 'drain-stopped' })[1].disabledReason).toBeUndefined()
+    expect(withMeta({ quarantineHealthEvent: '[]' })[1].disabledReason).toBeUndefined()
+    expect(withMeta({ quarantineHealthEvent: '' })[1].disabledReason).toBeUndefined()
+    expect(withMeta({ quarantineHealthEvent: quarantine, quarantineHealthEventDryRun: 'True' })[1].disabledReason).toBeUndefined()
   })
 
   it('refuses a node replaced under the same name, and binds by name when the row has no UID', () => {
