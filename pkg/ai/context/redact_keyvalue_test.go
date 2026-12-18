@@ -270,6 +270,13 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		"GET http://glrt-runner-manager-production.default.svc.cluster.local/healthz": "GET http://glrt-runner-manager-production.default.svc.cluster.local/healthz",
 		"Pod glpat-sync-worker-7f8b9c6d-xk2p started":                                 "Pod glpat-sync-worker-7f8b9c6d-xk2p started",
 		"glpat-" + "Ab1xZq9Kp3Wm7Rt5Ab1x.01.0j0abc1":                                  "[REDACTED]",
+		// After a literal backslash: a Windows path, \\ in JSON.
+		`{"msg":"C:\\cache\\sk-ant-api03-Ab1xAb1xAb1xAb1xAb1xAb1x"}`: `{"msg":"C:\\cache\\[REDACTED]"}`,
+		`C:\Users\app\sk_live_Ab1xAb1xAb1xAb1xAb1x`:                  `C:\Users\app\[REDACTED]`,
+		// One starting with b, f, n, r, t or u stays: its '\' could start an escape.
+		`{"msg":"C:\\x\\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`: `{"msg":"C:\\x\\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`,
+		// Bearer keeps a key name before a [REDACTED].
+		"Header was Bearer token=[REDACTED] on retry": "Header was Bearer token=[REDACTED] on retry",
 		// Never from inside a JSON escape.
 		`{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`: `{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
 		`{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`:             `{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
