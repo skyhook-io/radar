@@ -143,7 +143,7 @@ export function TraefikRequestPath({ facts, middlewareUse, middlewareUsePartial,
             {tls.severity ? <Badge severity={tls.severity} size="sm">{tls.text}</Badge> : tls.text}
           </div>
         )}
-        {facts.some(sharesHost) && <div className="text-xs text-theme-text-tertiary">Where two routers for one host reach the same Traefik entry point, Traefik sends the request to the one with the higher priority (by default the longer rule).</div>}
+        {facts.some(sharesHost) && <div className="text-xs text-theme-text-tertiary">Where routers for one host reach the same Traefik entry point, Traefik sends the request to the one with the higher priority. An IngressRoute defaults to its rule length; Traefik computes the priority of Gateway API routes itself.</div>}
         {/* Radar doesn't read Traefik's static configuration. */}
         {facts.length > 0 && <div className="text-xs text-theme-text-tertiary">Middlewares an entry point adds in Traefik's static configuration aren't shown.</div>}
       </div>
