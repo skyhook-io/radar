@@ -259,6 +259,9 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		// Bearer takes the rest of a credential another rule redacted the start of.
 		"Authorization: Bearer shpat_" + "0123456789abcdef0123456789abcdef.Q7neR3pL8xB2": "Authorization: Bearer [REDACTED]",
 		"Authorization: Bearer sk-Ab1xZq9Kp3Wm7Rt5Ab1xZq.Q7neR3pL8xB2":                   "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer whsec_" + "Ab1xZq9Kp3Wm7Rt5Ab1x==extra_secret_tail":       "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer v1.secret12345.sk-Ab1xZq9Kp3Wm7Rt5Ab1xZq":                 "Authorization: Bearer [REDACTED]",
+		"use a Bearer token, then retry":                                                 "use a Bearer token, then retry",
 		"Authorization: Bearer [REDACTED]":                                               "Authorization: Bearer [REDACTED]",
 		// Named credentials inside JSON-encoded < and >.
 		`{"msg":"\u003ctoken=Q7neR3pL8xB2\u003e"}`:   `{"msg":"\u003ctoken=[REDACTED]\u003e"}`,

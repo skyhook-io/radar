@@ -68,8 +68,8 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(npm_[A-Za-z0-9]{36})`, "npm_"),                     // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
-	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                                                                           // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+(?:\[REDACTED\][A-Za-z0-9\-._~+/]*=*|[A-Za-z0-9\-._~+/]{20,}=*)`, "bearer"),                                                          // Bearer tokens
+	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"), // AWS access key IDs
+	newFoldSecretPattern(`(?i)bearer\s+(?:[A-Za-z0-9\-._~+/=]*\[REDACTED\](?:\[REDACTED\]|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"),    // Bearer tokens
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                 // Slack tokens
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                      // Slack app-level tokens
 	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                         // Slack incoming webhooks
@@ -90,10 +90,6 @@ var highConfidenceSecretPatterns = []secretPattern{
 var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`,
 	"PASS", "PWD", "SECRET", "TOKEN", "KEY")
 
-// azureAccountKeyPattern matches Azure connection-string keys
-// (AccountKey=…;, SharedAccessKey=…;). The value runs to the next
-// delimiter and must be base64 as a whole, so the front of a file path
-// (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 // GitLab tokens, with the routing suffix of routable ones
 // (glpat-….01.0j0abc). Lower case and digits in three or more
 // '-'-separated parts, perhaps with DNS labels after, are a Kubernetes name
@@ -105,6 +101,10 @@ var gitlabTokenPattern = func() secretPattern {
 	return p
 }()
 
+// azureAccountKeyPattern matches Azure connection-string keys
+// (AccountKey=…;, SharedAccessKey=…;). The value runs to the next
+// delimiter and must be base64 as a whole, so the front of a file path
+// (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
 	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
