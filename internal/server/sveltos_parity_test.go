@@ -1932,7 +1932,7 @@ func TestSveltosTargetingRESTAndMCPParity(t *testing.T) {
 		t.Fatal("MCP get_resource(prod-only) missing profile context")
 	}
 	if gotProf.Targets.Total != 0 || gotProf.Targeting != nil ||
-		!strings.Contains(gotProf.Delivery.Reason, "No clusters are targeted in the readable scope.") ||
+		!strings.Contains(gotProf.Delivery.Reason, "Sveltos has recorded no targets in the readable scope.") ||
 		!strings.Contains(gotProf.Delivery.Reason, "Call diagnose with target=") {
 		t.Fatalf("MCP zero-target profile lacks explicit guidance: %+v", gotProf)
 	}
@@ -2600,7 +2600,7 @@ func TestSveltosMCPDiagnoseHiddenStatusProjection(t *testing.T) {
 
 	zeroVisible, _ := runDiag(true, false)
 	if strings.Contains(string(zeroVisible), "secret-ns-") ||
-		!strings.Contains(string(zeroVisible), "No clusters are targeted in the readable scope.") {
+		!strings.Contains(string(zeroVisible), "Sveltos has recorded no targets in the readable scope.") {
 		t.Fatalf("MCP diagnose with hidden-only targets = %s", zeroVisible)
 	}
 }

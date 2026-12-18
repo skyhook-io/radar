@@ -1593,6 +1593,46 @@ func TestBuildProfileDetail_InlineTotalsUnderTightBudget(t *testing.T) {
 	}
 }
 
+func TestBoundProfileDetail_PreservesCleanupWhileClippingRemovalPreviews(t *testing.T) {
+	const previewCount = 500
+	cleanup := TargetSummary{
+		Ref:   Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "cleanup"},
+		State: StateCleanup,
+	}
+	previews := make([]TargetDetail, previewCount)
+	reason := strings.Repeat("x", 5<<10)
+	for i := range previews {
+		previews[i] = TargetDetail{
+			TargetSummary: TargetSummary{
+				Ref:    Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: fmt.Sprintf("preview-%03d", i)},
+				Reason: reason,
+			},
+		}
+	}
+	detail := ProfileDetail{
+		Cleanup:         newPage([]TargetSummary{cleanup}),
+		RemovalPreviews: InlinePage[TargetDetail]{Items: previews, Total: previewCount},
+	}
+
+	if err := boundProfileDetail(&detail, 0, 0, nil, DefaultByteBudget); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Cleanup.Total != 1 || len(detail.Cleanup.Items) != 1 || detail.Cleanup.Items[0].Ref != cleanup.Ref {
+		t.Fatalf("cleanup = %+v, want the original record and total 1", detail.Cleanup)
+	}
+	if detail.RemovalPreviews.Total != previewCount || len(detail.RemovalPreviews.Items) == 0 || !detail.RemovalPreviews.Truncated() {
+		t.Fatalf("removal previews = %d of %d, want a clipped non-empty page with total %d",
+			len(detail.RemovalPreviews.Items), detail.RemovalPreviews.Total, previewCount)
+	}
+	wire, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire)+1 > DefaultByteBudget {
+		t.Fatalf("profile detail size = %d, budget %d", len(wire)+1, DefaultByteBudget)
+	}
+}
+
 func TestGroupPlansByOutline_AggregatesWithholdingOrderIndependentlyAndDropsEntryWithheldReason(t *testing.T) {
 	entryRef := PlanEntryRef{Kind: "ConfigMap", Namespace: "apps", Name: "cfg"}
 	directPlan := targetPlan{

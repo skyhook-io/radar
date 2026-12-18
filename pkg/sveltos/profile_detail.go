@@ -910,16 +910,16 @@ func boundProfileDetail(
 	}
 	detail.Partial = true
 
-	// Clip inline lists before sections requested explicitly.
-	for len(detail.Cleanup.Items) > 0 {
-		detail.Cleanup.Items = detail.Cleanup.Items[:len(detail.Cleanup.Items)/2]
+	// Clip inline lists before sections requested explicitly, prioritizing cleanup over previews.
+	for len(detail.RemovalPreviews.Items) > 0 {
+		detail.RemovalPreviews.Items = detail.RemovalPreviews.Items[:len(detail.RemovalPreviews.Items)/2]
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}
 	}
 
-	for len(detail.RemovalPreviews.Items) > 0 {
-		detail.RemovalPreviews.Items = detail.RemovalPreviews.Items[:len(detail.RemovalPreviews.Items)/2]
+	for len(detail.Cleanup.Items) > 0 {
+		detail.Cleanup.Items = detail.Cleanup.Items[:len(detail.Cleanup.Items)/2]
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}

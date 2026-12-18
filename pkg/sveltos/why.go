@@ -444,14 +444,6 @@ func (idx *clusterTargetingIndex) explainFull(
 	}
 }
 
-func explicitRefMatches(profile *unstructured.Unstructured, namespaced bool, profileNS string, key TargetKey) bool {
-	raw := nestedSlice(profile.Object, "spec", "clusterRefs")
-	if len(raw) == 0 {
-		return false
-	}
-	return hasEffectiveClusterRef(extractClusterRefs(raw), namespaced, profileNS, key)
-}
-
 func hasEffectiveClusterRef(refs []Ref, namespaced bool, profileNS string, key TargetKey) bool {
 	for _, ref := range refs {
 		if namespaced {

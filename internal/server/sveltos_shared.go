@@ -396,8 +396,7 @@ func ReadSveltosProfileDetailWithOptions(
 	var explainSCNS, explainCAPINS []string
 	var extraSCNS, extraCAPINS []string
 	var plan sveltos.DeliveryEvidencePlan
-	readSCAll := false
-	readCAPIAll := false
+	readAllRegistrations := opts.IncludeExplainCandidates && opts.RequestedNamespaces == nil
 
 	if !explainCandidatesOnly {
 		if profile.GetKind() == "Profile" && profile.GetNamespace() != "" {
@@ -424,18 +423,12 @@ func ReadSveltosProfileDetailWithOptions(
 		extraCAPINS = explainCAPINS
 	}
 	if opts.IncludeExplainCandidates {
-		if opts.RequestedNamespaces != nil {
-			if !readSCAll {
-				extraSCNS = mergeSortedStrings(extraSCNS, opts.RequestedNamespaces)
-			}
-			if !readCAPIAll {
-				extraCAPINS = mergeSortedStrings(extraCAPINS, opts.RequestedNamespaces)
-			}
-		} else {
-			readSCAll = true
-			readCAPIAll = true
+		if readAllRegistrations {
 			extraSCNS = nil
 			extraCAPINS = nil
+		} else {
+			extraSCNS = mergeSortedStrings(extraSCNS, opts.RequestedNamespaces)
+			extraCAPINS = mergeSortedStrings(extraCAPINS, opts.RequestedNamespaces)
 		}
 	}
 
@@ -452,9 +445,9 @@ func ReadSveltosProfileDetailWithOptions(
 		ev = loadSveltosDeliveryEvidence(ctx, readAuth, conn, started, startedDynamic, plan, sveltosDeliveryEvidenceOptions{
 			SkipSummaries:                 explainCandidatesOnly,
 			SkipReports:                   true,
-			ReadAllSveltosClusters:        readSCAll,
+			ReadAllSveltosClusters:        readAllRegistrations,
 			ExtraSveltosClusterNamespaces: extraSCNS,
-			ReadAllCAPIClusters:           readCAPIAll,
+			ReadAllCAPIClusters:           readAllRegistrations,
 			ExtraCAPIClusterNamespaces:    extraCAPINS,
 		})
 		return nil

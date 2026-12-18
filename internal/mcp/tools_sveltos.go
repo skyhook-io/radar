@@ -516,7 +516,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 
 	delivery := d.Delivery
 	if d.Targets.Total == 0 && d.SelectedTarget == nil {
-		notice := "No clusters are targeted in the readable scope."
+		notice := "Sveltos has recorded no targets in the readable scope."
 		if d.TargetsNotEvaluated {
 			notice = "Sveltos has not evaluated targets."
 		}
