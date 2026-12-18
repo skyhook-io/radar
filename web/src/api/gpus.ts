@@ -38,6 +38,8 @@ export type DiscoverySource =
   | 'resourceSlices'
   | 'resourceClaims'
 
+export type GPUPresence = 'positive' | 'checked_empty' | 'unchecked'
+
 export type AttentionSeverity = 'critical' | 'warning'
 export type AttentionCategory = 'device' | 'workload'
 
@@ -217,6 +219,7 @@ export interface GPUWorkloadsScopeSummary {
 export interface GPUWorkspaceSidebarResponse {
   context: string
   discovered: boolean
+  presence?: GPUPresence
 }
 
 export interface GPUWorkspaceResponse {
@@ -318,15 +321,23 @@ export interface GPUWorkloadsResponse {
   coverage: Record<string, WorkspaceKindCoverage>
 }
 
+/**
+ * Shared gate for all curated GPU surfaces (workspace, DCGM telemetry, and
+ * future GPU advisory hooks): false when the embedding host disabled `'gpus'`.
+ */
+export function useGPUsFeatureEnabled(): boolean {
+  return !useIsFeatureDisabled('gpus')
+}
+
 export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   return useQuery<GPUWorkspaceSidebarResponse>({
     queryKey: ['gpus', 'sidebar', base, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal, base)),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 60_000,
     refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
@@ -338,7 +349,7 @@ export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...namespaces].sort().join(',')
@@ -349,7 +360,7 @@ export function useGPUWorkspace(
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -362,7 +373,7 @@ export function useGPUDevices(
   params: { classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const classId = params.classId?.trim() || ''
@@ -380,7 +391,7 @@ export function useGPUDevices(
         qs.set('offset', String(offset))
         return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -399,7 +410,7 @@ export function useGPUWorkloads(
   params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...params.namespaces].sort().join(',')
@@ -419,7 +430,7 @@ export function useGPUWorkloads(
         qs.set('offset', String(offset))
         return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -501,10 +512,10 @@ export interface GPUFleetTelemetryResponse {
 // Live Compute and GPU memory for the Devices and Workloads tabs. An older
 // Radar has no endpoint: supported is false and the columns stay hidden.
 export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enabled?: boolean; nodesOnly?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuFleetTelemetry')
   const base = getApiBase()
-  const supported = support === 'supported'
+  const supported = gpusEnabled && support === 'supported'
   const nsKey = [...namespaces].sort().join(',')
   const view = options?.nodesOnly ? 'nodes' : ''
   const query = useQuery<GPUFleetTelemetryResponse>({
@@ -517,7 +528,7 @@ export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enab
         const suffix = qs.size > 0 ? `?${qs}` : ''
         return fetchJSON<GPUFleetTelemetryResponse>(`/gpus/telemetry${suffix}`, signal, base)
       }),
-    enabled: !gpusDisabled && supported && (options?.enabled ?? true),
+    enabled: supported && (options?.enabled ?? true),
     staleTime: 15_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -549,9 +560,10 @@ async function fetchGPUTelemetry<T extends { status: string; reason?: string; er
 }
 
 function useGPUTelemetry(path: string, enabled: boolean) {
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuTelemetry')
   const base = getApiBase()
-  const supported = support === 'supported'
+  const supported = gpusEnabled && support === 'supported'
   const query = useQuery<GPUTelemetryResponse>({
     queryKey: ['gpu-telemetry', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(path, signal, base)),
@@ -576,10 +588,11 @@ export function useWorkloadGPUTelemetry(kind: string, namespace: string, name: s
 // route and reports capabilities.gpuAdvisory (current Radars always send true;
 // checking both avoids 404s against v1.24.0 clusters where the route was gated).
 function useGPUAdvisory(path: string, enabled: boolean) {
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisory')
   const base = getApiBase()
-  const on = capabilities?.gpuAdvisory === true && support === 'supported'
+  const on = gpusEnabled && capabilities?.gpuAdvisory === true && support === 'supported'
   const query = useQuery<GPUAdvisoryResponse>({
     queryKey: ['gpu-advisory', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry<GPUAdvisoryResponse>(path, signal, base)),
