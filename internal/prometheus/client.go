@@ -117,6 +117,7 @@ type Client struct {
 	cache            *k8s.ResourceCache
 	scans            *RightsizingScanManager
 	gpuAdvisoryFleet *gpuAdvisoryFleet
+	gpuFleet         gpuFleetMemo
 	unsubscribe      func()
 
 	// K8s clients for discovery

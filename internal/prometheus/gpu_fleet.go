@@ -357,14 +357,13 @@ func uniqueGPUDevices(devices []GPUDeviceTelemetry) []GPUDeviceTelemetry {
 const gpuFleetTTL = 30 * time.Second
 
 type gpuFleetKey struct {
-	client     *Client
 	generation uint64
 	epoch      uint64
 	cache      *k8s.ResourceCache
 }
 
 func (k gpuFleetKey) String() string {
-	return fmt.Sprintf("%p/%d/%d/%p", k.client, k.generation, k.epoch, k.cache)
+	return fmt.Sprintf("%d/%d/%p", k.generation, k.epoch, k.cache)
 }
 
 type gpuFleetMemo struct {
@@ -374,8 +373,6 @@ type gpuFleetMemo struct {
 	resp   GPUTelemetryResponse
 	flight singleflight.Group
 }
-
-var gpuFleet gpuFleetMemo
 
 // get answers from the memo while it is fresh for key, otherwise joins or
 // starts one collection. The collection is detached from the caller's
@@ -422,13 +419,13 @@ func (m *gpuFleetMemo) fresh(key gpuFleetKey) (GPUTelemetryResponse, bool) {
 // it per user (GPUFleetNodes, GPUFleetPodView) and never return it whole.
 // Errors are reserved for a closed or changed connection and cancellation.
 func (client *Client) GPUFleetTelemetry(ctx context.Context) (GPUTelemetryResponse, error) {
-	key := gpuFleetKey{client: client, generation: client.DiscoveryGeneration(), epoch: client.BackendEpoch(), cache: client.cache}
-	return gpuFleet.get(ctx, key, func(ctx context.Context) (GPUTelemetryResponse, error) {
+	key := gpuFleetKey{generation: client.DiscoveryGeneration(), epoch: client.BackendEpoch(), cache: client.cache}
+	return client.gpuFleet.get(ctx, key, func(ctx context.Context) (GPUTelemetryResponse, error) {
 		target := GPUTarget{Scope: GPUTargetScopeCluster}
 		queryCtx, cancel := context.WithTimeout(ctx, gpuQueryTimeout)
 		defer cancel()
 		opts := gpuTelemetryOptions{now: time.Now(), canReadNode: true, canReadPod: podReadableInCache(client.cache, nil)}
-		resp, err := collectGPUTelemetry(queryCtx, productionGPUDeps(queryCtx, client), target, opts)
+		resp, err := collectGPUTelemetry(queryCtx, productionGPUFleetDeps(queryCtx, client), target, opts)
 		if client.Closed() || portforward.IsMemberClosed(ctx, err) {
 			return GPUTelemetryResponse{}, errors.New(ConnectionClosedMessage)
 		}
