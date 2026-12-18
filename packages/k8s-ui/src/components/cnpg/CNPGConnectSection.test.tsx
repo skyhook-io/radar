@@ -41,6 +41,20 @@ it('pairs a namespace-qualified port-forward with matching loopback templates an
   vi.useRealTimers()
 })
 
+it('arms no Copied timer when the copy finishes after the section unmounts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let finish!: () => void
+  const writeText = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  const host = document.createElement('div'); const root = createRoot(host)
+  act(() => root.render(<CNPGConnectSection cluster={cluster} />))
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Copy password command"]')!.click())
+  act(() => root.unmount())
+  await act(async () => finish())
+  expect(vi.getTimerCount()).toBe(0)
+  vi.useRealTimers()
+})
+
 it('uses one three-column grid with every explanation under its own host', () => {
   const html = renderToStaticMarkup(<CNPGConnectSection cluster={cluster} poolers={[{ metadata: { name: 'orders-pooler', namespace: 'radar-cnpg-prod' }, spec: { cluster: { name: 'orders' } } }]} onOpenReachability={() => {}} />)
   const host = document.createElement('div'); host.innerHTML = html
