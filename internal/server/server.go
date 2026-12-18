@@ -87,8 +87,11 @@ import (
 
 // Server is the Explorer HTTP server
 type Server struct {
-	secretReveals           secretRevealLimits
-	contextSwitch           k8s.ContextSwitchTracker
+	secretReveals secretRevealLimits
+	contextSwitch k8s.ContextSwitchTracker
+	// gpuFleetSnapshot, when set, replaces the bound connection's fleet GPU
+	// advisory read (tests).
+	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
@@ -765,6 +768,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
 			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
+			r.Get("/gpus/advisories", s.handleGPUsAdvisories)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -843,6 +847,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// fan-out for cross-cluster issues.
 			r.Get("/issues", s.handleIssues)
 			r.Get("/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
+			r.Get("/issues/resource/{kind}/{namespace}/{name}/chaos", s.handleResourceActiveChaos)
 			r.Get("/issues/recent-changes", s.handleIssueRecentChanges)
 			r.Get("/settings/audit", s.handleGetAuditSettings)
 			r.Put("/settings/audit", s.handlePutAuditSettings)
@@ -1671,6 +1676,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		KagentWorkspace:              true,
 		ResourceIssues:               true,
 		ResourceIssueCoverage:        true,
+		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
 		PodEnvironment:               true,
@@ -1732,6 +1738,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
+		GPUAdvisoryFleet:             true,
 		GitOpsOutsideChanges:         true,
 	}
 }
@@ -1777,9 +1784,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.OwnerAccessSetup = readOwnerAccessSetup()
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
-	gpuAdvisoryMode := prometheuspkg.GPUAdvisoryModeFromEnv()
-	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
-	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
+	caps.GPUAdvisory = true
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
@@ -4835,11 +4840,16 @@ func (s *Server) handleApplyResource(w http.ResponseWriter, r *http.Request) {
 				s.writeApplyResourceError(w, http.StatusNotFound, errMsg, results, i, len(docs))
 				return
 			}
-			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+				s.writeApplyResourceError(w, http.StatusServiceUnavailable, errMsg, results, i, len(docs))
+				return
+			}
+			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
 				s.writeApplyResourceError(w, http.StatusUnprocessableEntity, errMsg, results, i, len(docs))
 				return
 			}
-			if strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
+			if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) ||
+				strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
 				s.writeApplyResourceError(w, http.StatusBadRequest, errMsg, results, i, len(docs))
 				return
 			}
@@ -4909,6 +4919,18 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 		}
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+			s.writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) {
+			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

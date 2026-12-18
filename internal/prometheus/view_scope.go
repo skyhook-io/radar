@@ -171,9 +171,13 @@ type ViewScopeRequest struct {
 type ViewScope struct {
 	State    ViewScopeState
 	Withheld bool
-	Labels   map[string]string
-	Filters  map[string]string
-	Note     string
+	// ProbeFailed reports that the scope check could not complete (a store
+	// error, timeout, or superseded connection) rather than a proven scope
+	// refusal or missing kube-state-metrics cluster label.
+	ProbeFailed bool
+	Labels      map[string]string
+	Filters     map[string]string
+	Note        string
 }
 
 // ClusterScope is a view scope as responses carry it.
@@ -198,7 +202,7 @@ func (s ViewScope) clone() ViewScope {
 }
 
 func unknownViewScope() ViewScope {
-	return ViewScope{State: ViewScopeUnknown, Withheld: true, Note: viewScopeUnknownNote}
+	return ViewScope{State: ViewScopeUnknown, Withheld: true, ProbeFailed: true, Note: viewScopeUnknownNote}
 }
 
 type viewScopeEntry struct {
@@ -409,6 +413,7 @@ func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 			if flightCtx.Err() == nil {
 				errorlog.Record("prometheus", "warning", "cluster scope check for %s failed: %v", req.View, err)
 			}
+			scope.ProbeFailed = true
 			return scope, nil
 		}
 		if !c.viewScopeConnectionCurrent(generation, epoch) {

@@ -22,7 +22,7 @@ func BuiltinFamiliesIn(istioDomain func() string) []*Family {
 		Autoscalers, KEDAAuthentication,
 		IngressBackends, RolloutServices, GatewayParents, GatewayBackends, GatewayClasses,
 		IstioGateways, IstioServiceHostsIn(istioDomain),
-		TraefikBackends, TraefikRouteConfig, TraefikSecrets, ContourBackends, ContourSecrets,
+		TraefikBackends, TraefikRouteConfig, TraefikSecrets, GatewayTraefikMiddlewares, ContourBackends, ContourSecrets,
 		KnativeEventDestinations, KnativeTriggerBrokers, KnativeRouteRevisions,
 		CertificateSecrets, CertManagerIssuers, FluxSources, FluxDependsOn,
 		NodeClasses, ClusterClasses, MachineNodes, PodPlacement, AnalysisRuns, ArgoWorkflowTemplates,

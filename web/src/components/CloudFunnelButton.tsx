@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bell, Check, Cloud, Globe, History, Sparkles, Users, X } from 'lucide-react'
+import { Bell, Check, Cloud, Globe, History, Loader2, Sparkles, Users, X } from 'lucide-react'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { Tooltip } from './ui/Tooltip'
-import { CloudConnectFlow } from './CloudConnectFlow'
-import { SelfManagedStart } from './SelfManagedStart'
+import { ErrorBoundary } from './ui/ErrorBoundary'
+import { lazyNamed } from '../utils/lazyNamed'
 import {
   type CloudHintEntry,
   type CloudHintSubject,
@@ -40,6 +41,20 @@ import {
   useCloudInstallStatus,
   useClusterInfo,
 } from '../api/client'
+
+const loadCloudConnectFlow = () => import('./CloudConnectFlow')
+const loadSelfManagedStart = () => import('./SelfManagedStart')
+const CloudConnectFlow = lazyNamed(loadCloudConnectFlow, 'CloudConnectFlow')
+const SelfManagedStart = lazyNamed(loadSelfManagedStart, 'SelfManagedStart')
+const preloadCloudModals = () => {
+  void loadCloudConnectFlow().catch(() => {})
+  void loadSelfManagedStart().catch(() => {})
+}
+const CLOUD_PANEL_FALLBACK = (
+  <div className="flex min-h-[240px] items-center justify-center px-8 py-12">
+    <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
+  </div>
+)
 
 // OSS → Cloud funnel: a quiet globe button in the top bar that opens a modal
 // pitching Radar Cloud: Radar for you and your team, every cluster, around the
@@ -79,6 +94,13 @@ const BENCHMARK_URL = 'https://radarhq.io/benchmark'
 const PRICING_URL = 'https://radarhq.io/pricing'
 const SEEN_KEY = 'radar.cloudFunnel.seen'
 const PREPARE_MUTATION_KEY = ['cloud-install-prepare']
+// Unseen badge attention cue: noticeable finite burst shortly after mount, then
+// occasional short reminders while unseen and visible. Ripple spans unmount on
+// animationend so the compositor returns to idle between bursts.
+const CLOUD_CUE_INITIAL_DELAY_MS = 350
+const CLOUD_CUE_REMINDER_MS = 30_000
+const CLOUD_CUE_INITIAL_MAX_MS = 4_200
+const CLOUD_CUE_REMINDER_MAX_MS = 3_000
 
 // localStorage access can throw (SecurityError) where storage is denied —
 // sandboxed embeds, some privacy modes. This button mounts in the top bar
@@ -104,6 +126,9 @@ function markSeen() {
 export function CloudFunnelButton() {
   const [open, setOpen] = useState(false)
   const [seen, setSeen] = useState(readSeen)
+  const [pulsePhase, setPulsePhase] = useState<'idle' | 'initial' | 'reminder'>('idle')
+  const hasPlayedInitialRef = useRef(false)
+  const pulseEndTimerRef = useRef<number | undefined>(undefined)
   const [inFlowView, setInFlowView] = useState(false)
   const [selfManaged, setSelfManaged] = useState(false)
   const [blocked, setBlocked] = useState<CloudInstallBlocked | null>(null)
@@ -233,17 +258,18 @@ export function CloudFunnelButton() {
     // a running install. Toast explicitly on the paths that are failures.
   })
 
-  const openModal = (event?: Event) => {
+  const openModal = useCallback((event?: Event) => {
     const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
     setEntry(request.entry)
     setSubject(request.subject)
     setOpen(true)
     setSelfManaged(request.view === 'self-managed')
     setSeen(true)
+    setPulsePhase('idle')
     markSeen()
     // Re-open lands on a live flow if one is running.
     if (lane === 'driver' && flowLive) setInFlowView(true)
-  }
+  }, [lane, flowLive])
 
   const startConnect = () => {
     setBlocked(null)
@@ -297,7 +323,7 @@ export function CloudFunnelButton() {
   useEffect(() => {
     window.addEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
     return () => window.removeEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
-  })
+  }, [openModal])
 
   // Re-attach to a server-owned flow whenever one is observed while the modal
   // is open — the status query may resolve after openModal ran.
@@ -316,6 +342,118 @@ export function CloudFunnelButton() {
     setHandoff(null)
     setBlocked(null)
   }, [contextName])
+
+  const showUnseenCue = Boolean(capabilities.data?.cloudConnect) && !seen && !cloudInstallActive(flow?.state) && !open
+  const activePulse = showUnseenCue ? pulsePhase : 'idle'
+
+  useEffect(() => {
+    if (!showUnseenCue) return
+
+    let startTimer: number | undefined
+    let reminderTimer: number | undefined
+
+    const clearEndTimer = () => {
+      if (pulseEndTimerRef.current !== undefined) {
+        window.clearTimeout(pulseEndTimerRef.current)
+        pulseEndTimerRef.current = undefined
+      }
+    }
+
+    const clearAllTimers = () => {
+      if (startTimer !== undefined) {
+        window.clearTimeout(startTimer)
+        startTimer = undefined
+      }
+      if (reminderTimer !== undefined) {
+        window.clearTimeout(reminderTimer)
+        reminderTimer = undefined
+      }
+      clearEndTimer()
+    }
+
+    const scheduleReminder = () => {
+      if (reminderTimer !== undefined) window.clearTimeout(reminderTimer)
+      reminderTimer = window.setTimeout(() => {
+        reminderTimer = undefined
+        triggerPulse('reminder')
+      }, CLOUD_CUE_REMINDER_MS)
+    }
+
+    const triggerPulse = (phase: 'initial' | 'reminder') => {
+      if (document.visibilityState !== 'visible' || prefersReducedMotion()) return
+      if (phase === 'initial') hasPlayedInitialRef.current = true
+      setPulsePhase(phase)
+      clearEndTimer()
+      pulseEndTimerRef.current = window.setTimeout(
+        () => {
+          pulseEndTimerRef.current = undefined
+          setPulsePhase('idle')
+        },
+        phase === 'initial' ? CLOUD_CUE_INITIAL_MAX_MS : CLOUD_CUE_REMINDER_MAX_MS,
+      )
+      scheduleReminder()
+    }
+
+    const armSchedule = () => {
+      if (document.visibilityState !== 'visible' || prefersReducedMotion()) return
+      if (!hasPlayedInitialRef.current) {
+        if (startTimer === undefined) {
+          startTimer = window.setTimeout(() => {
+            startTimer = undefined
+            triggerPulse('initial')
+          }, CLOUD_CUE_INITIAL_DELAY_MS)
+        }
+      } else if (reminderTimer === undefined) {
+        scheduleReminder()
+      }
+    }
+
+    armSchedule()
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        clearAllTimers()
+        setPulsePhase('idle')
+      } else if (!prefersReducedMotion()) {
+        if (!hasPlayedInitialRef.current) {
+          if (startTimer !== undefined) {
+            window.clearTimeout(startTimer)
+            startTimer = undefined
+          }
+          triggerPulse('initial')
+        } else {
+          armSchedule()
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+    const onMotionChange = () => {
+      if (prefersReducedMotion()) {
+        clearAllTimers()
+        setPulsePhase('idle')
+      } else {
+        armSchedule()
+      }
+    }
+    motionQuery?.addEventListener?.('change', onMotionChange)
+
+    return () => {
+      clearAllTimers()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      motionQuery?.removeEventListener?.('change', onMotionChange)
+      setPulsePhase('idle')
+    }
+  }, [showUnseenCue])
+
+  const handlePulseEnd = () => {
+    if (pulseEndTimerRef.current !== undefined) {
+      window.clearTimeout(pulseEndTimerRef.current)
+      pulseEndTimerRef.current = undefined
+    }
+    setPulsePhase('idle')
+  }
 
   // The server owns the "nothing to pitch" decision: an already-tunneled
   // deployment gets no cloudConnect capability at all. Waiting for
@@ -373,19 +511,37 @@ export function CloudFunnelButton() {
         disabled={open}
       >
         <button
+          onPointerEnter={preloadCloudModals}
+          onFocus={preloadCloudModals}
           onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
           data-radar-cloud-button
           className="relative p-1.5 rounded-md bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
         >
-          <Cloud className="w-4 h-4" />
+          <Cloud
+            className={`w-4 h-4 transition-colors ${activePulse === 'initial' ? 'text-emerald-700 dark:text-emerald-400 cloud-cue-icon-initial' : ''}`}
+          />
           {cloudInstallActive(flow?.state) ? (
             <span className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500 animate-pulse motion-reduce:animate-none" />
           ) : (
             !seen && (
-              <span className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500">
-                <span className="absolute -inset-[3px] rounded-full border border-emerald-500/70 animate-ping motion-reduce:animate-none" />
+              <span aria-hidden="true" className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500 ring-2 ring-emerald-500/30">
+                {activePulse !== 'idle' && (
+                  <>
+                    <span
+                      className={`pointer-events-none absolute -inset-[2px] rounded-full border-[1.5px] border-emerald-600/85 dark:border-emerald-400/90 bg-emerald-500/20 opacity-0 ${
+                        activePulse === 'initial' ? 'cloud-cue-ripple-initial' : 'cloud-cue-ripple-reminder'
+                      }`}
+                    />
+                    <span
+                      onAnimationEnd={handlePulseEnd}
+                      className={`pointer-events-none absolute -inset-[2px] rounded-full border-[1.5px] border-emerald-600/70 dark:border-emerald-400/75 opacity-0 ${
+                        activePulse === 'initial' ? 'cloud-cue-ripple-initial-delayed' : 'cloud-cue-ripple-reminder-delayed'
+                      }`}
+                    />
+                  </>
+                )}
               </span>
             )
           )}
@@ -416,23 +572,31 @@ export function CloudFunnelButton() {
             <div className="px-8 pt-7">
               <Eyebrow />
             </div>
-            <CloudConnectFlow
-              status={flowForView}
-              blocked={blocked}
-              exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
-              tagUrl={tag}
-              connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
-              where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
-              onStatus={applyStatus}
-              onExit={() => exitFlow(outcomeOf(flowForView))}
-            />
+            <ErrorBoundary resetKey="cloud-flow" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <CloudConnectFlow
+                  status={flowForView}
+                  blocked={blocked}
+                  exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
+                  tagUrl={tag}
+                  connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
+                  where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
+                  onStatus={applyStatus}
+                  onExit={() => exitFlow(outcomeOf(flowForView))}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         ) : selfManaged ? (
           <>
             <div className="shrink-0 px-8 pt-7">
               <Eyebrow />
             </div>
-            <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+            <ErrorBoundary resetKey="cloud-self" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+              </Suspense>
+            </ErrorBoundary>
           </>
         ) : (
           <>

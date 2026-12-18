@@ -127,6 +127,8 @@ Two things follow from that. A resource Argo has no health check for (so Argo ig
 
 To see Argo's per-resource verdicts instead of Radar's read, connect Radar to your Argo CD server in Settings (the notice links there), or set `controller.resource.health.persist: "true"` in `argocd-cmd-params-cm` and restart the application controller. Radar switches to Argo's values automatically either way.
 
+Flux records no health per object in its inventory. A managed object that is itself a Flux reconciler reports its own verdict from its conditions, as on its own page: a Kustomization, HelmRelease, source, ArtifactGenerator, or a Flux Operator ResourceSet, ResourceSetInputProvider or FluxInstance. A Flux Operator object with `fluxcd.controlplane.io/reconcile: disabled` reads as Suspended. Alerts and Providers have had no status since notification v1beta3, so they show a health only when `spec.suspend` is set (Suspended); otherwise they have none.
+
 ## Lifecycle awareness
 
 When a GitOps resource is being deleted (`metadata.deletionTimestamp` set), its Sync and Health values are leftovers from the last reconcile *before* deletion was triggered. Showing them as if they're current produces contradictory state ("Syncing · Progressing · Terminating") that misleads operators into trying to fix routine sync problems on a resource the cluster is actively tearing down.

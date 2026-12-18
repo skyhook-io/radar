@@ -58,7 +58,7 @@ export function UsageDataPrompt({ status }: { status: UsageDataStatus | undefine
   const [answer, setAnswer] = useState<boolean | null>(null)
   const recorded = useRef(false)
 
-  const offered = !!status?.firstRunPrompt
+  const offered = !!status?.firstRunPrompt && !latched
   useEffect(() => {
     if (!offered) return
     const delay = window.setTimeout(() => setReady(true), FIRST_RUN_PROMPT_DELAY_MS)

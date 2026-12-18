@@ -145,7 +145,7 @@ import {
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { capacityActionForIssue } from '../issues/IssuesPane'
-import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
+import { isNotFoundError, useResourceActiveChaos, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
 import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames } from '@skyhook-io/k8s-ui'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
@@ -1057,13 +1057,39 @@ export function WorkloadView({
   // so using the normalized API kind resolves direct links and app navigation alike.
   const isCronJob = apiKind === 'cronjobs' && (!effectiveGroup || effectiveGroup === 'batch')
   const isCoreNode = apiKind === 'nodes' && !effectiveGroup
+  const hasChaosMeshCRDs = Boolean(apiResources?.some(r => r.group === 'chaos-mesh.org'))
+  const chaosTarget = (() => {
+    if (!namespace || !hasChaosMeshCRDs) return null
+    if (!effectiveGroup && apiKind === 'pods') return { kind: 'Pod', group: '', namespace, name }
+    if (!effectiveGroup && apiKind === 'services') return { kind: 'Service', group: '', namespace, name }
+    if ((!effectiveGroup || effectiveGroup === 'apps') && apiKind === 'deployments') return { kind: 'Deployment', group: 'apps', namespace, name }
+    if ((!effectiveGroup || effectiveGroup === 'apps') && apiKind === 'statefulsets') return { kind: 'StatefulSet', group: 'apps', namespace, name }
+    if ((!effectiveGroup || effectiveGroup === 'apps') && apiKind === 'daemonsets') return { kind: 'DaemonSet', group: 'apps', namespace, name }
+    if ((!effectiveGroup || effectiveGroup === 'apps') && apiKind === 'replicasets') return { kind: 'ReplicaSet', group: 'apps', namespace, name }
+    if ((!effectiveGroup || effectiveGroup === 'batch') && apiKind === 'jobs') return { kind: 'Job', group: 'batch', namespace, name }
+    return null
+  })()
   const { support: coverageSupport } = useRadarFeature('resourceIssueCoverage')
   const useReportCoverage = (isCronJob || isCoreNode) && coverageSupport === 'supported'
   const issueObservation = resource ? JSON.stringify([resource.metadata?.uid, resource.metadata?.resourceVersion]) : undefined
   const ordinaryIssues = useResourceIssues(apiKind, rest.group, namespace, name,
     rest.active !== false && !useReportCoverage && !isNotFoundError(resourceError), issueObservation)
-  const subjectIssues = useSubjectIssues(useReportCoverage ? { kind: isCoreNode ? 'Node' : 'CronJob', group: isCoreNode ? '' : 'batch', namespace, name, uid: resource?.metadata?.uid } : null, useReportCoverage && Boolean(resource))
+  const subjectIssues = useSubjectIssues(
+    useReportCoverage
+      ? isCoreNode
+        ? { kind: 'Node', group: '', namespace: '', name, uid: resource?.metadata?.uid }
+        : { kind: 'CronJob', group: 'batch', namespace, name, uid: resource?.metadata?.uid }
+      : null,
+    useReportCoverage && rest.active !== false && Boolean(resource),
+  )
+  const resourceChaos = useResourceActiveChaos(
+    chaosTarget,
+    !useReportCoverage && Boolean(chaosTarget) && rest.active !== false && !isNotFoundError(resourceError),
+  )
   const liveIssues = useReportCoverage ? subjectIssues.data?.issues : ordinaryIssues.data
+  const activeChaos = useReportCoverage
+    ? (subjectIssues.error ? undefined : subjectIssues.data?.active_chaos)
+    : (resourceChaos.error ? undefined : resourceChaos.data?.active_chaos)
   const issueExpansion = useIssueExpansion(() => {
     if (useReportCoverage) void subjectIssues.refetch()
     else void ordinaryIssues.refetch()
@@ -1723,6 +1749,7 @@ export function WorkloadView({
           <NodeCertificateContext evidence={certificateEvidence} hasIssue={hasCertificateIssue} onViewTimeline={viewCertificateReport} />
           <ResourceIssuesSection
             issues={liveIssues}
+            activeChaos={activeChaos}
             renderDetailSection={({ issue }) => {
               if (schedulingEvidence?.state === 'reported' && issue.kind === 'CronJob' && issue.reason === schedulingEvidence.reason) return <CronJobSchedulingDetails evidence={schedulingEvidence} onViewTimeline={viewSchedulingReport} />
               if (certificateEvidence && issue.kind === 'Node' && issue.reason === 'NodeCertificateExpiry') return <NodeCertificateDetails evidence={certificateEvidence} onViewTimeline={viewCertificateReport} includeOriginalReport={false} />
@@ -1753,7 +1780,7 @@ export function WorkloadView({
           {overviewLead}
           </div>
         )}
-        hasOverviewLead={Boolean(overviewLead) || hasOperationalIssues || Boolean(schedulingEvidence && schedulingEvidence.state !== 'reported') || nodeCertificateContextVisible(certificateEvidence, hasCertificateIssue)}
+        hasOverviewLead={Boolean(overviewLead) || hasOperationalIssues || Boolean(activeChaos?.experiments?.length) || Boolean(schedulingEvidence && schedulingEvidence.state !== 'reported') || nodeCertificateContextVisible(certificateEvidence, hasCertificateIssue)}
         hasOperationalIssues={hasOperationalIssues}
         operationalIssuesPending={issuesPending}
         // A manager answer's chip links only managers the server found; a
