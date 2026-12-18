@@ -145,6 +145,7 @@ func registerNodeDrainAction(e *Engine) error {
 		opts := prepared.State.(k8score.DrainOptions)
 		opts.WaitForDeletion = true
 		opts.Timeout = nodeDrainTimeout
+		opts.SkipCordon = true
 		// Cordoning here first, guarded by the approved Node UID, lets a refused
 		// cordon report not_dispatched, while any failure after it is known to
 		// leave the node cordoned.

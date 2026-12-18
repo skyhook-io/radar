@@ -32,6 +32,8 @@ NVSentinel writes conditions only for fatal health events; EKS sets its conditio
 
 Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel holds an active quarantine on the node, by cordon, taint or both, since its node-drainer owns the evacuation; a dry-run quarantine evacuates nothing, so the pointer stays); see [Issue pointers](resource-actions.md#issue-pointers).
 
+The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above but not the suggestion rules: Drain is disabled while NVSentinel holds an active quarantine and every entry is disabled on a node being removed, but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
+
 Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
 Every Pod on a faulted node shows the fault in a banner on its page, read from the Node's own Issues (`/api/issues/resource/nodes/_/{node}`), so only a caller who can read the Node sees it; for anyone else that read is refused and the page shows nothing. The Pod's own Issues and every Issues list stay as they are.

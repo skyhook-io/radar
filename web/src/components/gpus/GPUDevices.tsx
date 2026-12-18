@@ -27,6 +27,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { GPUDeviceRowActions, useGPUDeviceActionDialog, type StartDeviceAction } from './GPUDeviceRowActions'
 import { ComputeCell, MemoryCell, deviceTelemetryCell } from './telemetryCells'
 
 const PAGE_SIZE = 50
@@ -36,7 +37,19 @@ export interface GPUDevicesProps {
   inspected: SelectedResource | null
 }
 
-export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
+// The review dialog lives outside the list, so it stays mounted, with its
+// state, when the list swaps to its empty or undiscovered screen.
+export function GPUDevices(props: GPUDevicesProps) {
+  const rowActions = useGPUDeviceActionDialog()
+  return (
+    <>
+      <GPUDevicesList {...props} onStartAction={rowActions.start} />
+      {rowActions.dialog}
+    </>
+  )
+}
+
+function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps & { onStartAction: StartDeviceAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const search = params.get('q') ?? ''
@@ -156,7 +169,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
-      width: showTelemetry ? '22%' : '30%',
+      width: showTelemetry ? '21%' : '28%',
       cell: (row) => {
         const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
         const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
@@ -206,7 +219,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           <span>Allocatable</span>
         </Tooltip>
       ),
-      width: showTelemetry ? '14%' : '18%',
+      width: showTelemetry ? '13%' : '17%',
       cell: (row) => (
         <UnitQuantityCell
           fact={row.allocatable}
@@ -229,12 +242,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Requested',
-      width: showTelemetry ? '13%' : '18%',
+      width: showTelemetry ? '12%' : '17%',
       cell: (row) => <UnitQuantityCell fact={row.requested} unitLabel={row.unitLabel} />,
     },
     {
       header: 'Pods',
-      width: showTelemetry ? '8%' : '12%',
+      width: showTelemetry ? '7%' : '11%',
       cell: (row) => <UnitQuantityCell fact={row.pods} />,
     },
     ...(showTelemetry
@@ -253,7 +266,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       : []),
     {
       header: 'Status',
-      width: showTelemetry ? '17%' : '22%',
+      width: showTelemetry ? '17%' : '23%',
       cell: (row) => {
         const draTainted = (row.taintedCount ?? 0) > 0
         const reducedCapacity = (row.notAllocatable ?? 0) > 0
@@ -312,6 +325,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
           </div>
         )
       },
+    },
+    {
+      header: <span className="sr-only">Actions</span>,
+      width: '44px',
+      className: 'text-right',
+      cell: (row) => <GPUDeviceRowActions row={row} nodeReadOnly={Boolean(data?.nodeReadOnly)} onStart={onStartAction} />,
     },
   ]
 
@@ -447,7 +466,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."
-              minWidth={showTelemetry ? 960 : 740}
+              minWidth={showTelemetry ? 1000 : 780}
             />
           ))}
         </div>

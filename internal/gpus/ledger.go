@@ -1027,10 +1027,12 @@ func (b *workspaceBuilder) buildDevices() {
 			node := b.nodeByName[nodeName]
 			var ready *bool
 			var unsched *bool
+			var nodeUID string
 			if node != nil {
 				ready = isNodeReady(node)
 				u := node.Spec.Unschedulable
 				unsched = &u
+				nodeUID = string(node.UID)
 			}
 			issues := b.nodeIssues[nodeName]
 			if issues == nil {
@@ -1068,6 +1070,7 @@ func (b *workspaceBuilder) buildDevices() {
 				b.model.Devices = append(b.model.Devices, DeviceRow{
 					ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
 					NodeName:       nodeName,
+					NodeUID:        nodeUID,
 					NodeAccessible: node != nil,
 					ClassID:        cid,
 					Family:         e.Family,
@@ -1134,10 +1137,14 @@ func (b *workspaceBuilder) buildDevices() {
 		}
 		var ready *bool
 		var unsched *bool
+		var nodeUID string
 		if node != nil {
 			ready = isNodeReady(node)
 			u := node.Spec.Unschedulable
 			unsched = &u
+			if b.nodesReadable {
+				nodeUID = string(node.UID)
+			}
 		}
 		issues := b.nodeIssues[nodeName]
 		if issues == nil {
@@ -1171,6 +1178,7 @@ func (b *workspaceBuilder) buildDevices() {
 		b.model.Devices = append(b.model.Devices, DeviceRow{
 			ID:             rowID,
 			NodeName:       nodeName,
+			NodeUID:        nodeUID,
 			PoolName:       poolName,
 			SliceName:      rec.info.Name,
 			NodeAccessible: b.nodesReadable && node != nil,

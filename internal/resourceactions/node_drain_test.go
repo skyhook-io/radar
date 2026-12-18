@@ -756,3 +756,30 @@ func TestNodeDrainStaysUnknownWhenFinalReconcileFailsWithoutEvictions(t *testing
 		t.Fatalf("execute err = %+v, want dispatch_unknown when final reconcile fails", actErr)
 	}
 }
+
+func TestNodeDrainCordonsOnceWithUIDOnly(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	var nodePatches []string
+	client.PrependReactor("patch", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		pa := a.(k8stesting.PatchAction)
+		nodePatches = append(nodePatches, string(pa.GetPatch()))
+		return false, nil, nil
+	})
+	prev, err := previewDrain(t, client, `{"force":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+	if actErr != nil {
+		t.Fatalf("execute err = %+v", actErr)
+	}
+	if res == nil || res.Outcome != pkgactions.OutcomeApplied {
+		t.Fatalf("outcome = %+v, want applied", res)
+	}
+	if len(nodePatches) != 1 {
+		t.Fatalf("node patches = %d (%v), want exactly 1 UID-bound cordon", len(nodePatches), nodePatches)
+	}
+	if !strings.Contains(nodePatches[0], `"uid":"node-uid-1"`) {
+		t.Fatalf("cordon patch = %s, want UID precondition", nodePatches[0])
+	}
+}

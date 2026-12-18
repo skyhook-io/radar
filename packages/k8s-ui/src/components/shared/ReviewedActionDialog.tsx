@@ -439,6 +439,7 @@ export interface ReviewedActionDialogProps {
   disruptive?: boolean
   incompleteReason?: string
   notes?: ReactNode[]
+  dialogClassName?: string
   children?: ReactNode
 }
 
@@ -573,7 +574,7 @@ export function ReviewedActionDialog(props: ReviewedActionDialogProps) {
       open={draft.open}
       onClose={props.session.close}
       closable={!draft.isExecuting}
-      className="w-full max-w-xl"
+      className={props.dialogClassName ?? 'w-full max-w-xl'}
       ariaLabelledBy={titleId}
     >
       <ReviewedActionContent {...props} titleId={titleId} />
