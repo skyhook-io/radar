@@ -144,6 +144,30 @@ func TestOverlayArgoAPIHealth_AppliesVerdictsAndClearsRadarFill(t *testing.T) {
 	}
 }
 
+// A nested GitOps object's health read from its own CR stays when Argo has no
+// verdict for it; an API verdict still wins.
+func TestOverlayArgoAPIHealth_KeepsNestedObjectsOwnHealth(t *testing.T) {
+	tree := overlayTree(gitopstree.HealthModeAppTree, false)
+	for _, i := range []int{1, 2} {
+		tree.Nodes[i].Health, tree.Nodes[i].HealthSource, tree.Nodes[i].OwnStatus = "Suspended", gitopstree.HealthSourceController, true
+	}
+	app := overlayApp("Degraded")
+	app.SetUID("app-uid")
+	health := &argoapi.ApplicationHealth{UID: "app-uid", Resources: []argoapi.ResourceHealth{
+		{Group: "external-secrets.io", Kind: "ClusterSecretStore", Name: "platform", Health: "Degraded"},
+	}}
+	var calls int
+	if !overlayArgoAPIHealth(context.Background(), tree, app, apiHealthFetch(health, &calls)) {
+		t.Fatal("expected the API answer to be applied")
+	}
+	if n := tree.Nodes[1]; n.Health != "Degraded" || n.HealthSource != gitopstree.HealthSourceControllerAPI {
+		t.Errorf("API verdict must win, got %+v", n)
+	}
+	if n := tree.Nodes[2]; n.Health != "Suspended" || n.HealthSource != gitopstree.HealthSourceController {
+		t.Errorf("own health must stay without an API verdict, got %+v", n)
+	}
+}
+
 // TestOverlayArgoAPIHealth_HealthlessAnswerIsStillArgos: a tree in which
 // Argo has no check for anything is an answer — every node is cleared,
 // including a value the CR still carried from before, and no Radar read

@@ -5,7 +5,7 @@ import { ApiError, useRadarFeature } from '../../api/client'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { hasVulnerabilityReports, isKindUnknown, readSettles, useVulnerabilities } from '../../api/vulnerabilities'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
-import { findingsCertainty } from '../vulnerabilities/parts'
+import { findingsCertainty } from '../vulnerabilities/certainty'
 
 // The Vulnerabilities row of the Home Checks card: present only where a
 // scanner writes VulnerabilityReports and this Radar serves the rollup.

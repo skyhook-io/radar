@@ -82,6 +82,9 @@ func (s *Server) handleRevealPodEnvironment(w http.ResponseWriter, r *http.Reque
 	auditDetails.Container = request.Container
 	auditDetails.Variable = request.Variable
 	auditDetails.Outcome = "denied"
+	if !s.allowSecretReveal(w, r, &auditDetails) {
+		return
+	}
 	if !s.requireConnected(w) {
 		auditDetails.Outcome = "unavailable"
 		return
@@ -94,7 +97,7 @@ func (s *Server) handleRevealPodEnvironment(w http.ResponseWriter, r *http.Reque
 	}
 	pod, err := client.CoreV1().Pods(namespace).Get(r.Context(), name, metav1.GetOptions{})
 	if err != nil {
-		auditDetails.Outcome = podEnvironmentReadOutcome(err)
+		auditDetails.Outcome = kubernetesReadOutcome(err)
 		s.writePodEnvironmentGetError(w, namespace, name, "Pod", err)
 		return
 	}
@@ -164,9 +167,11 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 	partial := false
 	for _, id := range ids {
 		source := envresolve.SourceData{Kind: id.Kind, Name: id.Name, State: envresolve.SourceAvailable, Sensitive: id.Kind == "Secret"}
+		var sourceErr error
 		switch id.Kind {
 		case "ConfigMap":
 			configMap, err := client.CoreV1().ConfigMaps(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
+			sourceErr = err
 			if err != nil {
 				source.State = sourceStateForError(err)
 				partial = partial || source.State != envresolve.SourceMissing
@@ -185,6 +190,7 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 				break
 			}
 			secret, err := client.CoreV1().Secrets(pod.Namespace).Get(r.Context(), id.Name, metav1.GetOptions{})
+			sourceErr = err
 			if err != nil {
 				source.State = sourceStateForError(err)
 				partial = partial || source.State != envresolve.SourceMissing
@@ -197,6 +203,11 @@ func loadPodEnvironmentSources(r *http.Request, client kubernetes.Interface, pod
 					}
 				}
 			}
+		}
+		if _, _, refused := k8s.RadarRefusal(sourceErr); refused {
+			// The row keeps the Secret's name and key; this says why Radar
+			// may not read its value.
+			source.Message = sourceErr.Error()
 		}
 		sort.Strings(source.Keys)
 		sources[id] = source
@@ -378,7 +389,7 @@ func (s *Server) writePodEnvironmentGetError(w http.ResponseWriter, namespace, n
 	}
 }
 
-func podEnvironmentReadOutcome(err error) string {
+func kubernetesReadOutcome(err error) string {
 	switch {
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		return "denied"

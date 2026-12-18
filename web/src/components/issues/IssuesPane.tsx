@@ -10,6 +10,7 @@ import { useConnection } from "../../context/ConnectionContext";
 import { useIsFeatureDisabled } from "../../context/NavCustomization";
 import type { SelectedResource } from "../../types";
 import {
+  ActiveChaosNotice,
   Badge,
   EmptyState,
   IssuesView,
@@ -502,6 +503,14 @@ export function IssuesPane({
           <span>Issue refresh failed. Showing the last successful result.</span>
         </div>
       )}
+
+      {(subject ? !subjectHidden && !related.error ? related.data?.active_chaos : undefined : data?.cluster_context?.active_chaos)?.experiments?.length ? (
+        <ActiveChaosNotice
+          chaos={subject ? related.data?.active_chaos : data?.cluster_context?.active_chaos}
+          onResourceClick={onResourceClick}
+          variant="strip"
+        />
+      ) : null}
 
       {/* Visibility honesty: when RBAC reads are incomplete, an empty queue may
           mean "can't see" rather than "nothing broken" — say so up front so the

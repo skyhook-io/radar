@@ -188,6 +188,9 @@ type cloudInstallPlanSummary struct {
 	// SharedListener is true when Radar answers beyond loopback: anyone who can
 	// open this page can approve the connection into their own Radar org.
 	SharedListener bool `json:"sharedListener,omitempty"`
+	// RetainedPodExec is true when adoption keeps the release's
+	// rbac.podExec: true, so Radar's ServiceAccount keeps pods/exec.
+	RetainedPodExec bool `json:"retainedPodExec,omitempty"`
 }
 
 // cloudInstallBlocked explains why the driver lane cannot serve this cluster.
@@ -754,6 +757,7 @@ func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstall
 		summary.CurrentRevision = prepared.CurrentRevision()
 		summary.CurrentImageTag = current.ImageTag
 		summary.PreservedImageRepository = current.ImageRepository
+		summary.RetainedPodExec = cloudinstall.RetainsServiceAccountExec(current)
 	}
 	if plan.ClusterWideScanError != nil {
 		summary.Uncertainty = fmt.Sprintf(

@@ -20,7 +20,7 @@ export interface GPUTelemetryInput {
 // The engine's fresh limit (gpuMaxFreshSampleAge).
 const MAX_FRESH_SAMPLE_AGE_SECONDS = 300
 
-const STATE_TITLES: Record<string, string> = {
+export const STATE_TITLES: Record<string, string> = {
   prometheus_unavailable: 'GPU activity not connected',
   query_failed: 'GPU activity unavailable',
   access_denied: 'GPU activity not permitted',
@@ -232,8 +232,6 @@ export interface NodeGPUAdvisoryInput {
   data?: GPUAdvisoryResponse
   /** Shown when a later advisory refresh failed and data is the last good answer. */
   refreshNotice?: ReactNode
-  /** Also say why each GPU did not fire (the operator's validation mode). */
-  showReasons?: boolean
   onOpenTarget?: (target: GPUAdvisoryTarget) => void
 }
 
@@ -256,10 +254,7 @@ function advisoryFor(device: GPUDeviceTelemetry, advisory: NodeGPUAdvisoryInput 
 
 function NodeDeviceAdvisory({ device, advisory, input }: { device: GPUAdvisoryDevice; advisory: GPUAdvisoryResponse; input: NodeGPUAdvisoryInput }) {
   const window = `${Math.round(advisory.windowSeconds / 3600)}h`
-  if (!device.fire) {
-    if (!input.showReasons) return null
-    return <p className="mt-1 text-xs text-theme-text-secondary">No advisory: {advisoryReasonText(device.reason, device, window, advisory.thresholdPercent)}</p>
-  }
+  if (!device.fire) return null
   const pod = device.pod
   const target: GPUAdvisoryTarget | undefined = pod && (device.workload
     ? { kind: device.workload.kind, group: device.workload.group, namespace: pod.namespace, name: device.workload.name }
@@ -336,33 +331,6 @@ export interface GPUAdvisoryInput {
   scaleKind?: string
   /** Opens the tab where the workload's scale action lives; omit when the caller cannot scale it. */
   onOpenScale?: () => void
-  /** Also say why each GPU did not fire (the operator's validation mode). */
-  showReasons?: boolean
-}
-
-const SHARING_REASONS = new Set(['mig', 'time_sliced', 'mps', 'hami', 'dra'])
-
-function advisoryReasonText(reason: string | undefined, device: GPUAdvisoryDevice, window: string, threshold: number): string {
-  if (reason && SHARING_REASONS.has(reason)) {
-    return `This GPU is shared or partitioned: ${SHARING_LABELS[reason]}. One Pod's use cannot be judged.`
-  }
-  switch (reason) {
-    case 'activity_above_threshold': return `GPU compute (${gpuComputeMetricLabel(device.computeMetricFamily)}) was at or above ${threshold}% in the last ${window}.`
-    case 'serving': return 'Inference servers wait for requests while holding a GPU, so Radar does not judge them.'
-    case 'stale': return 'The newest reading is older than five minutes.'
-    case 'window_incomplete': return `Radar does not have ${window} of readings for this Pod on this GPU yet.`
-    case 'sample_gap': return `Readings stopped for more than ten minutes in the last ${window}.`
-    case 'sharing_unknown': return 'Radar could not confirm this GPU is unshared.'
-    case 'sharing_changed': return `How this GPU is shared changed in the last ${window}.`
-    case 'pod_label_only': return 'Readings are matched to this Pod by name only, not by its UID.'
-    case 'device_only': return device.pod ? 'Readings are not attributed to this Pod.' : 'Readings are not attributed to any Pod.'
-    case 'device_unknown': return 'Readings do not name the physical GPU, so Radar cannot tell they all come from one device.'
-    case 'pod_recreated': return `The Pod was recreated in the last ${window}.`
-    case 'migrated': return `The Pod moved to another GPU or node in the last ${window}.`
-    case 'access_denied': return 'Its Pod is outside your access.'
-    case 'no_pod_uid': return device.pod ? 'no Pod UID on readings.' : 'Readings are not attributed to any Pod.'
-    default: return 'Radar could not judge this GPU.'
-  }
 }
 
 function formatPercent(value: number | undefined): string {
@@ -378,7 +346,7 @@ function advisoryDeviceLabel(device: GPUAdvisoryDevice): string {
   return device.pod ? `${device.pod.name} · ${gpu} on ${device.node}` : `${gpu} on ${device.node}`
 }
 
-function PodUIDSetupHint() {
+export function PodUIDSetupHint() {
   return (
     <Notice title="GPU efficiency advisories need Pod UIDs on GPU readings">
       DCGM Exporter adds each Pod's UID to its readings only when started with <code>--kubernetes-enable-pod-uid</code> (or{' '}
@@ -401,7 +369,7 @@ function GPUAdvisorySection({ advisory, devices }: { advisory: GPUAdvisoryInput;
   const threshold = data.thresholdPercent
   const current = data.devices.filter((d) => devices.some((device) => sameDevice(d, device)))
   const needsPodUID = current.some((d) => d.reason === 'no_pod_uid' && d.pod)
-  const shown = current.filter((d) => d.fire || advisory.showReasons)
+  const shown = current.filter((d) => d.fire)
   if (!needsPodUID && shown.length === 0) return null
   const canScale = Boolean(data.reviewedActions?.length) && !advisory.stale && current.length === data.devices.length &&
     devices.every((device) => data.devices.some((d) => sameDevice(d, device)))
@@ -411,20 +379,14 @@ function GPUAdvisorySection({ advisory, devices }: { advisory: GPUAdvisoryInput;
       {advisory.refreshNotice}
       {needsPodUID && <PodUIDSetupHint />}
       {shown.map((device) => (
-        <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.pod?.uid ?? ''}`} className="card-inner text-xs" data-advisory={device.fire ? 'fire' : device.reason}>
+        <div key={`${device.node}/${device.uuid ?? device.gpu}/${device.pod?.uid ?? ''}`} className="card-inner text-xs" data-advisory="fire">
           <div className="font-mono font-semibold text-theme-text-primary break-all">{advisoryDeviceLabel(device)}</div>
-          {device.fire ? (
-            <>
-              <p className="mt-1 font-medium text-theme-text-primary">Compute-quiet: GPU compute under {threshold}% for {window}</p>
-              <p className="mt-0.5 text-theme-text-secondary">
-                {capitalize(gpuComputeMetricLabel(device.computeMetricFamily))}: p95 {formatPercent(device.p95Percent)}, p50 {formatPercent(device.p50Percent)}.
-                {device.vramUsedBytes != null && ` VRAM in use at the latest reading: ${formatMemoryBytes(device.vramUsedBytes)}.`}
-                {' '}Whether the GPU is still needed is the owner's call.
-              </p>
-            </>
-          ) : (
-            <p className="mt-1 text-theme-text-secondary">No advisory: {advisoryReasonText(device.reason, device, window, threshold)}</p>
-          )}
+          <p className="mt-1 font-medium text-theme-text-primary">Compute-quiet: GPU compute under {threshold}% for {window}</p>
+          <p className="mt-0.5 text-theme-text-secondary">
+            {capitalize(gpuComputeMetricLabel(device.computeMetricFamily))}: p95 {formatPercent(device.p95Percent)}, p50 {formatPercent(device.p50Percent)}.
+            {device.vramUsedBytes != null && ` VRAM in use at the latest reading: ${formatMemoryBytes(device.vramUsedBytes)}.`}
+            {' '}Whether the GPU is still needed is the owner's call.
+          </p>
         </div>
       ))}
       {canScale && advisory.scaleKind && advisory.onOpenScale && (

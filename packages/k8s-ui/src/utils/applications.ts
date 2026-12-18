@@ -31,6 +31,8 @@ export interface AppWorkload {
   reason?: string;
   rollout?: WorkloadRolloutActivity;
   batch?: AppBatchSummary;
+  /** When the newest retained ReplicaSet or ControllerRevision was created; a rollback doesn't move it. */
+  latestRevisionAt?: string;
   creationTimestamp?: string;
 }
 
@@ -1402,6 +1404,17 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
         ? `${item.workload.kind}/${item.workload.name} latest retained run${item.latestRunName ? ` ${item.latestRunName}` : ""} failed.`
         : `${failed.length} batch workloads have failed latest runs.`;
     return { label: "Failed", health: "unhealthy", detail };
+  }
+  const blocked = activity.filter(
+    (item) => item.latestRunPhase === "Scheduling blocked",
+  );
+  if (blocked.length > 0) {
+    const item = blocked[0];
+    const detail =
+      blocked.length === 1
+        ? `${item.workload.kind}/${item.workload.name} latest retained run${item.latestRunName ? ` ${item.latestRunName}` : ""} is scheduling blocked.`
+        : `${blocked.length} batch workloads are scheduling blocked.`;
+    return { label: "Scheduling blocked", health: "degraded", detail };
   }
   const latest = [...activity].sort(
     (a, b) => batchActivityTimestamp(b) - batchActivityTimestamp(a),

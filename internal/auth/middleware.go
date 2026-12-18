@@ -82,7 +82,7 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 					for _, c := range ClearSessionCookie(r) {
 						http.SetCookie(w, c)
 					}
-					rejectDisallowedIdentity(w, session.User.Username, false)
+					rejectDisallowedIdentity(w, session.User.Username, session.User.Groups, false)
 					return
 				}
 
@@ -140,7 +140,7 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 					// under Cloud, also require the radar:/cloud: group vocabulary.
 					// Reject the whole request rather than dropping values.
 					if !ForwardedIdentityAllowed(username, groups, cloudProxyMode) {
-						rejectDisallowedIdentity(w, username, cloudProxyMode)
+						rejectDisallowedIdentity(w, username, groups, cloudProxyMode)
 						return
 					}
 
@@ -177,13 +177,17 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 	}
 }
 
-func rejectDisallowedIdentity(w http.ResponseWriter, username string, cloud bool) {
+func rejectDisallowedIdentity(w http.ResponseWriter, username string, groups []string, cloud bool) {
 	log.Printf("[auth] rejected identity with disallowed principal (user=%q, cloud=%v)", username, cloud)
+	body := map[string]string{"error": "identity asserts a disallowed principal"}
+	// In constrained mode, name the two identities Kubernetes can't
+	// impersonate there, so the person learns why rather than "disallowed".
+	if refusal := pkgauth.ConstrainedIdentityRefusal(username, groups); refusal != "" {
+		body = map[string]string{"error": refusal, "error_code": pkgauth.IdentityUnsupportedErrorCode}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
-	json.NewEncoder(w).Encode(map[string]string{
-		"error": "identity asserts a disallowed principal",
-	})
+	json.NewEncoder(w).Encode(body)
 }
 
 // isExemptPath returns true for paths that don't require authentication

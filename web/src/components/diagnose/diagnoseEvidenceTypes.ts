@@ -3,7 +3,7 @@
  * investigation projection. These deliberately exclude any presentation or
  * transport envelope so the live Diagnose UI is not coupled to another route.
  */
-import type { HPADiagnosisView } from "@skyhook-io/k8s-ui";
+import type { ChaosExperimentState, HPADiagnosisView } from "@skyhook-io/k8s-ui";
 
 export interface DiagnosisFilteredLogs {
   lines: string[] | null;
@@ -172,6 +172,58 @@ export interface DiagnosisDNSContext {
   // Stored rules left out of coreDNSRules by the server's cap.
   omittedCoreDNSRules?: number;
   coreDNSFindings?: DiagnosisLegacyCoreDNSFinding[];
+}
+
+export type DiagnosisChaosState = ChaosExperimentState;
+
+export interface DiagnosisChaosExperiment {
+  ref: DiagnosisResourceRef;
+  state: DiagnosisChaosState;
+  chaos_kind?: string;
+  action?: string;
+  mode?: string;
+  schedule?: string;
+  last_run?: string;
+  namespaces?: string[];
+  selector?: string;
+  duration?: string;
+  injected_pods?: number;
+  scheduled_by?: DiagnosisResourceRef;
+}
+
+export interface DiagnosisChaosContext {
+  experiments: DiagnosisChaosExperiment[];
+  omitted?: number;
+  hint?: string;
+}
+
+export function activeChaosSummary(chaos: DiagnosisChaosContext): string {
+  const total = chaos.experiments.length + (chaos.omitted ?? 0);
+  const first = chaos.experiments[0];
+  if (total === 1 && first) {
+    const kind =
+      first.ref.kind === "Schedule" && first.chaos_kind
+        ? `${first.ref.kind} (${first.chaos_kind})`
+        : first.ref.kind;
+    const name = first.ref.namespace
+      ? `${first.ref.namespace}/${first.ref.name}`
+      : first.ref.name;
+    const stateLabel =
+      first.state === "recently_injected" ? "recently injected" : first.state;
+    return [
+      `${kind} ${name}`,
+      first.action,
+      first.mode ? `mode ${first.mode}` : undefined,
+      stateLabel,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+  }
+  const injectingCount = chaos.experiments.filter(
+    (exp) => exp.state === "injecting",
+  ).length;
+  const base = `${total} active chaos experiment${total === 1 ? "" : "s"}`;
+  return injectingCount > 0 ? `${base} · ${injectingCount} injecting` : base;
 }
 
 // The configuration facts Radar sends as DNS signals. Each names a resource, so

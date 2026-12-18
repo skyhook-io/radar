@@ -1,8 +1,7 @@
 // FluxCD CRD utility functions — extracted from resource-utils.ts
 
-import type { StatusBadge } from './resource-utils'
-import { healthColors } from './resource-utils'
-import { isApiGroup } from './resource-utils-cnpg'
+import type { StatusBadge } from './resource-primitives'
+import { healthColors, isApiGroup } from './resource-primitives'
 import type { FluxCondition } from '../../types/gitops'
 import { getFluxDeployedRelease, getFluxHelmChartVersion } from '../../utils/flux-history'
 

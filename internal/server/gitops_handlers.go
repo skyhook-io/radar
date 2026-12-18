@@ -370,6 +370,11 @@ func overlayArgoAPIHealth(ctx context.Context, tree *gitopstree.ResourceTree, ro
 			continue
 		}
 		rh, ok := byRef[apiHealthKey(n.Ref.Group, n.Ref.Kind, n.Ref.Namespace, n.Ref.Name)]
+		if !ok && n.OwnStatus {
+			// A nested GitOps object's own CR still carries its controller's
+			// verdict today, which Argo doesn't assess.
+			continue
+		}
 		if !ok {
 			// Argo has no verdict for this resource now: clear whatever the
 			// node carried — Radar's topology fill, or a value the CR still

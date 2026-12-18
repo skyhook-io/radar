@@ -567,7 +567,7 @@ function AppDetailRoute({
           source.name,
           source.group,
         );
-        if (path) navigate(path);
+        if (path) navigate(withCrossViewParams(path, searchParams.toString()));
         return;
       }
       if (source.type === "helm") {

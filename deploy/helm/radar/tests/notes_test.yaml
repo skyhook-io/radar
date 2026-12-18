@@ -1,11 +1,14 @@
 suite: NOTES
 templates:
   - NOTES.txt
+  - validate.yaml
 release:
   name: radar
   namespace: radar
 tests:
   - it: ClusterIP (default) prints the documented port-forward
+    templates:
+      - NOTES.txt
     asserts:
       - equalRaw:
           value: |
@@ -15,6 +18,8 @@ tests:
               open http://localhost:9280
 
   - it: ClusterIP follows release namespace, fullname, service port and basePath
+    templates:
+      - NOTES.txt
     release:
       name: tools
       namespace: platform
@@ -31,6 +36,8 @@ tests:
           pattern: Warning
 
   - it: NodePort and LoadBalancer get the port-forward plus the no-auth warning
+    templates:
+      - NOTES.txt
     set:
       service:
         type: LoadBalancer
@@ -41,6 +48,8 @@ tests:
           pattern: (SERVICE_IP|NODE_PORT)
 
   - it: NodePort gets the same port-forward
+    templates:
+      - NOTES.txt
     set:
       service:
         type: NodePort
@@ -51,6 +60,8 @@ tests:
           pattern: "Warning: no auth"
 
   - it: Ingress prints each host, https when ingress.tls is set
+    templates:
+      - NOTES.txt
     set:
       ingress:
         enabled: true
@@ -76,6 +87,8 @@ tests:
           pattern: port-forward
 
   - it: Ingress without TLS prints http
+    templates:
+      - NOTES.txt
     set:
       ingress:
         enabled: true
@@ -84,6 +97,8 @@ tests:
           pattern: "Open Radar at:\n  http://radar.example.com/\n"
 
   - it: Ingress uses basePath instead of the ingress path and drops duplicates
+    templates:
+      - NOTES.txt
     set:
       basePath: /radar
       ingress:
@@ -100,6 +115,8 @@ tests:
           pattern: "Open Radar at:\n  http://tools.example.com/radar/\n\n"
 
   - it: HTTPRoute prints its hostnames without a scheme and points at the Gateway
+    templates:
+      - NOTES.txt
     set:
       httpRoute:
         enabled: true
@@ -122,6 +139,8 @@ tests:
           pattern: "Warning: no auth"
 
   - it: HTTPRoute without hostnames prints the Gateway listener hostname command
+    templates:
+      - NOTES.txt
     set:
       httpRoute:
         enabled: true
@@ -136,6 +155,8 @@ tests:
           pattern: such as a Gateway listener or load balancer\nhostname, to allowedHosts
 
   - it: OIDC adds the documented sign-in line and the auth docs link
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: oidc
@@ -154,6 +175,8 @@ tests:
           pattern: Warning
 
   - it: proxy auth without an ingress or route prints the proxy note and Radar's Secret access
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: proxy
@@ -171,6 +194,8 @@ tests:
             namespaces you choose.
 
   - it: proxy auth on a LoadBalancer Service does not print a port-forward
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: proxy
@@ -183,6 +208,8 @@ tests:
           pattern: The auth proxy should\nbe the only path to Radar
 
   - it: proxy auth behind an Ingress prints the URL and the proxy note
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: proxy
@@ -195,6 +222,8 @@ tests:
           pattern: Warning
 
   - it: Radar Cloud prints the tunnel endpoint and the log command only
+    templates:
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -216,6 +245,8 @@ tests:
   # Credentials set everywhere a value can hold one. The marker must never
   # reach the notes, in any mode.
   - it: never prints credentials (ClusterIP)
+    templates:
+      - NOTES.txt
     set: &credentials
       auth:
         secret: SHOULD-NOT-APPEAR
@@ -234,6 +265,8 @@ tests:
           pattern: SHOULD-NOT-APPEAR
 
   - it: never prints credentials (LoadBalancer)
+    templates:
+      - NOTES.txt
     set:
       <<: *credentials
       service:
@@ -241,6 +274,8 @@ tests:
     asserts: *noCredentials
 
   - it: never prints credentials (ingress, OIDC)
+    templates:
+      - NOTES.txt
     set:
       <<: *credentials
       ingress:
@@ -256,6 +291,8 @@ tests:
     asserts: *noCredentials
 
   - it: never prints credentials (HTTPRoute, proxy)
+    templates:
+      - NOTES.txt
     set:
       <<: *credentials
       httpRoute:
@@ -270,21 +307,27 @@ tests:
     asserts: *noCredentials
 
   - it: never prints credentials (Cloud, token in the URL)
+    templates:
+      - NOTES.txt
     set:
       <<: *credentials
       cloud:
         enabled: true
-        url: wss://user:SHOULD-NOT-APPEAR@cloud.example/agent?token=SHOULD-NOT-APPEAR
+        url: wss://cloud.example/agent?token=SHOULD-NOT-APPEAR
         clusterName: prod-eu
         token: SHOULD-NOT-APPEAR
     asserts: *noCredentials
 
   - it: no-auth installs don't print the Secret access line
+    templates:
+      - NOTES.txt
     asserts:
       - notMatchRegexRaw:
           pattern: rbac.secretAccess
 
   - it: Radar Cloud prints that Radar's ServiceAccount reads Secrets and how to stop it
+    templates:
+      - NOTES.txt
     set:
       cloud:
         enabled: true
@@ -293,9 +336,11 @@ tests:
         existingSecret: radar-cloud-config
     asserts:
       - matchRegexRaw:
-          pattern: "Radar's ServiceAccount can read Secrets in every namespace.\nEach person still sees only the Secrets their own RBAC allows. To remove this\naccess, set rbac.secretAccess=none, or manual to grant it yourself in the\nnamespaces you choose.\n$"
+          pattern: "Radar's ServiceAccount can read Secrets in every namespace.\nEach person still sees only the Secrets their own RBAC allows. To remove this\naccess, set rbac.secretAccess=none, or manual to grant it yourself in the\nnamespaces you choose.\n"
 
   - it: the Secret access line names rbac.namespaces when Radar is limited to them
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: oidc
@@ -306,6 +351,8 @@ tests:
           pattern: "Radar's ServiceAccount can read Secrets in the namespaces in rbac.namespaces."
 
   - it: the Secret access line goes away with rbac.secretAccess=none
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: oidc
@@ -317,6 +364,8 @@ tests:
           pattern: can read Secrets
 
   - it: the Secret access line goes away when the chart creates no RBAC
+    templates:
+      - NOTES.txt
     set:
       auth:
         mode: oidc
@@ -325,3 +374,355 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: can read Secrets
+
+  - it: Radar Cloud names its background identities and the keys that turn them off
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar Cloud's background identities can read across the cluster:\n  radar:system, for alerts and the timeline, Secrets included. Turn it off with cloud.systemRbac=false.\n  radar:ai:reader, for automatic Diagnose. Turn it off with cloud.aiRbac=false.\n$"
+
+  - it: with rbac.namespaces, the background identities read only in the listed namespaces
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        namespaces: [team-a]
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar Cloud's background identities can read only in the namespaces listed in rbac.namespaces:"
+
+  - it: background identities read no Secrets under rbac.secretAccess=manual, and the line says so
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        secretAccess: manual
+    asserts:
+      - matchRegexRaw:
+          pattern: "radar:system, for alerts and the timeline. Turn it off"
+      - notMatchRegexRaw:
+          pattern: can read Secrets
+
+  - it: background identities the chart doesn't bind aren't listed
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+        systemRbac: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: radar:system
+      - matchRegexRaw:
+          pattern: radar:ai:reader
+
+  - it: rbac.helm without authentication warns about the ServiceAccount's wildcard write
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        helm: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "Warning: rbac.helm=true without authentication gives Radar's ServiceAccount\ncreate, update, patch and delete on every resource type in every namespace,\ncluster-scoped ones included"
+
+  - it: rbac.helm with sign-in describes the roles it publishes instead
+    templates:
+      - NOTES.txt
+    set:
+      auth:
+        mode: proxy
+      rbac:
+        helm: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "rbac.helm=true publishes the \\S+-helm and \\S+-helm-admin roles"
+      - matchRegexRaw:
+          pattern: Bind them to the people who need them.
+      - notMatchRegexRaw:
+          pattern: "Warning: rbac.helm"
+
+  - it: lists access settings that are on but do nothing in this mode
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      disableExec: true
+      rbac:
+        secrets: true
+        podExec: true
+        viewRBAC: true
+        viewNodeRuntime: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "Access settings to review:\n  - rbac.secrets=true does nothing with authentication or Radar Cloud"
+      - matchRegexRaw:
+          pattern: "  - rbac.podExec=true does nothing: disableExec=true wins."
+      - matchRegexRaw:
+          pattern: "  - rbac.viewRBAC=true does nothing with authentication or Radar Cloud"
+      - matchRegexRaw:
+          pattern: "  - rbac.viewNodeRuntime=true grants Radar's ServiceAccount nodes/proxy"
+
+  - it: rbac.selfUpgrade without Radar Cloud is listed for review
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        selfUpgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true grants a Role that only upgrades from Radar Cloud use."
+
+  - it: rbac.selfUpgrade while Radar reads another cluster is listed for review
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        selfUpgrade: true
+      cloud:
+        enabled: true
+        url: wss://hub.example.com/agent
+        token: rhc_x
+        clusterName: c
+      remoteCluster:
+        kubeconfigSecret:
+          name: other
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true grants a Role Radar doesn.t use while it reads another cluster"
+
+
+  - it: with another cluster and manual Secret access, only says self-upgrade does nothing
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        selfUpgrade: true
+        secretAccess: manual
+        traffic: false
+      cloud:
+        enabled: true
+        url: wss://hub.example.com/agent
+        token: rhc_x
+        clusterName: c
+      remoteCluster:
+        kubeconfigSecret:
+          name: other
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true grants a Role Radar doesn.t use while it reads another cluster"
+      - notMatchRegexRaw:
+          pattern: "also needs list on Secrets"
+
+  - it: no review list when every access setting does what it says
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        secrets: true
+        podExec: true
+        viewRBAC: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Access settings to review
+
+  - it: rbacOnly installs still print the access summary
+    templates:
+      - NOTES.txt
+    set:
+      rbacOnly: true
+      cloud:
+        enabled: true
+      rbac:
+        secretAccess: none
+    asserts:
+      - matchRegexRaw:
+          pattern: "^Installed only Radar's RBAC"
+      - matchRegexRaw:
+          pattern: "Radar Cloud's background identities can read across the cluster:"
+
+  - it: rbac.create=false says the chart created no roles or bindings
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        create: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "rbac.create=false: this chart created no roles or bindings. Radar has only the\naccess you grant its ServiceAccount.\n$"
+
+  - it: rbac.create=false on a Radar that reads another cluster says that cluster decides access
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        create: false
+      remoteCluster:
+        kubeconfigSecret:
+          name: target-kubeconfig
+    asserts:
+      - matchRegexRaw:
+          pattern: "rbac.create=false: this chart created no roles or bindings. Radar reads another\ncluster, so that cluster decides what Radar and people can do there:"
+      - notMatchRegexRaw:
+          pattern: "access you grant its ServiceAccount"
+
+  - it: rbac.selfUpgrade in an rbacOnly install is listed as doing nothing
+    templates:
+      - NOTES.txt
+    set:
+      rbacOnly: true
+      rbac:
+        selfUpgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true does nothing in an rbacOnly install: no Radar runs here to upgrade."
+
+  - it: rbac.traffic under rbac.secretAccess=manual is listed as doing nothing, naming the Secrets
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        secretAccess: manual
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.traffic=true does nothing under rbac.secretAccess=manual: the chart grants no Secret read there, so Hubble and Calico Goldmane traffic need the hubble-relay-client-certs and whisker-backend-key-pair Secrets granted another way. Set rbac.traffic=false to drop this note."
+
+  - it: with rbac.namespaces, viewNodeRuntime and Radar Cloud selfUpgrade are listed with what they lack
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        namespaces: [apps]
+        viewNodeRuntime: true
+        selfUpgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.viewNodeRuntime=true does nothing with rbac.namespaces: nodes/proxy is cluster-scoped"
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true with rbac.namespaces also needs list on Secrets in Radar's own namespace"
+      - notMatchRegexRaw:
+          pattern: viewNodeRuntime=true grants
+
+  - it: rbac.traffic under rbac.secretAccess=none says Radar reads no Secrets there
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        secretAccess: none
+        secrets: false
+        selfUpgrade: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.traffic=true does nothing under rbac.secretAccess=none: Radar reads no Secrets in that mode"
+      - notMatchRegexRaw:
+          pattern: granted another way
+
+  - it: Radar Cloud selfUpgrade under rbac.secretAccess=manual is listed with what it lacks
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        secretAccess: manual
+        selfUpgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "  - rbac.selfUpgrade=true with rbac.secretAccess=manual also needs list on Secrets in Radar's own namespace"
+
+
+  - it: with Radar Cloud, rbac.helm says which tiers get which Helm role
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        helm: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar Cloud binds \\S+-helm to owners and members, and \\S+-helm-admin to\nowners, except where cloud.defaultRbac.helm or a tier switch turns one off."
+
+  - it: an rbacOnly install without Radar Cloud doesn't mention Radar Cloud people
+    templates:
+      - NOTES.txt
+    set:
+      rbacOnly: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "A Radar in another cluster uses this ServiceAccount's access when it reads this one"
+      - notMatchRegexRaw:
+          pattern: "Radar Cloud people"
+
+  - it: an rbacOnly install for Radar Cloud says who its bindings serve
+    templates:
+      - NOTES.txt
+    set:
+      rbacOnly: true
+      cloud.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar Cloud people get their access in this cluster from these bindings"
+
+  - it: an rbacOnly install for Radar Cloud without the Hub-role bindings says it binds nothing for people
+    templates:
+      - NOTES.txt
+    set:
+      rbacOnly: true
+      cloud.enabled: true
+      cloud.defaultRbac.create: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "With cloud.defaultRbac.create=false this chart binds nothing for Radar Cloud people"
+      - notMatchRegexRaw:
+          pattern: "from these bindings"
+
+  - it: says rbac.portForward waits for a switch to impersonate in user-token mode
+    templates:
+      - NOTES.txt
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+      rbac.portForward: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "rbac.portForward=true does nothing in user-token mode, until the release switches to impersonate\\."

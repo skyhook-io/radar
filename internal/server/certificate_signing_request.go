@@ -15,6 +15,8 @@ import (
 type resourceReadResponse struct {
 	topology.ResourceWithRelationships
 	CertificateSigningRequest *csr.Details `json:"certificateSigningRequest,omitempty"`
+	// SecretValuesWithheld explains why policy blocks an explicit reveal.
+	SecretValuesWithheld *secretValuesWithheld `json:"secretValuesWithheld,omitempty"`
 }
 
 func newResourceReadResponse(read topology.ResourceWithRelationships) resourceReadResponse {

@@ -5,7 +5,7 @@ This cross-surface contract is implemented in `pkg/health/node_lifecycle.go` and
 - Active removal requires `ToBeDeletedByClusterAutoscaler:NoSchedule`, `karpenter.sh/disrupted:NoSchedule`, or deletion. A soft autoscaler candidate does not explain readiness loss.
 - Readiness loss is expected only after a trustworthy removal start; earlier failures and unknown timing remain actionable. CA records Unix seconds; deletion also dates removal. Karpenter's marker alone supplies no start.
 - Memory/disk/PID pressure remains critical independently. NetworkUnavailable warns after two minutes; missing/future transition times establish no grace. Known removals warn at 10 minutes and become critical at 30.
-- Plain cordon is amber, names no actor and raises no issue. Confirm maintenance finished before uncordoning. GKE host maintenance or upgrades do not establish removal.
+- Plain cordon is amber, names no actor and raises no issue. Confirm maintenance finished before uncordoning. GKE host maintenance or upgrades do not establish removal. Kubernetes 1.38's opt-in `DrainInProgress` / `Drained` conditions do not change the node lifecycle label (it stays `Cordoned` because an uncordon outside kubectl or an interrupted drain can leave stale drain conditions behind); on the Node page, active drain conditions and `KubectlDrainFailed` appear as a separate timestamped report alongside the cordon banner, and the drawer conditions list tones them amber.
 - A cordon NVSentinel's fault quarantine applied is named on the Node page ("Cordoned by NVSentinel"): an unschedulable node with a non-empty `quarantineHealthEvent`, `quarantineHealthEventIsCordoned: "True"` and no `quarantineHealthEventCordonPreExisting`. A cordon that was already there, which NVSentinel leaves in place on recovery, and a quarantine that only taints read as a plain Cordoned. The status stays Cordoned.
 
 ## Surfaces
@@ -97,7 +97,10 @@ are accepted. Review the per-Pod results before proceeding with node removal.
 The same drain is a reviewed action, `core/Node/drain`, so Radar Hub can propose
 it and a person approves it: its preview is the drain plan, its approval is
 bound to the pods the plan evicts and the skipped pods that would leave it
-incomplete, and it waits for deletion within a 45-second bound. See [resource-actions.md](resource-actions.md).
+incomplete, and it waits for deletion within a 45-second bound. An incomplete
+reviewed drain is reported as partial, listing each remaining Pod and why it
+remains, only when Radar can account for all of them; otherwise its outcome is
+unknown. See [resource-actions.md](resource-actions.md#partially-applied).
 
 ## Scheduled resource requests
 

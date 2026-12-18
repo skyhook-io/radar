@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
-import { getPodAggregateUsage, getPodRestartSummary } from './PodDetailHelpers'
+import { describeVolumeSource, formatProbeSummary, getPodAggregateUsage, getPodRestartSummary, PodContainerSpecsSection } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
@@ -31,7 +31,7 @@ describe('PodRenderer completed readiness conditions', () => {
     { type: 'ContainersReady', status: 'False', reason: 'PodCompleted' },
     { type: 'PodScheduled', status: 'True' },
   ]
-  const renderConditions = (phase: string | undefined, conditions = completionConditions) => renderToString(
+  const renderConditions = (phase: string | undefined, conditions: any[] = completionConditions) => renderToString(
     <PodRenderer
       data={{ ...pod, status: { phase, conditions } }}
       onCopy={() => undefined}
@@ -88,6 +88,59 @@ describe('PodRenderer completed readiness conditions', () => {
     expect(html).toContain('1<!-- --> failing')
     expect(html).toContain('example.com/controller-ready')
     expect(html).toContain('ControllerFailed')
+  })
+
+  it('surfaces PodResizePending Infeasible as failing and Deferred as warning', () => {
+    const infeasibleHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory' },
+    ])
+    expect(infeasibleHtml).toContain('Conditions (2)')
+    expect(infeasibleHtml).toContain('1<!-- --> failing')
+    expect(infeasibleHtml).not.toContain('All 2 conditions healthy')
+
+    const deferredHtml = renderConditions('Running', [
+      { type: 'Ready', status: 'True' },
+      { type: 'PodResizePending', status: 'True', reason: 'Deferred', message: 'Waiting for node headroom' },
+    ])
+    expect(deferredHtml).toContain('Conditions (2)')
+    expect(deferredHtml).toContain('1<!-- --> <!-- -->warning')
+    expect(deferredHtml).not.toContain('All 2 conditions healthy')
+  })
+})
+
+describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
+  it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { scheme: 'HTTPS', port: 8443, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTPS (HTTP/2) :8443/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP1' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz' } })?.action).toBe('HTTP :8080/healthz')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, service: 'health', mode: 'TLS' } })?.action).toBe('gRPC (TLS) :50051/health')
+    expect(formatProbeSummary('Liveness', { grpc: { port: 50051, mode: 'Plaintext' } })?.action).toBe('gRPC :50051')
+  })
+
+  it('formats emptyDir.mode as octal permissions', () => {
+    expect(describeVolumeSource({ name: 'tmp', emptyDir: { medium: 'Memory', sizeLimit: '64Mi', mode: 493 } }).detail).toBe('Memory · 64Mi · mode 0755')
+    expect(describeVolumeSource({ name: 'sticky', emptyDir: { mode: 1023 } }).detail).toBe('mode 01777')
+    expect(describeVolumeSource({ name: 'plain', emptyDir: {} }).detail).toBeUndefined()
+  })
+
+  it('renders container lifecycle.stopSignal in Pod spec details', () => {
+    const html = renderToString(
+      <PodContainerSpecsSection
+        data={{
+          metadata: { name: 'graceful', namespace: 'default' },
+          spec: {
+            os: { name: 'linux' },
+            containers: [{ name: 'app', image: 'nginx:1.27', lifecycle: { stopSignal: 'SIGQUIT' } }],
+          },
+          status: { phase: 'Running' },
+        }}
+      />,
+    )
+    expect(html).toContain('Stop signal:')
+    expect(html).toContain('SIGQUIT')
+    expect(html).not.toContain('Uses image defaults')
   })
 })
 
@@ -774,5 +827,77 @@ describe('PodDetailHelpers usage and sidecar readiness', () => {
     expect(summary.readyCount).toBe(1)
     expect(summary.totalCount).toBe(2)
     expect(summary.totalRestarts).toBe(1)
+  })
+})
+
+describe('PodRenderer in-place resize display', () => {
+  it('shows Pod-scope resize conditions and container desired vs applied resources without spec.resources', () => {
+    const resizingPod = {
+      metadata: { name: 'api-0', namespace: 'default' },
+      spec: {
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [
+          { type: 'Ready', status: 'True' },
+          { type: 'PodResizePending', status: 'True', reason: 'Infeasible', message: 'Node lacks memory headroom' },
+          { type: 'PodResizeInProgress', status: 'True', reason: 'Error', message: 'memory limit below current usage' },
+        ],
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={resizingPod} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('In-place resize')
+    expect(html).toContain('Resize infeasible')
+    expect(html).toContain('Resize error')
+    expect(html).toContain('Node lacks memory headroom')
+    expect(html).toContain('memory limit below current usage')
+    expect(html).toContain('Desired Req')
+    expect(html).toContain('Applied Req')
+    expect(html).not.toContain('Pod (aggregate)')
+  })
+
+  it('does not show Desired vs Applied mismatch on a healthy Pod whose status.resources includes runtime overhead', () => {
+    const healthyPodWithOverhead = {
+      metadata: { name: 'sandbox-0', namespace: 'default', generation: 1 },
+      spec: {
+        resources: { requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '4Gi' } },
+        containers: [{
+          name: 'api',
+          image: 'example/api:latest',
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+      status: {
+        phase: 'Running',
+        conditions: [{ type: 'Ready', status: 'True' }],
+        // Runtime overhead added to Pod.status.resources on a healthy Pod with no active resize.
+        resources: { requests: { cpu: '2250m', memory: '4256Mi' }, limits: { memory: '4256Mi' } },
+        containerStatuses: [{
+          name: 'api',
+          ready: true,
+          restartCount: 0,
+          state: { running: {} },
+          resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { memory: '2Gi' } },
+        }],
+      },
+    }
+    const html = renderToString(<PodRenderer data={healthyPodWithOverhead} onCopy={() => undefined} copied={null} />)
+    expect(html).toContain('Pod (aggregate)')
+    expect(html).toContain('Requests')
+    expect(html).not.toContain('Desired requests')
+    expect(html).not.toContain('Applied requests')
+    expect(html).not.toContain('In-place resize')
   })
 })

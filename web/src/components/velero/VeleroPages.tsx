@@ -1056,3 +1056,7 @@ export function renderVeleroSummary({ apiKind, resource, context, onNavigate, le
     </SummaryPlaceContext.Provider>
   )
 }
+
+export function VeleroSummarySlot(props: Parameters<typeof renderVeleroSummary>[0]) {
+  return <>{renderVeleroSummary(props)}</>
+}

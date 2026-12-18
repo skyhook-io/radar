@@ -14,6 +14,10 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // ── P0 probe trio: DNS classification, HTTP status semantics, TLS cert inspection ──
@@ -509,5 +513,39 @@ func TestTCP_SuccessCarriesDetail(t *testing.T) {
 	}
 	if r.Detail == "" {
 		t.Error("a successful TCP probe must carry a Detail - empty evidence reads as 'nothing ran'")
+	}
+}
+
+// A proxy call refused by Radar's constrained impersonation never reached the
+// backend: its 503 must not read as a backend's server error, and its 403 must
+// not blame the user's own permissions.
+func TestServiceProxy_RadarRefusal(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{}) })
+	cases := []struct {
+		code    int
+		reason  string
+		message string
+	}{
+		{http.StatusForbidden, pkgauth.RadarCeilingErrorCode, "Not enabled for Radar on this cluster: Radar isn't allowed to get services/proxy \"echo:80\" in namespace \"shop\"."},
+		{http.StatusServiceUnavailable, pkgauth.ImpersonationUnavailableErrorCode, "Constrained impersonation isn't available on this cluster."},
+	}
+	for _, c := range cases {
+		t.Run(c.reason, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(c.code)
+				fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":%q,"reason":%q,"code":%d}`, c.message, c.reason, c.code)
+			}))
+			defer srv.Close()
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := ServiceProxy(context.Background(), client, "shop", "echo", 80, "/", VantageInCluster)
+			if r.OK || !r.Skipped || r.Reason != c.message || r.Error != "" {
+				t.Errorf("got OK=%v Skipped=%v Reason=%q Error=%q, want an untested path with Radar's message %q", r.OK, r.Skipped, r.Reason, r.Error, c.message)
+			}
+		})
 	}
 }

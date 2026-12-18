@@ -105,7 +105,7 @@ func enrollJoinStatus(err error, hubOrigin string) JoinStatus {
 	}
 	var unreachable *HubUnreachableError
 	if errors.As(err, &unreachable) {
-		return JoinStatus{Phase: JoinUnreachable, Host: hostOf(hubOrigin), UntrustedCert: untrustedCert(err)}
+		return JoinStatus{Phase: JoinUnreachable, Host: HostOf(hubOrigin), UntrustedCert: untrustedCert(err)}
 	}
 	var he *EnrollError
 	if !errors.As(err, &he) {
@@ -145,7 +145,7 @@ func tunnelJoinStatus(err error, agentURL string, enrolled bool) JoinStatus {
 	var answered *handshakeStatusError
 	if !errors.As(err, &answered) {
 		untrusted := untrustedCert(err)
-		return JoinStatus{Phase: JoinUnreachable, Host: hostOf(agentURL), UntrustedCert: untrusted, TokenMode: untrusted && !enrolled}
+		return JoinStatus{Phase: JoinUnreachable, Host: HostOf(agentURL), UntrustedCert: untrusted, TokenMode: untrusted && !enrolled}
 	}
 	switch {
 	case answered.status == http.StatusUnauthorized && enrolled:
@@ -161,8 +161,9 @@ func tunnelJoinStatus(err error, agentURL string, enrolled bool) JoinStatus {
 
 func refused(r JoinRefusal) JoinStatus { return JoinStatus{Phase: JoinRefused, Refusal: r} }
 
-// hostOf is the host[:port] of raw, never its path or query.
-func hostOf(raw string) string {
+// HostOf is the host[:port] of raw, never its path or query, which can
+// carry a credential.
+func HostOf(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""

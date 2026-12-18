@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -131,7 +132,28 @@ func Promote(ctx context.Context, client dynamic.Interface, namespace, name stri
 	if err != nil {
 		return OperationResult{}, err
 	}
+	return promote(ctx, client, namespace, name, ro, "")
+}
 
+// PromoteAt is Promote for the pause a person confirmed from a snapshot: gate
+// is that pause (health.ArgoPromotionGate). It promotes only while the Rollout
+// still waits there, and the status patch carries the resourceVersion it
+// checked, so a Rollout that moves between the check and the write gets a
+// conflict instead of a later pause lifted or a step skipped. A Rollout that
+// waits for a person is never spec-paused, so the status patch is the only
+// write.
+func PromoteAt(ctx context.Context, client dynamic.Interface, namespace, name, gate string) (OperationResult, error) {
+	ro, err := get(ctx, client, namespace, name)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	if current := health.ArgoPromotionGate(ro); current == "" || current != gate {
+		return OperationResult{}, fmt.Errorf("Rollout %s/%s: %w", namespace, name, ErrPauseChanged)
+	}
+	return promote(ctx, client, namespace, name, ro, ro.GetResourceVersion())
+}
+
+func promote(ctx context.Context, client dynamic.Interface, namespace, name string, ro *unstructured.Unstructured, resourceVersion string) (OperationResult, error) {
 	var statusPatch []byte
 	var stepIndex *int64
 	next := nextStepIndex(ro)
@@ -147,6 +169,12 @@ func Promote(ctx context.Context, client dynamic.Interface, namespace, name stri
 		// analysis or experiment the step index is what has to move.
 		stepIndex = &next
 		statusPatch = []byte(fmt.Sprintf(clearPauseConditionsPatchWithStep, next))
+	}
+	if statusPatch != nil && resourceVersion != "" {
+		var err error
+		if statusPatch, err = withResourceVersion(statusPatch, resourceVersion); err != nil {
+			return OperationResult{}, err
+		}
 	}
 
 	specPatch := unpauseSpecPatch(ro)
@@ -497,4 +525,15 @@ func restartReviewed(ctx context.Context, client dynamic.Interface, namespace, n
 	}
 	return workloadrestart.Apply(ctx, client.Resource(GVR).Namespace(namespace), name, review, validate,
 		at, time.RFC3339, "spec", RestartAtField)
+}
+
+// withResourceVersion makes a merge patch conditional: the API server applies
+// it only to the object version it names and answers 409 Conflict otherwise.
+func withResourceVersion(patch []byte, resourceVersion string) ([]byte, error) {
+	var body map[string]any
+	if err := json.Unmarshal(patch, &body); err != nil {
+		return nil, fmt.Errorf("invalid Rollout patch: %w", err)
+	}
+	body["metadata"] = map[string]any{"resourceVersion": resourceVersion}
+	return json.Marshal(body)
 }

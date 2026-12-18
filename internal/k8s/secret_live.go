@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -109,6 +110,10 @@ func LiveSecretReadAvailable(user *pkgauth.User) bool {
 	return ForceDisableSecretCollection && user != nil && user.Username != "" && !user.System && !pkgauth.IsBackgroundUsername(user.Username)
 }
 
+// errLiveSecretCeilingUnchecked is a namespace whose ceiling check failed, so
+// Radar didn't list it.
+var errLiveSecretCeilingUnchecked = errors.New("Radar couldn't check whether its ceiling allows listing Secrets here")
+
 // ErrLiveSecretListTooLarge is a live Secret list over its item or byte budget.
 var ErrLiveSecretListTooLarge = fmt.Errorf("%w: too many Secrets to read live", k8score.ErrResourceListTooLarge)
 
@@ -130,8 +135,11 @@ type LiveSecretList struct {
 }
 
 // LiveSecretErrorCode classifies a failed live Secret read. The request ran
-// as the person, so a refusal is theirs.
+// as the person, so a refusal is theirs, unless Radar's ceiling made it.
 func LiveSecretErrorCode(err error) readreason.Code {
+	if code, _, _ := RadarRefusal(err); code == ErrorCodeRadarCeiling {
+		return readreason.RadarCeiling
+	}
 	switch {
 	case apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
 		return readreason.UserForbidden
@@ -242,6 +250,13 @@ func GetSecretLive(ctx context.Context, namespace, name string) (*corev1.Secret,
 // byte budget, and with the cause when a cluster-wide list fails or ctx ends.
 // A per-namespace failure is reported in Failed instead.
 func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (LiveSecretList, error) {
+	return ListSecretsLiveWithSelector(ctx, namespaces, maxItems, "")
+}
+
+// ListSecretsLiveWithSelector is ListSecretsLive with an optional Kubernetes
+// labelSelector passed to the API server so non-matching Secrets do not consume
+// the item or byte budget.
+func ListSecretsLiveWithSelector(ctx context.Context, namespaces []string, maxItems int, labelSelector string) (LiveSecretList, error) {
 	if maxItems < 1 {
 		return LiveSecretList{}, fmt.Errorf("maxItems must be positive")
 	}
@@ -254,8 +269,17 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 	defer cancel()
 	budget := &liveSecretBudget{items: maxItems, bytes: liveSecretByteBudget, cancel: cancel, settled: make(chan struct{})}
 
+	var refused, unchecked []string
+	if namespaces == nil && pkgauth.ConstrainedImpersonation() {
+		// The ceiling grants Secrets per namespace, so a cluster-wide list as
+		// the person is refused even for a cluster admin. List where the
+		// ceiling allows and report the rest without sending them.
+		all := slices.Sorted(slices.Values(BoundOrCurrent(ctx).AllNamespaceNames()))
+		namespaces, refused, unchecked = PartitionNamespacesByCeiling(ctx, "", "secrets", "list", all)
+	}
+
 	if namespaces == nil {
-		items, err := listSecretNamespace(ctx, client, metav1.NamespaceAll, budget)
+		items, err := listSecretNamespace(ctx, client, metav1.NamespaceAll, budget, labelSelector)
 		if budget.exceeded() {
 			return LiveSecretList{}, ErrLiveSecretListTooLarge
 		}
@@ -272,6 +296,12 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 		result = LiveSecretList{Read: []string{}, Failed: map[readreason.Code][]string{}, FirstErr: map[readreason.Code]error{}}
 		slots  = make(chan struct{}, liveSecretConcurrency)
 	)
+	for _, ns := range refused {
+		result.fail(ns, CeilingRefusalError(authv1.ResourceAttributes{Namespace: ns, Resource: "secrets", Verb: "list"}))
+	}
+	for _, ns := range unchecked {
+		result.fail(ns, errLiveSecretCeilingUnchecked)
+	}
 	for _, ns := range namespaces {
 		wg.Add(1)
 		go func() {
@@ -285,7 +315,7 @@ func ListSecretsLive(ctx context.Context, namespaces []string, maxItems int) (Li
 				mu.Unlock()
 				return
 			}
-			items, err := listSecretNamespace(ctx, client, ns, budget)
+			items, err := listSecretNamespace(ctx, client, ns, budget, labelSelector)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -323,9 +353,9 @@ func (l *LiveSecretList) fail(namespace string, err error) {
 // listSecretNamespace lists every page of one namespace (or all of them).
 // A page whose body is over its allowance is asked for again with half the
 // limit; later pages grow back while they come in well under it.
-func listSecretNamespace(ctx context.Context, client kubernetes.Interface, namespace string, budget *liveSecretBudget) ([]*corev1.Secret, error) {
+func listSecretNamespace(ctx context.Context, client kubernetes.Interface, namespace string, budget *liveSecretBudget, labelSelector string) ([]*corev1.Secret, error) {
 	var items []*corev1.Secret
-	options := metav1.ListOptions{}
+	options := metav1.ListOptions{LabelSelector: labelSelector}
 	pageSize := liveSecretPageSize
 	for {
 		remaining, err := budget.reserve(ctx)

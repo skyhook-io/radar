@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -115,6 +116,36 @@ func statefulSetRollout(s *appsv1.StatefulSet) WorkloadRolloutActivity {
 			return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
 		}
 		return base.withAction(RolloutWaiting, true, "Waiting for Pod restart", fmt.Sprintf("OnDelete strategy · %d/%d updated", updated, desired))
+	}
+	if s.Spec.UpdateStrategy.Type == appsv1.RecreateStatefulSetStrategyType {
+		pendingRevision := s.Status.CurrentRevision != "" && s.Status.UpdateRevision != "" && s.Status.CurrentRevision != s.Status.UpdateRevision
+		recreateInProgress := false
+		for i := range s.Status.Conditions {
+			c := &s.Status.Conditions[i]
+			if c.Type == appsv1.StatefulSetProgressing && c.Status == corev1.ConditionTrue && c.Reason == "RecreateInProgress" {
+				recreateInProgress = true
+				break
+			}
+		}
+		recreating := pendingRevision || recreateInProgress
+		old := s.Status.Replicas - updated
+		if old < 0 {
+			old = 0
+		}
+		if updated >= desired && !recreating {
+			return base.with(RolloutIdle, false, "Stable", fmt.Sprintf("%d/%d ready", ready, desired))
+		}
+		if recreating && updated == 0 && old > 0 {
+			return base.with(RolloutWaiting, true, "Replacing replicas", fmt.Sprintf("Waiting for old replicas to stop · %d/%d ready", ready, desired))
+		}
+		if recreating && updated == 0 {
+			return base.with(RolloutWaiting, true, "Waiting for new revision", fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
+		}
+		label := "Scaling"
+		if recreating {
+			label = "Replacing replicas"
+		}
+		return base.with(RolloutProgressing, true, label, fmt.Sprintf("%d/%d target Pods updated · %d/%d ready", updated, desired, ready, desired))
 	}
 	partition := int32(0)
 	if s.Spec.UpdateStrategy.RollingUpdate != nil && s.Spec.UpdateStrategy.RollingUpdate.Partition != nil {
@@ -294,6 +325,34 @@ func argoAwaitedAction(r *unstructured.Unstructured) string {
 		}
 	}
 	return "Waiting for promotion"
+}
+
+// ArgoPromotionGate identifies the pause a Rollout waits for a person at, or
+// "" when it waits for no one (argoAwaitedAction). A surface that offers
+// Promote from a snapshot sends it back, so the promote lands only on the pause
+// the person saw: the same object, revision and step, paused at the same time
+// (a retry can pause again at the same step).
+func ArgoPromotionGate(r *unstructured.Unstructured) string {
+	switch argoAwaitedAction(r) {
+	case "":
+		return ""
+	// Promote only clears this pause: an experiment step completes only on a
+	// successful experiment, so the Rollout would stay where it is.
+	case "Experiment inconclusive":
+		return ""
+	}
+	started := ""
+	pauses, _, _ := unstructured.NestedSlice(r.Object, "status", "pauseConditions")
+	for _, raw := range pauses {
+		if pause, ok := raw.(map[string]any); ok {
+			if at, _ := pause["startTime"].(string); at > started {
+				started = at
+			}
+		}
+	}
+	hash, _, _ := unstructured.NestedString(r.Object, "status", "currentPodHash")
+	index, _, _ := unstructured.NestedInt64(r.Object, "status", "currentStepIndex")
+	return fmt.Sprintf("%s/%s/%d/%s", r.GetUID(), hash, index, started)
 }
 
 func argoFailureMessage(r *unstructured.Unstructured) (string, bool) {

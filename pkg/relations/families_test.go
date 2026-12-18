@@ -72,6 +72,13 @@ func TestAutoscalersNameTheWorkloadTheyScale(t *testing.T) {
 	checkFamily(t, Autoscalers, []runtime.Object{argo, toRollout}, toRollout, ref("argoproj.io", "Rollout", "checkout"), "spec.scaleTargetRef")
 }
 
+func TestAVPANamesTheCloudNativePGClusterItScales(t *testing.T) {
+	pg := object("postgresql.cnpg.io/v1", "Cluster", "orders-db", nil)
+	vpa := object("autoscaling.k8s.io/v1", "VerticalPodAutoscaler", "orders-db", map[string]any{"targetRef": map[string]any{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "orders-db"}})
+	checkFamily(t, Autoscalers, []runtime.Object{pg, vpa}, vpa, ref("postgresql.cnpg.io", "Cluster", "orders-db"), "spec.targetRef")
+
+}
+
 func TestKEDAAuthenticationNamesTheTriggerAuthentication(t *testing.T) {
 	auth := object("keda.sh/v1alpha1", "TriggerAuthentication", "queue-creds", nil)
 	so := object("keda.sh/v1alpha1", "ScaledObject", "worker", map[string]any{

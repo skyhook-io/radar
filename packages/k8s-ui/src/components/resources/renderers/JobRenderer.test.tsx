@@ -67,4 +67,51 @@ describe('Job suspension banner', () => {
       ),
     ).toContain('Job Completed Successfully')
   })
+
+  it('surfaces SchedulingBlocked and podFailurePolicy matched rule names', () => {
+    const blockedJob = {
+      apiVersion: 'batch/v1',
+      kind: 'Job',
+      metadata: {},
+      spec: {},
+      status: {
+        conditions: [{
+          type: 'SchedulingBlocked',
+          status: 'True',
+          reason: 'SchedulingDependencyNotFound',
+          message: 'PodGroup "train-pg" not found',
+        }],
+      },
+    }
+    const blockedHtml = renderToStaticMarkup(<JobRenderer data={blockedJob} />)
+    expect(blockedHtml).toContain('Job Issues')
+    expect(blockedHtml).toContain('Job scheduling blocked (SchedulingDependencyNotFound): PodGroup &quot;train-pg&quot; not found')
+    expect(
+      renderToStaticMarkup(
+        <OperationalIssuesShownContext.Provider value={true}>
+          <JobRenderer data={blockedJob} />
+        </OperationalIssuesShownContext.Provider>,
+      ),
+    ).not.toContain('Job Issues')
+
+    const policyFailedJob = {
+      apiVersion: 'batch/v1',
+      kind: 'Job',
+      metadata: {},
+      spec: {},
+      status: {
+        conditions: [{
+          type: 'Failed',
+          status: 'True',
+          reason: 'PodFailurePolicy',
+          message: 'Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0 (non-retriable)',
+        }],
+      },
+    }
+    const policyHtml = renderToStaticMarkup(<JobRenderer data={policyFailedJob} />)
+    expect(policyHtml).toContain(
+      'Job failed (podFailurePolicy rule &quot;non-retriable&quot;): Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0',
+    )
+    expect(policyHtml).not.toContain('matching FailJob rule at index 0 (non-retriable)</li>')
+  })
 })

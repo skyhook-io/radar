@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -46,14 +47,20 @@ func (s *Server) writeLiveSecretList(w http.ResponseWriter, r *http.Request, con
 		s.writeReadFailure(w, "secrets", errReadHandlesChanged, &target)
 		return
 	}
+	// Live rows belong to this request. Clear them in place to keep the
+	// additional memory within the live reader's budget, even for many keys.
+	for _, row := range list.items {
+		row.StringData = nil
+		for key := range row.Data {
+			row.Data[key] = nil
+		}
+	}
 	var result any = list.items
 	if includeSummary {
 		result = applySummaryStrip(result)
 	}
 	// Core Secrets have no printer columns, so a table-mode list is the same
-	// response. The rows are streamed, not buffered like writeJSON's responses: their
-	// memory is counted against the read's budget, their encoding isn't, and
-	// it is a third larger again. Encoding these types can't fail partway.
+	// response. Stream the rows to avoid buffering the entire encoded list.
 	resp := resourceTableResponse{Items: normalizeNilSlice(result), Coverage: target.coverage(list.read, list.gaps), Kind: "secrets"}
 	w.Header().Set("Content-Type", "application/json")
 	if err := jsonv2.MarshalWrite(w, resp, json.DefaultOptionsV1()); err != nil {
@@ -87,7 +94,7 @@ func liveSecretListRead(ctx context.Context, namespaces []string, limit int) (li
 	for _, code := range codes {
 		rows.gaps = append(rows.gaps, gapOf(code, list.Failed[code]))
 	}
-	if namespaces != nil && len(list.Read) == 0 {
+	if list.Read != nil && len(list.Read) == 0 {
 		primary := readreason.Primary(codes)
 		failure := liveSecretFailure(list.FirstErr[primary], list.Failed[primary], limit)
 		failure.gaps = rows.gaps
@@ -117,6 +124,8 @@ func liveSecretFailure(err error, namespaces []string, limit int) *resourceReadF
 		where = "in the requested namespaces"
 	}
 	switch code := k8s.LiveSecretErrorCode(err); {
+	case code == readreason.RadarCeiling:
+		return ceilingReadFailure(err, namespaces)
 	case code == readreason.ListTooLarge:
 		return &resourceReadFailure{code: code, message: "Too many Secrets to load; select fewer namespaces", limit: limit}
 	case code == readreason.UserForbidden:
@@ -143,7 +152,7 @@ func (s *Server) writeLiveSecret(w http.ResponseWriter, r *http.Request, conn *k
 	}
 	response := topology.ResourceWithRelationships{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, secret, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
-		Resource:        secret,
+		Resource:        withoutSecretValues(secret),
 		Relationships:   s.relationshipsFor(r, secret),
 		CertificateInfo: topology.ParseSecretCertificates(secret),
 	}
@@ -162,10 +171,31 @@ func (s *Server) writeLiveSecretGetError(w http.ResponseWriter, err error, names
 	switch code := k8s.LiveSecretErrorCode(err); code {
 	case readreason.ObjectNotFound:
 		s.writeErrorCode(w, http.StatusNotFound, string(code), fmt.Sprintf("Secret %q not found in namespace %q", name, namespace))
+	case readreason.RadarCeiling:
+		s.writeReadFailure(w, "secrets", ceilingReadFailure(err, []string{namespace}), nil)
 	case readreason.UserForbidden:
 		s.writeReadFailure(w, "secrets", readFailuref(code, "Kubernetes doesn't allow you to get Secret %q in namespace %q", name, namespace), nil)
 	default:
 		log.Printf("[resources] Failed to read Secret %s/%s live: %v", namespace, name, err)
 		s.writeReadFailure(w, "secrets", readFailuref(readreason.ReadError, "Radar couldn't read Secret %q in namespace %q from Kubernetes", name, namespace), nil)
 	}
+}
+
+// ceilingReadFailure is a live Secret read Radar's ceiling refused in
+// namespaces, with what to grant.
+func ceilingReadFailure(err error, namespaces []string) *resourceReadFailure {
+	failure := readFailuref(readreason.RadarCeiling, "%s: needs secrets in %s.", k8s.RadarCeilingMessage, boundedNamespaces(namespaces))
+	if need, ok := k8s.RadarCeilingNeed(err); ok {
+		failure.ceiling = &need
+	}
+	return failure
+}
+
+// boundedNamespaces names the first few namespaces and counts the rest.
+func boundedNamespaces(namespaces []string) string {
+	const shown = 5
+	if len(namespaces) <= shown {
+		return strings.Join(namespaces, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(namespaces[:shown], ", "), len(namespaces)-shown)
 }
