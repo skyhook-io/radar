@@ -162,7 +162,9 @@ func TestGPUsTelemetryProjectsPerWorkloadAndNode(t *testing.T) {
 }
 
 func TestGPUsTelemetryNamespaceUserWithoutNodeAccess(t *testing.T) {
-	stubGPUFleetRead(t, seedGPUTelemetryCluster(t))
+	fleet := seedGPUTelemetryCluster(t)
+	fleet.Reason = "some shared-vGPU samples withheld on hidden nodes"
+	stubGPUFleetRead(t, fleet)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
 	perms.SetCanI("list", "", "nodes", "", false)
@@ -174,8 +176,8 @@ func TestGPUsTelemetryNamespaceUserWithoutNodeAccess(t *testing.T) {
 	s.seedUserPerms("alice", nil, perms)
 
 	resp, body := getGPUsJSONRaw[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, requestWithUser(http.MethodGet, "/api/gpus/telemetry", &auth.User{Username: "alice"}))
-	if !resp.NodesWithheld || len(resp.Nodes) != 0 {
-		t.Errorf("no list nodes: want nodes withheld, got %+v", resp.Nodes)
+	if !resp.NodesWithheld || len(resp.Nodes) != 0 || resp.Reason != "" {
+		t.Errorf("no list nodes: want nodes withheld and fleet reason cleared, got nodes=%+v reason=%q", resp.Nodes, resp.Reason)
 	}
 	byID := telemetryByID(resp)
 	if len(byID) != 2 || byID["apps/Deployment/ml/trainer"].Reading == nil {
@@ -189,6 +191,19 @@ func TestGPUsTelemetryNamespaceUserWithoutNodeAccess(t *testing.T) {
 		if strings.Contains(string(body), hidden) {
 			t.Errorf("response names %q, outside alice's access: %s", hidden, body)
 		}
+	}
+
+	// view=nodes requires Node list access even when the caller can list Pods in one namespace.
+	reads := 0
+	prev := gpuFleetTelemetryRead
+	gpuFleetTelemetryRead = func(context.Context) (prometheuspkg.GPUTelemetryResponse, error) {
+		reads++
+		return fleet, nil
+	}
+	t.Cleanup(func() { gpuFleetTelemetryRead = prev })
+	nodesResp, nodesBody := getGPUsJSONRaw[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, requestWithUser(http.MethodGet, "/api/gpus/telemetry?view=nodes", &auth.User{Username: "alice"}))
+	if nodesResp.Status != prometheuspkg.GPUTelemetryAccessDenied || !nodesResp.NodesWithheld || reads != 0 {
+		t.Errorf("view=nodes without Node list: want access_denied and 0 fleet reads, got reads=%d body=%s", reads, nodesBody)
 	}
 }
 

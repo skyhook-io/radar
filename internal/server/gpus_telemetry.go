@@ -96,12 +96,21 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 	nodesOnly := r.URL.Query().Get("view") == "nodes"
 	snap.nodes, snap.nodesState, _ = s.readGPUNodes(r, snap.cache)
 	if snap.nodesState == gpus.SourceDenied {
-		// Not even whether GPU metrics exist is told to a caller who could see
+		// A caller denied Node list gets nothing from view=nodes; for workloads,
+		// not even whether GPU metrics exist is told to a caller who could see
 		// none of them.
-		if _, _, _, anyPods := s.listScopeWithCandidates(r, snap.clusterScope, "", "pods", gpuKnownNamespaces(snap.cache)); !anyPods {
+		anyPods := false
+		if !nodesOnly {
+			_, _, _, anyPods = s.listScopeWithCandidates(r, snap.clusterScope, "", "pods", gpuKnownNamespaces(snap.cache))
+		}
+		if nodesOnly || !anyPods {
+			reason := "Live GPU readings need permission to list Nodes or Pods."
+			if nodesOnly {
+				reason = "Node GPU readings need permission to list Nodes."
+			}
 			s.writeJSON(w, GPUFleetTelemetryResponse{
 				Status:             prometheuspkg.GPUTelemetryAccessDenied,
-				Reason:             "Live GPU readings need permission to list Nodes or Pods.",
+				Reason:             reason,
 				NodesWithheld:      true,
 				Nodes:              []prometheuspkg.GPUFleetNodeTelemetry{},
 				Workloads:          []GPUWorkloadTelemetry{},
@@ -140,6 +149,11 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 	if fleet.Status == prometheuspkg.GPUTelemetryScopeUnprovable {
 		// The resolver's note can name the store's partition labels and values.
 		fleet.Reason = "Radar could not prove these GPU metrics belong to this cluster."
+	}
+	if nodesWithheld && fleet.Status == prometheuspkg.GPUTelemetryAvailable {
+		// Fleet-level availability notes (e.g., withheld shared-vGPU samples)
+		// describe Nodes the caller cannot list.
+		fleet.Reason = ""
 	}
 	resp := GPUFleetTelemetryResponse{
 		Status:             fleet.Status,
