@@ -80,12 +80,12 @@ var highConfidenceSecretPatterns = append([]secretPattern{
 	newSecretPattern(tokenStartAfterBackslash+`(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
 	newSecretPattern(tokenStart+`(npm_[A-Za-z0-9]{36})`, "npm_"),                                   // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
-	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                            // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+([A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"),             // Bearer tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                      // Slack tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                           // Slack app-level tokens
-	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),          // Slack incoming webhooks
-	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"), // Stripe secret/restricted keys
+	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"), // AWS access key IDs
+	newFoldSecretPattern(`(?i)bearer\s+([A-Za-z0-9\-._~+/]*(?-i:\[REDACTED\])(?:(?-i:\[REDACTED\])|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                                           // Slack tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                                // Slack app-level tokens
+	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                               // Slack incoming webhooks
+	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                                      // Stripe secret/restricted keys
 	newSecretPattern(tokenStart+`(rk_(?:live|test)_[A-Za-z0-9]{16,})`, "rk_live_", "rk_test_"),
 	newSecretPattern(tokenStartAfterBackslash+`(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                          // Stripe webhook secrets
 	newSecretPattern(tokenStartAfterBackslash+`(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),         // JWTs
@@ -141,14 +141,15 @@ var azureAccountKeyPattern = secretPattern{
 // a terminal escape, so a JSON string, a query string, the fields of a
 // delimited line, a Markdown code span or a log color around it survives.
 // It cannot start with '$', '{' or '[' (a variable reference, a JSON array
-// or map). Go's JSON encoding writes & as \u0026 and a line break as \n, so
-// a name may follow either.
+// or map), except in text that arrives with the start of a value masked
+// (api_key=[REDACTED]_rest): the rest goes too. Go's JSON encoding writes &
+// as \u0026 and a line break as \n, so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
 		`(?:^|[^\w\\]|\w\b|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-\\]|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:--?)?token=` +
 		`|(?:[?&]|(?-i:\\u0026))(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)([^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`)((?-i:\[REDACTED\])[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	// Every name ends in one of these.
 	foldLiterals: []string{"key=", "secret=", "token=", "sig=", "signature="},
 	keyValue:     true,
@@ -636,10 +637,22 @@ func base64Runs(text string) [][]int {
 // inside a keep span, nor digests. A run that reaches across the start of a
 // keyed span of found holds the key's name or URL too
 // (hooks.slack.com/services/…), so it is cut there and each part must be
-// long enough on its own.
+// long enough on its own. So is one that starts inside a JSON escape (the n
+// of \n), whose '\' would be left without it.
 func base64Spans(text string, found []span, keep [][]int) []span {
+	runs := base64Runs(text)
+	if len(runs) == 0 {
+		return nil
+	}
+	var keyed []int
+	for _, f := range found {
+		if f.keyed {
+			keyed = append(keyed, f.start)
+		}
+	}
+	slices.Sort(keyed)
 	var spans []span
-	for _, run := range base64Runs(text) {
+	for _, run := range runs {
 		value := text[run[0]:run[1]]
 		prefix := text[max(0, run[0]-12):run[0]]
 		preserve := sha256DigestPattern.MatchString("sha256:"+value) &&
@@ -656,20 +669,40 @@ func base64Spans(text string, found []span, keep [][]int) []span {
 		if preserve {
 			continue
 		}
-		cuts := []int{run[0], run[1]}
-		for _, f := range found {
-			if f.keyed && f.start > run[0] && f.start < run[1] {
-				cuts = append(cuts, f.start)
+		start := run[0] + jsonEscapeLen(text, run[0])
+		for len(keyed) > 0 && keyed[0] < run[1] {
+			if keyed[0] > start {
+				if keyed[0]-start >= minBase64SecretLen {
+					spans = append(spans, span{start: start, end: keyed[0]})
+				}
+				start = keyed[0]
 			}
+			keyed = keyed[1:]
 		}
-		slices.Sort(cuts)
-		for i := 1; i < len(cuts); i++ {
-			if cuts[i]-cuts[i-1] >= minBase64SecretLen {
-				spans = append(spans, span{start: cuts[i-1], end: cuts[i]})
-			}
+		if run[1]-start >= minBase64SecretLen {
+			spans = append(spans, span{start: start, end: run[1]})
 		}
 	}
 	return spans
+}
+
+// jsonEscapeLen returns how many bytes at i complete a JSON escape begun by
+// the '\' before it: 1 for \n, 5 for \u0026. An even number of '\' is
+// escaped backslashes.
+func jsonEscapeLen(text string, i int) int {
+	slashes := 0
+	for slashes < i && text[i-1-slashes] == '\\' {
+		slashes++
+	}
+	switch {
+	case slashes%2 == 0:
+		return 0
+	case text[i] == 'u':
+		return min(5, len(text)-i)
+	case strings.IndexByte("bfnrt/", text[i]) >= 0:
+		return 1
+	}
+	return 0
 }
 
 // RedactInlineSecrets walks an unstructured subtree (a CRD's spec/status) in

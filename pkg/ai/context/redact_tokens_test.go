@@ -145,6 +145,10 @@ func TestOverlappingSecretsMerge(t *testing.T) {
 		"eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJ1c2VyIn0.EAAA" + testAlnum(60): "[REDACTED]",
 		// A private key cut short, its line breaks stripped.
 		"PRIVATE_KEY=-----BEGIN PRIVATE KEY-----" + "MIIEvQIBADANBgkqhkiG9w0B next": "PRIVATE_KEY=[REDACTED] next",
+		// Text that arrives partly masked, as the Helm tools pass it.
+		"Authorization: Bearer [REDACTED].Q7neR3pL8xB2":         "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer v1.[REDACTED].Q7neR3pL8xB2":      "Authorization: Bearer [REDACTED]",
+		"GET /v1/orders?access_token=[REDACTED].Q7neR3pL8xB2 1": "GET /v1/orders?access_token=[REDACTED] 1",
 		// Separate secrets keep what is between them.
 		shopify + " " + shopify: "[REDACTED] [REDACTED]",
 	} {
@@ -165,7 +169,15 @@ func TestOverlappingSecretsMerge(t *testing.T) {
 		"key " + run + " ok": "key [REDACTED] ok",
 		"https://hooks.slack.com/" + "services/T01234567/B01234567/" + testAlnum(24): "https://hooks.slack.com/services/[REDACTED]",
 		"secretkey=" + testAlnum(60): "[REDACTED]",
-		"password=" + testAlnum(60):  "password=[REDACTED]",
+		// Both names stay, whichever pattern comes first.
+		"password=" + testAlnum(60) + " https://hooks.slack.com/" + "services/T01234567/B01234567/" + testAlnum(24): "password=[REDACTED] https://hooks.slack.com/services/[REDACTED]",
+		// A run never takes the rest of a JSON escape.
+		`{"msg":"failed\n` + "eyJ" + testAlnum(60) + ".eyJ" + testAlnum(20) + "." + testAlnum(30) + `"}`: `{"msg":"failed\n[REDACTED]"}`,
+		`{"msg":"failed\t` + testAlnum(60) + `"}`:                                                        `{"msg":"failed\t[REDACTED]"}`,
+		`{"msg":"a\u0026` + testAlnum(60) + `"}`:                                                         `{"msg":"a\u0026[REDACTED]"}`,
+		`{"msg":"C:\\` + "n" + testAlnum(60) + `"}`:                                                      `{"msg":"C:\\[REDACTED]"}`,
+		`{"msg":"failed\n` + testAlnum(49) + `"}`:                                                        `{"msg":"failed\n` + testAlnum(49) + `"}`,
+		"password=" + testAlnum(60):                                                                      "password=[REDACTED]",
 	} {
 		if got := RedactSecrets(in); got != want {
 			t.Errorf("RedactSecrets(%q)\n got %q\nwant %q", in, got, want)
@@ -235,6 +247,8 @@ func TestProviderTokenBoundaries(t *testing.T) {
 		`{"msg":"C:\\cache\\shpat_` + hex(32) + `"}`: `{"msg":"C:\\cache\\[REDACTED]"}`,
 		// A single case after hf_ is a name; upper-case hex after ico-, a hash.
 		"hf_" + "downloadpretrainedmodelweightsfile": "hf_" + "downloadpretrainedmodelweightsfile",
+		// A service called hvs, in a namespace with a long name.
+		"lookup hvs.production-observability.svc.cluster.local: no such host": "lookup hvs.production-observability.svc.cluster.local: no such host",
 		// A CamelCase name after hf_ is a code identifier.
 		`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.from_pretrained("bert-base-uncased")`: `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.from_pretrained("bert-base-uncased")`,
 		// A base64 JSON cursor is no Grafana key.

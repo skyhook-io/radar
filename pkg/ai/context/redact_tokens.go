@@ -11,7 +11,9 @@ import (
 // provider, add its pattern here and an example to TestProviderTokens.
 var providerTokenPatterns = []secretPattern{
 	// Secret stores and identity.
-	newTokenPattern(`hv[sbr]\.[A-Za-z0-9_-]{24,}`, "hvs.", "hvb.", "hvr."),                                                    // HashiCorp Vault service, batch and recovery tokens
+	// HashiCorp Vault service, batch and recovery tokens. In lower case, a
+	// service's DNS name (hvs.production-observability.svc.cluster.local).
+	keep(newTokenPattern(`hv[sbr]\.[A-Za-z0-9_-]{24,}`, "hvs.", "hvb.", "hvr."), `^hv[sbr]\.[a-z0-9-]+$`),
 	newTokenPattern(`[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}`, ".atlasv1."),                                           // Terraform Cloud
 	newTokenPattern(`dp\.(?:pt|ct|sa|scim|audit)\.[A-Za-z0-9]{40,44}`, "dp.pt.", "dp.ct.", "dp.sa.", "dp.scim.", "dp.audit."), // Doppler
 	newTokenPattern(`dp\.st\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9]{40,44}`, "dp.st."),                                                 // Doppler service tokens, which may name their config
