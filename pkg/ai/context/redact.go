@@ -716,6 +716,8 @@ func base64Spans(text string, found []span, keep [][]int) []span {
 	return spans
 }
 
+var jsonUnicodeEscape = regexp.MustCompile(`^u[0-9a-fA-F]{4}$`)
+
 // jsonEscapeLen returns how many bytes at i complete a JSON escape begun by
 // the '\' before it: 1 for \n, 5 for \u0026. An even number of '\' is
 // escaped backslashes.
@@ -727,8 +729,8 @@ func jsonEscapeLen(text string, i int) int {
 	switch {
 	case slashes%2 == 0:
 		return 0
-	case text[i] == 'u':
-		return min(5, len(text)-i)
+	case jsonUnicodeEscape.MatchString(text[i:min(len(text), i+5)]):
+		return 5
 	case strings.IndexByte("bfnrt/", text[i]) >= 0:
 		return 1
 	}

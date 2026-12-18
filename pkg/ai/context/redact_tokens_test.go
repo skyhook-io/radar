@@ -189,6 +189,7 @@ func TestOverlappingSecretsMerge(t *testing.T) {
 		`{"msg":"failed\t` + testAlnum(60) + `"}`:                                                        `{"msg":"failed\t[REDACTED]"}`,
 		`{"msg":"a\u0026` + testAlnum(60) + `"}`:                                                         `{"msg":"a\u0026[REDACTED]"}`,
 		`{"msg":"C:\\` + "n" + testAlnum(60) + `"}`:                                                      `{"msg":"C:\\[REDACTED]"}`,
+		`loaded key \uZ` + testAlnum(50):                                                                 `loaded key \[REDACTED]`,
 		`{"msg":"X-API-Key\u003d` + testHex(48) + `"}`:                                                   `{"msg":"X-API-Key\u003d[REDACTED]"}`,
 		`{"msg":"failed\n` + testAlnum(48) + `"}`:                                                        `{"msg":"failed\n` + testAlnum(48) + `"}`,
 		"password=" + testAlnum(60):                                                                      "password=[REDACTED]",
