@@ -189,6 +189,7 @@ export function PodFilesystemModal({
   const { support: editSupport, guard: guardEdit } = useRadarFeature('podFileEdit')
   const editEnabled = canShowEdit({ canExec, featureSupported: editSupport === 'supported' })
   const [editDirty, setEditDirty] = useState(false)
+  const [editSaving, setEditSaving] = useState(false)
   // An exit the user started while the editor held unsaved changes; it runs
   // only once they agree to discard them.
   const [pendingLeave, setPendingLeave] = useState<{ run: () => void } | null>(null)
@@ -354,9 +355,11 @@ export function PodFilesystemModal({
   }, [])
 
   const guardLeave = useCallback((run: () => void) => {
+    // Leaving mid-save would hide whether the file was written.
+    if (editSaving) return
     if (editDirty) setPendingLeave({ run })
     else run()
-  }, [editDirty])
+  }, [editDirty, editSaving])
 
   const backToListing = useCallback(() => {
     if (listingStale.current) {
@@ -386,6 +389,10 @@ export function PodFilesystemModal({
         namespace, podName, container: selectedContainer, filePath, sha256, content,
       })),
       onDirtyChange: setEditDirty,
+      onSavingChange: (saving) => {
+        setEditSaving(saving)
+        if (saving) setPendingLeave(null)
+      },
       confirmDiscard: (discard) => setPendingLeave({ run: discard }),
       onSaved: (saved) => {
         listingStale.current = true
@@ -511,7 +518,8 @@ export function PodFilesystemModal({
               <Tooltip content="Back to files">
                 <button
                   onClick={() => guardLeave(backToListing)}
-                  className="p-2 mr-2 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
+                  disabled={editSaving}
+                  className="p-2 mr-2 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50 disabled:pointer-events-none"
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
@@ -579,7 +587,8 @@ export function PodFilesystemModal({
 
           <button
             onClick={close}
-            className="p-2 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded ml-2"
+            disabled={editSaving}
+            className="p-2 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded ml-2 disabled:opacity-50 disabled:pointer-events-none"
           >
             <X className="w-5 h-5" />
           </button>

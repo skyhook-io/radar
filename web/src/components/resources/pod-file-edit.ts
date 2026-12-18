@@ -1,4 +1,5 @@
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
+import { CONNECTION_HEADER, connectionHeaderValue } from '../../api/connectionBinding'
 import { fileMountHint, uploadBlockedHint, type MountHint } from './pod-file-upload'
 
 export interface EditGateInput {
@@ -74,12 +75,15 @@ export interface SaveRequest {
 export async function savePodFileContent(req: SaveRequest): Promise<SaveResult> {
   const params = new URLSearchParams({ container: req.container, path: req.filePath, sha256: req.sha256 })
   const url = apiUrl(`/pods/${encodeURIComponent(req.namespace)}/${encodeURIComponent(req.podName)}/files/content?${params}`)
+  const headers: Record<string, string> = { ...getAuthHeaders(), 'Content-Type': 'text/plain; charset=utf-8' }
+  const connection = connectionHeaderValue()
+  if (connection) headers[CONNECTION_HEADER] = connection
   let response: Response
   try {
     response = await fetch(url, {
       method: 'PUT',
       credentials: getCredentialsMode(),
-      headers: { ...getAuthHeaders(), 'Content-Type': 'text/plain; charset=utf-8' },
+      headers,
       body: new TextEncoder().encode(req.content),
     })
   } catch (err) {

@@ -156,6 +156,8 @@ export interface PodFileEditing {
   blockedReason: (content: string) => string | null
   save: (content: string, sha256: string) => Promise<SaveResult>
   onDirtyChange: (dirty: boolean) => void
+  /** A save is in flight; the dialog holds every way out until it settles. */
+  onSavingChange: (saving: boolean) => void
   /** Runs `discard` once the user agrees to drop unsaved changes. */
   confirmDiscard: (discard: () => void) => void
   onSaved: (result: SaveResult) => void
@@ -200,11 +202,16 @@ export function PodFilePreview({
   const [editorKey, setEditorKey] = useState(0)
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null)
   const onDirtyChange = edit?.onDirtyChange
+  const onSavingChange = edit?.onSavingChange
 
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
+  useEffect(() => {
+    onSavingChange?.(saving)
+  }, [saving, onSavingChange])
+  useEffect(() => () => onSavingChange?.(false), [onSavingChange])
 
   useEffect(() => {
     const controller = new AbortController()
