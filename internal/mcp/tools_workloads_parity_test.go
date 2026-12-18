@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -40,7 +41,7 @@ func TestMCPPatchOnlyParityForScalarAndNativeRestartTools(t *testing.T) {
 			}
 			if r.Method == http.MethodPatch {
 				patchPaths = append(patchPaths, r.URL.Path)
-				_ = json.NewEncoder(rec).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "x", "namespace": "shop"}})
+				_ = json.NewEncoder(rec).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "shop", "uid": "write-uid"}})
 				return rec.Result(), nil
 			}
 			rec.WriteHeader(http.StatusMethodNotAllowed)
@@ -79,6 +80,18 @@ func TestMCPPatchOnlyParityForScalarAndNativeRestartTools(t *testing.T) {
 		}
 		if res == nil || len(res.Content) == 0 {
 			t.Fatalf("manage_workload %+v returned empty result", tc)
+		}
+		if tc.Action == "scale" && tc.Kind == "deployment" {
+			var receipt struct {
+				Action, Group, Kind, Namespace, Name, UID string
+				Replicas                                  int32
+				ScaledAt                                  time.Time
+			}
+			if err := json.Unmarshal([]byte(extractText(t, res)), &receipt); err != nil ||
+				receipt.Action != "scale" || receipt.UID != "write-uid" || receipt.Kind != "Deployment" || receipt.Group != "apps" ||
+				receipt.Namespace != tc.Namespace || receipt.Name != tc.Name || receipt.Replicas != r3 || receipt.ScaledAt.IsZero() {
+				t.Fatalf("scale response lost the patch identity: %+v, %v", receipt, err)
+			}
 		}
 	}
 

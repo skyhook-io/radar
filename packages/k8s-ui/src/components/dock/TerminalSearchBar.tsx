@@ -88,7 +88,7 @@ export function TerminalSearchBar({ search }: { search: TerminalSearch }) {
     <div
       role="search"
       onKeyDown={handleKeyDown}
-      className="absolute top-9 right-3 z-10 w-[min(26rem,calc(100%-1.5rem))] rounded-md border border-theme-border bg-theme-surface px-2 py-1 shadow-theme-md"
+      className="absolute top-9 right-3 z-10 w-[min(26rem,calc(100%-1.5rem))] rounded-md border border-theme-border bg-theme-raised px-2 py-1 shadow-theme-md"
     >
       <div className="flex items-center gap-1.5">
         <Search className="w-3.5 h-3.5 shrink-0 text-theme-text-tertiary" />

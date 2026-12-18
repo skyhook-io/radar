@@ -2672,7 +2672,7 @@ function ApplicationHistoryView({
                         event.target.value as ApplicationHistoryRange,
                       )
                     }
-                    className="h-8 rounded-md border border-theme-border bg-theme-base px-2 text-xs text-theme-text-primary"
+                    className="h-8 rounded-md border border-theme-border bg-theme-well px-2 text-xs text-theme-text-primary"
                   >
                     {rangeOptions.map((option) => (
                       <option key={option.value} value={option.value}>
@@ -3298,7 +3298,7 @@ function ApplicationScopeSelector({
     return selectedWorkload ? (
       <StaticWorkloadScope workload={selectedWorkload} />
     ) : (
-      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
         <Boxes
           className="h-4 w-4 shrink-0 text-theme-text-secondary"
           aria-hidden
@@ -3348,7 +3348,7 @@ function ApplicationScopeSelector({
           role="listbox"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-raised shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"
@@ -3386,7 +3386,7 @@ function ApplicationScopeSelector({
               </span>
             </div>
             {workloads.length > 8 && (
-              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-base px-2 py-1 ring-1 ring-inset ring-theme-border">
+              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-well px-2 py-1 ring-1 ring-inset ring-theme-border">
                 <Search
                   className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary"
                   aria-hidden
@@ -3461,7 +3461,7 @@ function TopologyWorkloadLegend({
     : "";
 
   return (
-    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-surface/95 shadow-theme-md backdrop-blur">
+    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-raised/95 shadow-theme-md backdrop-blur">
       <div className="flex items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-3 py-2">
         <span className="text-xs font-semibold text-theme-text-primary">
           Workloads
@@ -3573,7 +3573,7 @@ function DeploymentSourceLogo({ source }: { source: AppSourceRef }) {
 
 function StaticWorkloadScope({ workload }: { workload: AppWorkload }) {
   return (
-    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
       <WorkloadKindIcon workload={workload} />
       <span className="min-w-0 truncate font-medium text-theme-text-primary">
         {workload.name}
@@ -3922,7 +3922,7 @@ function EnvSwitcher({
           aria-label="Environments"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-surface p-1 shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-raised p-1 shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"

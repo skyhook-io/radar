@@ -12,6 +12,7 @@ import {
   computeSaturation,
   describePodCoverage,
   PARTIAL_DATA_NOTE,
+  type ChartAnnotation,
   type ReferenceLine,
 } from "@skyhook-io/k8s-ui/components/charts";
 import {
@@ -34,7 +35,7 @@ import {
   computeRequestLimitLines,
   type CategoryDef,
 } from "./PrometheusCharts";
-import { RestartEventLane } from "./RestartChart";
+import { RestartEventLane, buildSparseRestartAnnotations } from "./RestartChart";
 import { Tooltip } from "../ui/Tooltip";
 import { WorkloadMetricsSection } from "./WorkloadMetricsSection";
 import { RightsizingStrip } from "./RightsizingStrip";
@@ -108,6 +109,22 @@ export function PrometheusChartsGrid({
   const hasDisk = kind === "Node" || !status?.gkeSystemMetrics || status.connected;
   const nameMatchedScope = leastCertainScope(hasDisk ? [rxScope, txScope, diskScope] : [rxScope, txScope]);
   const nameMatchedNote = NAME_MATCHED_CLUSTER_NOTE[nameMatchedScope];
+
+  // Single restart fetch shared between RestartEventLane and sparse single-Pod
+  // CPU/Memory chart overlays.
+  const restartsQuery = usePrometheusResourceMetrics(
+    kind,
+    namespace,
+    name,
+    "restarts",
+    timeRange,
+    showRestartLane && isConnected,
+  );
+  const sparsePodRestartAnnotations = useMemo<ChartAnnotation[] | undefined>(() => {
+    if (kind !== "Pod") return undefined;
+    const list = buildSparseRestartAnnotations(restartsQuery.data);
+    return list.length > 0 ? list : undefined;
+  }, [kind, restartsQuery.data]);
 
   if (!isSupported) return null;
 
@@ -193,7 +210,16 @@ export function PrometheusChartsGrid({
   const disk = hasDisk ? findCategory("filesystem") : undefined;
   const chartPanels = disk ? [...primaryCats, { def: disk }] : primaryCats;
   const renderPanel = ({ def, refLines }: { def: CategoryDef; refLines?: ReferenceLine[] }) => (
-    <MetricsPanel key={def.key} category={def} kind={kind} namespace={namespace} name={name} timeRange={timeRange} referenceLines={refLines} />
+    <MetricsPanel
+      key={def.key}
+      category={def}
+      kind={kind}
+      namespace={namespace}
+      name={name}
+      timeRange={timeRange}
+      referenceLines={refLines}
+      annotations={def.key === "cpu" || def.key === "memory" ? sparsePodRestartAnnotations : undefined}
+    />
   );
 
   return (
@@ -205,7 +231,7 @@ export function PrometheusChartsGrid({
           controls={rangeControl} workloadTotals={workloadTotals}
           cpuReferenceLines={cpuRefLines} memoryReferenceLines={memRefLines}
           nameMatchedCharts={{ cpu: cpu && renderPanel({ def: cpu }), memory: mem && renderPanel({ def: mem }) }}
-          restartLane={showRestartLane && <div className="mb-3"><RestartEventLane kind={kind} namespace={namespace} name={name} range={timeRange} /></div>} />
+          restartLane={showRestartLane && <div className="mb-3"><RestartEventLane kind={kind} namespace={namespace} name={name} range={timeRange} metricsQuery={restartsQuery} /></div>} />
       )}
 
       {/* Restart lane sits above the grid so its markers visually align with
@@ -217,6 +243,7 @@ export function PrometheusChartsGrid({
             namespace={namespace}
             name={name}
             range={timeRange}
+            metricsQuery={restartsQuery}
           />
         </div>
       )}
@@ -239,7 +266,7 @@ export function PrometheusChartsGrid({
         category={isWorkload ? "network_rx" : "cpu"}
       />
       {showRightsizing && status?.connected && isWorkload && (
-        <div className="px-4 pb-4"><RightsizingStrip kind={kind} namespace={namespace} name={name} /></div>
+        <div className="px-4 pb-4 empty:hidden"><RightsizingStrip kind={kind} namespace={namespace} name={name} /></div>
       )}
     </div>
   );
@@ -268,7 +295,7 @@ function PodCoverageNote({
   );
   const note = data ? describePodCoverage(data) : undefined;
   if (!note) return null;
-  return <p className="px-4 pb-4 text-xs text-theme-text-tertiary">{note}</p>;
+  return <p className="px-4 pt-2 pb-4 text-xs text-theme-text-tertiary">{note}</p>;
 }
 
 interface MetricsPanelProps {
@@ -278,6 +305,7 @@ interface MetricsPanelProps {
   name: string;
   timeRange: PrometheusTimeRange;
   referenceLines?: ReferenceLine[];
+  annotations?: ChartAnnotation[];
 }
 
 function MetricsPanel({
@@ -287,6 +315,7 @@ function MetricsPanel({
   name,
   timeRange,
   referenceLines,
+  annotations,
 }: MetricsPanelProps) {
   const {
     data: metrics,
@@ -330,7 +359,9 @@ function MetricsPanel({
         )}
       </header>
 
-      <div className="min-w-0">
+      {/* flex-1 keeps an empty sibling card aligned beside a populated chart in
+          the same CSS Grid row while letting all-empty rows collapse to py-6. */}
+      <div className="min-w-0 flex-1 flex flex-col">
         {isLoading ? (
           <PanelLoading />
         ) : error ? (
@@ -345,6 +376,7 @@ function MetricsPanel({
               fillColor={category.fillColor}
               unit={metrics!.unit}
               referenceLines={referenceLines}
+              annotations={annotations}
               layout="dashboard"
             />
             {series.length > 1 && (
@@ -357,7 +389,11 @@ function MetricsPanel({
             )}
           </>
         ) : (
-          <PanelNoData hint={metrics?.hint} partial={metrics?.partial} />
+          <PanelNoData
+            hint={metrics?.hint}
+            partial={metrics?.partial}
+            pods={metrics?.pods}
+          />
         )}
       </div>
     </section>
@@ -400,11 +436,15 @@ function PanelLoading() {
 function PanelError({ message }: { message: string }) {
   return (
     <div
-      className={`flex flex-col items-center justify-center h-[240px] ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
+      role="alert"
+      className={`flex flex-1 flex-col items-center justify-center py-6 ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
     >
       Query failed
       <Tooltip content={message} wrapperClassName="!block w-full">
-        <span className="text-theme-text-quaternary mt-0.5 line-clamp-2">
+        <span
+          tabIndex={0}
+          className="text-theme-text-tertiary mt-0.5 line-clamp-2 focus:outline-none focus-visible:underline"
+        >
           {message}
         </span>
       </Tooltip>
@@ -412,15 +452,30 @@ function PanelError({ message }: { message: string }) {
   );
 }
 
-function PanelNoData({ hint, partial }: { hint?: string; partial?: boolean }) {
+function PanelNoData({
+  hint,
+  partial,
+  pods,
+}: {
+  hint?: string;
+  partial?: boolean;
+  pods?: number;
+}) {
+  const noPods = !partial && pods === 0;
+  const headline = partial
+    ? "No samples in a partial answer"
+    : noPods
+      ? "No current pods"
+      : "No data";
+  const visibleHint = noPods ? undefined : hint;
   return (
-    <div className="flex flex-col items-center justify-center h-[240px] text-theme-text-tertiary text-xs px-3 text-center">
-      {partial ? "No samples in a partial answer" : "No data"}
+    <div className="flex flex-1 flex-col items-center justify-center py-6 text-theme-text-secondary text-xs px-3 text-center">
+      {headline}
       {partial && (
-        <span className="text-theme-text-quaternary mt-1 max-w-xs">{PARTIAL_DATA_NOTE}</span>
+        <span className="text-theme-text-tertiary mt-1 max-w-xs">{PARTIAL_DATA_NOTE}</span>
       )}
-      {hint && (
-        <span className="text-theme-text-quaternary mt-1 max-w-xs">{hint}</span>
+      {visibleHint && (
+        <span className="text-theme-text-tertiary mt-1 max-w-xs">{visibleHint}</span>
       )}
     </div>
   );

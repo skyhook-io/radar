@@ -784,11 +784,11 @@ export function ResourcesSidebar({
                           else selectDestination(first)
                         }}
                         title={rawCRDGroupTitle(category.resources)}
-                        className="flex-1 flex items-center gap-2 pl-1 pr-2 xl:pr-3 py-1.5 rounded-lg text-sm min-w-0 font-medium text-theme-text-primary hover:bg-theme-elevated"
+                        className="flex-1 flex items-center gap-1.5 min-[1800px]:gap-2 pl-1 pr-2 xl:pr-3 py-1.5 rounded-lg text-sm min-w-0 font-medium text-theme-text-primary hover:bg-theme-elevated"
                       >
                         {Icon && <Icon className="w-4 h-4 shrink-0" />}
                         <span className="flex-1 min-w-0 text-left leading-tight">
-                          <span className="block truncate">{label}</span>
+                          <span className="block [overflow-wrap:anywhere]">{label}</span>
                           {beneath && <span className="block line-clamp-2 text-xs font-normal text-theme-text-tertiary">{beneath}</span>}
                         </span>
                         <AttentionCount count={workspace.count} lowerBound={workspace.countLowerBound} title={workspace.countTitle} />
@@ -1080,7 +1080,7 @@ function IntegrationContents({
               onClick={() => onSelect(d)}
               aria-current={active && !d.child ? 'page' : undefined}
               className={clsx(
-                'w-full flex items-center gap-2 pl-9 xl:pl-10 pr-2 xl:pr-3 py-1.5 rounded-lg text-sm transition-colors min-w-0 group/kind',
+                'w-full flex items-center gap-1 min-[1800px]:gap-2 pl-9 xl:pl-10 pr-1.5 min-[1800px]:pr-3 py-1.5 rounded-lg text-sm transition-colors min-w-0 group/kind',
                 active && !d.child
                   ? 'selection-strong selection-text'
                   : highlightedId === d.id
@@ -1090,7 +1090,7 @@ function IntegrationContents({
                       : 'text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary',
               )}
             >
-              <span className="flex-1 text-left truncate">{d.label}</span>
+              <span className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]">{d.label}</span>
               {d.kind && (
                 // A destination that is a kind's list takes the kind's place, favorites included.
                 <span

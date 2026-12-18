@@ -2,6 +2,7 @@ import { type Issue, type IssueRecentChange } from "@skyhook-io/k8s-ui";
 import { type UncheckedSource } from "../../../../api/client";
 import {
   type DiagnosisDNSContext,
+  activeChaosSummary,
   dnsSignalReportsFailure,
   coreDNSRulesSummary,
 } from "../../diagnoseEvidenceTypes";
@@ -17,6 +18,7 @@ import {
   sourceArgsRelevance,
 } from "../observations";
 import {
+  chaosContext,
   issue,
   nonEmptyString,
   parseJSON,
@@ -150,6 +152,32 @@ export function adaptIssues(
           },
         },
       });
+    }
+  }
+  const clusterChaosRaw = clusterContext?.active_chaos;
+  if (clusterChaosRaw !== undefined) {
+    const chaos = chaosContext(clusterChaosRaw);
+    if (!chaos) {
+      invalidPayload(builder, source, "Chaos context");
+    } else if (chaos.experiments.length > 0) {
+      const hasInjecting = chaos.experiments.some(
+        (exp) => exp.state === "injecting",
+      );
+      builder.observe(
+        `chaos:issues:${scopeFromArgs(source)}`,
+        "chaos",
+        source,
+        {
+          tier: "context",
+          relevance: "broader",
+          tone: hasInjecting ? "warning" : "info",
+          title: hasInjecting
+            ? "Active chaos injection"
+            : "Chaos Mesh experiments",
+          summary: activeChaosSummary(chaos),
+          data: { type: "chaos", chaos },
+        },
+      );
     }
   }
   if (issues.length === 0) {

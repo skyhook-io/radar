@@ -143,6 +143,90 @@ func PodHasResizeSignal(pod *corev1.Pod) bool {
 	return false
 }
 
+// PodResizeConditionInfo describes a single active in-place resize condition on a Pod.
+type PodResizeConditionInfo struct {
+	State          string
+	Reason         string
+	Message        string
+	TransitionTime time.Time
+}
+
+// ActivePodResizeConditions returns all active (Status=True) in-place resize
+// conditions on the Pod ordered by severity: infeasible, error, deferred, in_progress.
+// Returns nil for deleting or terminal Pods, and skips conditions whose
+// ObservedGeneration trails pod.Generation (e.g., after a spec edit or revert
+// before kubelet has reconciled the new generation).
+// A Pod can simultaneously carry PodResizePending=Infeasible and PodResizeInProgress=Error
+// when a second resize is rejected while an earlier resize fails in the runtime.
+func ActivePodResizeConditions(pod *corev1.Pod) []PodResizeConditionInfo {
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return nil
+	}
+	type ranked struct {
+		info PodResizeConditionInfo
+		rank int
+	}
+	var out []ranked
+	for i := range pod.Status.Conditions {
+		c := &pod.Status.Conditions[i]
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		if pod.Generation > 0 && c.ObservedGeneration > 0 && c.ObservedGeneration < pod.Generation {
+			continue
+		}
+		var state string
+		var rank int
+		switch c.Type {
+		case corev1.PodResizePending:
+			if c.Reason == corev1.PodReasonInfeasible {
+				state, rank = "infeasible", 4
+			} else {
+				state, rank = "deferred", 2
+			}
+		case corev1.PodResizeInProgress:
+			if c.Reason == corev1.PodReasonError {
+				state, rank = "error", 3
+			} else {
+				state, rank = "in_progress", 1
+			}
+		default:
+			continue
+		}
+		out = append(out, ranked{
+			info: PodResizeConditionInfo{
+				State:          state,
+				Reason:         c.Reason,
+				Message:        c.Message,
+				TransitionTime: c.LastTransitionTime.Time,
+			},
+			rank: rank,
+		})
+	}
+	// At most two resize conditions exist on a Pod; keep highest severity first.
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].rank > out[j-1].rank; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	result := make([]PodResizeConditionInfo, len(out))
+	for i := range out {
+		result[i] = out[i].info
+	}
+	return result
+}
+
+// PodResizeState returns the highest-severity active in-place resize state
+// reported on the Pod's resize conditions: "infeasible", "error", "deferred",
+// "in_progress", or "" when no resize is active.
+func PodResizeState(pod *corev1.Pod) (state, message string, transitionTime time.Time) {
+	active := ActivePodResizeConditions(pod)
+	if len(active) == 0 {
+		return "", "", time.Time{}
+	}
+	return active[0].State, active[0].Message, active[0].TransitionTime
+}
+
 // This mirrors the Pod reason precedence in internal/issues without importing
 // that higher layer back into the detector package. Probe, image, init, and
 // waiting reasons must not receive an OOM-specific cause even with OOM history.

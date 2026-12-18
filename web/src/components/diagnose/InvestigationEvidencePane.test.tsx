@@ -1177,6 +1177,67 @@ describe("InvestigationEvidencePane hierarchy and provenance", () => {
     expect(html).not.toMatch(/>warning</);
   });
 
+  it("renders active Chaos Mesh experiments with exact Go selector shape, state badge, mode, injected pods, and schedule reference", () => {
+    const html = render(
+      project(
+        tool("diagnose-chaos-card", "diagnose", {
+          resource: {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: { namespace: "shop", name: "api" },
+          },
+          resourceContext: { tier: "basic" },
+          pods: 1,
+          events: [],
+          activeChaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: "NetworkChaos",
+                  namespace: "chaos-ops",
+                  name: "net-loss",
+                },
+                state: "injecting",
+                action: "loss (50%)",
+                mode: "all",
+                namespaces: ["shop"],
+                selector: "labels=app=api",
+                duration: "30m",
+                injected_pods: 2,
+                scheduled_by: {
+                  group: "chaos-mesh.org",
+                  kind: "Schedule",
+                  namespace: "chaos-ops",
+                  name: "nightly-loss",
+                },
+              },
+            ],
+            omitted: 2,
+          },
+        }),
+      ),
+      false,
+      undefined,
+      undefined,
+      () => {},
+    );
+
+    expect(html).toContain("Active chaos injection");
+    expect(html).toContain("NetworkChaos");
+    expect(html).toMatch(/<button[^>]*>chaos-ops\/net-loss<\/button>/);
+    expect(html).toContain("injecting");
+    expect(html).toContain("loss (50%)");
+    expect(html).toContain("mode all");
+    expect(html).toContain("2 pods injected");
+    expect(html).toContain("duration 30m");
+    expect(html).toContain("Target: namespaces=shop · labels=app=api");
+    expect(html).not.toContain("namespaces=shop · namespaces=shop");
+    expect(html).toContain("Scheduled by");
+    expect(html).toMatch(/<button[^>]*>chaos-ops\/nightly-loss<\/button>/);
+    expect(html).toContain("2 more experiments are not shown.");
+  });
+
   it("waits for disclosure motion only when reduced motion is not requested", () => {
     expect(investigationDisclosureSettleDelay(false)).toBe(
       INVESTIGATION_DISCLOSURE_SETTLE_MS,

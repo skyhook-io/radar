@@ -1,6 +1,7 @@
 import type { Node } from '@xyflow/react'
 import type { TopologyNode, GroupingMode, NodeKind, HealthStatus } from '../../types'
 import { NODE_DIMENSIONS, DEFAULT_NODE_DIMENSIONS } from './K8sResourceNode'
+import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 
 // The size a node is laid out at must be the size K8sResourceNode renders it
 // at, or kinds without an entry (CRDs) overflow into the gap between layers.
@@ -63,6 +64,11 @@ let layoutEngine: LayoutEngine = 'worker'
 /** Set the ELK layout execution strategy. Call once at app init. */
 export function setLayoutEngine(engine: LayoutEngine) {
   layoutEngine = engine
+  workerEverSucceeded = false
+  workerRetryAfter = 0
+  if (engine !== 'worker' && pendingRequests.size === 0) {
+    destroyWorker()
+  }
 }
 
 interface LayoutResult {
@@ -150,7 +156,22 @@ const elkOptionsGroupLayout = {
 // ---------------------------------------------------------------------------
 // Worker engine
 // ---------------------------------------------------------------------------
+// Grace window before terminating an idle layout worker once no Topology view
+// is mounted, so quick view switches reuse the warm worker while leaving
+// Topology reclaims the worker's JS VM and ELK heap.
+export const WORKER_IDLE_TIMEOUT_MS = 30_000
+// Watchdog for a worker that accepts a request and stops responding (e.g. an
+// unhandled worker crash that fails to fire onerror).
+export const WORKER_REQUEST_TIMEOUT_MS = 60_000
+// Cooldown before retrying worker creation after a transient respawn failure.
+export const WORKER_RETRY_COOLDOWN_MS = 60_000
+
 let layoutWorker: Worker | null = null
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+let requestWatchdogTimer: ReturnType<typeof setTimeout> | null = null
+let activeWorkerConsumers = 0
+let workerEverSucceeded = false
+let workerRetryAfter = 0
 let requestIdCounter = 0
 const pendingRequests = new Map<number, {
   resolve: (result: LayoutResult) => void
@@ -158,20 +179,91 @@ const pendingRequests = new Map<number, {
 }>()
 
 const WORKER_UNAVAILABLE = 'Worker unavailable'
+const WORKER_TIMED_OUT = 'Layout worker timed out'
 
-function rejectPendingWorkerRequests() {
-  for (const [, pending] of pendingRequests) {
-    pending.reject(new Error(WORKER_UNAVAILABLE))
+/** Keep the layout worker warm while a consumer view (e.g. TopologyGraph) is mounted. */
+export function acquireLayoutWorker() {
+  activeWorkerConsumers++
+  clearIdleTimer()
+}
+
+/** Release a mounted layout worker consumer; starts the idle teardown grace window at 0. */
+export function releaseLayoutWorker() {
+  activeWorkerConsumers = Math.max(0, activeWorkerConsumers - 1)
+  if (activeWorkerConsumers === 0 && pendingRequests.size === 0) {
+    scheduleIdleTermination()
   }
+}
+
+function clearIdleTimer() {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+}
+
+function clearRequestWatchdog() {
+  if (requestWatchdogTimer !== null) {
+    clearTimeout(requestWatchdogTimer)
+    requestWatchdogTimer = null
+  }
+}
+
+function armRequestWatchdog() {
+  clearRequestWatchdog()
+  if (!layoutWorker || pendingRequests.size === 0) return
+  requestWatchdogTimer = setTimeout(() => {
+    requestWatchdogTimer = null
+    if (pendingRequests.size === 0) return
+    console.error(`[TopologyLayout] Worker timed out after ${WORKER_REQUEST_TIMEOUT_MS}ms`)
+    rejectPendingWorkerRequests(WORKER_TIMED_OUT)
+  }, WORKER_REQUEST_TIMEOUT_MS)
+}
+
+function destroyWorker() {
+  clearIdleTimer()
+  clearRequestWatchdog()
+  if (layoutWorker) {
+    const worker = layoutWorker
+    layoutWorker = null
+    worker.onmessage = null
+    worker.onerror = null
+    worker.onmessageerror = null
+    worker.terminate()
+  }
+}
+
+function scheduleIdleTermination() {
+  clearIdleTimer()
+  if (!layoutWorker || pendingRequests.size > 0) return
+  if (layoutEngine !== 'worker') {
+    destroyWorker()
+    return
+  }
+  if (activeWorkerConsumers > 0) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    if (pendingRequests.size === 0 && activeWorkerConsumers === 0) {
+      destroyWorker()
+    }
+  }, WORKER_IDLE_TIMEOUT_MS)
+}
+
+function rejectPendingWorkerRequests(reason = WORKER_UNAVAILABLE) {
+  const pending = [...pendingRequests.values()]
   pendingRequests.clear()
-  layoutWorker?.terminate()
-  layoutWorker = null
+  destroyWorker()
+  for (const entry of pending) {
+    entry.reject(new Error(reason))
+  }
 }
 
 function getOrCreateWorker(): Worker {
   if (!layoutWorker) {
-    layoutWorker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' })
-    layoutWorker.onmessage = (e: MessageEvent) => {
+    const worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (e: MessageEvent) => {
+      if (layoutWorker !== worker) return
+      workerEverSucceeded = true
       const { requestId, ...result } = e.data
       const pending = pendingRequests.get(requestId)
       if (pending) {
@@ -182,11 +274,25 @@ function getOrCreateWorker(): Worker {
           pending.resolve(result as LayoutResult)
         }
       }
+      if (pendingRequests.size === 0) {
+        clearRequestWatchdog()
+        scheduleIdleTermination()
+      } else {
+        // Worker made progress; reset the stall watchdog for remaining requests.
+        armRequestWatchdog()
+      }
     }
-    layoutWorker.onerror = (e) => {
+    worker.onerror = (e) => {
+      if (layoutWorker !== worker) return
       console.error('[TopologyLayout] Worker error:', e)
       rejectPendingWorkerRequests()
     }
+    worker.onmessageerror = (e) => {
+      if (layoutWorker !== worker) return
+      console.error('[TopologyLayout] Worker message error:', e)
+      rejectPendingWorkerRequests()
+    }
+    layoutWorker = worker
   }
   return layoutWorker
 }
@@ -198,13 +304,23 @@ function runLayoutViaWorker(
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
   return new Promise((resolve, reject) => {
+    clearIdleTimer()
+    let requestId: number | null = null
     try {
       const worker = getOrCreateWorker()
-      const requestId = ++requestIdCounter
+      requestId = ++requestIdCounter
       pendingRequests.set(requestId, { resolve, reject })
       worker.postMessage({ type: 'layout', requestId, elkGraph, groupingMode, hideGroupHeader, padding })
+      // Arm only when not already running so queued requests cannot postpone
+      // timeout on an already-wedged worker; onmessage resets it on progress.
+      if (requestWatchdogTimer === null) {
+        armRequestWatchdog()
+      }
     } catch (err) {
       console.error('[TopologyLayout] Worker unavailable:', err)
+      if (requestId !== null) {
+        pendingRequests.delete(requestId)
+      }
       rejectPendingWorkerRequests()
       reject(new Error(WORKER_UNAVAILABLE))
     }
@@ -222,7 +338,7 @@ async function runLayoutOnMainThread(
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
   const ELK = (await import('elkjs/lib/elk.bundled.js')).default
-  const elk = new ELK()
+  const elk = new ELK({ algorithms: ['layered'] })
 
   const groupLayouts: LayoutResult['groupLayouts'] = []
   const ungroupedNodes: LayoutResult['ungroupedNodes'] = []
@@ -327,17 +443,23 @@ function runLayout(
   hideGroupHeader: boolean,
   padding: typeof GROUP_PADDING
 ): Promise<LayoutResult> {
-  if (layoutEngine === 'main-thread') {
+  if (layoutEngine === 'main-thread' || Date.now() < workerRetryAfter) {
     return runLayoutOnMainThread(elkGraph, groupingMode, hideGroupHeader, padding)
   }
   return runLayoutViaWorker(elkGraph, groupingMode, hideGroupHeader, padding).catch((err) => {
-    // A worker failure before a layout result arrives usually means the
-    // consumer's bundler/CSP couldn't serve or run the worker chunk.
-    // Fall back to the inline engine permanently rather than rendering a dead
-    // "Layout Error" pane.
     if (err instanceof Error && err.message === WORKER_UNAVAILABLE) {
-      console.warn('[TopologyLayout] layout worker unavailable — falling back to main-thread ELK')
-      layoutEngine = 'main-thread'
+      if (!workerEverSucceeded) {
+        // Worker failure before any result has arrived usually means the
+        // consumer's bundler/CSP cannot serve or run the worker chunk.
+        console.warn('[TopologyLayout] layout worker unavailable — falling back to main-thread ELK')
+        layoutEngine = 'main-thread'
+      } else {
+        // Worker worked earlier in this session; fall back temporarily and
+        // retry worker creation after a cooldown rather than permanently
+        // moving large topologies onto the main thread.
+        console.warn('[TopologyLayout] layout worker respawn failed — using main-thread ELK temporarily')
+        workerRetryAfter = Date.now() + WORKER_RETRY_COOLDOWN_MS
+      }
       return runLayoutOnMainThread(elkGraph, groupingMode, hideGroupHeader, padding)
     }
     throw err
@@ -643,7 +765,7 @@ export function buildHierarchicalElkGraph(
           const count = memberIds.length
           const tier = count === 0 ? 0 : Math.min(3, Math.floor(Math.log10(count)))
           const tierWidthBonus = [0, 120, 300, 500][tier]
-          const collapsedWidth = Math.max(240 + tierWidthBonus, groupKey.length * 16 + 160)
+          const collapsedWidth = Math.max(240 + tierWidthBonus, groupKey.length * 16 + 160) + GROUP_ACTIVITY_WIDTH
 
           // Count unique kinds for pill row height calculation
           const uniqueKinds = new Set<string>()
@@ -790,13 +912,32 @@ export function buildHierarchicalElkGraph(
 // neutral). An empty/unresolved group defaults to healthy.
 const HEALTH_PRIORITY: Record<HealthStatus, number> = { unhealthy: 0, degraded: 1, unknown: 2, healthy: 3, neutral: 4 }
 
-function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number } {
+// GROUP_ACTIVITY_WIDTH keeps room in a collapsed group's header for the
+// in-progress and waiting counts (GroupNode's GroupActivityCounts), which come
+// and go without a re-layout and must never squeeze the name.
+const GROUP_ACTIVITY_WIDTH = 120
+
+export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number; changingCount: number; awaitingCount: number; blockedCount: number } {
   let worstPriority = Infinity
   let worstStatus: HealthStatus = 'healthy'
   let unhealthyCount = 0
+  // What is in progress, what waits for approval and what can't proceed, so a
+  // collapsed group still says so (utils/node-activity): a blocked rollout
+  // whose old Pods keep it healthy shows nowhere else.
+  let changingCount = 0
+  let awaitingCount = 0
+  let blockedCount = 0
+  const now = Date.now()
   for (const id of memberIds) {
     const node = nodeMap.get(id)
     if (!node) continue
+    const data = node.data as Record<string, unknown> | undefined
+    if (nodeChanging(data, now)) changingCount++
+    else {
+      const kind = nodeActivity(data, now)?.kind
+      if (kind === 'awaiting') awaitingCount++
+      else if (kind === 'blocked') blockedCount++
+    }
     const priority = HEALTH_PRIORITY[node.status] ?? 2
     if (priority < worstPriority) {
       worstPriority = priority
@@ -806,12 +947,12 @@ function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNo
       unhealthyCount++
     }
   }
-  return { worstStatus, unhealthyCount }
+  return { worstStatus, unhealthyCount, changingCount, awaitingCount, blockedCount }
 }
 
 // Compute workload cards for a card-grid group by finding connected subgraphs.
 // Each connected component becomes one card, named after its highest-priority resource.
-function computeWorkloadCards(
+export function computeWorkloadCards(
   memberIds: string[],
   edges: Array<{ id: string; source: string; target: string; type: string }>,
   nodeMap: Map<string, TopologyNode>
@@ -896,7 +1037,11 @@ function computeWorkloadCards(
       const sync = d.syncStatus as string
       const health = d.healthStatus as string
       subtitle = [sync, health].filter(Boolean).join(' · ')
-    } else if (primary.kind === 'KnativeService' || primary.kind === 'Kustomization' || primary.kind === 'HelmRelease') {
+    } else if (primary.kind === 'Kustomization' || primary.kind === 'HelmRelease' || primary.kind === 'GitRepository') {
+      // Flux's Ready is "True", "False" or "Unknown", and a suspended object's
+      // Ready describes its last reconcile.
+      subtitle = d.suspended ? 'Suspended' : d.ready === 'True' ? 'Ready' : 'Not Ready'
+    } else if (primary.kind === 'KnativeService') {
       subtitle = d.ready ? 'Ready' : 'Not Ready'
     }
 
@@ -950,7 +1095,7 @@ function computeGridDimensions(cardCount: number, groupKey: string): { width: nu
   if (cardCount === 0) return { width: 400, height: 130, columns: 1 }
   const columns = Math.min(4, cardCount)
   const rows = Math.ceil(cardCount / columns)
-  const minWidth = Math.max(400, groupKey.length * 16 + 180)
+  const minWidth = Math.max(400, groupKey.length * 16 + 180 + GROUP_ACTIVITY_WIDTH)
   const width = Math.max(minWidth, columns * (GRID_CARD_W + GRID_GAP) - GRID_GAP + GRID_PAD.left + GRID_PAD.right)
   const height = GRID_PAD.top + rows * (GRID_CARD_H + GRID_GAP) - GRID_GAP + GRID_PAD.bottom
   return { width, height, columns }
@@ -1285,7 +1430,7 @@ export async function applyHierarchicalLayout(
 
       positions.set(group.groupId, pos)
 
-      const { worstStatus, unhealthyCount } = computeGroupHealth(memberIds, nodeMap)
+      const { worstStatus, unhealthyCount, changingCount, awaitingCount, blockedCount } = computeGroupHealth(memberIds, nodeMap)
       // Display level derives from the SAME source of truth as ELK node placement:
       // group.isCollapsed reflects buildHierarchicalElkGraph's isGroupEffectivelyCollapsed
       // decision (an expanded group was laid out with its children). Recomputing a
@@ -1329,6 +1474,9 @@ export async function applyHierarchicalLayout(
             hideHeader: hideGroupHeader,
             worstStatus,
             unhealthyCount,
+            changingCount,
+            awaitingCount,
+            blockedCount,
             kindCounts,
             workloadCards,
             gridColumns,

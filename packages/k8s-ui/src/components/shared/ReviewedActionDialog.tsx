@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ActionConfirmDialog } from './ActionConfirmDialog'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { DialogPortal } from '../ui/DialogPortal'
+import { ActionConfirmContent } from './ActionConfirmDialog'
 import type {
   ResourceActionClientAdapter,
   ResourceActionExecuteResult,
@@ -38,6 +39,8 @@ export interface ReviewedActionStartConfig {
   disruptive?: boolean
   autoExecuteIfClean?: boolean
   deferPreview?: boolean
+  /** Replaces the default toast when the action applies; a no-op keeps the default. */
+  successMessage?: (parameters: Record<string, unknown>) => string | undefined
   onCompleted?: (result: ResourceActionExecuteResult) => void
 }
 
@@ -176,6 +179,7 @@ export function useReviewedActionSession(
           preview,
           connectionId: current.connectionId,
           lockKey: current.lockKey,
+          successMessage: config.successMessage?.(parameters),
         })
         if (seqRef.current !== seq) return
         if (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity) {
@@ -438,7 +442,15 @@ export interface ReviewedActionDialogProps {
   children?: ReactNode
 }
 
-export function ReviewedActionDialog({
+export interface ReviewedActionContentProps extends ReviewedActionDialogProps {
+  onClose?: () => void
+  onBack?: () => void
+  backLabel?: string
+  titleId?: string
+  titleRef?: Ref<HTMLHeadingElement>
+}
+
+export function ReviewedActionContent({
   session,
   adapter,
   fallbackEffect,
@@ -446,7 +458,12 @@ export function ReviewedActionDialog({
   incompleteReason: callerIncompleteReason,
   notes: extraNotes,
   children,
-}: ReviewedActionDialogProps) {
+  onClose,
+  onBack,
+  backLabel,
+  titleId,
+  titleRef,
+}: ReviewedActionContentProps) {
   const draft = session.draft
   if (!draft || !draft.open) return null
 
@@ -479,10 +496,14 @@ export function ReviewedActionDialog({
   const showPreviewBlock = draft.isPreviewing || Boolean(draft.reapproveNotice) || deltas.length > 0
 
   return (
-    <ActionConfirmDialog
+    <ActionConfirmContent
       open={draft.open}
-      onClose={session.close}
+      titleId={titleId}
+      titleRef={titleRef}
+      onClose={onClose ?? session.close}
       onConfirm={session.confirm}
+      onBack={onBack}
+      backLabel={backLabel}
       isLoading={draft.isExecuting}
       title={config.title}
       subject={{ kind: config.subjectKind, namespace: config.namespace, name: config.name }}
@@ -508,7 +529,7 @@ export function ReviewedActionDialog({
               )}
               {draft.isPreviewing && <div className="text-xs text-theme-text-secondary">Preparing preview…</div>}
               {!draft.isPreviewing && deltas.length > 0 && (
-                <div className="rounded-lg border border-theme-border bg-theme-base/60 p-2.5 text-xs">
+                <div className="rounded-lg border border-theme-border bg-theme-well/60 p-2.5 text-xs">
                   <div className="mb-1.5 font-medium text-theme-text-secondary">Planned changes</div>
                   <ul className="space-y-1 font-mono text-[11.5px] text-theme-text-primary">
                     {deltas.map((d, idx) => (
@@ -538,6 +559,24 @@ export function ReviewedActionDialog({
           )}
         </div>
       )}
-    </ActionConfirmDialog>
+    </ActionConfirmContent>
+  )
+}
+
+export function ReviewedActionDialog(props: ReviewedActionDialogProps) {
+  const titleId = useId()
+  const draft = props.session.draft
+  if (!draft || !draft.open) return null
+
+  return (
+    <DialogPortal
+      open={draft.open}
+      onClose={props.session.close}
+      closable={!draft.isExecuting}
+      className="w-full max-w-xl"
+      ariaLabelledBy={titleId}
+    >
+      <ReviewedActionContent {...props} titleId={titleId} />
+    </DialogPortal>
   )
 }

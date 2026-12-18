@@ -1,11 +1,12 @@
 import { useEffect } from 'react'
-import { X } from 'lucide-react'
-import { PaneLoader, ResourceDetailDrawer, Tooltip } from '@skyhook-io/k8s-ui'
+import { Camera, Maximize2, ScrollText, X } from 'lucide-react'
+import { PaneLoader, ResourceDetailDrawer, Tooltip, objectActionClass } from '@skyhook-io/k8s-ui'
 import { substrateErrorCode, useSubstrateActor, type SubstrateRef } from '../../api/substrateWorkspace'
 import { RefreshFailedNotice } from '../workspace/layout'
 import { definitiveFailure } from './readings'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { overlayExitMs } from '../../utils/animation'
+import { InDrawerHost, useDrawerHost } from '../../context/DrawerHost'
 import { actorRowResource } from './SubstrateActors'
 import type { OpenSubject } from './SubstrateAttentionList'
 import { ActorReadFailure } from './SubstrateActorPage'
@@ -29,6 +30,7 @@ export function SubstrateActorDrawer({
   onOpenSubject: OpenSubject
 }) {
   const presence = useAnimatedUnmount(!!actor, overlayExitMs('drawer'))
+  const host = useDrawerHost()
   useEffect(() => {
     if (!actor) return
     const onKey = (e: KeyboardEvent) => {
@@ -38,11 +40,15 @@ export function SubstrateActorDrawer({
     return () => document.removeEventListener('keydown', onKey)
   }, [actor, onClose])
   if (!presence.shouldRender || !actor) return null
-  // The resource drawer's frame (position, width, resizing), with an actor's content.
+  // The resource drawer's frame (position, width, resizing), with an actor's content, in the
+  // column the resource drawer itself lives in.
   return (
-    <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} onClose={onClose}>
-      {() => <ActorDrawerBody key={`${actor.atespace}/${actor.name}`} actor={actor} onClose={onClose} onOpenFull={onOpenFull} onOpenSubject={onOpenSubject} />}
-    </ResourceDetailDrawer>
+    <InDrawerHost host={host}>
+      <ResourceDetailDrawer resource={actorRowResource(actor)} isOpen={presence.isOpen} onClose={onClose}
+        headerHeight={host?.headerHeight} rightInset={host?.rightInset}>
+        {() => <ActorDrawerBody key={`${actor.atespace}/${actor.name}`} actor={actor} onClose={onClose} onOpenFull={onOpenFull} onOpenSubject={onOpenSubject} />}
+      </ResourceDetailDrawer>
+    </InDrawerHost>
   )
 }
 
@@ -50,7 +56,7 @@ function ActorDrawerBody({ actor, onClose, onOpenFull, onOpenSubject }: { actor:
   const query = useSubstrateActor(actor)
   const detail = definitiveFailure(substrateErrorCode(query.error)) ? undefined : query.data
   return (
-    <div role="dialog" aria-label={`Actor ${actor.name}`} className="flex min-h-0 flex-1 flex-col">
+    <div role="dialog" aria-label={`Actor ${actor.name}`} className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-start gap-3 border-b border-theme-border px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -75,9 +81,9 @@ function ActorDrawerBody({ actor, onClose, onOpenFull, onOpenSubject }: { actor:
           <SubstrateActorOverview detail={detail} framed={false} onOpenSubject={onOpenSubject}
             onShowLogs={() => onOpenFull(actor, 'logs')} onShowSnapshots={() => onOpenFull(actor, 'snapshots')} onShowEgress={() => onOpenFull(actor, 'egress')}
             actions={<div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-brand px-3 py-1 text-sm" onClick={() => onOpenFull(actor)}>Open actor</button>
-              <button type="button" className="btn-secondary px-3 py-1 text-sm" onClick={() => onOpenFull(actor, 'snapshots')}>Snapshots</button>
-              <button type="button" className="btn-secondary px-3 py-1 text-sm" onClick={() => onOpenFull(actor, 'logs')}>Logs</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor)}><Maximize2 className="h-3.5 w-3.5" />Open actor</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor, 'snapshots')}><Camera className="h-3.5 w-3.5" />Snapshots</button>
+              <button type="button" className={objectActionClass('open')} onClick={() => onOpenFull(actor, 'logs')}><ScrollText className="h-3.5 w-3.5" />Logs</button>
             </div>}
           />
         )}

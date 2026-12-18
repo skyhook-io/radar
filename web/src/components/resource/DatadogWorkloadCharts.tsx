@@ -112,7 +112,7 @@ export function DatadogWorkloadCharts({
   onRetry: () => void
 }) {
   return (
-    <section aria-label="Datadog workload totals">
+    <section className="@container/dd-charts" aria-label="Datadog workload totals">
       <h2 className="text-sm font-medium text-theme-text-primary">Datadog <span className="text-theme-text-tertiary">· Beta</span></h2>
       <p className="mb-3 text-xs text-theme-text-secondary">Workload totals across reporting containers, from workload creation</p>
       {loading && <p role="status" className="py-4 text-sm text-theme-text-secondary">Loading Datadog metrics…</p>}
@@ -123,14 +123,14 @@ export function DatadogWorkloadCharts({
         </div>
       )}
       {!error && !loading && charts && (
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 @[760px]/dd-charts:grid-cols-2">
           {datadogCategories.map((category) => {
             const panel = charts[category.key as keyof Panels]
             if (!panel) return null
             const { unit, series } = panel
             const throttling = category.key === 'throttling'
             return (
-              <section key={category.key} className={`min-w-0 rounded-lg border border-theme-border bg-theme-surface p-3${throttling ? ' lg:col-span-2' : ''}`}>
+              <section key={category.key} className={`min-w-0 rounded-lg border border-theme-border bg-theme-surface p-3${throttling ? ' @[760px]/dd-charts:col-span-2' : ''}`}>
                 <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-secondary">{category.label}</h3>
                   {series.length > 0 && <MetricsSummary series={series} unit={unit} currentColorClass={category.color} />}

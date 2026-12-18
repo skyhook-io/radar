@@ -218,6 +218,7 @@ func (m *Manager) detectSourcesLocked(ctx context.Context) (*SourcesResponse, er
 				Version: result.Version,
 				Native:  result.Native,
 				Message: result.Message,
+				DocsURL: result.DocsURL,
 			})
 		} else {
 			response.NotDetected = append(response.NotDetected, name)
@@ -434,6 +435,25 @@ func (m *Manager) generateRecommendation(info *ClusterInfo, detected []SourceSta
 		}
 	}
 
+	// Beyla installed but unusable: its detected entry says what to fix, and a
+	// card offering to install it again would contradict that. Only when Beyla
+	// itself was seen: a running Alloy also makes that entry, and most Alloy
+	// installs carry no Beyla.
+	beylaUnusable := false
+	if b, ok := m.sources["beyla"].(*BeylaSource); ok && b.Installed() {
+		for _, s := range detected {
+			if s.Name == "beyla" && s.Status == "not_found" {
+				beylaUnusable = true
+			}
+		}
+	}
+	beyla := func(lead string) *Recommendation {
+		if beylaUnusable {
+			return nil
+		}
+		return beylaRecommendation(lead)
+	}
+
 	switch info.CNI {
 	case "cilium":
 		// Hubble is installed but unusable, and the detected entry already says
@@ -462,16 +482,14 @@ func (m *Manager) generateRecommendation(info *ClusterInfo, detected []SourceSta
 		}
 
 	case "gke-native":
-		// GKE without Dataplane V2 - recommend Caretta for existing clusters
-		return &Recommendation{
-			Name:               "caretta",
-			Reason:             "Your GKE cluster uses standard networking. Caretta provides lightweight eBPF-based traffic visibility that works immediately.",
-			HelmChart:          carettaHelmChart(),
-			DocsURL:            "https://github.com/groundcover-com/caretta",
-			AlternativeName:    "Dataplane V2",
-			AlternativeReason:  "For new GKE clusters, Dataplane V2 provides native Cilium/Hubble integration with better performance and deeper visibility.",
-			AlternativeDocsURL: "https://cloud.google.com/kubernetes-engine/docs/how-to/dataplane-v2",
+		rec := beyla("GKE standard networking doesn't record traffic Radar can read.")
+		if rec == nil {
+			return nil
 		}
+		rec.AlternativeName = "Dataplane V2"
+		rec.AlternativeReason = "For new GKE clusters, Dataplane V2 provides native Cilium/Hubble integration with better performance and deeper visibility."
+		rec.AlternativeDocsURL = "https://cloud.google.com/kubernetes-engine/docs/how-to/dataplane-v2"
+		return rec
 
 	case "calico":
 		if calico, ok := m.sources["calico"].(*CalicoSource); ok && calico.NeedsWhisker() {
@@ -490,64 +508,55 @@ func (m *Manager) generateRecommendation(info *ClusterInfo, detected []SourceSta
 		if rec := m.calico.recommendation(info.Platform); rec != nil {
 			return rec
 		}
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility for Calico clusters.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("Radar reads Calico traffic only from Calico 3.30 or later, installed by the Tigera operator.")
 
 	case "canal":
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility for Canal clusters.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("Canal doesn't record traffic Radar can read.")
 
 	case "flannel":
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility that works with Flannel.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("Flannel doesn't record traffic Radar can read.")
 
 	case "vpc-cni":
-		// AWS EKS with VPC CNI
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility for EKS clusters with VPC CNI.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("The AWS VPC CNI doesn't record traffic Radar can read.")
 
 	case "azure-cni":
-		// Azure AKS
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility for AKS clusters.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
-
-	case "unknown":
-		// Unknown CNI - recommend Caretta as universal fallback
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility that works with any CNI.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("Azure CNI doesn't record traffic Radar can read.")
 
 	default:
-		// Fallback to Caretta for any unrecognized CNI
-		return &Recommendation{
-			Name:      "caretta",
-			Reason:    "Caretta provides lightweight eBPF-based traffic visibility that works with any CNI.",
-			HelmChart: carettaHelmChart(),
-			DocsURL:   "https://github.com/groundcover-com/caretta",
-		}
+		return beyla("Radar didn't find a network plugin it can read traffic from.")
+	}
+}
+
+const beylaDocsURL = "https://github.com/skyhook-io/radar/blob/main/docs/traffic-beyla.md"
+
+// beylaMapDocsURL is the docs section on the settings behind the warnings
+// shown over a Beyla map.
+const beylaMapDocsURL = beylaDocsURL + "#fix-warnings-on-the-map"
+
+// beylaRecommendation is the advice for clusters whose network plugin Radar
+// can't read. Beyla runs beside any plugin. The reason stays to two short
+// sentences; the docs page covers the Prometheus scrape and the other sources.
+// Beyla's network metrics are off by default, so the Helm values turn them on.
+func beylaRecommendation(lead string) *Recommendation {
+	return &Recommendation{
+		Name:   "beyla",
+		Reason: lead + " The simplest source to add is Grafana Beyla, which works with any network plugin.",
+		HelmChart: &HelmChartInfo{
+			Repo:      "grafana",
+			RepoURL:   "https://grafana.github.io/helm-charts",
+			ChartName: "beyla",
+			DefaultValues: map[string]any{
+				"env": map[string]any{
+					"OTEL_EBPF_METRICS_FEATURES": "application,network",
+				},
+				"config": map[string]any{
+					"data": map[string]any{
+						"network": map[string]any{"enable": true},
+					},
+				},
+			},
+		},
+		DocsURL: beylaDocsURL,
 	}
 }
 
@@ -823,20 +832,4 @@ func (m *Manager) SetContextName(name string) {
 	}
 
 	// Istio shares Prometheus via caretta, no additional context update needed
-}
-
-// carettaHelmChart returns the Helm chart info for Caretta
-func carettaHelmChart() *HelmChartInfo {
-	return &HelmChartInfo{
-		Repo:      "groundcover",
-		RepoURL:   "https://helm.groundcover.com/",
-		ChartName: "caretta",
-		DefaultValues: map[string]any{
-			"resources": map[string]any{
-				"limits": map[string]any{
-					"memory": "512Mi",
-				},
-			},
-		},
-	}
 }

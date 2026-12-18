@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
+import { SummaryDrawerContext } from './summary-drawer'
 import { clsx } from 'clsx'
 import { toneTextClass } from './status-tone'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
@@ -11,6 +12,15 @@ export interface FoldSummary {
 }
 
 export function SectionHeading({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
+  // In a drawer summary a heading takes the drawer's section title style.
+  if (useContext(SummaryDrawerContext)) {
+    return (
+      <div className="mb-2 mt-5 flex items-baseline gap-2 first:mt-0">
+        <h3 className="text-sm font-medium text-theme-text-secondary">{children}</h3>
+        {hint && <span className="text-xs text-theme-text-tertiary">{hint}</span>}
+      </div>
+    )
+  }
   return (
     <div className="mb-2 mt-5 flex items-baseline gap-2 first:mt-0">
       <h3 className="text-[11px] font-semibold uppercase tracking-wide text-theme-text-tertiary">{children}</h3>
@@ -42,6 +52,21 @@ export function FoldSection({
     if (attention) setOpen(true)
   }, [attention])
   const d = useDisclosure(open)
+  const inDrawer = useContext(SummaryDrawerContext)
+  if (inDrawer) {
+    return (
+      <div>
+        <button type="button" {...d.buttonProps} onClick={() => setOpen((v) => !v)} className="mb-2 flex w-full items-center gap-2 text-left transition-colors hover:text-theme-text-primary">
+          <CollapseChevron open={open} className="h-4 w-4 shrink-0" />
+          <span className="text-sm font-medium text-theme-text-secondary">{title}</span>
+          {!open && <span className={clsx('min-w-0 truncate text-xs', attention ? toneTextClass('degraded') : 'text-theme-text-tertiary')}>{summary}</span>}
+        </button>
+        <Collapse open={open} id={d.panelId}>
+          <div className="pl-6">{children}</div>
+        </Collapse>
+      </div>
+    )
+  }
   return (
     <div className="mt-5 first:mt-0">
       <h3>

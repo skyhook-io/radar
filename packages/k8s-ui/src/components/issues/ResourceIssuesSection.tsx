@@ -2,15 +2,18 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { kindToPluralWithGroup } from '../../utils/navigation'
 import { IssueRow, issueRowKey, useOpenIssueNotice, useVisibleIssues, type IssueRowSlotContext } from './IssuesView'
+import { ActiveChaosNotice } from './ActiveChaosNotice'
 import type { IssueExpansion, IssueTimelineLinks } from './IssueRecentChanges'
-import { compareIssues, subjectRef, type Issue, type IssueResourceRef, type IssueRowChange } from './types'
+import { compareIssues, subjectRef, type ClusterChaosContext, type Issue, type IssueResourceRef, type IssueRowChange } from './types'
 
 export function ResourceIssuesSection({
   issues,
+  activeChaos,
   onResourceClick,
   subjectResource,
   compact,
   renderDetailSection,
+  renderActions,
   heading = "Operational issues",
   onOpenIssueChange,
   expandedIssue,
@@ -20,7 +23,10 @@ export function ResourceIssuesSection({
 }: {
   compact?: boolean
   renderDetailSection?: (ctx: IssueRowSlotContext) => ReactNode
+  renderActions?: (ctx: IssueRowSlotContext) => ReactNode
   issues: Issue[] | undefined
+  /** Active or recent Chaos Mesh experiments targeting this resource (shown even when issues is empty). */
+  activeChaos?: ClusterChaosContext
   heading?: string
   /** When provided, related resources in a causal link become clickable. */
   onResourceClick?: (ref: IssueResourceRef) => void
@@ -45,35 +51,42 @@ export function ResourceIssuesSection({
   useOpenIssueNotice(sorted, openId, issueRowKey, onOpenIssueChange)
   const listRef = useVisibleIssues(sorted, onVisibleIssuesChange)
 
-  if (sorted.length === 0) return null
+  const hasChaos = Boolean(activeChaos?.experiments?.length)
+  if (sorted.length === 0 && !hasChaos) return null
 
   return (
     <section className="space-y-2">
-      <div className="flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-theme-text-secondary">
-        <AlertTriangle className="h-4 w-4 text-theme-text-tertiary" aria-hidden />
-        <span>{heading} ({sorted.length})</span>
-      </div>
-      <ol ref={listRef} className="flex flex-col gap-1.5">
-        {sorted.map((issue) => {
-          const key = issueRowKey(issue)
-          const open = openId === key
-          return (
-            <IssueRow
-              key={key}
-              issue={issue}
-              expandedIssue={open ? expandedIssue?.(issue) : undefined}
-              compact={compact}
-              renderDetailSection={renderDetailSection}
-              open={open}
-              onToggle={() => setOpenId((cur) => (cur === key ? null : key))}
-              onResourceClick={onResourceClick}
-              hideSubject={subjectResource ? sameResource(subjectRef(issue), subjectResource) : false}
-              rowChange={rowChanges?.get(key)}
-              timelineLinks={timelineLinks}
-            />
-          )
-        })}
-      </ol>
+      {hasChaos ? <ActiveChaosNotice chaos={activeChaos} onResourceClick={onResourceClick} variant="drawer" /> : null}
+      {sorted.length > 0 ? (
+        <>
+          <div className="flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-theme-text-secondary">
+            <AlertTriangle className="h-4 w-4 text-theme-text-tertiary" aria-hidden />
+            <span>{heading} ({sorted.length})</span>
+          </div>
+          <ol ref={listRef} className="flex flex-col gap-1.5">
+            {sorted.map((issue) => {
+              const key = issueRowKey(issue)
+              const open = openId === key
+              return (
+                <IssueRow
+                  key={key}
+                  issue={issue}
+                  expandedIssue={open ? expandedIssue?.(issue) : undefined}
+                  compact={compact}
+                  renderDetailSection={renderDetailSection}
+                  renderActions={renderActions}
+                  open={open}
+                  onToggle={() => setOpenId((cur) => (cur === key ? null : key))}
+                  onResourceClick={onResourceClick}
+                  hideSubject={subjectResource ? sameResource(subjectRef(issue), subjectResource) : false}
+                  rowChange={rowChanges?.get(key)}
+                  timelineLinks={timelineLinks}
+                />
+              )
+            })}
+          </ol>
+        </>
+      ) : null}
     </section>
   )
 }

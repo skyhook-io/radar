@@ -140,6 +140,36 @@
       "object": { "spec": { "suspend": true }, "status": {} }
     },
     {
+      "name": "job scheduling blocked is degraded",
+      "kind": "Job",
+      "level": "degraded",
+      "object": { "status": { "conditions": [{ "type": "SchedulingBlocked", "status": "True", "reason": "SchedulingDependencyNotFound" }] } }
+    },
+    {
+      "name": "job suspended with scheduling blocked stays neutral",
+      "kind": "Job",
+      "level": "neutral",
+      "object": { "spec": { "suspend": true }, "status": { "conditions": [{ "type": "SchedulingBlocked", "status": "True" }] } }
+    },
+    {
+      "name": "job finalizing FailureTarget ignores stale SchedulingBlocked",
+      "kind": "Job",
+      "level": "neutral",
+      "object": { "status": { "active": 1, "conditions": [{ "type": "FailureTarget", "status": "True" }, { "type": "SchedulingBlocked", "status": "True" }] } }
+    },
+    {
+      "name": "job finalizing SuccessCriteriaMet ignores stale SchedulingBlocked",
+      "kind": "Job",
+      "level": "neutral",
+      "object": { "status": { "active": 1, "conditions": [{ "type": "SuccessCriteriaMet", "status": "True" }, { "type": "SchedulingBlocked", "status": "True" }] } }
+    },
+    {
+      "name": "job deleting ignores stale SchedulingBlocked",
+      "kind": "Job",
+      "level": "neutral",
+      "object": { "metadata": { "deletionTimestamp": "2026-12-16T10:00:00Z" }, "status": { "active": 1, "conditions": [{ "type": "SchedulingBlocked", "status": "True" }] } }
+    },
+    {
       "name": "cronjob suspended is neutral",
       "kind": "CronJob",
       "level": "neutral",

@@ -78,8 +78,8 @@ NOTES.txt (the URL printed after install).
 {{- if .Values.audit -}}
 {{- $_ := set $settings "audit" .Values.audit -}}
 {{- end -}}
-{{- if .Values.helm.ociSources -}}
-{{- $_ := set $settings "helmOciSources" .Values.helm.ociSources -}}
+{{- with dig "ociSources" nil (.Values.helm | default dict) -}}
+{{- $_ := set $settings "helmOciSources" . -}}
 {{- end -}}
 {{- $settings | toPrettyJson -}}
 {{- end -}}
@@ -138,6 +138,14 @@ true
 {{- else -}}
 false
 {{- end -}}
+{{- end -}}
+
+{{/*
+Whether rbac.helm is on. Only the boolean true counts: a string "false" that
+skipped schema validation is truthy to Go templates and would grant writes.
+*/}}
+{{- define "radar.helmEnabled" -}}
+{{- and (kindIs "bool" .Values.rbac.helm) .Values.rbac.helm -}}
 {{- end -}}
 
 {{/*

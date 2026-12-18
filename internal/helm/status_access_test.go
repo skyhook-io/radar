@@ -162,6 +162,7 @@ func TestHealthDoesNotClaimHealthyOverWithheldWorkloads(t *testing.T) {
 		{"withheld Deployment", []OwnedResource{running, {Kind: "Deployment", APIVersion: "apps/v1", Name: "w", StatusUnread: readreason.UserPermissionCheckFailed}}, "unknown", "1/1 ready"},
 		{"withheld ConfigMap", []OwnedResource{running, {Kind: "ConfigMap", APIVersion: "v1", Name: "c", StatusUnread: readreason.UserForbidden}}, "healthy", "1/1 ready"},
 		{"readable failure", []OwnedResource{{Kind: "Pod", APIVersion: "v1", Name: "app", Status: "ImagePullBackOff", Issue: "ImagePullBackOff"}, {Kind: "Pod", APIVersion: "v1", Name: "w", StatusUnread: readreason.UserForbidden}}, "unhealthy", "0/1 ImagePullBackOff"},
+		{"DaemonSet matching no nodes", []OwnedResource{{Kind: "Deployment", APIVersion: "apps/v1", Name: "controller", Status: "Running", Ready: "2/2"}, {Kind: "DaemonSet", APIVersion: "apps/v1", Name: "node-windows", Status: "No matching nodes", Ready: "0/0"}}, "healthy", "2/2 ready"},
 		{"custom kind named Pod", []OwnedResource{running, {Kind: "Pod", APIVersion: "example.com/v1", Name: "lookalike"}}, "healthy", "1/1 ready"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

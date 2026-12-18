@@ -10,6 +10,8 @@ import { CertaintyGlyph, gapReasonText, VULN_SEVERITY_BAR, VULN_SEVERITY_TEXT, t
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '@skyhook-io/k8s-ui/utils/animation'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
+import { COLLECTION_CODES, REPORT_KIND, gapKinds, namesOnly } from './certainty'
+export { readsComplete, findingsCertainty } from './certainty'
 import type {
   ExposedWorkload,
   RiskyWorkload,
@@ -591,7 +593,7 @@ export function RiskBadge({ factors, workloads = [], own = false, className }: {
           onKeyDown={onPanelKey}
           style={{ position: 'fixed', left: anchor.left, top: anchor.top, width: POPOVER_WIDTH, ...overlayTransitionStyle(isOpen, 'menu') }}
           className={clsx(
-            'z-50 origin-top-left rounded-md border border-theme-border bg-theme-surface p-3 text-xs shadow-theme-lg focus:outline-none',
+            'z-50 origin-top-left rounded-md border border-theme-border bg-theme-raised p-3 text-xs shadow-theme-lg focus:outline-none',
             TRANSITION_MENU,
             isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-1 scale-[0.97]',
             !open && 'pointer-events-none',
@@ -736,27 +738,7 @@ export function distinctNamespaces(workloads: VulnerabilityWorkloadRef[]): numbe
 
 type KindName = { kind: string; group?: string }
 
-const REPORT_KIND = 'VulnerabilityReport'
-
-// What a gap left unread: the reports when it names no kind.
-function gapKinds(gap: VulnerabilityGap): KindName[] {
-  return gap.kinds?.names?.length ? gap.kinds.names : [{ kind: REPORT_KIND }]
-}
-
 const kindWords = (kinds: KindName[]) => kinds.map((k) => (k.kind === REPORT_KIND ? 'reports' : `${k.kind}s`)).join(', ')
-
-// Codes for a kind Radar doesn't hold, rather than one the caller may not read.
-const COLLECTION_CODES = new Set(['radar_kind_not_collected', 'radar_namespace_not_collected', 'kind_sync_pending', 'kind_sync_timed_out'])
-
-/**
- * A gap that leaves the finding counts exact: where Radar doesn't hold
- * ReplicaSets, a Deployment's containers are named, and counted, by their
- * ReplicaSets, but their findings are read. A ReplicaSet the caller may not
- * read is withheld.
- */
-function namesOnly(gap: VulnerabilityGap): boolean {
-  return COLLECTION_CODES.has(gap.code) && gapKinds(gap).every((k) => k.kind === 'ReplicaSet')
-}
 
 /**
  * How many CVEs an upgrade clears at one severity, right-aligned for a
@@ -773,11 +755,6 @@ export const OTHER_BUILD_TIP = "These Pods pulled the tag before it moved. Trivy
 /** Whether a Deployment may count once per ReplicaSet in the workload totals. */
 export function workloadsByReplicaSet(coverage: VulnerabilitiesResponse['coverage']): boolean {
   return coverage.gaps.some(namesOnly)
-}
-
-/** Whether what Radar read covers the scope: unlisted rows don't count. */
-export function readsComplete(coverage: VulnerabilitiesResponse['coverage']): boolean {
-  return !coverage.truncated && coverage.gaps.every(namesOnly)
 }
 
 function gapWhere(gap: VulnerabilityGap): string {
@@ -841,18 +818,6 @@ export function gapSentence(gaps: VulnerabilityGap[], { counts = true } = {}): s
   const parts = [...new Set(gaps.map(gapPart))]
   if (counts && !gaps.every(namesOnly)) parts.push('Counts cover the rest.')
   return parts.join(' ')
-}
-
-/**
- * How exactly the finding totals are known. A running image without a
- * report, or reports the caller can't read, make the totals lower bounds;
- * with nothing scanned they are unknown, never zero. Rows the response
- * doesn't list don't: the totals are counted before rows are capped.
- */
-export function findingsCertainty(data: Pick<VulnerabilitiesResponse, 'summary' | 'coverage'>): 'exact' | 'lower_bound' | 'unknown' {
-  const partial = data.summary.imagesUnscanned > 0 || !readsComplete(data.coverage)
-  if (data.summary.imagesScanned === 0 && partial) return 'unknown'
-  return partial ? 'lower_bound' : 'exact'
 }
 
 /** A finding total under its certainty: "—" when unknown, "≥ n" when a bound. */

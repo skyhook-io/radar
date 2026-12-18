@@ -222,7 +222,7 @@ func (s *Server) serveJava4Shell(w http.ResponseWriter, r *http.Request, stream 
 			}
 		}
 	}
-	result, err := images.DefaultRuntimeInventory(k8s.IsInCluster()).ScanJava4Shell(scanCtx, pods, func(ctx context.Context, pod *corev1.Pod) resourceid.Ref {
+	result, err := images.DefaultRuntimeInventory(k8s.RunsAsServer()).ScanJava4Shell(scanCtx, pods, func(ctx context.Context, pod *corev1.Pod) resourceid.Ref {
 		if workload != nil {
 			return *workload
 		}

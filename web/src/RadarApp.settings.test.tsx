@@ -18,12 +18,44 @@ it('opens the requested Settings pane from an embedded view', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ file: {}, effective: {}, configManagement: 'cloud' })))
   try {
     await act(async () => root.render(<RadarApp router="memory" navSlots={{ embedded: true }} queryClient={client} />))
-    for (const [section, label] of [['prometheus', 'Metrics'], ['argocd', 'Argo CD'], ['ai', 'AI investigations']]) {
+    for (const [section, label] of [['prometheus', 'Metrics'], ['cost', 'Cost'], ['argocd', 'Argo CD'], ['ai', 'AI investigations']]) {
       await act(async () => {
         window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section } }))
       })
-      expect([...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map((tab) => tab.textContent)).toContain(label)
+      await vi.waitFor(() => {
+        expect([...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map((tab) => tab.textContent)).toContain(label)
+      }, { timeout: 5000 })
     }
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+    onlineManager.setOnline(wasOnline)
+    vi.unstubAllGlobals()
+  }
+})
+
+it('falls back to Overview on radar:open-settings for cost when cost is disabled', async () => {
+  const client = new QueryClient()
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const wasOnline = onlineManager.isOnline()
+  onlineManager.setOnline(false)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ file: {}, effective: {}, management: 'operator' })))
+  try {
+    await act(async () =>
+      root.render(<RadarApp router="memory" navSlots={{ embedded: true, disabledFeatures: ['cost'] }} queryClient={client} />),
+    )
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section: 'cost' } }))
+    })
+    await vi.waitFor(() => {
+      const selected = [...document.querySelectorAll('[role="dialog"] [role="tab"][aria-selected="true"]')].map((tab) => tab.textContent?.trim())
+      expect(selected).toContain('Overview')
+    }, { timeout: 5000 })
+    const tabs = [...document.querySelectorAll('[role="dialog"] [role="tab"]')].map((tab) => tab.textContent?.trim())
+    expect(tabs).not.toContain('Cost')
   } finally {
     act(() => root.unmount())
     client.clear()

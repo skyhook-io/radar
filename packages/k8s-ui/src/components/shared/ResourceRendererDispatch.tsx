@@ -344,7 +344,7 @@ import {
   isComposite,
   isClaim,
 } from '../resources/resource-utils-crossplane'
-import type { SelectedResource, Relationships, ResourceRef, SecretCertificateInfo, CertificateSigningRequestDetails, ResolvedEnvFrom, TimelineEvent, HPADiagnosis, WorkloadPodInfo } from '../../types'
+import type { SelectedResource, Relationships, ResourceRef, SecretCertificateInfo, CertificateSigningRequestDetails, SecretValuesWithheld, ResolvedEnvFrom, TimelineEvent, HPADiagnosis, WorkloadPodInfo } from '../../types'
 import type { CopyHandler } from '../ui/drawer-components'
 import { AlertBanner } from '../ui/drawer-components'
 import { replicaScalers } from '../../utils/replica-scalers'
@@ -383,9 +383,22 @@ export interface RendererOverrides {
     onOpenLogs?: (podName: string, containerName: string) => void
     resolvedEnvFrom?: ResolvedEnvFrom
     expanded?: boolean
+    view?: 'overview' | 'config'
+    relationships?: Relationships
+    trackedBy?: string
+    events?: TimelineEvent[]
+    eventsLoading?: boolean
+    eventsError?: Error | null
+    leadContent?: React.ReactNode
+    introContent?: React.ReactNode
+    onSwitchToConfig?: () => void
+    onSwitchToMetrics?: () => void
+    onSwitchToTimeline?: () => void
+    onSwitchToLogs?: () => void
+    extraFooter?: React.ReactNode
   }>
   NodeRenderer?: React.ComponentType<{
-    data: any; relationships?: Relationships
+    data: any; relationships?: Relationships; expanded?: boolean
   }>
   LonghornVolumeRenderer?: React.ComponentType<{ data: any }>
   KarpenterNodePoolRenderer?: React.ComponentType<{
@@ -684,6 +697,7 @@ interface ResourceRendererDispatchProps {
   trackedBy?: string
   certificateInfo?: SecretCertificateInfo
   certificateSigningRequest?: CertificateSigningRequestDetails
+  secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -725,6 +739,14 @@ interface ResourceRendererDispatchProps {
   updatesError?: Error | null
   /** Render prop for Prometheus metrics charts — injected by the platform wrapper */
   renderMetrics?: (props: { kind: string; namespace: string; name: string }) => React.ReactNode
+  /** Fullscreen Pod cockpit view & tab navigation callbacks */
+  podView?: 'overview' | 'config'
+  podLeadContent?: React.ReactNode
+  podIntroContent?: React.ReactNode
+  onSwitchToConfig?: () => void
+  onSwitchToMetrics?: () => void
+  onSwitchToTimeline?: () => void
+  onSwitchToLogs?: () => void
 }
 
 export function ResourceRendererDispatch({
@@ -736,6 +758,7 @@ export function ResourceRendererDispatch({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -757,6 +780,13 @@ export function ResourceRendererDispatch({
   eventsError,
   updatesError,
   renderMetrics,
+  podView,
+  podLeadContent,
+  podIntroContent,
+  onSwitchToConfig,
+  onSwitchToMetrics,
+  onSwitchToTimeline,
+  onSwitchToLogs,
   resolvedEnvFrom,
   rendererOverrides,
 }: ResourceRendererDispatchProps) {
@@ -1019,19 +1049,75 @@ export function ResourceRendererDispatch({
     (kind === 'jobs' && !nonCoreJobFallthrough) ||
     (kind === 'rollouts' && isArgoRolloutResource(data))
 
+  const isCardNativeRenderer =
+    (kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1') ||
+    ((kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues') && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io'))
+  const useFullscreenCards = !!renderSidebar
+
+  // On fullscreen Pod pages, PodComp owns the 1->2->3 column Overview cockpit
+  // and dedicated Config tab directly (no generic right-rail sidebar wrapper).
+  if (kind === 'pods' && expanded && renderSidebar) {
+    return (
+      <PodComp
+        data={data}
+        expanded
+        view={podView ?? 'overview'}
+        onCopy={onCopy}
+        copied={copied}
+        onNavigate={onNavigate}
+        onOpenLogs={onOpenLogs}
+        resolvedEnvFrom={resolvedEnvFrom}
+        relationships={sidebarRelationships}
+        trackedBy={trackedBy}
+        events={events}
+        eventsLoading={eventsLoading}
+        eventsError={eventsError}
+        leadContent={podLeadContent}
+        introContent={podIntroContent}
+        onSwitchToConfig={onSwitchToConfig}
+        onSwitchToMetrics={onSwitchToMetrics}
+        onSwitchToTimeline={onSwitchToTimeline}
+        onSwitchToLogs={onSwitchToLogs}
+        extraFooter={mainFooter}
+      />
+    )
+  }
+
   const sidebarContent = showCommonSections && (
-    <>
-      <RelatedResourcesSection relationships={sidebarRelationships} onNavigate={onNavigate} kind={kind} trackedBy={trackedBy} />
-      {kind !== 'events' && <EventsSection fullscreen={!!renderSidebar} events={events || []} updates={updates || []} isLoading={eventsLoading ?? false} eventsError={eventsError ?? null} updatesError={updatesError ?? null} hint={eventsHint} />}
-      <LabelsSection data={data} />
-      <AnnotationsSection data={data} />
-      <MetadataSection data={data} onNavigate={onNavigate} />
-    </>
+    useFullscreenCards ? (
+      <>
+        <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [&>div]:border-0 [&>div]:pb-0 empty:hidden">
+          <RelatedResourcesSection relationships={sidebarRelationships} onNavigate={onNavigate} kind={kind} trackedBy={trackedBy} />
+        </div>
+        {kind !== 'events' && (
+          <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm [&>div]:border-0 [&>div]:pb-0">
+            <EventsSection fullscreen={!!renderSidebar} events={events || []} updates={updates || []} isLoading={eventsLoading ?? false} eventsError={eventsError ?? null} updatesError={updatesError ?? null} hint={eventsHint} />
+          </div>
+        )}
+        <div className="min-w-0 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm space-y-3 empty:hidden">
+          <LabelsSection data={data} />
+          <AnnotationsSection data={data} />
+          <MetadataSection data={data} onNavigate={onNavigate} />
+        </div>
+      </>
+    ) : (
+      <>
+        <RelatedResourcesSection relationships={sidebarRelationships} onNavigate={onNavigate} kind={kind} trackedBy={trackedBy} />
+        {kind !== 'events' && <EventsSection fullscreen={!!renderSidebar} events={events || []} updates={updates || []} isLoading={eventsLoading ?? false} eventsError={eventsError ?? null} updatesError={updatesError ?? null} hint={eventsHint} />}
+        <LabelsSection data={data} />
+        <AnnotationsSection data={data} />
+        <MetadataSection data={data} onNavigate={onNavigate} />
+      </>
+    )
   )
 
   return (
-    <div className={renderSidebar ? 'lg:flex' : ''}>
-      <div className={clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')}>
+    <div className={useFullscreenCards ? 'w-full @[960px]/fs-overview:flex @[960px]/fs-overview:items-start @[960px]/fs-overview:gap-4 p-4' : renderSidebar ? 'lg:flex' : ''}>
+      <div className={clsx(
+        useFullscreenCards
+          ? clsx('min-w-0 space-y-4 @[960px]/fs-overview:flex-1', !isCardNativeRenderer && 'rounded-xl border border-theme-border bg-theme-surface p-5 shadow-theme-sm')
+          : clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')
+      )}>
         {/* Kind-specific content - delegates to modular renderers */}
         {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
         {['deployments', 'statefulsets', 'daemonsets'].includes(kind) && (
@@ -1051,7 +1137,7 @@ export function ResourceRendererDispatch({
         {kind === 'endpointslices' && <EndpointSliceRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ingresses' && (isApiGroup(data?.apiVersion, 'networking.k8s.io') || isApiGroup(data?.apiVersion, 'extensions')) && <IngressRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'configmaps' && <ConfigMapRenderer data={data} relationships={relationships} onNavigate={onNavigate} />}
-        {kind === 'secrets' && <SecretRenderer data={data} relationships={relationships} onNavigate={onNavigate} certificateInfo={certificateInfo} resourceData={data} onSaveSecretValue={onSaveSecretValue} isSaving={isSavingSecret} />}
+        {kind === 'secrets' && <SecretRenderer data={data} relationships={relationships} onNavigate={onNavigate} certificateInfo={certificateInfo} valuesWithheld={secretValuesWithheld} resourceData={data} onSaveSecretValue={onSaveSecretValue} isSaving={isSavingSecret} />}
         {kind === 'jobs' && !nonCoreJobFallthrough && <JobComp data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1' && <RayJobComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1' && <RayClusterComp data={data} onNavigate={onNavigate} />}
@@ -1065,7 +1151,7 @@ export function ResourceRendererDispatch({
         {kind === 'cronjobs' && <CronJobRenderer data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'cronworkflows' && <CronWorkflowRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'hpas' || kind === 'horizontalpodautoscalers') && <HPAComp data={data} onNavigate={onNavigate} hpaDiagnosis={hpaDiagnosis} />}
-        {kind === 'nodes' && groupGatedMatched && <NodeComp data={data} relationships={relationships} />}
+        {kind === 'nodes' && groupGatedMatched && <NodeComp data={data} relationships={relationships} expanded={expanded} />}
         {kind === 'volumes' && groupGatedMatched && <LonghornVolumeComp data={data} />}
         {kind === 'persistentvolumeclaims' && <PVCComp data={data} onNavigate={onNavigate} />}
         {kind === 'rollouts' && isArgoRolloutResource(data) && <RolloutComp data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}

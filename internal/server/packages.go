@@ -255,6 +255,11 @@ func ListPackages(ctx context.Context, p ListPackagesParams) (PackagesResponse, 
 			log.Printf("[packages] computed with %d source errors: %+v", len(sourceErrs), sourceErrs)
 		}
 		packagesCacheMu.Lock()
+		for k, e := range packagesCache {
+			if generatedAt.Sub(e.at) >= packagesCacheTTL {
+				delete(packagesCache, k)
+			}
+		}
 		if len(packagesCache) >= packagesCacheMaxEntries {
 			evictOldestPackagesCacheEntry()
 		}

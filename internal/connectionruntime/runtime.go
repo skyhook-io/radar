@@ -41,6 +41,9 @@ func New(resolver *connections.Resolver, startup Settings) *Runtime {
 	r := &Runtime{Resolver: resolver, launchBinding: launch.ContextBinding(), scopeConfigured: startup.Scope.SingleCluster || len(startup.Scope.ClusterLabels) != 0}
 	r.SubstrateStore = substrate.NewStore(config.Path())
 	r.SubstrateInstallation = substrate.InstallationFromEnv()
+	if !k8s.MayDialServiceAddresses() {
+		r.SubstrateInstallation = r.SubstrateInstallation.ForRemoteCluster()
+	}
 	if err := r.SubstrateInstallation.Err; err != nil {
 		log.Printf("[substrate] Invalid installation settings: %v", err)
 	}

@@ -830,99 +830,95 @@ func FetchResource(cache *ResourceCache, kind, namespace, name string) (runtime.
 	}
 }
 
-// SetTypeMeta sets the APIVersion and Kind fields on typed resources.
-// Kubernetes informers don't populate these fields, but users expect to see them.
-func SetTypeMeta(resource any) {
-	switch r := resource.(type) {
-	case *corev1.Pod:
-		r.APIVersion = "v1"
-		r.Kind = "Pod"
-	case *corev1.Service:
-		r.APIVersion = "v1"
-		r.Kind = "Service"
-	case *corev1.Node:
-		r.APIVersion = "v1"
-		r.Kind = "Node"
-	case *corev1.Namespace:
-		r.APIVersion = "v1"
-		r.Kind = "Namespace"
-	case *corev1.Event:
-		r.APIVersion = "v1"
-		r.Kind = "Event"
-	case *corev1.ConfigMap:
-		r.APIVersion = "v1"
-		r.Kind = "ConfigMap"
-	case *corev1.Secret:
-		r.APIVersion = "v1"
-		r.Kind = "Secret"
-	case *corev1.PersistentVolumeClaim:
-		r.APIVersion = "v1"
-		r.Kind = "PersistentVolumeClaim"
-	case *appsv1.Deployment:
-		r.APIVersion = "apps/v1"
-		r.Kind = "Deployment"
-	case *appsv1.DaemonSet:
-		r.APIVersion = "apps/v1"
-		r.Kind = "DaemonSet"
-	case *appsv1.StatefulSet:
-		r.APIVersion = "apps/v1"
-		r.Kind = "StatefulSet"
-	case *appsv1.ReplicaSet:
-		r.APIVersion = "apps/v1"
-		r.Kind = "ReplicaSet"
-	case *networkingv1.Ingress:
-		r.APIVersion = "networking.k8s.io/v1"
-		r.Kind = "Ingress"
-	case *batchv1.Job:
-		r.APIVersion = "batch/v1"
-		r.Kind = "Job"
-	case *batchv1.CronJob:
-		r.APIVersion = "batch/v1"
-		r.Kind = "CronJob"
-	case *autoscalingv2.HorizontalPodAutoscaler:
-		r.APIVersion = "autoscaling/v2"
-		r.Kind = "HorizontalPodAutoscaler"
-	case *corev1.PersistentVolume:
-		r.APIVersion = "v1"
-		r.Kind = "PersistentVolume"
-	case *storagev1.StorageClass:
-		r.APIVersion = "storage.k8s.io/v1"
-		r.Kind = "StorageClass"
-	case *policyv1.PodDisruptionBudget:
-		r.APIVersion = "policy/v1"
-		r.Kind = "PodDisruptionBudget"
-	case *networkingv1.NetworkPolicy:
-		r.APIVersion = "networking.k8s.io/v1"
-		r.Kind = "NetworkPolicy"
-	case *networkingv1.IngressClass:
-		r.APIVersion = "networking.k8s.io/v1"
-		r.Kind = "IngressClass"
-	case *corev1.ServiceAccount:
-		r.APIVersion = "v1"
-		r.Kind = "ServiceAccount"
-	case *corev1.LimitRange:
-		r.APIVersion = "v1"
-		r.Kind = "LimitRange"
-	case *corev1.ResourceQuota:
-		r.APIVersion = "v1"
-		r.Kind = "ResourceQuota"
-	case *rbacv1.Role:
-		r.APIVersion = "rbac.authorization.k8s.io/v1"
-		r.Kind = "Role"
-	case *rbacv1.ClusterRole:
-		r.APIVersion = "rbac.authorization.k8s.io/v1"
-		r.Kind = "ClusterRole"
-	case *rbacv1.RoleBinding:
-		r.APIVersion = "rbac.authorization.k8s.io/v1"
-		r.Kind = "RoleBinding"
-	case *rbacv1.ClusterRoleBinding:
-		r.APIVersion = "rbac.authorization.k8s.io/v1"
-		r.Kind = "ClusterRoleBinding"
+// WithTypeMeta returns resource with APIVersion and Kind set, which informers
+// leave empty. A typed object is returned as a shallow copy, because the
+// original may be a cached object, which must never be modified; other values
+// are returned unchanged.
+func WithTypeMeta[T any](resource T) T {
+	if out, ok := withTypeMeta(any(resource)).(T); ok {
+		return out
 	}
+	return resource
 }
 
-// ServableSecrets returns cached Secrets as they may be served: Helm release
-// Secrets without values (see k8score.WithoutHelmReleaseValues).
+func withTypeMeta(resource any) any {
+	switch r := resource.(type) {
+	case *corev1.Pod:
+		return copyWithTypeMeta(r, "v1", "Pod")
+	case *corev1.Service:
+		return copyWithTypeMeta(r, "v1", "Service")
+	case *corev1.Node:
+		return copyWithTypeMeta(r, "v1", "Node")
+	case *corev1.Namespace:
+		return copyWithTypeMeta(r, "v1", "Namespace")
+	case *corev1.Event:
+		return copyWithTypeMeta(r, "v1", "Event")
+	case *corev1.ConfigMap:
+		return copyWithTypeMeta(r, "v1", "ConfigMap")
+	case *corev1.Secret:
+		return copyWithTypeMeta(r, "v1", "Secret")
+	case *corev1.PersistentVolumeClaim:
+		return copyWithTypeMeta(r, "v1", "PersistentVolumeClaim")
+	case *appsv1.Deployment:
+		return copyWithTypeMeta(r, "apps/v1", "Deployment")
+	case *appsv1.DaemonSet:
+		return copyWithTypeMeta(r, "apps/v1", "DaemonSet")
+	case *appsv1.StatefulSet:
+		return copyWithTypeMeta(r, "apps/v1", "StatefulSet")
+	case *appsv1.ReplicaSet:
+		return copyWithTypeMeta(r, "apps/v1", "ReplicaSet")
+	case *networkingv1.Ingress:
+		return copyWithTypeMeta(r, "networking.k8s.io/v1", "Ingress")
+	case *batchv1.Job:
+		return copyWithTypeMeta(r, "batch/v1", "Job")
+	case *batchv1.CronJob:
+		return copyWithTypeMeta(r, "batch/v1", "CronJob")
+	case *autoscalingv2.HorizontalPodAutoscaler:
+		return copyWithTypeMeta(r, "autoscaling/v2", "HorizontalPodAutoscaler")
+	case *corev1.PersistentVolume:
+		return copyWithTypeMeta(r, "v1", "PersistentVolume")
+	case *storagev1.StorageClass:
+		return copyWithTypeMeta(r, "storage.k8s.io/v1", "StorageClass")
+	case *policyv1.PodDisruptionBudget:
+		return copyWithTypeMeta(r, "policy/v1", "PodDisruptionBudget")
+	case *networkingv1.NetworkPolicy:
+		return copyWithTypeMeta(r, "networking.k8s.io/v1", "NetworkPolicy")
+	case *networkingv1.IngressClass:
+		return copyWithTypeMeta(r, "networking.k8s.io/v1", "IngressClass")
+	case *corev1.ServiceAccount:
+		return copyWithTypeMeta(r, "v1", "ServiceAccount")
+	case *corev1.LimitRange:
+		return copyWithTypeMeta(r, "v1", "LimitRange")
+	case *corev1.ResourceQuota:
+		return copyWithTypeMeta(r, "v1", "ResourceQuota")
+	case *rbacv1.Role:
+		return copyWithTypeMeta(r, "rbac.authorization.k8s.io/v1", "Role")
+	case *rbacv1.ClusterRole:
+		return copyWithTypeMeta(r, "rbac.authorization.k8s.io/v1", "ClusterRole")
+	case *rbacv1.RoleBinding:
+		return copyWithTypeMeta(r, "rbac.authorization.k8s.io/v1", "RoleBinding")
+	case *rbacv1.ClusterRoleBinding:
+		return copyWithTypeMeta(r, "rbac.authorization.k8s.io/v1", "ClusterRoleBinding")
+	}
+	return resource
+}
+
+type typedObject[T any] interface {
+	*T
+	GetObjectKind() schema.ObjectKind
+}
+
+func copyWithTypeMeta[T any, P typedObject[T]](r P, apiVersion, kind string) P {
+	if r == nil {
+		return r
+	}
+	c := *(*T)(r)
+	P(&c).GetObjectKind().SetGroupVersionKind(schema.FromAPIVersionAndKind(apiVersion, kind))
+	return &c
+}
+
+// ServableSecrets returns cached Secrets as they may be served: Secrets with
+// digested cache values have those values blanked (see k8score.WithoutHelmReleaseValues).
 func ServableSecrets(items []*corev1.Secret) []*corev1.Secret {
 	out := make([]*corev1.Secret, len(items))
 	for i, item := range items {

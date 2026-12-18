@@ -207,7 +207,7 @@ function PollCard({ show,
       aria-describedby="oss-poll-card-body"
       inert={!show || undefined}
       className={clsx(
-        'fixed bottom-4 right-4 z-40 w-[21rem] max-w-[calc(100vw-2rem)] rounded-xl border border-theme-border bg-theme-surface shadow-theme-lg overflow-hidden origin-bottom-right',
+        'fixed bottom-4 right-4 z-40 w-[21rem] max-w-[calc(100vw-2rem)] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg overflow-hidden origin-bottom-right',
         TRANSITION_MENU,
         isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1 scale-[0.97]',
         !show && 'pointer-events-none',
@@ -500,7 +500,7 @@ function PollDialog({
                 }}
                 aria-describedby="oss-poll-email-help"
                 aria-invalid={emailMissing || undefined}
-                className="mt-1.5 w-full rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
+                className="mt-1.5 w-full rounded-md border border-theme-border bg-theme-field px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
               />
               <p id="oss-poll-email-help" className="mt-1.5 text-xs text-theme-text-secondary">
                 {POLL_COPY.emailHelp}
@@ -731,7 +731,7 @@ function QuestionView({
             rows={question.kind === 'text' ? 4 : 2}
             placeholder={question.textPlaceholder}
             onChange={(e) => onChange({ text: e.target.value })}
-            className="w-full resize-y rounded-md border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
+            className="w-full resize-y rounded-md border border-theme-border bg-theme-field px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-2 focus:ring-accent/40"
           />
         </div>
       )}

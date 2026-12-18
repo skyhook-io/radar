@@ -28,6 +28,7 @@ import type {
   SubstrateWorkerRow,
 } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
+import { WorkspaceHeader } from '../workspace/WorkspaceHeader'
 import { CopyButton } from '../diagnose/AgentSetupNotice'
 import { usePrometheusStatus } from '../../api/client'
 import { BreakText, Notice, RefreshFailedNotice, ScreenEmptyState } from '../workspace/layout'
@@ -73,18 +74,16 @@ export function ActorStateBadge({ state, impact, updateTime, wrap = false }: { s
 export function SubstrateHeader({ title, intro, children }: { title: string; intro?: ReactNode; children?: ReactNode }) {
   const navigate = useWorkspaceNavigate()
   return (
-    <div className="px-5 pt-4 xl:px-7">
-      <div className="flex flex-wrap items-center gap-x-2">
-        <nav aria-label="Location" className="flex items-center gap-1.5 text-sm text-theme-text-tertiary">
-          <Bot className="h-3.5 w-3.5" />
-          {title === 'Overview' ? 'Agent Substrate' : <button type="button" onClick={() => navigate(SUBSTRATE_PATH)} className="hover:text-theme-text-primary hover:underline">Agent Substrate</button>}
-          <span>/</span>
-        </nav>
-        <h1 className="text-lg font-semibold text-theme-text-primary">{title}</h1>
-      </div>
+    <WorkspaceHeader
+      page="substrate"
+      icon={Bot}
+      workspace="Agent Substrate"
+      onWorkspace={title === 'Overview' ? undefined : () => navigate(SUBSTRATE_PATH)}
+      title={title}
+    >
       {intro && <p className="mt-0.5 text-sm text-theme-text-secondary">{intro}</p>}
       {children && <div className="mt-2.5 flex flex-wrap items-center gap-2">{children}</div>}
-    </div>
+    </WorkspaceHeader>
   )
 }
 

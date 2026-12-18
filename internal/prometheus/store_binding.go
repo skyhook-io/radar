@@ -57,6 +57,20 @@ func (c *Client) bindStore(ctx context.Context) (boundStore, error) {
 	return boundStore{store: store, conn: conn}, nil
 }
 
+// bindGPUFleetStore is bindStore on a handle that uses the GPU fleet's HTTP
+// client.
+func (c *Client) bindGPUFleetStore(ctx context.Context) (boundStore, error) {
+	if _, _, err := c.EnsureConnected(ctx); err != nil {
+		return boundStore{err: err}, err
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.baseURL == "" {
+		return boundStore{conn: c.snapshotLocked()}, nil
+	}
+	return boundStore{store: c.newConnectedPromClientLocked(c.gpuFleetHTTPClient), conn: c.snapshotLocked()}, nil
+}
+
 func (b boundStore) Query(ctx context.Context, query string) (*prom.QueryResult, error) {
 	if b.err != nil {
 		return nil, b.err
@@ -67,6 +81,16 @@ func (b boundStore) Query(ctx context.Context, query string) (*prom.QueryResult,
 	return b.store.Query(ctx, query)
 }
 
+func (b boundStore) QueryAtPost(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	if b.store == nil {
+		return nil, errConnectionReset
+	}
+	return b.store.QueryAtPost(ctx, query, at)
+}
+
 func (b boundStore) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
 	if b.err != nil {
 		return nil, b.err
@@ -75,4 +99,14 @@ func (b boundStore) QueryRange(ctx context.Context, query string, start, end tim
 		return nil, errConnectionReset
 	}
 	return b.store.QueryRange(ctx, query, start, end, step)
+}
+
+func (b boundStore) QueryRangePost(ctx context.Context, query string, start, end time.Time, step time.Duration) (*prom.QueryResult, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	if b.store == nil {
+		return nil, errConnectionReset
+	}
+	return b.store.QueryWorkloadRange(ctx, query, start, end, step)
 }

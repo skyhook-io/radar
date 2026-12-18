@@ -66,6 +66,39 @@ describe('AreaChart annotations', () => {
     })
     expect(html).toContain('ConfigMap a-very-long-confi…')
   })
+
+  it('renders restart annotations as subtle amber lines without pill labels or row collisions', () => {
+    const toX = (ts: number) => 84 + ((ts - t0) / 1800) * 876
+    const mixed: ChartAnnotation[] = [
+      { timestamp: t0 + 600, label: '×2 · 09:06–09:07', kind: 'restart' },
+      { timestamp: t0 + 605, label: 'ConfigMap api-config', kind: 'change' },
+    ]
+    const placed = layoutAnnotations(mixed, toX, { minTs: t0, maxTs: t0 + 1800 }, { left: 84, right: 960 })
+    expect(placed[0].labelHidden).toBe(true)
+    expect(placed[0].row).toBe(-1)
+    expect(placed[1].labelHidden).toBe(false)
+    expect(placed[1].row).toBe(0)
+
+    const html = render({ series: base, annotations: mixed })
+    expect(html.match(/data-chart-annotation="restart"/g)).toHaveLength(1)
+    expect(html).toContain('stroke="#f59e0b"')
+    expect(html).not.toContain('×2 · 09:06–09:07')
+    expect(html).toContain('ConfigMap api-config')
+
+    // Brief left/right-edge clock skew (<= 15s) between parallel queries clamps to plot bounds
+    // instead of dropping edge restarts; larger offsets stay excluded.
+    const skewed: ChartAnnotation[] = [
+      { timestamp: t0 - 10, label: '×1 · left', kind: 'restart' },
+      { timestamp: t0 - 30, label: 'too early', kind: 'restart' },
+      { timestamp: t0 + 1805, label: '×1 · right', kind: 'restart' },
+      { timestamp: t0 + 1860, label: 'too far', kind: 'restart' },
+      { timestamp: t0 + 1805, label: 'change outside', kind: 'change' },
+    ]
+    const placedSkew = layoutAnnotations(skewed, toX, { minTs: t0, maxTs: t0 + 1800 }, { left: 84, right: 960 })
+    expect(placedSkew).toHaveLength(2)
+    expect(placedSkew[0].x).toBe(84)
+    expect(placedSkew[1].x).toBe(960)
+  })
 })
 
 describe('AreaChart domain and axes', () => {

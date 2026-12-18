@@ -56,6 +56,17 @@ export function isRateBasedSource(source: string | undefined): boolean {
   return source === 'istio' || source === 'beyla'
 }
 
+/** Sources that never record HTTP or DNS: they see connections only. Hubble is
+ *  not one of them, because it records HTTP whenever an L7 policy asks for it. */
+export function sourceNeverRecordsL7(source: string | undefined): boolean {
+  return source === 'calico' || source === 'caretta'
+}
+
+/** Whether any edge carries HTTP, gRPC or DNS detail. */
+export function flowsHaveL7(flows: AggregatedFlow[] | undefined): boolean {
+  return flows?.some(f => f.l7Protocol || f.topHTTPPaths || f.topDNSQueries) ?? false
+}
+
 /**
  * Does this source report a per-edge count or rate at all? Caretta reports only the
  * bytes moved in the window, so its edges carry a zero count that must be neither

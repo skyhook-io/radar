@@ -1,6 +1,7 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
@@ -91,7 +92,7 @@ import {
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { combinedListStatus, lowerBound } from '../../api/resourceLists'
+import { combinedListStatus, lowerBound, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
@@ -101,6 +102,7 @@ import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
 
 const GITOPS_HEALTH_DOCS_URL = 'https://radarhq.io/docs/features/gitops#per-resource-health'
 import type { GitOpsHistoryItem } from '@skyhook-io/k8s-ui'
+import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
 
 
 type ArgoSyncDialogTarget =
@@ -146,7 +148,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 }
 
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
@@ -254,7 +256,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
       const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
-      return { coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered), rows: [
+      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered)
+      return { coverageStatus, // With namespaces picked, the user's pick narrowed the rows, not their access.
+      userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage), rows: [
         ...applications.map((r) => normalizeArgoApplication(r)),
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
@@ -308,6 +312,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching) return
     if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
+    // Radar read every namespace this person can see, so empty is the answer.
+    if (rowsQuery.data?.userAccess) { setColdRetrying(false); return }
     if (coldRetriesRef.current >= 4) { setColdRetrying(false); return }
     setColdRetrying(true)
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
@@ -381,7 +387,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
-          navigate({ pathname: gitOpsDetailPath(row.kindName, ns, row.name), search: params.toString() })
+          navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
@@ -389,6 +395,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         argoResumeUpgrade={argoResumeUpgrade}
         argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
+        emptyStateTitle={rowsQuery.data?.userAccess ? 'No GitOps resources in your namespaces' : undefined}
+        emptyStateBody={rowsQuery.data?.userAccess ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />
@@ -427,7 +435,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 
 function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const { showError, showSuccess, showToast } = useToast()
   const parts = location.pathname.split('/').filter(Boolean)
@@ -642,7 +650,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       if (fromKind && name) {
         params.set('from', `${fromKind}|${namespace || ''}|${name}`)
       }
-      navigate({ pathname: gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name), search: params.toString() })
+      navigate(`${gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name)}?${params}`)
       return
     }
     onOpenResource({
@@ -725,11 +733,24 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   // the OSS-specific things the layout can't (call OSS-side data hooks,
   // open OSS dialogs, talk to OSS Toast, hit OSS keyboard registry).
   const isApplicationSet = kind === 'applicationsets'
+  const argoSpec = isArgoApp ? resourceQ.data?.spec : undefined
+  const configuredSources: Array<{ repoURL?: string; path?: string; chart?: string; ref?: string }> =
+    isArgoApp && isArgoMultiSource(resourceQ.data) ? argoSpec.sources : []
+  const hydrated = argoSpec?.sourceHydrator
+  const configuredSource: (typeof configuredSources)[number] | undefined = hydrated ? {
+    repoURL: hydrated.syncSource?.repoURL || hydrated.drySource?.repoURL,
+    path: hydrated.syncSource?.path,
+  } : configuredSources[0]
+  const repository = configuredSource ? configuredSource.repoURL : detailRow?.repository
   const detail: GitOpsDetailMetadata = {
     project: detailRow?.project,
-    repository: detailRow?.repository ? formatGitOpsSourceUrl(detailRow.repository) : undefined,
-    path: detailRow?.path || undefined,
-    chart: detailRow?.chart || undefined,
+    repository: repository ? formatGitOpsSourceUrl(repository) : undefined,
+    path: (configuredSource ? configuredSource.path : detailRow?.path) || undefined,
+    chart: (configuredSource ? configuredSource.chart : detailRow?.chart) || undefined,
+    sources: configuredSources.length > 1 ? configuredSources.map(({ repoURL, path, chart, ref }) => ({
+      repository: repoURL ? formatGitOpsSourceUrl(repoURL) : undefined,
+      path, chart, ref,
+    })) : undefined,
     // An empty destination means "in-cluster" for an Application - that is
     // Argo's default when the field is unset. For an ApplicationSet it means
     // the template's destination was a generator placeholder, which is not the
@@ -885,10 +906,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       onNavigateParent={parent ? () => {
         const params = new URLSearchParams()
         if (parent.group) params.set('apiGroup', parent.group)
-        navigate({
-          pathname: gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name),
-          search: params.toString(),
-        })
+        navigate(`${gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name)}?${params}`)
       } : undefined}
       manageDocumentTitle={false /* title handled centrally in App's radarPageTitle */}
       renderTabBarCounts={({ tab }) => (
@@ -956,7 +974,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         }
         // topology
         return (
-          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1">
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
             <GitOpsGraphFilterRail
               facets={graphFacets}
               preset={graphPreset}
@@ -975,6 +993,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               onToggleRole={(value) => toggleSet(graphRoles, setGraphRoles, value)}
             />
             <div className="min-h-0 min-w-0 border-l border-theme-border max-lg:border-l-0 max-lg:border-t">
+              <RolloutPromoteHost>
               <GitOpsTreeGraph
                 tree={tree}
                 loading={treeQ.isLoading}
@@ -988,6 +1007,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 showToolbar={false}
                 issues={insightsQ.data?.issues}
               />
+              </RolloutPromoteHost>
             </div>
           </div>
         )
@@ -1235,7 +1255,7 @@ function terminationStartedAt(resource: any): string | undefined {
 // Inline counts for the topology toolbar — answers "how many resources, how
 // many of them are healthy / drifted" at a glance, without making the user
 // count facets in the filter rail.
-function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
+export function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const counted = (tree.nodes ?? []).filter((n) => n.role !== 'group' && n.role !== 'root')
   // Dependencies (Flux sources, charts, dependsOn targets) are consumed, not
   // managed: they get their own count and never inflate the managed totals.
@@ -1243,11 +1263,19 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const dependencies = counted.length - nodes.length
   const total = nodes.length
   if (counted.length === 0) return null
+  // A resource confirmed gone reads "Not found in cluster" whatever health
+  // the controller still reports, so it counts as degraded and nowhere else.
   const isDegraded = (n: GitOpsTreeNode) => {
     const h = (n.health || '').toLowerCase()
-    return h === 'degraded' || h === 'missing' || h === 'unhealthy'
+    return !!n.missing || h === 'degraded' || h === 'missing' || h === 'unhealthy'
   }
-  const healthy = nodes.filter((n) => (n.health || '').toLowerCase() === 'healthy').length
+  const withHealth = (health: string) => nodes.filter((n) => !n.missing && (n.health || '').toLowerCase() === health).length
+  const healthy = withHealth('healthy')
+  // Named so the counts add up to the total. Empty health (no verdict at all,
+  // e.g. a ConfigMap Argo has no check for) is not Unknown.
+  const progressing = withHealth('progressing')
+  const suspended = withHealth('suspended')
+  const unknown = withHealth('unknown')
   const degraded = nodes.filter(isDegraded).length
   const failingDependencies = counted.filter((n) => n.dependency && isDegraded(n)).length
   const outOfSync = nodes.filter((n) => (n.sync || '').toLowerCase() === 'outofsync').length
@@ -1257,6 +1285,9 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
       {dependencies > 0 && <span><span className="text-theme-text-primary">{dependencies}</span> {dependencies === 1 ? 'dependency' : 'dependencies'}</span>}
       {failingDependencies > 0 && <span className="flex items-center gap-1 font-medium text-red-600 dark:text-red-400"><span className="h-1.5 w-1.5 rounded-full bg-red-500" /> {failingDependencies} {failingDependencies === 1 ? 'dependency' : 'dependencies'} failing</span>}
       {healthy > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {healthy} healthy</span>}
+      {progressing > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> {progressing} progressing</span>}
+      {suspended > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-sky-500" /> {suspended} suspended</span>}
+      {unknown > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-theme-text-tertiary" /> {unknown} unknown</span>}
       {/* Bad-news counts use status colors on the number itself so the worst
           fact in the row visually pops, not just the dot next to it. */}
       {degraded > 0 && <span className="flex items-center gap-1 font-medium text-red-600 dark:text-red-400"><span className="h-1.5 w-1.5 rounded-full bg-red-500" /> {degraded} degraded</span>}
@@ -1264,3 +1295,4 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
     </div>
   )
 }
+

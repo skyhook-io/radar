@@ -414,6 +414,9 @@ type DetectionResult struct {
 	// they simply have not installed. Absence needs no explanation; a broken
 	// install does.
 	Present bool `json:"present,omitempty"`
+	// DocsURL links to the steps that fix what Message describes, when there are
+	// more of them than a message can hold.
+	DocsURL string `json:"docsUrl,omitempty"`
 }
 
 // ClusterInfo contains cluster platform and CNI information.
@@ -432,6 +435,7 @@ type SourceStatus struct {
 	Version string `json:"version,omitempty"`
 	Native  bool   `json:"native"`
 	Message string `json:"message,omitempty"`
+	DocsURL string `json:"docsUrl,omitempty"`
 }
 
 // Recommendation contains installation recommendations for a traffic source.

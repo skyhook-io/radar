@@ -152,7 +152,7 @@ controller snapshots, with the same freshness limits as the recorded phase.
 
 | Resource | Group | Topology | Detail View | AI Summary |
 |---|---|---|---|---|
-| Canary | flagger.app | No dedicated nodes or edges; primary navigation is in Related Resources | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
+| Canary | flagger.app | Drawn whether or not it has an owner, with a manages edge to the workload its `targetRef` names; a Canary at its confirmation gate reads as waiting for approval, and a collapsed namespace counts it | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
 | MetricTemplate | flagger.app | No new edges | Provider and query configuration | Provider type and configuration state |
 
 **Access limitation:** existing namespace-authorized REST, YAML and MCP paths can
@@ -520,7 +520,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **Detail View:** Target workload, update mode, per-container resource recommendations (target, lower bound, upper bound, uncapped), resource policy, and conditions.
 
-Target links use the API group in `targetRef.apiVersion`. Built-in targets without an API version use their standard group.
+Target links use the API group in `targetRef.apiVersion`. Built-in targets without an API version use their standard group. A VPA that targets a CloudNativePG `Cluster` appears under the Cluster's Related Resources, and the VPA's scale target is the Cluster; topology has no CNPG Cluster node, so there is no edge.
 
 **Problem Detection:** Alerts for unsupported configurations, missing recommendations, and low confidence scores.
 
@@ -549,7 +549,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
-**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights.
+**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights. **Serves** names the hostnames the route actually answers when it sets none of its own or a wildcard: each route hostname intersected with the hostname of every listener it attaches to (skipping listeners that rejected it, failed, or don't admit its namespace). A name that a more specific listener on the same port takes is left out, or listed under "except" when it sits inside a served wildcard and nothing else serves it to the route; names admitted only through a namespace selector read "maybe". Each parent in Parent Status shows its own conditions with reason and message; there is no route-level Conditions section, since the conditions belong to each parent. Backend readiness is in the network trace.
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
 
@@ -585,7 +585,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **Request path** (top of the IngressRoute drawer): one line per rule — entry points → match → its Middlewares in order → its backends (several are joined by "/": Traefik load-balances across them by weighted round robin, it doesn't chain them) — with each backend's ready pods ("2 of 2 pods ready") and the route's TLS: the certificate's expiry when it names a Secret (Traefik loads `tls.crt` from a Secret of any type, so Radar reads an Opaque one too; "expires in 12d", amber within 14 days, red once expired), "requested from ACME resolver `le`" for a `certResolver`, and for `tls: {}` that Traefik picks the certificate from its TLS store by SNI. A route without `spec.tls` reads "No TLS declared on this route": an entry point's `http.tls` in Traefik's static configuration can still add TLS, and Radar doesn't read it. A named Secret Radar doesn't find reads amber: Traefik logs the error and serves another certificate from its store. A Middleware or backend reads **missing** only when the same evidence as the missing-reference Issue (below) proves it: a running Traefik v3 loads the route, the inventory is synced cluster-wide, and the caller may read everything behind that answer. Otherwise it reads "can't tell" — always for the legacy `traefik.containo.us` group, a `name@provider` reference, a refused cross-namespace reference, or a target namespace the caller can't see — never missing. A chain or errors Middleware that exists but leads to a missing member or errors-page Service is not marked missing itself: the step reads "references missing Middleware `ns/name`" (or the Service), and the route still gets `middleware_missing`, because Traefik drops the router either way. Ready counts come from the pods the Service selects, as the network trace counts them (a `publishNotReadyAddresses` Service counts every pod with an IP); a selectorless Service shows no count, never "0 of 0". Where the caller may list the Service, a backend `port` that matches none of its ports reads "no port N on this Service" (Traefik, v2 and v3, matches a number against `spec.ports[].port` and a name against `spec.ports[].name`, and drops the router otherwise; an ExternalName Service takes any number). The certificate's expiry is read only where the caller may list Secrets in the route's namespace, and only the expiry date leaves Radar; when Radar can't read the Secret from its cache it says whether Secrets are still loading, failed to load, or are not collected in that namespace. A Middleware step used by several IngressRoutes says "used by N routes". A Middleware that **exists** may still fail to build (for example a BasicAuth with no users on Traefik 3.6.19+/3.7.3+), which Traefik reports only in its log and dashboard. Ready counts show only for a Service Traefik routes to (not a refused cross-namespace reference) where the caller may list both Services and Pods in its namespace, and a reference's verdict only where the caller may list that kind in every namespace behind it.
 
-**Middleware drawer — Used by:** the IngressRoutes whose rules use the Middleware, each linked, counted over the routes the caller can see ("in namespaces you can view" when the caller can't see every namespace; an empty list then is not proof it is unused). Only direct references count: a route that reaches it through a chain Middleware or a `name@provider` reference isn't listed, and the drawer says so. Neither is a route in another namespace when the running Traefik that loads it refuses cross-namespace references (`allowCrossNamespace` off), since Traefik drops that route; the "used by N routes" count on the IngressRoute drawer leaves it out the same way. Middlewares an entry point adds (`entryPoints.<name>.http.middlewares` in Traefik's static configuration) aren't read, so they appear neither here nor in the request path. Routes are matched to the Middleware by namespace and name, not API group: a legacy `traefik.containo.us` route counts toward a `traefik.io` Middleware of the same name, although Traefik v3 doesn't load that group, so the list errs toward "in use". At most 200 routes are listed, without pod counts or certificates, which this drawer doesn't show.
+**Middleware drawer — Used by:** the IngressRoutes whose rules use the Middleware, each linked, counted over the routes the caller can see ("in namespaces you can view" when the caller can't see every namespace; an empty list then is not proof it is unused). Only direct references count: a route that reaches it through a chain Middleware or a `name@provider` reference isn't listed, and the drawer says so. Neither is a route in another namespace when the running Traefik that loads it refuses cross-namespace references (`allowCrossNamespace` off), since Traefik drops that route; the "used by N routes" count on the IngressRoute drawer leaves it out the same way. Middlewares an entry point adds (`entryPoints.<name>.http.middlewares` in Traefik's static configuration) aren't read, so they appear neither here nor in the request path. Routes are matched to the Middleware by namespace and name, not API group: a legacy `traefik.containo.us` route counts toward a `traefik.io` Middleware of the same name, although Traefik v3 doesn't load that group, so the list errs toward "in use". At most 200 routes are listed, without pod counts or certificates, which this drawer doesn't show. Gateway API HTTPRoutes and GRPCRoutes that run the Middleware through an `ExtensionRef` filter (Traefik's Gateway provider, `group: traefik.io`) are listed too, from the Middleware's Related Resources, which link them both ways: under Configuration on the route and Used By on the Middleware.
 
 Both read `GET /api/traefik/routes` (`?namespace=&name=[&group=]` for one IngressRoute, `?middleware=ns/name` for one Middleware's users; only `?namespaces` narrows the read), in both `traefik.io` and `traefik.containo.us`, composed from Radar's caches in one request: one row per rule with `hosts` parsed from `Host(...)`/`HostRegexp(...)`, per-kind `coverage`, and problem codes (`backend_missing`, `backend_port_missing`, `backend_not_ready`, `middleware_missing`, `cert_expired`, `cert_expiring`, `duplicate_host` for the same normalized rule on overlapping entry points in another IngressRoute). A rule of a child IngressRoute (`spec.parentRefs`, Traefik 3.6 multi-layer routing) carries its `parents`: Traefik matches it only after a parent's rule, so the request path starts it "after" the parent instead of at entry points, and it is never compared for `duplicate_host`. `usedBy` counts distinct IngressRoutes over every route the caller can see, including Middlewares a rule names on a backend (`services[].middlewares`, applied by Traefik v3); the request path does not draw those backend-level steps. The single-route and Middleware forms build full rows only for the routes they return; the plain list stops at 5,000 rows (`truncated`). On a Radar without the endpoint the drawers look as before. IngressRouteTCP/UDP are not covered.
 
@@ -866,6 +866,10 @@ The filters sit on one line with the view switcher. **Severity** opens a checkli
 
 **SbomReport and ClusterSbomReport:** Radar's cache keeps each report without its components' `properties` and `bom-ref` and without the dependency graph, which together are about three quarters of a report. Lists, columns, search and AI summaries use only the component name, version, type, purl and licenses and the summary counts. Opening a report reads it from the API server, so its detail view, YAML and MCP `get_resource` show the whole object.
 
+**VulnerabilityReport and ClusterVulnerabilityReport:** Radar's cache keeps each vulnerability's `vulnerabilityID`, `severity`, `resource`, `installedVersion`, `fixedVersion`, `title`, `primaryLink`, `packageType`, `packagePURL`, `publishedDate`, `lastModifiedDate`, `score`, and `cvsssource`, stripping descriptions, links, CVSS maps, and target metadata that lists, search, and the vulnerability engine never read. Opening a single report fetches the full object from the API server.
+
+**PolicyReport, ClusterPolicyReport, Report, and ClusterReport:** Radar's cache strips `results[].properties`, `results[].timestamp`, and `results[].scored`, which are unused by the policy index, handlers, and table columns. Opening a single report fetches the full object from the API server.
+
 **Resource Browser:** Smart columns show severity counts and scan status at a glance.
 
 **Search (UI, REST `/api/search`, MCP `search`):** reports are searchable by CVE ID, SBOM component name and version, failed check ID and the scanned image, so `CVE-2026-109618` or `image:php kind:VulnerabilityReport` finds every report that lists it. Severity words and titles are not indexed, and a secret finding's matched text is never indexed, never exposed to the CEL `filter`, and redacted from what AI agents receive (MCP `get_resource`, `search` with `include=raw`). The `filter` binds `report` to the findings (vulnerabilities, components, checks, secrets without their match) for single-finding predicates such as `report.vulnerabilities.exists(v, v.vulnerabilityID == "CVE-2026-109618" && v.resource.contains("php"))`. The global search UI identifies the matching report; it does not display package versions or workload attribution in the result row. REST and MCP search summaries include the matched finding, package and installed/fixed versions when available, and the workload behind the scanned object; ReplicaSet summaries also include replica count. With Trivy Operator's default `operator.vulnerabilityScannerScanOnlyCurrentRevisions: true`, an old ReplicaSet's reports are deleted after a rollout. With it set to `false` they stay, and a replica count of 0 usually marks one, though a Deployment scaled to zero also reads 0. A report is evidence about the scanned image at scan time: a CVE published after the last scan is absent until Trivy rescans with an updated database, and runtimes built from source (such as the official `php` images) are not detected by Trivy at all. With auth enabled, search returns a report only where the user may `list` that report kind, not wherever they may list Pods. When a search could not cover every report, the results say why: access to some namespaces' reports couldn't be confirmed in this search, because its limit on access checks was reached or a check failed (searching again checks more), or the search ran out of time before reading every report's findings (narrow with `ns:`).
@@ -1024,7 +1028,7 @@ are redacted in its column and drawer; the YAML view and MCP show the object as 
 
 ### What Radar Shows
 
-**Control surface:** Set image updates one or more regular or init-container images on the Rollout's pod template or supported `workloadRef` target. Radar reads the current images before editing, rejects stale changes instead of overwriting them, and lets the Rollout controller start the resulting canary or blue-green rollout. A paused Rollout saves the template change but does not start rolling out until it is resumed. Promote, Promote full, Skip step, Retry, and Abort are also available on the Rollout detail page, each gated on a live capability probe (`patch rollouts` and `patch rollouts/status` are separate grants). Rollback goes through revision history, with an opt-in "skip canary steps" follow-up for hotfixes.
+**Control surface:** Set image updates one or more regular or init-container images on the Rollout's pod template or supported `workloadRef` target. Radar reads the current images before editing, rejects stale changes instead of overwriting them, and lets the Rollout controller start the resulting canary or blue-green rollout. A paused Rollout saves the template change but does not start rolling out until it is resumed. Promote, Promote full, Skip step, Retry, and Abort are also available on the Rollout detail page, each gated on a live capability probe (`patch rollouts` and `patch rollouts/status` are separate grants). Promote is also on the card of a Rollout waiting for promotion or on an inconclusive analysis, in the GitOps tree and topology, shown only when the same probe allows `promote`; that request names the pause the card showed (`{gate}`), and Radar refuses it with 409 `pause_changed` once the Rollout no longer waits there (capability `rolloutPromoteGate`). Rollback goes through revision history, with an opt-in "skip canary steps" follow-up for hotfixes.
 
 **Rollout visibility:** Radar keeps serving readiness separate from transient rollout activity. Resource tables, drawers, full workload views, and Applications show the active step, progress, pause, or failure without marking capacity served by the stable revision as unavailable.
 
@@ -1368,7 +1372,7 @@ A VolumeSnapshot with `status.error` that is not ready to use produces one warni
 | VolumeSnapshotContent | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 | VolumeSnapshotClass | `snapshot.storage.k8s.io/v1` | — | Yes | Yes |
 
-Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads only these three kinds. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
+Collection is on by default in the Helm chart (`rbac.crdGroups.volumeSnapshots`) and reads these three kinds, plus the group snapshot kinds in `groupsnapshot.storage.k8s.io`, which Radar shows generically. Radar Cloud's default integration-read role grants all three, as the cluster read already grants PersistentVolumes and StorageClasses; see [the default read policy](cloud-rbac-baseline.md).
 
 Checked against snapshot-controller v8.6.0 and the csi-hostpath driver on kind: ready dynamic snapshots with Delete and Retain classes, a missing class, a missing PVC, an unbound PVC, and pre-provisioned contents with a valid and an unknown snapshot handle.
 
@@ -1431,7 +1435,7 @@ All fall under "Controller reports a problem". The health Issue quotes up to fiv
 | CephCluster | `ceph.rook.io/v1` | — | Yes | Yes |
 | CephBlockPool | `ceph.rook.io/v1` | — | Yes | Yes |
 
-Collection is on by default in the Helm chart (`rbac.crdGroups.rook`) and reads only these two kinds. Radar Cloud's default integration-read role grants both: they hold health, capacity and configuration, and credentials stay in the Secrets the spec names. Namespace-scoped callers usually can't read them, since they live in the Rook namespace. See [the default read policy](cloud-rbac-baseline.md).
+Collection is on by default in the Helm chart (`rbac.crdGroups.rook`) and reads these two kinds, plus the other `ceph.rook.io` kinds, which Radar shows generically. Radar Cloud's default integration-read role grants these two: they hold health, capacity and configuration, and credentials stay in the Secrets the spec names. Namespace-scoped callers usually can't read them, since they live in the Rook namespace. See [the default read policy](cloud-rbac-baseline.md).
 
 The status rules are checked against Rook v1.21's status writers with fixtures shared by the backend and the UI (`pkg/rook/testdata/status.json`); those fixtures are shaped from the controller code, not captured from a running cluster.
 
@@ -2108,11 +2112,11 @@ The panel shows only what you could read yourself: listing policies and reading 
   <br><em>Dashboard coverage separates enforced protection from the projected result of applying staged policies</em>
 </p>
 
-**Policy Flow Diagram:** Each NetworkPolicy detail drawer includes a visual flow diagram showing ingress and egress rules as a directional graph — sources on the left, targets on the right, with ports and protocols labeled. Quickly understand what a policy allows without reading YAML.
+**Policy Flow:** A NetworkPolicy's drawer starts with its pod selector and which directions it restricts, then shows one card per rule: its ports, and the Pods, namespaces and IP ranges it allows, grouped by kind. Long lists fold behind "+N more" and can be filtered and copied. The drawer shows what this one policy allows: other traffic in a restricted direction is denied unless another policy allows it.
 
 <p align="center">
-  <img src="screenshots/integrations/netpol-flow-diagram.png" alt="Policy Flow Diagram" width="600">
-  <br><em>Policy Flow Diagram — visual representation of ingress and egress rules</em>
+  <img src="screenshots/integrations/netpol-policy-flow.png" alt="NetworkPolicy Policy Flow: applies to app=api, restricts ingress and egress, and one inbound rule allowing app=web Pods in team=frontend namespaces and 10.0.0.0/8 except 10.0.1.0/24 on TCP 8080 and 9000-9100" width="548">
+  <br><em>Policy Flow: who the policy applies to, then one card per rule</em>
 </p>
 
 **Standard NetworkPolicy Detail View:**
@@ -2380,6 +2384,22 @@ Radar's identity. Access failures and unavailable APIs are shown explicitly.
 An unlisted Workload is not proven absent from the queue; a capped result leaves
 position unknown. Other namespaces contribute only to the ahead count, never
 names. Radar never derives position from timestamps or resource list order.
+
+#### Stop and Resume a Workload
+
+A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
+the only write is `spec.active` (`false` to stop, `true` to resume) on the
+Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
+it out of the queue until it is resumed. Radar never suspends the Job itself.
+An omitted `spec.active` reads as active, Kueue's default.
+
+Both are reviewed actions (`kueue.x-k8s.io/Workload/stop` and `/resume`, see
+[Resource Actions](resource-actions.md)): the preview shows the change and the
+write is bound to the Workload the user reviewed. The button appears only when
+the caller may `get` and `patch` that Workload, and not on a finished or
+deleting Workload; Radar refuses both actions on one, including when it
+finishes after the preview.
 
 ### KubeRay
 
@@ -2700,6 +2720,22 @@ Requires Pod-read/port-forward permissions, a recognized application image and i
 In local resource details, use **Collect RabbitMQ evidence**, **Collect NATS evidence** or **Collect Vault evidence** to select a Pod and collect explicitly after a permission check. **Retry permission check** does not contact the application; neither does opening or refreshing a resource. Results show the target, observation time and selected-Pod scope. **Collection limits** expands the qualifications; **Copy observation** always includes them. If a Pod is missing from discovery, open it directly. Resource or cluster changes clear results; a replaced Pod requires a new selection and explicit collection.
 
 These are selected-endpoint observations, not automatic Issues or an application health verdict. See [MCP collection and result semantics](mcp.md#explicit-local-runtime-evidence).
+
+## Chaos Mesh
+
+[Chaos Mesh](https://chaos-mesh.org/) injects faults into Kubernetes workloads using `chaos-mesh.org/v1alpha1` custom resources. Radar watches `PodChaos`, `NetworkChaos`, `StressChaos`, `DNSChaos`, `HTTPChaos`, `IOChaos`, `TimeChaos`, and `Schedule` when those CRDs are installed (zero extra API calls or informers when absent) and surfaces active experiments as diagnostic context so operators and AI agents do not misdiagnose game-day or forgotten chaos injections as application bugs.
+
+### What Radar Shows
+
+- **Issues (`diagnostic_context`):** Workload, Pod, and Service issues whose pods (or pod template when no pods exist) match an active or recently injected experiment carry an `active_chaos_experiment` fact linking the experiment and, when present, its owning `Schedule`. Collapsed rows show a `Chaos active` / `Chaos match` chip, and expanded rows highlight the experiment above the suggested next step.
+- **Issues queue strip & resource drawer (`cluster_context.active_chaos` / `active_chaos`):** The Issues queue shows a top-of-queue notice whenever active or recent Chaos Mesh experiments target the viewed namespaces, and Pod, Service, and workload detail drawers surface targeting experiments even when no operational issues have fired (such as latency or HTTP error injection on healthy pods).
+- **MCP `diagnose` (`activeChaos`) and Diagnose Findings pane:** Shows matching active Chaos Mesh experiments for diagnosed workloads and network entrypoints (`Service`, `Ingress`, `HTTPRoute`, `GRPCRoute`) with state (`injecting`, `recovering`, `recently_injected`, `selected`, `scheduled`), fault parameters, mode, and clickable links to the experiment and owning `Schedule`.
+
+Paused, finished, expired, unreconciled, remote-cluster (`spec.remoteCluster`), and idle recurring `Schedule` objects are excluded. Completed one-shot `PodChaos` (`pod-kill` / `container-kill`) experiments stay visible for a 15-minute window after injection so the restarts they caused are still explained. When `status.experiment.containerRecords` is populated, Radar uses those records as authoritative for primary pod matching so `mode: one` / `fixed` experiments do not blame unselected sibling pods. `HTTPChaos` summaries report fault modes (`abort`, `delay`, `replace`, `patch`) without copying inline header or body payloads.
+
+### Access
+
+The Helm chart grants `get`/`list`/`watch` on the 8 `chaos-mesh.org` resources behind `rbac.crdGroups.chaosMesh` (default on) and includes them in the Radar Cloud read baseline (`deploy/helm/radar/files/integration-read-baseline.yaml`). When authentication is enabled, each caller sees only Chaos Mesh experiments in namespaces where they hold `list` access on that chaos resource.
 
 ## Any Other CRD
 

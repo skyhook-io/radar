@@ -9,7 +9,7 @@ interface NetworkPolicyRendererProps {
 
 export function NetworkPolicyRenderer({ data, staged = false }: NetworkPolicyRendererProps) {
   return (
-    <Section title="Policy Flow" icon={GitFork} defaultExpanded>
+    <Section title="Policy Flow" icon={GitFork} defaultExpanded contentClassName="">
       <NetworkPolicyDiagram spec={data.spec || {}} staged={staged} namespace={data.metadata?.namespace} />
     </Section>
   )

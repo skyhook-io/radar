@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { automaticRequestHeaders, getApiBase } from '../api/config'
 import { readErrorBody } from '../api/httpErrors'
@@ -27,10 +27,32 @@ export interface ConnectionState {
   // reachability checks (RFC 3339). The state stays 'connected' and the cache
   // keeps serving its last state. Absent: reachable, or an older Radar.
   apiUnreachableSince?: string
+  // The server stopped reconnecting on its own and waits for Retry (desktop).
+  autoRetryStopped?: boolean
   // Per-kind readiness while the initial informer sync runs ('connecting'
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
   syncStatus?: SyncStatusSnapshot
+}
+
+const CONNECTION_STATE_FIELDS = {
+  state: true,
+  context: true,
+  clusterName: true,
+  error: true,
+  errorType: true,
+  progressMessage: true,
+  disconnectedAt: true,
+  connectionId: true,
+  apiUnreachableSince: true,
+  autoRetryStopped: true,
+  syncStatus: true,
+} satisfies Record<keyof ConnectionState, true>
+
+const CONNECTION_STATE_KEYS = Object.keys(CONNECTION_STATE_FIELDS) as (keyof ConnectionState)[]
+
+function isSameConnectionState(a: ConnectionState, b: ConnectionState): boolean {
+  return CONNECTION_STATE_KEYS.every((k) => a[k] === b[k])
 }
 
 interface ConnectionStatusResponse extends ConnectionState {
@@ -215,7 +237,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // (status === 'error'); the rest already fetched fresh during 'connecting',
     // so re-fetching the whole cache there would double-load every endpoint.
     if (!firstConnect || cacheWarmAtMountRef.current) {
-      queryClient.invalidateQueries()
+      queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'capabilities' })
     } else {
       // Detail responses served during the progressive shell are partial —
       // the server skips relationship computation while the topology cache
@@ -227,6 +249,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         predicate: (q) => q.state.status === 'error' || q.queryKey[0] === 'resource',
       })
     }
+    // Capabilities answered while connecting are a restricted placeholder
+    // (the server skips RBAC checks until connected), so fetch them again on
+    // every connect. Cancel first: invalidating a query that has no data yet
+    // joins its in-flight request, which would cache the placeholder as fresh.
+    void queryClient.cancelQueries({ queryKey: ['capabilities'] })
+      .then(() => queryClient.invalidateQueries({ queryKey: ['capabilities'] }))
   }, [queryClient])
 
   // Poll quickly while connecting and slowly otherwise so a dropped SSE state
@@ -309,7 +337,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // views fetched during the outage may have failed or gone stale.
     const becameConnected = data.state === 'connected' &&
       (current.state !== 'connected' || (Boolean(current.apiUnreachableSince) && !data.apiUnreachableSince))
-    setConnection({
+    const nextConnection: ConnectionState = {
       state: data.state,
       context: data.context,
       clusterName: data.clusterName,
@@ -319,8 +347,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       disconnectedAt: data.disconnectedAt,
       connectionId: data.connectionId,
       apiUnreachableSince: data.apiUnreachableSince,
+      autoRetryStopped: data.autoRetryStopped,
       syncStatus: data.syncStatus,
-    })
+    }
+    setConnection(prev => (isSameConnectionState(prev, nextConnection) ? prev : nextConnection))
     if (becameConnected) {
       refreshCachesOnConnect()
     }
@@ -516,11 +546,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
   }, [connection.context, connection.errorType, connection.state, queryClient])
 
+  const { isPending: retryPending, mutate: mutateRetry } = retryMutation
   const retry = useCallback(() => {
-    if (retryMutation.isPending || autoRetryInFlightRef.current) return
+    if (retryPending || autoRetryInFlightRef.current) return
     manualRetryPendingRef.current = true
-    retryMutation.mutate()
-  }, [retryMutation])
+    mutateRetry()
+  }, [retryPending, mutateRetry])
 
   // Handler for SSE connection_state events
   const updateFromSSE = useCallback((status: ConnectionState, opts?: { handover: boolean }) => {
@@ -545,9 +576,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       // last polled snapshot while still connecting, or each SSE progress
       // frame would flicker the progressive shell back to the splash.
       if (status.state === 'connecting' && !status.syncStatus && prev.state === 'connecting') {
-        return { ...status, syncStatus: prev.syncStatus }
+        const merged = { ...status, syncStatus: prev.syncStatus }
+        return isSameConnectionState(prev, merged) ? prev : merged
       }
-      return status
+      return isSameConnectionState(prev, status) ? prev : status
     })
 
     // A frame that only says the API server stopped answering is not a
@@ -567,13 +599,18 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   // poll. Consume the terminal switch result alongside the matching connection.
   const polledSwitch = data?.contextSwitch
   const switchMatchesConnection = data?.state === connection.state && data?.context === connection.context
-  const value: ConnectionContextValue = {
-    connection,
-    contextSwitch: switchInProgress(polledSwitch) || switchMatchesConnection ? polledSwitch : undefined,
-    retry,
-    isRetrying: retryMutation.isPending || isAutoRetrying,
-    updateFromSSE,
-  }
+  const contextSwitch = switchInProgress(polledSwitch) || switchMatchesConnection ? polledSwitch : undefined
+  const isRetrying = retryPending || isAutoRetrying
+  const value = useMemo<ConnectionContextValue>(
+    () => ({
+      connection,
+      contextSwitch,
+      retry,
+      isRetrying,
+      updateFromSSE,
+    }),
+    [connection, contextSwitch, retry, isRetrying, updateFromSSE],
+  )
 
   return (
     <ConnectionContext.Provider value={value}>

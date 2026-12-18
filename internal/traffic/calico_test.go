@@ -798,8 +798,8 @@ func TestCalicoRecommendation(t *testing.T) {
 	}{
 		{name: "operator Calico 3.30 without Goldmane", calico: calicoInstall{operator: true, goldmane: true}, want: "kind: Goldmane"},
 		{name: "GKE Calico 3.30", calico: calicoInstall{goldmane: true}, platform: "gke", want: "deploy/calico-goldmane/gke.yaml"},
-		{name: "older Calico", calico: calicoInstall{operator: true}, want: "caretta"},
-		{name: "manifest Calico 3.30", calico: calicoInstall{goldmane: true}, want: "caretta"},
+		{name: "older Calico", calico: calicoInstall{operator: true}, want: "beyla"},
+		{name: "manifest Calico 3.30", calico: calicoInstall{goldmane: true}, want: "beyla"},
 		{name: "Goldmane installed but unusable", calico: calicoInstall{operator: true, goldmane: true},
 			detected: []SourceStatus{{Name: "calico", Status: "not_found", Message: "Radar can't read Secret"}}},
 		{name: "Goldmane needs Whisker", calico: calicoInstall{operator: true, goldmane: true}, needsWhisker: true,
@@ -814,9 +814,9 @@ func TestCalicoRecommendation(t *testing.T) {
 				if rec != nil {
 					t.Fatalf("recommendation = %+v, want none: the detected entry already says what to fix", rec)
 				}
-			case tt.want == "caretta":
-				if rec == nil || rec.Name != "caretta" {
-					t.Fatalf("recommendation = %+v, want caretta", rec)
+			case tt.want == "beyla":
+				if rec == nil || rec.Name != "beyla" {
+					t.Fatalf("recommendation = %+v, want beyla", rec)
 				}
 			default:
 				if rec == nil || rec.Name != "calico" || !strings.Contains(rec.InstallCommand, tt.want) {

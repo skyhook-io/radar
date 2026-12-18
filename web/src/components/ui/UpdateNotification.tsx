@@ -212,7 +212,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
       id={panelId}
       inert={!show || undefined}
       className={clsx(
-        'bg-theme-surface border border-accent/50 rounded-lg shadow-theme-lg p-4',
+        'bg-theme-raised border border-accent/50 rounded-lg shadow-theme-lg p-4',
         inSettings ? 'absolute top-full left-0 mt-2 z-10 w-[28rem] max-sm:left-4 max-sm:right-4 max-sm:w-auto origin-top-left' : 'fixed bottom-4 right-4 z-50 max-w-sm origin-bottom-right',
         TRANSITION_MENU,
         isOpen ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-1 scale-[0.97]',

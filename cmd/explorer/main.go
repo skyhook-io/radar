@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -95,6 +96,7 @@ func main() {
 
 	// Parse flags (defaults come from config file, falling back to hardcoded values)
 	kubeconfig := flag.String("kubeconfig", fileCfg.Kubeconfig, "Path to primary kubeconfig file (default: ~/.kube/config)")
+	remoteCluster := flag.Bool("remote-cluster", false, "Read the cluster in --kubeconfig from a pod that runs on another cluster. Radar then reaches that cluster only through its API server, never by Service address, and turns off the local terminal, port-forward listeners and context switching. Requires --kubeconfig with one file")
 	kubeconfigDir := flag.String("kubeconfig-dir", fileCfg.KubeconfigDirsFlag(), "Comma-separated directories containing additional kubeconfig files")
 	namespace := flag.String("namespace", fileCfg.Namespace, "Initial namespace filter (empty = all namespaces)")
 	namespaces := flag.String("namespaces", fileCfg.NamespacesFlag(), "Initial namespace filters as a comma-separated list (e.g. ns1,ns2,ns3). Use this when you can list resources in specific namespaces but cannot list namespaces cluster-wide.")
@@ -255,6 +257,7 @@ func main() {
 		CAFile:             *cloudCAFile,
 		NamePrefix:         *clusterNamePrefix,
 		NameSuffix:         *clusterNameSuffix,
+		CloudMode:          cloud.Mode(),
 		PodNamespace:       os.Getenv("MY_POD_NAMESPACE"),
 		HelmRelease:        os.Getenv("RADAR_HELM_RELEASE"),
 	})
@@ -308,6 +311,14 @@ func main() {
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)
 		os.Exit(0)
+	}
+	impersonation, err := pkgauth.ImpersonationConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	pkgauth.SetImpersonationConfig(impersonation)
+	if pkgauth.ConstrainedImpersonation() {
+		log.Printf("[auth] Impersonation: constrained")
 	}
 
 	// Suppress verbose client-go logs (reflector errors, traces, etc.)
@@ -467,6 +478,7 @@ func main() {
 		HistoryLimit:                *historyLimit,
 		DebugEvents:                 *debugEvents,
 		FakeInCluster:               *fakeInCluster,
+		RemoteCluster:               *remoteCluster,
 		DisableHelmWrite:            *disableHelmWrite,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
@@ -514,7 +526,8 @@ func main() {
 		CloudTunnelConfigured:       cloudTunnelConfigured,
 		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
 		// when unset, and a derived value must not override the joined Hub.
-		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		JoinedHubOrigin:   joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		HubAppURLExplicit: strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL")) != "",
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
@@ -615,6 +628,9 @@ func main() {
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
+	if cfg.AuthConfig.Enabled() {
+		go k8s.RunImpersonationProbeLoop(rootCtx)
+	}
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
@@ -637,10 +653,25 @@ func main() {
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {
+		// The CA fingerprints must describe the cluster whose identity the
+		// tunnel carries. With a switchable kubeconfig that is the connection
+		// the identity was read from: the start connection, or the one
+		// enrollment last read the cluster UID through. In-cluster and fixed
+		// remote targets cannot switch, so they read the current connection and
+		// pick up a reloaded CA bundle.
+		var identityConn atomic.Pointer[k8s.Connection]
+		identityConn.Store(k8s.Current())
+		tunnelConn := func() *k8s.Connection {
+			if k8s.IsInCluster() || k8s.FixedTarget() {
+				return k8s.Current()
+			}
+			return identityConn.Load()
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("[cloud] panic in cloud tunnel: %v — local Radar continues to serve", r)
+					cloud.RecordJoinStopped()
 				}
 			}()
 			// Try to discover the external API server URL from
@@ -656,9 +687,15 @@ func main() {
 			deploymentName := os.Getenv("MY_DEPLOYMENT_NAME")
 			helmRelease := os.Getenv("RADAR_HELM_RELEASE")
 			tunnel := cloud.Config{
-				Namespace:          namespace,
-				Release:            helmRelease,
-				APIServerURL:       apiServerURL,
+				Namespace:    namespace,
+				Release:      helmRelease,
+				APIServerURL: apiServerURL,
+				ClusterCAFingerprints: func() []string {
+					if c := tunnelConn(); c != nil {
+						return cloud.DiscoverClusterCAFingerprints(c.Config())
+					}
+					return nil
+				},
 				InsecureSkipVerify: *cloudInsecureSkipVerify,
 				// Ask the apiserver whether this ServiceAccount may actually
 				// patch its own Deployment. Env presence is NOT the signal:
@@ -676,16 +713,22 @@ func main() {
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {
-				kc := k8s.GetClient()
-				if kc == nil {
+				if k8s.GetClient() == nil {
 					log.Printf("[cloud] cannot join the Hub: no Kubernetes client, so this cluster's identity cannot be read")
+					cloud.RecordJoinStopped()
 					return
 				}
 				runErr = cloud.RunEnrollment(rootCtx, cloud.EnrollmentConfig{
 					HubOrigin: cloudStart.hubOrigin,
 					KeyFile:   *cloudEnrollmentKeyFile,
 					CA:        cloudStart.ca,
-					Client:    kc,
+					// Called until the cluster UID resolves; each call reads the
+					// current connection, so rebuilt credentials are used.
+					Client: func() kubernetes.Interface {
+						c := k8s.Current()
+						identityConn.Store(c)
+						return c.ClientInterface()
+					},
 					Namespace: namespace,
 					Release:   helmRelease,
 					Names:     cloudStart.names,
@@ -701,6 +744,7 @@ func main() {
 			}
 			if runErr != nil && !errors.Is(runErr, context.Canceled) {
 				log.Printf("[cloud] tunnel exited: %v", runErr)
+				cloud.RecordJoinStopped()
 			}
 		}()
 	}

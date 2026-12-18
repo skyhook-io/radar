@@ -5,6 +5,7 @@ import "fmt"
 // Shared catalog families for v1 reviewable actions.
 const (
 	FamilyRestart          Family = "restart"
+	FamilyRouting          Family = "routing"
 	FamilyScale            Family = "scale"
 	FamilyDeploymentPause  Family = "deployment-pause"
 	FamilyWorkloadRollback Family = "workload-rollback"
@@ -13,6 +14,7 @@ const (
 	FamilyRolloutDelivery  Family = "rollout-delivery"
 	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyFluxCD           Family = "fluxcd"
+	FamilyKueue            Family = "kueue"
 	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
 )
@@ -42,11 +44,15 @@ const (
 	ActionCronJobSuspend              ActionID = "batch/CronJob/suspend"
 	ActionCronJobTrigger              ActionID = "batch/CronJob/trigger"
 	ActionNodeCordon                  ActionID = "core/Node/cordon"
+	ActionNodeDrain                   ActionID = "core/Node/drain"
 	ActionNodeUncordon                ActionID = "core/Node/uncordon"
 	ActionPodEvict                    ActionID = "core/Pod/evict"
+	ActionServiceRouteToDeployment    ActionID = "core/Service/route-to-deployment"
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
 	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionKueueWorkloadResume         ActionID = "kueue.x-k8s.io/Workload/resume"
+	ActionKueueWorkloadStop           ActionID = "kueue.x-k8s.io/Workload/stop"
 	ActionFluxKustomizationReconcile  ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
 	ActionFluxKustomizationResume     ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/resume"
 	ActionFluxKustomizationSuspend    ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/suspend"
@@ -73,9 +79,11 @@ type parameterSchemaKind uint8
 
 const (
 	paramSchemaEmpty parameterSchemaKind = iota
+	paramSchemaServiceSelector
 	paramSchemaScale
 	paramSchemaRollback
 	paramSchemaSetImages
+	paramSchemaDrain
 )
 
 type catalogSpec struct {
@@ -124,11 +132,15 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionNodeCordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
+	{id: ActionNodeDrain, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaDrain, observe: false},
 	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionServiceRouteToDeployment, actionVersion: 1, family: FamilyRouting, scope: ScopeNamespaced, schema: paramSchemaServiceSelector, observe: false},
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionKueueWorkloadResume, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionKueueWorkloadStop, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -195,6 +207,21 @@ func LookupCatalogEntry(id ActionID) (CatalogEntry, bool) {
 
 func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 	switch kind {
+	case paramSchemaServiceSelector:
+		return map[string]any{
+			"type": "object", "additionalProperties": false,
+			"required": []string{"key", "value", "deployment"},
+			"properties": map[string]any{
+				"key": map[string]any{
+					"type": "string", "minLength": 1, "maxLength": 317,
+					"pattern":     "^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-zA-Z0-9]([-a-zA-Z0-9_.]{0,61}[a-zA-Z0-9])?$",
+					"not":         map[string]any{"anyOf": []any{map[string]any{"enum": []string{"pod-template-hash", "rollouts-pod-template-hash"}}, map[string]any{"pattern": "^[^/]{254,}/"}}},
+					"description": "Existing Kubernetes Service selector key. Revision selectors are unsupported.",
+				},
+				"value":      map[string]any{"type": "string", "maxLength": 63, "pattern": "^([a-zA-Z0-9]([-a-zA-Z0-9_.]*[a-zA-Z0-9])?)?$"},
+				"deployment": map[string]any{"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "description": "Intended destination Deployment in the Service namespace."},
+			},
+		}
 	case paramSchemaScale:
 		return map[string]any{
 			"type": "object",
@@ -258,6 +285,15 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 				},
 			},
 			"required":             []string{"updates"},
+			"additionalProperties": false,
+		}
+	case paramSchemaDrain:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"force":              map[string]any{"type": "boolean"},
+				"deleteEmptyDirData": map[string]any{"type": "boolean"},
+			},
 			"additionalProperties": false,
 		}
 	default:

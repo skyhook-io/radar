@@ -43,6 +43,7 @@ export const RADAR_FEATURES = {
   searchEventContent: { label: 'Event reason and message searches', flag: 'searchEventContent', flagShippedWithEndpoint: true },
   resourceIssues: { label: 'Operational issues', minimumVersion: 'v1.8.0', flag: 'resourceIssues' },
   resourceIssueCoverage: { label: 'Resource-specific issue views', flag: 'resourceIssueCoverage', flagShippedWithEndpoint: true },
+  resourceActiveChaos: { label: 'Active Chaos Mesh context on resources', flag: 'resourceActiveChaos', flagShippedWithEndpoint: true },
   // An older Radar serves the route and ignores ?correlate=.
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
@@ -83,6 +84,7 @@ export const RADAR_FEATURES = {
   veleroRunArtifacts: { label: 'Velero run contents and log', flag: 'veleroRunArtifacts', flagShippedWithEndpoint: true },
   veleroRuns: { label: 'Velero backup and restore lists', flag: 'veleroRuns', flagShippedWithEndpoint: true },
   veleroDeleteBackup: { label: 'Delete a Velero backup', flag: 'veleroDeleteBackup', flagShippedWithEndpoint: true },
+  rolloutPromoteGate: { label: 'Promote from the GitOps tree and topology', flag: 'rolloutPromoteGate', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   workloadRestartPreconditions: { label: 'Reviewed workload restarts', flag: 'workloadRestartPreconditions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
@@ -91,6 +93,7 @@ export const RADAR_FEATURES = {
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },
   kueuePendingPosition: { label: 'Kueue queue positions', flag: 'kueuePendingPosition', flagShippedWithEndpoint: true },
   kueueQueueWorkloads: { label: 'Workload lists on Kueue queues', flag: 'kueueQueueWorkloads', flagShippedWithEndpoint: true },
+  capacityKueueAdmission: { label: 'Kueue admission visibility in Capacity', flag: 'capacityKueueAdmission', flagShippedWithEndpoint: true },
   // One flag, two controls. An older Radar's rollback never runs, and its
   // resume reports success while leaving automated.enabled: false in place.
   argoRollback: { label: 'Argo CD rollbacks', flag: 'argoRollbackSync', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
@@ -108,6 +111,7 @@ export const RADAR_FEATURES = {
   helmSourceIdentity: { label: 'Helm source selection', flag: 'helmSourceIdentity', flagShippedWithEndpoint: true },
   // Never blocks a control: on an older Radar the Helm view reads /helm/releases.
   helmInventory: { label: 'Helm releases without Secret access', flag: 'helmInventory', flagShippedWithEndpoint: true },
+  secretReveal: { label: 'Audited Secret reveals', flag: 'secretReveal', flagShippedWithEndpoint: true },
   // Never blocks a control: an older Radar answers a Secrets list with Secret
   // collection off by saying it doesn't collect them, and the list keeps that notice.
   secretLiveRead: { label: 'Secrets read as you when Radar does not collect them', flag: 'secretLiveRead', flagShippedWithEndpoint: true },
@@ -120,10 +124,22 @@ export const RADAR_FEATURES = {
   // Never blocks a control: an older Radar ignores the request body and names
   // the Job itself, so Trigger stays one click without the Job name dialog.
   cronJobTriggerJobName: { label: 'Job names for manual CronJob runs', flag: 'cronJobTriggerJobName', flagShippedWithEndpoint: true },
+  // Never blocks a control: without it the UI shows no impersonation status.
+  constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
+  // Never blocks a control: an older Radar keeps Delete shown, as before.
+  resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
+  // Never blocks a control: on an older Radar, Node detail omits CPU/Memory
+  // Requested rows and marks Accelerator Requested as "Needs newer Radar"
+  // rather than fabricating 0 or hitting a 404.
+  nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
+  gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
+  gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

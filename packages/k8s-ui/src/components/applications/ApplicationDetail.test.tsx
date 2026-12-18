@@ -153,8 +153,8 @@ describe("ApplicationDetail shell", () => {
     expect(html).toContain('Grouped from Kubernetes ownership')
     expect(html).toContain('Entrypoints')
     expect(html).toContain('Dependencies')
-    expect(html).toContain('svc<!-- -->/</span>checkout-api')
-    expect(html).toContain('ing<!-- -->/</span>checkout')
+    expect(html).toMatch(/svc<!-- -->\/<\/span>.*checkout-api/)
+    expect(html).toMatch(/ing<!-- -->\/<\/span>.*checkout/)
     expect(html).toContain('Configuration')
     expect(html).toContain('Autoscaling')
     expect(html).toContain('Storage')
@@ -180,8 +180,8 @@ describe("ApplicationDetail shell", () => {
     expect(html).toContain("Application identity");
     expect(html).toContain("Entrypoints");
     expect(html).toContain("Dependencies");
-    expect(html).toContain("svc<!-- -->/</span>checkout-api");
-    expect(html).toContain("ing<!-- -->/</span>checkout");
+    expect(html).toMatch(/svc<!-- -->\/<\/span>.*checkout-api/);
+    expect(html).toMatch(/ing<!-- -->\/<\/span>.*checkout/);
     expect(html).toContain("Configuration");
     expect(html).toContain("Autoscaling");
     expect(html).toContain("Storage");

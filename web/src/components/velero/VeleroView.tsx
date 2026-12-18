@@ -44,8 +44,8 @@ export function VeleroView({ namespaces, selectedResource, onOpenResource, onClo
 
   return (
     <WorkspaceFrame namespaces={namespaces} categoryWorkspaces={sidebarWorkspace} selectedKind={selectedKind} compactNavigation={compactNavigation}>
-      {detail ? (
-        <VeleroDetailPage target={detail} onOpenResource={onOpenResource} />
+      {detail ? (navigation) => (
+        <VeleroDetailPage target={detail} onOpenResource={onOpenResource} navigation={navigation} />
       ) : (
         <VeleroScreenGate query={query} discoveryPending={discoveryPending} discovered={discovered}>
           {(data) => <VeleroOverview data={data} installation={installation} onInstallation={setInstallation} onInspect={inspect} inspected={drawerTarget} namespaces={namespaceNames} deleteObject={deleteObject} />}

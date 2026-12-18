@@ -85,8 +85,8 @@ func helmReads(c *Client, user *pkgauth.User) map[string]error {
 		_, errs["values"] = c.GetValues("shop", "web", false)
 	} else {
 		_, errs["detail"] = c.GetReleaseAsUser(ctx, "shop", "web", user, nil)
-		_, errs["manifest"] = c.GetManifestAsUser("shop", "web", 0, user)
-		_, errs["values"] = c.GetValuesAsUser("shop", "web", false, user)
+		_, errs["manifest"] = c.GetManifestAsUser(context.Background(), "shop", "web", 0, user)
+		_, errs["values"] = c.GetValuesAsUser(context.Background(), "shop", "web", false, user)
 	}
 	_, errs["upgrade check"] = c.batchCheckUpgrades(ctx, "shop", user)
 	return errs

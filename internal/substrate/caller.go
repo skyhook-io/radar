@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 )
 
@@ -206,6 +207,9 @@ func (t *callerToken) rejectionRetryDue(now time.Time) bool {
 
 func mintError(err error) *TierError {
 	who := SystemNamespace + "/" + ClientServiceAccount
+	if _, _, radar := k8s.RadarRefusal(err); radar {
+		return &TierError{Code: CodeMintDenied, Message: err.Error()}
+	}
 	switch {
 	case apierrors.IsForbidden(err):
 		return &TierError{Code: CodeMintDenied, Message: "Your Kubernetes access cannot create a token for " + who + " (create serviceaccounts/token in " + SystemNamespace + "), so Radar cannot read Substrate's API for you."}

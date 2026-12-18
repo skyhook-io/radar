@@ -3,6 +3,7 @@ import type { ReadGap } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ResourceReadCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
 import type { APIResource } from '../types'
 import { ApiError, apiFetch, fetchJSON, useRadarFeature } from './client'
+import { useIsFeatureDisabled } from '../context/NavCustomization'
 import { readActionFor } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { apiUrl, getApiBase } from './config'
 import { httpStatusMessage, readErrorResponse } from './httpErrors'
@@ -621,12 +622,13 @@ export function vulnerabilitiesRefetchInterval(p: Pick<VulnerabilitiesParams, 'v
 }
 
 export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
+  const checksDisabled = useIsFeatureDisabled('checks')
   const { guard, gatedKey } = useRadarFeature('vulnerabilities')
   const path = vulnerabilitiesPath(p)
   return useQuery<VulnerabilitiesResponse>({
     queryKey: ['vulnerabilities', path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchJSON<VulnerabilitiesResponse>(path, signal)),
-    enabled,
+    enabled: !checksDisabled && enabled,
     // A read that settles by itself (the kind still syncing on a cold start,
     // the connection just changed) keeps retrying, so callers show their
     // loading state rather than an error.

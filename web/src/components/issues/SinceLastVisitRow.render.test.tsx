@@ -31,7 +31,10 @@ vi.mock('../../api/client', () => ({
   useClusterInfo: () => ({ data: { context: 'kind-a' } }),
   useRadarVersion: () => state.version,
 }))
-vi.mock('../../context/NavCustomization', () => ({ useNavCustomization: () => ({ embedded: state.embedded }) }))
+vi.mock('../../context/NavCustomization', () => ({
+  useNavCustomization: () => ({ embedded: state.embedded }),
+  useIsFeatureDisabled: () => false,
+}))
 vi.mock('../cloudHints/cloudHints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../cloudHints/cloudHints')>()),
   openCloudFunnel: state.openCloudFunnel,

@@ -75,7 +75,7 @@ func (s *Server) applicationEvidenceEnabled(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
 	return err == nil && ip != nil && ip.IsLoopback() && requestHostIsLoopback(r) &&
-		deploymentMode() == k8s.DeploymentModeLocal && !s.authConfig.Enabled() &&
+		deploymentMode() == k8s.DeploymentModeLocal && !k8s.RunsAsServer() && !s.authConfig.Enabled() &&
 		!s.cloudConnectCfg.CloudTunnelConfigured && !cloud.IsAuthenticatedTunnelRequest(r.Context()) &&
 		auth.UserFromContext(r.Context()) == nil
 }

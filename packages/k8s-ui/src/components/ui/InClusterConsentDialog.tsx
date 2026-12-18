@@ -128,7 +128,7 @@ export function InClusterConsentDialog({ open, cluster, clusterKey, namespace, r
             type="checkbox"
             checked={dontAskAgain}
             onChange={(e) => setDontAskAgain(e.target.checked)}
-            className="w-4 h-4 rounded border-theme-border bg-theme-base text-amber-600 focus:ring-amber-500 focus:ring-offset-0"
+            className="w-4 h-4 rounded border-theme-border bg-theme-field text-amber-600 focus:ring-amber-500 focus:ring-offset-0"
           />
           <span>Don&apos;t ask again for this cluster</span>
         </label>

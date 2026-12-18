@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
@@ -227,9 +228,14 @@ func (c *Client) discover(ctx context.Context, gen uint64) (discoveredEndpoint, 
 	// port-forwarding. The winner is the earliest candidate in priority order,
 	// so endpoint selection is deterministic.
 	directStart := time.Now()
-	directCtx, cancelDirect := context.WithTimeout(ctx, directProbeBudget)
-	idx, reasons := c.probeCandidatesWithReasons(directCtx, candidates)
-	cancelDirect()
+	idx, reasons := -1, []prom.ProbeReason(nil)
+	if k8s.MayDialServiceAddresses() {
+		directCtx, cancelDirect := context.WithTimeout(ctx, directProbeBudget)
+		idx, reasons = c.probeCandidatesWithReasons(directCtx, candidates)
+		cancelDirect()
+	} else {
+		log.Printf("[prometheus] remote cluster mode: not probing Service addresses, they resolve on another cluster's network")
+	}
 	if idx >= 0 {
 		cand := candidates[idx]
 		if !c.markConnected(cand.ClusterAddr, cand.BasePath, cand.Key(), startGen) {

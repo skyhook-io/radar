@@ -66,17 +66,25 @@ type sourcedFinding struct {
 	Groups []string
 }
 
+// policyOutcomeRef points into Index.bySubject instead of duplicating the
+// Finding, Subject, and Groups values in a second map. Refs are valid only
+// against the bySubject map published alongside byPolicy in Index.Replace.
+type policyOutcomeRef struct {
+	subjectKey string
+	idx        int32
+}
+
 type Index struct {
 	mu        sync.RWMutex
 	bySubject map[string][]sourcedFinding
-	byPolicy  map[string][]PolicyOutcome
+	byPolicy  map[string][]policyOutcomeRef
 }
 
 // NewIndex returns an empty Index.
 func NewIndex() *Index {
 	return &Index{
 		bySubject: make(map[string][]sourcedFinding),
-		byPolicy:  make(map[string][]PolicyOutcome),
+		byPolicy:  make(map[string][]policyOutcomeRef),
 	}
 }
 
@@ -135,33 +143,47 @@ func (i *Index) Replace(reports []*unstructured.Unstructured) {
 // policy drawer open and on every SSE-driven refresh, and walking the whole
 // subject map each time would copy every finding in the cluster to answer a
 // question about one policy.
-func buildPolicyIndex(bySubject map[string][]sourcedFinding) map[string][]PolicyOutcome {
-	byPolicy := make(map[string][]PolicyOutcome)
+func buildPolicyIndex(bySubject map[string][]sourcedFinding) map[string][]policyOutcomeRef {
+	type sortableRef struct {
+		ref  policyOutcomeRef
+		subj Subject
+		f    *Finding
+	}
+	byPolicySortable := make(map[string][]sortableRef)
 	for key, findings := range bySubject {
 		group, kind, ns, name, ok := parseSubjectKey(key)
 		if !ok {
 			continue
 		}
-		subject := Subject{Group: group, Kind: kind, Namespace: ns, Name: name}
-		for _, sf := range findings {
-			if sf.Finding.Policy == "" {
+		subj := Subject{Group: group, Kind: kind, Namespace: ns, Name: name}
+		for idx := range findings {
+			f := &findings[idx].Finding
+			if f.Policy == "" {
 				continue
 			}
-			byPolicy[sf.Finding.Policy] = append(byPolicy[sf.Finding.Policy],
-				PolicyOutcome{Subject: subject, Finding: sf.Finding, Groups: sf.Groups})
+			byPolicySortable[f.Policy] = append(byPolicySortable[f.Policy], sortableRef{
+				ref:  policyOutcomeRef{subjectKey: key, idx: int32(idx)},
+				subj: subj,
+				f:    f,
+			})
 		}
 	}
-	for policy, outcomes := range byPolicy {
-		slices.SortFunc(outcomes, func(left, right PolicyOutcome) int {
+	byPolicy := make(map[string][]policyOutcomeRef, len(byPolicySortable))
+	for policy, items := range byPolicySortable {
+		slices.SortFunc(items, func(left, right sortableRef) int {
 			return cmp.Or(
-				cmp.Compare(left.Subject.Namespace, right.Subject.Namespace),
-				cmp.Compare(left.Subject.Kind, right.Subject.Kind),
-				cmp.Compare(left.Subject.Name, right.Subject.Name),
-				cmp.Compare(left.Finding.Rule, right.Finding.Rule),
-				cmp.Compare(left.Finding.Result, right.Finding.Result),
+				cmp.Compare(left.subj.Namespace, right.subj.Namespace),
+				cmp.Compare(left.subj.Kind, right.subj.Kind),
+				cmp.Compare(left.subj.Name, right.subj.Name),
+				cmp.Compare(left.f.Rule, right.f.Rule),
+				cmp.Compare(left.f.Result, right.f.Result),
 			)
 		})
-		byPolicy[policy] = outcomes
+		refs := make([]policyOutcomeRef, len(items))
+		for idx, item := range items {
+			refs[idx] = item.ref
+		}
+		byPolicy[policy] = refs
 	}
 	return byPolicy
 }
@@ -179,12 +201,23 @@ func (i *Index) OutcomesForPolicy(policy string) []PolicyOutcome {
 	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	src := i.byPolicy[policy]
-	if len(src) == 0 {
+	refs := i.byPolicy[policy]
+	if len(refs) == 0 {
 		return nil
 	}
-	out := make([]PolicyOutcome, len(src))
-	copy(out, src)
+	out := make([]PolicyOutcome, 0, len(refs))
+	for _, ref := range refs {
+		group, kind, ns, name, ok := parseSubjectKey(ref.subjectKey)
+		if !ok {
+			continue
+		}
+		sf := i.bySubject[ref.subjectKey][ref.idx]
+		out = append(out, PolicyOutcome{
+			Subject: Subject{Group: group, Kind: kind, Namespace: ns, Name: name},
+			Finding: sf.Finding,
+			Groups:  slices.Clone(sf.Groups),
+		})
+	}
 	return out
 }
 
@@ -245,19 +278,60 @@ func dedupeFindings(bySubject map[string][]sourcedFinding) {
 				cmp.Compare(left.Finding.Source, right.Finding.Source),
 			)
 		})
-		bySubject[key] = out
+		bySubject[key] = slices.Clip(out)
 	}
 }
 
-// mergeGroups unions two sorted-unique group lists.
+// Shared immutable slices for the common report-group sets to avoid allocating
+// a fresh []string per finding across tens of thousands of policy outcomes.
+var (
+	wgPolicyGroupSlice    = []string{"wgpolicyk8s.io"}
+	openReportsGroupSlice = []string{"openreports.io"}
+	bothPolicyGroupSlice  = []string{"openreports.io", "wgpolicyk8s.io"}
+)
+
+func singleGroupSlice(group string) []string {
+	switch group {
+	case "wgpolicyk8s.io":
+		return wgPolicyGroupSlice
+	case "openreports.io":
+		return openReportsGroupSlice
+	default:
+		return []string{group}
+	}
+}
+
+// mergeGroups unions two sorted-unique group lists without mutating shared
+// singletons.
 func mergeGroups(a, b []string) []string {
+	if slices.Equal(a, b) {
+		return a
+	}
+	allInA := true
 	for _, g := range b {
 		if !slices.Contains(a, g) {
-			a = append(a, g)
+			allInA = false
+			break
 		}
 	}
-	slices.Sort(a)
-	return a
+	if allInA {
+		return a
+	}
+	if len(a) == 1 && len(b) == 1 {
+		if (a[0] == "wgpolicyk8s.io" && b[0] == "openreports.io") ||
+			(a[0] == "openreports.io" && b[0] == "wgpolicyk8s.io") {
+			return bothPolicyGroupSlice
+		}
+	}
+	out := make([]string, len(a), len(a)+len(b))
+	copy(out, a)
+	for _, g := range b {
+		if !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	slices.Sort(out)
+	return slices.Clip(out)
 }
 
 // FindingsFor returns the findings indexed for the given subject. Returns
@@ -449,16 +523,25 @@ func subjectKey(group, kind, namespace, name string) string {
 // namespaces, and kinds can't contain '/' (DNS-label / DNS-subdomain
 // rules), so the SplitN is unambiguous in practice.
 func parseSubjectKey(key string) (group, kind, namespace, name string, ok bool) {
-	parts := strings.SplitN(key, "/", 4)
-	if len(parts) != 4 {
+	var rest string
+	group, rest, ok = strings.Cut(key, "/")
+	if !ok {
+		return "", "", "", "", false
+	}
+	kind, rest, ok = strings.Cut(rest, "/")
+	if !ok {
+		return "", "", "", "", false
+	}
+	namespace, name, ok = strings.Cut(rest, "/")
+	if !ok {
 		return "", "", "", "", false
 	}
 	// Kind and name must be non-empty; group and namespace may be empty
 	// (core-group + cluster-scoped subjects respectively).
-	if parts[1] == "" || parts[3] == "" {
+	if kind == "" || name == "" {
 		return "", "", "", "", false
 	}
-	return parts[0], parts[1], parts[2], parts[3], true
+	return group, kind, namespace, name, true
 }
 
 // Size returns the number of distinct subjects with at least one indexed
@@ -514,6 +597,8 @@ func extractFindings(report *unstructured.Unstructured, dst map[string][]sourced
 
 	reportNamespace := report.GetNamespace() // for ClusterPolicyReport, "".
 
+	groupSlice := singleGroupSlice(reportGroup)
+
 	for _, raw := range results {
 		entry, ok := raw.(map[string]any)
 		if !ok {
@@ -556,7 +641,7 @@ func extractFindings(report *unstructured.Unstructured, dst map[string][]sourced
 					ns = reportNamespace
 				}
 				key := subjectKey(scopeGroup, scopeKind, ns, scopeName)
-				dst[key] = append(dst[key], sourcedFinding{Finding: f, Groups: []string{reportGroup}})
+				dst[key] = append(dst[key], sourcedFinding{Finding: f, Groups: groupSlice})
 			}
 			continue
 		}
@@ -570,7 +655,7 @@ func extractFindings(report *unstructured.Unstructured, dst map[string][]sourced
 				ns = reportNamespace
 			}
 			key := subjectKey(s.group, s.kind, ns, s.name)
-			dst[key] = append(dst[key], sourcedFinding{Finding: f, Groups: []string{reportGroup}})
+			dst[key] = append(dst[key], sourcedFinding{Finding: f, Groups: groupSlice})
 		}
 	}
 }

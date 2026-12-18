@@ -297,7 +297,7 @@ func TestDrawerDoesNotRequireABroadcasterGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k8s.SetTypeMeta(obj)
+	obj = k8s.WithTypeMeta(obj)
 	s := &Server{}
 	rel := s.relationshipsFor(httptest.NewRequest(http.MethodGet, "/", nil), obj)
 	if rel == nil || rel.Ownership == nil || len(rel.Children) != 1 || rel.Children[0].Name != "nginx-abc" {
@@ -495,7 +495,7 @@ func TestDrawerFamiliesUseRequestAccess(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "drawer"}))
 	answer := func(obj runtime.Object) *topology.Relationships {
-		k8s.SetTypeMeta(obj)
+		obj = k8s.WithTypeMeta(obj)
 		rel := env.srv.relationshipsFor(r, obj)
 		if rel == nil {
 			t.Fatal("missing family answer")
@@ -535,7 +535,7 @@ func TestDrawerFamiliesUseRequestAccess(t *testing.T) {
 		t.Fatalf("StorageClass consumers = %+v", rel.Consumers)
 	}
 	perms.SetCanI("list", "", "secrets", "alpha", true)
-	k8s.SetTypeMeta(objects[1])
+	objects[1] = k8s.WithTypeMeta(objects[1])
 	rel := env.srv.relationshipsFor(r, objects[1])
 	if rel == nil || !slices.ContainsFunc(rel.ConfigRefs, func(ref topology.ResourceRef) bool { return ref.Kind == "Secret" && ref.Name == "hidden-secret" }) {
 		t.Fatalf("allowed Secret missing: %+v", rel)
@@ -550,7 +550,7 @@ func TestDrawerSaysWhyAGetOnlySubjectHasNoRelationships(t *testing.T) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "alpha", Name: "tls"}}
 	useTestResourceCache(t, fake.NewClientset(secret))
 	env := newAuthTestServer(t)
-	k8s.SetTypeMeta(secret)
+	secret = k8s.WithTypeMeta(secret)
 	for _, tc := range []struct {
 		user    string
 		decided bool
@@ -593,7 +593,7 @@ func TestDrawerWithholdsRolesWithoutRoleAccess(t *testing.T) {
 	env.srv.seedUserPerms("viewer", nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "viewer"}))
-	k8s.SetTypeMeta(owner)
+	owner = k8s.WithTypeMeta(owner)
 	answer := func() string {
 		rel := env.srv.relationshipsFor(r, owner)
 		if rel == nil {

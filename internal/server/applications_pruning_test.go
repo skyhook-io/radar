@@ -196,7 +196,11 @@ func appPruningFixture() (typed []runtime.Object, dynamic []*unstructured.Unstru
 		}(), map[string]any{"boundVolumeSnapshotContentName": "snapcontent-1"}),
 	}
 	for _, kind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
-		dynamic = append(dynamic, object("gateway.networking.k8s.io/v1", kind, strings.ToLower(kind), map[string]any{"parentRefs": []any{map[string]any{"name": "gateway"}}, "rules": []any{map[string]any{"backendRefs": toAPI}}}))
+		rule := map[string]any{"backendRefs": toAPI}
+		if kind == "HTTPRoute" || kind == "GRPCRoute" {
+			rule["filters"] = []any{map[string]any{"type": "ExtensionRef", "extensionRef": map[string]any{"group": "traefik.io", "kind": "Middleware", "name": "leaf"}}}
+		}
+		dynamic = append(dynamic, object("gateway.networking.k8s.io/v1", kind, strings.ToLower(kind), map[string]any{"parentRefs": []any{map[string]any{"name": "gateway"}}, "rules": []any{rule}}))
 	}
 	for _, sources := range []string{"PingSource", "ApiServerSource", "ContainerSource", "SinkBinding"} {
 		dynamic = append(dynamic, object("sources.knative.dev/v1", sources, strings.ToLower(sources), map[string]any{"sink": toService}))

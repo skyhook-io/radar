@@ -61,3 +61,28 @@ describe('TrafficFlowList policy attribution', () => {
     expect(text).toContain("Blocked by GlobalNetworkPolicy only-dns (no rule matched; its tier's default deny)")
   })
 })
+
+describe('TrafficFlowList columns', () => {
+  const render = (flows: TrafficFlow[]) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    act(() => root.render(
+      <QueryClientProvider client={queryClient}>
+        <TrafficFlowList flows={flows} responsesCallerOriented={false} />
+      </QueryClientProvider>,
+    ))
+    return container.textContent ?? ''
+  }
+
+  it('leaves out Status and Latency when no flow has HTTP or DNS detail', () => {
+    const text = render([calicoDrop([])])
+    expect(text).not.toContain('Status')
+    expect(text).not.toContain('Latency')
+  })
+
+  it('keeps them when a flow has HTTP detail', () => {
+    const http: TrafficFlow = { ...calicoDrop([]), verdict: 'forwarded', l7Protocol: 'HTTP', httpMethod: 'GET', httpPath: '/', httpStatus: 200 }
+    const text = render([http])
+    expect(text).toContain('Status')
+    expect(text).toContain('Latency')
+  })
+})

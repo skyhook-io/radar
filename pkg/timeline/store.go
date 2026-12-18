@@ -172,6 +172,8 @@ func (s ResourceScope) IsZero() bool {
 }
 
 // Matches reports whether an event is in scope. An empty scope matches everything.
+// Must not read e.Labels: MemoryStore filters against stored rows whose Labels
+// map is nil until a row matches.
 func (s ResourceScope) Matches(e *TimelineEvent) bool {
 	if s.IsZero() {
 		return true
@@ -230,6 +232,8 @@ type IdentityQuery struct {
 }
 
 // Matches reports whether a row is one the query reads.
+// Must not read e.Labels: MemoryStore filters against stored rows whose Labels
+// map is nil.
 func (q IdentityQuery) Matches(e *TimelineEvent) bool {
 	if q.ClusterContext != "" && e.ClusterContext != q.ClusterContext {
 		return false
@@ -350,7 +354,9 @@ func (cf *CompiledFilter) IncludesManaged() bool {
 	return cf != nil && cf.preset != nil && cf.preset.IncludeManaged
 }
 
-// Matches returns true if the event passes the filter
+// Matches returns true if the event passes the filter.
+// Must not read event.Labels: MemoryStore filters against stored rows whose
+// Labels map is nil until a row matches.
 func (cf *CompiledFilter) Matches(event *TimelineEvent) bool {
 	if cf == nil || cf.preset == nil {
 		return true

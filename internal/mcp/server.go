@@ -15,6 +15,11 @@ import (
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
 
+// sharedSchemaCache shares compiled JSON schemas across all MCP server
+// instances (full local, full remote, read-only, apply, investigation) instead
+// of reflecting and resolving identical tool schemas per server.
+var sharedSchemaCache = mcpsdk.NewSchemaCache()
+
 // newServer builds a Radar MCP server. instructions is the server-instructions
 // text sent in the initialize result and, on protocol 2026-07-28, the
 // server/discover result; empty sends none.
@@ -28,19 +33,28 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 		&mcpsdk.ServerOptions{
 			Instructions: instructions,
 			SetCacheable: privateCacheScope,
+			SchemaCache:  sharedSchemaCache,
+			// Radar serves MCP over stateless HTTP and filters tools/list per
+			// cluster discovery without pushing notifications/tools/list_changed,
+			// so advertise tools.listChanged=false truthfully.
+			Capabilities: &mcpsdk.ServerCapabilities{
+				Logging: &mcpsdk.LoggingCapabilities{},
+				Tools:   &mcpsdk.ToolCapabilities{ListChanged: false},
+			},
 		},
 	)
 
 	server.AddReceivingMiddleware(recoverMiddleware)
+	server.AddReceivingMiddleware(impersonationErrorCodes)
 
 	// Repair recognisable argument-name mistakes before schema validation, and
 	// report the accepted argument names when validation still fails. Every tool
 	// schema is additionalProperties:false, so without this one wrong argument
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
-	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
+	server.AddReceivingMiddleware(filterToolsByClusterCapabilities)
 	// Each call wraps the handler built so far, so this one runs first and every
-	// middleware above it, the vulnerability filter included, reads the same
+	// middleware above it, the capability filter included, reads the same
 	// connection as the tool.
 	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
@@ -187,7 +201,11 @@ func investigationEvidenceReferenceMiddleware(refs *investigationrefs.Registry) 
 			if strings.TrimSpace(payload) == "" {
 				return result, err
 			}
-			ref, issued := refs.Issue(scope, payload)
+			var call investigationrefs.Call
+			if request, ok := req.(*mcpsdk.CallToolRequest); ok && request.Params != nil {
+				call = investigationrefs.Call{Name: request.Params.Name, Arguments: string(request.Params.Arguments), IsError: toolResult.IsError}
+			}
+			ref, issued := refs.IssueCall(scope, payload, call)
 			if !issued {
 				return result, err
 			}

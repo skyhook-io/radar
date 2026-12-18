@@ -25,7 +25,8 @@ import { ForceDeleteConfirmDialog, type CascadeDependent, type CascadeDetail } f
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
-import type { SelectedResource, WorkloadRevision } from '../../types'
+import type { AccessReason, CeilingNeed, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
+import { accessReasonCopy, deniedAccessCopy, isRadarAccessReason, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
 import { getDefaultContainerName, getDefaultLogContainerName, getExecContainerNames, getInitContainerNames, getLogContainerNames } from '../resources/resource-utils'
@@ -35,7 +36,7 @@ import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import { SetImageDialog, type SetImageOwnership } from './SetImageDialog'
 import { DrainPlanDialog, DEFAULT_DRAIN_DIALOG_OPTIONS, type DrainDialogOptions, type DrainPlan } from './DrainPlanDialog'
 import { ActionConfirmDialog } from './ActionConfirmDialog'
-import { ReviewedActionDialog, useReviewedActionSession, type ReviewedActionStartConfig } from './ReviewedActionDialog'
+import { ReviewedActionContent, ReviewedActionDialog, useReviewedActionSession, type ReviewedActionStartConfig } from './ReviewedActionDialog'
 import { WorkflowStopAction, type WorkflowStopStrategy } from './WorkflowStopDialog'
 import { WorkflowTemplateSubmitDialog } from './WorkflowTemplateSubmitDialog'
 import type { WorkflowTemplateSubmission } from '../../utils/workflow-template-submit'
@@ -64,13 +65,26 @@ type ArgoSyncRequest = {
   isErrorShownInline?: () => boolean
 } & Partial<ArgoSyncOpts>
 
+// The capability key that gates writing each workload kind (restart, set
+// image, pause, rollback).
+const WORKLOAD_WRITE_KEYS: Record<string, string> = {
+  deployments: 'workloadWrites.deployments',
+  statefulsets: 'workloadWrites.statefulSets',
+  daemonsets: 'workloadWrites.daemonSets',
+  rollouts: 'workloadWrites.rollouts',
+}
+
 interface ResourceActionsBarProps {
   gitOpsActionDisabledReasons?: Record<string, string | undefined>
   resource: SelectedResource
   leadingActions?: React.ReactNode
+  /** A control that switches what the drawer body shows, ahead of the object's actions. */
+  viewSwitch?: React.ReactNode
   data: any
   onClose?: () => void
   hideLogs?: boolean
+  /** Use denser trigger sizing (used in the narrow side drawer action bar). */
+  compact?: boolean
   showYaml?: boolean
   onToggleYaml?: () => void
 
@@ -88,6 +102,8 @@ interface ResourceActionsBarProps {
 
   // Capabilities (injected by platform)
   canExec?: boolean
+  /** Whether the node terminal can run; follows canExec when absent. */
+  canOpenNodeTerminal?: boolean
   canViewLogs?: boolean
   canPortForward?: boolean
 
@@ -101,6 +117,7 @@ interface ResourceActionsBarProps {
   podDebugAction?: React.ReactNode
   renderPodDebug?: (pod: any) => React.ReactNode
   podEvictAction?: React.ReactNode
+  kueueWorkloadAction?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -108,6 +125,16 @@ interface ResourceActionsBarProps {
   // Delete
   onDelete?: (params: { kind: string; group?: string; namespace: string; name: string; force: boolean }, callbacks?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => void
   isDeleting?: boolean
+  /** The caller's delete permission for this object; absent means unknown, and Delete stays enabled. */
+  deleteAccess?: DeleteAccess
+  /** Used for the reason copy when deleteAccess denies. */
+  impersonation?: ImpersonationCapability
+  /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
+  capabilityReasons?: Record<string, AccessReason>
+  /** Capabilities.needs for the same namespace, naming what the operator would grant. */
+  capabilityNeeds?: Record<string, CeilingNeed>
+  /** Per-action verdicts that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
+  workloadActionAccess?: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>>
   cascadeDependents?: CascadeDependent[]
   cascadeLoading?: boolean
   onDeletePreviewOpenChange?: (open: boolean) => void
@@ -232,13 +259,13 @@ interface ResourceActionsBarProps {
 }
 
 export function ResourceActionsBar({
-  resource, data, leadingActions, onClose, hideLogs, showYaml, onToggleYaml,
+  resource, data, leadingActions, viewSwitch, onClose, hideLogs, compact, showYaml, onToggleYaml,
   onCompareTo,
   onCompareAcrossClusters,
-  canExec, canViewLogs, canPortForward,
+  canExec, canOpenNodeTerminal, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, capabilityNeeds, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -264,7 +291,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction, podEvictAction,
+  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -280,6 +307,11 @@ export function ResourceActionsBar({
 
   // Delete confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const deleteDeniedCopy = deniedAccessCopy(deleteAccess?.delete, impersonation)
+  // Force delete patches finalizers away only when there are some; without
+  // them it is a plain delete, so delete access is enough.
+  const forceNeedsPatch = (data?.metadata?.finalizers?.length ?? 0) > 0
+  const forceDeleteDeniedCopy = deniedAccessCopy(forceNeedsPatch ? deleteAccess?.forceDelete : deleteAccess?.delete, impersonation)
   const deleteMounted = useRef(true)
   useEffect(() => {
     deleteMounted.current = true
@@ -391,6 +423,22 @@ export function ResourceActionsBar({
   const restartActionId = actionIdFor('restart')
   const restartMode = resolveReviewedActionMode(resourceActionAdapter, restartActionId)
   const restartUnknown = restartMode === 'unknown'
+  const radarBlocked = (key: string | undefined) =>
+    key ? radarCapabilityCopy({ reasons: capabilityReasons, needs: capabilityNeeds, impersonation }, key) : undefined
+  const workloadWriteBlocked = radarBlocked(WORKLOAD_WRITE_KEYS[kind])
+  const workloadActionBlocked = (action: 'setImage' | 'restart' | 'rollback') => {
+    const verdict = workloadActionAccess?.[action]
+    if (verdict?.allowed) return undefined
+    const reason = verdict?.reason
+    return (isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined) ?? workloadWriteBlocked
+  }
+  const setImageBlocked = workloadActionBlocked('setImage')
+  const restartBlocked = workloadActionBlocked('restart')
+  const rollbackBlocked = workloadActionBlocked('rollback')
+  const cronTriggerBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.createJobs') : undefined
+  const cronSuspendBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.cronJobs') : undefined
+  const submitBlocked = isWorkflowTemplate ? radarBlocked('workloadWrites.createWorkflows') : undefined
+  const blockedLabel = (action: string, reason: string | undefined) => reason ? `Can't ${action}: ${reason}` : undefined
   const pauseActionId = actionIdFor('pause')
   const resumeActionId = actionIdFor('resume')
   const deploymentPaused = data?.spec?.paused === true
@@ -478,8 +526,18 @@ export function ResourceActionsBar({
     logsMenuTimeout.current = setTimeout(() => setShowLogsMenu(false), 150)
   }
 
+  const portForwardClassName = compact
+    ? '!px-2 !py-1 !text-[11px] !rounded-md'
+    : '!px-3 !py-1.5 !text-xs'
+
   return (
-    <div className="flex items-center gap-1.5 px-4 py-2 flex-wrap">
+    <div className={clsx(
+      'flex items-center flex-wrap',
+      compact
+        ? 'gap-1 px-4 py-1.5 [&>[data-action-group]>button]:!px-2 [&>[data-action-group]>button]:!py-1 [&>[data-action-group]>button]:!text-[11px] [&>[data-action-group]>button]:!rounded-md [&>[data-action-group]>span>button]:!px-2 [&>[data-action-group]>span>button]:!py-1 [&>[data-action-group]>span>button]:!text-[11px] [&>[data-action-group]>span>button]:!rounded-md [&>[data-action-group]>div>button]:!px-2 [&>[data-action-group]>div>button]:!py-1 [&>[data-action-group]>div>button]:!text-[11px] [&>[data-action-group]>div>button]:!rounded-md [&>[data-action-group]>div>span>button]:!px-2 [&>[data-action-group]>div>span>button]:!py-1 [&>[data-action-group]>div>span>button]:!text-[11px] [&>[data-action-group]>div>span>button]:!rounded-md'
+        : 'gap-1.5 px-4 py-2',
+    )}>
+      {viewSwitch}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" data-action-group="object">
       {leadingActions}
       {/* Kind-specific actions (left) */}
@@ -510,7 +568,7 @@ export function ResourceActionsBar({
                 {logContainers.length > 1 && <ChevronDown className="w-3 h-3 ml-0.5" />}
               </button>
               {showLogsMenu && logContainers.length > 1 && (
-                <div className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50">
+                <div className="absolute top-full left-0 mt-1 min-w-[160px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50">
                   {logContainers.map((container: string) => (
                     <button
                       key={container}
@@ -534,7 +592,7 @@ export function ResourceActionsBar({
               type: 'pod',
               namespace: resource.namespace,
               name: resource.name,
-              className: '!px-3 !py-1.5 !text-xs',
+              className: portForwardClassName,
             })
           )}
           {podEvictAction}
@@ -544,7 +602,7 @@ export function ResourceActionsBar({
       {/* Node actions */}
       {kind === 'nodes' && isCoreNode(data) && (
         <>
-          {canExec && onOpenNodeTerminal && (
+          {(canOpenNodeTerminal ?? canExec) && onOpenNodeTerminal && (
             <button
               onClick={() => onOpenNodeTerminal({ nodeName: resource.name })}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
@@ -601,7 +659,7 @@ export function ResourceActionsBar({
           type: 'service',
           namespace: resource.namespace,
           name: resource.name,
-          className: '!px-3 !py-1.5 !text-xs',
+          className: portForwardClassName,
         })
       )}
 
@@ -609,20 +667,24 @@ export function ResourceActionsBar({
       {supportsWorkloadActions && (
         <>
           {onLoadImages && onSetImages && !data?.metadata?.deletionTimestamp && (
-            <button
-              onClick={() => setShowSetImage(true)}
-              className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
-            >
-              <Box className="w-3.5 h-3.5" />
-              Set image
-            </button>
+            <Tooltip content={setImageBlocked} disabled={!setImageBlocked} delay={150}>
+              <button
+                onClick={() => setShowSetImage(true)}
+                disabled={!!setImageBlocked}
+                aria-label={blockedLabel('set image', setImageBlocked)}
+                className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Box className="w-3.5 h-3.5" />
+                Set image
+              </button>
+            </Tooltip>
           )}
           {onRestart && (
             <>
-              <Tooltip content={supportUnknownReason} disabled={!restartUnknown} delay={150}>
+              <Tooltip content={restartBlocked ?? supportUnknownReason} disabled={!restartUnknown && !restartBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (restartUnknown) return
+                    if (restartUnknown || restartBlocked) return
                     if (restartMode === 'd4' && restartActionId) {
                       const subjectKind = displayKindName(resource.kind, data?.kind)
                       startReviewedAction({
@@ -643,7 +705,8 @@ export function ResourceActionsBar({
                       uid: data?.metadata?.uid,
                     })
                   }}
-                  disabled={effectiveRestarting || restartUnknown}
+                  disabled={effectiveRestarting || restartUnknown || !!restartBlocked}
+                  aria-label={blockedLabel('restart', restartBlocked)}
                   aria-busy={effectiveRestarting}
                   aria-describedby={restartUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
@@ -661,10 +724,10 @@ export function ResourceActionsBar({
             <DeploymentPauseButton
               paused={deploymentPaused}
               busy={effectivePausingDeployment || effectiveResumingDeployment}
-              disabledReason={deploymentPauseUnknown ? supportUnknownReason : undefined}
+              disabledReason={deploymentPauseUnknown ? supportUnknownReason : workloadWriteBlocked}
               disabledReasonId={deploymentPauseUnknown ? supportUnknownId : undefined}
               onClick={() => {
-                if (deploymentPauseUnknown) return
+                if (deploymentPauseUnknown || workloadWriteBlocked) return
                 if (deploymentPauseMode === 'd4' && deploymentPauseActionId) {
                   startReviewedAction({
                     slot: deploymentPaused ? 'resume' : 'pause',
@@ -686,13 +749,14 @@ export function ResourceActionsBar({
             />
           )}
           {isRollbackKind && onRollback && (
-            <Tooltip content={hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists'} delay={150}>
+            <Tooltip content={rollbackBlocked ?? (hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists')} delay={150}>
               <button
                 onClick={() => setShowRevisions(true)}
-                disabled={!hasMultipleRevisions}
+                disabled={!hasMultipleRevisions || !!rollbackBlocked}
+                aria-label={blockedLabel('roll back', rollbackBlocked)}
                 className={clsx(
                   "flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors",
-                  hasMultipleRevisions
+                  hasMultipleRevisions && !rollbackBlocked
                     ? "text-white bg-amber-600 hover:bg-amber-700"
                     : "text-theme-text-disabled bg-theme-elevated"
                 )}
@@ -706,13 +770,14 @@ export function ResourceActionsBar({
       )}
 
       {isWorkflowTemplate && (onSubmitWorkflowTemplate ? (
-        <Tooltip content="Start a run of this template" delay={150}>
+        <Tooltip content={submitBlocked ?? 'Start a run of this template'} delay={150}>
           <button
             onClick={() => {
               setSubmitDraft({ target: resourceTarget, template: data, opening: (submitDraft?.opening ?? 0) + 1 })
               setSubmitOpen(true)
             }}
-            disabled={isSubmittingWorkflowTemplate || submitPending || !data}
+            disabled={isSubmittingWorkflowTemplate || submitPending || !data || !!submitBlocked}
+            aria-label={blockedLabel('submit', submitBlocked)}
             aria-busy={isSubmittingWorkflowTemplate || submitPending}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg"
           >
@@ -733,10 +798,10 @@ export function ResourceActionsBar({
       {kind === 'cronjobs' && (
         <>
           {onTriggerCronJob && (
-            <Tooltip content={supportUnknownReason} disabled={!cronTriggerUnknown} delay={150}>
+            <Tooltip content={cronTriggerBlocked ?? supportUnknownReason} disabled={!cronTriggerUnknown && !cronTriggerBlocked} delay={150}>
               <button
                 onClick={() => {
-                  if (cronTriggerUnknown) return
+                  if (cronTriggerUnknown || cronTriggerBlocked) return
                   if (cronTriggerMode === 'd4' && cronTriggerActionId) {
                     startReviewedAction({
                       slot: 'trigger',
@@ -755,7 +820,8 @@ export function ResourceActionsBar({
                     void Promise.resolve(onTriggerCronJob({ namespace: resource.namespace, name: resource.name })).catch(() => {})
                   }
                 }}
-                disabled={effectiveTriggeringCronJob || cronTriggerUnknown}
+                disabled={effectiveTriggeringCronJob || cronTriggerUnknown || !!cronTriggerBlocked}
+                aria-label={blockedLabel('trigger', cronTriggerBlocked)}
                 aria-describedby={cronTriggerUnknown ? supportUnknownId : undefined}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -766,10 +832,10 @@ export function ResourceActionsBar({
           )}
           {data?.spec?.suspend ? (
             onResumeCronJob && (
-              <Tooltip content={supportUnknownReason} disabled={!cronResumeUnknown} delay={150}>
+              <Tooltip content={cronSuspendBlocked ?? supportUnknownReason} disabled={!cronResumeUnknown && !cronSuspendBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (cronResumeUnknown) return
+                    if (cronResumeUnknown || cronSuspendBlocked) return
                     if (cronResumeMode === 'd4' && resumeActionId) {
                       startReviewedAction({
                         slot: 'cronjob-resume',
@@ -787,7 +853,8 @@ export function ResourceActionsBar({
                       name: resource.name,
                     })
                   }}
-                  disabled={effectiveResumingCronJob || cronResumeUnknown}
+                  disabled={effectiveResumingCronJob || cronResumeUnknown || !!cronSuspendBlocked}
+                  aria-label={blockedLabel('resume', cronSuspendBlocked)}
                   aria-describedby={cronResumeUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -798,10 +865,10 @@ export function ResourceActionsBar({
             )
           ) : (
             onSuspendCronJob && (
-              <Tooltip content={supportUnknownReason} disabled={!cronSuspendUnknown} delay={150}>
+              <Tooltip content={cronSuspendBlocked ?? supportUnknownReason} disabled={!cronSuspendUnknown && !cronSuspendBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (cronSuspendUnknown) return
+                    if (cronSuspendUnknown || cronSuspendBlocked) return
                     if (cronSuspendMode === 'd4' && cronSuspendActionId) {
                       startReviewedAction({
                         slot: 'suspend',
@@ -819,7 +886,8 @@ export function ResourceActionsBar({
                       name: resource.name,
                     })
                   }}
-                  disabled={effectiveSuspendingCronJob || cronSuspendUnknown}
+                  disabled={effectiveSuspendingCronJob || cronSuspendUnknown || !!cronSuspendBlocked}
+                  aria-label={blockedLabel('suspend', cronSuspendBlocked)}
                   aria-describedby={cronSuspendUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                 >
@@ -898,6 +966,8 @@ export function ResourceActionsBar({
         </button>
       )}
 
+      {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && kueueWorkloadAction}
+
       {kind === 'workflows' && (
         <WorkflowStopAction
           data={data}
@@ -933,6 +1003,7 @@ export function ResourceActionsBar({
         <Tooltip content="Toggle YAML view" delay={150}>
           <button
             onClick={onToggleYaml}
+            aria-pressed={showYaml}
             className={clsx(
               'flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors',
               showYaml
@@ -979,7 +1050,7 @@ export function ResourceActionsBar({
             </button>
           </Tooltip>
           {showCompareMenu && onCompareTo && onCompareAcrossClusters && (
-            <div className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-surface border border-theme-border rounded-lg shadow-theme-lg z-50">
+            <div className="absolute top-full right-0 mt-1 min-w-[220px] py-1 bg-theme-raised border border-theme-border rounded-lg shadow-theme-lg z-50">
               <button
                 onClick={() => { onCompareTo(); setShowCompareMenu(false) }}
                 className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-theme-text-primary hover:bg-theme-hover transition-colors text-left"
@@ -1000,12 +1071,12 @@ export function ResourceActionsBar({
       )}
 
       {onDelete && !((kind === 'node' || kind === 'nodes') && isCoreNode(data) && data?.metadata?.deletionTimestamp) && (
-        <Tooltip content={isDeleting ? 'Deleting resource' : 'Delete resource'}>
+        <Tooltip content={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}>
           <button
-            aria-label={isDeleting ? 'Deleting resource' : 'Delete resource'}
-            disabled={isDeleting}
+            aria-label={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}
+            disabled={isDeleting || !!deleteDeniedCopy}
             onClick={() => setShowDeleteConfirm(true)}
-            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors"
+            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:text-theme-text-secondary disabled:hover:border-theme-border-light disabled:hover:bg-transparent"
           >
             {isDeleting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
           </button>
@@ -1028,6 +1099,7 @@ export function ResourceActionsBar({
         cascadeLoading={cascadeLoading}
         cascadeRootResolved={cascadeRootResolved}
         cascadePreviewFailed={cascadePreviewFailed}
+        forceDisabledReason={forceDeleteDeniedCopy}
       />
 
       {onLoadImages && onSetImages && (
@@ -1090,7 +1162,7 @@ export function ResourceActionsBar({
               spellCheck={false}
               aria-invalid={triggerJobNameError !== null}
               aria-describedby={triggerJobNameError ? triggerJobNameId : undefined}
-              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-base px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
+              className="mt-1 w-full rounded-lg border border-theme-border bg-theme-field px-3 py-1.5 font-mono text-sm text-theme-text-primary focus:outline-none focus:ring-2 focus:ring-skyhook-500"
             />
           </label>
           {triggerJobNameError && <p id={triggerJobNameId} className="text-xs text-warning-text">{triggerJobNameError}</p>}
@@ -1143,6 +1215,10 @@ export function ResourceActionsBar({
 
       {showRevisions && isRollbackKind && (
         <RevisionHistoryDialog
+          // Keyed by locator, not UID: the reviewed session keeps its
+          // target_replaced guidance across a same-name UID refetch, and the
+          // dialog resets its own inline state when the UID changes.
+          key={resourceTarget.key}
           kind={resource.kind}
           group={resolvedActionGroup}
           apiVersion={data?.apiVersion}
@@ -1170,6 +1246,7 @@ export function ResourceActionsBar({
 
 function DeploymentPauseButton({ paused, busy, disabledReason, disabledReasonId, onClick }: { paused: boolean; busy?: boolean; disabledReason?: string; disabledReasonId?: string; onClick: () => void }) {
   const Icon = paused ? Play : Pause
+  const label = paused ? 'Resume rollout' : 'Pause rollout'
   return (
     <>
       <Tooltip content={disabledReason || (paused ? 'Roll out any pod template changes held while paused' : 'Hold pod template changes until the rollout is resumed')} delay={150}>
@@ -1178,10 +1255,11 @@ function DeploymentPauseButton({ paused, busy, disabledReason, disabledReasonId,
           disabled={busy || Boolean(disabledReason)}
           aria-busy={busy}
           aria-describedby={disabledReasonId}
+          aria-label={disabledReason && !disabledReasonId ? `Can't ${label.toLowerCase()}: ${disabledReason}` : undefined}
           className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Icon className={`w-3.5 h-3.5 ${busy ? 'animate-pulse' : ''}`} />
-          {paused ? 'Resume rollout' : 'Pause rollout'}
+          {label}
         </button>
       </Tooltip>
       <span className="sr-only" aria-live="polite">
@@ -1585,12 +1663,16 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
   resourceActionAdapter?: ResourceActionClientAdapter
 }) {
   const titleId = useId()
+  const reviewTitleId = useId()
   const [confirmRevision, setConfirmRevision] = useState<number | null>(null)
   const [diffRevision, setDiffRevision] = useState<number | null>(null)
   const [promoteAfterRollback, setPromoteAfterRollback] = useState(false)
   const [promotingFull, setPromotingFull] = useState(false)
   const [promoteError, setPromoteError] = useState<PromoteFailure | null>(null)
   const retryButtonRef = useRef<HTMLButtonElement>(null)
+  const step1HeadingRef = useRef<HTMLHeadingElement>(null)
+  const reviewHeadingRef = useRef<HTMLHeadingElement>(null)
+  const reviewOpenerRef = useRef<HTMLButtonElement | null>(null)
 
   const rollbackActionId = deriveResourceActionId({ kind, group, apiVersion, verb: 'rollback' })
   const rollbackMode = resolveReviewedActionMode(resourceActionAdapter, rollbackActionId)
@@ -1601,25 +1683,40 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
   const resolvedGroup = group !== undefined && group !== '' ? group : apiVersion ? apiVersionToGroup(apiVersion) : ''
   const targetLocator = resourceKey(resolvedGroup, kind, namespace, name)
   const targetIdentity = `${targetLocator}/${uid ?? ''}`
+  const [stateIdentity, setStateIdentity] = useState(targetIdentity)
+  if (stateIdentity !== targetIdentity) {
+    setStateIdentity(targetIdentity)
+    setConfirmRevision(null)
+    setDiffRevision(null)
+    setPromoteAfterRollback(false)
+    setPromotingFull(false)
+    setPromoteError(null)
+  }
   const rollbackSession = useReviewedActionSession(
     resourceActionAdapter,
     open ? targetIdentity : null,
     open ? targetLocator : null,
   )
+  const inReviewStep = Boolean(rollbackSession.draft?.open)
+
+  // The dialog must not close while promote-full is still in flight, or a rollback
+  // that only half-landed reads as complete.
+  const busy = Boolean(isRollingBack) || promotingFull || rollbackSession.isExecuting
 
   const openReviewedRollback = (revision: number) => {
     if (!rollbackActionId) return
+    const subjectKind = displayKindName(kind)
     rollbackSession.start({
       identity: targetIdentity,
       actionId: rollbackActionId,
       kind,
-      subjectKind: 'Deployment',
+      subjectKind,
       namespace,
       name,
       uid,
       parameters: { revision },
       title: `Roll back ${name} to revision #${revision}?`,
-      fallbackEffect: `Rolls back Deployment ${namespace}/${name} to revision #${revision}.`,
+      fallbackEffect: `Rolls back ${subjectKind} ${namespace}/${name} to revision #${revision}.`,
       confirmLabel: 'Rollback',
       pendingLabel: 'Rolling back...',
       disruptive: true,
@@ -1630,16 +1727,32 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
     })
   }
 
+  const handleBack = () => {
+    if (busy) return
+    rollbackSession.close()
+  }
+
   const handleClose = () => {
-    if (rollbackSession.isExecuting) return
+    if (busy) return
     rollbackSession.close()
     setDiffRevision(null)
     onClose()
   }
 
-  // The dialog must not close while promote-full is still in flight, or a rollback
-  // that only half-landed reads as complete.
-  const busy = Boolean(isRollingBack) || promotingFull || rollbackSession.isExecuting
+  const prevInReviewStepRef = useRef(inReviewStep)
+  useLayoutEffect(() => {
+    const wasInReviewStep = prevInReviewStepRef.current
+    prevInReviewStepRef.current = inReviewStep
+    if (inReviewStep && !wasInReviewStep) {
+      reviewHeadingRef.current?.focus()
+      return
+    }
+    if (!inReviewStep && wasInReviewStep && open) {
+      const opener = reviewOpenerRef.current
+      if (opener?.isConnected && !opener.disabled) opener.focus()
+      else step1HeadingRef.current?.focus()
+    }
+  }, [inReviewStep, open])
 
   const isRollout = isRolloutKind(kind)
   const canPromoteAfterRollback = offersPromoteAfterRollback(kind, Boolean(onRolloutPromoteFull))
@@ -1712,227 +1825,244 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
 
   return (
     <DialogPortal
-      ariaLabelledBy={titleId}
+      ariaLabelledBy={inReviewStep ? reviewTitleId : titleId}
       open={open}
       onClose={handleClose}
       closable={!busy}
-      className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-5xl flex-col"
-    >
-      <div className="flex items-center justify-between p-4 border-b border-theme-border shrink-0">
-        <div className="flex items-center gap-2">
-          <History className="w-5 h-5 text-amber-500" />
-          <h3 id={titleId} className="text-lg font-semibold text-theme-text-primary">Revisions · {name}</h3>
-          {diffRevision && diffBase && (
-            <span className="badge ml-2 bg-blue-500/15 text-blue-400">
-              <GitCompare className="w-3 h-3" />
-              #{diffBase.number} vs #{diffRevision}
-            </span>
-          )}
-        </div>
-        <Tooltip content="Close" delay={150}>
-          <button
-            onClick={handleClose}
-            disabled={busy}
-            aria-label="Close revision history"
-            className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </Tooltip>
-      </div>
-
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div className={clsx("min-h-0 overflow-x-hidden overflow-y-auto p-4", diffRevision ? "max-h-48 shrink-0" : "max-h-[65vh]")}>
-          {isLoading && (
-            <div className="flex items-center justify-center py-8 text-theme-text-secondary text-sm">
-              Loading revisions…
-            </div>
-          )}
-
-          {error && (
-            <div className="flex items-center justify-center py-8 text-red-400 text-sm">
-              Failed to load revisions: {error instanceof Error ? error.message : 'Unknown error'}
-            </div>
-          )}
-
-          {revisions && revisions.length === 0 && (
-            <div className="flex items-center justify-center py-8 text-theme-text-secondary text-sm">
-              No retained revisions
-            </div>
-          )}
-
-          {revisions && revisions.length > 0 && (
-            <table className="w-full table-fixed text-sm">
-              <colgroup>
-                <col className="w-16" />
-                <col />
-                <col className="w-24" />
-                <col className="w-44" />
-              </colgroup>
-              <thead>
-                <tr className="text-theme-text-secondary text-left text-xs uppercase tracking-wider">
-                  <th className="pb-2 pr-3 font-medium">Rev</th>
-                  <th className="pb-2 pr-3 font-medium">Image</th>
-                  <th className="pb-2 pr-3 font-medium">Age</th>
-                  <th className="pb-2 font-medium text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {revisions.map((rev: WorkloadRevision) => (
-                  <tr
-                    key={rev.number}
-                    className={clsx(
-                      "border-t border-theme-border/50",
-                      diffRevision === rev.number && "bg-blue-500/10"
-                    )}
-                  >
-                    <td className="py-2 pr-3 text-theme-text-primary font-mono">
-                      #{rev.number}
-                    </td>
-                    <td className="min-w-0 py-2 pr-3 text-theme-text-secondary font-mono">
-                      <RevisionImage image={rev.image} displayImage={getImageTag(rev.image)} />
-                      {rev.readyReplicas !== undefined && <div className="text-xs text-theme-text-tertiary">{rev.readyReplicas}/{rev.replicas} ready</div>}
-                      {rev.changeCause && <div className="break-words text-xs text-theme-text-secondary">Change note: {rev.changeCause}</div>}
-                      {rev.matchesDesired && <span className="text-xs text-accent-text">Desired template</span>}
-                      {isRollout && rev.serving === true && <span className="text-xs text-accent-text">Active Service</span>}
-                    </td>
-                    <td className="py-2 pr-3 text-theme-text-secondary whitespace-nowrap">
-                      {formatRelativeAgeTime(rev.createdAt)}
-                    </td>
-                    <td className="py-2 text-right">
-                      <div className="flex items-center gap-1 justify-end">
-                        {(onRollback ? !rev.isCurrent && currentRevision?.template : previousOf(rev)?.template) && confirmRevision !== rev.number && rev.template && (
-                          <Tooltip content={onRollback ? "Compare with current revision" : "Compare with previous retained revision"} delay={150}>
-                            <button
-                              onClick={() => setDiffRevision(diffRevision === rev.number ? null : rev.number)}
-                              className={clsx(
-                                "px-2 py-0.5 text-xs font-medium rounded transition-colors flex items-center gap-1",
-                                diffRevision === rev.number
-                                  ? "bg-blue-500/20 text-blue-400 border border-blue-400/50"
-                                  : "text-blue-400 hover:text-blue-300 hover:bg-blue-500/10 border border-transparent"
-                              )}
-                            >
-                              <GitCompare className="w-3 h-3" />
-                              Diff
-                            </button>
-                          </Tooltip>
-                        )}
-                        {(onRollback || isRollout || rev.matchesDesired === undefined ? revisionRoleBadges(rev, isRollout) : []).map(({ label, tone, tip }) =>
-                          tip ? (
-                            <Tooltip key={label} content={tip} delay={150}>
-                              <span className={clsx('badge', tone)}>{label}</span>
-                            </Tooltip>
-                          ) : (
-                            <span key={label} className={clsx('badge', tone)}>{label}</span>
-                          )
-                        )}
-                        {!onRollback || rev.isCurrent ? null : !reviewedRollbackActive && confirmRevision === rev.number ? (
-                          <>
-                            <button
-                              onClick={() => handleRollback(rev.number)}
-                              disabled={busy}
-                              className="px-2 py-0.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded transition-colors disabled:opacity-50"
-                            >
-                              {promotingFull
-                                ? 'Waiting for the controller…'
-                                : isRollingBack
-                                  ? 'Rolling back...'
-                                  : 'Confirm'}
-                            </button>
-                            <button
-                              onClick={() => setConfirmRevision(null)}
-                              disabled={busy}
-                              className="px-2 py-0.5 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary rounded transition-colors disabled:opacity-50"
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <Tooltip content={rollbackUnknownReason} disabled={!rollbackUnknown} delay={150}>
-                            <button
-                              onClick={() => {
-                                if (rollbackUnknown) return
-                                if (reviewedRollbackActive) openReviewedRollback(rev.number)
-                                else setConfirmRevision(rev.number)
-                              }}
-                              disabled={busy || rollbackUnknown}
-                              aria-describedby={rollbackUnknown ? rollbackUnknownId : undefined}
-                              className="px-2 py-0.5 text-xs font-medium text-amber-400 hover:text-white hover:bg-amber-600 border border-amber-400/50 hover:border-amber-600 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              Rollback
-                            </button>
-                          </Tooltip>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {diffRevision && hasDiffData && (
-          <RevisionDiffView
-            baseTemplate={diffBase!.template!}
-            targetTemplate={selectedRevision!.template!}
-            baseLabel={`Revision #${diffBase!.number}${onRollback ? " (current)" : ""}`}
-            targetLabel={`Revision #${diffRevision}`}
-          />
-        )}
-      </div>
-
-      {promoteError && (
-        <div className="mx-4 shrink-0" role="alert">
-          <AlertBanner
-            variant="warning"
-            title="Rolled back, but not promoted"
-            message={
-              <>
-                {promoteFailureGuidance(promoteError).body}
-                <span className="block mt-1 text-theme-text-tertiary break-words">
-                  {promoteError.message}
-                </span>
-              </>
-            }
-          >
-            {promoteFailureGuidance(promoteError).canRetry && (
-              <button
-                ref={retryButtonRef}
-                onClick={retryPromoteFull}
-                disabled={busy}
-                className="mt-2 px-2 py-0.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded transition-colors disabled:opacity-50"
-              >
-                {promotingFull ? 'Waiting for the controller…' : 'Promote fully'}
-              </button>
-            )}
-          </AlertBanner>
-        </div>
+      className={clsx(
+        'flex max-h-[85vh] w-[calc(100vw-2rem)] flex-col',
+        inReviewStep ? 'max-w-xl' : 'max-w-5xl',
       )}
+    >
+      {/* Hidden, not unmounted, during the review so Back returns to the same diff and scroll position. */}
+      <div className={inReviewStep ? 'hidden' : 'contents'}>
+          <div className="flex items-center justify-between p-4 border-b border-theme-border shrink-0">
+            <div className="flex items-center gap-2">
+              <History className="w-5 h-5 text-amber-500" />
+              <h3 id={titleId} ref={step1HeadingRef} tabIndex={-1} className="text-lg font-semibold text-theme-text-primary outline-none">Revisions · {name}</h3>
+              {diffRevision && diffBase && (
+                <span className="badge ml-2 bg-blue-500/15 text-blue-400">
+                  <GitCompare className="w-3 h-3" />
+                  #{diffBase.number} vs #{diffRevision}
+                </span>
+              )}
+            </div>
+            <Tooltip content="Close" delay={150}>
+              <button
+                onClick={handleClose}
+                disabled={busy}
+                aria-label="Close revision history"
+                className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </Tooltip>
+          </div>
 
-      <div className="flex items-center justify-between gap-4 p-4 border-t border-theme-border shrink-0">
-        {canPromoteAfterRollback ? (
-          <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
-            <input
-              type="checkbox"
-              checked={promoteAfterRollback}
-              onChange={(e) => setPromoteAfterRollback(e.target.checked)}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className={clsx("min-h-0 overflow-x-hidden overflow-y-auto p-4", diffRevision ? "max-h-48 shrink-0" : "max-h-[65vh]")}>
+              {isLoading && (
+                <div className="flex items-center justify-center py-8 text-theme-text-secondary text-sm">
+                  Loading revisions…
+                </div>
+              )}
+
+              {error && (
+                <div className="flex items-center justify-center py-8 text-red-400 text-sm">
+                  Failed to load revisions: {error instanceof Error ? error.message : 'Unknown error'}
+                </div>
+              )}
+
+              {revisions && revisions.length === 0 && (
+                <div className="flex items-center justify-center py-8 text-theme-text-secondary text-sm">
+                  No retained revisions
+                </div>
+              )}
+
+              {revisions && revisions.length > 0 && (
+                <table className="w-full table-fixed text-sm">
+                  <colgroup>
+                    <col className="w-16" />
+                    <col />
+                    <col className="w-24" />
+                    <col className="w-44" />
+                  </colgroup>
+                  <thead>
+                    <tr className="text-theme-text-secondary text-left text-xs uppercase tracking-wider">
+                      <th className="pb-2 pr-3 font-medium">Rev</th>
+                      <th className="pb-2 pr-3 font-medium">Image</th>
+                      <th className="pb-2 pr-3 font-medium">Age</th>
+                      <th className="pb-2 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {revisions.map((rev: WorkloadRevision) => (
+                      <tr
+                        key={rev.number}
+                        className={clsx(
+                          "border-t border-theme-border/50",
+                          diffRevision === rev.number && "bg-blue-500/10"
+                        )}
+                      >
+                        <td className="py-2 pr-3 text-theme-text-primary font-mono">
+                          #{rev.number}
+                        </td>
+                        <td className="min-w-0 py-2 pr-3 text-theme-text-secondary font-mono">
+                          <RevisionImage image={rev.image} displayImage={getImageTag(rev.image)} />
+                          {rev.readyReplicas !== undefined && <div className="text-xs text-theme-text-tertiary">{rev.readyReplicas}/{rev.replicas} ready</div>}
+                          {rev.changeCause && <div className="break-words text-xs text-theme-text-secondary">Change note: {rev.changeCause}</div>}
+                          {rev.matchesDesired && <span className="text-xs text-accent-text">Desired template</span>}
+                          {isRollout && rev.serving === true && <span className="text-xs text-accent-text">Active Service</span>}
+                        </td>
+                        <td className="py-2 pr-3 text-theme-text-secondary whitespace-nowrap">
+                          {formatRelativeAgeTime(rev.createdAt)}
+                        </td>
+                        <td className="py-2 text-right">
+                          <div className="flex items-center gap-1 justify-end">
+                            {(onRollback ? !rev.isCurrent && currentRevision?.template : previousOf(rev)?.template) && confirmRevision !== rev.number && rev.template && (
+                              <Tooltip content={onRollback ? "Compare with current revision" : "Compare with previous retained revision"} delay={150}>
+                                <button
+                                  onClick={() => setDiffRevision(diffRevision === rev.number ? null : rev.number)}
+                                  className={clsx(
+                                    "px-2 py-0.5 text-xs font-medium rounded transition-colors flex items-center gap-1",
+                                    diffRevision === rev.number
+                                      ? "bg-blue-500/20 text-blue-400 border border-blue-400/50"
+                                      : "text-blue-400 hover:text-blue-300 hover:bg-blue-500/10 border border-transparent"
+                                  )}
+                                >
+                                  <GitCompare className="w-3 h-3" />
+                                  Diff
+                                </button>
+                              </Tooltip>
+                            )}
+                            {(onRollback || isRollout || rev.matchesDesired === undefined ? revisionRoleBadges(rev, isRollout) : []).map(({ label, tone, tip }) =>
+                              tip ? (
+                                <Tooltip key={label} content={tip} delay={150}>
+                                  <span className={clsx('badge', tone)}>{label}</span>
+                                </Tooltip>
+                              ) : (
+                                <span key={label} className={clsx('badge', tone)}>{label}</span>
+                              )
+                            )}
+                            {!onRollback || rev.isCurrent ? null : !reviewedRollbackActive && confirmRevision === rev.number ? (
+                              <>
+                                <button
+                                  onClick={() => handleRollback(rev.number)}
+                                  disabled={busy}
+                                  className="px-2 py-0.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded transition-colors disabled:opacity-50"
+                                >
+                                  {promotingFull
+                                    ? 'Waiting for the controller…'
+                                    : isRollingBack
+                                      ? 'Rolling back...'
+                                      : 'Confirm'}
+                                </button>
+                                <button
+                                  onClick={() => setConfirmRevision(null)}
+                                  disabled={busy}
+                                  className="px-2 py-0.5 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary rounded transition-colors disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <Tooltip content={rollbackUnknownReason} disabled={!rollbackUnknown} delay={150}>
+                                <button
+                                  onClick={(e) => {
+                                    if (rollbackUnknown) return
+                                    reviewOpenerRef.current = e.currentTarget
+                                    if (reviewedRollbackActive) openReviewedRollback(rev.number)
+                                    else setConfirmRevision(rev.number)
+                                  }}
+                                  disabled={busy || rollbackUnknown}
+                                  aria-describedby={rollbackUnknown ? rollbackUnknownId : undefined}
+                                  className="px-2 py-0.5 text-xs font-medium text-amber-400 hover:text-white hover:bg-amber-600 border border-amber-400/50 hover:border-amber-600 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  Rollback
+                                </button>
+                              </Tooltip>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {diffRevision && hasDiffData && (
+              <RevisionDiffView
+                baseTemplate={diffBase!.template!}
+                targetTemplate={selectedRevision!.template!}
+                baseLabel={`Revision #${diffBase!.number}${onRollback ? " (current)" : ""}`}
+                targetLabel={`Revision #${diffRevision}`}
+              />
+            )}
+          </div>
+
+          {promoteError && (
+            <div className="mx-4 shrink-0" role="alert">
+              <AlertBanner
+                variant="warning"
+                title="Rolled back, but not promoted"
+                message={
+                  <>
+                    {promoteFailureGuidance(promoteError).body}
+                    <span className="block mt-1 text-theme-text-tertiary break-words">
+                      {promoteError.message}
+                    </span>
+                  </>
+                }
+              >
+                {promoteFailureGuidance(promoteError).canRetry && (
+                  <button
+                    ref={retryButtonRef}
+                    onClick={retryPromoteFull}
+                    disabled={busy}
+                    className="mt-2 px-2 py-0.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded transition-colors disabled:opacity-50"
+                  >
+                    {promotingFull ? 'Waiting for the controller…' : 'Promote fully'}
+                  </button>
+                )}
+              </AlertBanner>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-4 p-4 border-t border-theme-border shrink-0">
+            {canPromoteAfterRollback ? (
+              <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
+                <input
+                  type="checkbox"
+                  checked={promoteAfterRollback}
+                  onChange={(e) => setPromoteAfterRollback(e.target.checked)}
+                  disabled={busy}
+                  className="rounded border-theme-border"
+                />
+                Promote fully after rollback — skip pauses, steps, and analysis (emergency hotfix)
+              </label>
+            ) : <span />}
+            <button
+              onClick={handleClose}
               disabled={busy}
-              className="rounded border-theme-border"
-            />
-            Promote fully after rollback — skip pauses, steps, and analysis (emergency hotfix)
-          </label>
-        ) : <span />}
-        <button
-          onClick={handleClose}
-          disabled={busy}
-          className="px-4 py-2 text-sm font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors disabled:opacity-50"
-        >
-          Close
-        </button>
+              className="px-4 py-2 text-sm font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded-lg transition-colors disabled:opacity-50"
+            >
+              Close
+            </button>
+          </div>
+          {rollbackUnknown && <span id={rollbackUnknownId} className="sr-only">{rollbackUnknownReason}</span>}
       </div>
-      {rollbackUnknown && <span id={rollbackUnknownId} className="sr-only">{rollbackUnknownReason}</span>}
-      <ReviewedActionDialog session={rollbackSession} adapter={resourceActionAdapter} />
+      {inReviewStep && (
+        <ReviewedActionContent
+          session={rollbackSession}
+          adapter={resourceActionAdapter}
+          onClose={handleClose}
+          onBack={handleBack}
+          backLabel="Back to revisions"
+          titleId={reviewTitleId}
+          titleRef={reviewHeadingRef}
+        />
+      )}
     </DialogPortal>
   )
 }

@@ -11,7 +11,9 @@ import (
 	"sync"
 	"testing"
 
+	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -249,5 +251,21 @@ func TestMCPSecretsEnrichedAcrossAConnectionChangeAreDiscarded(t *testing.T) {
 	var re *readError
 	if !enriched || result != nil || !errors.As(err, &re) || re.code != readreason.ConnectionChanged {
 		t.Fatalf("enriched=%v: got %v, %v; want connection_changed and no rows", enriched, result, err)
+	}
+}
+
+// A live Secret read Radar's ceiling refused names the grant, not the
+// person's access; the person's own refusal keeps its code.
+func TestMCPLiveSecretErrorsNameTheCeiling(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	refusal := k8s.CeilingRefusalError(authv1.ResourceAttributes{Namespace: "beta", Resource: "secrets", Verb: "list"})
+	var re *readError
+	if err := liveSecretListError(context.Background(), refusal, []string{"beta"}); !errors.As(err, &re) || re.code != readreason.RadarCeiling || !strings.Contains(err.Error(), "needs secrets in beta") {
+		t.Fatalf("list error = %v", err)
+	}
+	forbidden := liveSecretListError(context.Background(), &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden}}, []string{"beta"})
+	if !errors.As(forbidden, &re) || re.code != readreason.UserForbidden {
+		t.Fatalf("person's refusal = %v", forbidden)
 	}
 }

@@ -298,7 +298,7 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
                   className={clsx(
                     'flex-1 px-2 py-1.5 text-[10px] font-medium transition-colors capitalize',
                     addonMode === mode
-                      ? 'bg-skyhook-500 text-white'
+                      ? 'bg-skyhook-500 text-on-brand'
                       : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover'
                   )}
                 >
@@ -421,7 +421,7 @@ export const TrafficFilterSidebar = memo(function TrafficFilterSidebar({
                     className={clsx(
                       'flex-1 px-2 py-1 text-[10px] font-medium transition-colors capitalize',
                       l7Protocol === proto
-                        ? 'bg-skyhook-500 text-white'
+                        ? 'bg-skyhook-500 text-on-brand'
                         : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover'
                     )}
                   >

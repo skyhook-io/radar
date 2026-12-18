@@ -16,12 +16,14 @@ import {
   type VeleroWorkspaceKey,
   type VeleroWorkspaceResponse,
   type WorkspaceProblem,
+  objectActionClass,
 } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { useConnection } from '../../context/ConnectionContext'
 import { refToSelectedResource } from '../../utils/navigation'
 import { Notice, RefreshFailedNotice, ScreenEmptyState, Segments } from '../workspace/layout'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
+import { WorkspaceHeader } from '../workspace/WorkspaceHeader'
 import { VELERO_GROUP } from './routes'
 
 export interface VeleroScreenProps {
@@ -205,15 +207,7 @@ export function inInstallation<T extends { namespace: string }>(rows: T[], insta
 export function VeleroWorkspaceHeader({ title, data, installation, onInstallation }: { title: string } & Pick<VeleroScreenProps, 'data' | 'installation' | 'onInstallation'>) {
   const namespaces = data.installations.map((i) => i.namespace)
   return (
-    <div className="px-5 pt-4 xl:px-7">
-      <div className="flex flex-wrap items-center gap-x-2">
-        <span className="flex items-center gap-1.5 text-sm text-theme-text-tertiary">
-          <Archive className="h-3.5 w-3.5" />
-          Velero
-          <span>/</span>
-        </span>
-        <h1 className="text-lg font-semibold text-theme-text-primary">{title}</h1>
-      </div>
+    <WorkspaceHeader page="velero" icon={Archive} workspace="Velero" title={title}>
       {data.forcedNamespace && (
         <div className="mt-0.5 text-sm text-theme-text-secondary">
           Radar is limited to namespace {data.forcedNamespace}, so only a Velero installation there is shown.
@@ -229,7 +223,7 @@ export function VeleroWorkspaceHeader({ title, data, installation, onInstallatio
           />
         </div>
       )}
-    </div>
+    </WorkspaceHeader>
   )
 }
 
@@ -278,8 +272,7 @@ export const VELERO_CHECK_SERVER = 'Check that the Velero server is running, and
 export const VELERO_SHORTEN_NAME = 'Recreate the schedule with a name of 63 characters or fewer'
 export const VELERO_WRITABLE_LOCATION = 'Point the schedule at a writable storage location, or set its location back to ReadWrite'
 /** A Velero header delete (Delete backup, Delete object): the generic Delete's hover treatment, on a labelled button like the other header actions. */
-export const VELERO_DELETE_BUTTON =
-  'btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50'
+export const VELERO_DELETE_BUTTON = objectActionClass('open', 'hover:text-red-400 hover:bg-red-500/10')
 
 /** The name of the action offered for a Backup Velero never stored (backupDelete.tsx), wherever it is named. */
 export const VELERO_DELETE_OBJECT = 'Delete object'

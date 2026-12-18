@@ -154,6 +154,11 @@ type DynamicResourceCache struct {
 	lateCRDScanning bool
 	lateCRDRetries  int
 	lateCRDMu       sync.Mutex
+	// interners deduplicates repeated map keys and short string values across
+	// this cache's dynamic informers; owned per cache so Stop/context-switch
+	// releases all interned strings.
+	interners  *unstructuredInterners
+	informerWG sync.WaitGroup
 }
 
 // NewDynamicResourceCache creates a dynamic resource cache with the given config.
@@ -196,6 +201,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		gvrHandlers:      make(map[schema.GroupVersionResource][]cache.ResourceEventHandler),
 		seenCRDs:         make(map[string]struct{}),
 		pendingCRDs:      make(map[string]struct{}),
+		interners:        newUnstructuredInterners(),
 	}
 
 	log.Println("Dynamic resource cache initialized")
@@ -684,11 +690,22 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	return nil
 }
 
+func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners, false)
+}
+
+func (d *DynamicResourceCache) transformUnstructuredKeysOnly(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners, true)
+}
+
 // startInformerLocked starts the informer for key (gvr, scopeNS), replacing
 // the emptyKindWatch entry replaces when it is non-nil. Everything such an
 // informer's first list delivers was created after the kind was seen empty,
 // so those adds go out as live changes. Caller holds d.mu.
 func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, replaces *informerEntry) {
+	if d.stopped {
+		return
+	}
 	key := informerKey{gvr: gvr, ns: scopeNS}
 	factory := d.factoryForNs(scopeNS)
 	informer := factory.ForResource(gvr).Informer()
@@ -697,7 +714,11 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	if err := informer.SetTransform(DropUnstructuredManagedFields); err != nil {
+	transform := d.transformUnstructured
+	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
+		transform = d.transformUnstructuredKeysOnly
+	}
+	if err := informer.SetTransform(transform); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}
 	// The factory makes one informer per GVR and Radar never drops a
@@ -741,7 +762,11 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		}
 	}
 
-	go informer.RunWithContext(ctx)
+	d.informerWG.Add(1)
+	go func() {
+		defer d.informerWG.Done()
+		informer.RunWithContext(ctx)
+	}()
 
 	informerCount := len(d.informers)
 	scopeDesc := "cluster-wide"
@@ -1713,6 +1738,21 @@ func (d *DynamicResourceCache) WatchedGVRs() []schema.GroupVersionResource {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.distinctGVRsLocked()
+}
+
+// FirstSyncPending reports a watch still on its first list. A stalled watch
+// doesn't count: its observation reads sync_stalled, and readers report it as
+// not loaded rather than loading.
+func (d *DynamicResourceCache) FirstSyncPending() bool {
+	if d == nil {
+		return false
+	}
+	for _, gvr := range d.WatchedGVRs() {
+		if o := d.Observation(gvr); o.State == DynamicObservationSyncing && o.ReasonCode == "initial_sync" {
+			return true
+		}
+	}
+	return false
 }
 
 // distinctGVRsLocked returns the unique GVRs that have at least one informer,
@@ -3505,10 +3545,12 @@ func (d *DynamicResourceCache) Stop() {
 		go func() {
 			done := make(chan struct{})
 			go func() {
+				d.informerWG.Wait()
 				d.factory.Shutdown()
 				for _, f := range nsFactories {
 					f.Shutdown()
 				}
+				d.interners.close()
 				close(done)
 			}()
 			select {

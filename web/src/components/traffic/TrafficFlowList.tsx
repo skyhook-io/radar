@@ -49,6 +49,10 @@ const VERDICT_BADGE: Record<string, string> = {
   error: SEVERITY_BADGE.warning,
 }
 
+// Literal class names, so Tailwind's scanner finds them.
+const GRID_WITH_L7 = 'grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem]'
+const GRID_WITHOUT_L7 = 'grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_5.5rem]'
+
 type SortField = 'time' | 'latency' | 'status' | 'method' | 'source' | 'destination'
 type SortDir = 'asc' | 'desc'
 
@@ -74,6 +78,10 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
   }
 
   const deduped = useMemo(() => dedupeHTTPPairs(flows, responsesCallerOriented), [flows, responsesCallerOriented])
+  // Status and Latency hold only HTTP and DNS figures. Without any, every cell
+  // would be a dash, so the columns go.
+  const showL7Columns = useMemo(() => flows.some(f => f.l7Protocol), [flows])
+  const gridCols = showL7Columns ? GRID_WITH_L7 : GRID_WITHOUT_L7
 
   const filtered = useMemo(() => {
     if (!search) return deduped
@@ -119,13 +127,13 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
   return (
     <div className="absolute inset-0 flex flex-col">
       {/* Table header */}
-      <div className="grid grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem] items-center gap-x-3 px-3 py-1 border-b border-theme-border text-[10px] text-theme-text-tertiary uppercase tracking-wider font-medium">
+      <div className={clsx('grid items-center gap-x-3 px-3 py-1 border-b border-theme-border text-[10px] text-theme-text-tertiary uppercase tracking-wider font-medium', gridCols)}>
         <SortHeader field="time" label="Time" />
         <SortHeader field="source" label="Source" />
         <SortHeader field="destination" label="Destination" />
         <span>Request</span>
-        <SortHeader field="status" label="Status" className="justify-end" />
-        <SortHeader field="latency" label="Latency" className="justify-end" />
+        {showL7Columns && <SortHeader field="status" label="Status" className="justify-end" />}
+        {showL7Columns && <SortHeader field="latency" label="Latency" className="justify-end" />}
         <span className="text-right">Verdict</span>
       </div>
 
@@ -151,7 +159,8 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                 <button
                   onClick={() => setExpandedIdx(isExpanded ? null : i)}
                   className={clsx(
-                    'w-full grid grid-cols-[6rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_3.5rem_4rem_5.5rem] items-center gap-x-3 px-3 py-1.5 text-xs text-left hover:bg-theme-hover transition-colors border-b border-theme-border/50',
+                    'w-full grid items-center gap-x-3 px-3 py-1.5 text-xs text-left hover:bg-theme-hover transition-colors border-b border-theme-border/50',
+                    gridCols,
                     isExpanded && 'bg-theme-elevated',
                     flow.verdict === 'dropped' && 'bg-red-500/5',
                     flow.httpStatus && flow.httpStatus >= 500 && 'bg-red-500/5',
@@ -213,16 +222,16 @@ export function TrafficFlowList({ flows, responsesCallerOriented }: TrafficFlowL
                   </div>
 
                   {/* Status */}
-                  <span className={clsx('text-right tabular-nums font-medium whitespace-nowrap',
+                  {showL7Columns && <span className={clsx('text-right tabular-nums font-medium whitespace-nowrap',
                     isHTTP && flow.httpStatus ? statusColor(flow.httpStatus) : 'text-theme-text-tertiary'
                   )}>
                     {isHTTP && flow.httpStatus ? flow.httpStatus : isDNS && flow.dnsRCode != null ? (DNS_RCODES[flow.dnsRCode] ?? flow.dnsRCode) : '—'}
-                  </span>
+                  </span>}
 
                   {/* Latency */}
-                  <span className="text-right tabular-nums text-theme-text-secondary whitespace-nowrap">
+                  {showL7Columns && <span className="text-right tabular-nums text-theme-text-secondary whitespace-nowrap">
                     {flow.latencyNs && flow.latencyNs > 0 ? formatLatency(flow.latencyNs) : '—'}
-                  </span>
+                  </span>}
 
                   {/* Verdict: sources that only observe traffic (Beyla) report none */}
                   {flow.verdict ? (

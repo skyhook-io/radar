@@ -187,6 +187,25 @@ func (m *WorkloadManager) PreviewUpdateResource(ctx context.Context, opts Update
 	}, nil
 }
 
+// A client editing a masked Secret may send back nulls for untouched keys.
+// Applying those would erase data. An intentional empty value is encoded as "".
+func rejectMaskedSecret(obj *unstructured.Unstructured, gvr schema.GroupVersionResource) error {
+	if gvr.Group != "" || gvr.Resource != "secrets" {
+		return nil
+	}
+	raw, present := obj.Object["data"]
+	if present && raw == nil {
+		return fmt.Errorf("invalid YAML: Secret data must be a map when present. Null is not allowed")
+	}
+	data, _ := raw.(map[string]any)
+	for _, value := range data {
+		if value == nil {
+			return fmt.Errorf("invalid YAML: Secret data contains hidden or null values. Reveal the full Secret before editing")
+		}
+	}
+	return nil
+}
+
 func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*unstructured.Unstructured, schema.GroupVersionResource, dynamic.ResourceInterface, error) {
 	if m.discovery == nil {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource discovery not initialized")
@@ -204,31 +223,36 @@ func (m *WorkloadManager) prepareUpdateResource(opts UpdateResourceOptions) (*un
 	if obj.GetKind() != "" {
 		kindForLookup = obj.GetKind()
 	}
-	apiGroup := resourceid.GroupFromAPIVersion(obj.GetAPIVersion())
 	var gvr schema.GroupVersionResource
-	var ok bool
-	if apiGroup != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kindForLookup, apiGroup)
-		if !ok {
-			if fallbackGVR, fallbackOK := m.discovery.GetGVR(kindForLookup); fallbackOK && fallbackGVR.Group == apiGroup {
-				gvr, ok = fallbackGVR, true
-			}
+	if apiVersion := obj.GetAPIVersion(); apiVersion != "" {
+		res, err := m.discovery.ResolveResourceForAPIVersion(kindForLookup, apiVersion)
+		if err != nil {
+			return nil, schema.GroupVersionResource{}, nil, err
 		}
+		gvr = schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 	} else {
+		var ok bool
 		gvr, ok = m.discovery.GetGVR(kindForLookup)
+		if !ok {
+			return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, kindForLookup)
+		}
 	}
-	if !ok {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", kindForLookup)
+	requestedGVR, requestedOK := m.discovery.GetGVRWithGroupVersion(opts.Kind, gvr.Group, gvr.Version)
+	if !requestedOK {
+		requestedGVR, requestedOK = m.discovery.GetGVRWithGroup(opts.Kind, gvr.Group)
 	}
-	requestedGVR, requestedOK := m.discovery.GetGVRWithGroup(opts.Kind, apiGroup)
 	if !requestedOK {
 		requestedGVR, requestedOK = m.discovery.GetGVR(opts.Kind)
 	}
 	if !requestedOK {
-		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("unknown resource kind: %s", opts.Kind)
+		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("%w: %s", ErrUnknownResourceKind, opts.Kind)
 	}
 	if requestedGVR.Group != gvr.Group || requestedGVR.Resource != gvr.Resource {
 		return nil, schema.GroupVersionResource{}, nil, fmt.Errorf("resource kind mismatch: expected %s, got %s", opts.Kind, kindForLookup)
+	}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, schema.GroupVersionResource{}, nil, err
 	}
 
 	if obj.GetName() != opts.Name {
@@ -354,18 +378,17 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 		obj.SetNamespace(opts.NamespaceOverride)
 	}
 
-	// Resolve GVR using group from apiVersion for disambiguation
-	group := resourceid.GroupFromAPIVersion(apiVersion)
-
-	var gvr schema.GroupVersionResource
-	var ok bool
-	if group != "" {
-		gvr, ok = m.discovery.GetGVRWithGroup(kind, group)
-	} else {
-		gvr, ok = m.discovery.GetGVR(kind)
+	// Resolve GVR using the exact group and version from apiVersion so
+	// multi-version resources (e.g., v1beta1 when v1 is preferred) target the
+	// endpoint matching the submitted manifest.
+	res, err := m.discovery.ResolveResourceForAPIVersion(kind, apiVersion)
+	if err != nil {
+		return nil, err
 	}
-	if !ok {
-		return nil, fmt.Errorf("unknown resource kind: %s (apiVersion: %s)", kind, apiVersion)
+	gvr := schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
+
+	if err := rejectMaskedSecret(obj, gvr); err != nil {
+		return nil, err
 	}
 
 	ns := obj.GetNamespace()
@@ -952,34 +975,42 @@ func SupportsWorkloadRollback(kind string) bool {
 
 // ScaleWorkload scales a Deployment, StatefulSet, or Rollout to the specified replica count.
 func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
+	_, err := m.ScaleWorkloadWithResult(ctx, kind, namespace, name, replicas)
+	return err
+}
+
+// ScaleWorkloadWithResult returns the object from the patch itself. A later
+// GET by name might already describe a replacement.
+func (m *WorkloadManager) ScaleWorkloadWithResult(ctx context.Context, kind, namespace, name string, replicas int32) (*unstructured.Unstructured, error) {
 	if m.dynClient == nil {
-		return fmt.Errorf("dynamic client not initialized")
+		return nil, fmt.Errorf("dynamic client not initialized")
 	}
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 	var gvr schema.GroupVersionResource
 	switch {
 	case !slices.Contains(scalableWorkloadKinds, normalizedKind):
-		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
+		return nil, fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	case normalizedKind == "rollouts":
 		// Fixed, not discovered: the CRD may not be in discovery's cache yet.
 		gvr = rollouts.GVR
 	default:
 		found, ok, err := m.workloadGVR(normalizedKind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
-			return fmt.Errorf("unknown resource kind: %s", kind)
+			return nil, fmt.Errorf("unknown resource kind: %s", kind)
 		}
 		gvr = found
 	}
 
-	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
-		return fmt.Errorf("failed to scale workload: %w", err)
+	updated, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scale workload: %w", err)
 	}
 
-	return nil
+	return updated, nil
 }
 
 // ScaleWorkloadDirect scales a Deployment or StatefulSet without requiring a WorkloadManager.

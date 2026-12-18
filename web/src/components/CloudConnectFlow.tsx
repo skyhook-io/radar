@@ -551,6 +551,12 @@ function PlanCard({
         {plan.preservedImageRepository && (
           <PlanRow label="Image repository" value={`${plan.preservedImageRepository} (preserved)`} mono />
         )}
+        {plan.retainedPodExec && (
+          <PlanRow
+            label="Radar's own exec"
+            value="rbac.podExec: true is kept. Once connected, shells run as each signed-in person, so set rbac.podExec=false to drop the chart's exec rule for Radar"
+          />
+        )}
       </div>
 
       {/* Advisories come from the preflight in CLI prose (long, and usually the

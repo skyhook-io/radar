@@ -357,6 +357,19 @@ gpu-ecosystem-demo-down:
 gpu-ecosystem-demo-status:
 	./scripts/gpu-ecosystem-demo.sh status
 
+# Fake GPU nodes and Pods on kind plus a static DCGM exposition (both exporter
+# schemas) scraped by Prometheus: each sharing, attribution and freshness case. Read
+# scripts/gpu-metrics-demo/README.md first.
+.PHONY: gpu-metrics-demo gpu-metrics-demo-check gpu-metrics-demo-down
+gpu-metrics-demo:
+	bash scripts/gpu-metrics-demo.sh up
+
+gpu-metrics-demo-check:
+	bash scripts/gpu-metrics-demo.sh check
+
+gpu-metrics-demo-down:
+	bash scripts/gpu-metrics-demo.sh down
+
 # Kubecost 3 on kind with ephemeral storage, deterministic prices, accelerated
 # FinOps Agent exports, and Deployment/StatefulSet/DaemonSet fixtures. Exercises
 # the real allocation/asset API plus Radar's local port-forward and in-cluster
@@ -590,6 +603,7 @@ help:
 	@echo "  make beyla-demo       - Grafana Beyla eBPF traffic fixtures"
 	@echo "  make cilium-demo      - Cilium + Hubble Relay, all Radar connection lanes"
 	@echo "  make gpu-ecosystem-demo - 37 GPU, batch, and AI/ML resource fixtures"
+	@echo "  make gpu-metrics-demo - Fake GPU nodes + DCGM metrics for GPU telemetry"
 	@echo "  make kubecost-demo    - Kubecost 3 current-cost API and Radar connection lanes"
 	@echo "  make kueue-demo      - Live Kueue admission and pre-Pod blocker fixtures"
 	@echo "  make jobset-demo      - Live JobSet role, dependency, and failure fixtures"

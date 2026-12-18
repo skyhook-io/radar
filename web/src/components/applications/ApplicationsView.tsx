@@ -73,6 +73,7 @@ import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
 import { WorkloadRevisionsButton } from "../workload/WorkloadRevisionsButton";
 import { useTimelineRetentionNote } from "../../context/TimelineCustomization";
+import { useIsFeatureDisabled } from "../../context/NavCustomization";
 import { isOpenCostWorkloadKind } from "../cost/kinds";
 
 const CODE_HISTORY_KINDS = new Set(["Deployment", "StatefulSet", "DaemonSet"]);
@@ -197,6 +198,7 @@ export function ApplicationsView({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="shrink-0 border-b border-theme-border px-4 py-4">
           <PageHeader
+            page="applications"
             icon={Boxes}
             title="Applications"
             description="Deployable software in this cluster — your services, workers, and jobs, grouped by app/release evidence."
@@ -304,7 +306,9 @@ function AppDetailRoute({
   const selectedRouteView = appDeploysAlias ? "deploys" : parseApplicationView(viewParam);
   const selectedView: ApplicationView =
     selectedRouteView === "cost" ? "overview" : selectedRouteView;
+  const costDisabled = useIsFeatureDisabled("cost");
   const applicationCostAvailable =
+    !costDisabled &&
     !singleWorkloadKey &&
     appWorkloads.some((workload) => isOpenCostWorkloadKind(workload.kind));
   const applicationCostSelected =
@@ -563,7 +567,7 @@ function AppDetailRoute({
           source.name,
           source.group,
         );
-        if (path) navigate(path);
+        if (path) navigate(withCrossViewParams(path, searchParams.toString()));
         return;
       }
       if (source.type === "helm") {

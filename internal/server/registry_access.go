@@ -83,7 +83,7 @@ func ResolveRegistryAccess(cache *k8s.ResourceCache, pod *corev1.Pod, checks Reg
 		if checks.AuthEnabled {
 			return access
 		}
-		access.RadarCredentials = !k8s.IsInCluster() && !checks.SharedListener
+		access.RadarCredentials = !k8s.RunsAsServer() && !checks.SharedListener
 	default:
 		if checks.CanGetPods == nil {
 			return access

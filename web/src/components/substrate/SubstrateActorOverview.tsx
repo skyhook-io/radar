@@ -219,7 +219,7 @@ export function LogLines({ lines, showPod, mark }: { lines: (SubstrateLogLine & 
     if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
   }
   return (
-    <pre ref={ref} onScroll={onScroll} className="max-h-[28rem] overflow-auto rounded-lg border border-theme-border bg-theme-base px-3 py-2 font-mono text-[12px] leading-5 text-theme-text-primary">
+    <pre ref={ref} onScroll={onScroll} className="max-h-[28rem] overflow-auto rounded-lg border border-theme-border bg-theme-well px-3 py-2 font-mono text-[12px] leading-5 text-theme-text-primary">
       {lines.map((l, i) => {
         const marked = mark?.index === i ? mark : undefined
         return (

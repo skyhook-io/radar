@@ -41,12 +41,14 @@ type CacheProvider struct {
 	dynamic   *k8s.DynamicResourceCache
 	discovery *k8s.ResourceDiscovery
 
-	webhookRefsOnce    sync.Once
-	webhookRefs        []k8s.AdmissionWebhookServiceReference
-	podTemplateSources podTemplateSources
-	detectScope        *k8s.DetectScope
-	schedulingNodes    func() []k8s.NodeFacts
-	schedulingNodeRead readreason.Code
+	webhookRefsOnce      sync.Once
+	webhookRefs          []k8s.AdmissionWebhookServiceReference
+	chaosExperimentsOnce sync.Once
+	chaosExperiments     []chaosExperiment
+	podTemplateSources   podTemplateSources
+	detectScope          *k8s.DetectScope
+	schedulingNodes      func() []k8s.NodeFacts
+	schedulingNodeRead   readreason.Code
 }
 
 // NewCacheProviderFor returns a Provider over conn's caches, or
@@ -129,8 +131,12 @@ func (p *CacheProvider) DetectMissingRefs(namespaces []string) []k8s.Detection {
 // admission, post-bind) across namespaces. All rows are namespaced, so the
 // flattenNamespacedProblems convention applies unchanged.
 func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
+	scope := p.detectScope
+	if scope == nil {
+		scope = k8s.NewDetectScope()
+	}
 	detect := func(ns string) []k8s.Detection {
-		out := k8s.DetectSchedulingProblemsWithNodes(p.cache, ns, p.schedulingNodes)
+		out := k8s.DetectSchedulingProblemsInScope(p.cache, ns, p.schedulingNodes, scope)
 		out = append(out, k8s.DetectAdmissionProblems(p.cache, ns)...)
 		return out
 	}
@@ -193,7 +199,7 @@ func (p *CacheProvider) SelectedPodsForService(namespace, name string) []Ref {
 		return nil
 	}
 	svc, err := p.cache.Services().Services(namespace).Get(name)
-	if err != nil || svc == nil || len(svc.Spec.Selector) == 0 {
+	if err != nil || svc == nil || svc.Spec.Type == corev1.ServiceTypeExternalName || len(svc.Spec.Selector) == 0 {
 		return nil
 	}
 	pods, err := p.cache.Pods().Pods(namespace).List(labels.SelectorFromSet(labels.Set(svc.Spec.Selector)))
@@ -472,28 +478,32 @@ func (p *CacheProvider) ChangeContextForIssue(i Issue) *issuesapi.ChangeContext 
 	return deploymentChangeContext(p.cache, i.Namespace, i.Name)
 }
 
-// ClusterContextForIssues surfaces cross-namespace cluster context (today: the
-// CoreDNS DNS hint) alongside a namespace-scoped issue query. canReadCoreDNS
-// gates kube-system disclosure by the concrete resource being read. A nil
-// predicate means no auth gate (local/no-auth), matching s.canRead /
+// ClusterContextForIssues surfaces cross-namespace cluster context (CoreDNS
+// DNS rules and active Chaos Mesh experiments) alongside an issue query.
+// canReadInNamespace gates disclosure by the concrete (group, resource, namespace)
+// read. A nil predicate means no auth gate (local/no-auth), matching s.canRead /
 // canReadInNamespace passthrough semantics.
-func (p *CacheProvider) ClusterContextForIssues(namespaces []string, canReadCoreDNS func(group, resource string) bool) *issuesapi.ClusterContext {
+func (p *CacheProvider) ClusterContextForIssues(namespaces []string, returnedIssues []Issue, canReadInNamespace func(group, resource, namespace string) bool) *issuesapi.ClusterContext {
 	access := coreDNSAccess{configMaps: true, deployments: true, replicaSets: true}
-	if canReadCoreDNS != nil {
+	if canReadInNamespace != nil {
 		access = coreDNSAccess{
-			configMaps:  canReadCoreDNS("", "configmaps"),
-			deployments: canReadCoreDNS("apps", "deployments"),
-			replicaSets: canReadCoreDNS("apps", "replicasets"),
+			configMaps:  canReadInNamespace("", "configmaps", "kube-system"),
+			deployments: canReadInNamespace("apps", "deployments", "kube-system"),
+			replicaSets: canReadInNamespace("apps", "replicasets", "kube-system"),
 		}
 	}
-	if !access.configMaps {
+	var dns *issuesapi.ClusterDNSContext
+	if access.configMaps {
+		dns = p.clusterDNSContext(namespaces, access)
+	}
+	chaos := p.clusterChaosContext(namespaces, returnedIssues, canReadInNamespace)
+	if dns == nil && chaos == nil {
 		return nil
 	}
-	dns := p.clusterDNSContext(namespaces, access)
-	if dns == nil {
-		return nil
+	return &issuesapi.ClusterContext{
+		DNSConfig:   dns,
+		ActiveChaos: chaos,
 	}
-	return &issuesapi.ClusterContext{DNSConfig: dns}
 }
 
 func (p *CacheProvider) clusterDNSContext(namespaces []string, access coreDNSAccess) *issuesapi.ClusterDNSContext {
@@ -577,18 +587,21 @@ func (p *CacheProvider) namespaceDNSSymptomSignals(namespaces []string) []string
 	}
 	var out []string
 	checkNamespace := func(ns string) {
-		events, err := p.cache.Events().Events(ns).List(labels.Everything())
-		if err != nil {
+		found := false
+		if err := p.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.Type() != corev1.EventTypeWarning {
+				return true
+			}
+			if textContainsDNSSymptom(ev.Reason() + " " + ev.Message()) {
+				found = true
+				return false
+			}
+			return true
+		}); err != nil {
 			return
 		}
-		for _, e := range events {
-			if e == nil || e.Type != corev1.EventTypeWarning {
-				continue
-			}
-			if textContainsDNSSymptom(e.Reason + " " + e.Message) {
-				out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
-				return
-			}
+		if found {
+			out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
 		}
 	}
 	for _, ns := range namespaces {

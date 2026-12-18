@@ -3,6 +3,7 @@ import { type UncheckedSource } from "../../../api/client";
 import { type TimeSeries } from "@skyhook-io/k8s-ui/components/charts";
 import {
   type DiagnosisChangeContext,
+  type DiagnosisChaosContext,
   type DiagnosisCrashCause,
   type DiagnosisDNSContext,
   type DiagnosisEvidenceLimitationBase,
@@ -62,6 +63,7 @@ export type InvestigationEvidenceKind =
   | "events"
   | "changes"
   | "dns"
+  | "chaos"
   | "network"
   | "relationships"
   | "topology"
@@ -453,6 +455,7 @@ export type InvestigationEvidenceData =
       subject?: { kind?: string; namespace?: string; name: string };
     }
   | { type: "dns"; dns: DiagnosisDNSContext }
+  | { type: "chaos"; chaos: DiagnosisChaosContext }
   | { type: "network"; network: InvestigationNetworkEvidence }
   | {
       type: "relationships";
@@ -482,6 +485,11 @@ export type InvestigationEvidenceData =
        * many to list; they were read, so they are not a gap.
        */
       namespacesReadOmitted?: number;
+      /**
+       * Kubernetes label selector from the listing call, when filtered: rows
+       * missing from the listing may simply not match this selector.
+       */
+      labelSelector?: string;
       /**
        * Radar's own sentence for a partial or narrowed list: what it didn't
        * read and why, shown with the rows so they never read as everything.

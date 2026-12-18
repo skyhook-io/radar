@@ -1,54 +1,41 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
+import { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isRightsizingScanPath, useClearLinkedIssue } from './utils/page-links'
+import { lazyNamed } from './utils/lazyNamed'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { englishPlural } from '@skyhook-io/k8s-ui/utils/pluralize'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useLocation, useSearchParams, useNavigationType, NavigationType } from 'react-router-dom'
 import { issueSubjectParams } from './components/share/shareLink'
 import { HomeView } from './components/home/HomeView'
-import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
 import { switchInProgress } from './api/contextSwitch'
 import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
-import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
-import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
-import { TimelineView } from './components/timeline/TimelineView'
-import { ResourcesView } from './components/resources/ResourcesView'
-import { serializeColumnFilters } from './components/resources/resource-utils'
-import { ResourceDetailDrawer } from './components/resources/ResourceDetailDrawer'
-import { WorkloadViewRoute } from './components/workload/WorkloadView'
-import { CompareViewRoute } from './components/compare/CompareViewRoute'
-import { HelmView } from './components/helm/HelmView'
-import { HelmCompareRoute } from './components/helm/HelmCompareRoute'
-import { TrafficView } from './components/traffic/TrafficView'
-import { CostView } from './components/cost/CostView'
-import { AuditView } from './components/audit/AuditView'
-import { IssuesPane } from './components/issues/IssuesPane'
+import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
+import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
-import { GitOpsView } from './components/gitops/GitOpsView'
 import { gitopsTableChange } from './components/gitops/gitopsRowEvents'
-import { ApplicationsView } from './components/applications/ApplicationsView'
-import { HelmReleaseDrawer } from './components/helm/HelmReleaseDrawer'
 import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
-import { DockProvider, BottomDock, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock'
+import { DockProvider, useDock, useDockReservedHeight, useOpenLocalTerminal } from './components/dock/DockContext'
 import { TerminalPreferences } from './components/dock/TerminalPreferences'
 import { DURATION_DOCK, overlayExitMs } from '@skyhook-io/k8s-ui/utils/animation'
 import { ContextSwitcher } from './components/ContextSwitcher'
 import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useContextSwitchFlow'
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
+import { resolveFleetTakeovers } from './utils/fleetTakeovers'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
-import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
+import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHostMeta'
 import { workspaceContextSwitchSearch, workspaceForPath, workspaceForView, workspaceLabels } from './integrations/workspaceRoutes'
 import { WorkspaceScreen } from './integrations/workspaceScreens'
-import { currentPageLabel } from './utils/page-links'
+import { currentPageLabel, fromDrawerState } from './utils/page-links'
 import { navigateFromPrimaryRail } from './components/nav/navigation'
 import { useNavRailPinned } from './hooks/useNavRailPinned'
 import { useMediaQuery } from './hooks/useMediaQuery'
@@ -58,6 +45,8 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { ImpersonationNoticeBanner } from './components/ImpersonationNoticeBanner'
+import { IdentityRefusalView, identityRefusalMessage } from './components/IdentityRefusalView'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
@@ -67,18 +56,18 @@ import { COMMUNITY_SLACK_URL } from './components/community'
 import { ErrorBoundary } from './components/ui/ErrorBoundary'
 import { UpdateNotification } from './components/ui/UpdateNotification'
 import { openWhatsNew, useWhatsNewStatus, WhatsNew } from './components/whats-new/WhatsNew'
-import { AboutDialog, type AboutInfo } from './desktop/AboutDialog'
+import type { AboutInfo } from './desktop/AboutDialog'
 import { useUsageData, useUsageRecording } from './api/usage-data'
 import { UsageDataPrompt } from './components/usage-data/UsageDataPrompt'
 import { ProductHuntNotice } from './components/product-hunt/ProductHuntNotice'
 import { useProductHuntRailEntry } from './components/product-hunt/useProductHuntRailEntry'
 import { OssPoll } from './components/poll/OssPoll'
 import { useNudgeVisible } from './components/nudges/activeNudges'
-import { ShortcutHelpOverlay } from './components/ui/ShortcutHelpOverlay'
-import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
+import type { DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
@@ -92,9 +81,43 @@ import { Network, Sun, Moon, Star, Bug, SquareTerminal, HelpCircle, Loader2, Ref
 import { useTheme } from './context/ThemeContext'
 import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
-import { SettingsDialog, type SettingsSectionId } from './components/settings/SettingsDialog'
+import type { SettingsSectionId } from './components/settings/settings-state'
 
-import type { APIResource, TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+// Lazy-loaded non-Home views, drawers, overlays, and dock so the initial bundle
+// stays small and avoids parsing @xyflow, @xterm, all 237 resource renderers,
+// and integration workspaces on the Home screen.
+const TopologyCanvas = lazyNamed(() => import('./components/topology/TopologyCanvas'), 'TopologyCanvas')
+const ResourcesView = lazyNamed(() => import('./components/resources/ResourcesView'), 'ResourcesView')
+const TimelineView = lazyNamed(() => import('./components/timeline/TimelineView'), 'TimelineView')
+const HelmView = lazyNamed(() => import('./components/helm/HelmView'), 'HelmView')
+const HelmCompareRoute = lazyNamed(() => import('./components/helm/HelmCompareRoute'), 'HelmCompareRoute')
+const GitOpsView = lazyNamed(() => import('./components/gitops/GitOpsView'), 'GitOpsView')
+const ApplicationsView = lazyNamed(() => import('./components/applications/ApplicationsView'), 'ApplicationsView')
+const TrafficView = lazyNamed(() => import('./components/traffic/TrafficView'), 'TrafficView')
+const CostView = lazyNamed(() => import('./components/cost/CostView'), 'CostView')
+const AuditView = lazyNamed(() => import('./components/audit/AuditView'), 'AuditView')
+const IssuesPane = lazyNamed(() => import('./components/issues/IssuesPane'), 'IssuesPane')
+const WorkloadViewRoute = lazyNamed(() => import('./components/workload/WorkloadView'), 'WorkloadViewRoute')
+const CompareViewRoute = lazyNamed(() => import('./components/compare/CompareViewRoute'), 'CompareViewRoute')
+let resourceDetailDrawerPromise: Promise<typeof import('./components/resources/ResourceDetailDrawer')> | null = null
+function loadResourceDetailDrawer() {
+  return (resourceDetailDrawerPromise ??= import('./components/resources/ResourceDetailDrawer').catch((err) => {
+    resourceDetailDrawerPromise = null
+    throw err
+  }))
+}
+const ResourceDetailDrawer = lazyNamed(loadResourceDetailDrawer, 'ResourceDetailDrawer')
+const HelmReleaseDrawer = lazyNamed(() => import('./components/helm/HelmReleaseDrawer'), 'HelmReleaseDrawer')
+const DiagnoseSurface = lazyNamed(() => import('./components/diagnose/DiagnoseSurface'), 'DiagnoseSurface')
+const BottomDock = lazyNamed(() => import('./components/dock/BottomDock'), 'BottomDock')
+const ShortcutHelpOverlay = lazyNamed(() => import('./components/ui/ShortcutHelpOverlay'), 'ShortcutHelpOverlay')
+const DiagnosticsOverlay = lazyNamed(() => import('./components/ui/DiagnosticsOverlay'), 'DiagnosticsOverlay')
+const AboutDialog = lazyNamed(() => import('./desktop/AboutDialog'), 'AboutDialog')
+const SettingsDialog = lazyNamed(() => import('./components/settings/SettingsDialog'), 'SettingsDialog')
+const DebugOverlay = lazyNamed(() => import('./components/DebugOverlay'), 'DebugOverlay')
+
+import type { APIResource, TopologyNode, GroupingMode, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
+import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
 import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
@@ -150,12 +173,12 @@ const FLEET_MODE_KINDS = new Set<NodeKind>([
 
 // Convert API resource name back to topology node ID prefix
 // Extended MainView type that includes traffic and cost
-type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'velero' | 'substrate' | 'agent-sandbox' | 'kagent' | 'workload' | 'checks' | 'gitops' | 'compare' | 'helmCompare' | 'issues' | 'applications' | 'investigations'
+type ExtendedMainView = AppMainView
 
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'gpus', 'investigations', 'workload'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -377,16 +400,30 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navigate = useNavigate()
   const clearLinkedIssue = useClearLinkedIssue()
   const location = useLocation()
+  const clearLocalGPUWorkloadsScope = useCallback((nextNamespaces?: string[]) => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('ns') && !params.has('scope')) return
+    params.delete('ns')
+    params.delete('scope')
+    if (nextNamespaces !== undefined) {
+      if (nextNamespaces.length > 0) params.set('namespaces', nextNamespaces.join(','))
+      else params.delete('namespaces')
+    }
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state })
+  }, [location.pathname, location.search, location.hash, location.state, navigate])
   const navigationType = useNavigationType()
   const [searchParams, setSearchParams] = useSearchParams()
   const capabilities = useCapabilitiesContext()
   const openLocalTerminal = useOpenLocalTerminal()
   const navCustomization = useNavCustomization()
+  const checksDisabled = navCustomization.disabledFeatures?.includes('checks') ?? false
+  const trafficDisabled = navCustomization.disabledFeatures?.includes('traffic') ?? false
   // The AI panel is an absolute slot in the body frame (the column under the header):
   // it reserves a right gutter on the CONTENT only, so the navbar + nav rail stay
   // static. contentGutter is the docked panel width (0 when closed/overlay/maximized).
   const {
     open: diagnoseOpen,
+    close: closeDiagnose,
     dismissForNavigation: dismissDiagnoseForNavigation,
     contentGutter,
     maximized: diagnoseMaximized,
@@ -408,15 +445,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // callbacks aren't guaranteed idempotent (scope / flags / signed URLs can
   // shift between calls). undefined = not taken over → Radar renders the view
   // itself.
-  const takeover = useMemo(
-    () => ({
-      issues: navCustomization.fleetTakeoverHref?.('issues'),
-      gitops: navCustomization.fleetTakeoverHref?.('gitops'),
-      checks: navCustomization.fleetTakeoverHref?.('checks'),
-      certs: navCustomization.fleetTakeoverHref?.('certs'),
-    }),
-    [navCustomization],
-  )
+  const takeover = useMemo(() => resolveFleetTakeovers(navCustomization), [navCustomization])
   const rightsizingTakeover = useMemo(
     () => isRightsizingScanPath(location.pathname)
       ? navCustomization.fleetTakeoverHref?.('rightsizing', location.search)
@@ -426,6 +455,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const { pinned: navRailPinned, togglePinned: toggleNavRailPinned } = useNavRailPinned()
   const embedded = navCustomization.embedded === true
   const showNavRail = !embedded
+  // Drawers a screen opens itself (an Agent Substrate actor's) render in the same column as the
+  // resource drawer, with its header height and docked-panel inset.
+  const [drawerColumn, setDrawerColumn] = useState<HTMLDivElement | null>(null)
+  const drawerHost = useMemo(() => ({ element: drawerColumn, headerHeight: embedded ? 0 : undefined, rightInset: contentGutter }), [drawerColumn, embedded, contentGutter])
   // Force the slim rail on narrow windows: a pinned 176px rail needs viewport
   // ≥976 to keep content above its ~800px floor (collapsed needs only ≥856).
   // Below 976 we render collapsed regardless of the pin preference — a
@@ -437,7 +470,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const navRailEffectivePinned = navRailPinned && !railForcedSlim
 
   // Auth check — detect if auth is enabled but user is not authenticated
-  const { data: authMe, isPending: authMePending } = useAuthMe()
+  const { data: authMe, isPending: authMePending, error: authMeError } = useAuthMe()
+  const identityRefusal = identityRefusalMessage(authMeError)
 
   // Restore navigation path after session-expiry re-auth redirect.
   // The stored value is basename-relative, but strip defensively anyway:
@@ -595,6 +629,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const whatsNewStatus = useWhatsNewStatus()
   const productHuntRailEntry = useProductHuntRailEntry()
+  const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
+  const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const { data: gpuDiscovery } = useGPUSidebarDiscovery({
+    enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
+  })
+  const showGPUsInNav = !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported' && Boolean(gpuDiscovery?.discovered)
 
   const navigateToPath = useCallback((path: string) => {
     navigate(withCrossViewParams(path, location.search))
@@ -656,10 +696,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   )
   // Topology node-search → canvas focus request (nonce lets the same node re-focus)
   const [topologyFocus, setTopologyFocus] = useState<{ id: string; nonce: number } | null>(null)
-  // The topology pane element — the search overlay portals into it so its
-  // backdrop dims only the pane (not the app) and stays clickable. Callback-ref
-  // state so it updates once the pane mounts.
-  const [topologyPane, setTopologyPane] = useState<HTMLDivElement | null>(null)
   // Track CRD kinds that have been auto-added to visibleKinds so we don't override user toggles
   const seededCRDKindsRef = useRef<Set<string>>(new Set())
 
@@ -672,11 +708,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Help overlay state
   const [showHelp, setShowHelp] = useState(false)
 
-  // Settings dialog state
+  // Settings dialog state (deferred mount until first open so the chunk stays off startup)
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('overview')
   const openSettings = useCallback((section: SettingsSectionId = 'overview') => {
     setSettingsSection(section)
+    setSettingsLoaded(true)
     setShowSettings(true)
   }, [])
 
@@ -694,8 +732,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // Help → About Radar in the Windows desktop app (cmd/desktop/menu.go).
   const [aboutInfo, setAboutInfo] = useState<AboutInfo | null>(null)
+  const [aboutLoaded, setAboutLoaded] = useState(false)
   useEffect(() => {
-    const handler = (e: Event) => setAboutInfo((e as CustomEvent<AboutInfo>).detail)
+    const handler = (e: Event) => {
+      setAboutLoaded(true)
+      setAboutInfo((e as CustomEvent<AboutInfo>).detail)
+    }
     window.addEventListener('radar:open-about', handler)
     return () => window.removeEventListener('radar:open-about', handler)
   }, [])
@@ -972,24 +1014,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const contextSwitcherRef = useRef<ContextSwitcherHandle>(null)
 
-  // View switching keyboard shortcuts
-  // `g`+mnemonic sequences cover every view. Numeric 1–N can't: there are 11
-  // views and only 9 single digits, so `10`/`11` never match a keypress (a
-  // KeyboardEvent.key is one character). `g`-prefixed mnemonics scale, are the
-  // GitHub/Linear convention, and their second keys are all distinct (no clash
-  // with the scoped `g g` table shortcut). The letters are fixed regardless of
-  // position, so reordering the rail never changes a shortcut.
-  const VIEW_SHORTCUT_KEYS: Record<ExtendedMainView, string> = {
-    home: 'g h', resources: 'g r', issues: 'g i', topology: 'g t',
-    applications: 'g a', timeline: 'g l', traffic: 'g f', helm: 'g m',
-    gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
-    // Non-rail views (reachable via deep links / actions, not the rail) get no
-    // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-    workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '',
-  }
-  const views = Object.keys(VIEW_SHORTCUT_KEYS).filter(
-    (v): v is ExtendedMainView => VIEW_SHORTCUT_KEYS[v as ExtendedMainView] !== '',
-  )
+  // View switching keyboard shortcuts (see VIEW_SHORTCUT_KEYS in utils/viewShortcuts.ts)
+  const views = viewShortcutViews(VIEW_SHORTCUT_KEYS, navCustomization.disabledFeatures)
   useRegisterShortcuts([
     ...views.map((view) => ({
       id: `view-${view}`,
@@ -1124,7 +1150,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // switching splash, pushing the centered loading logo off-center and showing an
   // empty drawer over a not-yet-loaded view. Gating both on the SAME readiness so
   // a drawer only ever sits over a real content surface.
-  const contentReady = !isSwitching && !authMePending &&
+  const contentReady = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connected' && !failedSwitch
 
   // The last context that was connected, so a screen about a cluster that
@@ -1149,7 +1175,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // publishes per-kind sync progress, render the app instead of the splash.
   // Resource views serve kinds as they become ready; everything else shows
   // the sync progress panel until 'connected'.
-  const shellDuringSync = !isSwitching && !authMePending &&
+  const shellDuringSync = !isSwitching && !authMePending && !identityRefusal &&
     !(authMe?.authEnabled && !authMe?.username) &&
     connection.state === 'connecting' && !!connection.syncStatus?.kinds?.length
   const viewsSyncGated = shellDuringSync && mainView !== 'resources'
@@ -1196,6 +1222,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
+  const gpusInvalidationPendingRef = useRef(false)
+  const gpusDiscoveryInvalidationPendingRef = useRef(false)
+  const mainViewRef = useRef(mainView)
+  mainViewRef.current = mainView
   // Traefik route facts scan every visible IngressRoute per request, so an open
   // drawer refreshes at most once per batch of this length.
   const traefikInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
@@ -1241,6 +1271,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
+    if (
+      mainViewRef.current === 'gpus' &&
+      (event.kind === 'Node' ||
+        (structural && (event.kind === 'Pod' || applicationWorkload || event.kind === 'Job' || event.kind === 'JobSet' || event.kind === 'RayCluster')) ||
+        event.group === 'kueue.x-k8s.io' ||
+        event.group === 'resource.k8s.io')
+    ) {
+      gpusInvalidationPendingRef.current = true
+    }
+    if (structural && (event.kind === 'Node' || event.group === 'resource.k8s.io')) {
+      gpusDiscoveryInvalidationPendingRef.current = true
+    }
 
     const fast = fastInvalidationRef.current
     fast.changedKinds.add(kind)
@@ -1308,6 +1350,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['substrate', getApiBase()], predicate: q => q.queryKey[3] === 'kagent-summary' })
         }
+        if (gpusInvalidationPendingRef.current) {
+          gpusInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workspace'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'devices'] })
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'workloads'] })
+        }
+        if (gpusDiscoveryInvalidationPendingRef.current) {
+          gpusDiscoveryInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
+        }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
     }
@@ -1362,7 +1414,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {
@@ -1574,7 +1626,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // everything else falls back to the drawer.
     const gitOpsPath = gitOpsRouteForKind(resourceKind, namespace, node.name, nodeGroup, true)
     if (gitOpsPath) {
-      navigate(gitOpsPath)
+      navigateToPath(gitOpsPath)
       return
     }
 
@@ -1584,7 +1636,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       name: node.name,
       group: nodeGroup,
     })
-  }, [navigate, navigateToResource])
+  }, [navigateToPath, navigateToResource])
 
   // Serialize namespaces for stable dependency tracking
   const namespacesKey = namespaces.join(',')
@@ -1727,16 +1779,32 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return () => clearTimeout(id)
   }, [location.key, navigationType])
 
-  // Update URL query params when state changes (path is handled by setMainView)
-  // Read from window.location.search (not React Router's searchParams) to preserve
-  // params set by child components via window.history.replaceState (e.g., kind from ResourcesView).
+  const prevUrlSyncSearchRef = useRef(location.search)
+
+  // Update URL query params when state changes (path is handled by setMainView).
+  // Under BrowserRouter, read window.location.search to preserve params set via
+  // window.history.replaceState (e.g., kind from ResourcesView). Under embedded
+  // hosts, MemoryRouter, or /gpus (which uses router search exclusively), read
+  // React Router's location.search so host URLs never wipe local params.
   useEffect(() => {
     // Don't write (and revert) the URL while state is still catching up to a
     // Pop — the read effect below owns syncing state from the popped URL. The
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
-    const currentSearch = window.location.search
+    // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
+    // changed both pathname and ?namespaces= in the same commit, let the URL→state
+    // effect below adopt the destination's namespaces instead of overwriting the
+    // new URL with the previous view's stale namespaces state.
+    if (location.search !== prevUrlSyncSearchRef.current) {
+      const incomingNs = namespacesFromSearch(new URLSearchParams(location.search)).join(',')
+      if (incomingNs !== namespacesKey) return
+    }
+    const useRouterSearch =
+      navCustomization.embedded ||
+      mainView === 'gpus' ||
+      stripBasename(window.location.pathname) !== location.pathname
+    const currentSearch = useRouterSearch ? location.search : window.location.search
     const params = new URLSearchParams(currentSearch)
     writeViewParams(params, namespaces, mainView === 'topology' ? { mode: topologyMode, grouping: groupingMode } : null)
 
@@ -1759,6 +1827,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // server while the per-user pick was still narrowed — the picker would
   // show the server scope but lists/dashboard would stay on "all namespaces".
   useEffect(() => {
+    prevUrlSyncSearchRef.current = location.search
     const urlNamespaces = namespacesFromSearch(searchParams)
     debugNamespaceLog('app:url-sync', {
       search: searchParams.toString(),
@@ -1945,10 +2014,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Only badge-worthy findings, small next to the full scan (they grow with
   // broken references, not with the cluster), so they stay loaded app-wide: a
   // view that badges resources has them on arrival.
-  const audit = useAuditBadges(namespaces)
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditSeverityMap = useMemo(
-    () => buildAuditSeverityMap(audit.data?.findings, audit.data?.checks),
-    [audit.data?.findings, audit.data?.checks],
+    () => (checksDisabled ? new Map() : buildAuditSeverityMap(audit.data?.findings, audit.data?.checks)),
+    [checksDisabled, audit.data?.findings, audit.data?.checks],
   )
   const topologyWithAudit = useMemo((): Topology | null => {
     if (!filteredTopology) return null
@@ -2020,18 +2089,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   return (
     <TimelineNavigationProvider value={timelineEventLinks}>
     <PortForwardProvider>
-    {/* Preserve the ~800px content floor: the rail is a fixed-width sibling, so
-        the outer minimum must include it (176px pinned / 56px collapsed) or the
-        content column (min-w-0, shrinkable) would fall below the old desktop
-        floor at small windows. Embedded mode has no rail → plain 800.
-        Phones get a 360px floor instead (the narrowest current phones): the
-        content column clips horizontally, so the 800px floor hid the right half
-        of every view with no way to scroll to it. Views without a phone layout
-        scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
+    <DrawerHostProvider value={drawerHost}>
+    {/* Keep the desktop content floor for views that depend on it. Full-screen
+        resource details and embedded investigations use the available width.
+        On phones, views without a phone layout can scroll inside the shell. */}
     <div
-      className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
-        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
+      className={`app-canvas relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
+      style={{ minWidth: investigationFillsHost || mainView === 'workload' || expandedView || (navCustomization.embedded && mainView === 'gpus') || (isMobile && (mainView === 'issues' || mainView === 'gpus'))
+        ? 0 // Full-screen details, embedded investigations/GPUs, and mobile issue/GPU views fill available width.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2040,6 +2105,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           onNavigate={handlePrimaryNavigate}
           pinned={navRailEffectivePinned}
           onTogglePinned={toggleNavRailPinned}
+          showGPUs={showGPUsInNav}
           showPinToggle={!railForcedSlim}
           onOpenSettings={() => openSettings()}
           accountSlot={<UserMenu variant="rail" pinned={navRailEffectivePinned} />}
@@ -2053,18 +2119,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           span the content area AFTER the rail rather than the full viewport
           under it. Horizontal clipping keeps translated-offscreen drawers from
           contributing document overflow. `fixed` splashes are unaffected. */}
-      <div className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
+      <div ref={setDrawerColumn} className="relative flex flex-col flex-1 min-w-0 h-full overflow-x-clip">
       {/* Header — suppressed in chromeless embed; the host owns the chrome.
           @container: the header's responsive layout keys off its OWN width (≈ viewport
           − nav rail), not the viewport, so it collapses gracefully on narrow windows.
           The AI panel docks BELOW the navbar and pushes only the content region, so the
           navbar is never squeezed by it — these thresholds react to real window width. */}
       {!embedded && (
-      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
-        {/* Fixed width keeps the omnibar steady as cluster and namespace names change. */}
-        <div className="flex items-center gap-4 shrink-0 w-[492px]">
+      <header className="@container relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base border-b border-theme-border/50">
+        {/* The reserved width keeps search steady as cluster and namespace names change. */}
+        <div className="flex w-[492px] min-w-0 items-center gap-4">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <ScopePill>
+            <ScopePill className="min-w-0 shrink! [&>*]:min-w-0">
               <ContextSwitcher ref={contextSwitcherRef} variant="segment" />
               <NamespaceSwitcher
                 key={namespacePickerFlash}
@@ -2073,18 +2139,22 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 variant="segment"
                 disabled={namespaceFilter.disabled}
                 disabledTooltip={namespaceFilter.tooltip}
-                onApply={mainView === 'issues' ? clearLinkedIssue : undefined}
+                onApply={
+                  mainView === 'issues'
+                    ? clearLinkedIssue
+                    : mainView === 'gpus'
+                      ? () => clearLocalGPUWorkloadsScope()
+                      : undefined
+                }
               />
             </ScopePill>
-            {/* Connection status — a fixed-size dot (state in the tooltip), an
-                optional reconnect button, and when the header is wide enough
-                (xl+), a label. The label is nowrap and unbounded: it overflows
-                the fixed left column into the empty gap before the centered
-                search box rather than shifting anything (the dot + pill are
-                shrink-0, so layout stays put — the search box never moves).
-                Where the gap is smaller than the label, its tail tucks under
-                the omnibar's solid background. Below xl it's the dot alone
-                unless reconnect is available. */}
+            {/* Connection status: a fixed-size dot (state in the tooltip), an
+                optional reconnect button, and at xl+ a label. The label is
+                zero-width and nowrap, so it overflows into the empty gap before
+                the centered search box without shifting or squeezing anything;
+                where the gap is smaller, its tail tucks under the search box,
+                which comes later in the DOM. Below xl it's the dot alone unless
+                reconnect is available. */}
             <div className="ml-1 flex items-center gap-1.5 shrink-0">
               <Tooltip
                 content={headerConnectionLabel}
@@ -2103,12 +2173,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   }`}
                 />
               </Tooltip>
-              {headerConnectionDisplayLabel && (
-                <span className="hidden xl:flex items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
-                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 animate-spin" />}
-                  {headerConnectionDisplayLabel}
-                </span>
-              )}
               {showHeaderReconnect && connection.errorType !== 'switch-stopped' && (
                 <Tooltip content="Reconnect" delay={100} position="bottom">
                   <button
@@ -2122,20 +2186,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   </button>
                 </Tooltip>
               )}
+              {/* Zero width: the label runs into the gap instead of taking room from the scope pill. */}
+              {headerConnectionDisplayLabel && (
+                <span className="hidden xl:flex w-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-theme-text-tertiary">
+                  {showClusterWarmupLabel && <Loader2 className="w-3 h-3 shrink-0 animate-spin" />}
+                  {headerConnectionDisplayLabel}
+                </span>
+              )}
             </div>
             {/* Port forwards indicator — shown only when sessions exist */}
             <PortForwardIndicator />
           </div>
         </div>
 
-        {/* Center: omnibar — standalone search + command surface (the ⌘K entry).
-            Its container is one of three EQUAL flex-1 columns (see the left/right
-            groups): equal side columns keep this middle column — and the search
-            box centered in it — pinned regardless of how wide the left-side
-            chrome gets (cluster name, namespace label, "Discovering…" /
-            "Disconnected" text). Overflowing side content truncates instead of
-            dragging the box. Same pattern as Radar Hub's ClusterTopBar. */}
-        <div className="hidden @min-[720px]:flex flex-1 justify-center min-w-0 px-3">
+        <div className="hidden @min-[720px]:flex min-w-56 flex-1 justify-center px-3">
           <RadarOmnibar
             ref={omnibarRef}
             onNavigateView={(view) => setMainView(view)}
@@ -2151,12 +2215,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             onSwitchContext={commandSwitch.requestSwitch}
             onSetNamespaces={(ns) => {
               if (mainView === 'issues') clearLinkedIssue()
+              if (mainView === 'gpus') clearLocalGPUWorkloadsScope(ns)
               setNamespaces(ns)
               setActiveNamespace.mutate({ namespaces: ns })
             }}
             onToggleTheme={toggleTheme}
             onShowDiagnostics={() => setShowDiagnostics(true)}
             onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            showGPUs={showGPUsInNav}
             onOpenCommunity={() => openExternal(COMMUNITY_SLACK_URL)}
             onOpenResource={(hit) => navigateToResourceList(searchHitToSelectedResource(hit))}
           />
@@ -2226,8 +2292,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         <AuthBarrier authMode="oidc" />
       )}
 
+      {identityRefusal && <IdentityRefusalView message={identityRefusal} />}
+
       {/* Connection error view - show when disconnected */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'disconnected' && !failedSwitch && (
         <DisconnectedView
           connection={connection}
           onRetry={retryConnection}
@@ -2237,14 +2305,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       )}
 
       {/* A refused switch preserves whatever connection state the source was in. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state !== 'connecting' && failedSwitch && (
         <FailedSwitchView currentContext={connection.context} />
       )}
 
       {/* Connecting view — shown during initial connection or retry.
           Icon is pane-anchored so its screen position matches the
           host hub splash across cross-document transitions. */}
-      {!isSwitching && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
+      {!isSwitching && !identityRefusal && !(authMe?.authEnabled && !authMe?.username) && connection.state === 'connecting' && !shellDuringSync && (
         <PaneLoader
           label="Connecting to cluster"
           className="flex-1 min-h-0 bg-theme-base"
@@ -2307,12 +2375,23 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && <ImpersonationNoticeBanner />}
       {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
           retained background list out of the focus order + a11y tree (the visual
           cover already blocks pointer events). */}
-      {(contentReady || shellDuringSync) && <div className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'} inert={expandedView}>
+      {(contentReady || shellDuringSync) && <div
+        className={phoneScroll ? 'flex-1 flex overflow-x-auto overflow-y-hidden' : 'flex-1 flex overflow-hidden'}
+        inert={expandedView}
+        onPointerDownCapture={(e) => {
+          if (resourceDetailDrawerPromise || mainView !== 'resources') return
+          if (e.pointerType === 'touch' || e.button !== 0) return
+          if (!(e.target instanceof Element)) return
+          if (!e.target.closest('tbody tr') || e.target.closest('button, a, input, [role="checkbox"]')) return
+          void loadResourceDetailDrawer().catch(() => {})
+        }}
+      >
         {/* A view without a phone layout keeps its desktop width on a phone and
             scrolls sideways; `contents` leaves every other layout untouched. */}
         <div className={phoneScroll ? 'flex flex-1 min-h-0 min-w-[800px]' : 'contents'}>
@@ -2323,6 +2402,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           resetKey={location.pathname + location.search}
           usageLabel={upgradeReadinessRoute ? 'Upgrade' : CRASH_LABELS[mainView]}
         >
+        <Suspense fallback={<PaneLoader className="flex-1 min-h-0 bg-theme-base" />}>
         {/* Initial sync in progress: views that need the full cluster dataset
             show per-kind progress instead; resource views work as kinds sync. */}
         {viewsSyncGated && connection.syncStatus && (
@@ -2343,7 +2423,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             // Upgrade impact lives under /checks, which a Cloud host takes
             // over wholesale — its fleet pages have no upgrade sub-route, so
             // the version line stays plain text there.
-            onNavigateToUpgradeImpact={takeover.checks ? undefined : () => {
+            onNavigateToUpgradeImpact={takeover.checks || checksDisabled ? undefined : () => {
               const newParams = new URLSearchParams()
               const globalNamespaces = searchParams.get('namespaces')
               if (globalNamespaces) newParams.set('namespaces', globalNamespaces)
@@ -2424,92 +2504,50 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 </div>
               </div>
             ) : (
-              // On a phone, its own positioned box so the filter overlay below
-              // anchors to the topology area, not the whole content column.
-              <div className={isMobile ? 'relative flex flex-1 min-w-0 min-h-0' : 'contents'}>
-                {/* Filter sidebar. On phones, expanded it overlays the graph
-                    instead of squeezing it. */}
-                <div className={isMobile && !filterSidebarCollapsed ? 'absolute inset-y-0 left-0 z-20 flex shadow-theme-lg' : 'contents'}>
-                <TopologyFilterSidebar
-                  nodes={filterSidebarNodes}
-                  visibleKinds={sidebarKinds}
-                  onToggleKind={handleToggleKind}
-                  onShowAll={handleShowAllKinds}
-                  onHideAll={handleHideAllKinds}
-                  collapsed={filterSidebarCollapsed}
-                  onToggleCollapse={() => setFilterSidebarCollapsed(prev => !prev)}
-                  hiddenKinds={displayedTopology?.hiddenKinds}
-                  onEnableHiddenKind={(kind) => {
-                    setVisibleKinds(prev => new Set(prev).add(kind as NodeKind))
-                    console.log(`[topology] User requested to show hidden kind: ${kind}`)
-                  }}
-                />
-                </div>
-
-                <div ref={setTopologyPane} className="flex-1 relative">
-                  <TopologyGraph
-                    topology={topologyWithAudit}
-                    viewMode={topologyMode}
-                    groupingMode={effectiveGroupingMode}
-                    hideGroupHeader={hideGroupHeader}
-                    onNodeClick={handleNodeClick}
-                    selectedNodeId={selectedNodeId}
-                    onDownloadBlob={desktopBlobDownload}
-                    paused={topologyPaused}
-                    onTogglePause={handleTogglePause}
-                    onMaximizeNamespace={(ns) => setActiveNamespace.mutate({ namespaces: [ns] })}
-                    namespacesKey={namespaces.join(',')}
-                    focusNodeId={topologyFocus?.id}
-                    focusNonce={topologyFocus?.nonce}
-                  >
-                    {/* Overlay row: left column (namespace breadcrumb over search)
-                        + controls. items-start pins the controls to the top even
-                        when the breadcrumb grows the left column; w-full so
-                        justify-between spans the canvas. Phones: the controls
-                        wrap below the search instead of running off the canvas. */}
-                    <div className="flex w-full items-start justify-between gap-2 phone:flex-wrap">
-                      <div className="flex flex-col items-start gap-2">
-                        {namespaces.length === 1 && (
-                          <TopologyBreadcrumb
-                            namespace={namespaces[0]}
-                            onClear={() => setActiveNamespace.mutate({ namespaces: [] })}
-                          />
-                        )}
-                        <TopologySearch
-                          nodes={filteredTopology?.nodes ?? []}
-                          allNodes={displayedTopology?.nodes}
-                          viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : topologyMode === 'traffic' ? 'Network Flow' : 'Resources'}
-                          onNodeSelect={handleNodeClick}
-                          onZoomToNode={(id) => setTopologyFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))}
-                          overlayContainer={topologyPane}
-                        />
-                      </div>
-                      <TopologyControls
-                        viewMode={topologyMode}
-                        onViewModeChange={(mode) => {
-                          setTopologyMode(mode)
-                          // Fleet mode: namespace grouping for structure, but expanded (not collapsed chips)
-                          if (mode === 'fleet') setGroupingMode('namespace')
-                        }}
-                        groupingMode={groupingMode}
-                        onGroupingModeChange={setGroupingMode}
-                        showNoGrouping={hasNamespaceFilter}
-                        showPolicyEffect={showPolicyEffect}
-                        onShowPolicyEffectChange={setShowPolicyEffect}
-                        showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
-                        onNavigateToTraffic={() => setMainView('traffic')}
-                        leadingSlot={
-                          <FreshnessControl
-                            mode="auto"
-                            paused={topologyPaused}
-                            connectionState={connection.state}
-                          />
-                        }
-                      />
-                    </div>
-                  </TopologyGraph>
-                </div>
-              </div>
+              <TopologyCanvas
+                isMobile={isMobile}
+                filterSidebarCollapsed={filterSidebarCollapsed}
+                onToggleFilterSidebar={() => setFilterSidebarCollapsed(prev => !prev)}
+                filterSidebarNodes={filterSidebarNodes}
+                sidebarKinds={sidebarKinds}
+                onToggleKind={handleToggleKind}
+                onShowAllKinds={handleShowAllKinds}
+                onHideAllKinds={handleHideAllKinds}
+                hiddenKinds={displayedTopology?.hiddenKinds}
+                onEnableHiddenKind={(kind) => {
+                  setVisibleKinds(prev => new Set(prev).add(kind as NodeKind))
+                  console.log(`[topology] User requested to show hidden kind: ${kind}`)
+                }}
+                topologyWithAudit={topologyWithAudit}
+                filteredTopology={filteredTopology}
+                displayedTopology={displayedTopology}
+                topologyMode={topologyMode}
+                onTopologyModeChange={(mode) => {
+                  setTopologyMode(mode)
+                  // Fleet mode: namespace grouping for structure, but expanded (not collapsed chips)
+                  if (mode === 'fleet') setGroupingMode('namespace')
+                }}
+                groupingMode={groupingMode}
+                effectiveGroupingMode={effectiveGroupingMode}
+                onGroupingModeChange={setGroupingMode}
+                hideGroupHeader={hideGroupHeader}
+                hasNamespaceFilter={hasNamespaceFilter}
+                showPolicyEffect={showPolicyEffect}
+                onShowPolicyEffectChange={setShowPolicyEffect}
+                showFleetMode={displayedTopology?.nodes?.some(n => FLEET_MODE_KINDS.has(n.kind as NodeKind)) ?? false}
+                onNavigateToTraffic={trafficDisabled ? undefined : () => setMainView('traffic')}
+                onNodeClick={handleNodeClick}
+                selectedNodeId={selectedNodeId}
+                onDownloadBlob={desktopBlobDownload}
+                topologyPaused={topologyPaused}
+                onTogglePause={handleTogglePause}
+                namespaces={namespaces}
+                onSelectNamespace={(ns) => setActiveNamespace.mutate({ namespaces: [ns] })}
+                onClearNamespace={() => setActiveNamespace.mutate({ namespaces: [] })}
+                topologyFocus={topologyFocus}
+                setTopologyFocus={setTopologyFocus}
+                connectionState={connection.state}
+              />
             )}
           </>
         )}
@@ -2537,7 +2575,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           <TimelineView
             namespaces={namespaces}
             onResourceClick={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
@@ -2665,7 +2703,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'workload' && (
           <WorkloadViewRoute
             onNavigateToResource={(resource) => {
-              navigate(relatedResourcePath(resource))
+              navigateToPath(relatedResourcePath(resource))
             }}
           />
         )}
@@ -2673,6 +2711,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Compare two resources of the same kind side-by-side */}
         {!viewsSyncGated && mainView === 'compare' && <CompareViewRoute />}
 
+        </Suspense>
         </ErrorBoundary>
         </div>
       </div>}
@@ -2682,6 +2721,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           Gated on contentReady so it never renders over the connecting/switching
           splash (which would push the centered logo off-center). */}
       {(contentReady || shellDuringSync) && resourceDrawer.shouldRender && drawerResource && (
+        <LazyOverlay
+          resetKey={`${drawerResource.kind}/${drawerResource.namespace}/${drawerResource.name}`}
+          usageLabel="ResourceDrawer"
+          active={!!routeSelectedResource}
+          onDismiss={closeDrawer}
+          fallback={drawerExpandedProp ? <PaneLoader label="Loading…" className="absolute inset-0 z-40 bg-theme-base" /> : null}
+        >
         <ResourceDetailDrawer
           resource={drawerResource}
           initialTab={drawerInitialTab}
@@ -2699,7 +2745,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             if (detailPath) {
               navigate(
                 detailPath,
-                { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } },
+                // Collapse returns only to a drawer the URL can reopen: a list's
+                // ?resource or a workspace's ?drawer, not a Topology or GitOps peek.
+                { state: mainView === 'resources' || searchParams.has('drawer')
+                  ? fromDrawerState(location.pathname + location.search, connection.context || undefined, location.state)
+                  : { returnLabel: currentPageLabel(), returnCtx: connection.context } },
               )
               return
             }
@@ -2731,21 +2781,25 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: `/resources/${pluralKind}`, search: p.toString() })
           }}
         />
+        </LazyOverlay>
       )}
 
       {/* Helm release drawer — same contentReady gate as the resource drawer. */}
-      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (
+      {contentReady && helmDrawer.shouldRender && drawerHelmRelease && (() => {
+        const closeHelmDrawer = () => {
+          setSelectedHelmRelease(null)
+          const params = new URLSearchParams(searchParams)
+          params.delete('release')
+          params.delete('releaseStorage')
+          setSearchParams(params, { replace: true })
+        }
+        return (
+        <LazyOverlay resetKey={`${drawerHelmRelease.namespace}/${drawerHelmRelease.name}`} usageLabel="HelmDrawer" active={!!(mainView === 'helm' && selectedHelmRelease)} onDismiss={closeHelmDrawer}>
         <HelmReleaseDrawer
           release={drawerHelmRelease}
           isOpen={helmDrawer.isOpen}
           rightInset={contentGutter}
-          onClose={() => {
-            setSelectedHelmRelease(null)
-            const params = new URLSearchParams(window.location.search)
-            params.delete('release')
-            params.delete('releaseStorage')
-            setSearchParams(params, { replace: true })
-          }}
+          onClose={closeHelmDrawer}
           onNavigateToResource={(resource) => {
             setSelectedHelmRelease(null)
             const newParams = new URLSearchParams()
@@ -2756,13 +2810,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             setSelectedResource(resource)
           }}
         />
-      )}
+        </LazyOverlay>
+        )
+      })()}
 
       {/* AI investigation panel — an absolute slot in this column (the body frame),
           below the header and right of the nav rail, sharing the frame with the
           drawers above. Docked = right slot (pushes content via contentGutter);
           maximized = fills the frame. */}
       {diagnoseOpen && (
+        <LazyOverlay resetKey="diagnose" usageLabel="Diagnose" onDismiss={closeDiagnose}>
         <DiagnoseSurface
           topInset={embedded ? 0 : APP_HEADER_HEIGHT}
           onBrowseIssues={() => setMainView('issues')}
@@ -2806,6 +2863,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             navigate({ pathname: '/timeline', search: params.toString() })
           }}
         />
+        </LazyOverlay>
       )}
 
       {/* Port Forward floating panel (indicator lives in header) */}
@@ -2820,40 +2878,116 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       {/* The OSS poll is a nudge to standalone users only; never inside a host app. */}
       {!navCustomization.embedded && <OssPoll />}
 
-      {/* Bottom Dock for Terminal/Logs */}
-      <BottomDock viewNamespaces={namespaces} />
+      {/* Bottom Dock for Terminal/Logs — chunk only loads once a dock tab is opened */}
+      <DockHost viewNamespaces={namespaces} />
 
       {/* Spacer for dock */}
       <DockSpacer />
 
       {/* Keyboard shortcut help overlay */}
-      {helpOverlay.shouldRender && <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />}
+      {helpOverlay.shouldRender && (
+        <LazyOverlay resetKey={`help:${location.pathname}`} usageLabel="ShortcutHelp" active={showHelp} onDismiss={() => setShowHelp(false)}>
+          <ShortcutHelpOverlay isOpen={helpOverlay.isOpen} onClose={() => setShowHelp(false)} currentView={mainView} />
+        </LazyOverlay>
+      )}
 
       {/* Diagnostics overlay */}
-      {diagnosticsOverlay.shouldRender && <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />}
+      {diagnosticsOverlay.shouldRender && (
+        <LazyOverlay resetKey={`diagnostics:${location.pathname}`} usageLabel="Diagnostics" active={showDiagnostics} onDismiss={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }}>
+          <DiagnosticsOverlay isOpen={diagnosticsOverlay.isOpen} focus={diagnosticsFocus} communityUrl={embedded ? undefined : COMMUNITY_SLACK_URL} onClose={() => { setShowDiagnostics(false); setDiagnosticsFocus(undefined) }} />
+        </LazyOverlay>
+      )}
 
-      <AboutDialog
-        info={aboutInfo}
-        onClose={() => setAboutInfo(null)}
-        onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
-        onReportIssue={() => { setDiagnosticsFocus(undefined); setShowDiagnostics(true) }}
-      />
+      {aboutLoaded && (
+        <LazyOverlay
+          resetKey={`about:${aboutInfo?.version ?? 'closed'}`}
+          usageLabel="About"
+          onDismiss={() => { setAboutInfo(null); setAboutLoaded(false) }}
+        >
+          <AboutDialog
+            info={aboutInfo}
+            onClose={() => setAboutInfo(null)}
+            onShowWhatsNew={whatsNewStatus.available ? openWhatsNew : undefined}
+            onReportIssue={() => { setDiagnosticsFocus(undefined); setShowDiagnostics(true) }}
+          />
+        </LazyOverlay>
+      )}
 
       {/* Settings dialog — My permissions is rendered inline in its own section */}
-      <SettingsDialog
-        open={showSettings}
-        initialSection={settingsSection}
-        onClose={() => setShowSettings(false)}
-        onNavigateToResource={navigateToResourceList}
-      />
+      {settingsLoaded && (
+        <LazyOverlay
+          resetKey={showSettings ? `settings:${settingsSection}` : `settings:closed:${location.pathname}`}
+          usageLabel="Settings"
+          onDismiss={() => { setShowSettings(false); setSettingsLoaded(false) }}
+        >
+          <SettingsDialog
+            open={showSettings}
+            initialSection={settingsSection}
+            onClose={() => setShowSettings(false)}
+            onNavigateToResource={navigateToResourceList}
+          />
+        </LazyOverlay>
+      )}
 
       {/* Debug overlay — dev mode, standalone only. Embedded hosts (Radar Hub)
           own their own dev tooling; ours would collide with theirs bottom-right. */}
-      {import.meta.env.DEV && showNavRail && <DebugOverlay />}
+      {import.meta.env.DEV && showNavRail && (
+        <LazyOverlay resetKey="debug">
+          <DebugOverlay />
+        </LazyOverlay>
+      )}
       </div>
     </div>
+    </DrawerHostProvider>
     </PortForwardProvider>
     </TimelineNavigationProvider>
+  )
+}
+
+// Isolates each lazy overlay/drawer/dialog so loading one surface never
+// suspends unrelated open UI (e.g. an active terminal) and a failed chunk
+// import stays contained in a floating dismissible card instead of displacing
+// or unmounting the app shell.
+function LazyOverlay({
+  resetKey,
+  usageLabel,
+  active,
+  onDismiss,
+  fallback = null,
+  children,
+}: {
+  resetKey: string
+  usageLabel?: string
+  active?: boolean
+  onDismiss?: () => void
+  fallback?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <ErrorBoundary resetKey={resetKey} usageLabel={usageLabel} overlay active={active} onDismiss={onDismiss}>
+      <Suspense fallback={fallback}>{children}</Suspense>
+    </ErrorBoundary>
+  )
+}
+
+// Mounts BottomDock (and fetches @xterm/xterm) on first tab open and keeps it
+// mounted thereafter so closing the last tab never interrupts resize cleanup
+// or removes dock keyboard shortcuts.
+function DockHost({ viewNamespaces }: { viewNamespaces: string[] }) {
+  const { tabs, closeAll } = useDock()
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    if (tabs.length > 0 && !loaded) setLoaded(true)
+  }, [tabs.length, loaded])
+  if (!loaded && tabs.length === 0) return null
+  return (
+    <LazyOverlay
+      resetKey="dock"
+      usageLabel="BottomDock"
+      onDismiss={() => { closeAll(); setLoaded(false) }}
+    >
+      <BottomDock viewNamespaces={viewNamespaces} />
+    </LazyOverlay>
   )
 }
 
@@ -3022,10 +3156,10 @@ function GitHubStarButton() {
       {showCallout && (
         <div
           ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
+          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-raised border border-theme-border rounded-lg shadow-lg z-50"
         >
           {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
+          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-raised border-l border-t border-theme-border rotate-45" />
           <p className="text-sm text-theme-text-primary mb-2">
             Enjoying Radar? Show your support with a star!
           </p>

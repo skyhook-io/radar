@@ -78,11 +78,12 @@ export function formatCPUString(cpuString: string): string {
  */
 export function formatMemoryBytes(bytes: number): string {
   if (bytes < 0) return `-${formatMemoryBytes(-bytes)}`
-  if (bytes >= 1024 * 1024 * 1024) {
+  // Switch units where the smaller one would round to 1024, not at the exact power.
+  if (bytes >= 1024 * 1024 * 1023.5) {
     const gib = bytes / (1024 * 1024 * 1024)
     return gib >= 10 ? `${gib.toFixed(1)} GiB` : `${gib.toFixed(2)} GiB`
   }
-  if (bytes >= 1024 * 1024) {
+  if (bytes >= 1024 * 1023.5) {
     return `${Math.round(bytes / (1024 * 1024))} MiB`
   }
   if (bytes >= 1024) {

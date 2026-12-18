@@ -191,7 +191,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		}
 	}
 
-	inCluster := k8s.IsInCluster()
+	inPod := k8s.RunsAsServer()
 	includeCompleted := canonicalKind == "Job" || canonicalKind == "CronJob" || canonicalKind == "Workflow"
 	var accessFn func(context.Context, *corev1.Pod) images.RegistryAccess
 	if opts.RegistryAccess != nil {
@@ -207,7 +207,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		}
 	}
 
-	imgSources := images.DefaultSourceReader(inCluster).Read(ctx, images.SourceRequest{
+	imgSources := images.DefaultSourceReader(inPod).Read(ctx, images.SourceRequest{
 		Pods:                pods,
 		Platform:            platformFor,
 		IncludeCompleted:    includeCompleted,
@@ -431,8 +431,8 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inCluster := k8s.IsInCluster()
-	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context())
+	inPod := k8s.RunsAsServer()
+	strictPolicy := inPod || s.authConfig.Enabled() || s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context())
 
 	resp, err := AssembleWorkloadSource(readCtx, WorkloadSourceOptions{
 		Conn:         conn,

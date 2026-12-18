@@ -2,6 +2,7 @@ suite: Turning pod exec off
 templates:
   - deployment.yaml
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: leaves exec on by default
     template: deployment.yaml
@@ -18,7 +19,8 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --disable-exec
   - it: rejects a string value at install time
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       disableExec: "false"
     asserts:
@@ -55,21 +57,34 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --disable-exec
   - it: refuses --disable-exec=false in extraArgs with exec off
-    template: deployment.yaml
+    templates:
+      - validate.yaml
     set:
       disableExec: true
       extraArgs: ["--disable-exec=false"]
     asserts:
       - failedTemplate:
-          errorMessage: "extraArgs --disable-exec=false conflicts with disableExec=true, which sets --disable-exec. Remove it from extraArgs."
-  - it: refuses a repeated --disable-exec in extraArgs with exec off
-    template: deployment.yaml
+          errorMessage: "extraArgs --disable-exec conflicts with disableExec=true, which sets --disable-exec. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+  - it: refuses the single-dash false form in extraArgs with disableExec=true
+    templates:
+      - validate.yaml
     set:
       disableExec: true
-      extraArgs: ["-disable-exec"]
+      extraArgs: ["-disable-exec=0"]
     asserts:
       - failedTemplate:
           errorPattern: "^extraArgs -disable-exec conflicts with disableExec=true"
+  - it: "refuses -disable-exec and --disable-exec=true, though they repeat disableExec=true"
+    templates:
+      - validate.yaml
+    set:
+      disableExec: true
+      extraArgs: ["-disable-exec", "--disable-exec=true"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs -disable-exec conflicts with disableExec=true, which sets --disable-exec. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+            2. extraArgs --disable-exec conflicts with disableExec=true, which sets --disable-exec. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
   - it: leaves --disable-exec in extraArgs alone when exec is on
     template: deployment.yaml
     set:

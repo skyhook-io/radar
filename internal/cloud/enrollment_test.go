@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -203,7 +205,7 @@ func startEnroller(t *testing.T, cs *fake.Clientset, hub *fakeHub, keyFile strin
 	e, err := newEnroller(EnrollmentConfig{
 		HubOrigin: hub.srv.URL,
 		KeyFile:   keyFile,
-		Client:    cs,
+		Client:    func() kubernetes.Interface { return cs },
 		Namespace: testNamespace,
 		Release:   "radar",
 		Names:     names,
@@ -651,4 +653,41 @@ func TestUntrustedHubCertificateNamesTheCABundle(t *testing.T) {
 	if untrustedCert(errors.New("dial tcp: connection refused")) {
 		t.Fatal("CA hint for an error that is not about the certificate")
 	}
+}
+
+// A kubeconfig rewritten with a new token rebuilds the connection; the next
+// attempt must read through it, not the client Radar started with.
+func TestEnrollmentReadsThroughTheRebuiltConnection(t *testing.T) {
+	fastEnrollDelays(t)
+	stale := fake.NewSimpleClientset()
+	stale.PrependReactor("*", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewUnauthorized("token rejected")
+	})
+	var current atomic.Pointer[fake.Clientset]
+	current.Store(stale)
+	hub := newFakeHub(t, joined("rhc_one"))
+	tunnel := newFakeTunnel()
+	e, err := newEnroller(EnrollmentConfig{
+		HubOrigin: hub.srv.URL,
+		KeyFile:   writeKeyFile(t, testKey),
+		Client:    func() kubernetes.Interface { return current.Load() },
+		Namespace: testNamespace,
+		Release:   "radar",
+		Tunnel:    Config{Handler: http.NotFoundHandler()},
+	})
+	if err != nil {
+		t.Fatalf("newEnroller: %v", err)
+	}
+	e.runTunnel = tunnel.run
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = e.run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	eventually(t, "a failed read through the stale client", func() bool { return len(stale.Actions()) > 0 })
+	if len(tunnel.started()) != 0 {
+		t.Fatal("joined while the cluster could not be read")
+	}
+	current.Store(newEnrollClientsetWithAPIServer())
+	eventually(t, "the tunnel", func() bool { return len(tunnel.started()) == 1 })
 }
