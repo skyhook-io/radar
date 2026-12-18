@@ -584,6 +584,43 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
+	// Propagate platform classification to sibling workloads inside a "*-system"
+	// namespace (kubebuilder operator convention) when that namespace already hosts
+	// a platform controller (cluster-wide RBAC) or DaemonSet node agent, while
+	// respecting explicit radar.skyhook.io/layer annotations and keeping business
+	// "*-system" namespaces (e.g. payments-system) untouched.
+	systemControllerNS := make(map[string]bool)
+	for id, n := range nodesByID {
+		if n.Layer != LayerPlatform || !strings.HasSuffix(strings.ToLower(n.Namespace), "-system") {
+			continue
+		}
+		for _, w := range nodeWorkloads[id] {
+			if w.HasClusterOperatorRBAC || w.Kind == "DaemonSet" {
+				systemControllerNS[n.Namespace] = true
+				break
+			}
+		}
+	}
+	if len(systemControllerNS) > 0 {
+		for id, n := range nodesByID {
+			if n.Layer == LayerPlatform || !systemControllerNS[n.Namespace] {
+				continue
+			}
+			explicit := false
+			for _, w := range nodeWorkloads[id] {
+				if _, ok := explicitLayerAnnotation(w.Annotations); ok {
+					explicit = true
+					break
+				}
+			}
+			if explicit {
+				continue
+			}
+			n.Layer = LayerPlatform
+			n.Reason = fmt.Sprintf("Runs in platform controller namespace %s", n.Namespace)
+		}
+	}
+
 	// 1d. Create Entry nodes for Ingresses, Gateways, HTTPRoutes, LoadBalancer Services,
 	// and index ExternalName Services BEFORE routes so route backends resolve cleanly.
 	const maxObsEdgeEvidence = 4

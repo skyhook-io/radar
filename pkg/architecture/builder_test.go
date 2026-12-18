@@ -1661,6 +1661,50 @@ func TestBuild_SecurityHygieneDeterminismAndBounds(t *testing.T) {
 	}
 }
 
+func TestBuild_SystemNamespaceOperatorClassification(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			// *-controller-system and *-operator-system namespaces classify as platform directly.
+			{Kind: "Deployment", Namespace: "podcertificate-controller-system", Name: "podcertificate-controller", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "registry.example/podcert:v1"}}},
+			{Kind: "Deployment", Namespace: "custom-operator-system", Name: "custom-webhook", Status: "healthy", PodLabels: map[string]string{"app": "custom-webhook"}, Containers: []ContainerInput{{Name: "w", Image: "registry.example/webhook:v1"}}},
+			// *-system namespace hosting a cluster-wide controller propagates platform to siblings,
+			// while respecting an explicit radar.skyhook.io/layer annotation.
+			{Kind: "Deployment", Namespace: "ate-system", Name: "ate-controller", HasClusterOperatorRBAC: true, ClusterOperatorRole: "ate-controller", Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "registry.example/ate:v1"}}},
+			{Kind: "Deployment", Namespace: "ate-system", Name: "ate-idp-server", PodLabels: map[string]string{"app": "ate-idp"}, Status: "healthy", Containers: []ContainerInput{{Name: "idp", Image: "registry.example/ate-idp:v1"}}},
+			{Kind: "Deployment", Namespace: "ate-system", Name: "ate-pinned-app", PodLabels: map[string]string{"app": "ate-pinned"}, Annotations: map[string]string{"radar.skyhook.io/layer": "service"}, Status: "healthy", Containers: []ContainerInput{{Name: "a", Image: "registry.example/ate-app:v1"}}},
+			// Business *-system namespace without controllers or DaemonSets stays business.
+			{Kind: "Deployment", Namespace: "payments-system", Name: "checkout", PodLabels: map[string]string{"app": "checkout"}, Status: "healthy", Containers: []ContainerInput{{Name: "c", Image: "registry.example/checkout:v1"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "custom-operator-system", Name: "custom-webhook", Selector: map[string]string{"app": "custom-webhook"}, Ports: []ServicePortInput{{Port: 443}}},
+			{Namespace: "ate-system", Name: "ate-idp", Selector: map[string]string{"app": "ate-idp"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "ate-system", Name: "ate-pinned", Selector: map[string]string{"app": "ate-pinned"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "payments-system", Name: "checkout", Selector: map[string]string{"app": "checkout"}, Ports: []ServicePortInput{{Port: 8080}}},
+		},
+	}
+
+	g := Build(snap)
+	layerByName := make(map[string]Layer)
+	for _, n := range g.Nodes {
+		layerByName[n.Name] = n.Layer
+	}
+	if layerByName["podcertificate-controller"] != LayerPlatform {
+		t.Fatalf("podcertificate-controller: got %q, want platform", layerByName["podcertificate-controller"])
+	}
+	if layerByName["custom-webhook"] != LayerPlatform {
+		t.Fatalf("custom-webhook: got %q, want platform", layerByName["custom-webhook"])
+	}
+	if layerByName["ate-idp-server"] != LayerPlatform {
+		t.Fatalf("ate-idp-server sibling in ate-system: got %q, want platform", layerByName["ate-idp-server"])
+	}
+	if layerByName["ate-pinned-app"] != LayerService {
+		t.Fatalf("ate-pinned-app with explicit layer annotation: got %q, want service", layerByName["ate-pinned-app"])
+	}
+	if layerByName["checkout"] != LayerService {
+		t.Fatalf("payments-system/checkout business workload: got %q, want service", layerByName["checkout"])
+	}
+}
+
 func slicesContains(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {

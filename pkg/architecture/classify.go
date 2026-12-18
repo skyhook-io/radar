@@ -115,7 +115,9 @@ func isPlatformNamespace(ns string) bool {
 		strings.HasPrefix(n, "contour") ||
 		strings.HasPrefix(n, "kagent") ||
 		strings.HasPrefix(n, "agent-sandbox") ||
-		strings.HasPrefix(n, "projectsveltos") {
+		strings.HasPrefix(n, "projectsveltos") ||
+		strings.HasSuffix(n, "-controller-system") ||
+		strings.HasSuffix(n, "-operator-system") {
 		return true
 	}
 	return false
@@ -457,6 +459,17 @@ func isWorkerName(name string) bool {
 }
 
 // classifyWorkload assigns a single architectural layer, optional tech tag,
+func explicitLayerAnnotation(annotations map[string]string) (Layer, bool) {
+	if ann := strings.ToLower(strings.TrimSpace(annotations["radar.skyhook.io/layer"])); ann != "" {
+		switch Layer(ann) {
+		case LayerEntry, LayerService, LayerWorker, LayerData, LayerExternal, LayerPlatform:
+			return Layer(ann), true
+		}
+	}
+	return "", false
+}
+
+// classifyWorkload classifies a workload into an architectural Layer, optional tech tag,
 // and a one-sentence human-readable reason.
 func classifyWorkload(
 	w WorkloadInput,
@@ -464,11 +477,8 @@ func classifyWorkload(
 	scraperNamespaces int,
 ) (layer Layer, tech string, reason string) {
 	// 1. Explicit annotation override (radar.skyhook.io/layer).
-	if ann := strings.ToLower(strings.TrimSpace(w.Annotations["radar.skyhook.io/layer"])); ann != "" {
-		switch Layer(ann) {
-		case LayerEntry, LayerService, LayerWorker, LayerData, LayerExternal, LayerPlatform:
-			return Layer(ann), detectTech(w), fmt.Sprintf("Declared via annotation radar.skyhook.io/layer=%s", ann)
-		}
+	if l, ok := explicitLayerAnnotation(w.Annotations); ok {
+		return l, detectTech(w), fmt.Sprintf("Declared via annotation radar.skyhook.io/layer=%s", l)
 	}
 
 	primary, hasPrimary := primaryContainer(w.Containers)
