@@ -872,7 +872,7 @@ export function PodRenderer({
                       const vpaTarget = vpaRecommendation?.targets[container.name]
                       return (
                         <div className="space-y-0.5 mt-1">
-                          <div className="flex items-center gap-4">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                             {container.resources?.requests && (
                               <span>{initAppliedDiffers ? 'Desired requests' : 'Requests'}: {formatResources(container.resources.requests)}</span>
                             )}
