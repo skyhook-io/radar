@@ -13,6 +13,7 @@ export type AppMainView =
   | 'agent-sandbox'
   | 'kagent'
   | 'gpus'
+  | 'logging'
   | 'workload'
   | 'checks'
   | 'gitops'
@@ -35,7 +36,7 @@ export const VIEW_SHORTCUT_KEYS: Record<AppMainView, string> = {
   gitops: 'g o', checks: 'g u', cost: 'g c', capacity: 'g p',
   // Non-rail views (reachable via deep links / actions, not the rail) get no
   // dedicated mnemonic — listed for exhaustiveness so the type stays total.
-  workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '', gpus: '',
+  workload: '', compare: '', helmCompare: '', investigations: '', cnpg: '', velero: '', substrate: '', 'agent-sandbox': '', kagent: '', gpus: '', logging: '',
 }
 
 const DISABLED_FEATURE_VIEWS: Record<DisabledFeature, AppMainView> = {

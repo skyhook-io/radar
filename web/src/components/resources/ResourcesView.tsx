@@ -136,7 +136,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     }
     return result
   }, [issuesData])
-  const sidebarCategoryWorkspaces = useIntegrationSidebars({ apiResources, namespaces, cnpg: { withMetrics: selectedKind?.group === 'postgresql.cnpg.io' } })
+  const sidebarCategoryWorkspaces = useIntegrationSidebars({ apiResources, namespaces, cnpg: { withMetrics: selectedKind?.group === 'postgresql.cnpg.io' }, logging: { withCount: selectedKind?.group === 'logging.banzaicloud.io' } })
   const workloadWrites = namespaces.length === 0
     ? capabilities?.workloadWrites
     : namespaces.length === 1

@@ -1222,6 +1222,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
+  const loggingInvalidationPendingRef = useRef(false)
   const gpusInvalidationPendingRef = useRef(false)
   const gpusDiscoveryInvalidationPendingRef = useRef(false)
   const mainViewRef = useRef(mainView)
@@ -1271,6 +1272,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
+    // Pod events don't refetch the pipeline: each refetch rescans every pod, and
+    // Job churn deletes pods every few seconds. The mounted page polls instead.
+    if (event.group === 'logging.banzaicloud.io') loggingInvalidationPendingRef.current = true
     if (
       mainViewRef.current === 'gpus' &&
       (event.kind === 'Node' ||
@@ -1345,6 +1349,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           queryClient.invalidateQueries({ queryKey: ['velero', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['velero', 'schedule-activity'] })
         }
+        if (loggingInvalidationPendingRef.current) {
+          loggingInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['logging', 'pipeline'] })
+        }
         if (kagentInvalidationPendingRef.current) {
           kagentInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['kagent', 'workspace'] })
@@ -1364,12 +1372,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }, 3000)
     }
 
-    // Traefik route facts join routes, Middlewares, Services, Pods and Secrets;
-    // only an open drawer's query refetches.
+    // Traefik route facts join routes, Middlewares, Services, Pods and Secrets,
+    // and a pod's log shipping joins its Logging's Flows and Outputs; only an
+    // open drawer's query refetches.
     if (traefikInvalidationRef.current.timer === null) {
       traefikInvalidationRef.current.timer = window.setTimeout(() => {
         traefikInvalidationRef.current = { timer: null }
         queryClient.invalidateQueries({ queryKey: ['traefik'] })
+        queryClient.invalidateQueries({ queryKey: ['logging-pod'] })
       }, 15000)
     }
 
