@@ -305,9 +305,7 @@ func TestRunningExampleScopedOverviewAndProfileContext(t *testing.T) {
 	if byName["guardrails-next"].Delivery.Bucket != DeliveryBucketWarning || byName["guardrails-next"].Delivery.State != StateWouldConflict {
 		t.Fatalf("unscoped guardrails-next delivery = %+v", byName["guardrails-next"].Delivery)
 	}
-	if byName["experimental-flags"].Delivery.Bucket != DeliveryBucketPaused ||
-		len(byName["experimental-flags"].Delivery.Warnings) == 0 ||
-		byName["experimental-flags"].Delivery.Warnings[0] != WarningPausedWithPending {
+	if byName["experimental-flags"].Delivery.Bucket != DeliveryBucketPaused {
 		t.Fatalf("unscoped experimental-flags delivery = %+v", byName["experimental-flags"].Delivery)
 	}
 	if byName["cert-manager"].Delivery.Bucket != DeliveryBucketDelivered || byName["cert-manager"].Delivery.Counts.HealthEligible != 2 {
@@ -472,7 +470,6 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
 		CAPIClustersRead:    testNamespaceScope(),
-		MembershipKinds:     []JoinMembership{JoinMembershipActive, JoinMembershipCleanup, JoinMembershipRemovalPreview},
 		Limit:               3,
 	}
 
@@ -495,7 +492,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("wrong route cursor err = %v, want ErrInvalidCursor", err)
 	}
 
-	// Drain remaining pages and verify all memberships + verified coverage.
+	// Drain remaining pages and verify active membership and coverage.
 	allRels := append([]JoinRelation(nil), page1.Relations.Items...)
 	cursor := page1.Relations.NextCursor
 	for cursor != "" {
@@ -508,22 +505,13 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		allRels = append(allRels, pg.Relations.Items...)
 		cursor = pg.Relations.NextCursor
 	}
-	var seenActive, seenCleanup, seenRemoval int
-	for _, r := range allRels {
-		if r.Verification.Status != JoinVerificationVerified {
-			t.Fatalf("expected verified coverage for readable fleet namespace, got %+v", r)
-		}
-		switch r.Membership {
-		case JoinMembershipActive:
-			seenActive++
-		case JoinMembershipCleanup:
-			seenCleanup++
-		case JoinMembershipRemovalPreview:
-			seenRemoval++
-		}
+	if len(allRels) != 8 {
+		t.Fatalf("relations = %d, want 8 active relations", len(allRels))
 	}
-	if seenActive != 8 || seenCleanup != 1 || seenRemoval != 1 {
-		t.Fatalf("memberships = active:%d cleanup:%d removalPreview:%d, want 8/1/1", seenActive, seenCleanup, seenRemoval)
+	for _, r := range allRels {
+		if r.Verification.Status != JoinVerificationVerified || r.Membership != JoinMembershipActive {
+			t.Fatalf("expected verified active relation, got %+v", r)
+		}
 	}
 
 	// Unverified coverage when summary namespace is not readable.
@@ -619,13 +607,12 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 		SveltosClusters:     []*unstructured.Unstructured{liveB},
 		SummariesRead:       testCompleteScope(),
 		SveltosClustersRead: testCompleteScope(),
-		MembershipKinds:     []JoinMembership{JoinMembershipActive, JoinMembershipCleanup},
 	})
 	if err != nil {
 		t.Fatalf("BuildJoinInventory: %v", err)
 	}
-	if len(inv.Relations.Items) != 2 {
-		t.Fatalf("relations = %+v, want 2 (active + concurrent cleanup)", inv.Relations.Items)
+	if len(inv.Relations.Items) != 1 || inv.Relations.Items[0].Membership != JoinMembershipActive {
+		t.Fatalf("relations = %+v, want one active relation", inv.Relations.Items)
 	}
 	for _, rel := range inv.Relations.Items {
 		if rel.RegistrationUID != "uid-A" {
@@ -881,73 +868,47 @@ func TestProfileDetailCursorResetSelectedTargetMembershipsAndContinuation(t *tes
 		})
 	}
 
-	// 3. Cleanup and removal preview continuation with explicit reset signals.
+	// 3. Both inline lists are capped and the pinned preview can be beyond the cap.
 	cpMany := makeTestUnstructured(testConfigAPIVersion, "ClusterProfile", "", "many-preview-cleanup", nil, map[string]any{"syncMode": "DryRun"}, nil)
 	cpMany.SetUID("uid-many")
-	manySums := make([]*unstructured.Unstructured, 0, 270)
-	for i := range 205 {
+	manySums := make([]*unstructured.Unstructured, 0, 1002)
+	for i := range 501 {
 		s := makeSummary("fleet", fmt.Sprintf("many-cleanup-sveltos-c-%03d", i), "ClusterProfile", "many-preview-cleanup", "uid-many", "SveltosCluster", fmt.Sprintf("c-%03d", i), "Continuous",
 			[]any{map[string]any{"featureID": "Resources", "status": "Removing"}})
 		s.SetUID(types.UID(fmt.Sprintf("sum-c-%03d", i)))
 		s.SetDeletionTimestamp(testNowTime())
 		manySums = append(manySums, s)
 	}
-	for i := range 60 {
+	for i := range 501 {
 		s := makeSummary("fleet", fmt.Sprintf("many-preview-sveltos-r-%03d", i), "ClusterProfile", "many-preview-cleanup", "uid-many", "SveltosCluster", fmt.Sprintf("r-%03d", i), "DryRun",
 			[]any{map[string]any{"featureID": "Resources", "status": "Provisioned"}})
 		s.SetUID(types.UID(fmt.Sprintf("sum-r-%03d", i)))
 		manySums = append(manySums, s)
 	}
 
-	capPage1, err := BuildProfileDetail(ProfileDetailInput{
-		Context:              "mgmt",
-		Profile:              cpMany,
-		Summaries:            manySums,
-		SummariesRead:        testCompleteScope(),
-		RemovalPreviewsLimit: 50,
+	pinned := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "r-500"}.Key()
+	detail, err := BuildProfileDetail(ProfileDetailInput{
+		Context:        "mgmt",
+		Profile:        cpMany,
+		Summaries:      manySums,
+		SummariesRead:  testCompleteScope(),
+		SelectedTarget: &pinned,
 	})
 	if err != nil {
-		t.Fatalf("BuildProfileDetail(capPage1): %v", err)
+		t.Fatalf("BuildProfileDetail: %v", err)
 	}
-	if len(capPage1.Cleanup.Items) != MaxInlineCleanupRecords || !capPage1.Cleanup.Truncated() || capPage1.Cleanup.Total != 205 {
-		t.Fatalf("cleanup cap page1 = len=%d total=%d trunc=%v", len(capPage1.Cleanup.Items), capPage1.Cleanup.Total, capPage1.Cleanup.Truncated())
+	if len(detail.Cleanup.Items) != 500 || detail.Cleanup.Total != 501 || !detail.Cleanup.Truncated() {
+		t.Fatalf("cleanup = len %d, total %d", len(detail.Cleanup.Items), detail.Cleanup.Total)
 	}
-	if len(capPage1.RemovalPreviews.Items) != 50 || capPage1.RemovalPreviews.Total != 60 || capPage1.RemovalPreviews.NextCursor == "" {
-		t.Fatalf("removal previews page1 = len=%d total=%d trunc=%v next=%q", len(capPage1.RemovalPreviews.Items), capPage1.RemovalPreviews.Total, (capPage1.RemovalPreviews.NextCursor != ""), capPage1.RemovalPreviews.NextCursor)
+	if len(detail.RemovalPreviews.Items) != 500 || detail.RemovalPreviews.Total != 501 || !detail.RemovalPreviews.Truncated() {
+		t.Fatalf("removal previews = len %d, total %d", len(detail.RemovalPreviews.Items), detail.RemovalPreviews.Total)
 	}
-
-	capPage2, err := BuildProfileDetail(ProfileDetailInput{
-		Context:               "mgmt",
-		Profile:               cpMany,
-		Summaries:             manySums,
-		SummariesRead:         testCompleteScope(),
-		RemovalPreviewsCursor: capPage1.RemovalPreviews.NextCursor,
-		RemovalPreviewsLimit:  50,
-	})
-	if err != nil {
-		t.Fatalf("BuildProfileDetail(capPage2): %v", err)
+	if slices.ContainsFunc(detail.RemovalPreviews.Items, func(row TargetDetail) bool { return row.Ref.Key() == pinned }) {
+		t.Fatalf("pinned fixture target must be outside the inline cap")
 	}
-	if len(capPage2.Cleanup.Items) != MaxInlineCleanupRecords || !capPage2.Cleanup.Truncated() {
-		t.Fatalf("cleanup stays inline-capped at %d, got len=%d trunc=%v", MaxInlineCleanupRecords, len(capPage2.Cleanup.Items), capPage2.Cleanup.Truncated())
-	}
-	if len(capPage2.RemovalPreviews.Items) != 10 || capPage2.RemovalPreviews.NextCursor != "" {
-		t.Fatalf("removal previews page2 = len=%d trunc=%v next=%q", len(capPage2.RemovalPreviews.Items), (capPage2.RemovalPreviews.NextCursor != ""), capPage2.RemovalPreviews.NextCursor)
-	}
-
-	// Continuation seeks forward past LastKey even when earlier items are removed.
-	churnPage, err := BuildProfileDetail(ProfileDetailInput{
-		Context:               "mgmt",
-		Profile:               cpMany,
-		Summaries:             manySums[1 : len(manySums)-1],
-		SummariesRead:         testCompleteScope(),
-		RemovalPreviewsCursor: capPage1.RemovalPreviews.NextCursor,
-		RemovalPreviewsLimit:  50,
-	})
-	if err != nil {
-		t.Fatalf("BuildProfileDetail(churnPage): %v", err)
-	}
-	if len(churnPage.RemovalPreviews.Items) != 9 {
-		t.Fatalf("expected stable seek continuation after churn: removal=%d", len(churnPage.RemovalPreviews.Items))
+	if detail.SelectedTarget == nil || detail.SelectedTarget.Membership != MembershipRemovalPreview ||
+		detail.SelectedTarget.RemovalPreview == nil || detail.SelectedTarget.RemovalPreview.Ref.Key() != pinned {
+		t.Fatalf("missing selected removal preview: %+v", detail.SelectedTarget)
 	}
 }
 

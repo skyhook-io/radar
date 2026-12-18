@@ -1496,7 +1496,7 @@ func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
 	}
 }
 
-func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *testing.T) {
+func TestBuildProfileDetail_InlineTotalsUnderTightBudget(t *testing.T) {
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 	prof := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": ConfigGroup + "/v1beta1",
@@ -1541,14 +1541,16 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 			},
 		}})
 	}
-	// 3 unmatched DryRun removal previews + 3 deleting cleanup summaries.
-	for i := 1; i <= 3; i++ {
+	// Inline removal previews must be clipped to fit the budget.
+	for i := 1; i <= 16; i++ {
 		rName := fmt.Sprintf("rem-%d", i)
 		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
 			"metadata": map[string]any{"namespace": "fleet", "name": "sum-" + rName, "uid": "uid-" + rName, "ownerReferences": mkOwner},
 			"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": rName, "clusterType": "Sveltos", "clusterProfileSpec": map[string]any{"syncMode": "DryRun"}},
 		}})
+	}
+	for i := 1; i <= 3; i++ {
 		cName := fmt.Sprintf("clean-%d", i)
 		sums = append(sums, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": ConfigGroup + "/v1beta1", "kind": "ClusterSummary",
@@ -1576,27 +1578,18 @@ func TestBuildProfileDetail_FirstCleanupAndRemovalPagesDrainUnderTightBudget(t *
 	if err != nil {
 		t.Fatalf("first BuildProfileDetail: %v", err)
 	}
-	if first.Cleanup.Total != 3 || first.RemovalPreviews.Total != 3 {
-		t.Fatalf("totals = cleanup %d removal %d, want 3 and 3", first.Cleanup.Total, first.RemovalPreviews.Total)
+	if first.Cleanup.Total != 3 || first.RemovalPreviews.Total != 16 {
+		t.Fatalf("totals = cleanup %d removal %d, want 3 and 16", first.Cleanup.Total, first.RemovalPreviews.Total)
 	}
-	// Drain removal previews from first page.
-	gotRemovals := len(first.RemovalPreviews.Items)
-	rCur := first.RemovalPreviews.NextCursor
-	for steps := 0; rCur != "" && steps < 10; steps++ {
-		in := baseIn
-		in.RemovalPreviewsCursor = rCur
-		page, err := BuildProfileDetail(in)
-		if err != nil {
-			t.Fatalf("removal page %d: %v", steps+1, err)
-		}
-		if len(page.RemovalPreviews.Items) == 0 {
-			t.Fatalf("removal page %d returned 0 rows with cursor", steps+1)
-		}
-		gotRemovals += len(page.RemovalPreviews.Items)
-		rCur = page.RemovalPreviews.NextCursor
+	wire, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if gotRemovals != 3 {
-		t.Fatalf("drained removalPreviews = %d, want 3 (first had %d, truncated=%v, cursor=%q)", gotRemovals, len(first.RemovalPreviews.Items), (first.RemovalPreviews.NextCursor != ""), first.RemovalPreviews.NextCursor)
+	if len(wire)+1 > minByteBudget {
+		t.Fatalf("profile detail size = %d, budget %d", len(wire)+1, minByteBudget)
+	}
+	if !first.RemovalPreviews.Truncated() {
+		t.Fatalf("expected clipped removal previews with total preserved, got %d rows", len(first.RemovalPreviews.Items))
 	}
 }
 

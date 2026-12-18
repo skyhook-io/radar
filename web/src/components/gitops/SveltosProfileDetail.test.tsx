@@ -2747,7 +2747,7 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
   }
 })
 
-it('loads dry-run removal previews on demand via removalPreviewsCursor and fetches row evidence lazily per row', async () => {
+it('shows bounded dry-run removal previews and fetches row evidence lazily', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const makeDryTarget = (name: string) => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
@@ -2785,7 +2785,7 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
       items: [makeDryTarget('active-1')],
       total: 1,
     },
-    removalPreviews: { items: [rm1], total: 2, nextCursor: 'rm-cur-2' },
+    removalPreviews: { items: [rm1, rm2], total: 3 },
     relationships: {},
   })
 
@@ -2800,12 +2800,6 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
       return Response.json({
         ...baseDetail,
         selectedTarget: { ref: rm2.ref, membership: 'removalPreview', removalPreview: rm2WithPlan },
-      })
-    }
-    if (url.searchParams.get('removalPreviewsCursor') === 'rm-cur-2') {
-      return Response.json({
-        ...baseDetail,
-        removalPreviews: { items: [rm2], total: 2 },
       })
     }
     return Response.json(baseDetail)
@@ -2825,11 +2819,11 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     ))
     await vi.waitFor(async () => {
       await act(async () => {})
-      expect(host.textContent).toContain('Removal previews · 2 clusters')
+      expect(host.textContent).toContain('Removal previews · 3 clusters')
     })
 
-    // Expanding Removal previews reveals page 0 without eager per-row evidence fetches.
-    const sectionBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Removal previews · 2 clusters'))!
+    // Expanding Removal previews reveals the inline rows without eager per-row evidence fetches.
+    const sectionBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Removal previews · 3 clusters'))!
     await act(async () => sectionBtn.click())
     await vi.waitFor(async () => {
       await act(async () => {})
@@ -2837,15 +2831,8 @@ it('loads dry-run removal previews on demand via removalPreviewsCursor and fetch
     })
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
 
-    // Clicking Show 1 more fetches removalPreviewsCursor and appends rm-2.
-    const loadMoreBtn = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show 1 more'))!
-    await act(async () => loadMoreBtn.click())
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('fleet/rm-2')
-    })
-    expect(requests.some(u => u.includes('removalPreviewsCursor=rm-cur-2'))).toBe(true)
-    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
+    expect(host.textContent).toContain('List shortened (showing 2 of 3 removal previews).')
+    expect(host.textContent).toContain('fleet/rm-2')
 
     // Expanding rm-2 fetches evidence lazily for rm-2 only.
     const rm2Toggle = host.querySelector('button[aria-label="Show details for fleet/rm-2"]') as HTMLButtonElement

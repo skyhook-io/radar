@@ -144,6 +144,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"A reference with `state: denied` is one the resource names that you may not read; `state: access_unverified` means Radar couldn't check your access to it; neither says whether it exists. " +
 			"For broad incidents rank with issues, get_cluster_overview, search or list_resources first. " +
 			"Search ConfigMaps, CRD specs, env refs or object content with search. " +
+			"Explain Sveltos targeting with diagnose on the profile and a named target. " +
 			"Set group for ambiguous kinds (Knative Service vs core Service). In recentChanges, " +
 			"`application_configuration_change: true` marks an application configuration edit; it is a ranking hint, " +
 			"not proof of cause, and unflagged changes may still matter. " +
@@ -234,6 +235,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"status and parsed issues; no logs. " +
 		"KafkaConnector and KafkaConnect (group=kafka.strimzi.io) return cached curated operator findings, not configuration, logs or application endpoint reads. " +
 		"Batch kinds return cached context, Issues and events without runtime logs or metrics. " +
+		"Sveltos ClusterProfile or Profile with target=<type>/<namespace>/<name> explains targeting for that cluster. " +
 		"Network entries give per-route reachability evidence: trust " +
 		"`routes[].outcome` + `confidence` and `headline`/`diagnosis` over coarse `verdict`; `indirect` means only the " +
 		"API-server proxy reached it, not the live path. Point-in-time freezes this call's result, " +

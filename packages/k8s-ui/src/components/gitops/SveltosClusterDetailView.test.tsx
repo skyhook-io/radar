@@ -115,27 +115,12 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
         checks: { items: [], total: 0 },
       },
     })),
-    useClusterNonTargeting: vi.fn(() => ({
-      support: 'supported' as const,
-      loaded: true,
-      total: 1,
-      items: [{
-        profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile' as const, namespace: '', name: 'staging-only' },
-        explanation: {
-          ref: targetRef,
-          verdict: 'noMatch' as const,
-          recorded: 'noMatch' as const,
-          reason: 'Label env=staging did not match',
-          checks: { items: [], total: 0 },
-        },
-      }],
-    })),
     ...overrides,
   }
 }
 
 describe('SveltosClusterDetailView', () => {
-  it('renders header, breadcrumbs, glance strip, profile links, Applied tab links, Non-targeting panel, and lazy YAML', async () => {
+  it('renders header, breadcrumbs, glance strip, profile links, Applied tab links, and lazy YAML', async () => {
     const detail = makeClusterDetail()
     const detailHost = makeHost({
       contextChip: <span data-testid="ctx-chip">Management cluster mgmt-us</span>,
@@ -185,14 +170,6 @@ describe('SveltosClusterDetailView', () => {
         expandProfileBtn.click()
       })
       expect(host.querySelector('[data-testid="cluster-meta-health"]')?.textContent).toBe('Workload health: Healthy')
-
-      // Open "Not targeting this cluster" panel.
-      const nonTargetingBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Not targeting this cluster'))!
-      await act(async () => {
-        nonTargetingBtn.click()
-      })
-      expect(host.textContent).toContain('staging-only')
-      expect(host.textContent).toContain('Label env=staging did not match')
 
       // Switch to Applied tab and verify profile links + resource/chart links route through host.
       const appliedTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('Applied'))!

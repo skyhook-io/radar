@@ -18,6 +18,7 @@ const (
 	lastAppliedAnnotationKey = "kubectl.kubernetes.io/last-applied-configuration"
 	maxSpecStringBytes       = 512
 	maxSelectorValues        = 20
+	maxInlineProfileRecords  = 500
 )
 
 // BuildProfileDetail constructs the single-profile detail response with
@@ -52,7 +53,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Items: []TargetDetail{},
 			},
 			Cleanup:         newPage([]TargetSummary{}),
-			RemovalPreviews: newPage([]TargetDetail{}),
+			RemovalPreviews: InlinePage[TargetDetail]{Items: []TargetDetail{}},
 			Coverage:        coverage,
 		}
 		detail.Partial = hasSecondaryReadGap(nil, in.SummariesRead, coverage)
@@ -506,23 +507,9 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	targetsTotal := len(filtered)
 	regular := filtered[start:min(start+limit, targetsTotal)]
 
-	cleanupWindow := d.Cleanup[:min(MaxInlineCleanupRecords, len(d.Cleanup))]
+	cleanupWindow := d.Cleanup[:min(maxInlineProfileRecords, len(d.Cleanup))]
 
-	removalLimit := in.RemovalPreviewsLimit
-	if removalLimit <= 0 || removalLimit > MaxInlineCleanupRecords {
-		removalLimit = MaxInlineCleanupRecords
-	}
-	removalStart := 0
-	if in.RemovalPreviewsCursor != "" {
-		cur, err := DecodePageCursor(in.RemovalPreviewsCursor, CursorRouteProfileRemovalPreviews)
-		if err != nil {
-			return ProfileDetail{}, err
-		}
-		if cur.UID == profileUID && cur.FilterHash == in.FilterHash {
-			removalStart = seekAfterKey(removalPreviews, cur.LastKey, targetDetailSeekKey)
-		}
-	}
-	removalWindow := removalPreviews[removalStart:min(removalStart+removalLimit, len(removalPreviews))]
+	removalWindow := removalPreviews[:min(maxInlineProfileRecords, len(removalPreviews))]
 
 	// Build complete selectedTarget envelope whenever SelectedTarget is set,
 	// independent of list filters or paging. A target in a namespace outside
@@ -646,7 +633,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		SelectedTarget: selectedTarget,
 		Cleanup:        Page[TargetSummary]{Items: nonNilSlice(cleanupWindow), Total: len(d.Cleanup)},
 
-		RemovalPreviews: Page[TargetDetail]{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
+		RemovalPreviews: InlinePage[TargetDetail]{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
 
 		PlanUnavailableCount: planUnavailableCount,
 
@@ -673,23 +660,11 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			LastKey:    lastKey,
 		})
 	}
-	removalCursorFn := func(lastKey string) string {
-		return EncodePageCursor(PageCursor{
-			Route:      CursorRouteProfileRemovalPreviews,
-			UID:        profileUID,
-			FilterHash: in.FilterHash,
-			LastKey:    lastKey,
-		})
-	}
-
 	if err := boundProfileDetail(
 		&detail,
 		start,
 		targetsTotal,
 		nextCursorFn,
-		removalStart,
-		len(removalPreviews),
-		removalCursorFn,
 		budget,
 	); err != nil {
 		return ProfileDetail{}, err
@@ -910,11 +885,9 @@ func boundProfileDetail(
 	detail *ProfileDetail,
 	start, targetsTotal int,
 	nextCursorFn func(string) string,
-	removalStart, removalTotal int,
-	removalCursorFn func(string) string,
 	budget int,
 ) error {
-	updatePages := func() {
+	updateTargetCursor := func() {
 		if next := start + len(detail.Targets.Items); next < targetsTotal && len(detail.Targets.Items) > 0 {
 
 			detail.Targets.NextCursor = nextCursorFn(targetDetailSeekKey(detail.Targets.Items[len(detail.Targets.Items)-1]))
@@ -922,14 +895,8 @@ func boundProfileDetail(
 
 			detail.Targets.NextCursor = ""
 		}
-		if next := removalStart + len(detail.RemovalPreviews.Items); next < removalTotal && len(detail.RemovalPreviews.Items) > 0 {
-			last := detail.RemovalPreviews.Items[len(detail.RemovalPreviews.Items)-1]
-			detail.RemovalPreviews.NextCursor = removalCursorFn(targetDetailSeekKey(last))
-		} else {
-			detail.RemovalPreviews.NextCursor = ""
-		}
 	}
-	updatePages()
+	updateTargetCursor()
 
 	fits := func() (bool, error) {
 		wire, err := json.Marshal(detail)
@@ -943,7 +910,21 @@ func boundProfileDetail(
 	}
 	detail.Partial = true
 
-	// Step 1: trim optional auxiliary sections before touching SelectedTarget or page progress.
+	// Clip inline lists before sections requested explicitly.
+	for len(detail.Cleanup.Items) > 0 {
+		detail.Cleanup.Items = detail.Cleanup.Items[:len(detail.Cleanup.Items)/2]
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+
+	for len(detail.RemovalPreviews.Items) > 0 {
+		detail.RemovalPreviews.Items = detail.RemovalPreviews.Items[:len(detail.RemovalPreviews.Items)/2]
+		if ok, err := fits(); err != nil || ok {
+			return err
+		}
+	}
+
 	if len(detail.PlanOverview.Items) > 0 {
 		for i := range detail.PlanOverview.Items {
 			if len(detail.PlanOverview.Items[i].Entries.Items) > 0 {
@@ -983,46 +964,25 @@ func boundProfileDetail(
 	if ok, err := fits(); err != nil || ok {
 		return err
 	}
-	for len(detail.Cleanup.Items) > 0 {
-		detail.Cleanup.Items = detail.Cleanup.Items[:len(detail.Cleanup.Items)/2]
-
-		if ok, err := fits(); err != nil || ok {
-			return err
-		}
-	}
-
-	// Step 2: shrink paged slices down to 1 row so cursors always advance.
+	// Keep one active row so the cursor can advance.
 	for len(detail.Targets.Items) > 1 {
 		detail.Targets.Items = detail.Targets.Items[:len(detail.Targets.Items)/2]
-		updatePages()
+		updateTargetCursor()
 		if ok, err := fits(); err != nil || ok {
 			return err
 		}
 	}
-	for len(detail.RemovalPreviews.Items) > 1 {
-		detail.RemovalPreviews.Items = detail.RemovalPreviews.Items[:len(detail.RemovalPreviews.Items)/2]
-		updatePages()
-		if ok, err := fits(); err != nil || ok {
-			return err
-		}
-	}
-
-	// Step 3: compact inline evidence on remaining page rows before SelectedTarget.
+	// Compact evidence on the remaining target row before SelectedTarget.
 	for i := range detail.Targets.Items {
 		compacted, evTrim := compactTargetDetail(detail.Targets.Items[i])
 		detail.Targets.Items[i] = compacted
-		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
-	}
-	for i := range detail.RemovalPreviews.Items {
-		compacted, evTrim := compactTargetDetail(detail.RemovalPreviews.Items[i])
-		detail.RemovalPreviews.Items[i] = compacted
 		detail.EvidenceTruncated = detail.EvidenceTruncated || evTrim
 	}
 	if ok, err := fits(); err != nil || ok {
 		return err
 	}
 
-	// Step 4: compact SelectedTarget last while keeping its identity, membership, and verdict.
+	// Compact SelectedTarget last while keeping its identity, membership, and verdict.
 	if detail.SelectedTarget != nil {
 		st := *detail.SelectedTarget
 		if st.Target != nil {

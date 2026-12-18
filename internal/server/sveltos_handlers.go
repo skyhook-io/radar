@@ -558,11 +558,10 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 }
 
 type sveltosJoinInventoryPostRequest struct {
-	Namespaces      []string `json:"namespaces,omitempty"`
-	Targets         []string `json:"targets"`
-	MembershipKinds []string `json:"membershipKinds,omitempty"`
-	Limit           int      `json:"limit,omitempty"`
-	Cursor          string   `json:"cursor,omitempty"`
+	Namespaces []string `json:"namespaces,omitempty"`
+	Targets    []string `json:"targets"`
+	Limit      int      `json:"limit,omitempty"`
+	Cursor     string   `json:"cursor,omitempty"`
 }
 
 // POST /api/sveltos/join-inventory returns the deterministic, cursor-bound
@@ -591,25 +590,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		}
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
-	}
-
-	var membershipKinds []sveltos.JoinMembership
-	if len(req.MembershipKinds) == 0 {
-		membershipKinds = []sveltos.JoinMembership{sveltos.JoinMembershipActive}
-	} else {
-		for _, rawKind := range req.MembershipKinds {
-			switch sveltos.JoinMembership(strings.TrimSpace(rawKind)) {
-			case sveltos.JoinMembershipActive:
-				membershipKinds = append(membershipKinds, sveltos.JoinMembershipActive)
-			case sveltos.JoinMembershipCleanup:
-				membershipKinds = append(membershipKinds, sveltos.JoinMembershipCleanup)
-			case sveltos.JoinMembershipRemovalPreview:
-				membershipKinds = append(membershipKinds, sveltos.JoinMembershipRemovalPreview)
-			default:
-				s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("unknown membershipKind %q", rawKind))
-				return
-			}
-		}
 	}
 
 	if req.Limit < 0 || req.Limit > sveltos.MaxJoinInventoryLimit {
@@ -692,7 +672,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
 	}
 
-	// Build a deterministic inputDigest over requested namespaces, targets, and membershipKinds.
+	// Build a deterministic inputDigest over requested namespaces and targets.
 	var inputParts []string
 	if len(requested) > 0 {
 		ns := slices.Clone(requested)
@@ -707,13 +687,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		slices.Sort(tks)
 		inputParts = append(inputParts, "targets="+strings.Join(tks, ","))
 	}
-	mkStrings := make([]string, len(membershipKinds))
-	for i, k := range membershipKinds {
-		mkStrings[i] = string(k)
-	}
-	slices.Sort(mkStrings)
-	inputParts = append(inputParts, "kinds="+strings.Join(slices.Compact(mkStrings), ","))
-
 	targetVis := SveltosTargetNamespaceVisibility(r.Context(), readAuth, conn, requested)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -737,7 +710,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		CAPIClustersRead:       capiRead.ScopeRead,
 		TargetNamespaceAllowed: targetVis.Allowed,
 		FilterTargets:          filterTargets,
-		MembershipKinds:        membershipKinds,
 		Coverage:               coverage,
 	})
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
@@ -811,7 +783,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		selectedTarget = &tk
 	}
 	cursor := strings.TrimSpace(q.Get("cursor"))
-	removalPreviewsCursor := strings.TrimSpace(q.Get("removalPreviewsCursor"))
 	refresh := strings.TrimSpace(q.Get("refresh")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("refresh")), "true")
 	limit := sveltos.DefaultTargetsLimit
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
@@ -821,15 +792,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		limit = v
-	}
-	var removalPreviewsLimit int
-	if rawLimit := strings.TrimSpace(q.Get("removalPreviewsLimit")); rawLimit != "" {
-		v, err := strconv.Atoi(rawLimit)
-		if err != nil || v < 1 || v > sveltos.MaxInlineCleanupRecords {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("removalPreviewsLimit must be between 1 and %d", sveltos.MaxInlineCleanupRecords))
-			return
-		}
-		removalPreviewsLimit = v
 	}
 	var stateFilter sveltos.TargetState
 	if rawState := strings.TrimSpace(q.Get("state")); rawState != "" {
@@ -975,8 +937,6 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 			IncludeExplainCandidates: includeExplainCandidates,
 			ExplainTargets:           explainTargets,
 			Cursor:                   cursor,
-			RemovalPreviewsCursor:    removalPreviewsCursor,
-			RemovalPreviewsLimit:     removalPreviewsLimit,
 			FilterHash:               nsHash,
 			Query:                    q.Get("q"),
 			StateFilter:              stateFilter,
@@ -1005,8 +965,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 // GET /api/sveltos/clusters/{type}/{namespace}/{name} returns single-cluster
 // registration connection status, worst-first targeting profiles evaluated via
 // pkg/sveltos.ReadDeliveryWithOptions, and per-kind secondary read coverage.
-// include=applied adds applied objects, and include=non-targeting adds an
-// offset-paged nonTargeting result with optional limit and q parameters.
+// include=applied adds applied objects.
 //
 // Authorization: applies the same target-namespace visibility and pin rule as
 // the board before reading anything — targets outside the pin or in a hidden
@@ -1033,30 +992,11 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	q := r.URL.Query()
-	includeApplied, includeNonTargeting, err := parseSveltosClusterInclude(q.Get("include"))
+	includeApplied, err := parseSveltosClusterInclude(q.Get("include"))
 	if err != nil {
 		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, err.Error())
 		return
 	}
-	offset := 0
-	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
-		v, err := strconv.Atoi(rawOffset)
-		if err != nil || v < 0 {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, "offset must be a non-negative integer")
-			return
-		}
-		offset = v
-	}
-	limit := sveltos.DefaultTargetsLimit
-	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
-		v, err := strconv.Atoi(rawLimit)
-		if err != nil || v < 1 || v > sveltos.MaxTargetsLimit {
-			s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("limit must be between 1 and %d", sveltos.MaxTargetsLimit))
-			return
-		}
-		limit = v
-	}
-
 	conn := k8s.BoundOrCurrent(r.Context())
 	started := readCache(conn)
 	startedDynamic := conn.DynamicResourceCache()
@@ -1112,11 +1052,7 @@ func (s *Server) handleSveltosClusterDetail(w http.ResponseWriter, r *http.Reque
 		resourceapi.RESTSetLimit,
 		aicontext.RedactSecrets,
 		SveltosClusterDetailOptions{
-			IncludeApplied:      includeApplied,
-			IncludeNonTargeting: includeNonTargeting,
-			NonTargetingOffset:  offset,
-			NonTargetingLimit:   limit,
-			NonTargetingQuery:   q.Get("q"),
+			IncludeApplied: includeApplied,
 		},
 	)
 	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
@@ -1460,23 +1396,17 @@ func parseSveltosProfileInclude(raw string) (evidence, planOverview, explainCand
 	return evidence, planOverview, explainCandidates, nil
 }
 
-func parseSveltosClusterInclude(raw string) (applied, nonTargeting bool, err error) {
+func parseSveltosClusterInclude(raw string) (bool, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return false, false, nil
+		return false, nil
 	}
 	for _, part := range strings.Split(trimmed, ",") {
-		tok := strings.TrimSpace(part)
-		switch tok {
-		case "applied":
-			applied = true
-		case "non-targeting":
-			nonTargeting = true
-		default:
-			return false, false, fmt.Errorf("unknown include token %q", tok)
+		if tok := strings.TrimSpace(part); tok != "applied" {
+			return false, fmt.Errorf("unknown include token %q", tok)
 		}
 	}
-	return applied, nonTargeting, nil
+	return true, nil
 }
 
 func parseSveltosExplainParam(q url.Values) ([]sveltos.TargetKey, error) {

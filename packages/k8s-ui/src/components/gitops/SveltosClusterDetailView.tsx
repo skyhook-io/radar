@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useId, useMemo, useState } from 'react'
-import { AlertTriangle, ExternalLink, FileCode2, HelpCircle, Layers, Package, Tag } from 'lucide-react'
+import { AlertTriangle, ExternalLink, FileCode2, Layers, Package, Tag } from 'lucide-react'
 import { clsx } from 'clsx'
 import yaml from 'yaml'
 import { Badge } from '../ui/Badge'
@@ -244,7 +244,6 @@ export function SveltosClusterDetailView({
   const [tab, setTab] = useState<SveltosClusterDetailTab>('Profiles')
   const [labelsOpen, setLabelsOpen] = useState(false)
   const labelsDisclosure = useDisclosure(labelsOpen)
-  const [nonTargetingOpen, setNonTargetingOpen] = useState(false)
   const [profileQuery, setProfileQuery] = useState('')
   const [stateFilter, setStateFilter] = useState<SveltosTargetState | undefined>()
   const [expandedProfiles, setExpandedProfiles] = useState<ReadonlySet<string>>(new Set())
@@ -565,27 +564,7 @@ export function SveltosClusterDetailView({
                         </>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      aria-expanded={nonTargetingOpen}
-                      onClick={() => setNonTargetingOpen(value => !value)}
-                      className={clsx(
-                        'ml-auto inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors',
-                        nonTargetingOpen
-                          ? 'border-accent bg-accent-muted text-theme-text-primary'
-                          : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
-                      )}
-                    >
-                      <HelpCircle className="h-3.5 w-3.5" aria-hidden />
-                      Not targeting this cluster
-                    </button>
                   </div>
-
-                  <NonTargetingProfilesPanel
-                    open={nonTargetingOpen}
-                    onClose={() => setNonTargetingOpen(false)}
-                    host={host}
-                  />
 
                   {sveltosPageTruncated(detail.profiles) && (
                     <p role="status" className="text-xs text-theme-text-tertiary">
@@ -1200,158 +1179,4 @@ function RecordedProfileTargeting({
     )
   }
   return explain.explanation ? <SveltosTargetingEvidence explanation={explain.explanation} /> : null
-}
-
-function NonTargetingProfilesPanel({
-  open,
-  onClose,
-  host,
-}: {
-  open: boolean
-  onClose: () => void
-  host: SveltosClusterDetailHost
-}) {
-  const { panelId } = useDisclosure(open)
-  const [query, setQuery] = useState('')
-  const state = host.useClusterNonTargeting(query, open)
-  const items = state.items
-  const total = state.total ?? items.length
-  const pageLimit = state.limit ?? 50
-  const remaining = state.nextOffset !== undefined
-    ? Math.max(1, total - state.nextOffset)
-    : Math.max(1, total - items.length)
-  const setGaps = state.setGaps ?? []
-
-  return (
-    <Collapse open={open} id={panelId} unmountOnExit>
-      <section className="space-y-2.5 rounded-xl border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
-            <CollapseChevron open={open} className="h-4 w-4 text-theme-text-tertiary" />
-            <span>
-              Not targeting this cluster
-              {state.loaded !== false && !state.loading && state.support !== 'unknown' && !state.unsupportedNote && !state.error && !query.trim() && ` · ${total} readable`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-theme-text-secondary hover:text-theme-text-primary"
-          >
-            Hide
-          </button>
-        </div>
-
-        {state.unsupportedNote ? (
-          <div role="status" className="text-xs text-theme-text-secondary">
-            {state.unsupportedNote}
-          </div>
-        ) : state.support === 'unknown' ? (
-          <PaneLoader label="Checking Radar support…" />
-        ) : (
-          <>
-            <p className="text-xs text-theme-text-secondary">
-              Sveltos hasn’t recorded these profiles as targeting this cluster.
-            </p>
-            {setGaps.length > 0 && (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                Radar couldn’t read all {setGaps.join(', ')}. Profiles referencing unreadable sets show Can’t tell.
-              </p>
-            )}
-            <input
-              type="search"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              aria-label="Filter profiles by name or namespace"
-              placeholder="Filter non-targeting profiles…"
-              className="w-60 rounded-md border border-theme-border bg-theme-base px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
-            />
-            {state.loading && items.length === 0 ? (
-              <PaneLoader label="Loading non-targeting profiles…" />
-            ) : state.error && items.length === 0 ? (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                {state.error || 'Radar couldn’t load non-targeting profiles.'}
-              </p>
-            ) : items.length > 0 ? (
-              <ul className="divide-y divide-theme-border rounded-lg border border-theme-border bg-theme-base">
-                {items.map(item => (
-                  <NonTargetingProfileRow
-                    key={`${item.profile.kind}/${item.profile.namespace}/${item.profile.name}`}
-                    item={item}
-                  />
-                ))}
-              </ul>
-            ) : total > 0 ? (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                {state.hasMore
-                  ? `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster; their details didn’t fit in this response. Load them one page at a time.`
-                  : `${total} ${total === 1 ? 'profile doesn’t' : 'profiles don’t'} target this cluster, but ${total === 1 ? 'its details' : 'their details'} didn’t fit in the response budget.`}
-              </p>
-            ) : (
-              <p className="text-xs text-theme-text-secondary">
-                {query.trim() ? 'No profiles match the filter.' : 'No readable profiles to explain.'}
-              </p>
-            )}
-            {items.length > 0 && state.error && (
-              <p role="status" className="text-xs text-theme-text-secondary">
-                {state.error || 'Radar couldn’t load more non-targeting profiles.'}
-              </p>
-            )}
-            {state.hasMore && state.onLoadMore && (
-              <button
-                type="button"
-                disabled={state.loadingMore}
-                onClick={state.onLoadMore}
-                className={`${linkClass} text-xs disabled:opacity-50`}
-              >
-                {state.loadingMore
-                  ? 'Loading more…'
-                  : `Show ${Math.min(pageLimit, remaining)} more`}
-              </button>
-            )}
-          </>
-        )}
-      </section>
-    </Collapse>
-  )
-}
-
-function NonTargetingProfileRow({ item }: { item: SveltosClusterProfileRow }) {
-  const [open, setOpen] = useState(false)
-  const { buttonProps, panelId } = useDisclosure(open)
-  const { profile: { name, namespace }, explanation } = item
-  if (!explanation) return null
-  const summary = explanation.recorded === 'notEvaluated'
-    ? 'Paused · targets not evaluated'
-    : explanation.verdict === 'unknown'
-      ? `Can’t tell · ${explanation.reason}`
-      : explanation.disagreement
-        ? `Radar finds a match · ${explanation.reason}`
-        : explanation.reason
-
-  return (
-    <li>
-      <button
-        {...buttonProps}
-        type="button"
-        onClick={() => setOpen(value => !value)}
-        aria-label={`${open ? 'Hide' : 'Show'} targeting details for ${namespace ? `${namespace}/` : ''}${name}`}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left hover:bg-theme-hover"
-      >
-        <CollapseChevron open={open} className="h-4 w-4 shrink-0" />
-        <span className="min-w-0 max-w-[45%] shrink-0 truncate text-sm text-theme-text-primary">
-          {namespace && `${namespace}/`}
-          {name}
-        </span>
-        <span title={summary} className="min-w-0 flex-1 truncate text-xs text-theme-text-secondary">
-          {summary}
-        </span>
-      </button>
-      <Collapse open={open} id={panelId} mountLazily>
-        <div className="px-3 pb-3 pl-9">
-          <SveltosTargetingEvidence explanation={explanation} />
-        </div>
-      </Collapse>
-    </li>
-  )
 }

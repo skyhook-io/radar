@@ -20,7 +20,6 @@ const (
 	MaxOverviewPageLimit      = 1000
 	MaxPostTargets            = 2048
 	MaxPostBodyBytes          = 512 << 10
-	MaxInlineCleanupRecords   = 200
 )
 
 // ErrInvalidCursor indicates a malformed cursor or one for a different route.
@@ -31,12 +30,11 @@ type CursorRoute string
 
 // Cursor routes keep a seek position bound to its own result set.
 const (
-	CursorRouteOverviewProfiles       CursorRoute = "overview.profiles"
-	CursorRouteOverviewRegistrations  CursorRoute = "overview.registrations"
-	CursorRouteJoinInventory          CursorRoute = "join-inventory"
-	CursorRouteApplied                CursorRoute = "applied"
-	CursorRouteProfileTargets         CursorRoute = "profile.targets"
-	CursorRouteProfileRemovalPreviews CursorRoute = "profile.removal-previews"
+	CursorRouteOverviewProfiles      CursorRoute = "overview.profiles"
+	CursorRouteOverviewRegistrations CursorRoute = "overview.registrations"
+	CursorRouteJoinInventory         CursorRoute = "join-inventory"
+	CursorRouteApplied               CursorRoute = "applied"
+	CursorRouteProfileTargets        CursorRoute = "profile.targets"
 )
 
 // PageCursor holds server-side seek state. API clients treat its encoded form as opaque.

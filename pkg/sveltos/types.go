@@ -543,34 +543,23 @@ type ClusterDetailInput struct {
 	// When HasRolloutRegistration is true and RolloutRegistration is nil, the
 	// rollout evaluator treats registration readiness as unread while
 	// Registration still populates the registration header.
-	RolloutRegistration           *unstructured.Unstructured
-	HasRolloutRegistration        bool
-	RolloutRegistrations          []*unstructured.Unstructured
-	ClusterProfiles               []*unstructured.Unstructured
-	Profiles                      []*unstructured.Unstructured
-	Summaries                     []*unstructured.Unstructured
-	Reports                       []*unstructured.Unstructured
-	ClusterProfilesRead           ScopeRead
-	ProfilesRead                  ScopeRead
-	SummariesRead                 ScopeRead
-	RolloutSveltosClustersRead    ScopeRead
-	RolloutCAPIClustersRead       ScopeRead
-	TargetNamespaceAllowed        func(ns string) bool
-	IncludeApplied                bool
-	Configuration                 *unstructured.Unstructured
-	ConfigurationRead             ScopeRead
-	IncludeNonTargeting           bool
-	IncludeTargetingExplanations  bool
-	ExplainRegistrationUnreadable bool
-	TargetingDisagreementsLimit   int
-	NonTargetingOffset            int
-	NonTargetingLimit             int
-	NonTargetingQuery             string
-	Sets                          []*unstructured.Unstructured
-	SetsRead                      ScopeRead
-	ClusterSets                   []*unstructured.Unstructured
-	ClusterSetsRead               ScopeRead
-	Coverage                      map[string]*resourceapi.Coverage
+	RolloutRegistration        *unstructured.Unstructured
+	HasRolloutRegistration     bool
+	RolloutRegistrations       []*unstructured.Unstructured
+	ClusterProfiles            []*unstructured.Unstructured
+	Profiles                   []*unstructured.Unstructured
+	Summaries                  []*unstructured.Unstructured
+	Reports                    []*unstructured.Unstructured
+	ClusterProfilesRead        ScopeRead
+	ProfilesRead               ScopeRead
+	SummariesRead              ScopeRead
+	RolloutSveltosClustersRead ScopeRead
+	RolloutCAPIClustersRead    ScopeRead
+	TargetNamespaceAllowed     func(ns string) bool
+	IncludeApplied             bool
+	Configuration              *unstructured.Unstructured
+	ConfigurationRead          ScopeRead
+	Coverage                   map[string]*resourceapi.Coverage
 	// ByteBudget caps the serialized ClusterDetail JSON size. Defaults to
 	// DefaultByteBudget when <= 0 and is floored at minByteBudget.
 	ByteBudget int
@@ -588,8 +577,6 @@ type ClusterProfileRow struct {
 	SyncMode             string `json:"syncMode,omitempty"`
 	StopMatchingBehavior string `json:"stopMatchingBehavior,omitempty"`
 	Paused               bool   `json:"paused,omitempty"`
-
-	Explanation *TargetExplanation `json:"explanation,omitempty"`
 }
 
 // ClusterDetail is the wire response for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
@@ -597,9 +584,7 @@ type ClusterDetail struct {
 	Context      string                  `json:"context"`
 	Registration RegistrationRow         `json:"registration"`
 	Profiles     Page[ClusterProfileRow] `json:"profiles"`
-
-	NonTargeting *Page[ClusterProfileRow] `json:"nonTargeting,omitempty"`
-	Applied      Page[AppliedEvidence]    `json:"applied,omitzero"`
+	Applied      Page[AppliedEvidence]   `json:"applied,omitzero"`
 
 	AppliedState           AppliedState    `json:"appliedState,omitempty"`
 	AppliedUnavailableCode readreason.Code `json:"appliedUnavailableCode,omitempty"`
@@ -607,11 +592,6 @@ type ClusterDetail struct {
 	EnvelopeTruncated []string                         `json:"envelopeTruncated,omitempty"`
 	Partial           bool                             `json:"partial,omitempty"`
 	Coverage          map[string]*resourceapi.Coverage `json:"coverage"`
-	// Pre-packing targeting disagreement summary computed for callers that set
-	// IncludeTargetingExplanations (e.g. MCP), independent of response packing.
-	TargetingDisagreements Page[ClusterProfileRow] `json:"targetingDisagreements,omitzero"`
-
-	TargetingDisagreementsTotalIsLowerBound bool `json:"-"`
 }
 
 // DestinationTarget identifies a registration for destination resolution.
@@ -719,10 +699,8 @@ type ProfileDetailInput struct {
 	Relationships              *topology.Relationships
 	SelectedTarget             *TargetKey
 	Cursor                     string
-	RemovalPreviewsCursor      string
 	FilterHash                 string
 	Limit                      int
-	RemovalPreviewsLimit       int
 	Query                      string
 	StateFilter                TargetState
 	IncludeEvidence            bool
@@ -851,33 +829,12 @@ type HelmReleaseDetail struct {
 	RepeatsFeatureFailure bool   `json:"repeatsFeatureFailure,omitempty"`
 }
 
-// PendingItem describes one undeployed change recorded in ClusterSummary
-// status.pendingFeatures[].items while reconciliation is suspended.
-type PendingItem struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	Change    string `json:"change"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-// PendingFeature describes a feature with undeployed changes while
-// reconciliation of a ClusterSummary is suspended.
-type PendingFeature struct {
-	FeatureID      string        `json:"featureID"`
-	Reason         string        `json:"reason"`
-	Message        string        `json:"message,omitempty"`
-	Items          []PendingItem `json:"items,omitempty"`
-	ItemsTruncated bool          `json:"itemsTruncated,omitempty"`
-}
-
 // TargetDiagnostics holds feature and Helm reconciliation evidence for a summary.
 type TargetDiagnostics struct {
-	PendingFeatures []PendingFeature    `json:"pendingFeatures,omitempty"`
-	ModeNote        *ModeNoteInfo       `json:"modeNote,omitempty"`
-	Dependencies    string              `json:"dependencies,omitempty"`
-	Features        []FeatureDetail     `json:"features"`
-	HelmReleases    []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	ModeNote     *ModeNoteInfo       `json:"modeNote,omitempty"`
+	Dependencies string              `json:"dependencies,omitempty"`
+	Features     []FeatureDetail     `json:"features"`
+	HelmReleases []HelmReleaseDetail `json:"helmReleases,omitempty"`
 }
 
 // TargetDetail holds the full per-target delivery evaluation for ProfileDetail.
@@ -926,6 +883,16 @@ func (p Page[T]) Truncated() bool {
 	return len(p.Items) < p.Total
 }
 
+// InlinePage reports the observed total for a bounded list.
+type InlinePage[T any] struct {
+	Items []T `json:"items"`
+	Total int `json:"total"`
+}
+
+func (p InlinePage[T]) Truncated() bool {
+	return len(p.Items) < p.Total
+}
+
 func newPage[T any](items []T) Page[T] {
 	return Page[T]{Items: nonNilSlice(items), Total: len(items)}
 }
@@ -960,8 +927,8 @@ type ProfileDetail struct {
 	SelectedTarget         *SelectedTarget         `json:"selectedTarget,omitempty"`
 	Cleanup                Page[TargetSummary]     `json:"cleanup,omitzero"`
 
-	RemovalPreviews Page[TargetDetail] `json:"removalPreviews,omitzero"`
-	PlanOverview    Page[PlanGroup]    `json:"planOverview,omitzero"`
+	RemovalPreviews InlinePage[TargetDetail] `json:"removalPreviews,omitzero"`
+	PlanOverview    Page[PlanGroup]          `json:"planOverview,omitzero"`
 
 	PlanUnavailableCount int                      `json:"planUnavailableCount,omitempty"`
 	Targeting            *Page[TargetExplanation] `json:"targeting,omitempty"`

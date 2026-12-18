@@ -482,7 +482,7 @@ func evaluateTarget(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
-	pendingFeatures := extractPendingFeatures(summary, redact)
+	pendingIDs := pendingFeatureIDs(summary, redact)
 	// Release status badges reflect the summary snapshot's recorded syncMode,
 	// while target classification uses the combined profile/summary dry-run state.
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
@@ -516,7 +516,7 @@ func evaluateTarget(
 	}
 
 	summaryPaused := summary != nil && isPaused(summary)
-	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
+	pausedPending := summaryPausedWithPendingWork(summary, pendingIDs, effective)
 
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending, position, absence, cleaning, effective)
@@ -546,7 +546,7 @@ func evaluateTarget(
 	evalDependsOn := summaryDependsOn(summary, dependsOn)
 	blockers := dependencyBlockers(deps, evalDependsOn)
 
-	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
+	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
 	if regUnavailable && summary != nil && !targetDryRun && state == StateDelivered && reason == "" {
 		reason = "Last recorded delivery; current cluster registration could not be verified"
 	}
@@ -575,11 +575,10 @@ func evaluateTarget(
 
 	detail := TargetDetail{
 		TargetDiagnostics: TargetDiagnostics{
-			PendingFeatures: pendingFeatures,
-			ModeNote:        summaryModeNote,
-			Dependencies:    clipDiagnostic(redact, deps, maxDiagnosticBytes),
-			Features:        featureDetails,
-			HelmReleases:    helmDetails,
+			ModeNote:     summaryModeNote,
+			Dependencies: clipDiagnostic(redact, deps, maxDiagnosticBytes),
+			Features:     featureDetails,
+			HelmReleases: helmDetails,
 		},
 		TargetSummary: TargetSummary{
 			StopMatchingBehavior: summaryStopMatchingBehavior,
@@ -643,16 +642,16 @@ func evaluateCleanupRecord(
 	targetDryRun := profileDryRun || summaryDryRun
 
 	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
-	pendingFeatures := extractPendingFeatures(summary, redact)
+	pendingIDs := pendingFeatureIDs(summary, redact)
 	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
 	summaryFailure := nestedString(summary.Object, "status", "failureMessage")
 	summarySuspension := nestedString(summary.Object, "status", "suspensionReason")
 	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
 
-	pausedPending := summaryPausedWithPendingWork(summary, pendingFeatures, effective)
+	pausedPending := summaryPausedWithPendingWork(summary, pendingIDs, effective)
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, pausedPending, "", "", cleaning, effective)
-	reason := buildTargetReason(state, "", true, false, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
+	reason := buildTargetReason(state, "", true, false, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
 
 	return TargetSummary{
 		Ref: ref,
@@ -692,11 +691,11 @@ func isTargetFailed(profileFailure, summaryFailure string, features []EffectiveF
 	return false
 }
 
-func summaryPausedWithPendingWork(summary *unstructured.Unstructured, pendingFeatures []PendingFeature, effective []EffectiveFeature) bool {
+func summaryPausedWithPendingWork(summary *unstructured.Unstructured, pendingIDs []string, effective []EffectiveFeature) bool {
 	if summary == nil || !isPaused(summary) {
 		return false
 	}
-	if len(pendingFeatures) > 0 || !hasReportedFeature(effective) {
+	if len(pendingIDs) > 0 || !hasReportedFeature(effective) {
 		return true
 	}
 	return slices.ContainsFunc(effective, func(f EffectiveFeature) bool {
@@ -829,7 +828,7 @@ func buildTargetReason(
 	state, absence TargetState,
 	hasSummary, dryRunRemoval bool,
 	profileFailure, summaryFailure, summarySuspension string,
-	pendingFeatures []PendingFeature,
+	pendingIDs []string,
 	rawDeps, waitingReason string,
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
@@ -840,14 +839,14 @@ func buildTargetReason(
 	if state == StateWaiting {
 		return waitingReason
 	}
-	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingFeatures, rawDeps, waitingReason, features, releases, conflicts, planConflicts), maxDiagnosticBytes)
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, waitingReason, features, releases, conflicts, planConflicts), maxDiagnosticBytes)
 }
 
 func rawTargetReason(
 	state, absence TargetState,
 	hasSummary, dryRunRemoval bool,
 	profileFailure, summaryFailure, summarySuspension string,
-	pendingFeatures []PendingFeature,
+	pendingIDs []string,
 	rawDeps, waitingReason string,
 	features []EffectiveFeature,
 	releases []HelmReleaseDetail,
@@ -896,7 +895,7 @@ func rawTargetReason(
 		return waitingReason
 	case StatePaused:
 		if hasSummary {
-			return formatPausedSummaryReason(summarySuspension, pendingFeatures)
+			return formatPausedSummaryReason(summarySuspension, pendingIDs)
 		}
 	case StateDryRun:
 		if dryRunRemoval {
@@ -919,15 +918,15 @@ func rawTargetReason(
 	return ""
 }
 
-func formatPausedSummaryReason(suspensionReason string, pending []PendingFeature) string {
+func formatPausedSummaryReason(suspensionReason string, pending []string) string {
 	base := cmp.Or(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
 	if len(pending) == 0 {
 		return base + ": delivery not yet applied"
 	}
 	ids := make([]string, 0, len(pending))
-	for _, pf := range pending {
-		if pf.FeatureID != "" {
-			ids = append(ids, pf.FeatureID)
+	for _, id := range pending {
+		if id != "" {
+			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {

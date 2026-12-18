@@ -95,13 +95,6 @@ export interface SveltosProfileDetailViewProps {
   loadingMore?: boolean
   pageReset?: boolean
   loadMoreError?: string
-  removalPreviews?: SveltosTargetDetail[]
-  removalPreviewsTotal?: number
-  removalPreviewsTruncated?: boolean
-  removalPreviewsHasMore?: boolean
-  onLoadMoreRemovalPreviews?: () => void
-  loadingMoreRemovalPreviews?: boolean
-  removalPreviewsLoadMoreError?: string
   writeRefreshNotice?: {
     outcomeMessage: string
     errorMessage: string
@@ -350,13 +343,6 @@ export function SveltosProfileDetailView({
   loadingMore = false,
   pageReset = false,
   loadMoreError,
-  removalPreviews: removalPreviewsProp,
-  removalPreviewsTotal: removalPreviewsTotalProp,
-  removalPreviewsTruncated: removalPreviewsTruncatedProp,
-  removalPreviewsHasMore = false,
-  onLoadMoreRemovalPreviews,
-  loadingMoreRemovalPreviews = false,
-  removalPreviewsLoadMoreError,
   writeRefreshNotice,
   query,
   onQueryChange,
@@ -678,13 +664,8 @@ export function SveltosProfileDetailView({
       cleanup={detail.cleanup?.items ?? []}
       cleanupTotal={cleanupTotal}
       cleanupTruncated={sveltosPageTruncated(detail.cleanup)}
-      removalPreviews={removalPreviewsProp ?? detail.removalPreviews?.items}
-      removalPreviewsTotal={removalPreviewsTotalProp ?? detail.removalPreviews?.total}
-      removalPreviewsTruncated={removalPreviewsTruncatedProp ?? Boolean(detail.removalPreviews?.nextCursor)}
-      removalPreviewsHasMore={!isPlaceholderData && removalPreviewsHasMore}
-      onLoadMoreRemovalPreviews={onLoadMoreRemovalPreviews}
-      loadingMoreRemovalPreviews={loadingMoreRemovalPreviews}
-      removalPreviewsLoadMoreError={removalPreviewsLoadMoreError}
+      removalPreviews={detail.removalPreviews?.items}
+      removalPreviewsTotal={detail.removalPreviews?.total}
       selectedTarget={isPlaceholderData ? undefined : selectedTargetEnvelope}
       targetsNotEvaluated={detail.targetsNotEvaluated}
       paused={detail.paused}

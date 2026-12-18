@@ -256,14 +256,13 @@ func TestF2_PausedTargetsPendingFeaturesAndSummaryAnnotation(t *testing.T) {
 			t.Fatalf("targets = %d, want 1", len(d.Targets))
 		}
 		got := d.Targets[0]
-		if got.Detail.State != StatePaused || got.Delivered || len(got.Detail.PendingFeatures) != 1 ||
-			got.Detail.PendingFeatures[0].FeatureID != "Helm" || got.Detail.PendingFeatures[0].Reason != "ConfigurationChanged" ||
+		if got.Detail.State != StatePaused || got.Delivered ||
 			!strings.Contains(got.Detail.Reason, "Cluster is paused") || !strings.Contains(got.Detail.Reason, "Helm") {
 			t.Fatalf("paused pending delivery = %+v", got.Detail)
 		}
 
 		facts := DescribeObject(summary)
-		if facts == nil || facts.Summary == nil || facts.Summary.State != StatePaused || len(facts.Summary.PendingFeatures) != 1 {
+		if facts == nil || facts.Summary == nil || facts.Summary.State != StatePaused {
 			t.Fatalf("DescribeObject paused pending = %+v", facts)
 		}
 	})

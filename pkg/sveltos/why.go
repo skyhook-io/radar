@@ -36,15 +36,8 @@ type setLookupKey struct {
 	name      string
 }
 
-type compactTargetingOutcome struct {
-	verdict      TargetingVerdict
-	recorded     RecordedTargeting
-	disagreement bool
-}
-
 // clusterTargetingIndex pre-indexes set membership, reverse dependsOn edges,
-// and registration eligibility once for a single target cluster so evaluating
-// many profiles stays O(profiles + edges + sets) rather than O(profiles^2).
+// and registration eligibility for a single target cluster.
 type clusterTargetingIndex struct {
 	cluster            Ref
 	key                TargetKey
@@ -59,7 +52,6 @@ type clusterTargetingIndex struct {
 	setPresent        map[setLookupKey]bool
 	setSelected       map[setLookupKey]bool
 	smallestDependent map[profileDepKey]string
-	siblingVisits     int
 }
 
 func newClusterTargetingIndex(
@@ -117,7 +109,6 @@ func newClusterTargetingIndex(
 
 	indexProfileList := func(list []*unstructured.Unstructured) {
 		for _, other := range list {
-			idx.siblingVisits++
 			if !isProfileObject(other) {
 				continue
 			}
@@ -135,7 +126,6 @@ func newClusterTargetingIndex(
 			otherKind := other.GetKind()
 			otherNS := other.GetNamespace()
 			for _, depName := range deps {
-				idx.siblingVisits++
 				if depName == "" || depName == otherName {
 					continue
 				}
@@ -213,11 +203,8 @@ func explainTargeting(in targetingInput) TargetExplanation {
 	return idx.explainFull(in.Profile, in.Summary, in.Delivery, setScopeRead, siblingScopeRead, in.Redact)
 }
 
-func (idx *clusterTargetingIndex) recordedFor(profile *unstructured.Unstructured, knownRecorded *RecordedTargeting) (RecordedTargeting, bool) {
+func (idx *clusterTargetingIndex) recordedFor(profile *unstructured.Unstructured) (RecordedTargeting, bool) {
 	profilePaused := isPaused(profile)
-	if knownRecorded != nil {
-		return *knownRecorded, profilePaused
-	}
 	matchingRaw := nestedSlice(profile.Object, "status", "matchingClusters")
 	matchingPresent := hasNonNilField(profile.Object, "status", "matchingClusters")
 	matchingRefs := extractClusterRefs(matchingRaw)
@@ -228,97 +215,6 @@ func (idx *clusterTargetingIndex) recordedFor(profile *unstructured.Unstructured
 		return RecordedNotEvaluated, profilePaused
 	}
 	return RecordedNoMatch, profilePaused
-}
-
-func (idx *clusterTargetingIndex) explainCompact(
-	profile *unstructured.Unstructured,
-	knownRecorded *RecordedTargeting,
-	setScopeRead bool,
-	siblingScopeRead bool,
-) compactTargetingOutcome {
-	if profile == nil {
-		return compactTargetingOutcome{verdict: VerdictUnknown, recorded: RecordedNoMatch}
-	}
-	recorded, _ := idx.recordedFor(profile, knownRecorded)
-	if profile.GetDeletionTimestamp() != nil {
-		return compactTargetingOutcome{
-			verdict:      VerdictNoMatch,
-			recorded:     recorded,
-			disagreement: false,
-		}
-	}
-
-	// Sveltos converts and validates the entire clusterSelector before reading
-	// explicit refs or sets, aborting reconciliation on any conversion error.
-	clauses := extractSelectorClauses(profile)
-	for _, c := range clauses {
-		if !isValidSelectorClause(c) {
-			return compactTargetingOutcome{
-				verdict:      VerdictUnknown,
-				recorded:     recorded,
-				disagreement: false,
-			}
-		}
-	}
-
-	namespaced := profile.GetKind() == "Profile"
-	profileNS := profile.GetNamespace()
-	if namespaced && idx.cluster.Namespace != profileNS {
-		disagreement := recorded != RecordedNotEvaluated && string(VerdictNoMatch) != string(recorded)
-		return compactTargetingOutcome{
-			verdict:      VerdictNoMatch,
-			recorded:     recorded,
-			disagreement: disagreement,
-		}
-	}
-
-	if explicitRefMatches(profile, namespaced, profileNS, idx.key) {
-		return makeCompactOutcome(VerdictMatch, recorded)
-	}
-
-	hasUnknown := false
-	setKind := "ClusterSet"
-	if namespaced {
-		setKind = "Set"
-	}
-	switch idx.evaluateSetRefsCompact(profile, setKind, profileNS, setScopeRead) {
-	case VerdictMatch:
-		return makeCompactOutcome(VerdictMatch, recorded)
-	case VerdictUnknown:
-		hasUnknown = true
-	}
-
-	if len(clauses) > 0 {
-		switch idx.evaluateValidSelectorCompact(clauses) {
-		case VerdictMatch:
-			return makeCompactOutcome(VerdictMatch, recorded)
-		case VerdictUnknown:
-			hasUnknown = true
-		}
-	}
-
-	switch idx.evaluateDependentCompact(profile, profileNS, siblingScopeRead) {
-	case VerdictMatch:
-		return makeCompactOutcome(VerdictMatch, recorded)
-	case VerdictUnknown:
-		hasUnknown = true
-	}
-
-	if hasUnknown {
-		return makeCompactOutcome(VerdictUnknown, recorded)
-	}
-	return makeCompactOutcome(VerdictNoMatch, recorded)
-}
-
-func makeCompactOutcome(verdict TargetingVerdict, recorded RecordedTargeting) compactTargetingOutcome {
-	disagreement := verdict != VerdictUnknown &&
-		recorded != RecordedNotEvaluated &&
-		string(verdict) != string(recorded)
-	return compactTargetingOutcome{
-		verdict:      verdict,
-		recorded:     recorded,
-		disagreement: disagreement,
-	}
 }
 
 func (idx *clusterTargetingIndex) explainFull(
@@ -340,7 +236,7 @@ func (idx *clusterTargetingIndex) explainFull(
 		}
 	}
 
-	recorded, profilePaused := idx.recordedFor(profile, nil)
+	recorded, profilePaused := idx.recordedFor(profile)
 
 	var deliveryCopy *TargetSummary
 	if delivery != nil {
@@ -714,25 +610,6 @@ func clauseMatchesLabels(c selectorClause, hasKey bool, val string) bool {
 	}
 }
 
-func (idx *clusterTargetingIndex) evaluateValidSelectorCompact(clauses []selectorClause) TargetingVerdict {
-	if idx.eligibilityOutcome == VerdictNoMatch {
-		return VerdictNoMatch
-	}
-	if idx.registration == nil {
-		return VerdictUnknown
-	}
-	for _, c := range clauses {
-		val, hasKey := idx.regLabels[c.key]
-		if !clauseMatchesLabels(c, hasKey, val) {
-			return VerdictNoMatch
-		}
-	}
-	if idx.eligibilityOutcome == VerdictUnknown {
-		return VerdictUnknown
-	}
-	return VerdictMatch
-}
-
 func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorClause) (outcome TargetingCheck, checks []TargetingCheck, empty bool) {
 	if len(clauses) == 0 {
 		emptyCheck := TargetingCheck{
@@ -803,30 +680,6 @@ func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorCl
 	}, all, false
 }
 
-func (idx *clusterTargetingIndex) evaluateSetRefsCompact(profile *unstructured.Unstructured, setKind, profileNS string, setScopeRead bool) TargetingVerdict {
-	rawNames := nestedStringSlice(profile.Object, "spec", "setRefs")
-	if len(rawNames) == 0 {
-		return VerdictNoMatch
-	}
-	hasUnknown := false
-	for _, name := range rawNames {
-		if name == "" {
-			continue
-		}
-		sk := setLookupKey{kind: setKind, namespace: profileNS, name: name}
-		if idx.setSelected[sk] {
-			return VerdictMatch
-		}
-		if !idx.setPresent[sk] && !setScopeRead {
-			hasUnknown = true
-		}
-	}
-	if hasUnknown {
-		return VerdictUnknown
-	}
-	return VerdictNoMatch
-}
-
 func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unstructured, setKind, profileNS string, setScopeRead bool) []TargetingCheck {
 	rawNames := nestedStringSlice(profile.Object, "spec", "setRefs")
 	if len(rawNames) == 0 {
@@ -889,17 +742,6 @@ func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unst
 	return checks
 }
 
-func (idx *clusterTargetingIndex) evaluateDependentCompact(profile *unstructured.Unstructured, profileNS string, siblingScopeRead bool) TargetingVerdict {
-	dk := profileDepKey{kind: profile.GetKind(), namespace: profileNS, name: profile.GetName()}
-	if idx.smallestDependent[dk] != "" {
-		return VerdictMatch
-	}
-	if !siblingScopeRead {
-		return VerdictUnknown
-	}
-	return VerdictNoMatch
-}
-
 func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Unstructured, profileNS string, siblingScopeRead, couldDecide bool) []TargetingCheck {
 	dk := profileDepKey{kind: profile.GetKind(), namespace: profileNS, name: profile.GetName()}
 	if dependentName := idx.smallestDependent[dk]; dependentName != "" {
@@ -922,20 +764,4 @@ func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Un
 		}}
 	}
 	return nil
-}
-
-// nonTargetingRankCompact orders non-targeting explanations worst-surprise first:
-// disagreements first, then unknown, then un-evaluated matches, then noMatch.
-func nonTargetingRankCompact(c compactTargetingOutcome) int {
-	if c.disagreement {
-		return 0
-	}
-	switch c.verdict {
-	case VerdictUnknown:
-		return 1
-	case VerdictMatch:
-		return 2
-	default:
-		return 3
-	}
 }

@@ -1,21 +1,17 @@
-import { useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   SveltosClusterDetailView,
   kindToPluralWithGroup,
   sveltosClusterType,
   sveltosTargetUrlParam,
-  type ResourceCoverage,
   type SelectedResource,
   type SveltosClusterDetailHost,
   type SveltosRef,
-  type SveltosClusterProfileRow,
 } from '@skyhook-io/k8s-ui'
 import { isListTooLargeError, useResource } from '../../api/client'
 import {
   useSveltosClusterApplied,
   useSveltosClusterDetail,
-  useSveltosClusterNonTargeting,
   useSveltosProfileExplain,
   useSveltosTargetEvidence,
 } from '../../api/sveltos'
@@ -23,14 +19,6 @@ import { useOptionalTheme } from '../../context/ThemeContext'
 import { withCrossViewParams } from '../../utils/navigation'
 import { sveltosClustersLocation, useGitOpsDetailNav } from './gitops-navigation'
 import { sveltosUpgradeNote } from './SveltosUpgradeNote'
-
-function hasCoverageGap(cov: ResourceCoverage | undefined): boolean {
-  if (!cov) return false
-  if (cov.status !== 'complete') return true
-  if ('gaps' in cov && cov.gaps.length > 0) return true
-  if ('narrowedBy' in cov && (cov.narrowedBy?.length ?? 0) > 0) return true
-  return false
-}
 
 export function SveltosClusterDetail({
   target,
@@ -135,53 +123,6 @@ export function SveltosClusterDetail({
           explainQuery.upgrade,
           'Targeting explanations need a newer Radar.',
         ),
-      }
-    },
-    useClusterNonTargeting: (query, enabled) => {
-      const nonTargetingQuery = useSveltosClusterNonTargeting(clusterType, namespace, name, { q: query }, { enabled })
-      const pages = nonTargetingQuery.data?.pages
-      const lastPage = pages?.[pages.length - 1]
-      const items = useMemo(() => {
-        if (!pages?.length) return []
-        const seen = new Set<string>()
-        const merged: SveltosClusterProfileRow[] = []
-        for (const page of pages) {
-          for (const item of page.nonTargeting?.items ?? []) {
-            const key = `${item.profile.kind}/${item.profile.namespace}/${item.profile.name}`
-            if (seen.has(key)) continue
-            seen.add(key)
-            merged.push(item)
-          }
-        }
-        return merged
-      }, [pages])
-      const setGaps = useMemo(() => {
-        const cov = lastPage?.coverage ?? {}
-        return [
-          hasCoverageGap(cov.clustersets) && 'ClusterSets',
-          hasCoverageGap(cov.sets) && `Sets in ${namespace}`,
-        ].filter(Boolean) as string[]
-      }, [lastPage?.coverage])
-
-      return {
-        items,
-        total: lastPage?.nonTargeting?.total ?? items.length,
-        loaded: lastPage !== undefined,
-        limit: 50,
-        nextOffset: lastPage?.nonTargeting?.nextCursor === undefined ? undefined : Number(lastPage.nonTargeting.nextCursor),
-        hasMore: Boolean(nonTargetingQuery.hasNextPage),
-        loading: nonTargetingQuery.isLoading && !pages,
-        loadingMore: nonTargetingQuery.isFetchingNextPage,
-        onLoadMore: () => { void nonTargetingQuery.fetchNextPage() },
-        error: nonTargetingQuery.error?.message,
-        support: nonTargetingQuery.support,
-        unsupportedNote: sveltosUpgradeNote(
-          nonTargetingQuery.support,
-          nonTargetingQuery.error,
-          nonTargetingQuery.upgrade,
-          'Targeting explanations need a newer Radar.',
-        ),
-        setGaps,
       }
     },
   }

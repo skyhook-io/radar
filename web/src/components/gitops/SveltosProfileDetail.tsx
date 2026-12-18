@@ -262,15 +262,6 @@ export function SveltosProfileDetail({
       loadingMore={detailQuery.isFetchingNextPage}
       pageReset={detailQuery.pageReset}
       loadMoreError={detailQuery.loadMoreError?.message}
-      removalPreviews={detailQuery.removalPreviews}
-      removalPreviewsTotal={detailQuery.removalPreviewsTotal}
-      removalPreviewsTruncated={detailQuery.removalPreviewsTruncated}
-      removalPreviewsHasMore={detailQuery.hasMoreRemovalPreviews}
-      onLoadMoreRemovalPreviews={() => {
-        void detailQuery.fetchMoreRemovalPreviews()
-      }}
-      loadingMoreRemovalPreviews={detailQuery.isFetchingMoreRemovalPreviews}
-      removalPreviewsLoadMoreError={detailQuery.removalPreviewsLoadMoreError?.message}
       writeRefreshNotice={detailQuery.writeRefreshFailure ? {
         ...detailQuery.writeRefreshFailure,
         onReload: () => { void detailQuery.reloadPages() },

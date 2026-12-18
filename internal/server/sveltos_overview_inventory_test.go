@@ -303,7 +303,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	handler := srv.Handler()
 
 	// Page 1 returns a bounded page with a nextCursor.
-	w1 := serveSveltosPost(handler, "/api/sveltos/join-inventory", `{"limit":2,"membershipKinds":["active"]}`, "join-alice", "devs", "same-origin")
+	w1 := serveSveltosPost(handler, "/api/sveltos/join-inventory", `{"limit":2}`, "join-alice", "devs", "same-origin")
 	if w1.Code != http.StatusOK {
 		t.Fatalf("join-inventory page1 = %d %s", w1.Code, w1.Body.String())
 	}
@@ -321,7 +321,7 @@ func TestSveltosJoinInventoryAuthExpiryAndRevocation(t *testing.T) {
 	}
 
 	// Page 2 with same caller continues cleanly.
-	b2, _ := json.Marshal(map[string]any{"limit": 2, "membershipKinds": []string{"active"}, "cursor": j1.Relations.NextCursor})
+	b2, _ := json.Marshal(map[string]any{"limit": 2, "cursor": j1.Relations.NextCursor})
 	w2 := serveSveltosPost(handler, "/api/sveltos/join-inventory", string(b2), "join-alice", "devs", "same-origin")
 	if w2.Code != http.StatusOK {
 		t.Fatalf("join-inventory page2 = %d %s", w2.Code, w2.Body.String())
@@ -499,7 +499,7 @@ func TestSveltosHiddenNamespacesNonDisclosure(t *testing.T) {
 		if wOvPost.Code != http.StatusOK {
 			t.Fatalf("overview POST = %d %s", wOvPost.Code, wOvPost.Body.String())
 		}
-		wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{"membershipKinds":["active","cleanup","removalPreview"]}`, "tenant-a", "team-a", "same-origin")
+		wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{}`, "tenant-a", "team-a", "same-origin")
 		if wJoin.Code != http.StatusOK {
 			t.Fatalf("join-inventory POST = %d %s", wJoin.Code, wJoin.Body.String())
 		}
@@ -606,7 +606,7 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 		t.Fatalf("shared-without-auth overview leaked out-of-pin cluster: %s", wOv.Body.String())
 	}
 
-	wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{"membershipKinds":["active"]}`, "", "", "same-origin")
+	wJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{}`, "", "", "same-origin")
 	if wJoin.Code != http.StatusOK {
 		t.Fatalf("shared-without-auth same-origin POST join-inventory = %d %s", wJoin.Code, wJoin.Body.String())
 	}
@@ -641,7 +641,7 @@ func TestSveltosSharedWithoutAuthPostOriginAndPin(t *testing.T) {
 			t.Fatalf("POST overview clusterprofiles coverage = %+v, want radar_forbidden", cov)
 		}
 
-		wPostJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{"membershipKinds":["active"]}`, "", "", "same-origin")
+		wPostJoin := serveSveltosPost(h, "/api/sveltos/join-inventory", `{}`, "", "", "same-origin")
 		if wPostJoin.Code != http.StatusOK {
 			t.Fatalf("POST join-inventory collector-denied = %d %s", wPostJoin.Code, wPostJoin.Body.String())
 		}

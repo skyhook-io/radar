@@ -117,7 +117,6 @@ export function gitopsTableChange(
 
 export const SVELTOS_TARGETING_INVALIDATION_KEYS: readonly (readonly string[])[] = [
   ['sveltos', 'profile-explain'],
-  ['sveltos', 'cluster-non-targeting'],
 ]
 
 export const SVELTOS_CANDIDATES_INVALIDATION_KEYS: readonly (readonly string[])[] = [

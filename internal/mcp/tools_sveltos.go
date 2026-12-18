@@ -37,7 +37,6 @@ const (
 	mcpSveltosPlanEntriesLimit      = 25
 	mcpSveltosPlanGroupsLimit       = 10
 	mcpSveltosPlanDiffBytes         = 2 << 10
-	mcpSveltosDisagreementsLimit    = 10
 	mcpSveltosChecksLimit           = 20
 	mcpSveltosStatusClusterCap      = 50
 	mcpSveltosHaltedByCap           = 10
@@ -381,9 +380,8 @@ func buildMCPSveltosContext(
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
 			server.SveltosProfileDetailOptions{
-				IncludeEvidence:        true,
-				IncludePlanOverview:    true,
-				AutoExplainZeroTargets: true,
+				IncludeEvidence:     true,
+				IncludePlanOverview: true,
 			},
 		)
 		if changed {
@@ -430,9 +428,7 @@ func buildMCPSveltosContext(
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
 			server.SveltosClusterDetailOptions{
-				IncludeApplied:               true,
-				IncludeTargetingExplanations: true,
-				TargetingDisagreementsLimit:  mcpSveltosDisagreementsLimit,
+				IncludeApplied: true,
 			},
 		)
 		if changed {
@@ -468,7 +464,7 @@ func projectSveltosClusterContext(d sveltos.ClusterDetail) *sveltos.ClusterDetai
 }
 
 func projectSveltosClusterContextSample(d sveltos.ClusterDetail) *sveltos.ClusterDetail {
-	partial := d.Partial || d.TargetingDisagreementsTotalIsLowerBound || d.Profiles.Truncated() || d.AppliedEvidenceTruncated() || d.TargetingDisagreements.Truncated()
+	partial := d.Partial || d.Profiles.Truncated() || d.AppliedEvidenceTruncated()
 
 	reg := d.Registration
 	if v, ok := clipMCPString(reg.Reason, mcpSveltosStringCap); ok {
@@ -482,7 +478,6 @@ func projectSveltosClusterContextSample(d sveltos.ClusterDetail) *sveltos.Cluste
 			partial = true
 			break
 		}
-		p.Explanation = nil
 		p.Delivery = new(*p.Delivery)
 		if v, ok := clipMCPString(p.Delivery.Reason, mcpSveltosStringCap); ok {
 			p.Delivery.Reason = v
@@ -490,20 +485,6 @@ func projectSveltosClusterContextSample(d sveltos.ClusterDetail) *sveltos.Cluste
 		}
 		profiles = append(profiles, p)
 	}
-
-	disagreements := make([]sveltos.ClusterProfileRow, 0, min(len(d.TargetingDisagreements.Items), mcpSveltosDisagreementsLimit))
-	for i, nt := range d.TargetingDisagreements.Items {
-		if i >= mcpSveltosDisagreementsLimit {
-			partial = true
-			break
-		}
-		if nt.Explanation != nil {
-			nt.Explanation = new(*nt.Explanation)
-			partial = clipMCPTargetingExplanation(nt.Explanation) || partial
-		}
-		disagreements = append(disagreements, nt)
-	}
-	disagreementsTotal := max(d.TargetingDisagreements.Total, len(d.TargetingDisagreements.Items))
 
 	appliedTotal := d.Applied.Total
 	applied, appliedTrunc := boundMCPAppliedGroups(d.Applied.Items)
@@ -519,7 +500,6 @@ func projectSveltosClusterContextSample(d sveltos.ClusterDetail) *sveltos.Cluste
 		Applied:                sveltos.Page[sveltos.AppliedEvidence]{Items: applied, Total: appliedTotal},
 		AppliedState:           d.AppliedState,
 		AppliedUnavailableCode: d.AppliedUnavailableCode,
-		TargetingDisagreements: sveltos.Page[sveltos.ClusterProfileRow]{Items: disagreements, Total: disagreementsTotal},
 		Partial:                partial,
 		Coverage:               d.Coverage,
 	}
@@ -532,9 +512,17 @@ func projectSveltosProfileContext(d sveltos.ProfileDetail) *sveltos.ProfileDetai
 }
 
 func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.ProfileDetail {
-	partial := d.Partial || d.Targets.Truncated() || d.Cleanup.Truncated() || (d.RemovalPreviews.NextCursor != "") || d.EvidenceTruncated || d.PlanOverview.Truncated()
+	partial := d.Partial || d.Targets.Truncated() || d.Cleanup.Truncated() || d.RemovalPreviews.Truncated() || d.EvidenceTruncated || d.PlanOverview.Truncated()
 
 	delivery := d.Delivery
+	if d.Targets.Total == 0 && d.SelectedTarget == nil {
+		notice := "No clusters are targeted in the readable scope."
+		if d.TargetsNotEvaluated {
+			notice = "Sveltos has not evaluated targets."
+		}
+		delivery.Reason = strings.TrimSpace(delivery.Reason + " " + notice +
+			" Call diagnose with target=<type>/<namespace>/<name> to check a specific cluster.")
+	}
 	if len(delivery.RolloutHaltedBy) > mcpSveltosHaltedByCap {
 		delivery.RolloutHaltedBy = slices.Clone(delivery.RolloutHaltedBy[:mcpSveltosHaltedByCap])
 		partial = true
@@ -625,7 +613,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 
 	var targeting *sveltos.Page[sveltos.TargetExplanation]
 	if d.Targeting != nil {
-		items := d.Targeting.Items[:min(len(d.Targeting.Items), mcpSveltosDisagreementsLimit)]
+		items := d.Targeting.Items
 		targeting = &sveltos.Page[sveltos.TargetExplanation]{
 			Items: make([]sveltos.TargetExplanation, 0, len(items)),
 			Total: d.Targeting.Total,
@@ -651,7 +639,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 		Targets:                sveltos.Page[sveltos.TargetDetail]{Items: targets, Total: max(d.Targets.Total, len(d.Targets.Items))},
 		SelectedTarget:         selected,
 		Cleanup:                sveltos.Page[sveltos.TargetSummary]{Items: cleanup, Total: max(d.Cleanup.Total, len(d.Cleanup.Items))},
-		RemovalPreviews:        sveltos.Page[sveltos.TargetDetail]{Items: removalPreviews, Total: max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items))},
+		RemovalPreviews:        sveltos.InlinePage[sveltos.TargetDetail]{Items: removalPreviews, Total: max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items))},
 		PlanOverview:           sveltos.Page[sveltos.PlanGroup]{Items: planOverview, Total: planTotal},
 		PlanUnavailableCount:   d.PlanUnavailableCount,
 		Targeting:              targeting,
@@ -900,9 +888,6 @@ func boundMCPSveltosResponse(
 		}
 	}
 	if clusterCtx != nil && measure() > budget {
-		if clusterCtx.TargetingDisagreements.Total > 0 {
-			clusterCtx.TargetingDisagreements.Items = []sveltos.ClusterProfileRow{}
-		}
 		clusterCtx.Applied.Items = []sveltos.AppliedEvidence{}
 		clusterCtx.Profiles.Items = []sveltos.ClusterProfileRow{}
 		clusterCtx.Partial = true
@@ -1109,10 +1094,9 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
 			server.SveltosProfileDetailOptions{
-				IncludeEvidence:        true,
-				IncludePlanOverview:    true,
-				ExplainTargets:         explainTargets,
-				AutoExplainZeroTargets: selectedTarget == nil,
+				IncludeEvidence:     true,
+				IncludePlanOverview: true,
+				ExplainTargets:      explainTargets,
 			},
 		)
 		if changed {
@@ -1158,9 +1142,7 @@ func handleSveltosDiagnose(ctx context.Context, input diagnoseInput, canonicalKi
 			resourceapi.MCPSetLimit,
 			aicontext.RedactSecrets,
 			server.SveltosClusterDetailOptions{
-				IncludeApplied:               true,
-				IncludeTargetingExplanations: true,
-				TargetingDisagreementsLimit:  mcpSveltosDisagreementsLimit,
+				IncludeApplied: true,
 			},
 		)
 		if changed {

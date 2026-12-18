@@ -290,10 +290,11 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// get_resource's runningCode and configRevision contract adds 240.
 		// get_changes naming the running-code changes it returns adds 23.
 		// Sveltos pause/resume documents reviewed identity, outcome, and reconciliation state.
+		// Sveltos targeting explains how to ask about a named cluster.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77015
+		maxCatalogBytes         = 77199
 		maxToolDescriptionBytes = 3200
 	)
 

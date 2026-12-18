@@ -423,52 +423,31 @@ func containsBoundedToken(s, token string) bool {
 	return false
 }
 
-func extractPendingFeatures(summary *unstructured.Unstructured, redact func(string) string) []PendingFeature {
+func pendingFeatureIDs(summary *unstructured.Unstructured, redact func(string) string) []string {
 	if summary == nil {
 		return nil
 	}
-	raw := nestedSlice(summary.Object, "status", "pendingFeatures")
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]PendingFeature, 0, len(raw))
-	for _, item := range raw {
-		m, ok := item.(map[string]any)
+	var ids []string
+	for _, item := range nestedSlice(summary.Object, "status", "pendingFeatures") {
+		feature, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		pf := PendingFeature{
-			FeatureID: nestedString(m, "featureID"),
-			Reason:    nestedString(m, "reason"),
-			Message:   clipDiagnostic(redact, nestedString(m, "message"), maxDiagnosticBytes),
+		id := nestedString(feature, "featureID")
+		if id != "" || nestedString(feature, "reason") != "" ||
+			clipDiagnostic(redact, nestedString(feature, "message"), maxDiagnosticBytes) != "" {
+			ids = append(ids, id)
+			continue
 		}
-		pf.ItemsTruncated, _ = nestedBool(m, "itemsTruncated")
-		rawItems := nestedSlice(m, "items")
-		for i, ri := range rawItems {
-			if i >= maxSpecSummaryItems {
-				pf.ItemsTruncated = true
+		items := nestedSlice(feature, "items")
+		for _, item := range items[:min(len(items), maxSpecSummaryItems)] {
+			if _, ok := item.(map[string]any); ok {
+				ids = append(ids, "")
 				break
 			}
-			im, ok := ri.(map[string]any)
-			if !ok {
-				continue
-			}
-			pf.Items = append(pf.Items, PendingItem{
-				Kind:      truncateDiagnostic(nestedString(im, "kind"), maxSpecStringBytes),
-				Namespace: truncateDiagnostic(nestedString(im, "namespace"), maxSpecStringBytes),
-				Name:      truncateDiagnostic(nestedString(im, "name"), maxSpecStringBytes),
-				Change:    truncateDiagnostic(nestedString(im, "change"), maxSpecStringBytes),
-				Detail:    clipDiagnostic(redact, nestedString(im, "detail"), maxDiagnosticBytes),
-			})
-		}
-		if pf.FeatureID != "" || pf.Reason != "" || pf.Message != "" || len(pf.Items) > 0 {
-			out = append(out, pf)
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return ids
 }
 
 func hasReportedFeature(features []EffectiveFeature) bool {

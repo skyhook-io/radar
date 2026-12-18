@@ -61,7 +61,6 @@ export type SveltosDeliveryWarning =
   | 'rollout_halted'
   | 'drift_active'
   | 'cleanup_active'
-  | 'paused_with_pending'
 
 export type SveltosHealthEligibility = 'eligible' | 'dryRun' | 'cleaning' | 'notDeployed' | 'unknown'
 
@@ -259,7 +258,6 @@ export interface SveltosClusterProfileRow {
   stopMatchingBehavior?: string
   paused?: boolean
   pauseState?: SveltosPauseState
-  explanation?: SveltosTargetExplanation
   /** Optional host-supplied workload health for this profile on this cluster. */
   workloadHealth?: GitOpsWorkloadHealth
 }
@@ -415,8 +413,6 @@ export interface SveltosClusterDetail {
   context: string
   registration: SveltosRegistrationRow
   profiles: SveltosPage<SveltosClusterProfileRow>
-  targetingDisagreements?: SveltosPage<SveltosClusterProfileRow>
-  nonTargeting?: SveltosPage<SveltosClusterProfileRow>
   applied?: SveltosPage<SveltosAppliedEvidence>
   appliedState?: SveltosAppliedState
   appliedUnavailableCode?: string
@@ -549,27 +545,10 @@ export interface SveltosHelmReleaseDetail {
   repeatsFeatureFailure?: boolean
 }
 
-export interface SveltosPendingItem {
-  kind: string
-  namespace?: string
-  name: string
-  change: string
-  detail?: string
-}
-
-export interface SveltosPendingFeature {
-  featureID: string
-  reason: string
-  message?: string
-  items?: SveltosPendingItem[]
-  itemsTruncated?: boolean
-}
-
 interface SveltosTargetDiagnostics {
   modeNote?: SveltosModeNoteInfo
   dependencies?: string
   features: SveltosFeatureDetail[]
-  pendingFeatures?: SveltosPendingFeature[]
   helmReleases?: SveltosHelmReleaseDetail[]
 }
 
@@ -602,7 +581,7 @@ export interface SveltosProfileDetail extends SveltosProfileSummary {
   selectedTarget?: SveltosSelectedTarget
   cleanup?: SveltosPage<SveltosTargetSummary>
 
-  removalPreviews?: SveltosPage<SveltosTargetDetail>
+  removalPreviews?: Pick<SveltosPage<SveltosTargetDetail>, 'items' | 'total'>
   planOverview?: SveltosPage<SveltosPlanGroup>
 
   planUnavailableCount?: number

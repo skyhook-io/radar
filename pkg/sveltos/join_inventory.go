@@ -16,9 +16,7 @@ import (
 type JoinMembership string
 
 const (
-	JoinMembershipActive         JoinMembership = "active"
-	JoinMembershipCleanup        JoinMembership = "cleanup"
-	JoinMembershipRemovalPreview JoinMembership = "removalPreview"
+	JoinMembershipActive JoinMembership = "active"
 )
 
 // JoinRelationVerificationStatus states whether both summaries and registrations
@@ -66,7 +64,6 @@ type JoinInventoryInput struct {
 	CAPIClustersRead       ScopeRead
 	TargetNamespaceAllowed func(ns string) bool
 	FilterTargets          map[TargetKey]bool
-	MembershipKinds        []JoinMembership
 	Coverage               map[string]*resourceapi.Coverage
 }
 
@@ -101,15 +98,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		budget = MaxJoinInventoryPageBytes
 	}
 
-	wantKind := make(map[JoinMembership]bool, 3)
-	if len(in.MembershipKinds) == 0 {
-		wantKind[JoinMembershipActive] = true
-	} else {
-		for _, k := range in.MembershipKinds {
-			wantKind[k] = true
-		}
-	}
-
 	var normTargets map[TargetKey]bool
 	if len(in.FilterTargets) > 0 {
 		normTargets = make(map[TargetKey]bool, len(in.FilterTargets))
@@ -136,7 +124,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 		targetKey       string
 		registrationUID string
 		profileUID      string
-		membership      JoinMembership
 	}
 	seen := make(map[relDedupKey]int)
 	all := make([]JoinRelation, 0)
@@ -146,7 +133,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 			targetKey:       rel.TargetKey,
 			registrationUID: rel.RegistrationUID,
 			profileUID:      rel.ProfileUID,
-			membership:      rel.Membership,
 		}
 		if existingIdx, exists := seen[dk]; exists {
 			if rel.Verification.Status == JoinVerificationUnverified && all[existingIdx].Verification.Status == JoinVerificationVerified {
@@ -197,50 +183,18 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 			}
 			membership := selectProfileMembership(p, idx.OwnedSummaries(p), idx.Registrations, in.TargetNamespaceAllowed)
 
-			if wantKind[JoinMembershipActive] {
-				for _, m := range membership.Active {
-					if !isValidClusterTarget(m.Ref) || !targetMatchesFilter(normalizeTargetKey(m.Key)) {
-						continue
-					}
-					addRelation(JoinRelation{
-						TargetKey:       TargetAPIKey(m.Ref),
-						RegistrationUID: m.Registration.UID,
-						ProfileUID:      profileUID,
-						ProfileRef:      profileRef,
-						Membership:      JoinMembershipActive,
-						Verification:    relationVerificationFor(m.Ref, m.Registration, p),
-					})
+			for _, m := range membership.Active {
+				if !isValidClusterTarget(m.Ref) || !targetMatchesFilter(normalizeTargetKey(m.Key)) {
+					continue
 				}
-			}
-			if wantKind[JoinMembershipRemovalPreview] {
-				for _, rp := range membership.RemovalPreviews {
-					if !isValidClusterTarget(rp.Ref) || !targetMatchesFilter(normalizeTargetKey(rp.Key)) {
-						continue
-					}
-					addRelation(JoinRelation{
-						TargetKey:       TargetAPIKey(rp.Ref),
-						RegistrationUID: rp.Registration.UID,
-						ProfileUID:      profileUID,
-						ProfileRef:      profileRef,
-						Membership:      JoinMembershipRemovalPreview,
-						Verification:    relationVerificationFor(rp.Ref, rp.Registration, p),
-					})
-				}
-			}
-			if wantKind[JoinMembershipCleanup] {
-				for _, cm := range membership.Cleanup {
-					if !isValidClusterTarget(cm.Ref) || !targetMatchesFilter(normalizeTargetKey(cm.Key)) {
-						continue
-					}
-					addRelation(JoinRelation{
-						TargetKey:       TargetAPIKey(cm.Ref),
-						RegistrationUID: cm.Registration.UID,
-						ProfileUID:      profileUID,
-						ProfileRef:      profileRef,
-						Membership:      JoinMembershipCleanup,
-						Verification:    relationVerificationFor(cm.Ref, cm.Registration, p),
-					})
-				}
+				addRelation(JoinRelation{
+					TargetKey:       TargetAPIKey(m.Ref),
+					RegistrationUID: m.Registration.UID,
+					ProfileUID:      profileUID,
+					ProfileRef:      profileRef,
+					Membership:      JoinMembershipActive,
+					Verification:    relationVerificationFor(m.Ref, m.Registration, p),
+				})
 			}
 		}
 	}
@@ -357,7 +311,6 @@ func compareJoinRelation(a, b JoinRelation) int {
 		cmp.Compare(a.TargetKey, b.TargetKey),
 		cmp.Compare(a.RegistrationUID, b.RegistrationUID),
 		cmp.Compare(a.ProfileUID, b.ProfileUID),
-		cmp.Compare(a.Membership, b.Membership),
 		cmp.Compare(a.ProfileRef.Kind, b.ProfileRef.Kind),
 		cmp.Compare(a.ProfileRef.Namespace, b.ProfileRef.Namespace),
 		cmp.Compare(a.ProfileRef.Name, b.ProfileRef.Name),

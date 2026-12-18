@@ -234,7 +234,6 @@ describe('Sveltos explanation invalidation', () => {
       const keys = invalidateQueries.mock.calls.map(([arg]) => arg.queryKey)
       expect(keys).toEqual([
         ['sveltos', 'profile-explain'],
-        ['sveltos', 'cluster-non-targeting'],
       ])
     }
   })

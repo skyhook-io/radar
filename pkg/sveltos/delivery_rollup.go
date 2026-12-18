@@ -67,11 +67,10 @@ const (
 type DeliveryWarning string
 
 const (
-	WarningWouldConflict     DeliveryWarning = "would_conflict"
-	WarningRolloutHalted     DeliveryWarning = "rollout_halted"
-	WarningDriftActive       DeliveryWarning = "drift_active"
-	WarningCleanupActive     DeliveryWarning = "cleanup_active"
-	WarningPausedWithPending DeliveryWarning = "paused_with_pending"
+	WarningWouldConflict DeliveryWarning = "would_conflict"
+	WarningRolloutHalted DeliveryWarning = "rollout_halted"
+	WarningDriftActive   DeliveryWarning = "drift_active"
+	WarningCleanupActive DeliveryWarning = "cleanup_active"
 )
 
 // HealthEligibility classifies whether a target delivery is eligible for spoke workload health grading.
@@ -517,7 +516,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 	counts.Cleanup = len(p.cleanup)
 
 	var driftTargets int
-	var hasBlocked, hasConflict, hasFailed, hasNotStarted, pausedWithPending bool
+	var hasBlocked, hasConflict, hasFailed, hasNotStarted bool
 	var lastApplied string
 	var worstState TargetState
 	var worstRank = len(StateOrder) + 2
@@ -570,9 +569,6 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if td.Detail.HasDrift && !td.Detail.DriftReconciled {
 			driftTargets++
 		}
-		if (p.profilePaused || td.Detail.SummaryPaused) && len(td.Detail.PendingFeatures) > 0 {
-			pausedWithPending = true
-		}
 		if td.Detail.Historical || td.Detail.StaleRegistration || td.RegistrationUnverified {
 			p.partial = true
 		}
@@ -611,9 +607,6 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 	}
 	if counts.Cleanup > 0 {
 		warnings = append(warnings, WarningCleanupActive)
-	}
-	if pausedWithPending {
-		warnings = append(warnings, WarningPausedWithPending)
 	}
 
 	complete := !p.partial && counts.Unread == 0

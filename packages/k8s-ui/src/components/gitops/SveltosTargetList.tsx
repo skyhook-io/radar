@@ -62,11 +62,6 @@ export interface SveltosTargetListProps {
   cleanupTruncated?: boolean
   removalPreviews?: SveltosTargetDetail[]
   removalPreviewsTotal?: number
-  removalPreviewsTruncated?: boolean
-  removalPreviewsHasMore?: boolean
-  onLoadMoreRemovalPreviews?: () => void
-  loadingMoreRemovalPreviews?: boolean
-  removalPreviewsLoadMoreError?: string
   selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
@@ -116,11 +111,6 @@ export function SveltosTargetList({
   cleanupTruncated = false,
   removalPreviews = [],
   removalPreviewsTotal,
-  removalPreviewsTruncated = false,
-  removalPreviewsHasMore = false,
-  onLoadMoreRemovalPreviews,
-  loadingMoreRemovalPreviews = false,
-  removalPreviewsLoadMoreError,
   selectedTarget,
   targetsNotEvaluated = false,
   rolloutHaltedBy,
@@ -511,7 +501,7 @@ export function SveltosTargetList({
               : 'Load more'}
         </button>
       )}
-      {(effectiveRemovalPreviews.length > 0 || removalPreviewsTruncated || removalPreviewsHasMore) && (
+      {(effectiveRemovalPreviewsTotal > 0 || effectiveRemovalPreviews.length > 0) && (
         <section className="space-y-2">
           <button
             type="button"
@@ -576,38 +566,9 @@ export function SveltosTargetList({
                   })}
                 </ul>
               )}
-              {removalPreviewsLoadMoreError && (
-                <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-red-500">
-                  <span>Could not load more removal previews: {removalPreviewsLoadMoreError}</span>
-                  {onLoadMoreRemovalPreviews && (
-                    <button
-                      type="button"
-                      disabled={loadingMoreRemovalPreviews}
-                      onClick={() => onLoadMoreRemovalPreviews()}
-                      className="font-medium text-accent-text hover:underline disabled:opacity-60"
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
-              )}
-              {removalPreviewsHasMore && onLoadMoreRemovalPreviews && !removalPreviewsLoadMoreError && (
-                <button
-                  type="button"
-                  disabled={loadingMoreRemovalPreviews}
-                  onClick={() => onLoadMoreRemovalPreviews()}
-                  className="text-xs text-accent-text hover:underline disabled:opacity-60"
-                >
-                  {loadingMoreRemovalPreviews
-                    ? 'Loading more…'
-                    : removalRemaining > 0
-                      ? `Show ${Math.min(limit, removalRemaining)} more${removalRemaining > limit ? ` of ${removalRemaining}` : ''}`
-                      : 'Load more'}
-                </button>
-              )}
             </div>
           </Collapse>
-          {removalPreviewsTruncated && !(removalPreviewsHasMore && onLoadMoreRemovalPreviews) && (
+          {removalRemaining > 0 && (
             <p className="text-xs text-theme-text-tertiary">
               List shortened (showing {effectiveRemovalPreviews.length} of {effectiveRemovalPreviewsTotal} removal previews).
             </p>

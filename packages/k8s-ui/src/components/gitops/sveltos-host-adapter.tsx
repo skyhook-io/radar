@@ -7,7 +7,6 @@ import type {
   SveltosAppliedResource,
   SveltosClusterDetail,
   SveltosRef,
-  SveltosClusterProfileRow,
   SveltosPlanGroup,
   SveltosProfileDetail,
   SveltosTargetDetail,
@@ -62,22 +61,6 @@ export interface SveltosHostTargetingExplainState {
   error?: string
   support?: 'unknown' | 'supported' | 'unsupported'
   unsupportedNote?: ReactNode
-}
-
-export interface SveltosHostNonTargetingState {
-  items: readonly SveltosClusterProfileRow[]
-  total: number
-  loaded?: boolean
-  limit?: number
-  nextOffset?: number
-  hasMore?: boolean
-  loading?: boolean
-  loadingMore?: boolean
-  onLoadMore?: () => void
-  error?: string
-  support?: 'unknown' | 'supported' | 'unsupported'
-  unsupportedNote?: ReactNode
-  setGaps?: readonly string[]
 }
 
 export interface SveltosHostTargetEvidenceState {
@@ -172,8 +155,6 @@ export interface SveltosClusterDetailHost extends SveltosDetailHost {
   onOpenWorkloadHealth?: (href: string, event: ReactMouseEvent<HTMLAnchorElement>) => void
   /** Hook loading ClusterConfiguration applied inventory when the Applied tab is active. */
   useClusterApplied: (enabled: boolean) => SveltosHostClusterAppliedState
-  /** Hook loading profiles that do not target this cluster when the inverse panel is opened. */
-  useClusterNonTargeting: (query: string, enabled: boolean) => SveltosHostNonTargetingState
 }
 
 export function isPlainLeftClick(event: ReactMouseEvent<HTMLAnchorElement | HTMLButtonElement>): boolean {

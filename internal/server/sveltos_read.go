@@ -1226,10 +1226,6 @@ func profileHasSetRefs(profile *unstructured.Unstructured) bool {
 	return len(refs) > 0
 }
 
-func profilesHaveSetRefs(profiles []*unstructured.Unstructured) bool {
-	return slices.ContainsFunc(profiles, profileHasSetRefs)
-}
-
 func sveltosExplainRegistrationNamespaces(profile *unstructured.Unstructured, targets []sveltos.TargetKey, targetAllowed func(string) bool) (sveltosNS, capiNS []string, needSameScope bool) {
 	if profile == nil || len(targets) == 0 {
 		return nil, nil, false
