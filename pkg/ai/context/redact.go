@@ -24,7 +24,8 @@ type secretPattern struct {
 	// (path, pattern), none an Airtable token, and re is slow to say so.
 	bare *regexp.Regexp
 	// keyValue marks keyValueSecretPattern: a value that names where the
-	// credential comes from (an env var name, a file path) stays.
+	// credential comes from (an env var name, a file path) stays, unless
+	// another pattern finds a secret in it.
 	keyValue bool
 	// value, when set, must match the whole value or the match is left
 	// as it is.
@@ -85,11 +86,11 @@ var highConfidenceSecretPatterns = append([]secretPattern{
 	newSecretPattern(tokenStart+`(npm_[A-Za-z0-9]{36})`, "npm_"),                                   // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
 	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"), // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+([A-Za-z0-9\-._~+/]*(?-i:\[REDACTED\])(?:(?-i:\[REDACTED\])|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                                           // Slack tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                                // Slack app-level tokens
-	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                               // Slack incoming webhooks
-	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                                      // Stripe secret/restricted keys
+	newFoldSecretPattern(`(?i)bearer\s+([A-Za-z0-9\-._~+/]*\[REDACTED\](?:\[REDACTED\]|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                               // Slack tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                    // Slack app-level tokens
+	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                   // Slack incoming webhooks
+	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                          // Stripe secret/restricted keys
 	newSecretPattern(tokenStart+`(rk_(?:live|test)_[A-Za-z0-9]{16,})`, "rk_live_", "rk_test_"),
 	newSecretPattern(tokenStartAfterBackslash+`(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                          // Stripe webhook secrets
 	newSecretPattern(tokenStartAfterBackslash+`(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),         // JWTs
@@ -115,7 +116,7 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // (glrt-runner-manager-production.default.svc.cluster.local); a random
 // 20-character token is that by about 1 in 170,000, a longer one less.
 var gitlabTokenPattern = func() secretPattern {
-	p := newSecretPattern(tokenStartAfterBackslash+`(gl(?:pat|dt|rt|ptt|cbt|ft|ffct|imt|soat|oas|agent)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`,
+	p := newSecretPattern(tokenStartAfterBackslash+`(gl(?:(?:pat|dt|rt|ptt|cbt|ft|ffct|imt|soat)-[A-Za-z0-9_-]{20,}|agent-[A-Za-z0-9_-]{50,}|oas-[A-Za-z0-9_-]{64,})(?:\.[A-Za-z0-9_-]+)*)`,
 		"glpat-", "gldt-", "glrt-", "glptt-", "glcbt-", "glft-", "glffct-", "glimt-", "glsoat-", "gloas-", "glagent-")
 	p.allow = []*regexp.Regexp{regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+){2,}(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$`)}
 	return p
@@ -145,15 +146,15 @@ var azureAccountKeyPattern = secretPattern{
 // a terminal escape, so a JSON string, a query string, the fields of a
 // delimited line, a Markdown code span or a log color around it survives.
 // It cannot start with '$', '{' or '[' (a variable reference, a JSON array
-// or map), except in text that arrives with the start of a value masked
-// (api_key=[REDACTED]_rest): the rest goes too. Go's JSON encoding writes &
+// or map), except in text that arrives with part of a value masked
+// (api_key=v1.[REDACTED]_rest): the rest goes too. Go's JSON encoding writes &
 // as \u0026 and a line break as \n, so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
 		`(?:^|[^\w\\]|\w\b|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-\\]|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:--?)?token=` +
 		`|(?:[?&]|(?-i:\\u0026))(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)((?-i:\[REDACTED\])[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`)([^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]*(?-i:\[REDACTED\])(?:(?-i:\[REDACTED\])|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<])*|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	// Every name ends in one of these.
 	foldLiterals: []string{"key=", "secret=", "token=", "sig=", "signature="},
 	keyValue:     true,
@@ -309,6 +310,8 @@ func secretSpans(text string, patterns []secretPattern, skipAbsent bool) []span 
 	}
 
 	var spans []span
+	// Values of key=value credentials that read as a path or a name.
+	var names []span
 	if present(0) {
 		for _, l := range findAllSubmatches(credentialURLPattern.re, text) {
 			scheme, host := strings.ToLower(text[l[2]:l[3]]), text[l[6]:l[7]]
@@ -333,9 +336,28 @@ func secretSpans(text string, patterns []secretPattern, skipAbsent bool) []span 
 			continue
 		}
 		for _, l := range findAllSubmatches(p.re, text) {
-			if s, ok := p.secret(text, l); ok {
+			s, ok := p.secret(text, l)
+			switch {
+			case !ok:
+			case p.keyValue && isSourceName(text[s.start:s.end]):
+				names = append(names, s)
+			default:
 				spans = append(spans, s)
 			}
+		}
+	}
+	if len(names) == 0 || len(spans) == 0 {
+		return spans
+	}
+	// One with a secret in it is no path (access_token=ab12/sk-…).
+	starts := make([]int, len(spans))
+	for i, s := range spans {
+		starts[i] = s.start
+	}
+	slices.Sort(starts)
+	for _, n := range names {
+		if i, _ := slices.BinarySearch(starts, n.start); i < len(starts) && starts[i] < n.end {
+			spans = append(spans, n)
 		}
 	}
 	return spans
@@ -368,7 +390,7 @@ func (p *secretPattern) secret(text string, loc []int) (span, bool) {
 			v = trimClosingPunctuation(v)
 		}
 		// Punctuation alone (api_key=????????) is no value.
-		if v == "" || isSourceName(v) || isTemplate(v) || statusWords[strings.ToLower(v)] {
+		if v == "" || isTemplate(v) || statusWords[strings.ToLower(v)] {
 			return s, false
 		}
 	}
@@ -645,8 +667,8 @@ func base64Runs(text string) [][]int {
 // inside a keep span, nor digests. A run that reaches across the start of a
 // keyed span of found holds the key's name or URL too
 // (hooks.slack.com/services/…), so it is cut there and each part must be
-// long enough on its own. So is one that starts inside a JSON escape (the n
-// of \n), whose '\' would be left without it.
+// long enough on its own. One that starts inside a JSON escape (the n of
+// \n) leaves it, as its '\' stays.
 func base64Spans(text string, found []span, keep [][]int) []span {
 	runs := base64Runs(text)
 	if len(runs) == 0 {
@@ -677,18 +699,18 @@ func base64Spans(text string, found []span, keep [][]int) []span {
 		if preserve {
 			continue
 		}
-		start := run[0] + jsonEscapeLen(text, run[0])
+		start, escaped := run[0], jsonEscapeLen(text, run[0])
 		for len(keyed) > 0 && keyed[0] < run[1] {
 			if keyed[0] > start {
 				if keyed[0]-start >= minBase64SecretLen {
-					spans = append(spans, span{start: start, end: keyed[0]})
+					spans = append(spans, span{start: start + escaped, end: keyed[0]})
 				}
-				start = keyed[0]
+				start, escaped = keyed[0], 0
 			}
 			keyed = keyed[1:]
 		}
 		if run[1]-start >= minBase64SecretLen {
-			spans = append(spans, span{start: start, end: run[1]})
+			spans = append(spans, span{start: start + escaped, end: run[1]})
 		}
 	}
 	return spans

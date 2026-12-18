@@ -150,10 +150,18 @@ func TestOverlappingSecretsMerge(t *testing.T) {
 		"eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiJ1c2VyIn0.EAAA" + testAlnum(60): "[REDACTED]",
 		// A private key cut short, its line breaks stripped.
 		"PRIVATE_KEY=-----BEGIN PRIVATE KEY-----" + "MIIEvQIBADANBgkqhkiG9w0B next": "PRIVATE_KEY=[REDACTED] next",
+		// A value that reads as a path, but for the token in it.
+		"GET /v1?access_token=abcd1234efgh/sk-" + testHex(32) + " HTTP/1.1":            "GET /v1?access_token=[REDACTED] HTTP/1.1",
+		"api_key=v1/" + shopify + "/secret_tail":                                       "api_key=[REDACTED]",
+		"access_token=abcd1234efgh/sk-" + testHex(32) + " and sk-ant-" + testAlnum(24): "access_token=[REDACTED] and [REDACTED]",
+		// A path stays, with a secret elsewhere on the line.
+		"--from-file=private_key=/etc/tls/tls.key --token=abcd1234efgh": "--from-file=private_key=/etc/tls/tls.key --token=[REDACTED]",
 		// Text that arrives partly masked, as the Helm tools pass it.
-		"Authorization: Bearer [REDACTED].Q7neR3pL8xB2":         "Authorization: Bearer [REDACTED]",
-		"Authorization: Bearer v1.[REDACTED].Q7neR3pL8xB2":      "Authorization: Bearer [REDACTED]",
-		"GET /v1/orders?access_token=[REDACTED].Q7neR3pL8xB2 1": "GET /v1/orders?access_token=[REDACTED] 1",
+		"Authorization: Bearer v1.[redacted].Q7neR3pL8xB2":       "Authorization: Bearer [REDACTED]",
+		"GET /login?access_token=v1.[REDACTED].Q7neR3pL8xB2&n=1": "GET /login?access_token=[REDACTED]&n=1",
+		"Authorization: Bearer [REDACTED].Q7neR3pL8xB2":          "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer v1.[REDACTED].Q7neR3pL8xB2":       "Authorization: Bearer [REDACTED]",
+		"GET /v1/orders?access_token=[REDACTED].Q7neR3pL8xB2 1":  "GET /v1/orders?access_token=[REDACTED] 1",
 		// Separate secrets keep what is between them.
 		shopify + " " + shopify: "[REDACTED] [REDACTED]",
 	} {
@@ -181,7 +189,8 @@ func TestOverlappingSecretsMerge(t *testing.T) {
 		`{"msg":"failed\t` + testAlnum(60) + `"}`:                                                        `{"msg":"failed\t[REDACTED]"}`,
 		`{"msg":"a\u0026` + testAlnum(60) + `"}`:                                                         `{"msg":"a\u0026[REDACTED]"}`,
 		`{"msg":"C:\\` + "n" + testAlnum(60) + `"}`:                                                      `{"msg":"C:\\[REDACTED]"}`,
-		`{"msg":"failed\n` + testAlnum(49) + `"}`:                                                        `{"msg":"failed\n` + testAlnum(49) + `"}`,
+		`{"msg":"X-API-Key\u003d` + testHex(48) + `"}`:                                                   `{"msg":"X-API-Key\u003d[REDACTED]"}`,
+		`{"msg":"failed\n` + testAlnum(48) + `"}`:                                                        `{"msg":"failed\n` + testAlnum(48) + `"}`,
 		"password=" + testAlnum(60):                                                                      "password=[REDACTED]",
 	} {
 		if got := RedactSecrets(in); got != want {
@@ -257,6 +266,7 @@ func TestProviderTokenBoundaries(t *testing.T) {
 		"refresh xoxe-1-" + "1234567890ab-1234567890ab-" + hex(90) + " ok":     "refresh [REDACTED] ok",
 		// A digest in upper case.
 		"app@sha256:EAAA" + strings.Repeat("0123456789ABCDEF", 4)[:60]: "app@sha256:EAAA" + strings.Repeat("0123456789ABCDEF", 4)[:60],
+		`FailedMount: secret "glagent-` + hex(32) + `" not found`:      `FailedMount: secret "glagent-` + hex(32) + `" not found`,
 		// A service called hvs, in a namespace with a long name.
 		"lookup hvs.production-observability.svc.cluster.local: no such host": "lookup hvs.production-observability.svc.cluster.local: no such host",
 		// A CamelCase name after hf_ is a code identifier.
