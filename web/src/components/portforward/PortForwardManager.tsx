@@ -362,12 +362,10 @@ export function PortForwardIndicator() {
             : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
         )}
       >
-        {/* The icon itself pulses when running (replaces the separate dot overlay).
-            Slightly larger than standard pill icons for visual weight as a status indicator. */}
+        {/* Slightly larger than standard pill icons for visual weight as a status indicator. */}
         <Plug className={clsx(
           'w-5 h-5',
-          hasErrors ? 'text-red-400' : 'text-green-400',
-          !isPanelOpen && !hasErrors && 'animate-pulse'
+          hasErrors ? 'text-red-400' : 'text-green-400'
         )} />
         <span className="font-mono tabular-nums">{count}</span>
         {!isPanelOpen && hasErrors && (
