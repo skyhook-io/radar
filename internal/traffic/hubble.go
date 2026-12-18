@@ -418,7 +418,7 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 
 	if h.grpcConn != nil && h.currentContext == contextName {
 		if !h.viaPortForward || h.forward.Alive() {
-			valid := h.testConnection(ctx)
+			valid := h.testConnection(ctx) == nil
 			if err := ctx.Err(); err != nil {
 				return &portforward.ConnectionInfo{Error: err.Error(), ContextName: contextName}, nil
 			}
@@ -708,7 +708,7 @@ func composeConnectError(directAddr string, directErr, pfErr error) string {
 	}
 	msg := fmt.Sprintf("direct connection to %s (%s) failed (%v); port-forward fallback failed: %v", hubbleRelayService, directAddr, directErr, pfErr)
 	if isForbiddenPortForward(pfErr) {
-		msg += " — grant Radar port-forward permission (Helm: rbac.portForward=true)"
+		msg += " — grant Radar port-forward permission (Helm: rbac.portForward=true, which the chart withholds in user-token mode)"
 		if errors.Is(directErr, errDirectUnreachable) {
 			msg += ", or allow network traffic from Radar's namespace to hubble-relay so the direct connection works"
 		}
@@ -755,6 +755,14 @@ func forwardMatches(pf *portforward.ConnectionInfo, namespace, serviceName, cont
 		pf.Namespace == namespace && pf.ServiceName == serviceName && pf.ContextName == contextName
 }
 
+// dialRelay opens a gRPC client for a flow relay. gRPC's DNS resolver otherwise
+// asks DNS for a service-config TXT record before it connects, even for
+// "localhost"; a resolver that never answers (VPN, split DNS) then stalls the
+// connection past the health check while the tunnel itself is fine.
+func dialRelay(addr string, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+	return grpc.NewClient(addr, grpc.WithTransportCredentials(creds), grpc.WithDisableServiceConfig())
+}
+
 // connectGRPCLocked runs the plaintext/TLS/SAN-discovery connection sequence
 // against grpcAddr and commits the connection state on success. Caller must
 // hold h.mu.
@@ -763,56 +771,45 @@ func (h *HubbleSource) connectGRPCLocked(ctx context.Context, grpcAddr string) e
 	// This avoids unnecessary latency from failed connection attempts
 	tryTLSFirst := h.servicePort == 443 && h.tlsConfig != nil
 
-	var conn *grpc.ClientConn
-	var lastErr error
+	// Each failed attempt adds its own reason, so a plaintext failure isn't
+	// replaced by the TLS fallback's.
+	var failures []string
 
-	// Define connection attempt functions
-	tryPlaintext := func() bool {
-		log.Printf("[hubble] Connecting to gRPC at %s (plaintext)", grpcAddr)
-		var err error
-		conn, err = grpc.NewClient(grpcAddr,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-		)
+	// open connects with creds and keeps the connection only if Relay answers.
+	open := func(creds credentials.TransportCredentials) error {
+		conn, err := dialRelay(grpcAddr, creds)
 		if err != nil {
-			lastErr = err
-			return false
+			return err
 		}
 		h.grpcConn = conn
 		h.observerClient = observerpb.NewObserverClient(conn)
 		h.isConnected = true
-		if h.testConnection(ctx) {
-			log.Printf("[hubble] Connected to Hubble Relay at %s (plaintext)", grpcAddr)
-			return true
+		if err := h.testConnection(ctx); err != nil {
+			h.closeConnectionLocked()
+			return err
 		}
-		lastErr = fmt.Errorf("plaintext gRPC connection test failed")
-		h.closeConnectionLocked()
-		return false
+		return nil
 	}
 
-	tryTLSWith := func(serverName string) bool {
-		if h.tlsConfig == nil {
+	tryPlaintext := func() bool {
+		log.Printf("[hubble] Connecting to gRPC at %s (plaintext)", grpcAddr)
+		if err := open(insecure.NewCredentials()); err != nil {
+			failures = append(failures, fmt.Sprintf("plaintext gRPC: %v", err))
 			return false
 		}
+		log.Printf("[hubble] Connected to Hubble Relay at %s (plaintext)", grpcAddr)
+		return true
+	}
+
+	tryTLSWith := func(serverName string) error {
 		cfg := h.tlsConfig.Clone()
 		cfg.ServerName = serverName
 		log.Printf("[hubble] Connecting to gRPC at %s (TLS, ServerName: %s)", grpcAddr, serverName)
-		var err error
-		conn, err = grpc.NewClient(grpcAddr,
-			grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
-		)
-		if err != nil {
-			lastErr = fmt.Errorf("TLS connection failed: %w", err)
-			return false
+		if err := open(credentials.NewTLS(cfg)); err != nil {
+			return err
 		}
-		h.grpcConn = conn
-		h.observerClient = observerpb.NewObserverClient(conn)
-		h.isConnected = true
-		if h.testConnection(ctx) {
-			log.Printf("[hubble] Connected to Hubble Relay at %s (TLS)", grpcAddr)
-			return true
-		}
-		h.closeConnectionLocked()
-		return false
+		log.Printf("[hubble] Connected to Hubble Relay at %s (TLS)", grpcAddr)
+		return nil
 	}
 
 	tryTLS := func() bool {
@@ -820,7 +817,8 @@ func (h *HubbleSource) connectGRPCLocked(ctx context.Context, grpcAddr string) e
 			return false
 		}
 
-		if tryTLSWith(h.tlsConfig.ServerName) {
+		tlsErr := tryTLSWith(h.tlsConfig.ServerName)
+		if tlsErr == nil {
 			return true
 		}
 
@@ -829,21 +827,20 @@ func (h *HubbleSource) connectGRPCLocked(ctx context.Context, grpcAddr string) e
 		discoveredName, err := h.discoverTLSServerName(ctx, grpcAddr)
 		if err != nil {
 			log.Printf("[hubble] Could not discover server name: %v", err)
-			lastErr = fmt.Errorf("TLS gRPC connection test failed")
-			return false
 		}
-		if discoveredName == h.tlsConfig.ServerName {
-			lastErr = fmt.Errorf("TLS gRPC connection test failed")
+		if err != nil || discoveredName == h.tlsConfig.ServerName {
+			failures = append(failures, fmt.Sprintf("TLS gRPC: %v", tlsErr))
 			return false
 		}
 
 		log.Printf("[hubble] Retrying TLS with discovered ServerName: %s (was: %s)", discoveredName, h.tlsConfig.ServerName)
 
-		if tryTLSWith(discoveredName) {
+		retryErr := tryTLSWith(discoveredName)
+		if retryErr == nil {
 			return true
 		}
 
-		lastErr = fmt.Errorf("TLS gRPC connection test failed (tried default and discovered ServerName %s)", discoveredName)
+		failures = append(failures, fmt.Sprintf("TLS gRPC: %v; TLS gRPC with discovered ServerName %s: %v", tlsErr, discoveredName, retryErr))
 		return false
 	}
 
@@ -859,10 +856,10 @@ func (h *HubbleSource) connectGRPCLocked(ctx context.Context, grpcAddr string) e
 		h.connectedAddr = grpcAddr
 		return nil
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("connection failed")
+	if len(failures) == 0 {
+		return fmt.Errorf("connection failed")
 	}
-	return lastErr
+	return errors.New(strings.Join(failures, "; "))
 }
 
 var hubbleStatusTimeout = 3 * time.Second
@@ -871,16 +868,16 @@ var hubbleStatusTimeout = 3 * time.Second
 // under (Cilium's v1.ObserverServiceName).
 const hubbleObserverHealthService = "hubble.server.Observer"
 
-// testConnection reports whether a Hubble Relay answers on the connection. It
+// testConnection returns nil when a Hubble Relay answers on the connection. It
 // asks Relay's gRPC health service first: Relay answers that from the peer
 // state it already holds. ServerStatus, the fallback for a Relay without the
 // health service, asks every node Relay reads from, so a single node that is
 // down holds the answer past the timeout while Relay still serves flows from
 // all the others. NOT_SERVING is still an answer from Relay: the connection is
 // right, and the flow fetch says what is missing.
-func (h *HubbleSource) testConnection(ctx context.Context) bool {
+func (h *HubbleSource) testConnection(ctx context.Context) error {
 	if h.observerClient == nil || h.grpcConn == nil {
-		return false
+		return errors.New("no connection")
 	}
 
 	testCtx, cancel := context.WithTimeout(ctx, hubbleStatusTimeout)
@@ -893,18 +890,17 @@ func (h *HubbleSource) testConnection(ctx context.Context) bool {
 		if health.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 			log.Printf("[hubble] Relay health is %s", health.GetStatus())
 		}
-		return true
+		return nil
 	case status.Code(err) != codes.Unimplemented && status.Code(err) != codes.NotFound:
 		log.Printf("[hubble] Connection test failed: %v", err)
-		return false
+		return err
 	}
 
 	_, err = h.observerClient.ServerStatus(testCtx, &observerpb.ServerStatusRequest{})
 	if err != nil {
 		log.Printf("[hubble] Connection test failed: %v", err)
-		return false
 	}
-	return true
+	return err
 }
 
 // closeConnectionLocked closes the gRPC connection (caller must hold lock)

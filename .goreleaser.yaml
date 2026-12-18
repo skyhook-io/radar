@@ -149,6 +149,11 @@ release:
     ### CLI
 
     Then run: `kubectl radar`
+  footer: |
+
+    ---
+
+    Questions, feedback, or just want to talk Kubernetes? Come say hi in [Slack](https://radarhq.io/slack).
 
 # Homebrew formula (publishes to skyhook-io/homebrew-tap)
 brews:

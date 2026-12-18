@@ -171,9 +171,13 @@ type ViewScopeRequest struct {
 type ViewScope struct {
 	State    ViewScopeState
 	Withheld bool
-	Labels   map[string]string
-	Filters  map[string]string
-	Note     string
+	// ProbeFailed reports that the scope check could not complete (a store
+	// error, timeout, or superseded connection) rather than a proven scope
+	// refusal or missing kube-state-metrics cluster label.
+	ProbeFailed bool
+	Labels      map[string]string
+	Filters     map[string]string
+	Note        string
 }
 
 // ClusterScope is a view scope as responses carry it.
@@ -198,7 +202,7 @@ func (s ViewScope) clone() ViewScope {
 }
 
 func unknownViewScope() ViewScope {
-	return ViewScope{State: ViewScopeUnknown, Withheld: true, Note: viewScopeUnknownNote}
+	return ViewScope{State: ViewScopeUnknown, Withheld: true, ProbeFailed: true, Note: viewScopeUnknownNote}
 }
 
 type viewScopeEntry struct {
@@ -361,6 +365,12 @@ func promSeconds(d time.Duration) string {
 // or the request is invalid); the scope is then the unknown one. Every other
 // failure is the unknown state.
 func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache) (ViewScope, error) {
+	return c.resolveViewScope(ctx, req, cache, false)
+}
+
+// A measurement with explicit historic endpoints must key a scope decision to
+// the exact sample time, even if that endpoint happens to be near now.
+func (c *Client) resolveViewScope(ctx context.Context, req ViewScopeRequest, cache *k8s.ResourceCache, exactTime bool) (ViewScope, error) {
 	if c == nil {
 		return unknownViewScope(), errors.New("Prometheus client not initialized")
 	}
@@ -382,7 +392,7 @@ func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 	}
 	now := time.Now()
 	at, live := req.At, false
-	if at.IsZero() || (at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
+	if at.IsZero() || (!exactTime && at.Sub(now) < viewScopeLiveSlack && now.Sub(at) < viewScopeLiveSlack) {
 		live = true
 		if at.IsZero() {
 			at = now
@@ -403,6 +413,7 @@ func (c *Client) ResolveViewScope(ctx context.Context, req ViewScopeRequest, cac
 			if flightCtx.Err() == nil {
 				errorlog.Record("prometheus", "warning", "cluster scope check for %s failed: %v", req.View, err)
 			}
+			scope.ProbeFailed = true
 			return scope, nil
 		}
 		if !c.viewScopeConnectionCurrent(generation, epoch) {

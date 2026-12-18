@@ -1,8 +1,7 @@
 // FluxCD CRD utility functions — extracted from resource-utils.ts
 
-import type { StatusBadge } from './resource-utils'
-import { healthColors } from './resource-utils'
-import { isApiGroup } from './resource-utils-cnpg'
+import type { StatusBadge } from './resource-primitives'
+import { healthColors, isApiGroup } from './resource-primitives'
 import type { FluxCondition } from '../../types/gitops'
 import { getFluxDeployedRelease, getFluxHelmChartVersion } from '../../utils/flux-history'
 
@@ -81,6 +80,11 @@ export function getFluxHelmReleaseStatus(hr: any): StatusBadge {
       return { text: 'Remediating', color: healthColors.degraded, level: 'degraded' }
     }
     return { text: 'Failed', color: healthColors.unhealthy, level: 'unhealthy' }
+  }
+  // Ready=Unknown is an install or upgrade in flight; Released still describes
+  // the previous revision then, so it only stands in when Ready is absent.
+  if (readyCondition?.status === 'Unknown') {
+    return { text: readyCondition.reason || 'Reconciling', color: healthColors.unknown, level: 'unknown' }
   }
   if (releasedCondition?.status === 'True') {
     return { text: 'Released', color: healthColors.healthy, level: 'healthy' }

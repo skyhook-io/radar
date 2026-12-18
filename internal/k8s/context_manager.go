@@ -242,6 +242,7 @@ var ErrReconnectSuperseded = errors.New("reconnect superseded by a newer operati
 var ErrRetryAfterStop = errors.New("the cluster switch was stopped, so there is no connection to retry")
 
 func PerformContextSwitch(newContext string) error {
+	resetAutomaticRetries()
 	return performContextSwitch(newContext, 0, false, nil)
 }
 
@@ -315,6 +316,11 @@ func credentialPluginStuck(ctx context.Context, prepared *preparedContext, probe
 	return getRuntimeAuthEndpointProbe()(endpointCtx, prepared.config) == nil
 }
 
+// CurrentCredentialPluginStuck applies the same rule to the active context.
+func CurrentCredentialPluginStuck(ctx context.Context, probeErr error) bool {
+	return credentialPluginStuck(ctx, &preparedContext{usesExec: UsesExecAuth(), config: GetConfig()}, probeErr)
+}
+
 // checkedSwitch carries a context that was prepared and found reachable
 // before the switch took contextOpMu.
 type checkedSwitch struct {
@@ -335,6 +341,7 @@ func PerformCheckedContextSwitch(ctx context.Context, newContext string) error {
 }
 
 func performCheckedContextSwitch(ctx context.Context, newContext string, tracker *ContextSwitchTracker) error {
+	resetAutomaticRetries()
 	checked := &checkedSwitch{ctx: ctx, tracker: tracker}
 	if !shouldCheckBeforeSwitch(newContext) {
 		return performContextSwitch(newContext, 0, false, checked)
@@ -389,6 +396,8 @@ func RetryLocalConnection(ctx context.Context) error {
 }
 
 func retryCurrentConnection(retry *checkedSwitch) error {
+	// A user's Retry gives automatic reconnects a fresh budget.
+	resetAutomaticRetries()
 	if err := contextOperationsBlockedErr(); err != nil {
 		return fmt.Errorf("%w: %w", ErrContextSwitchPreflight, err)
 	}

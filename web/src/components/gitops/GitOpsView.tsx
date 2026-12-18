@@ -1,6 +1,7 @@
 import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
 import { hasHealthSettingsHint } from '@skyhook-io/k8s-ui/components/gitops/GitOpsHealthSourceNotice'
@@ -101,6 +102,7 @@ import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
 
 const GITOPS_HEALTH_DOCS_URL = 'https://radarhq.io/docs/features/gitops#per-resource-health'
 import type { GitOpsHistoryItem } from '@skyhook-io/k8s-ui'
+import { RolloutPromoteHost } from '../rollouts/RolloutPromoteHost'
 
 
 type ArgoSyncDialogTarget =
@@ -146,7 +148,7 @@ export function GitOpsView({ namespaces, onOpenResource, onClearNamespaces, onOp
 }
 
 function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string[]; onClearNamespaces?: () => void }) {
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
@@ -385,7 +387,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
-          navigate({ pathname: gitOpsDetailPath(row.kindName, ns, row.name), search: params.toString() })
+          navigate(`${gitOpsDetailPath(row.kindName, ns, row.name)}?${params}`)
         }}
         renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
@@ -433,7 +435,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 
 function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
-  const navigate = useNavigate()
+  const navigate = useWorkspaceNavigate()
   const { connection } = useConnection()
   const { showError, showSuccess, showToast } = useToast()
   const parts = location.pathname.split('/').filter(Boolean)
@@ -648,7 +650,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       if (fromKind && name) {
         params.set('from', `${fromKind}|${namespace || ''}|${name}`)
       }
-      navigate({ pathname: gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name), search: params.toString() })
+      navigate(`${gitOpsDetailPath(detailKind, ref.namespace || '_', ref.name)}?${params}`)
       return
     }
     onOpenResource({
@@ -904,10 +906,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       onNavigateParent={parent ? () => {
         const params = new URLSearchParams()
         if (parent.group) params.set('apiGroup', parent.group)
-        navigate({
-          pathname: gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name),
-          search: params.toString(),
-        })
+        navigate(`${gitOpsDetailPath(parent.kind, parent.namespace || '_', parent.name)}?${params}`)
       } : undefined}
       manageDocumentTitle={false /* title handled centrally in App's radarPageTitle */}
       renderTabBarCounts={({ tab }) => (
@@ -975,7 +974,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         }
         // topology
         return (
-          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1">
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
             <GitOpsGraphFilterRail
               facets={graphFacets}
               preset={graphPreset}
@@ -994,6 +993,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               onToggleRole={(value) => toggleSet(graphRoles, setGraphRoles, value)}
             />
             <div className="min-h-0 min-w-0 border-l border-theme-border max-lg:border-l-0 max-lg:border-t">
+              <RolloutPromoteHost>
               <GitOpsTreeGraph
                 tree={tree}
                 loading={treeQ.isLoading}
@@ -1007,6 +1007,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 showToolbar={false}
                 issues={insightsQ.data?.issues}
               />
+              </RolloutPromoteHost>
             </div>
           </div>
         )
@@ -1254,7 +1255,7 @@ function terminationStartedAt(resource: any): string | undefined {
 // Inline counts for the topology toolbar — answers "how many resources, how
 // many of them are healthy / drifted" at a glance, without making the user
 // count facets in the filter rail.
-function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
+export function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const counted = (tree.nodes ?? []).filter((n) => n.role !== 'group' && n.role !== 'root')
   // Dependencies (Flux sources, charts, dependsOn targets) are consumed, not
   // managed: they get their own count and never inflate the managed totals.
@@ -1262,11 +1263,19 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const dependencies = counted.length - nodes.length
   const total = nodes.length
   if (counted.length === 0) return null
+  // A resource confirmed gone reads "Not found in cluster" whatever health
+  // the controller still reports, so it counts as degraded and nowhere else.
   const isDegraded = (n: GitOpsTreeNode) => {
     const h = (n.health || '').toLowerCase()
-    return h === 'degraded' || h === 'missing' || h === 'unhealthy'
+    return !!n.missing || h === 'degraded' || h === 'missing' || h === 'unhealthy'
   }
-  const healthy = nodes.filter((n) => (n.health || '').toLowerCase() === 'healthy').length
+  const withHealth = (health: string) => nodes.filter((n) => !n.missing && (n.health || '').toLowerCase() === health).length
+  const healthy = withHealth('healthy')
+  // Named so the counts add up to the total. Empty health (no verdict at all,
+  // e.g. a ConfigMap Argo has no check for) is not Unknown.
+  const progressing = withHealth('progressing')
+  const suspended = withHealth('suspended')
+  const unknown = withHealth('unknown')
   const degraded = nodes.filter(isDegraded).length
   const failingDependencies = counted.filter((n) => n.dependency && isDegraded(n)).length
   const outOfSync = nodes.filter((n) => (n.sync || '').toLowerCase() === 'outofsync').length
@@ -1276,6 +1285,9 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
       {dependencies > 0 && <span><span className="text-theme-text-primary">{dependencies}</span> {dependencies === 1 ? 'dependency' : 'dependencies'}</span>}
       {failingDependencies > 0 && <span className="flex items-center gap-1 font-medium text-red-600 dark:text-red-400"><span className="h-1.5 w-1.5 rounded-full bg-red-500" /> {failingDependencies} {failingDependencies === 1 ? 'dependency' : 'dependencies'} failing</span>}
       {healthy > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {healthy} healthy</span>}
+      {progressing > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> {progressing} progressing</span>}
+      {suspended > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-sky-500" /> {suspended} suspended</span>}
+      {unknown > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-theme-text-tertiary" /> {unknown} unknown</span>}
       {/* Bad-news counts use status colors on the number itself so the worst
           fact in the row visually pops, not just the dot next to it. */}
       {degraded > 0 && <span className="flex items-center gap-1 font-medium text-red-600 dark:text-red-400"><span className="h-1.5 w-1.5 rounded-full bg-red-500" /> {degraded} degraded</span>}

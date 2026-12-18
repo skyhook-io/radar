@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,38 +21,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// GPUAdvisoryMode is how the operator turned on the efficiency advisory.
-type GPUAdvisoryMode string
-
-const (
-	GPUAdvisoryOff GPUAdvisoryMode = ""
-	// GPUAdvisoryOn shows only firing GPUs and the Pod UID setup hint in the UI.
-	GPUAdvisoryOn GPUAdvisoryMode = "on"
-	// GPUAdvisoryValidation also shows why every other GPU did not fire.
-	GPUAdvisoryValidation GPUAdvisoryMode = "validation"
-)
-
 // gpuAdvisoryQueryConcurrency bounds an advisory read's concurrent 24h
 // Prometheus queries, which all share one request timeout.
 const gpuAdvisoryQueryConcurrency = 4
-
-// GPUAdvisoryModeFromEnv reads RADAR_GPU_ADVISORY. The advisory is off unless
-// an operator turns it on. REST and MCP answer the same in both modes; only
-// what the UI shows differs.
-func GPUAdvisoryModeFromEnv() GPUAdvisoryMode {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("RADAR_GPU_ADVISORY"))) {
-	case "on", "1", "true":
-		return GPUAdvisoryOn
-	case "validation":
-		return GPUAdvisoryValidation
-	}
-	return GPUAdvisoryOff
-}
-
-// GPUAdvisoryEnabled reports whether the advisory is on in either mode.
-func GPUAdvisoryEnabled() bool {
-	return GPUAdvisoryModeFromEnv() != GPUAdvisoryOff
-}
 
 // ErrGPUConnectionChanged means the metrics connection changed while the
 // advisory was being read; the answer would mix two backends.
@@ -194,14 +164,9 @@ func (client *Client) runGPUAdvisory(ctx context.Context, target GPUTarget, coll
 
 // handleWorkloadGPUAdvisory serves
 // GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory.
-// 404 while RADAR_GPU_ADVISORY is off. Otherwise it has the workload GPU
-// route's gate, scope and status codes, and reads the advisory window
-// (gpuadvisory.Window at gpuadvisory.ExpectedSampleInterval).
+// It uses the workload GPU route's gate, scope and status codes, and reads the
+// advisory window (gpuadvisory.Window at gpuadvisory.ExpectedSampleInterval).
 func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request) {
-	if !GPUAdvisoryEnabled() {
-		writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
-		return
-	}
 	target, refusal := GPUWorkloadGate(chi.URLParam(r, "kind"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), func(group, resource, namespace, verb string) bool {
 		return canRead(r, group, resource, namespace, verb)
 	})
@@ -219,13 +184,9 @@ func (h Routes) handleWorkloadGPUAdvisory(w http.ResponseWriter, r *http.Request
 }
 
 // handleNodeGPUAdvisory serves GET /api/prometheus/gpu/nodes/{name}/advisory.
-// 404 while RADAR_GPU_ADVISORY is off. Otherwise it has the node GPU route's
-// gate (`get nodes`) and Pod redaction, and the advisory route's status codes.
+// It uses the node GPU route's gate (`get nodes`) and Pod redaction, and the
+// advisory route's status codes.
 func (h Routes) handleNodeGPUAdvisory(w http.ResponseWriter, r *http.Request) {
-	if !GPUAdvisoryEnabled() {
-		writeError(w, http.StatusNotFound, "The GPU efficiency advisory is not enabled on this Radar.")
-		return
-	}
 	target := GPUTarget{Scope: GPUTargetScopeNode, Kind: "Node", Name: chi.URLParam(r, "name")}
 	if !canRead(r, "", "nodes", "", "get") {
 		writeJSON(w, http.StatusForbidden, GPUAdvisoryStatusResponse(target, GPUTelemetryAccessDenied, "GPU telemetry for a Node requires permission to get Nodes."))
@@ -383,8 +344,16 @@ func gpuAdvisoryScalePointer(target GPUTarget, devices []GPUAdvisoryDevice) []is
 // collectNodeGPUAdvisory reads every GPU on the node over the advisory window
 // with the node GPU route's Pod redaction, and evaluates each one.
 func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time) (GPUAdvisoryResponse, error) {
+	return collectNodeGPUAdvisoryWith(ctx, deps, target, access, now, gpuTelemetryOptions{})
+}
+
+// collectNodeGPUAdvisoryWith is collectNodeGPUAdvisory with a fleet pass's
+// shared setup and query limiter in opts. A nil access.CanGet names no
+// workloads.
+func collectNodeGPUAdvisoryWith(ctx context.Context, deps gpuDeps, target GPUTarget, access GPUAdvisoryNodeAccess, now time.Time, opts gpuTelemetryOptions) (GPUAdvisoryResponse, error) {
 	canReadPod := podReadableInCache(deps.cache, access.CanReadPod)
-	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, gpuTelemetryOptions{canReadNode: true, canReadPod: canReadPod}, now)
+	opts.canReadNode, opts.canReadPod = true, canReadPod
+	resp, tel, err := readGPUAdvisoryWindow(ctx, deps, target, opts, now)
 	if err != nil || resp.Status != GPUTelemetryAvailable {
 		return resp, err
 	}
@@ -401,7 +370,7 @@ func collectNodeGPUAdvisory(ctx context.Context, deps gpuDeps, target GPUTarget,
 			dev.attributed = currentPodSamples(dev.attributed, *dev.Pod, cachedPod(deps.cache, dev.Pod.Namespace, dev.Pod.Name))
 		}
 		d := evaluateGPUDevice(dev, deps.cache, now)
-		if d.Fire && d.Pod != nil {
+		if d.Fire && d.Pod != nil && access.CanGet != nil {
 			d.Workload = gpuPodWorkload(deps.cache, d.Pod, canReadPod, access.CanGet)
 		}
 		resp.Devices = append(resp.Devices, d)
@@ -437,7 +406,9 @@ func readGPUAdvisoryWindow(ctx context.Context, deps gpuDeps, target GPUTarget, 
 	step := gpuadvisory.ExpectedSampleInterval
 	end := now.Truncate(step)
 	opts.rangeName, opts.useRange, opts.perSample = "24h", true, true
-	opts.queryLimit = make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	if opts.queryLimit == nil {
+		opts.queryLimit = make(chan struct{}, gpuAdvisoryQueryConcurrency)
+	}
 	opts.start, opts.end, opts.step, opts.now = end.Add(-gpuadvisory.Window), end, step, now
 	tel, err := collectGPUTelemetry(ctx, deps, target, opts)
 	resp := newGPUAdvisoryResponse(target, now)

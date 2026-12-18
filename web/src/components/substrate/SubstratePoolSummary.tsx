@@ -11,6 +11,8 @@ import { isForbiddenError, usePrometheusStatus } from '../../api/client'
 import { useSubstrateHealth } from '../../api/substrateHealth'
 import { formatMetricValue } from '@skyhook-io/k8s-ui/components/charts'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
+import type { RenderDiagnoseAction } from '../../context/DiagnoseCustomization'
+import { diagnoseHealthForSeverity } from '../diagnose/diagnoseHealth'
 import { WorkspaceConditions } from '../workspace/WorkspaceConditions'
 import { coverageLabel } from '../workspace/coverage'
 import { RefreshFailedNotice } from '../workspace/layout'
@@ -491,6 +493,14 @@ export function PoolHeaderBadge({ resource }: { resource: any }) {
       <span><Badge severity={r.severity} size="sm" className="whitespace-nowrap">{r.label}</Badge></span>
     </Tooltip>
   )
+}
+
+/** A pool's Investigate button reads the same state as its header badge. */
+export function PoolDiagnose({ render, context }: { render: RenderDiagnoseAction; context: Parameters<RenderDiagnoseAction>[0] }): ReactNode {
+  const query = useSubstratePool({ namespace: context.namespace, name: context.name })
+  const code = substrateErrorCode(query.error)
+  const data = definitiveFailure(code) || code === 'incomplete' ? undefined : query.data
+  return render(data ? { ...context, health: diagnoseHealthForSeverity(poolReading(data.pool, data.attention).severity) } : context)
 }
 
 /** The drawer's way to the pool's workers; the header's expand icon already opens the pool page. */

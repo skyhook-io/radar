@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { SubstratePool, SubstrateWorkerRow, SubstrateWorkers } from '../../api/substrateWorkspace'
 import { ApiError } from '../../api/client'
 import { SubstrateWorkerPodContext, SubstrateWorkerPodScope } from './SubstrateWorkerPodContext'
-import { PLACEMENT_CARD_LIMIT, Placement, PoolSpecStatus, SubstratePoolSummary, workerSlots } from './SubstratePoolSummary'
+import { PLACEMENT_CARD_LIMIT, Placement, PoolDiagnose, PoolSpecStatus, SubstratePoolSummary, workerSlots } from './SubstratePoolSummary'
 import { actorAttentionText } from './SubstrateActorOverview'
 import { actorDetail, connectedTier, minutesAgo, workspace } from './substrate.fixtures'
 
@@ -459,5 +459,32 @@ describe('kagent sessions on a worker', () => {
     expect(html).toContain('Agent k8s-helper')
     expect(html).toContain('session …3c4d5e6f')
     expect(html).toContain('kagent sandbox')
+  })
+})
+
+describe('WorkerPool Investigate button', () => {
+  const context = { kind: 'WorkerPool', group: 'substrate.dev', namespace: 'agents', name: 'agent-pool', health: 'healthy' as const }
+  const healthOf = () => {
+    let seen: string | undefined
+    renderToStaticMarkup(<PoolDiagnose render={(c) => { seen = c.health; return null }} context={context} />)
+    return seen
+  }
+
+  it('reads the header badge: missing configuration is a problem, free slots are healthy, an unread pool is unknown', () => {
+    const data = pool([worker(0)])
+    data.pool.kubernetes = { ...data.pool.kubernetes!, health: 'degraded', healthReason: 'SandboxConfigNotFound', healthDetail: 'SandboxConfig "gvisor-v2" not found.' }
+    state.pool = data
+    try {
+      expect(healthOf()).toBe('problem')
+      state.pool = pool([worker(0)])
+      expect(healthOf()).toBe('unknown')
+      state.pool.pool = { ...state.pool.pool, capacity: 'free', placement: { ...state.pool.pool.placement, complete: true } as NonNullable<SubstratePool['pool']['placement']> }
+      expect(healthOf()).toBe('healthy')
+      // Until Substrate answers, the Kubernetes status the badge falls back to stands.
+      state.pool = undefined
+      expect(healthOf()).toBe('healthy')
+    } finally {
+      state.pool = undefined
+    }
   })
 })

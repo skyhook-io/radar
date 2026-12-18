@@ -1219,14 +1219,16 @@ func jobSetMemberPhaseRank(phase string) int {
 	switch phase {
 	case "Failed", "Error":
 		return 0
-	case "Running", "Pending":
+	case "Scheduling blocked":
 		return 1
-	case "Suspended":
+	case "Running", "Pending":
 		return 2
-	case "Succeeded", "Complete":
+	case "Suspended":
 		return 3
-	default:
+	case "Succeeded", "Complete":
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -1293,17 +1295,20 @@ func workflowReferencesClusterTemplate(workflow *unstructured.Unstructured, name
 func jobRunInfo(job *batchv1.Job) WorkloadRun {
 	completeCondition, complete := jobCondition(job, batchv1.JobComplete)
 	failedCondition, failed := jobCondition(job, batchv1.JobFailed)
+	blockedCondition, blocked := jobCondition(job, health.JobConditionSchedulingBlocked)
 
 	phase := "Pending"
 	switch {
-	case jobIsSuspended(job):
-		phase = "Suspended"
-	case job.Status.Active > 0:
-		phase = "Running"
 	case complete:
 		phase = "Succeeded"
 	case failed:
 		phase = "Failed"
+	case jobIsSuspended(job):
+		phase = "Suspended"
+	case blocked && !health.JobHasTerminalState(job):
+		phase = "Scheduling blocked"
+	case job.Status.Active > 0:
+		phase = "Running"
 	}
 
 	annotations := job.Annotations
@@ -1327,7 +1332,7 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		Name:         job.Name,
 		Phase:        phase,
 		Deleting:     job.DeletionTimestamp != nil,
-		Active:       phase == "Running" || phase == "Pending",
+		Active:       phase == "Running" || phase == "Pending" || job.Status.Active > 0,
 		StartedAt:    formatMetaTime(job.Status.StartTime),
 		ScheduledAt:  scheduledAt,
 		Trigger:      trigger,
@@ -1349,13 +1354,17 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		applyJobCondition(&run, completeCondition)
 	} else if failed {
 		applyJobCondition(&run, failedCondition)
+	} else if blocked && phase == "Scheduling blocked" {
+		if blockedCondition.Message != "" {
+			run.Message = blockedCondition.Message
+		}
 	}
 	return run
 }
 
 func jobIsSuspended(job *batchv1.Job) bool {
-	if job.Spec.Suspend != nil && *job.Spec.Suspend {
-		return true
+	if job.Spec.Suspend != nil {
+		return *job.Spec.Suspend
 	}
 	for _, condition := range job.Status.Conditions {
 		if string(condition.Type) == "Suspended" && condition.Status == corev1.ConditionTrue {

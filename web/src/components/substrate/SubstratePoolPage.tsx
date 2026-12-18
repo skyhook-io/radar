@@ -86,7 +86,7 @@ export function SubstratePoolPage({ pool, onOpenResource }: { pool: SubstratePoo
         hideBackButton
         onCollapseToDrawer={collapseToDrawer}
         titlePrefix={titlePrefix}
-        inlineBadges
+        workspaceHeader
         hideKindBadge
         truncateName
         onNavigateToResource={onOpenResource}

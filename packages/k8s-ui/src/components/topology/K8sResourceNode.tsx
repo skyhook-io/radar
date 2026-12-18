@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
+import { RolloutPromoteButton } from "../shared/RolloutPromote";
 import {
   ChevronDown,
   ChevronUp,
@@ -429,19 +430,19 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Kustomization": {
       // FluxCD Kustomization - show ready status and resource count
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const resources = nodeData.resourceCount as number;
       return resources ? `${ready} • ${resources} resources` : ready;
     }
     case "HelmRelease": {
       // FluxCD HelmRelease - show ready status and revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const revision = nodeData.revision as number;
       return revision ? `${ready} • rev ${revision}` : ready;
     }
     case "GitRepository": {
       // FluxCD GitRepository - show ready status and branch/revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const branch = nodeData.branch as string;
       return branch ? `${ready} • ${branch}` : ready;
     }
@@ -880,7 +881,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
 
           {/* Subtitle */}
           {activity ? (
-            <TopologyActivityLine activity={activity} subtitle={subtitle} now={now} />
+            <TopologyActivityLine activity={activity} subtitle={subtitle} now={now} namespace={typeof nodeData.namespace === "string" ? nodeData.namespace : ""} name={name} />
           ) : subtitle && (
             portsTooltip ? (
               <Tooltip content={portsTooltip} position="bottom" wrapperClassName="max-w-full mt-0.5">
@@ -913,13 +914,18 @@ export const K8sResourceNode = memo(function K8sResourceNode({
 // age for a reconcile request Flux hasn't picked up. The card's own subtitle
 // (readiness, failing Pods) follows the label, so a wait never hides a
 // problem. The hover says what it is doing or waiting for.
-function TopologyActivityLine({ activity, subtitle, now }: { activity: NodeActivity; subtitle: string; now: number }) {
+function TopologyActivityLine({ activity, subtitle, now, namespace, name }: { activity: NodeActivity; subtitle: string; now: number; namespace: string; name: string }) {
   let line: React.ReactNode
   if (activity.kind === 'awaiting') {
     line = (
       <>
         <Hand className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
         <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+        {activity.gate && namespace && (
+          <span className="ml-auto pl-1">
+            <RolloutPromoteButton target={{ namespace, name, gate: activity.gate, label: activity.label, detail: activity.note }} />
+          </span>
+        )}
       </>
     )
   } else if (activity.kind === 'blocked') {

@@ -20,6 +20,7 @@ import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/r
 import {
   ACCESS_STALE_MS,
   isKueueWorkloadActionEligible,
+  radarRefusalCopy,
   useKueueWorkloadActiveAction,
   type KueueWorkloadTarget,
 } from '../resources/KueueWorkloadActiveAction'
@@ -82,6 +83,7 @@ export function GPUWorkloadRowActions({ row, onStart }: { row: GPUWorkloadRow; o
 
 const REPLACED = { disabled: true, disabledReason: 'A different object now has this name. Wait for the list to refresh.' }
 
+
 /** Shared by a row (for its menu entry) and the list's dialog, so both read the same cached queries. */
 function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapter, enabled: boolean) {
   const spec = row.ref.group === 'apps' ? SCALE_ACTIONS[row.ref.kind] : undefined
@@ -101,7 +103,7 @@ function useScaleTarget(row: GPUWorkloadRow, adapter: ResourceActionClientAdapte
   const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const access = useQuery({
     queryKey: ['resource-action-access', spec?.actionId, apiBase, connectionId ?? '', namespace, name, uid],
-    queryFn: async ({ signal }) => (await checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal })).access,
+    queryFn: ({ signal }) => checkResourceActionAccess(spec!.actionId, { namespace, name }, { apiBase, connectionId, signal }),
     enabled: active && !!uid,
     staleTime: ACCESS_STALE_MS,
     retry: false,
@@ -143,7 +145,7 @@ function scaleItem(t: ReturnType<typeof useScaleTarget>, onClick: () => void): R
       ? REPLACED
       : t.blockedReason
       ? { disabled: true, disabledReason: t.blockedReason }
-      : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data, t.resource.isError, 'scale')),
+      : accessItemState(t.resource.isPending || (!!t.uid && t.access.isPending), t.access.data?.access, radarRefusalCopy(t.access.data), t.resource.isError, 'scale')),
   }
 }
 
@@ -228,7 +230,7 @@ function kueueItem({ supported, replaced, resource, action }: ReturnType<typeof 
       ? REPLACED
       : resource.data && !eligible
       ? { disabled: true, disabledReason: 'This Kueue Workload has finished or is being deleted.' }
-      : accessItemState(resource.isPending || action.checking, action.access, resource.isError, verb)),
+      : accessItemState(resource.isPending || action.checking, action.access, action.blockedReason, resource.isError, verb)),
   }
 }
 

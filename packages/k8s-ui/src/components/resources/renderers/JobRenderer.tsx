@@ -1,13 +1,30 @@
 import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
-import { formatDuration, isKueueQueuedJob } from '../resource-utils'
+import { formatDuration, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
 
 interface JobRendererProps {
   data: any
   admissionContent?: ReactNode
   kueueManaged?: boolean
   sourceSection?: ReactNode
+}
+
+function extractPodFailurePolicyRuleName(message?: string): string | undefined {
+  if (!message) return undefined
+  const marker = 'matching FailJob rule at index '
+  const idx = message.indexOf(marker)
+  if (idx < 0) return undefined
+  let pos = idx + marker.length
+  const digitStart = pos
+  while (pos < message.length && message.charCodeAt(pos) >= 48 && message.charCodeAt(pos) <= 57) {
+    pos++
+  }
+  if (pos === digitStart || !message.startsWith(' (', pos)) return undefined
+  const nameStart = pos + 2
+  const close = message.indexOf(')', nameStart)
+  if (close <= nameStart) return undefined
+  return message.slice(nameStart, close)
 }
 
 // Extract problems from Job status and conditions. When Operational Issues
@@ -27,6 +44,17 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
       problems.push(`Job failed: reached backoff limit (${spec.backoffLimit ?? 6} retries)`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
       problems.push(`Job failed: exceeded active deadline (${spec.activeDeadlineSeconds}s)`)
+    } else if (failedCondition.reason === 'PodFailurePolicy') {
+      const ruleName = extractPodFailurePolicyRuleName(failedCondition.message)
+      const suffix = ruleName ? ` (${ruleName})` : ''
+      const detail = suffix && failedCondition.message?.endsWith(suffix)
+        ? failedCondition.message.slice(0, -suffix.length)
+        : failedCondition.message
+      problems.push(
+        ruleName
+          ? `Job failed (podFailurePolicy rule "${ruleName}")${detail ? ': ' + detail : ''}`
+          : `Job failed: ${failedCondition.reason}${failedCondition.message ? ' - ' + failedCondition.message : ''}`,
+      )
     } else {
       problems.push(`Job failed: ${failedCondition.reason}${failedCondition.message ? ' - ' + failedCondition.message : ''}`)
     }
@@ -37,6 +65,12 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   // attempts in status.failed — those are retries, not a problem — so don't flag
   // them, or the drawer would read red while the table badge is calm neutral.
   const completeCondition = conditions.find((c: any) => c.type === 'Complete' && c.status === 'True')
+  const schedulingBlocked = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+  if (!isJobTerminatingOrTerminal(data) && spec.suspend !== true && schedulingBlocked && !operationalIssuesShown) {
+    problems.push(
+      `Job scheduling blocked${schedulingBlocked.reason ? ` (${schedulingBlocked.reason})` : ''}${schedulingBlocked.message ? ': ' + schedulingBlocked.message : ''}`,
+    )
+  }
   if (!failedCondition && !completeCondition && status.failed > 0) {
     const remaining = (spec.backoffLimit ?? 6) - status.failed
     if (remaining > 0) {

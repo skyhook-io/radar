@@ -265,7 +265,7 @@ import type { ResourceActionClientAdapter } from '../../types/resource-actions'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 
 // Pod problem filter options (special multi-select, not a single column value)
-const POD_PROBLEMS = ['CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
+const POD_PROBLEMS = ['Failing', 'Degraded', 'CrashLoopBackOff', 'ImagePullBackOff', 'OOMKilled', 'Unschedulable', 'Not Ready', 'High Restarts', 'Init Failed', 'Exit Code Error', 'Failed', 'Other'] as const
 const WORKLOAD_PROBLEMS = ['Unavailable', 'Rollout Stuck', 'Rollout In Progress'] as const
 const WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets'])
 const BULK_RESTART_WORKLOAD_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'rollouts'])
@@ -6104,7 +6104,7 @@ export function ResourcesView({
     if (filters.length === 0) return true
     const problems = getPodProblems(pod)
     const restarts = getPodRestarts(pod)
-    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter))
+    return filters.some(filter => podMatchesProblemCategory(problems, restarts, filter, pod))
   }, [])
 
 
@@ -6891,7 +6891,7 @@ export function ResourcesView({
         const podProblems = getPodProblems(pod)
         const restarts = getPodRestarts(pod)
         for (const category of POD_PROBLEMS) {
-          if (podMatchesProblemCategory(podProblems, restarts, category)) {
+          if (podMatchesProblemCategory(podProblems, restarts, category, pod)) {
             problemCounts[category]++
           }
         }

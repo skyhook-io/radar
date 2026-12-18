@@ -1,0 +1,1552 @@
+suite: Values the chart refuses
+templates:
+  - validate.yaml
+release:
+  name: radar
+  namespace: radar
+tests:
+  - it: renders nothing for the default values
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: names one problem on its own
+    set:
+      rbac.secretAccess: none
+      rbac.secrets: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "rbac.secrets=true conflicts with rbac.secretAccess=none: it grants Radar access to Secrets. Set rbac.secrets=false."
+
+  - it: lists every problem at once, numbered
+    set:
+      rbac.secretAccess: none
+      rbac.secrets: true
+      rbac.selfUpgrade: true
+      disableSelfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "1\\. rbac\\.secrets=true conflicts with rbac\\.secretAccess=none"
+      - failedTemplate:
+          errorPattern: "2\\. rbac\\.selfUpgrade=true conflicts with rbac\\.secretAccess=none"
+      - failedTemplate:
+          errorPattern: "3\\. rbac\\.selfUpgrade=true conflicts with disableSelfUpgrade=true"
+
+  - it: checks RBAC values with rbac.create=false
+    set:
+      rbac.create: false
+      rbac.secretAccess: none
+      rbac.secrets: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.secrets=true conflicts with rbac.secretAccess=none"
+
+  - it: checks RBAC values in an rbacOnly install
+    set:
+      rbacOnly: true
+      cloud.enabled: true
+      rbac.secretAccess: manual
+      rbac.crdGroups.all: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.crdGroups.all=true conflicts with rbac.secretAccess=manual"
+
+  - it: refuses OIDC sign-in with Radar Cloud, which Radar refuses at startup
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: oidc
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.mode=oidc can't be used with cloud.enabled=true: Radar Cloud signs people in, and Radar refuses to start with another sign-in. Set auth.mode to proxy, or turn Radar Cloud off."
+
+  - it: refuses an --auth-mode=oidc in extraArgs with Radar Cloud
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=oidc"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs."
+
+  - it: refuses --auth-mode followed by its value as a separate extraArgs entry
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: proxy
+      extraArgs: ["-auth-mode", "oidc"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs -auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs."
+
+  - it: with Radar Cloud, refuses --auth-mode=proxy, though Radar uses proxy sign-in anyway
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs."
+
+  - it: leaves auth.mode alone in an rbacOnly install, which runs no Radar
+    set:
+      rbacOnly: true
+      cloud.enabled: true
+      auth.mode: oidc
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: leaves Radar's own checks to installs that run it
+    set:
+      rbacOnly: true
+      timeline.storage: postgres
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts a null Helm tier toggle, which keeps its default
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.helm.ownerAdmin: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: with Radar Cloud, refuses auth.mode=oidc even with --auth-mode=proxy in extraArgs
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: oidc
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs.
+            2. auth.mode=oidc can't be used with cloud.enabled=true: Radar Cloud signs people in, and Radar refuses to start with another sign-in. Set auth.mode to proxy, or turn Radar Cloud off.
+
+  - it: refuses an empty --auth-mode with Radar Cloud
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: proxy
+      extraArgs: ["--auth-mode="]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs."
+
+  - it: refuses a credential mode set through extraArgs, which would skip the RBAC that goes with it
+    set:
+      extraArgs: ["--auth-k8s-credentials=user-token"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-k8s-credentials conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes Radar's credential mode and the RBAC that goes with it."
+
+  - it: refuses a credential mode set through env
+    set:
+      env:
+        - name: RADAR_AUTH_K8S_CREDENTIALS
+          value: user-token
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_AUTH_K8S_CREDENTIALS conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the variable's value and remove the variable in the same upgrade: if Radar reads it now, removing it alone changes Radar's credential mode and the RBAC that goes with it."
+
+  - it: lists every missing Radar Cloud connection value at once
+    set:
+      cloud.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "1\\. cloud\\.url is required when cloud\\.enabled=true\n2\\. cloud\\.clusterName is required when cloud\\.enabled=true\n3\\. cloud\\.token or cloud\\.existingSecret must be set"
+
+  - it: refuses a null auth.mode, which would reach Radar as no mode at all
+    set:
+      auth.mode: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.mode must be none, proxy or oidc, not null."
+
+  - it: "refuses --auth-mode with no value, which auth.mode decides"
+    set:
+      extraArgs: ["--auth-mode"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in."
+
+  - it: refuses skipping tunnel verification through extraArgs in user-token mode
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+      extraArgs: ["--cloud-insecure-skip-verify"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses skipping tunnel verification through env when joining with an enrollment key
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses an --auth-mode outside Radar Cloud that differs from auth.mode, which the RBAC follows
+    set:
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it. Without sign-in the ServiceAccount also loses its reads of RBAC, webhooks and admission policies; set rbac.viewRBAC, rbac.viewWebhooks and rbac.viewAdmissionPolicies to true to keep them, which shows them to anyone who reaches Radar."
+
+  - it: "refuses an --auth-mode outside Radar Cloud, even one that repeats auth.mode"
+    set:
+      auth.mode: proxy
+      extraArgs: ["--auth-mode", "proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in."
+
+  - it: refuses RADAR_CLOUD_MODE in env, which the chart sets from cloud.enabled
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      env:
+        - name: RADAR_CLOUD_MODE
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets RADAR_CLOUD_MODE, which the chart sets from cloud.enabled along with the RBAC Radar Cloud needs. Remove it, and set cloud.enabled to the value it gives, in the same upgrade. With cloud.enabled=true it can turn Radar Cloud mode off while Radar still gets the chart's Radar Cloud settings, which no chart setting reproduces: choose whether this release uses Radar Cloud."
+
+  - it: "refuses the tunnel verification flag and variable, even ones that keep verification on"
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+      extraArgs: ["--cloud-insecure-skip-verify=false"]
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+            2. env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+
+  - it: refuses a plaintext Hub address whose host only starts with 127.
+    set:
+      cloud.enabled: true
+      cloud.hubURL: http://127.hub.example
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.hubURL must use https:// unless the host is localhost or a loopback address"
+
+  - it: accepts a plaintext Hub address on a loopback IP
+    set:
+      cloud.enabled: true
+      cloud.hubURL: http://[::1]:8080
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses a tunnel address with no host
+    set:
+      cloud.enabled: true
+      cloud.url: "wss://"
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.url must be the Radar Cloud tunnel address, like wss://hub.example.com/agent"
+
+  - it: refuses a Radar Cloud address in extraArgs, which would receive the token
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      extraArgs: ["--cloud-url", "wss://old.example/agent"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-url conflicts with cloud.url, which sets where Radar sends its Radar Cloud token. Set cloud.url to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes where Radar sends its Radar Cloud token."
+
+  - it: accepts a loopback ws:// tunnel in user-token mode, as Radar does
+    set:
+      cloud.enabled: true
+      cloud.url: ws://127.0.0.1:8080/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts plain ws:// to an IPv4-mapped loopback address
+    set:
+      cloud.enabled: true
+      cloud.url: ws://[::ffff:127.0.0.1]:8080/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses a Hub address whose host Radar can't parse
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://bad host
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.hubURL must be the Hub's address, like https://hub.example.com"
+
+  - it: never prints the value of a credential-carrying flag
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      extraArgs: ["--cloud-token=rhc_SHOULD_NOT_APPEAR", "--cloud-url=wss://old.example/agent?token=SHOULD_NOT_APPEAR"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "1. extraArgs --cloud-token conflicts with cloud.token or cloud.existingSecret, which sets Radar's Radar Cloud token. Remove it. If Radar reads it now, also put that token under cloud.existingSecretKey in the Secret cloud.existingSecret names, in the same upgrade.\n2. extraArgs --cloud-url conflicts with cloud.url, which sets where Radar sends its Radar Cloud token. Set cloud.url to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes where Radar sends its Radar Cloud token."
+
+  - it: refuses a Radar Cloud token in env, which would replace the chart's
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+      env:
+        - name: RADAR_CLOUD_TOKEN
+          value: rhc_x
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_TOKEN conflicts with cloud.token or cloud.existingSecret, which sets Radar's Radar Cloud token. Remove it: with an enrollment key, Radar gets its token by enrolling. If Radar connects with this token now, set cloud.token, cloud.url and cloud.clusterName and remove cloud.enrollment instead, in the same upgrade."
+
+  - it: refuses skipping tunnel verification through env in every Radar Cloud mode
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses an access setting placed under the other block
+    set:
+      rbacOnly: true
+      cloud.enabled: true
+      rbac.defaultRbac.create: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "rbac.defaultRbac is not a setting: did you mean cloud.defaultRbac?"
+
+  - it: accepts a hex-mapped loopback tunnel over ws://
+    set:
+      cloud.enabled: true
+      cloud.url: ws://[::ffff:7f00:1]:8000/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts an internationalized Hub host, as Go does
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://bücher.example
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts an internationalized tunnel host
+    set:
+      cloud.enabled: true
+      cloud.url: wss://bücher.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts a tunnel address whose query has a malformed escape, which Go leaves unchecked
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent?a=%ZZ
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: accepts unknown rbac.enabled and cloud.create, which mean nothing in the other block
+    set:
+      rbac.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+
+  - it: refuses a Radar Cloud address in extraArgs even with cloud.enabled=false, where it would connect without sign-in
+    set:
+      extraArgs: ["--cloud-url=wss://cloud.example/agent"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-url conflicts with cloud.url, which sets where Radar sends its Radar Cloud token. Set cloud.url to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes where Radar sends its Radar Cloud token. That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC."
+
+  - it: says a Radar Cloud variable in env needs cloud.enabled
+    set:
+      env:
+        - name: RADAR_CLOUD_URL
+          value: wss://cloud.example/agent
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_URL conflicts with cloud.url, which sets where Radar sends its Radar Cloud token. Set cloud.url to the variable's value and remove the variable in the same upgrade: if Radar reads it now, removing it alone changes where Radar sends its Radar Cloud token. That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC."
+
+  - it: says moving sign-in to auth.mode also turns on Secret read under auto
+    set:
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in on through auth.mode also lets Radar's ServiceAccount read RBAC, webhooks and admission policies, and impersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them. It also lets it read Secrets in every namespace; set rbac.secretAccess=manual to keep that off. With manual the chart stops granting the Hubble and Goldmane client certificates rbac.traffic gives Radar now; to keep them, add get on the Secrets hubble-relay-client-certs and whisker-backend-key-pair to rbac.additionalRules."
+
+  - it: says Secret read follows rbac.namespaces when it is set
+    set:
+      rbac.namespaces: [team-a]
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "read Secrets in the namespaces rbac.namespaces lists;"
+
+  - it: says sign-in turns on Secret read when rbac.secretAccess is unset, as after --reuse-values
+    set:
+      rbac.secretAccess: null
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "and impersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them. It also lets it read Secrets in every namespace"
+
+  - it: says nothing about Secret read the release already grants
+    set:
+      rbac.secrets: true
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in on through auth.mode also lets Radar's ServiceAccount read RBAC, webhooks and admission policies, and impersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them."
+
+  - it: accepts any --auth-mode when the chart renders no RBAC to follow it
+    set:
+      rbac.create: false
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: says nothing about Secret read when rbac.secretAccess is already off
+    set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+      extraArgs: ["--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in on through auth.mode also lets Radar's ServiceAccount read RBAC, webhooks and admission policies, and impersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them."
+
+  - it: accepts a Radar Cloud address in env equal to cloud.url
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: RADAR_CLOUD_URL
+          value: wss://hub.example.com/agent
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a Radar Cloud address in env that differs from cloud.url, which the chart's own flag replaces
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: RADAR_CLOUD_URL
+          value: wss://old.example.com/agent
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: still refuses a Radar Cloud address in env that nothing replaces
+    set:
+      env:
+        - name: RADAR_CLOUD_URL
+          value: wss://hub.example.com/agent
+    asserts:
+      - failedTemplate:
+          errorPattern: "env RADAR_CLOUD_URL conflicts with cloud.url"
+
+  - it: accepts a CA mounted by hand when the chart mounts none
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: radar-hub-enrollment
+      env:
+        - name: RADAR_CLOUD_CA_FILE
+          value: /etc/company-ca/ca.crt
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses skipping verification through an env value Kubernetes expands
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: SKIP
+          value: "true"
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: $(SKIP)
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: with Radar Cloud, refuses auth.mode=oidc where Radar would never read the --auth-mode override
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: oidc
+      extraArgs: ["--", "--auth-mode=proxy"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs.
+            2. auth.mode=oidc can't be used with cloud.enabled=true: Radar Cloud signs people in, and Radar refuses to start with another sign-in. Set auth.mode to proxy, or turn Radar Cloud off.
+
+  - it: with Radar Cloud, refuses every --auth-mode, whatever its value
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=proxy", "--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs.
+            2. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs.
+
+  - it: "without Radar Cloud, refuses every --auth-mode, whatever its value"
+    set:
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=proxy", "--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in.
+            2. extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it. Without sign-in the ServiceAccount also loses its reads of RBAC, webhooks and admission policies; set rbac.viewRBAC, rbac.viewWebhooks and rbac.viewAdmissionPolicies to true to keep them, which shows them to anyone who reaches Radar.
+
+  - it: keeps checking flags after a $(VAR) argument, which Kubernetes may turn into a flag
+    set:
+      disableExec: true
+      env:
+        - name: EXTRA
+          value: --dev
+      extraArgs: ["$(EXTRA)", "--disable-exec=false"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --disable-exec conflicts with disableExec"
+
+  - it: says auth.mode=none with rbac.helm gives everyone write access
+    set:
+      auth.mode: proxy
+      rbac.helm: true
+      extraArgs: ["--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. With auth.mode=none, rbac.helm would give Radar's ServiceAccount write access to every resource in the cluster, for anyone who can reach Radar; set rbac.helm=false to keep that off. Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it. Without sign-in the ServiceAccount also loses its reads of RBAC, webhooks and admission policies; set rbac.viewRBAC, rbac.viewWebhooks and rbac.viewAdmissionPolicies to true to keep them, which shows them to anyone who reaches Radar."
+
+  - it: "refuses the credential mode in extraArgs and env, even the one the chart uses"
+    set:
+      extraArgs: ["--auth-k8s-credentials=impersonate", "--auth-k8s-credentials", "impersonate"]
+      env:
+        - name: RADAR_AUTH_K8S_CREDENTIALS
+          value: impersonate
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --auth-k8s-credentials conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes Radar's credential mode and the RBAC that goes with it.
+            2. extraArgs --auth-k8s-credentials conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes Radar's credential mode and the RBAC that goes with it.
+            3. env RADAR_AUTH_K8S_CREDENTIALS conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the variable's value and remove the variable in the same upgrade: if Radar reads it now, removing it alone changes Radar's credential mode and the RBAC that goes with it.
+
+  - it: refuses a credential mode that differs from the chart's
+    set:
+      extraArgs: ["--auth-k8s-credentials", "user-token"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --auth-k8s-credentials conflicts with auth.kubernetesCredentials"
+
+  - it: checks flags after "--" too
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      rbac.namespaces: [team-a]
+      extraArgs: ["--", "--cluster-name=old", "--cloud-token=x", "--namespace-scope", "--cloud-insecure-skip-verify"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "(?s)^1\\. extraArgs --cluster-name .*4\\. extraArgs --cloud-insecure-skip-verify "
+
+  - it: checks a guarded flag wherever it stands, even where Radar would read it as another flag's value
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      extraArgs: ["--listen-address", "--cloud-token=x"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-token conflicts with cloud.token or cloud.existingSecret, which sets Radar's Radar Cloud token. Remove it. If Radar reads it now, also set cloud.token to that token, in the same upgrade."
+
+  - it: "refuses every --cloud-insecure-skip-verify, whatever its value"
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      extraArgs: ["--cloud-insecure-skip-verify", "--cloud-insecure-skip-verify=false"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+            2. extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade.
+
+  - it: accepts a tunnel address taken whole from a variable
+    set:
+      cloud.enabled: true
+      cloud.url: $(TUNNEL_URL)
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: TUNNEL_URL
+          valueFrom:
+            secretKeyRef: {name: tunnel, key: url}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts any escape in the query of an OIDC redirect path, as Go does
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: /radar/auth/callback?a=%ZZ
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a malformed OIDC redirect under basePath without repeating it
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: https://radar.example.com/radar/auth/%ZZ
+      auth.oidc.postLogoutRedirectURL: /radar/out%4
+    asserts:
+      - failedTemplate:
+
+  - it: rbacOnly doesn't need the Radar pod's blocks
+    set:
+      rbacOnly: true
+      image: null
+      helm: null
+      persistence: null
+      service: null
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a null block the Radar pod's templates read
+    set:
+      service: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "service is not set: it was set to null, or Helm reused values from an older chart that didn't have it. Remove the null, or add the service block from this chart's values.yaml to your values."
+
+  - it: accepts an OIDC redirect given as a path under basePath
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: /radar/auth/callback?x=1
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an OIDC redirect path outside basePath without repeating it
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: /auth/callback
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.oidc.redirectURL must be under basePath — Radar serves /auth/* below the prefix, so the IdP would send the browser to a path that is not routed to Radar"
+
+  - it: compares a tag with a numeric prerelease by its release
+    set:
+      rbac.secretAccess: manual
+      image.tag: 1.22.0-01
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.secretAccess=manual requires Radar 1.23.0 or later, but image.tag pins Radar 1.22.0,"
+
+  - it: leaves a tag that isn't a release alone
+    set:
+      rbac.secretAccess: manual
+      image.tag: 01.22.0
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: leaves a tag with more after the release alone
+    set:
+      rbac.secretAccess: manual
+      image.tag: 1.22.0.1
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps checking flags after a $(VAR) and the argument it may take as its value
+    set:
+      disableExec: true
+      env:
+        - name: MY_FLAG
+          value: --port
+      extraArgs: ["$(MY_FLAG)", "9280", "--disable-exec=false"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --disable-exec conflicts with disableExec"
+
+  - it: scopes the rbac.helm warning to rbac.namespaces
+    set:
+      auth.mode: proxy
+      rbac.helm: true
+      rbac.namespaces: [team-a]
+      extraArgs: ["--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "write access to every resource in the namespaces rbac.namespaces lists, for anyone"
+
+  - it: refuses a --cluster-name that would replace the one Radar Cloud issued
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      extraArgs: ["--cluster-name=old"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
+
+  - it: with an enrollment key and no cloud.clusterName, --cluster-name is the only name
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: k
+      extraArgs: ["--cluster-name=prod-eu"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: leaves a tunnel address with a $(VAR) Kubernetes expands to Radar's own check
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com:$(HUB_PORT)/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: HUB_PORT
+          value: "443"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an --auth-mode Radar doesn't know, without suggesting it for auth.mode
+    set:
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=bogus"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in."
+
+  - it: refuses a top-level switch that differs only by case
+    set:
+      disableexec: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "disableexec is not a setting: did you mean disableExec?"
+
+  - it: refuses an rbac.crdGroups key that differs only by case
+    set:
+      rbac.crdGroups.Argo: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "rbac.crdGroups.Argo is not a setting: did you mean rbac.crdGroups.argo?"
+
+  - it: accepts unknown keys that resemble no setting, which older charts' stored values can hold
+    set:
+      rbac.tokenSecretName: x
+      someOldKey: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses a tunnel address with a malformed escape
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent/%ZZ
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.url must be the Radar Cloud tunnel address, like wss://hub.example.com/agent"
+
+  - it: accepts RADAR_CLOUD_INSECURE_SKIP_VERIFY=false under cloud.insecureSkipVerify=true, whose flag replaces it
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.insecureSkipVerify: true
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "false"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "with cloud.insecureSkipVerify on, refuses the flag in extraArgs and leaves the variable the chart's flag beats"
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.insecureSkipVerify: true
+      extraArgs: ["--cloud-insecure-skip-verify"]
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "true"
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses an rbac.additionalRules field written as a string, which the ClusterRole can't use
+    set:
+      rbac.additionalRules:
+        - apiGroups: ""
+          resources: ["pods"]
+          verbs: get
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. rbac.additionalRules entry 1: apiGroups must be a list, not a string.
+            2. rbac.additionalRules entry 1: verbs must be a list, not a string.
+
+  - it: "refuses --cluster-name and --cloud-url, even ones that repeat what the chart sets"
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      extraArgs: ["--cluster-name=c1", "--cloud-url", "wss://cloud.example/agent"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by.
+            2. extraArgs --cloud-url conflicts with cloud.url, which sets where Radar sends its Radar Cloud token. Set cloud.url to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes where Radar sends its Radar Cloud token.
+
+  - it: refuses a --cloud-url with Radar Cloud off, even one that matches cloud.url
+    set:
+      cloud.url: wss://cloud.example/agent
+      extraArgs: ["--cloud-url=wss://cloud.example/agent"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --cloud-url conflicts with cloud.url"
+
+  - it: keeps checking flags after a $(VAR) that may take "--" as its value
+    set:
+      disableExec: true
+      env:
+        - name: MY_FLAG
+          value: --port
+      extraArgs: ["$(MY_FLAG)", "--", "--disable-exec=false"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraArgs --disable-exec conflicts with disableExec"
+
+  - it: refuses an --auth-mode from a $(VAR), which the chart can't check
+    set:
+      env:
+        - name: MODE
+          value: none
+      extraArgs: ["--auth-mode=$(MODE)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in on through auth.mode also lets Radar's ServiceAccount read RBAC, webhooks and admission policies, and impersonate any user and group; auth.impersonation.mode=constrained limits what it can do as them. It also lets it read Secrets in every namespace; set rbac.secretAccess=manual to keep that off. With manual the chart stops granting the Hubble and Goldmane client certificates rbac.traffic gives Radar now; to keep them, add get on the Secrets hubble-relay-client-certs and whisker-backend-key-pair to rbac.additionalRules."
+
+  - it: ignores RBAC switches written as strings when the chart renders no RBAC
+    set:
+      rbac.create: false
+      rbac.viewRBAC: "true"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an RBAC switch written as a string where the chart renders RBAC
+    set:
+      rbac.viewRBAC: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.viewRBAC must be true or false, not the string \"false\""
+
+  - it: leaves auth.oidc alone with sign-in off, even under a basePath
+    set:
+      basePath: /radar
+      auth.oidc.redirectURL: https://example.com/auth/callback
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: with user tokens, doesn't say Radar's ServiceAccount can impersonate when refusing its own namespace
+    release:
+      namespace: radar
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+      rbac.namespaces: [radar]
+    asserts:
+      - failedTemplate:
+          errorPattern: "could use Radar's ServiceAccount and the Secrets Radar keeps there\\."
+
+  - it: refuses an empty ClusterRole for a Cloud tier that is on
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.memberClusterRole: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "cloud.defaultRbac.memberClusterRole must be the name of a ClusterRole"
+
+  - it: leaves an empty ClusterRole alone for a Cloud tier that is off
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.defaultRbac.member: false
+      cloud.defaultRbac.memberClusterRole: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "refuses RADAR_CLOUD_MODE in env, whatever its value"
+    set:
+      env:
+        - name: RADAR_CLOUD_MODE
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets RADAR_CLOUD_MODE, which the chart sets from cloud.enabled along with the RBAC Radar Cloud needs. Remove it, and set cloud.enabled to the value it gives, in the same upgrade."
+
+  - it: refuses a RADAR_CLOUD_MODE that turns Radar Cloud on behind the chart's back
+    set:
+      env:
+        - name: RADAR_CLOUD_MODE
+          value: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "env sets RADAR_CLOUD_MODE"
+
+  - it: accepts a RADAR_CLOUD_URL with an enrollment key, which Radar ignores there
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: radar-enroll
+      env:
+        - name: RADAR_CLOUD_URL
+          value: wss://hub.example.com/agent
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a RADAR_CLOUD_HUB_URL with a token, which Radar ignores there
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example/agent
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      env:
+        - name: RADAR_CLOUD_HUB_URL
+          value: https://hub.example.com
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a guarded flag left without its value
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      extraArgs: ["--cluster-name"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
+
+  - it: refuses a guarded flag whose value comes from a $(VAR), which the chart can't check
+    set:
+      env:
+        - name: MODE
+          value: impersonate
+      extraArgs: ["--auth-k8s-credentials=$(MODE)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-k8s-credentials conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Set auth.kubernetesCredentials to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes Radar's credential mode and the RBAC that goes with it."
+
+  - it: "refuses an extraArgs entry whose flag name comes from a $(VAR), or that is a $(VAR) on its own"
+    set:
+      extraArgs: ["--list-page-size=$(N)", "$(EXTRA)", "--$(FLAG)=x", "--no-browser=true", "$(MORE)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: |-
+            1. extraArgs entry 2 is a $(VAR) on its own, which Kubernetes could expand into any flag, including ones the chart decides. Give it with its flag, as --flag=$(VAR).
+            2. extraArgs entry 3 takes its flag name from a $(VAR), which the chart can't check. Write the flag name out; its value can still come from a $(VAR).
+            3. extraArgs entry 5 is a $(VAR) on its own, which Kubernetes could expand into any flag, including ones the chart decides. Give it with its flag, as --flag=$(VAR).
+
+  - it: "accepts a $(VAR) entry right after a flag given without a value, as that flag's value"
+    set:
+      extraArgs: ["--prometheus-url", "$(PROMETHEUS_URL)"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts an escaped OIDC callback path under basePath, comparing the decoded path as Radar does
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example
+      auth.oidc.clientID: radar
+      auth.oidc.existingSecret: radar-oidc
+      auth.oidc.redirectURL: https://radar.example/%72adar/auth/callback
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "refuses RADAR_CLOUD_INSECURE_SKIP_VERIFY with Radar Cloud, whatever its value"
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "1"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: accepts an empty Radar Cloud variable without Radar Cloud, where it sets no default
+    set:
+      env:
+        - name: RADAR_CLOUD_URL
+          value: ""
+        - name: RADAR_CLOUD_TOKEN
+          value: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an empty RADAR_CLOUD_TOKEN with Radar Cloud, where it could replace the chart's token
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: RADAR_CLOUD_TOKEN
+          value: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_TOKEN conflicts with cloud.token or cloud.existingSecret, which sets Radar's Radar Cloud token. Remove it: the empty value replaces the one the chart sets."
+
+  - it: accepts an empty RADAR_CLOUD_TOKEN with an enrollment key, where Radar reads no token
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: k
+      env:
+        - name: RADAR_CLOUD_TOKEN
+          value: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: leaves OIDC redirect URLs with a $(VAR) under basePath to Radar
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: $(REDIRECT_URL)
+      auth.oidc.postLogoutRedirectURL: https://example.com/$(PREFIX)/out
+      mcp.oauth.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an escaped OIDC callback path that decodes outside basePath
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example
+      auth.oidc.clientID: radar
+      auth.oidc.existingSecret: radar-oidc
+      auth.oidc.redirectURL: https://radar.example/elsewher%65/auth/callback
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.oidc.redirectURL must be under basePath"
+
+  - it: names only the release of an image.tag in a version refusal, not the rest of the tag
+    set:
+      image.tag: 1.17.0-rhc_SENTINELSECRETVALUE
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: c
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins Radar 1.17.0. Unset image.tag to use the chart's version, or pin 1.18.0 or later."
+  - it: accepts the connection flags Radar ignores in the mode the chart sets up
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      extraArgs: ["--cloud-hub-url=https://other.example.com", "--cloud-enrollment-key-file=/k"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts --cloud-url with an enrollment key, which Radar ignores there, and still refuses --cloud-token
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.existingSecret: k
+      extraArgs: ["--cloud-url=wss://other.example.com/agent", "--cloud-token=x"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-token conflicts with cloud.token or cloud.existingSecret, which sets Radar's Radar Cloud token. Remove it: with an enrollment key, Radar gets its token by enrolling. If Radar connects with this token now, set cloud.token, cloud.url and cloud.clusterName and remove cloud.enrollment instead, in the same upgrade."
+
+  - it: accepts --auth-mode from a $(VAR) where no RBAC follows it and Radar Cloud is off
+    set:
+      rbac.create: false
+      extraArgs: ["--auth-mode=$(MODE)"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses --auth-mode from a $(VAR) with Radar Cloud
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: c
+      extraArgs: ["--auth-mode=$(MODE)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. With cloud.enabled=true, Radar Cloud signs people in and Radar uses proxy sign-in, so the flag changes nothing or stops Radar from starting. Remove it from extraArgs."
+
+  - it: compares an escaped MCP callback path decoded, as Radar does
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: https://r.example.com/radar/auth/callbac%6B
+      mcp.oauth.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a leftover Radar Cloud token or verification setting with Radar Cloud off
+    set:
+      extraArgs: ["--cloud-insecure-skip-verify", "--cloud-token=x"]
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "true"
+        - name: RADAR_CLOUD_TOKEN
+          valueFrom:
+            secretKeyRef: {name: t, key: token}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "refuses a $(VAR) on its own, even after a flag that takes a value"
+    set:
+      extraArgs: ["--debug-image", "--port", "$(EVIL)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs entry 3 is a $(VAR) on its own, which Kubernetes could expand into any flag, including ones the chart decides. Give it with its flag, as --flag=$(VAR)."
+
+  - it: "refuses a $(VAR) on its own, even after --"
+    set:
+      extraArgs: ["--", "$(ANYTHING)"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs entry 2 is a $(VAR) on its own, which Kubernetes could expand into any flag, including ones the chart decides. Give it with its flag, as --flag=$(VAR)."
+
+  - it: ignores a view switch stored as a string where sign-in grants the read anyway
+    set:
+      auth.mode: proxy
+      rbac.viewRBAC: "false"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an empty credential-mode variable where the chart sets user-token, which it would replace
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.key: rhe_x
+      cloud.defaultRbac.create: false
+      auth.kubernetesCredentials: user-token
+      env:
+        - name: RADAR_AUTH_K8S_CREDENTIALS
+          value: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_AUTH_K8S_CREDENTIALS conflicts with auth.kubernetesCredentials, which sets Radar's credential mode and the RBAC that goes with it. Remove it. If Radar should keep impersonating people, also set auth.kubernetesCredentials=impersonate, in the same upgrade. The chart then also lets Radar's ServiceAccount impersonate any user and group, which that mode uses."
+
+  - it: accepts an empty variable the chart doesn't set, in token mode too
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      env:
+        - name: RADAR_AUTH_K8S_CREDENTIALS
+          value: ""
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: ""
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts the name prefix flag where cloud.clusterNamePrefix is unset
+    set:
+      cloud.enabled: true
+      cloud.hubURL: https://hub.example.com
+      cloud.enrollment.key: rhe_x
+      extraArgs: ["--cluster-name-prefix={{ .Release.Name }}-"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: reads a flag name only up to = or its end, so --auth-mode.x isn't --auth-mode
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_x
+      cloud.clusterName: c
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      extraArgs: ["--auth-mode.x=proxy"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.mode=oidc can't be used with cloud.enabled=true"
+
+  - it: refuses a bracketed Hub host with anything but a port after it
+    set:
+      cloud.enabled: true
+      cloud.hubURL: "http://[::1]evil"
+      cloud.enrollment.key: rhe_x
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.hubURL must be the Hub's address, like https://hub.example.com"
+
+  - it: accepts a bracketed loopback Hub host with a port over http
+    set:
+      cloud.enabled: true
+      cloud.hubURL: "http://[::1]:8080"
+      cloud.enrollment.key: rhe_x
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an impersonation mode Radar doesn't know, which it would read as legacy
+    set:
+      auth.impersonation.mode: Constrained
+    asserts:
+      - failedTemplate:
+          errorPattern: "(auth.impersonation.mode must be legacy or constrained, not the string \"Constrained\".|value must be one of)"
+
+  - it: accepts --no-mcp where MCP is on, since it only turns MCP off
+    set:
+      extraArgs: ["--no-mcp"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: tells a release with the old values.yaml's --cluster-name example to move the name into cloud.clusterName
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: abc123
+      extraArgs: ["--cluster-name={{ .Release.Name }}"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cluster-name conflicts with cloud.clusterName, which sets the ID Radar Cloud knows this cluster by. Set cloud.clusterName to the value Radar gets from the flag, as Helm renders it, and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes the ID Radar Cloud knows this cluster by."
+
+  - it: accepts nodeOps with rbac.namespaces where the chart renders no node-ops RBAC
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: abc123
+      rbac.create: false
+      cloud.defaultRbac.create: false
+      rbac.namespaces: [team-a]
+      cloud.defaultRbac.nodeOps: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses nodeOps with rbac.namespaces where the node-ops RBAC renders
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: abc123
+      rbac.namespaces: [team-a]
+      cloud.defaultRbac.nodeOps: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false."
+
+  - it: doesn't suggest rbac.secrets with disableHelmWrite where Secret access is off
+    set:
+      auth.mode: proxy
+      disableHelmWrite: true
+      rbac.helm: true
+      rbac.secretAccess: manual
+    asserts:
+      - failedTemplate:
+          errorMessage: "rbac.helm=true conflicts with disableHelmWrite=true: rbac.helm grants what installing, upgrading, rolling back and uninstalling Helm releases through Radar needs. Set rbac.helm=false."
+
+  - it: refuses RADAR_CLOUD_OWNER_ACCESS in env
+    set:
+      env: [{name: RADAR_CLOUD_OWNER_ACCESS, value: x}]
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_OWNER_ACCESS conflicts with cloud.defaultRbac.integrationWrite, which sets what Radar Cloud owners can change in integrations, along with the RBAC for it. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses RADAR_IMPERSONATION_MODE in env
+    set:
+      env: [{name: RADAR_IMPERSONATION_MODE, value: legacy}]
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets RADAR_IMPERSONATION_MODE, which the chart sets from auth.impersonation.mode along with the RBAC that mode needs. Remove it, and set auth.impersonation.mode to the value it gives, in the same upgrade."
+
+  - it: refuses RADAR_CLOUD_ENROLLMENT_KEY_FILE in env with Radar Cloud off
+    set:
+      env: [{name: RADAR_CLOUD_ENROLLMENT_KEY_FILE, value: /k}]
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_ENROLLMENT_KEY_FILE conflicts with cloud.enrollment, which sets Radar's enrollment key. Remove it. If Radar reads it now, also put that key in the Secret cloud.enrollment.existingSecret names, in the same upgrade. That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC."
+
+  - it: leaves the OIDC callbacks to extraArgs where sign-in comes from extraArgs and the chart renders no RBAC
+    set:
+      rbac.create: false
+      extraArgs: ["--auth-mode=oidc", "--auth-oidc-redirect-url=https://radar.example.com/auth/callback", "--auth-oidc-post-logout-redirect-url=https://portal.example.com/"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a sign-out address outside basePath, which the IdP sends people to
+    set:
+      basePath: /radar
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: https://radar.example.com/radar/auth/callback
+      auth.oidc.postLogoutRedirectURL: https://portal.example.com/
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses --auth-mode with rbac.create=false where the chart passes its own sign-in mode
+    set:
+      rbac.create: false
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in."
+
+  - it: leaves leftover OIDC URLs alone under proxy sign-in, where Radar doesn't read them
+    set:
+      basePath: /radar
+      auth.mode: proxy
+      auth.oidc.redirectURL: https://radar.example.com/auth/callback
+      extraArgs: ["--auth-oidc-redirect-url=https://radar.example.com/auth/callback"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a callback URL with no host
+    set:
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      basePath: /radar
+      auth.oidc.redirectURL: https:///radar/auth/callback
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.oidc.redirectURL is not a valid URL: give a full https:// URL or a path."
+
+  - it: refuses a callback URL with an unclosed IPv6 host
+    set:
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      basePath: /radar
+      auth.oidc.redirectURL: https://[bad/radar/auth/callback
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.oidc.redirectURL is not a valid URL: give a full https:// URL or a path."
+
+  - it: says moving --auth-mode=none into auth.mode drops the Secret read sign-in granted
+    set:
+      auth.mode: proxy
+      extraArgs: ["--auth-mode=none"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --auth-mode conflicts with auth.mode, which sets how people sign in, and the chart's RBAC follows it. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in. Turning sign-in off through auth.mode also drops the ServiceAccount's Secret read; set rbac.secrets=true to keep it. Without sign-in the ServiceAccount also loses its reads of RBAC, webhooks and admission policies; set rbac.viewRBAC, rbac.viewWebhooks and rbac.viewAdmissionPolicies to true to keep them, which shows them to anyone who reaches Radar."
+
+  - it: accepts --no-mcp=false with MCP sign-in on, which keeps MCP on
+    set:
+      auth.mode: oidc
+      auth.oidc.issuerURL: https://idp.example.com
+      auth.oidc.clientID: c
+      auth.oidc.existingSecret: s
+      auth.oidc.redirectURL: https://radar.example.com/auth/callback
+      mcp.oauth.enabled: true
+      extraArgs: ["--no-mcp=false"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: says only the user-token refusal with rbac.create=false, not to bind the Radar Cloud groups
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.existingSecret: s
+      cloud.clusterName: abc123
+      auth.kubernetesCredentials: user-token
+      rbac.create: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "auth.kubernetesCredentials=user-token requires cloud.defaultRbac.create=false: the Hub-role bindings (radar:owner/member/viewer) would grant cluster access to any token whose IdP groups include one of those names. People's access comes from your own RBAC in this mode."
+
+  - it: accepts Radar's own namespace in rbac.namespaces for a remote-cluster Radar that renders no RBAC
+    set:
+      rbac.create: false
+      auth.mode: proxy
+      rbac.namespaces: [radar]
+      remoteCluster.kubeconfigSecret.name: target-kubeconfig
+    asserts:
+      - notFailedTemplate: {}
+
+
+  - it: accepts --mcp-oauth beside an OIDC sign-in kept in extraArgs under auth.mode=none
+    set:
+      rbac.create: false
+      extraArgs: ["--auth-mode=oidc", "--auth-oidc-redirect-url=https://radar.example/auth/callback", "--mcp-oauth"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: says a RADAR_CLOUD_INSECURE_SKIP_VERIFY other than true changes nothing
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      env:
+        - name: RADAR_CLOUD_INSECURE_SKIP_VERIFY
+          value: "1"
+    asserts:
+      - failedTemplate:
+          errorMessage: "env RADAR_CLOUD_INSECURE_SKIP_VERIFY conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: tells a release that turns verification back on through extraArgs to set cloud.insecureSkipVerify=false
+    set:
+      cloud.enabled: true
+      cloud.url: wss://cloud.example
+      cloud.clusterName: c1
+      cloud.existingSecret: radar-cloud
+      cloud.insecureSkipVerify: true
+      extraArgs: ["--cloud-insecure-skip-verify=false"]
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --cloud-insecure-skip-verify conflicts with cloud.insecureSkipVerify, which sets whether Radar checks the tunnel's certificate. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: accepts the string "true" for the view switches the schema never typed, as the templates read it
+    set:
+      rbac.viewRBAC: "true"
+      rbac.viewWebhooks: "true"
+      rbac.viewNodeRuntime: "true"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: says moving a release to user-token mode drops the port-forward rbac.portForward gives
+    set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.token: rhc_t
+      cloud.clusterName: c1
+      cloud.defaultRbac.create: false
+      rbac.portForward: true
+      extraArgs: ["--auth-k8s-credentials=user-token"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "If that is user-token, the chart also stops granting the port-forward rbac.portForward gives, which Radar uses to reach Hubble and Goldmane when it can't connect to them directly\\.$"

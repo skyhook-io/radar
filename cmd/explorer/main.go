@@ -257,6 +257,7 @@ func main() {
 		CAFile:             *cloudCAFile,
 		NamePrefix:         *clusterNamePrefix,
 		NameSuffix:         *clusterNameSuffix,
+		CloudMode:          cloud.Mode(),
 		PodNamespace:       os.Getenv("MY_POD_NAMESPACE"),
 		HelmRelease:        os.Getenv("RADAR_HELM_RELEASE"),
 	})
@@ -310,6 +311,14 @@ func main() {
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)
 		os.Exit(0)
+	}
+	impersonation, err := pkgauth.ImpersonationConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	pkgauth.SetImpersonationConfig(impersonation)
+	if pkgauth.ConstrainedImpersonation() {
+		log.Printf("[auth] Impersonation: constrained")
 	}
 
 	// Suppress verbose client-go logs (reflector errors, traces, etc.)
@@ -619,6 +628,9 @@ func main() {
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
+	if cfg.AuthConfig.Enabled() {
+		go k8s.RunImpersonationProbeLoop(rootCtx)
+	}
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
@@ -638,10 +650,6 @@ func main() {
 	app.InitializeCluster()
 	k8s.LogTiming(" Total startup (to connected): %v", time.Since(startupStart))
 
-	if cloudStart.mode == cloudOff && cloud.Mode() {
-		// The page Cloud mode serves would otherwise say it is connecting.
-		cloud.RecordJoinStopped()
-	}
 	// With a Hub configured, dial out to it and serve the existing router
 	// over yamux-tunneled streams. No behavior change when none is.
 	if cloudStart.mode != cloudOff {

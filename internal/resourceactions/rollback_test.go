@@ -211,6 +211,13 @@ func TestRollbackDigestBindsStrategyReplicasAndGoldenVectorParity(t *testing.T) 
 	if stratChanged := preview(makeDep("11", int64(2), recreate)); stratChanged.FromPreview.Digest == base.FromPreview.Digest {
 		t.Fatal("changing spec.strategy alone did not change rollback digest")
 	}
+	recreateWarnings := buildRollbackWarnings("StatefulSet", k8score.WorkloadUpdateBehavior{Type: "recreate"})
+	if len(recreateWarnings) != 1 || recreateWarnings[0].Code != "recreate_strategy" {
+		t.Fatalf("StatefulSet Recreate rollback warnings = %+v, want recreate_strategy", recreateWarnings)
+	}
+	if label := rollbackBehaviorLabel(k8score.WorkloadUpdateBehavior{Type: "recreate"}); !strings.Contains(label, "Recreate") {
+		t.Fatalf("rollbackBehaviorLabel(recreate) = %q, want Recreate description", label)
+	}
 	if repChanged := preview(makeDep("11", int64(4), rolling)); repChanged.FromPreview.Digest == base.FromPreview.Digest {
 		t.Fatal("changing spec.replicas alone did not change rollback digest")
 	}

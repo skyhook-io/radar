@@ -62,7 +62,7 @@ func TestHelmInventoryObservedRowsFollowEachCallersAccess(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&inventory); err != nil {
 			t.Fatal(err)
 		}
-		if inventory.StorageDenied == nil || len(inventory.Releases) != 0 {
+		if inventory.StorageDenied == nil || !inventory.StorageReadNowhere || len(inventory.Releases) != 0 {
 			t.Fatalf("%s: want every namespace's storage denied and no Helm rows, got %+v", user, inventory)
 		}
 		rows := map[string]int{}

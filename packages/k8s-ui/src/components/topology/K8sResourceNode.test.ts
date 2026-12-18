@@ -66,6 +66,13 @@ describe('baseSubtitle', () => {
     expect(text({ url: 'https://shop.team.example.org' })).toEqual([])
   })
 
+  it('says Suspended for a suspended Flux object instead of its last Ready status', () => {
+    expect(baseSubtitle('HelmRelease', { ready: 'True', revision: 3, suspended: true })).toBe('Suspended • rev 3')
+    expect(baseSubtitle('Kustomization', { ready: 'True', resourceCount: 3, suspended: true })).toBe('Suspended • 3 resources')
+    expect(baseSubtitle('GitRepository', { ready: 'True', branch: 'main', suspended: true })).toBe('Suspended • main')
+    expect(baseSubtitle('HelmRelease', { ready: 'True', revision: 3 })).toBe('True • rev 3')
+  })
+
   it('describes a Calico staged deletion as a removal, not as selecting everything', () => {
     // A staged deletion carries no selector, because the Calico API forbids one.
     // Falling through to the empty-selector default would label the broadest

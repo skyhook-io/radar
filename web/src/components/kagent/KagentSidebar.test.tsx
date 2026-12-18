@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ResourcesSidebar, type SidebarCategoryWorkspace } from '@skyhook-io/k8s-ui'
 import type { AgentSandboxWorkspaceResponse } from '../../api/agentSandbox'
 import type { APIResource } from '../../types'
@@ -10,7 +10,7 @@ import { blockedWorkspace } from './workspace.fixtures'
 import { liveWorkspace } from '../agentsandbox/workspace.fixtures'
 import { useKagentSidebarWorkspace } from './useKagentSidebarWorkspace'
 
-const state = vi.hoisted(() => ({ sandbox: undefined as AgentSandboxWorkspaceResponse | undefined, support: 'supported', checking: false }))
+const state = vi.hoisted(() => ({ sandbox: undefined as AgentSandboxWorkspaceResponse | undefined, support: 'supported', checking: false, workspaceEnabled: false }))
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -21,11 +21,14 @@ vi.mock('../../api/agentSandbox', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/agentSandbox')>()),
   useAgentSandboxWorkspace: () => ({ data: state.sandbox }),
 }))
-vi.mock('../../api/kagent', () => ({ useKagentWorkspace: () => ({ data: blockedWorkspace() }) }))
+vi.mock('../../api/kagent', () => ({ useKagentWorkspace: (_namespaces: string[], enabled: boolean) => {
+  state.workspaceEnabled = enabled
+  return { data: blockedWorkspace() }
+} }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'kind-demo' } }) }))
 
-const crd = (group: string, kind: string, name: string) =>
-  ({ group, version: 'v1alpha3', kind, name, namespaced: true, isCrd: true, verbs: ['list'] }) as APIResource
+const crd = (group: string, kind: string, name: string): APIResource =>
+  ({ group, version: 'v1alpha3', kind, name, namespaced: true, isCrd: true, verbs: ['list'] })
 const KAGENT_KINDS = [
   crd('api.kagent.dev', 'Agent', 'agents'),
   crd('api.kagent.dev', 'ModelConfig', 'modelconfigs'),
@@ -37,6 +40,18 @@ const SANDBOX_KINDS = [
   crd('extensions.agents.x-k8s.io', 'SandboxWarmPool', 'sandboxwarmpools'),
   crd('extensions.agents.x-k8s.io', 'SandboxTemplate', 'sandboxtemplates'),
 ]
+const LEGACY_KINDS = [
+  crd('kagent.dev', 'Agent', 'agents'),
+  crd('kagent.dev', 'ModelConfig', 'modelconfigs'),
+  crd('kagent.dev', 'RemoteMCPServer', 'remotemcpservers'),
+]
+
+beforeEach(() => {
+  state.sandbox = undefined
+  state.support = 'supported'
+  state.checking = false
+  state.workspaceEnabled = false
+})
 
 function render(apiResources: APIResource[], path = '/kagent') {
   let workspaces: Record<string, SidebarCategoryWorkspace> | undefined
@@ -106,7 +121,41 @@ describe('kagent in the sidebar', () => {
     expect(agents?.destinations.filter(d => d.active)).toEqual([])
   })
 
-  it('is absent when the cluster doesn’t serve kagent’s Agents', () => {
-    expect(render([crd('kagent.dev', 'Agent', 'agents')]).agents).toBeUndefined()
+  it('shows legacy resources without querying or counting the modern workspace', () => {
+    const { agents, html } = render(LEGACY_KINDS)
+    expect(agents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents', 'MCP servers', 'Models'])
+    expect(agents?.destinations.slice(1).every(d => d.kind?.group === 'kagent.dev')).toBe(true)
+    expect(agents?.count).toBeUndefined()
+    expect(state.workspaceEnabled).toBe(false)
+    expect(html).toContain('Agents</span><span')
+    expect(html).toContain('kagent')
+    expect(html).not.toContain('Other kinds (3)')
+  })
+
+  it.each(['unknown', 'unsupported'])('keeps legacy navigation when workspace support is %s', (support) => {
+    state.support = support
+    state.checking = true
+    const { agents } = render(LEGACY_KINDS)
+    expect(agents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents', 'MCP servers', 'Models'])
+    expect(state.workspaceEnabled).toBe(false)
+  })
+
+  it('only links to legacy kinds the cluster serves and highlights the exact group', () => {
+    const onlyAgents = render([LEGACY_KINDS[0]], '/resources/agents?apiGroup=kagent.dev').agents
+    expect(onlyAgents?.destinations.map(d => d.label)).toEqual(['Overview', 'Agents'])
+    expect(onlyAgents?.destinations.filter(d => d.active).map(d => d.label)).toEqual(['Agents'])
+    expect(render(LEGACY_KINDS, '/resources/agents?apiGroup=api.kagent.dev').agents?.destinations.some(d => d.active)).toBe(false)
+  })
+
+  it('prefers the modern workspace when both Agent APIs are served', () => {
+    const { agents } = render([...LEGACY_KINDS, ...KAGENT_KINDS])
+    expect(agents?.destinations[1].kind?.group).toBe('api.kagent.dev')
+    expect(agents?.count).toBe(2)
+    expect(state.workspaceEnabled).toBe(true)
+  })
+
+  it('is absent when neither Agent API is served', () => {
+    expect(render([]).agents).toBeUndefined()
+    expect(render([crd('other.example', 'Agent', 'agents')]).agents).toBeUndefined()
   })
 })

@@ -15,6 +15,7 @@ templates:
   - cloud-rbac-system.yaml
   - selfupgrade-role.yaml
   - selfupgrade-rolebinding.yaml
+  - validate.yaml
 set:
   cloud.token: dummy
   cloud.url: "wss://cloud.example"
@@ -23,6 +24,22 @@ tests:
   # Every gate that adds RBAC is turned on, so a template missing the
   # rbac.create gate shows up here.
   - it: renders no Role, ClusterRole or binding in cloud mode with every RBAC feature on
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - clusterrole-cluster.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac.yaml
+      - cloud-rbac-ai.yaml
+      - cloud-rbac-cluster-read.yaml
+      - cloud-rbac-helm.yaml
+      - cloud-rbac-integration-read.yaml
+      - cloud-rbac-integration-write.yaml
+      - cloud-rbac-node-ops.yaml
+      - cloud-rbac-system.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       rbac:
         create: false
@@ -40,6 +57,22 @@ tests:
           count: 0
 
   - it: renders no RBAC with auth on and rbac.namespaces set
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - clusterrole-cluster.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac.yaml
+      - cloud-rbac-ai.yaml
+      - cloud-rbac-cluster-read.yaml
+      - cloud-rbac-helm.yaml
+      - cloud-rbac-integration-read.yaml
+      - cloud-rbac-integration-write.yaml
+      - cloud-rbac-node-ops.yaml
+      - cloud-rbac-system.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       auth.mode: proxy
       rbac:
@@ -51,16 +84,18 @@ tests:
           count: 0
 
   - it: refuses the Radar Cloud role bindings without chart RBAC
-    template: clusterrole.yaml
+    templates:
+      - validate.yaml
     set:
       rbac.create: false
       cloud.enabled: true
     asserts:
       - failedTemplate:
-          errorPattern: "^rbac.create=false renders no RBAC, but cloud.defaultRbac.create=true asks for the Radar Cloud role bindings. Bind the radar:owner, radar:member and radar:viewer groups yourself first"
+          errorPattern: "^rbac.create=false renders no RBAC, but cloud.defaultRbac.create=true asks for the Radar Cloud role bindings. Bind the radar:owner, radar:member and radar:viewer groups yourself, then set cloud.defaultRbac.create=false. If the chart made those bindings before, bind the groups first"
 
   - it: refuses in-app upgrades without chart RBAC
-    template: clusterrole.yaml
+    templates:
+      - validate.yaml
     set:
       rbac:
         create: false
@@ -70,6 +105,22 @@ tests:
           errorPattern: "^rbac.create=false renders no RBAC, but rbac.selfUpgrade=true asks for the Role that lets Radar upgrade itself. Set rbac.selfUpgrade=false. To keep upgrades from Radar Cloud"
 
   - it: keeps the ServiceAccount's role and binding by default
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - clusterrole-cluster.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac.yaml
+      - cloud-rbac-ai.yaml
+      - cloud-rbac-cluster-read.yaml
+      - cloud-rbac-helm.yaml
+      - cloud-rbac-integration-read.yaml
+      - cloud-rbac-integration-write.yaml
+      - cloud-rbac-node-ops.yaml
+      - cloud-rbac-system.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     asserts:
       - hasDocuments:
           count: 1
@@ -82,6 +133,22 @@ tests:
         template: cloud-rbac.yaml
 
   - it: keeps the Radar Cloud bindings and self-upgrade Role by default in cloud mode
+    templates:
+      - clusterrole.yaml
+      - clusterrolebinding.yaml
+      - clusterrole-cluster.yaml
+      - clusterrole-helm.yaml
+      - clusterrole-helm-admin.yaml
+      - cloud-rbac.yaml
+      - cloud-rbac-ai.yaml
+      - cloud-rbac-cluster-read.yaml
+      - cloud-rbac-helm.yaml
+      - cloud-rbac-integration-read.yaml
+      - cloud-rbac-integration-write.yaml
+      - cloud-rbac-node-ops.yaml
+      - cloud-rbac-system.yaml
+      - selfupgrade-role.yaml
+      - selfupgrade-rolebinding.yaml
     set:
       cloud.enabled: true
       rbac.selfUpgrade: true

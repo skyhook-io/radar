@@ -1,30 +1,57 @@
 {{- /*
-Bind Helm add-on ClusterRoles to Radar tiers. radar-helm goes to owner +
-member; radar-helm-admin goes to owner only — see clusterrole-helm-admin.yaml
-for the rationale. Viewer is intentionally not bound; viewers never install.
-The cloud:* subjects below keep rolling hub and chart upgrades compatible
-until v2.
+Bind the Helm add-on ClusterRoles to Radar Cloud tiers, per
+cloud.defaultRbac.helm: radar-helm to owner and member, radar-helm-admin to
+owner only (see clusterrole-helm-admin.yaml for why it never goes to member).
+Viewer is never bound; viewers never install. The cloud:* subjects keep older
+hubs working until v2.
 
-Gating note: cloud.enabled is sufficient (matches sibling cloud-rbac.yaml
-and the upstream clusterrole-helm.yaml which uses
-`(or (ne auth.mode "none") cloud.enabled)`). The previous extra check on
-`auth.mode != "none"` caused these bindings to silently NOT render for
-installs that set cloud.enabled=true but left auth.mode at the default —
-which is the shape produced by the cloud install wizard. The underlying
-ClusterRoles still rendered, so it looked like Helm RBAC was wired up
-when in fact radar:owner/radar:member groups had no path to them.
-Runtime forces --auth-mode=proxy via RADAR_CLOUD_MODE when cloud.enabled
-is set, so the bindings are always meaningful here regardless of the
-chart-values auth.mode.
+cloud.enabled alone gates this, not auth.mode: Radar Cloud forces proxy auth at
+runtime, and the Cloud install wizard leaves auth.mode at its default.
+
+A key that is missing or null keeps its default, on. An --reuse-values upgrade
+from an older chart reuses that chart's defaults, which have no such keys, so
+setting one toggle there must not turn the other two off. Only the boolean
+false turns a grant off; a string "false" that skipped schema validation, a
+misspelled key, or a malformed block binds nothing. ownerAdmin needs owner, so owner: false
+removes every Helm grant from owners. The outer gates are boolean-only for the
+same reason.
 */}}
-{{- if and .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create .Values.rbac.helm (not .Values.disableHelmWrite) -}}
+{{- $gates := true }}
+{{- range $gate := list .Values.cloud.enabled .Values.cloud.defaultRbac.create .Values.rbac.create }}
+{{- $gates = and $gates (kindIs "bool" $gate) $gate }}
+{{- end }}
+{{- if and $gates (include "radar.helmEnabled" . | eq "true") (not .Values.disableHelmWrite) -}}
+{{- $rbac := .Values.cloud.defaultRbac }}
+{{- $toggles := $rbac.helm }}
+{{- $on := dict "owner" true "member" true "ownerAdmin" true }}
+{{- if not (kindIs "invalid" $toggles) }}
+{{- $unknown := false }}
+{{- if kindIs "map" $toggles }}
+{{- range $key := keys $toggles }}
+{{- if not (hasKey $on $key) }}
+{{- $unknown = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $key := keys $on }}
+{{- $value := false }}
+{{- if and (kindIs "map" $toggles) (not $unknown) }}
+{{- $value = index $toggles $key }}
+{{- end }}
+{{- $_ := set $on $key (or (kindIs "invalid" $value) (and (kindIs "bool" $value) $value)) }}
+{{- end }}
+{{- end }}
 {{- $fullname := include "radar.fullname" . }}
 {{- $bindings := list }}
-{{- if .Values.cloud.defaultRbac.owner }}
+{{- if and (kindIs "bool" $rbac.owner) $rbac.owner }}
+{{- if $on.owner }}
 {{- $bindings = append $bindings (list "owner" "helm") }}
+{{- end }}
+{{- if and $on.owner $on.ownerAdmin }}
 {{- $bindings = append $bindings (list "owner" "helm-admin") }}
 {{- end }}
-{{- if .Values.cloud.defaultRbac.member }}
+{{- end }}
+{{- if and (kindIs "bool" $rbac.member) $rbac.member $on.member }}
 {{- $bindings = append $bindings (list "member" "helm") }}
 {{- end }}
 {{- range $binding := $bindings }}

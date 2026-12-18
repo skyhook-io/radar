@@ -538,6 +538,7 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				problems = append(problems, det)
 				continue
 			}
+			problems = append(problems, podResizeProblems(cache, pod, now)...)
 			podHealth := health.Pod(pod, now)
 			healthStr := podHealth.LegacyString()
 			earlyProbeTargetProblem, hasEarlyProbeTargetProblem := activeProbeTargetProblem(pod, "")
@@ -1248,6 +1249,12 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 				if reason == "" {
 					reason = "Failed"
 				}
+				cause := ""
+				if reason == batchv1.JobReasonPodFailurePolicy {
+					if ruleName := podFailurePolicyRuleName(cond.Message); ruleName != "" {
+						cause = fmt.Sprintf("Job failed because a Pod matched podFailurePolicy rule %q.", ruleName)
+					}
+				}
 				detection := Detection{
 					Kind:              "Job",
 					Namespace:         job.Namespace,
@@ -1256,6 +1263,37 @@ func DetectProblemsInScope(cache *ResourceCache, namespace string, scope *Detect
 					Severity:          "critical",
 					Reason:            reason,
 					Message:           cond.Message,
+					Cause:             cause,
+					Age:               timeutil.FormatAgeShort(ageDur),
+					AgeSeconds:        int64(ageDur.Seconds()),
+					ResourceCreatedAt: job.CreationTimestamp.Time,
+				}
+				setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)
+				problems = append(problems, detection)
+				continue
+			}
+			if cond := schedulingBlockedJobCondition(job, now); cond != nil {
+				msg := cond.Message
+				if cond.Reason != "" && msg != "" {
+					msg = cond.Reason + ": " + msg
+				} else if msg == "" {
+					msg = cond.Reason
+				}
+				action := "Check the Job's scheduling.k8s.io/workload-name and scheduling.k8s.io/group-template-name annotations, spec.scheduling configuration, and any existing Workload or PodGroup ownership and structure."
+				if cond.Reason == "SchedulingDependencyNotFound" {
+					action = "Check the Job's scheduling.k8s.io/workload-name and scheduling.k8s.io/group-template-name annotations and ensure the referenced Workload and PodGroupTemplate exist (for delegated Jobs, check the parent controller such as JobSet or TrainJob)."
+				}
+				detection := Detection{
+					Kind:              "Job",
+					Namespace:         job.Namespace,
+					Name:              job.Name,
+					Group:             "batch",
+					Severity:          "high",
+					Reason:            "SchedulingBlocked",
+					Fingerprint:       "job:scheduling-blocked",
+					Message:           msg,
+					Cause:             "The Job controller cannot create Pods because the Job's scheduling objects (Workload or PodGroup) are missing or invalid.",
+					Action:            action,
 					Age:               timeutil.FormatAgeShort(ageDur),
 					AgeSeconds:        int64(ageDur.Seconds()),
 					ResourceCreatedAt: job.CreationTimestamp.Time,
@@ -2613,6 +2651,83 @@ func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
 	return dc.IsNamespaceSynced(gvr, namespace)
 }
 
+const (
+	PodResizeInfeasibleReason = "PodResizeInfeasible"
+	PodResizeErrorReason      = "PodResizeError"
+
+	// Grace windows before surfacing failed in-place resize conditions.
+	// Infeasible allows VPA / resize controllers that evict-and-recreate to act;
+	// Error gives kubelet's retry loop a short window to clear transient runtime errors.
+	podResizeInfeasibleGrace = time.Minute
+	podResizeErrorGrace      = 2 * time.Minute
+)
+
+func podResizeProblems(cache *ResourceCache, pod *corev1.Pod, now time.Time) []Detection {
+	if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return nil
+	}
+	active := ActivePodResizeConditions(pod)
+	if len(active) == 0 {
+		return nil
+	}
+	var out []Detection
+	ageDur := now.Sub(pod.CreationTimestamp.Time)
+	ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
+	for _, cond := range active {
+		if cond.State != "infeasible" && cond.State != "error" {
+			continue
+		}
+		grace := podResizeInfeasibleGrace
+		if cond.State == "error" {
+			grace = podResizeErrorGrace
+		}
+		if !cond.TransitionTime.IsZero() && now.Sub(cond.TransitionTime) < grace {
+			continue
+		}
+		det := Detection{
+			Kind:              "Pod",
+			Namespace:         pod.Namespace,
+			Name:              pod.Name,
+			Severity:          "high",
+			Age:               timeutil.FormatAgeShort(ageDur),
+			AgeSeconds:        int64(ageDur.Seconds()),
+			ResourceCreatedAt: pod.CreationTimestamp.Time,
+			OwnerGroup:        ownerGroup,
+			OwnerKind:         ownerKind,
+			OwnerName:         ownerName,
+		}
+		msg := cond.Message
+		if cond.State == "infeasible" {
+			det.Reason = PodResizeInfeasibleReason
+			det.Fingerprint = "pod:resize-infeasible"
+			if msg == "" {
+				msg = "In-place resource resize is infeasible on the current node"
+				det.MessageSource = issuesapi.MessageSourceRadar
+			}
+			det.Message = msg
+			det.Cause = "Kubelet rejected the requested in-place resource resize because the current node cannot satisfy the new requests, limits, or node resource policy."
+			if ownerKind != "" {
+				det.Action = "Adjust the workload template or VPA / resize automation to fit the node, or roll/recreate the Pod so the scheduler can place it on a node with enough capacity."
+			} else {
+				det.Action = "Lower the requested resize to fit the node, or recreate the Pod so the scheduler can place it on a node with enough capacity."
+			}
+		} else {
+			det.Reason = PodResizeErrorReason
+			det.Fingerprint = "pod:resize-error"
+			if msg == "" {
+				msg = "Kubelet encountered an error while applying the in-place resource resize"
+				det.MessageSource = issuesapi.MessageSourceRadar
+			}
+			det.Message = msg
+			det.Cause = "Kubelet failed while applying the allocated in-place resource resize in the container runtime (for example, a memory limit below current usage or a runtime constraint); kubelet will keep retrying."
+			det.Action = "Check node kubelet logs and Pod events, raise the target limit if it is below current usage, or recreate the Pod if the runtime cannot apply the resize."
+		}
+		setDetectionOnset(&det, now, cond.TransitionTime)
+		out = append(out, det)
+	}
+	return out
+}
+
 func isPodReadyForProblem(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
@@ -2685,6 +2800,56 @@ func failedJobCondition(job *batchv1.Job) *batchv1.JobCondition {
 		}
 	}
 	return nil
+}
+
+const jobSchedulingDependencyGrace = time.Minute
+
+func schedulingBlockedJobCondition(job *batchv1.Job, now time.Time) *batchv1.JobCondition {
+	if job == nil || (job.Spec.Suspend != nil && *job.Spec.Suspend) || health.JobHasTerminalState(job) {
+		return nil
+	}
+	var blocked *batchv1.JobCondition
+	for i := range job.Status.Conditions {
+		cond := &job.Status.Conditions[i]
+		if cond.Type == health.JobConditionSchedulingBlocked && cond.Status == corev1.ConditionTrue {
+			blocked = cond
+		}
+	}
+	if blocked == nil {
+		return nil
+	}
+	// Delegated Jobs (e.g. JobSet/TrainJob) can briefly see SchedulingDependencyNotFound
+	// while the parent creates the Workload/PodGroupTemplate. Wait through a short grace
+	// before raising an Issue; InvalidSchedulingObjects fires immediately.
+	if blocked.Reason == "SchedulingDependencyNotFound" && !blocked.LastTransitionTime.IsZero() {
+		elapsed := now.Sub(blocked.LastTransitionTime.Time)
+		if elapsed >= 0 && elapsed < jobSchedulingDependencyGrace {
+			return nil
+		}
+	}
+	return blocked
+}
+
+func podFailurePolicyRuleName(message string) string {
+	const marker = "matching FailJob rule at index "
+	i := strings.Index(message, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := message[i+len(marker):]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 || !strings.HasPrefix(rest[j:], " (") {
+		return ""
+	}
+	rest = rest[j+2:]
+	end := strings.IndexByte(rest, ')')
+	if end <= 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 // deploymentBelowDesiredAvailable reports whether fewer pods are available than

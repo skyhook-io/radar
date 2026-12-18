@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1668,5 +1669,53 @@ func TestWorkloadScopeCarriesWithheldClusterScope(t *testing.T) {
 	}
 	if rightsizingRemediation(context.Background(), "cluster", prometheuspkg.ScanReasonClusterScopeWithheld) == "" {
 		t.Error("withheld scan has no remediation")
+	}
+}
+
+func TestWorkloadScopePodResizeReasonsDoNotClaimQueryFailure(t *testing.T) {
+	row := rightsizingRow(prometheuspkg.FitOversized, 1.0, 0.25)
+	row.Decision = rightsizing.Decision{Status: rightsizing.DecisionActionable}
+
+	// A brief Deferred resize must report its own pod_resize_pending reason rather
+	// than some_evidence_unavailable / "A supporting query failed".
+	deferred := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{
+		Kind: "Deployment", Namespace: "apps", Name: "api", Window: "7d", Source: "radar",
+		Replicas: 2, SampleAvailable: true, Rows: []prometheuspkg.RightsizingRow{row},
+		Warnings: []prometheuspkg.RightsizingScanWarning{{
+			Code:    prometheuspkg.ReasonPodResizePending,
+			Message: "At least one live Pod has a pending or in-progress in-place resource resize.",
+		}},
+	}, getRightsizingInput{Scope: "workload", Kind: "Deployment", Namespace: "apps", Name: "api"})
+	if deferred.State != prometheuspkg.RightsizingScanPartial || deferred.Reason != prometheuspkg.ReasonPodResizePending {
+		t.Fatalf("deferred state=%s reason=%q, want partial/%s", deferred.State, deferred.Reason, prometheuspkg.ReasonPodResizePending)
+	}
+	if strings.Contains(deferred.Remediation, "query") || strings.Contains(strings.Join(deferred.Guidance, " "), "query failed") {
+		t.Fatalf("deferred resize should not claim a Prometheus query failed: remediation=%q guidance=%v", deferred.Remediation, deferred.Guidance)
+	}
+
+	// Blocked (Infeasible / Error) resizes carry their own distinct reasons and
+	// exclude manual-review proposals from requestDelta.
+	for _, code := range []string{prometheuspkg.ReasonPodResizeInfeasible, prometheuspkg.ReasonPodResizeError} {
+		t.Run(code, func(t *testing.T) {
+			rows := []prometheuspkg.RightsizingRow{row}
+			rightsizing.MarkResizeReview(rows, code)
+			out := workloadScopeResponse(context.Background(), prometheuspkg.RightsizingResponse{
+				Kind: "Deployment", Namespace: "apps", Name: "api", Window: "7d", Source: "radar",
+				Replicas: 2, SampleAvailable: true, Rows: rows,
+				Warnings: []prometheuspkg.RightsizingScanWarning{{Code: code, Message: "resize warning"}},
+			}, getRightsizingInput{Scope: "workload", Kind: "Deployment", Namespace: "apps", Name: "api"})
+			if out.State != prometheuspkg.RightsizingScanPartial || out.Reason != code {
+				t.Fatalf("state=%s reason=%q, want partial/%s", out.State, out.Reason, code)
+			}
+			if out.Workloads[0].Classification != prometheuspkg.ClassReview {
+				t.Fatalf("classification = %s, want review", out.Workloads[0].Classification)
+			}
+			if out.Workloads[0].RequestDelta.CPU != "" || out.Workloads[0].RequestDelta.Memory != "" {
+				t.Fatalf("blocked resize proposal must not contribute to requestDelta, got %+v", out.Workloads[0].RequestDelta)
+			}
+			if !out.Workloads[0].Rows[0].NeedsManualReview || !slices.Contains(out.Workloads[0].Rows[0].ReviewReasons, code) {
+				t.Fatalf("row must require manual review with %q, got %+v", code, out.Workloads[0].Rows[0])
+			}
+		})
 	}
 }

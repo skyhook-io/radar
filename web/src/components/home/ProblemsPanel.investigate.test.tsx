@@ -86,7 +86,7 @@ describe('Home Active Issues Investigate action', () => {
     const button = investigateButton()
     expect(button).toBeDefined()
     act(() => button!.click())
-    expect(diagnose.openInvestigation).toHaveBeenCalledWith(target)
+    expect(diagnose.openInvestigation).toHaveBeenCalledWith({ ...target, issueId: issue.id })
     expect(onResourceClick).not.toHaveBeenCalled()
   })
 

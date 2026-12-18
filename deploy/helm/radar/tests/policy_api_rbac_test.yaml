@@ -1,8 +1,11 @@
 suite: Policy API collector RBAC
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: reads the EKS VPC CNI and Antrea policy kinds by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -18,6 +21,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: drops the EKS VPC CNI policy reads when awsNetworkPolicy is off
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.awsNetworkPolicy: false
     asserts:
@@ -31,6 +36,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: drops the Antrea policy reads when antrea is off
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.antrea: false
     asserts:
@@ -44,6 +51,8 @@ tests:
             verbs: ["get", "list", "watch"]
 
   - it: covers both through the wildcard when crdGroups.all is on
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.all: true
     asserts:

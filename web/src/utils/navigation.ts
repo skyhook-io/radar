@@ -1,7 +1,7 @@
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../api/config'
 import { kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import type { GroupingMode, SelectedResource, TopologyMode } from '@skyhook-io/k8s-ui/types/core'
-import type { DashboardNetworkPolicyCoverage, SearchHit } from '../api/client'
+import type { SearchHit } from '../api/client'
 
 /**
  * Map a resource-search Hit to a SelectedResource. Hit.kind is the singular
@@ -16,14 +16,6 @@ export function searchHitToSelectedResource(hit: SearchHit): SelectedResource {
 // Re-export shared navigation utilities from @skyhook-io/k8s-ui.
 export { namespacesFromSearch, kindToPlural, kindToPluralWithGroup, pluralToKind, knownKindForPluralWithGroup, refToSelectedResource, apiVersionToGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 export type { NavigateToResource } from '@skyhook-io/k8s-ui/utils/navigation'
-
-/** The one list holding every counted policy, when there is only one. */
-export function getNetworkPolicyResourceTarget(coverage: Pick<DashboardNetworkPolicyCoverage, 'policyKinds'> | null | undefined): { kind: string; group: string } | undefined {
-  const kinds = coverage?.policyKinds
-  if (kinds?.length !== 1) return undefined
-  const [{ kind, group }] = kinds
-  return { kind: kindToPluralWithGroup(kind, group), group }
-}
 
 /**
  * Build a /workload/:kind/:namespace/:name URL, preserving the API group as a

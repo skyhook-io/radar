@@ -38,6 +38,7 @@ func (h Routes) RegisterRoutes(r chi.Router) {
 	r.Get("/prometheus/pvc/{namespace}/{name}", h.handlePVCUsage)
 	r.Get("/prometheus/rightsizing/{kind}/{namespace}/{name}", h.handleRightsizing)
 	r.Get("/prometheus/workload/{kind}/{namespace}/{name}", h.handleWorkloadMetrics)
+	r.Get("/prometheus/workload/{kind}/{namespace}/{name}/http-recovery", h.handleWorkloadHTTPRecovery)
 	r.Get("/prometheus/substrate/workerpools/{namespace}/{name}", h.handleSubstrateWorkerPool)
 	r.Get("/prometheus/substrate/nodes/{name}", h.handleSubstrateNode)
 	r.Get("/prometheus/gpu/cluster", h.handleClusterGPUTelemetry)

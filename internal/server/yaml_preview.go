@@ -15,6 +15,8 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // The limit Radar advertises, and the only one stated in bytes of YAML. Apply
@@ -331,6 +333,12 @@ func manifestDeclaresSecret(content string) bool {
 }
 
 func previewErrorStatus(err error, mode string) string {
+	if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+		return "rejected"
+	}
+	if errors.Is(err, k8score.ErrDiscoveryIncomplete) || errors.Is(err, k8score.ErrUnknownResourceKind) {
+		return "unavailable"
+	}
 	message := strings.ToLower(err.Error())
 	if apierrors.IsNotFound(err) {
 		if mode == "update" {

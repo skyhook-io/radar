@@ -6,10 +6,13 @@ import { ResourceRendererDispatch } from '@skyhook-io/k8s-ui'
 import { encodeDrawerTrail } from '../utils/drawer-trail'
 import { kindToPluralWithGroup } from '../utils/navigation'
 import {
-  decorateResourceDiagnose, renderResourceKindList, resourceKindListMode, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, ResourceDrawerNavigation,
+  decorateResourceDiagnose, ResourceDrawerNavigation,
   resourceDetailRedirect, resourceDetailSlots, resourceExpandedPath,
   resourceLogs, resourceRendererOverrides, resourceHosts,
 } from './resourceHosts'
+import {
+  renderResourceKindList, resourceKindListMode, resourceKindListNamespaceFilterTooltip, resourceKindListTitle,
+} from './resourceHostMeta'
 
 vi.mock('../api/client', () => ({
   ApiError: class extends Error { status = 500 },

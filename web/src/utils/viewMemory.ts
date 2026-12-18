@@ -1,4 +1,4 @@
-import { RESOURCE_LIST_FILTER_PARAMS } from '../components/resources/resource-utils'
+import { RESOURCE_LIST_FILTER_PARAMS } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { RESOURCE_LIST_PATH } from './navigation'
 import { createTabStorage } from './tabStorage'
 

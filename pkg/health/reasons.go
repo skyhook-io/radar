@@ -511,3 +511,33 @@ func PodReadinessGateFailure(pod *corev1.Pod, now time.Time) (since time.Time, f
 	}
 	return since, true
 }
+
+// PodContainersStable reports whether every application container and restartable
+// init container has continuously run for the crash-loop detector's settle window.
+// Ordinary init containers must have completed successfully.
+func PodContainersStable(p *corev1.Pod, now time.Time) bool {
+	if p == nil || len(p.Spec.Containers) == 0 {
+		return false
+	}
+	settled := func(specs []corev1.Container, statuses []corev1.ContainerStatus, init bool) bool {
+		for _, spec := range specs {
+			ok := false
+			for _, status := range statuses {
+				if status.Name != spec.Name {
+					continue
+				}
+				if init && (spec.RestartPolicy == nil || *spec.RestartPolicy != corev1.ContainerRestartPolicyAlways) {
+					ok = status.State.Terminated != nil && status.State.Terminated.ExitCode == 0
+				} else if running := status.State.Running; running != nil {
+					ok = !running.StartedAt.IsZero() && now.Sub(running.StartedAt.Time) >= crashSettleWindow
+				}
+				break
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return settled(p.Spec.Containers, p.Status.ContainerStatuses, false) && settled(p.Spec.InitContainers, p.Status.InitContainerStatuses, true)
+}

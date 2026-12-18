@@ -32,6 +32,14 @@ import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
+function trimTrailingPeriods(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 46) {
+    end--
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 interface NodeRendererProps {
   data: any
   relationships?: { pods?: any[] }
@@ -828,6 +836,10 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
+  const nodeConditions: any[] = status.conditions || []
+  const drainInProgressCond = nodeConditions.find((c: any) => c.type === 'DrainInProgress' && c.status === 'True')
+  const drainedCond = nodeConditions.find((c: any) => c.type === 'Drained' && c.status === 'True')
+  const drainFailedCond = nodeConditions.find((c: any) => c.type === 'DrainInProgress' && c.status === 'False' && c.reason === 'KubectlDrainFailed')
   const quarantinedByNVSentinel = cordonedByNVSentinel(annotations)
   const currentPlan = !removalPlanError && removalPlan?.node === metadata.name ? removalPlan : undefined
   const possibleBlockers = currentPlan?.pods.filter(pod => pod.outcome === 'may-block') ?? []
@@ -930,15 +942,50 @@ export function NodeRenderer({
             )}
           </div>
         </AlertBanner>
+      ) : isCordoned && quarantinedByNVSentinel ? (
+        <AlertBanner
+          variant="warning"
+          title="Cordoned by NVSentinel"
+          message="New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
+        />
       ) : isCordoned ? (
         <AlertBanner
           variant="warning"
-          title={quarantinedByNVSentinel ? 'Cordoned by NVSentinel' : 'Cordoned'}
-          message={quarantinedByNVSentinel
-            ? "New pods won't be scheduled here. NVSentinel cordons a node when it finds a fault and normally lifts the cordon once the fault clears; the conditions below show what it found."
-            : "New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."}
+          title="Cordoned"
+          message="New pods won't be scheduled here. The node may be under maintenance; who cordoned it is not recorded. Resume scheduling only after confirming maintenance has finished."
         />
       ) : null}
+
+      {!lifecycle.removing && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
+        const formatCondTime = (cond: any) =>
+          cond?.lastTransitionTime ? `reported ${formatRelativeAgeTime(cond.lastTransitionTime)}` : 'timestamp not reported'
+        if (drainInProgressCond) {
+          const detail = drainInProgressCond.message ? `${trimTrailingPeriods(drainInProgressCond.message)}. ` : ''
+          return (
+            <AlertBanner
+              variant="info"
+              title="Drain condition reported in progress"
+              message={`${detail}DrainInProgress=True (${formatCondTime(drainInProgressCond)}). An interrupted drain can leave this condition set; check remaining pods before assuming eviction is still active.`}
+            />
+          )
+        }
+        if (drainedCond) {
+          return (
+            <AlertBanner
+              variant="info"
+              title="Drain condition reported completed"
+              message={`Drained=True (${formatCondTime(drainedCond)}). Check remaining pods before removing this node; an earlier uncordon outside kubectl can leave Drained=True set.`}
+            />
+          )
+        }
+        return (
+          <AlertBanner
+            variant="warning"
+            title="Last kubectl drain did not finish"
+            message={`DrainInProgress=False (${drainFailedCond.reason}, ${formatCondTime(drainFailedCond)}). Check remaining pods, disruption budgets, and events before retrying or uncordoning.`}
+          />
+        )
+      })()}
 
       <Section title="Capacity" icon={HardDrive} defaultExpanded contentClassName="">
         <div className={clsx('grid gap-2.5', expanded ? 'grid-cols-1 @[380px]/node-detail:grid-cols-2 @[720px]/node-detail:grid-cols-4' : 'grid-cols-2')}>

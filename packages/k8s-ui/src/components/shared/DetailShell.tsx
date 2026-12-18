@@ -41,11 +41,6 @@ export interface DetailShellProps<TId extends string = string> {
   overlay?: ReactNode
   /** Hide breadcrumb/identity/header actions when a host page already owns that chrome. */
   compactHeader?: boolean
-  /**
-   * Let the header actions wrap below the identity, as one group, when both
-   * do not fit — for an identity that packs a lot onto its title line.
-   */
-  wrapHeader?: boolean
   children: ReactNode
 }
 
@@ -64,7 +59,6 @@ export function DetailShell<TId extends string = string>({
   wrapTabStripEnd = false,
   overlay,
   compactHeader = false,
-  wrapHeader = false,
   children,
 }: DetailShellProps<TId>) {
   const isPhone = usePhoneLayout()
@@ -82,17 +76,11 @@ export function DetailShell<TId extends string = string>({
             {breadcrumb && <div className="px-6 pt-2.5 phone:px-4">{breadcrumb}</div>}
             {/* Narrow detail panes wrap: the identity takes the row beside the back
                 button and the actions drop below it. */}
-            <div className={clsx('px-6 flex items-start gap-4 @max-[540px]/detail-shell:px-4 @max-[540px]/detail-shell:flex-wrap @max-[540px]/detail-shell:gap-x-3 @max-[540px]/detail-shell:gap-y-2', wrapHeader && 'flex-wrap gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
+            <div className={clsx('px-6 flex items-start gap-4 @max-[540px]/detail-shell:px-4 @max-[540px]/detail-shell:flex-wrap @max-[540px]/detail-shell:gap-x-3 @max-[540px]/detail-shell:gap-y-2', breadcrumb ? 'pb-3 pt-1.5' : 'py-3')}>
               {nav}
-              {/* Wrapping on, the identity's basis is its one-line width, so the
-                  actions move below whenever the whole title line would not fit
-                  beside them — never squeezing the name to keep them up. */}
-              <div className={clsx('min-w-0 @max-[540px]/detail-shell:basis-[calc(100%-3rem)]', wrapHeader ? 'flex-auto' : 'flex-1')}>{phoneCompact ? compactIdentity : identity}</div>
+              <div className="min-w-0 flex-1 @max-[540px]/detail-shell:basis-[calc(100%-3rem)]">{phoneCompact ? compactIdentity : identity}</div>
               {!phoneCompact && headerActions && (
-                <div className={clsx(
-                  'ml-auto items-center gap-4 @max-[540px]/detail-shell:flex @max-[540px]/detail-shell:flex-wrap',
-                  wrapHeader ? 'flex shrink-0 @max-[540px]/detail-shell:shrink' : 'contents',
-                )}>{headerActions}</div>
+                <div className="contents ml-auto items-center gap-4 @max-[540px]/detail-shell:flex @max-[540px]/detail-shell:flex-wrap">{headerActions}</div>
               )}
             </div>
             {subheader && !phoneCompact && <div className="-mt-1 px-6 pb-3 phone:px-4">{subheader}</div>}

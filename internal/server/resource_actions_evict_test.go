@@ -25,7 +25,7 @@ import (
 
 func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Server {
 	t.Helper()
-	cfg := &rest.Config{Host: "http://apiserver.test", Transport: rt}
+	cfg := &rest.Config{QPS: -1, Host: "http://apiserver.test", Transport: rt}
 	dynClient, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		t.Fatalf("dynamic.NewForConfig: %v", err)
@@ -70,6 +70,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		observe bool
 		scope   pkgactions.TargetScope
 	}{
+		pkgactions.ActionServiceRouteToDeployment:             {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/Deployment/scale":                               {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/scale":                              {observe: false, scope: pkgactions.ScopeNamespaced},
 		"argoproj.io/Rollout/scale":                           {observe: false, scope: pkgactions.ScopeNamespaced},

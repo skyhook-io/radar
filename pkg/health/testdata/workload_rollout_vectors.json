@@ -954,6 +954,222 @@
         "spec": {"replicas": 1, "updateStrategy": {"type": "RollingUpdate"}},
         "status": {"observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 0, "currentRevision": "db-old", "updateRevision": "db-new"}
       }
+    },
+    {
+      "name": "statefulset recreate waits for old pods to terminate",
+      "kind": "StatefulSet",
+      "phase": "waiting",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "Waiting for old replicas to stop · 2/3 ready",
+      "desired": 3,
+      "updated": 0,
+      "ready": 2,
+      "available": 2,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 3},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 3, "replicas": 2, "updatedReplicas": 0, "readyReplicas": 2, "currentRevision": "db-old", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate waits for new pods after old pods terminate",
+      "kind": "StatefulSet",
+      "phase": "waiting",
+      "active": true,
+      "manual": false,
+      "label": "Waiting for new revision",
+      "detail": "0/3 target Pods updated · 0/3 ready",
+      "desired": 3,
+      "updated": 0,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 3},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 3, "replicas": 0, "updatedReplicas": 0, "readyReplicas": 0, "currentRevision": "db-old", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate replacing replicas",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "2/3 target Pods updated · 1/3 ready",
+      "desired": 3,
+      "updated": 2,
+      "ready": 1,
+      "available": 1,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 3},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 3, "replicas": 2, "updatedReplicas": 2, "readyReplicas": 1, "currentRevision": "db-old", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate all pods updated but revision still pending",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "3/3 target Pods updated · 1/3 ready",
+      "desired": 3,
+      "updated": 3,
+      "ready": 1,
+      "available": 1,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 3},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 3, "replicas": 3, "updatedReplicas": 3, "readyReplicas": 1, "currentRevision": "db-old", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate at rest is stable",
+      "kind": "StatefulSet",
+      "phase": "idle",
+      "active": false,
+      "manual": false,
+      "label": "Stable",
+      "detail": "3/3 ready",
+      "desired": 3,
+      "updated": 3,
+      "ready": 3,
+      "available": 3,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 3},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 3, "replicas": 3, "updatedReplicas": 3, "readyReplicas": 3, "currentRevision": "db-new", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate scale-down with terminating pod stays stable",
+      "kind": "StatefulSet",
+      "phase": "idle",
+      "active": false,
+      "manual": false,
+      "label": "Stable",
+      "detail": "2/2 ready",
+      "desired": 2,
+      "updated": 2,
+      "ready": 2,
+      "available": 2,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 4},
+        "spec": {"replicas": 2, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 4, "replicas": 3, "updatedReplicas": 2, "readyReplicas": 2, "currentRevision": "db-new", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate scale-up without revision change reports scaling",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Scaling",
+      "detail": "3/4 target Pods updated · 3/4 ready",
+      "desired": 4,
+      "updated": 3,
+      "ready": 3,
+      "available": 3,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 4},
+        "spec": {"replicas": 4, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 4, "replicas": 3, "updatedReplicas": 3, "readyReplicas": 3, "currentRevision": "db-new", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate scale-up from zero without revision change reports scaling",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Scaling",
+      "detail": "0/3 target Pods updated · 0/3 ready",
+      "desired": 3,
+      "updated": 0,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 4},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {"observedGeneration": 4, "replicas": 0, "updatedReplicas": 0, "readyReplicas": 0, "currentRevision": "db-new", "updateRevision": "db-new"}
+      }
+    },
+    {
+      "name": "statefulset recreate mid-rollout rollback draining old pods stays replacing",
+      "kind": "StatefulSet",
+      "phase": "waiting",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "Waiting for old replicas to stop · 0/3 ready",
+      "desired": 3,
+      "updated": 0,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 5},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {
+          "observedGeneration": 5,
+          "replicas": 2,
+          "updatedReplicas": 0,
+          "readyReplicas": 0,
+          "currentRevision": "db-a",
+          "updateRevision": "db-a",
+          "conditions": [{"type": "Progressing", "status": "True", "reason": "RecreateInProgress", "message": "Recreating pods"}]
+        }
+      }
+    },
+    {
+      "name": "statefulset recreate mid-rollout rollback all pods updated but not ready stays replacing",
+      "kind": "StatefulSet",
+      "phase": "progressing",
+      "active": true,
+      "manual": false,
+      "label": "Replacing replicas",
+      "detail": "3/3 target Pods updated · 0/3 ready",
+      "desired": 3,
+      "updated": 3,
+      "ready": 0,
+      "available": 0,
+      "object": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "db", "namespace": "shop", "generation": 5},
+        "spec": {"replicas": 3, "updateStrategy": {"type": "Recreate"}},
+        "status": {
+          "observedGeneration": 5,
+          "replicas": 3,
+          "updatedReplicas": 3,
+          "readyReplicas": 0,
+          "currentRevision": "db-a",
+          "updateRevision": "db-a",
+          "conditions": [{"type": "Progressing", "status": "True", "reason": "RecreateInProgress", "message": "Recreating pods"}]
+        }
+      }
     }
   ]
 }

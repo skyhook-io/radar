@@ -669,6 +669,12 @@ func ReconnectTestClient(c *kubernetes.Clientset) func() {
 //
 // This is intended for integration tests only.
 func SetTestConfig(c *rest.Config) *rest.Config {
+	// Production configs raise client-go's default 5 QPS / 10 burst (see
+	// client.go); without the same, clients built from a test config throttle
+	// and tests sit in the rate limiter.
+	if c != nil && c.QPS == 0 && c.Burst == 0 && c.RateLimiter == nil {
+		c.QPS, c.Burst = 50, 100
+	}
 	clientMu.Lock()
 	prev := installedConn.Load().Config()
 	next := copyTestConnectionLocked()
@@ -767,6 +773,8 @@ func SetTestAPIUnreachable(unreachable bool) {
 func ResetTestState() {
 	// Join the old recovery worker before replacing hooks or state it may still use.
 	runtimeAuthRecoveryOwed.Store(false)
+	runtimeAuthRecoveryRetryLimit.Store(0)
+	resetAutomaticRetries()
 	deadline := time.Now().Add(connectionTestOperationTimeout() + time.Second)
 	for runtimeAuthRecoveryActive.Load() {
 		select {

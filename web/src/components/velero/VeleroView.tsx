@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
 import { useLocation } from 'react-router-dom'
-import { usePhoneLayout } from '@skyhook-io/k8s-ui'
 import type { WorkspaceScreenProps } from '../../integrations/workspaceRoute'
 import { useAPIResources } from '../../api/apiResources'
 import { useVeleroWorkspace } from '../../api/velero'
@@ -25,7 +24,6 @@ import { VeleroDetailPage } from './VeleroDetailPage'
  */
 export function VeleroView({ namespaces, selectedResource, onOpenResource, onCloseResource }: WorkspaceScreenProps) {
   const { detail } = parseVeleroRoute(useLocation().pathname)
-  const isPhone = usePhoneLayout()
   const narrow = useMediaQuery('(max-width: 1100px)')
   const laptop = useMediaQuery('(max-width: 1300px)')
   const compactNavigation = narrow || (laptop && !!detail)
@@ -47,7 +45,7 @@ export function VeleroView({ namespaces, selectedResource, onOpenResource, onClo
   return (
     <WorkspaceFrame namespaces={namespaces} categoryWorkspaces={sidebarWorkspace} selectedKind={selectedKind} compactNavigation={compactNavigation}>
       {detail ? (navigation) => (
-        <VeleroDetailPage target={detail} onOpenResource={onOpenResource} navigation={navigation} compactHeaderActions={narrow && !isPhone && detail.plural === 'schedules'} />
+        <VeleroDetailPage target={detail} onOpenResource={onOpenResource} navigation={navigation} />
       ) : (
         <VeleroScreenGate query={query} discoveryPending={discoveryPending} discovered={discovered}>
           {(data) => <VeleroOverview data={data} installation={installation} onInstallation={setInstallation} onInspect={inspect} inspected={drawerTarget} namespaces={namespaceNames} deleteObject={deleteObject} />}

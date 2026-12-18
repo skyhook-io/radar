@@ -51,7 +51,7 @@ var verdictFields = []string{"root_cause", "summary", "healthy", "inconclusive",
 // subject.observation. Agents sometimes write one of them in subject.stream.
 var observationKinds = map[string]struct{}{
 	"resource": {}, "logs": {}, "events": {}, "changes": {}, "metrics": {},
-	"metrics:cpu": {}, "metrics:memory": {}, "metrics:restarts": {}, "alerts": {}, "issue": {},
+	"metrics:cpu": {}, "metrics:memory": {}, "metrics:restarts": {}, "alerts": {}, "chaos": {}, "issue": {},
 }
 
 // Parsed is the model's final text as read, before binding. Citations are the
