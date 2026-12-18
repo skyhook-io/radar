@@ -156,10 +156,3 @@ export interface ArchGraph {
   stats: ArchGraphStats
   generatedAt: string
 }
-
-export interface ArchUserOverrides {
-  /** nodeId -> forced layer */
-  layers: Record<string, ArchLayer>
-  /** explicitly hidden nodeIds (contracted transitively) */
-  hiddenIds: string[]
-}

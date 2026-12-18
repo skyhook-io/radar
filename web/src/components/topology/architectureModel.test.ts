@@ -37,7 +37,7 @@ const sampleGraph: ArchGraph = {
 
 describe('deriveArchView', () => {
   it('folds platform nodes by default and keeps business + external nodes', () => {
-    const view = deriveArchView(sampleGraph, { layers: {}, hiddenIds: [] }, {
+    const view = deriveArchView(sampleGraph, {
       focusedDomainId: null,
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
     })
@@ -47,47 +47,13 @@ describe('deriveArchView', () => {
     expect(view.visibleEdges).toHaveLength(4)
   })
 
-  it('contracts transitive edges when a user hides an intermediary node', () => {
-    const view = deriveArchView(
-      sampleGraph,
-      { layers: {}, hiddenIds: ['wl/shop/Deployment/api'] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-      },
-    )
-
-    expect(view.visibleNodes.some((n) => n.name === 'api')).toBe(false)
-    const contractedDb = view.visibleEdges.find(
-      (e) => e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db',
-    )
-    expect(contractedDb).toBeDefined()
-    expect(contractedDb?.contracted).toBe(true)
-    expect(contractedDb?.via).toEqual(['api'])
-  })
-
   it('pulls in connected External nodes when focusing a domain', () => {
-    const view = deriveArchView(sampleGraph, { layers: {}, hiddenIds: [] }, {
+    const view = deriveArchView(sampleGraph, {
       focusedDomainId: 'domain/ns/shop',
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
     })
 
     expect(view.visibleNodes.some((n) => n.name === 'Auth0')).toBe(true)
-  })
-
-  it('promotes a platform node back to business via layer override', () => {
-    const view = deriveArchView(
-      sampleGraph,
-      { layers: { 'wl/kube-system/Deployment/coredns': 'service' }, hiddenIds: [] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-      },
-    )
-
-    expect(view.platformNodes).toHaveLength(0)
-    const promoted = view.visibleNodes.find((n) => n.name === 'coredns')
-    expect(promoted?.layer).toBe('service')
   })
 
   it('extracts a bounded N-hop ego subgraph around a focal node', () => {
@@ -100,70 +66,16 @@ describe('deriveArchView', () => {
     expect(names).not.toContain('Auth0')
   })
 
-  it('skips quadratic transitive edge contraction through a high-degree suppressed hub', () => {
-    const hubId = 'wl/obs/Deployment/otel-collector'
-    const nodes: ArchGraph['nodes'] = [
-      { id: hubId, name: 'otel-collector', namespace: 'obs', kind: 'Deployment', layer: 'platform', status: 'healthy', reason: 'Platform' },
-    ]
-    const edges: ArchGraph['edges'] = []
-    for (let i = 0; i < 20; i++) {
-      const srcId = `wl/app/Deployment/svc-${i}`
-      const dstId = `wl/app/Deployment/sink-${i}`
-      nodes.push(
-        { id: srcId, name: `svc-${i}`, namespace: 'app', kind: 'Deployment', layer: 'service', domainId: 'domain/ns/app', status: 'healthy', reason: 'Service' },
-        { id: dstId, name: `sink-${i}`, namespace: 'app', kind: 'Deployment', layer: 'data', domainId: 'domain/ns/app', status: 'healthy', reason: 'Data' },
-      )
-      edges.push(
-        { id: `${srcId}->${hubId}`, source: srcId, target: hubId, kind: 'observed', protocol: 'gRPC' },
-        { id: `${hubId}->${dstId}`, source: hubId, target: dstId, kind: 'observed', protocol: 'gRPC' },
-      )
-    }
-    const bigGraph: ArchGraph = {
-      ...sampleGraph,
-      nodes,
-      edges,
-      domains: [{ ...sampleGraph.domains[0], id: 'domain/ns/app', name: 'app', nodeIds: nodes.filter((n) => n.id !== hubId).map((n) => n.id) }],
-    }
-    const view = deriveArchView(bigGraph, { layers: {}, hiddenIds: [] }, {
-      focusedDomainId: null,
-      enabledEdgeKinds: { observed: true, config: true, inferred: true },
-    })
-    // 20 * 20 = 400 > 64 -> must NOT synthesize 400 fake pairwise edges through the platform hub!
-    expect(view.visibleEdges).toHaveLength(0)
-  })
-
-  it('handles empty graphs cleanly and marks contracted edges as inferred', () => {
+  it('handles empty graphs cleanly and retains undirected cross-domain shortcuts when focusing a domain', () => {
     const emptyGraph = { ...sampleGraph, nodes: [], edges: [], domains: [] }
-    const emptyView = deriveArchView(emptyGraph, { layers: {}, hiddenIds: [] }, {
+    const emptyView = deriveArchView(emptyGraph, {
       focusedDomainId: null,
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
     })
     expect(emptyView.domains).toEqual([])
     expect(emptyView.visibleNodes).toEqual([])
 
-    // Hiding an intermediary whose incoming and outgoing edges are BOTH observed still produces 'inferred'
-    // and propagates directionUnknown even when the undirected hop is stored in reversed endpoint order.
-    const obsGraph: ArchGraph = {
-      ...sampleGraph,
-      edges: [
-        { id: 'api->web', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/web', kind: 'observed', protocol: 'HTTP', directionUnknown: true },
-        { id: 'api->db', source: 'wl/shop/Deployment/api', target: 'wl/shop/Deployment/db', kind: 'observed', protocol: 'PostgreSQL' },
-      ],
-    }
-    const contractedView = deriveArchView(obsGraph, { layers: {}, hiddenIds: ['wl/shop/Deployment/api'] }, {
-      focusedDomainId: null,
-      enabledEdgeKinds: { observed: true, config: true, inferred: true },
-    })
-    const edge = contractedView.visibleEdges.find(
-      (e) =>
-        (e.source === 'wl/shop/Deployment/web' && e.target === 'wl/shop/Deployment/db') ||
-        (e.source === 'wl/shop/Deployment/db' && e.target === 'wl/shop/Deployment/web'),
-    )
-    expect(edge?.contracted).toBe(true)
-    expect(edge?.kind).toBe('inferred')
-    expect(edge?.directionUnknown).toBe(true)
-
-    // Group focus retains cross-group data stores connected via an undirected edge
+    // Group focus retains cross-group data stores connected via an undirected server-contracted edge
     // regardless of whether the data store is stored as source or target.
     const crossDomainGraph: ArchGraph = {
       ...sampleGraph,
@@ -186,7 +98,7 @@ describe('deriveArchView', () => {
         },
       ],
     }
-    const focusedView = deriveArchView(crossDomainGraph, { layers: {}, hiddenIds: [] }, {
+    const focusedView = deriveArchView(crossDomainGraph, {
       focusedDomainId: 'domain/shop',
       enabledEdgeKinds: { observed: true, config: true, inferred: true },
     })
@@ -332,7 +244,7 @@ describe('deriveArchView', () => {
     expect(computeLensOverlay('traffic', nodes, noObsEdges, { ...fullCov, trafficStatus: 'none' }, { nowMs })!.summaryParts[0]).toContain('No live flows observed')
   })
 
-  it('keeps platformNodes and hiddenUserNodes disjoint and assigns first-class infra domains', () => {
+  it('assigns revealed infrastructure into first-class namespace-grouped infra domains', () => {
     const graph: ArchGraph = {
       ...sampleGraph,
       nodes: [
@@ -342,41 +254,22 @@ describe('deriveArchView', () => {
       ],
     }
 
-    // Hiding a platform node moves it to hiddenUserNodes ONLY (never double-counted in platformNodes).
-    const hiddenOne = deriveArchView(
-      graph,
-      { layers: {}, hiddenIds: ['wl/monitoring/Deployment/vmalert'] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: false, revealedGroups: ['monitoring'], revealedIds: [] },
-      },
-    )
-    expect(hiddenOne.hiddenUserNodes.map((n) => n.name)).toEqual(['vmalert'])
-    expect(hiddenOne.platformNodes.map((n) => n.name).sort()).toEqual(['coredns', 'vmagent'])
-    expect(hiddenOne.visiblePlatformIds.has('wl/monitoring/Deployment/vmagent')).toBe(true)
-    expect(hiddenOne.visiblePlatformIds.has('wl/kube-system/Deployment/coredns')).toBe(false)
+    const revealedMonitoring = deriveArchView(graph, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: false, revealedGroups: ['monitoring'], revealedIds: [] },
+    })
+    expect(revealedMonitoring.platformNodes.map((n) => n.name).sort()).toEqual(['coredns', 'vmagent', 'vmalert'])
+    expect(revealedMonitoring.visiblePlatformIds.has('wl/monitoring/Deployment/vmagent')).toBe(true)
+    expect(revealedMonitoring.visiblePlatformIds.has('wl/monitoring/Deployment/vmalert')).toBe(true)
+    expect(revealedMonitoring.visiblePlatformIds.has('wl/kube-system/Deployment/coredns')).toBe(false)
 
     // Revealed infrastructure is clustered into a first-class dom:infra:<ns> domain (never orphaned).
-    const infraDom = hiddenOne.domains.find((d) => d.id === 'dom:infra:monitoring')
+    const infraDom = revealedMonitoring.domains.find((d) => d.id === 'dom:infra:monitoring')
     expect(infraDom).toBeDefined()
     expect(infraDom?.source).toBe('infrastructure')
-    expect(infraDom?.counts.platform).toBe(1)
+    expect(infraDom?.counts.platform).toBe(2)
     expect(infraDom?.status).toBe('degraded')
-
-    // Promoting a platform node without a server domainId assigns a namespace domain (never orphaned).
-    const promoted = deriveArchView(
-      graph,
-      { layers: { 'wl/monitoring/Deployment/vmagent': 'service' }, hiddenIds: [] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: false, revealedGroups: [], revealedIds: [] },
-      },
-    )
-    const promotedNode = promoted.visibleNodes.find((n) => n.name === 'vmagent')
-    expect(promotedNode?.domainId).toBe('dom:ns:monitoring')
-    expect(promoted.domains.some((d) => d.id === 'dom:ns:monitoring' && d.counts.service === 1)).toBe(true)
   })
 
   it('auto-reveals infrastructure when scope has only platform workloads (no empty wall)', () => {
@@ -389,15 +282,11 @@ describe('deriveArchView', () => {
       edges: [],
       domains: [],
     }
-    const view = deriveArchView(
-      infraOnlyGraph,
-      { layers: {}, hiddenIds: [] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: false, revealedGroups: [], revealedIds: [] },
-      },
-    )
+    const view = deriveArchView(infraOnlyGraph, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: false, revealedGroups: [], revealedIds: [] },
+    })
     expect(view.autoShownInfra).toBe(true)
     expect(view.visibleNodes.map((n) => n.name).sort()).toEqual(['coredns', 'kube-proxy'])
     expect(view.domains.map((d) => d.id)).toEqual(['dom:infra:kube-system'])
@@ -433,68 +322,30 @@ describe('deriveArchView', () => {
     }
 
     // 1. When envoy-proxy is folded, focused shop keeps the contracted web->api shortcut.
-    const foldedFocused = deriveArchView(
-      graphWithVia,
-      { layers: {}, hiddenIds: [] },
-      {
-        focusedDomainId: 'domain/ns/shop',
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: false, revealedGroups: [], revealedIds: [] },
-      },
-    )
+    const foldedFocused = deriveArchView(graphWithVia, {
+      focusedDomainId: 'domain/ns/shop',
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: false, revealedGroups: [], revealedIds: [] },
+    })
     expect(foldedFocused.visibleEdges.map((e) => e.id)).toEqual(['web->api'])
 
     // 2. When envoy-proxy is revealed, focused shop pulls it in as a 1-hop connected infra neighbor
     //    AND replaces the redundant via shortcut with the actual 2-hop web->envoy->api path!
-    const shownFocused = deriveArchView(
-      graphWithVia,
-      { layers: {}, hiddenIds: [] },
-      {
-        focusedDomainId: 'domain/ns/shop',
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: true, revealedGroups: [], revealedIds: [] },
-      },
-    )
+    const shownFocused = deriveArchView(graphWithVia, {
+      focusedDomainId: 'domain/ns/shop',
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: true, revealedGroups: [], revealedIds: [] },
+    })
     expect(shownFocused.visibleNodes.map((n) => n.name).sort()).toEqual(['api', 'envoy-proxy', 'web'])
     expect(shownFocused.visibleEdges.map((e) => e.id).sort()).toEqual(['envoy->api', 'web->envoy'])
   })
 
-  it('contracts 2-hop chains across adjacent hidden nodes and reports hidden infra faults in Health lens', () => {
-    const chainGraph: ArchGraph = {
-      ...sampleGraph,
-      nodes: [
-        { id: 'a', name: 'frontend', namespace: 'app', kind: 'Deployment', layer: 'service', domainId: 'dom:app', status: 'healthy', reason: 'Service' },
-        { id: 'b', name: 'hop1', namespace: 'app', kind: 'Deployment', layer: 'service', domainId: 'dom:app', status: 'healthy', reason: 'Service' },
-        { id: 'c', name: 'hop2', namespace: 'app', kind: 'Deployment', layer: 'service', domainId: 'dom:app', status: 'healthy', reason: 'Service' },
-        { id: 'd', name: 'db', namespace: 'app', kind: 'StatefulSet', layer: 'data', domainId: 'dom:app', status: 'healthy', reason: 'Data' },
-      ],
-      edges: [
-        { id: 'a->b', source: 'a', target: 'b', kind: 'observed' },
-        { id: 'b->c', source: 'b', target: 'c', kind: 'observed' },
-        { id: 'c->d', source: 'c', target: 'd', kind: 'observed' },
-      ],
-      domains: [
-        { ...sampleGraph.domains[0], id: 'dom:app', name: 'app', nodeIds: ['a', 'b', 'c', 'd'] },
-      ],
-    }
-
-    const view = deriveArchView(
-      chainGraph,
-      { layers: {}, hiddenIds: ['b', 'c'] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-      },
-    )
-    const contracted = view.visibleEdges.find((e) => e.source === 'a' && e.target === 'd')
-    expect(contracted).toBeDefined()
-    expect(contracted?.via).toEqual(['hop1', 'hop2'])
-
+  it('reports hidden infra faults in Health lens and evaluates revealed platform workloads in Policy lens', () => {
     // Health & Changes lens surfaces hidden infrastructure faults honestly instead of claiming all healthy.
     const health = computeLensOverlay(
       'health',
-      view.visibleNodes,
-      view.visibleEdges,
+      sampleGraph.nodes.filter((n) => n.layer !== 'platform'),
+      sampleGraph.edges,
       { servicesComplete: true, workloadsComplete: true, trafficStatus: 'none', signalsIncluded: true, podsComplete: true },
       { hiddenInfraFaultCount: 2 },
     )!
@@ -526,15 +377,13 @@ describe('deriveArchView', () => {
     expect(policy.summaryParts).toContain('1 entry backend')
   })
 
-  it('preserves ungrouped sharedBackbones, avoids display-name domain hijacking, auto-shows infra with Ingress, bounds 2-hop hubs, and tracks rendered vs revealed infra under focus', () => {
-    // 1. Shared backbone stays ungrouped and promoted node never joins an unrelated part-of domain
-    //    whose display name happens to match the namespace.
+  it('preserves ungrouped sharedBackbones, auto-shows infra with Ingress, and tracks rendered vs revealed infra under focus', () => {
+    // 1. Shared backbone stays ungrouped.
     const bbGraph: ArchGraph = {
       ...sampleGraph,
       nodes: [
         { id: 'bb-pg', name: 'shared-postgres', namespace: 'data', kind: 'StatefulSet', layer: 'data', sharedBackbone: true, status: 'healthy', reason: 'Shared DB' },
         { id: 'pay-svc', name: 'pay-api', namespace: 'payments', kind: 'Deployment', layer: 'service', domainId: 'dom:part-of:monitoring', status: 'healthy', reason: 'Service' },
-        { id: 'mon-app', name: 'vmagent', namespace: 'monitoring', kind: 'Deployment', layer: 'platform', status: 'healthy', reason: 'Platform' },
       ],
       edges: [],
       domains: [
@@ -550,17 +399,12 @@ describe('deriveArchView', () => {
         },
       ],
     }
-    const bbView = deriveArchView(
-      bbGraph,
-      { layers: { 'mon-app': 'service' }, hiddenIds: [] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-      },
-    )
+    const bbView = deriveArchView(bbGraph, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+    })
     expect(bbView.visibleNodes.find((n) => n.id === 'bb-pg')?.domainId).toBeUndefined()
     expect(bbView.domains.some((d) => d.nodeIds.includes('bb-pg'))).toBe(false)
-    expect(bbView.visibleNodes.find((n) => n.id === 'mon-app')?.domainId).toBe('dom:ns:monitoring')
 
     // 2. Ingress (entry) in an infra-only namespace (e.g. monitoring) must NOT disable autoShownInfra.
     const monWithIngress: ArchGraph = {
@@ -572,40 +416,14 @@ describe('deriveArchView', () => {
       edges: [{ id: 'ing->graf', source: 'ing-graf', target: 'wl-graf', kind: 'config' }],
       domains: [],
     }
-    const monView = deriveArchView(
-      monWithIngress,
-      { layers: {}, hiddenIds: [] },
-      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true } },
-    )
+    const monView = deriveArchView(monWithIngress, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+    })
     expect(monView.autoShownInfra).toBe(true)
     expect(monView.visibleNodes.map((n) => n.id).sort()).toEqual(['ing-graf', 'wl-graf'])
 
-    // 3. 2-hop hub fan-out guard blocks 20 callers -> hidden X -> hidden Y -> 20 sinks (400 > 64).
-    const twoHopNodes: ArchGraph['nodes'] = [
-      { id: 'hub-x', name: 'hub-x', namespace: 'infra', kind: 'Deployment', layer: 'platform', status: 'healthy', reason: 'Platform' },
-      { id: 'hub-y', name: 'hub-y', namespace: 'infra', kind: 'Deployment', layer: 'platform', status: 'healthy', reason: 'Platform' },
-    ]
-    const twoHopEdges: ArchGraph['edges'] = [
-      { id: 'x->y', source: 'hub-x', target: 'hub-y', kind: 'observed' },
-    ]
-    for (let i = 0; i < 20; i++) {
-      twoHopNodes.push(
-        { id: `src-${i}`, name: `src-${i}`, namespace: 'app', kind: 'Deployment', layer: 'service', domainId: 'dom:app', status: 'healthy', reason: 'Service' },
-        { id: `dst-${i}`, name: `dst-${i}`, namespace: 'app', kind: 'Deployment', layer: 'data', domainId: 'dom:app', status: 'healthy', reason: 'Data' },
-      )
-      twoHopEdges.push(
-        { id: `src-${i}->x`, source: `src-${i}`, target: 'hub-x', kind: 'observed' },
-        { id: `y->dst-${i}`, source: 'hub-y', target: `dst-${i}`, kind: 'observed' },
-      )
-    }
-    const twoHopView = deriveArchView(
-      { ...sampleGraph, nodes: twoHopNodes, edges: twoHopEdges, domains: [] },
-      { layers: {}, hiddenIds: [] },
-      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true } },
-    )
-    expect(twoHopView.visibleEdges).toHaveLength(0)
-
-    // 4. Focused domain distinguishes rendered visiblePlatformIds from globally revealedPlatformIds
+    // 3. Focused domain distinguishes rendered visiblePlatformIds from globally revealedPlatformIds
     //    and retains unrendered infra in hiddenPlatformNodes so Health warnings stay truthful.
     const focusInfraGraph: ArchGraph = {
       ...sampleGraph,
@@ -619,15 +437,11 @@ describe('deriveArchView', () => {
         { ...sampleGraph.domains[0], id: 'dom:shop', name: 'shop', nodeIds: ['app-a'] },
       ],
     }
-    const focusedInfraView = deriveArchView(
-      focusInfraGraph,
-      { layers: {}, hiddenIds: [] },
-      {
-        focusedDomainId: 'dom:shop',
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: true, revealedGroups: [], revealedIds: [] },
-      },
-    )
+    const focusedInfraView = deriveArchView(focusInfraGraph, {
+      focusedDomainId: 'dom:shop',
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: true, revealedGroups: [], revealedIds: [] },
+    })
     expect(Array.from(focusedInfraView.revealedPlatformIds).sort()).toEqual(['inf-conn', 'inf-other'])
     expect(Array.from(focusedInfraView.visiblePlatformIds)).toEqual(['inf-conn'])
     expect(focusedInfraView.hiddenPlatformNodes.map((n) => n.id)).toEqual(['inf-other'])
@@ -674,21 +488,21 @@ describe('deriveArchView', () => {
     }
 
     // With hideStandalone: false, standaloneCount reports the 1 visible standalone worker (platform still hidden).
-    const shown = deriveArchView(
-      graphWithStandalone,
-      { layers: {}, hiddenIds: [] },
-      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true }, hideStandalone: false },
-    )
+    const shown = deriveArchView(graphWithStandalone, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      hideStandalone: false,
+    })
     expect(shown.standaloneCount).toBe(1)
     expect(shown.hiddenStandaloneIds.size).toBe(0)
     expect(shown.visibleNodes.some((n) => n.id === 'wl/cron/CronJob/nightly-cleanup')).toBe(true)
 
     // With hideStandalone: true, standalone worker and its standalone-only domain are removed; connected nodes stay.
-    const hidden = deriveArchView(
-      graphWithStandalone,
-      { layers: {}, hiddenIds: [] },
-      { focusedDomainId: null, enabledEdgeKinds: { observed: true, config: true, inferred: true }, hideStandalone: true },
-    )
+    const hidden = deriveArchView(graphWithStandalone, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      hideStandalone: true,
+    })
     expect(hidden.standaloneCount).toBe(1)
     expect(Array.from(hidden.hiddenStandaloneIds)).toEqual(['wl/cron/CronJob/nightly-cleanup'])
     expect(hidden.visibleNodes.some((n) => n.id === 'wl/cron/CronJob/nightly-cleanup')).toBe(false)
@@ -697,16 +511,12 @@ describe('deriveArchView', () => {
 
     // When a standalone platform component is revealed AND hideStandalone is on,
     // visiblePlatformIds excludes it truthfully so counts stay consistent.
-    const hiddenWithInfra = deriveArchView(
-      graphWithStandalone,
-      { layers: {}, hiddenIds: [] },
-      {
-        focusedDomainId: null,
-        enabledEdgeKinds: { observed: true, config: true, inferred: true },
-        infraVisibility: { showAll: false, revealedGroups: ['ops'], revealedIds: [] },
-        hideStandalone: true,
-      },
-    )
+    const hiddenWithInfra = deriveArchView(graphWithStandalone, {
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+      infraVisibility: { showAll: false, revealedGroups: ['ops'], revealedIds: [] },
+      hideStandalone: true,
+    })
     expect(hiddenWithInfra.standaloneCount).toBe(2)
     expect(hiddenWithInfra.hiddenStandaloneIds.has('wl/ops/Deployment/solo-agent')).toBe(true)
     expect(hiddenWithInfra.visiblePlatformIds.has('wl/ops/Deployment/solo-agent')).toBe(false)
@@ -755,16 +565,15 @@ describe('deriveArchView', () => {
       ],
     }
 
-    const focused = deriveArchView(
-      brokerGraph,
-      { layers: {}, hiddenIds: [] },
-      { focusedDomainId: 'domain/ns/shop', enabledEdgeKinds: { observed: true, config: true, inferred: true } },
-    )
+    const focused = deriveArchView(brokerGraph, {
+      focusedDomainId: 'domain/ns/shop',
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+    })
     expect(focused.visibleNodes.some((n) => n.id === 'cr/messaging/Broker/events')).toBe(true)
     expect(focused.visibleEdges.some((e) => e.id === 'e-broker-api')).toBe(true)
   })
 
-  it('surfaces hidden rail, standalone, and user-hidden faults in Health & Changes summary', () => {
+  it('surfaces hidden infra, rail, and standalone faults in Health & Changes summary', () => {
     const overlay = computeLensOverlay(
       'health',
       sampleGraph.nodes.filter((n) => n.layer !== 'platform'),
@@ -781,7 +590,6 @@ describe('deriveArchView', () => {
         hiddenInfraFaultCount: 1,
         hiddenRailFaultCount: 2,
         hiddenStandaloneFaultCount: 3,
-        hiddenUserFaultCount: 1,
       },
     )
     expect(overlay).not.toBeNull()
@@ -789,6 +597,5 @@ describe('deriveArchView', () => {
     expect(summary).toContain('+1 unhealthy/degraded in hidden Infrastructure')
     expect(summary).toContain('+2 in Shared services rail')
     expect(summary).toContain('+3 in hidden standalone')
-    expect(summary).toContain('+1 in hidden components')
   })
 })

@@ -15,7 +15,6 @@ import {
   LayoutGrid,
   Network,
   RefreshCw,
-  RotateCcw,
 } from 'lucide-react'
 import {
   Badge,
@@ -47,18 +46,14 @@ import {
   infraDomainIdForGroup,
   infraGroupKeyForNode,
   layerLabel,
-  loadArchOverrides,
-  saveArchOverrides,
   type InfraVisibility,
 } from './architectureModel'
 import type {
   ArchEdge,
   ArchEdgeKind,
   ArchGraph,
-  ArchLayer,
   ArchLens,
   ArchNode,
-  ArchUserOverrides,
 } from './architectureTypes'
 import {
   MAX_EXPAND_ALL_NODES,
@@ -152,26 +147,6 @@ export function ArchitectureCanvas({
       ? archViewParam
       : null
 
-  const [overrides, setOverrides] = useState<ArchUserOverrides>(() =>
-    clusterKey ? loadArchOverrides(clusterKey) : { layers: {}, hiddenIds: [] },
-  )
-  useEffect(() => {
-    if (!clusterKey) return
-    setOverrides(loadArchOverrides(clusterKey))
-  }, [clusterKey])
-
-  const updateOverrides = useCallback(
-    (updater: (prev: ArchUserOverrides) => ArchUserOverrides) => {
-      if (!clusterKey) return
-      setOverrides((prev) => {
-        const next = updater(prev)
-        saveArchOverrides(clusterKey, next)
-        return next
-      })
-    },
-    [clusterKey],
-  )
-
   const [showPlatformDrawer, setShowPlatformDrawer] = useState(false)
   const [showLegend, setShowLegend] = useState(false)
   const [hideStandalone, setHideStandalone] = useState(false)
@@ -251,12 +226,12 @@ export function ArchitectureCanvas({
   // visibility never silently kicks the user out of Diagram into Groups.
   const baseDerived = useMemo(() => {
     if (!baseGraphRaw) return null
-    return deriveArchView(baseGraphRaw, overrides, {
+    return deriveArchView(baseGraphRaw, {
       focusedDomainId,
       enabledEdgeKinds,
       infraVisibility: EMPTY_INFRA_VISIBILITY,
     })
-  }, [baseGraphRaw, overrides, focusedDomainId, enabledEdgeKinds])
+  }, [baseGraphRaw, focusedDomainId, enabledEdgeKinds])
 
   const hasViewFilter =
     hideStandalone ||
@@ -483,7 +458,7 @@ export function ArchitectureCanvas({
   const derived = useMemo(() => {
     if (!graph) return null
     if (graph === baseGraphRaw && !hasViewFilter && baseDerived) return baseDerived
-    return deriveArchView(graph, overrides, {
+    return deriveArchView(graph, {
       focusedDomainId,
       enabledEdgeKinds,
       infraVisibility,
@@ -494,7 +469,6 @@ export function ArchitectureCanvas({
     baseGraphRaw,
     hasViewFilter,
     baseDerived,
-    overrides,
     focusedDomainId,
     enabledEdgeKinds,
     infraVisibility,
@@ -632,7 +606,7 @@ export function ArchitectureCanvas({
 
   const hiddenFaultCounts = useMemo(() => {
     if (!derived) {
-      return { infra: 0, rail: 0, standalone: 0, user: 0 }
+      return { infra: 0, rail: 0, standalone: 0 }
     }
     const infra = derived.hiddenPlatformNodes.filter(isFaultyNode).length
     const rail = collapseBackbones ? activeBackboneNodes.filter(isFaultyNode).length : 0
@@ -643,8 +617,7 @@ export function ArchitectureCanvas({
         if (n && isFaultyNode(n)) standalone++
       }
     }
-    const user = derived.hiddenUserNodes.filter(isFaultyNode).length
-    return { infra, rail, standalone, user }
+    return { infra, rail, standalone }
   }, [derived, collapseBackbones, activeBackboneNodes, hideStandalone, isFaultyNode])
 
   const lensOverlay = useMemo(
@@ -666,7 +639,6 @@ export function ArchitectureCanvas({
             hiddenInfraFaultCount: hiddenFaultCounts.infra,
             hiddenRailFaultCount: hiddenFaultCounts.rail,
             hiddenStandaloneFaultCount: hiddenFaultCounts.standalone,
-            hiddenUserFaultCount: hiddenFaultCounts.user,
             hiddenEdgeKinds: {
               observed: !enabledEdgeKinds.observed,
               config: !enabledEdgeKinds.config,
@@ -713,9 +685,6 @@ export function ArchitectureCanvas({
     }
   }, [derived, focusedDomainId, setFocusedDomainId])
 
-  const savedEditsCount =
-    Object.keys(overrides.layers).length + overrides.hiddenIds.length
-
   // Adapt Architecture nodes for TopologySearch (`/` shortcut + jump-to-node across all zoom levels)
   const archNodeById = useMemo(() => {
     const m = new Map<string, ArchNode>()
@@ -724,7 +693,7 @@ export function ArchitectureCanvas({
     return m
   }, [graph])
 
-  // Group non-user-hidden platform nodes by namespace for the Visibility panel
+  // Group platform nodes by namespace for the Visibility panel
   const platformGroups = useMemo(() => {
     if (!derived) return []
     const severity: Record<ArchNode['status'], number> = {
@@ -758,14 +727,12 @@ export function ArchitectureCanvas({
       showPlatformDrawer &&
       derived &&
       derived.platformNodes.length === 0 &&
-      derived.hiddenUserNodes.length === 0 &&
       derived.standaloneCount === 0 &&
-      !hideStandalone &&
-      savedEditsCount === 0
+      !hideStandalone
     ) {
       setShowPlatformDrawer(false)
     }
-  }, [showPlatformDrawer, derived, hideStandalone, savedEditsCount])
+  }, [showPlatformDrawer, derived, hideStandalone])
 
   const handleFocusTargetConsumed = useCallback((nonce: number) => {
     setFocusTarget((prev) => (prev && prev.nonce === nonce ? null : prev))
@@ -846,97 +813,6 @@ export function ArchitectureCanvas({
       setFocusTarget((prev) => ({ id: eff.id, nonce: (prev?.nonce ?? 0) + 1 }))
     },
     [focusedDomainId, derived, connectsToFocusedDomain, displayMode, graphView, setSearchParams],
-  )
-
-  const setNodeLayer = useCallback(
-    (nodeId: string, layer: ArchLayer) => {
-      const rawNode = archNodeById.get(nodeId)
-      const detected = rawNode?.layer
-      const prevEff = derived?.effectiveById.get(nodeId)
-      const wasAutoShown = Boolean(derived?.autoShownInfra)
-
-      updateOverrides((prev) => {
-        const nextLayers = { ...prev.layers }
-        if (detected && layer === detected) {
-          delete nextLayers[nodeId]
-        } else {
-          nextLayers[nodeId] = layer
-        }
-        return {
-          ...prev,
-          layers: nextLayers,
-          hiddenIds: prev.hiddenIds.filter((id) => id !== nodeId),
-        }
-      })
-
-      // Decouple Role from Visibility:
-      // 1) Reclassifying a visible card to Infrastructure keeps it ephemerally revealed
-      //    so it never vanishes out from under the Inspector.
-      if (layer === 'platform') {
-        setInfraVisibility((prev) => {
-          if (prev.showAll || prev.revealedIds.includes(nodeId)) return prev
-          return { ...prev, revealedIds: [...prev.revealedIds, nodeId] }
-        })
-      }
-      // 2) Promoting a card out of Infrastructure inside an auto-shown infra scope preserves
-      //    the remaining visible infrastructure instead of collapsing the rest of the screen.
-      if (layer !== 'platform' && wasAutoShown) {
-        setInfraVisibility((prev) =>
-          prev.showAll ? prev : { showAll: true, revealedGroups: [], revealedIds: [] },
-        )
-      }
-      // 3) Promoting a card while isolated on its dom:infra:<ns> group moves it out of that
-      //    infra domain — preserve selection by switching to Diagram so the Inspector stays open.
-      if (
-        layer !== 'platform' &&
-        prevEff?.layer === 'platform' &&
-        focusedDomainId?.startsWith('dom:infra:')
-      ) {
-        preserveSelectionOnDomainSwitchRef.current = true
-        setSearchParams(
-          (prev) => {
-            const next = new URLSearchParams(prev)
-            next.delete('domain')
-            next.set('archView', 'diagram')
-            return next
-          },
-          { replace: true },
-        )
-      }
-    },
-    [archNodeById, derived, focusedDomainId, updateOverrides, setSearchParams],
-  )
-
-  const restoreDetectedLayer = useCallback(
-    (nodeId: string) => {
-      const detected = archNodeById.get(nodeId)?.layer
-      if (detected) {
-        setNodeLayer(nodeId, detected)
-        return
-      }
-      updateOverrides((prev) => {
-        if (!(nodeId in prev.layers)) return prev
-        const nextLayers = { ...prev.layers }
-        delete nextLayers[nodeId]
-        return { ...prev, layers: nextLayers }
-      })
-    },
-    [archNodeById, setNodeLayer, updateOverrides],
-  )
-
-  const toggleHideNode = useCallback(
-    (nodeId: string, hide: boolean) => {
-      updateOverrides((prev) => ({
-        ...prev,
-        hiddenIds: hide
-          ? Array.from(new Set([...prev.hiddenIds, nodeId]))
-          : prev.hiddenIds.filter((id) => id !== nodeId),
-      }))
-      if (hide) {
-        setSelectedNode(null)
-      }
-    },
-    [updateOverrides, setSelectedNode],
   )
 
   const handleToggleHideStandalone = useCallback(() => {
@@ -1107,57 +983,6 @@ export function ArchitectureCanvas({
     [handleToggleInfraNode, setSelectedNode, displayMode],
   )
 
-  const handleRestoreUserHiddenNode = useCallback(
-    (nodeId: string) => {
-      const eff = derived?.effectiveById.get(nodeId)
-      updateOverrides((prev) => ({
-        ...prev,
-        hiddenIds: prev.hiddenIds.filter((id) => id !== nodeId),
-      }))
-      if (eff?.layer === 'platform') {
-        setInfraVisibility((prev) => ({
-          ...prev,
-          revealedIds: Array.from(new Set([...prev.revealedIds, nodeId])),
-        }))
-      }
-      if (eff) {
-        const visibleInCurrentFocus =
-          !focusedDomainId ||
-          eff.domainId === focusedDomainId ||
-          connectsToFocusedDomain(new Set([nodeId]))
-        if (displayMode === 'diagram' && visibleInCurrentFocus) {
-          setFocusTarget((prev) => ({ id: nodeId, nonce: (prev?.nonce ?? 0) + 1 }))
-        }
-      }
-    },
-    [derived, updateOverrides, focusedDomainId, connectsToFocusedDomain, displayMode],
-  )
-
-  const handleRestoreAllUserHidden = useCallback(() => {
-    const scopeHiddenIds = new Set((derived?.hiddenUserNodes ?? []).map((n) => n.id))
-    if (scopeHiddenIds.size === 0) return
-    const platformRestoredIds = (derived?.hiddenUserNodes ?? [])
-      .filter((n) => n.layer === 'platform')
-      .map((n) => n.id)
-    // Only restore components hidden in the CURRENT scope so filtering to namespace A
-    // never silently wipes saved hides in namespace B.
-    updateOverrides((prev) => ({
-      ...prev,
-      hiddenIds: prev.hiddenIds.filter((id) => !scopeHiddenIds.has(id)),
-    }))
-    if (platformRestoredIds.length > 0) {
-      setInfraVisibility((prev) => ({
-        ...prev,
-        revealedIds: Array.from(new Set([...prev.revealedIds, ...platformRestoredIds])),
-      }))
-    }
-  }, [derived, updateOverrides])
-
-  const handleResetSavedEdits = useCallback(() => {
-    updateOverrides(() => ({ layers: {}, hiddenIds: [] }))
-    setSelectedNode(null)
-  }, [updateOverrides, setSelectedNode])
-
   const openResourceDrawer = useCallback(
     (kind: string, namespace: string | undefined, name: string, group?: string) => {
       if (kind === 'External') return
@@ -1241,24 +1066,19 @@ export function ArchitectureCanvas({
     return map
   }, [derived])
 
-  // Universal `/` search across ALL components in scope — including folded Infrastructure,
-  // hidden standalone components, and user-hidden items — keeping data.namespace pure so
-  // `namespace/name` queries match!
+  // Universal `/` search across ALL components in scope — including folded Infrastructure
+  // and hidden standalone components — keeping data.namespace pure so `namespace/name` queries match!
   const searchVisibleNodes = useMemo<TopologyNode[]>(() => {
     if (!derived) return []
-    const hiddenSet = new Set(overrides.hiddenIds)
     const out: TopologyNode[] = []
     for (const n of derived.effectiveById.values()) {
-      const isUserHidden = hiddenSet.has(n.id)
-      const isFoldedInfra = !isUserHidden && n.layer === 'platform' && !derived.visiblePlatformIds.has(n.id)
-      const isHiddenStandalone = !isUserHidden && derived.hiddenStandaloneIds.has(n.id)
-      const visibilityBadge = isUserHidden
-        ? 'Hidden by you'
-        : isHiddenStandalone
-          ? 'Standalone (hidden)'
-          : isFoldedInfra
-            ? 'Infrastructure (hidden)'
-            : undefined
+      const isFoldedInfra = n.layer === 'platform' && !derived.visiblePlatformIds.has(n.id)
+      const isHiddenStandalone = derived.hiddenStandaloneIds.has(n.id)
+      const visibilityBadge = isHiddenStandalone
+        ? 'Standalone (hidden)'
+        : isFoldedInfra
+          ? 'Infrastructure (hidden)'
+          : undefined
       out.push({
         id: n.id,
         kind: (n.kind === 'External' ? 'Internet' : n.kind) as TopologyNode['kind'],
@@ -1273,7 +1093,7 @@ export function ArchitectureCanvas({
       })
     }
     return out
-  }, [derived, overrides.hiddenIds])
+  }, [derived])
 
   const searchAllNodes = searchVisibleNodes
 
@@ -1282,13 +1102,6 @@ export function ArchitectureCanvas({
       const eff = derived?.effectiveById.get(node.id) ?? archNodeById.get(node.id)
       if (!eff) return
 
-      const isUserHidden = overrides.hiddenIds.includes(eff.id)
-      if (isUserHidden) {
-        updateOverrides((prev) => ({
-          ...prev,
-          hiddenIds: prev.hiddenIds.filter((id) => id !== eff.id),
-        }))
-      }
       if (hideStandalone && derived?.hiddenStandaloneIds.has(eff.id)) {
         setHideStandalone(false)
       }
@@ -1300,7 +1113,7 @@ export function ArchitectureCanvas({
       }
       navigateToNode(eff)
     },
-    [derived, archNodeById, overrides.hiddenIds, hideStandalone, updateOverrides, navigateToNode],
+    [derived, archNodeById, hideStandalone, navigateToNode],
   )
 
   return (
@@ -1339,9 +1152,9 @@ export function ArchitectureCanvas({
                         Architecture view (Beta)
                       </div>
                       <p className="text-[11px] text-theme-text-secondary">
-                        Inferred from cluster routes, Services, app config, and live traffic when available.
-                        Heuristics can miss links or misclassify custom workloads on some clusters — click any
-                        card to adjust its role locally.
+                        Built from cluster routes, Services, app config, and live traffic when available.
+                        Heuristics can miss links or misclassify custom workloads on some clusters — share
+                        feedback if something looks off.
                       </p>
                       <div className="pt-1.5 border-t border-theme-border flex items-center gap-3 text-[11px]">
                         <button
@@ -1857,18 +1670,14 @@ export function ArchitectureCanvas({
                   ? 'No accessible namespaces'
                   : hideStandalone && derived && derived.standaloneCount > 0
                     ? `All ${derived.standaloneCount} components in this scope are standalone`
-                    : derived && derived.hiddenUserNodes.length > 0
-                      ? `All ${derived.hiddenUserNodes.length} components in this scope are hidden`
-                      : 'No workloads in current scope'}
+                    : 'No workloads in current scope'}
               </p>
               <p className="text-xs text-theme-text-secondary">
                 {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
                   ? 'Your current account does not have read access to any namespaces in this scope.'
                   : hideStandalone && derived && derived.standaloneCount > 0
                     ? 'None of the components in this scope have detected links yet. Show standalone components to inspect them.'
-                    : derived && derived.hiddenUserNodes.length > 0
-                      ? 'You hid every component in this view. Restore them to bring the architecture diagram back.'
-                      : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
+                    : 'Select another namespace or switch to Resources to inspect all Kubernetes objects.'}
               </p>
               {hideStandalone && derived && derived.standaloneCount > 0 ? (
                 <button
@@ -1877,15 +1686,6 @@ export function ArchitectureCanvas({
                   className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs mt-2"
                 >
                   Show standalone ({derived.standaloneCount})
-                </button>
-              ) : derived && derived.hiddenUserNodes.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={handleRestoreAllUserHidden}
-                  className="btn-brand inline-flex items-center gap-1.5 px-3 py-1.5 text-xs mt-2"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Restore all hidden ({derived.hiddenUserNodes.length})
                 </button>
               ) : null}
             </div>
@@ -2038,7 +1838,6 @@ export function ArchitectureCanvas({
         <ArchInspectorPanel
           selectedNode={selectedNode}
           selectedEdge={selectedEdge}
-          detectedLayer={selectedNode ? archNodeById.get(selectedNode.id)?.layer : undefined}
           canFoldBackInfra={Boolean(
             selectedNode && selectedNode.layer === 'platform' && !derived?.autoShownInfra,
           )}
@@ -2055,11 +1854,8 @@ export function ArchitectureCanvas({
           onCloseEdge={() => setSelectedEdge(null)}
           onOpenResourceDrawer={openResourceDrawer}
           onViewInResources={onViewInResources}
-          onSetNodeLayer={setNodeLayer}
-          onRestoreDetectedLayer={restoreDetectedLayer}
           onFoldBackInfraNode={handleFoldBackInfraNode}
           onSetEgoFocalId={setEgoFocalId}
-          onToggleHideNode={toggleHideNode}
         />
 
         {/* Bottom-Left Infrastructure & Visibility Panel + Diagram Key */}
@@ -2075,9 +1871,7 @@ export function ArchitectureCanvas({
             platformNodes={derived.platformNodes}
             visiblePlatformIds={derived.visiblePlatformIds}
             revealedPlatformIds={derived.revealedPlatformIds}
-            hiddenUserNodes={derived.hiddenUserNodes}
             platformGroups={platformGroups}
-            savedEditsCount={savedEditsCount}
             onSetShowLegend={setShowLegend}
             onSetShowPlatformDrawer={setShowPlatformDrawer}
             onToggleHideStandalone={handleToggleHideStandalone}
@@ -2085,9 +1879,6 @@ export function ArchitectureCanvas({
             onToggleInfraGroup={handleToggleInfraGroup}
             onToggleInfraNode={handleToggleInfraNode}
             onFocusInfraNode={handleFocusInfraNode}
-            onRestoreUserHiddenNode={handleRestoreUserHiddenNode}
-            onRestoreAllUserHidden={handleRestoreAllUserHidden}
-            onResetSavedEdits={handleResetSavedEdits}
           />
         )}
       </div>

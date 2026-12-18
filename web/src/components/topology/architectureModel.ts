@@ -7,37 +7,7 @@ import type {
   ArchLayer,
   ArchLens,
   ArchNode,
-  ArchUserOverrides,
 } from './architectureTypes'
-
-const STORAGE_PREFIX = 'radar:architecture:overrides:'
-
-export function loadArchOverrides(clusterKey: string): ArchUserOverrides {
-  try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + (clusterKey || 'default'))
-    if (!raw) return { layers: {}, hiddenIds: [] }
-    const parsed = JSON.parse(raw) as Partial<ArchUserOverrides>
-    return {
-      layers: parsed.layers && typeof parsed.layers === 'object' ? parsed.layers : {},
-      hiddenIds: Array.isArray(parsed.hiddenIds) ? parsed.hiddenIds : [],
-    }
-  } catch {
-    return { layers: {}, hiddenIds: [] }
-  }
-}
-
-export function saveArchOverrides(clusterKey: string, overrides: ArchUserOverrides): void {
-  try {
-    const key = STORAGE_PREFIX + (clusterKey || 'default')
-    if (Object.keys(overrides.layers).length === 0 && overrides.hiddenIds.length === 0) {
-      localStorage.removeItem(key)
-      return
-    }
-    localStorage.setItem(key, JSON.stringify(overrides))
-  } catch {
-    // Ignore storage quota / private-mode errors
-  }
-}
 
 export interface InfraVisibility {
   showAll: boolean
@@ -64,7 +34,7 @@ interface DerivedArchView {
   visibleEdges: ArchEdge[]
   backboneNodes: ArchNode[]
   backboneCallers: Map<string, Set<string>>
-  /** Non-user-hidden platform nodes (disjoint from hiddenUserNodes). */
+  /** Platform (infrastructure) nodes in scope. */
   platformNodes: ArchNode[]
   /** Platform nodes not currently rendered in the active view (folded or outside focused domain). */
   hiddenPlatformNodes: ArchNode[]
@@ -72,13 +42,11 @@ interface DerivedArchView {
   visiblePlatformIds: Set<string>
   /** IDs of platform nodes currently enabled by visibility toggles (may exceed visiblePlatformIds when focused on a domain). */
   revealedPlatformIds: Set<string>
-  /** Nodes explicitly hidden by the user (disjoint from platformNodes). */
-  hiddenUserNodes: ArchNode[]
   /** Number of unlinked (0-edge) non-external components in the active view. */
   standaloneCount: number
   /** IDs of standalone components currently hidden by the Hide standalone toggle. */
   hiddenStandaloneIds: Set<string>
-  /** Post-override node lookup including folded/hidden nodes. */
+  /** Normalized node lookup including folded infrastructure nodes. */
   effectiveById: Map<string, ArchNode>
   /** True when an infrastructure-only scope automatically revealed its infrastructure. */
   autoShownInfra: boolean
@@ -98,14 +66,13 @@ function worstStatus(a: ArchNode['status'], b: ArchNode['status']): ArchNode['st
 }
 
 /**
- * Applies local user overrides (layer reassignment + hidden nodes), optional
- * domain focus, and edge-kind filters, while transitively contracting edges
- * across hidden intermediaries (Datadog pattern) so hiding a node never breaks
+ * Applies infrastructure visibility, optional domain focus, standalone hiding,
+ * and edge-kind filters, while retaining server-contracted shortcuts across
+ * folded platform intermediaries so hiding infrastructure never breaks
  * upstream->downstream business flow.
  */
 export function deriveArchView(
   graph: ArchGraph,
-  overrides: ArchUserOverrides,
   options: {
     focusedDomainId: string | null
     enabledEdgeKinds: Record<ArchEdgeKind, boolean>
@@ -113,53 +80,23 @@ export function deriveArchView(
     hideStandalone?: boolean
   },
 ): DerivedArchView {
-  const hiddenSet = new Set(overrides.hiddenIds)
   const infraVis: InfraVisibility = options.infraVisibility ?? EMPTY_INFRA_VISIBILITY
   const revealedGroupSet = new Set(infraVis.revealedGroups)
   const revealedIdSet = new Set(infraVis.revealedIds)
 
-  // 1. Apply layer overrides on cloned nodes and assign stable domain IDs so
-  // revealed infrastructure & promoted workloads never become ungrouped extras,
-  // while preserving intentionally ungrouped sharedBackbone nodes.
+  // 1. Assign stable domain IDs to platform nodes so revealed infrastructure
+  //    renders inside first-class namespace-grouped domain boxes.
   const rawNodes = graph.nodes
   const rawGraphEdges = graph.edges
   const rawDomains = graph.domains
 
-  // Lookup unambiguous namespace-level domains by actual namespace membership
-  // (never index arbitrary display names or hijack unrelated app groups).
-  const nsDomainByNS = new Map<string, string>()
-  for (const d of rawDomains) {
-    if (d.source !== 'namespace') continue
-    for (const ns of d.namespaces ?? []) {
-      if (ns && !nsDomainByNS.has(ns)) nsDomainByNS.set(ns, d.id)
-    }
-  }
-
   const allNodes: ArchNode[] = rawNodes.map((n) => {
-    const forced = overrides.layers[n.id]
-    const effLayer = forced && forced !== n.layer ? forced : n.layer
-    let effDomainId = n.domainId
-    if (effLayer === 'platform') {
-      effDomainId = infraDomainIdForGroup(infraGroupKeyForNode(n))
-    } else if (
-      effLayer !== 'external' &&
-      !n.sharedBackbone &&
-      !effDomainId &&
-      forced &&
-      n.layer === 'platform'
-    ) {
-      const ns = n.namespace || 'cluster'
-      effDomainId = nsDomainByNS.get(ns) ?? `dom:ns:${ns}`
-    }
-    if (effLayer === n.layer && effDomainId === n.domainId) return n
+    if (n.layer !== 'platform') return n
+    const effDomainId = infraDomainIdForGroup(infraGroupKeyForNode(n))
+    if (effDomainId === n.domainId) return n
     return {
       ...n,
-      layer: effLayer,
       domainId: effDomainId,
-      reason:
-        effLayer !== n.layer
-          ? `Reclassified to ${effLayer} by user (was ${n.layer})`
-          : n.reason,
     }
   })
 
@@ -172,7 +109,7 @@ export function deriveArchView(
   const hasBusinessWorkloads = allNodes.some(
     (n) => n.layer === 'service' || n.layer === 'worker' || n.layer === 'data',
   )
-  const hasAnyPlatform = allNodes.some((n) => n.layer === 'platform' && !hiddenSet.has(n.id))
+  const hasAnyPlatform = allNodes.some((n) => n.layer === 'platform')
   const autoShownInfra = !hasBusinessWorkloads && hasAnyPlatform
 
   const isPlatformRevealed = (n: ArchNode): boolean => {
@@ -183,22 +120,17 @@ export function deriveArchView(
   }
 
   // Determine which nodes are visible before domain scoping.
-  // Explicit user hides ALWAYS take precedence over bulk infrastructure visibility.
-  const isNodeSuppressed = (n: ArchNode): boolean => {
-    if (hiddenSet.has(n.id)) return true
-    if (n.layer === 'platform' && !isPlatformRevealed(n)) return true
-    return false
-  }
+  const isNodeSuppressed = (n: ArchNode): boolean =>
+    n.layer === 'platform' && !isPlatformRevealed(n)
 
-  // Keep platformNodes strictly disjoint from hiddenUserNodes (zero double-counting).
-  const hiddenUserNodes = allNodes.filter((n) => hiddenSet.has(n.id))
-  const platformNodes = allNodes.filter((n) => n.layer === 'platform' && !hiddenSet.has(n.id))
+  const platformNodes = allNodes.filter((n) => n.layer === 'platform')
   const revealedPlatformIds = new Set<string>()
   for (const n of platformNodes) {
     if (isPlatformRevealed(n)) revealedPlatformIds.add(n.id)
   }
 
-  // 2. Collect direct edges & compute transitive edge contraction over suppressed nodes (1-2 hops)
+  // 2. Collect direct edges and defer server-contracted platform shortcuts until
+  //    rendered node visibility is finalized.
   const rawEdges = rawGraphEdges.filter((e) => byId.has(e.source) && byId.has(e.target))
   const edgeMap = new Map<string, ArchEdge>()
   const serverContractedEdges: ArchEdge[] = []
@@ -217,142 +149,20 @@ export function deriveArchView(
     }
   }
 
-  // Build adjacency for suppressed nodes to contract user-hidden or platform bridges.
-  // Guard against quadratic fan-out: if a suppressed infra hub (e.g. otel-collector or
-  // shared mesh gateway) has inCount * outCount > MAX_CONTRACTION_PRODUCT, skip contracting
-  // through it so hiding a hub can never synthesize thousands of spurious edges.
-  const MAX_CONTRACTION_PRODUCT = 64
-  const MAX_CONTRACTED_EDGES = 500
-  const adjByNode = new Map<string, Array<{ peer: string; edge: ArchEdge }>>()
-  const inDegSuppressed = new Map<string, number>()
-  const outDegSuppressed = new Map<string, number>()
-  const pushAdj = (from: string, peer: string, edge: ArchEdge) => {
-    const list = adjByNode.get(from) ?? []
-    list.push({ peer, edge })
-    adjByNode.set(from, list)
-  }
-  for (const e of rawEdges) {
-    if (e.contracted) continue
-    pushAdj(e.source, e.target, e)
-    // Undirected links (directionUnknown) must be traversable from either endpoint so
-    // hiding an intermediary never drops an A -- mid -- B link based on stored endpoint order.
-    if (e.directionUnknown) {
-      pushAdj(e.target, e.source, e)
-    }
-    const src = byId.get(e.source)
-    const dst = byId.get(e.target)
-    if (src && dst) {
-      // Count ALL incident edges on suppressed nodes (including suppressed<->suppressed)
-      // matching server contraction bounds so 2-hop chains across hubs cannot bypass the guard.
-      if (isNodeSuppressed(dst)) {
-        inDegSuppressed.set(dst.id, (inDegSuppressed.get(dst.id) ?? 0) + 1)
-        if (e.directionUnknown) {
-          outDegSuppressed.set(dst.id, (outDegSuppressed.get(dst.id) ?? 0) + 1)
-        }
-      }
-      if (isNodeSuppressed(src)) {
-        outDegSuppressed.set(src.id, (outDegSuppressed.get(src.id) ?? 0) + 1)
-        if (e.directionUnknown) {
-          inDegSuppressed.set(src.id, (inDegSuppressed.get(src.id) ?? 0) + 1)
-        }
-      }
-    }
-  }
-
-  let contractedAdded = 0
-  const emitContracted = (
-    src: ArchNode,
-    dst: ArchNode,
-    viaNames: string[],
-    lastEdge: ArchEdge,
-    firstEdge: ArchEdge,
-    dirUnknown: boolean,
-  ) => {
-    const id = `${src.id}->${dst.id}`
-    const revId = `${dst.id}->${src.id}`
-    if (!edgeMap.has(id) && (!dirUnknown || !edgeMap.has(revId))) {
-      edgeMap.set(id, {
-        id,
-        source: src.id,
-        target: dst.id,
-        kind: 'inferred',
-        protocol: lastEdge.protocol || firstEdge.protocol,
-        port: lastEdge.port || firstEdge.port,
-        via: viaNames,
-        contracted: true,
-        ...(dirUnknown ? { directionUnknown: true } : {}),
-        evidence: [`Inferred path via hidden ${viaNames.join(' → ')}`],
-      })
-      contractedAdded++
-    }
-  }
-  for (const src of allNodes) {
-    if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-    if (isNodeSuppressed(src)) continue
-    for (const h1 of adjByNode.get(src.id) ?? []) {
-      if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-      const e1 = h1.edge
-      const mid1 = byId.get(h1.peer)
-      if (!mid1 || !isNodeSuppressed(mid1)) continue
-      const inDeg = inDegSuppressed.get(mid1.id) ?? 0
-      const outDeg = outDegSuppressed.get(mid1.id) ?? 0
-      if (inDeg * outDeg > MAX_CONTRACTION_PRODUCT) continue
-      for (const h2 of adjByNode.get(mid1.id) ?? []) {
-        if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-        const e2 = h2.edge
-        const dst = byId.get(h2.peer)
-        if (!dst || dst.id === src.id || dst.id === mid1.id) continue
-        if (!isNodeSuppressed(dst)) {
-          emitContracted(src, dst, [mid1.name], e2, e1, Boolean(e1.directionUnknown || e2.directionUnknown))
-          continue
-        }
-        // 2-hop suppressed bridge (src -> mid1 -> mid2 -> dst), matching server contraction depth
-        // and bounding both individual hub fan-out and combined 2-hop cross-hub fan-out.
-        const inDeg2 = inDegSuppressed.get(dst.id) ?? 0
-        const outDeg2 = outDegSuppressed.get(dst.id) ?? 0
-        if (
-          inDeg2 * outDeg2 > MAX_CONTRACTION_PRODUCT ||
-          inDeg * outDeg2 > MAX_CONTRACTION_PRODUCT
-        ) {
-          continue
-        }
-        for (const h3 of adjByNode.get(dst.id) ?? []) {
-          if (contractedAdded >= MAX_CONTRACTED_EDGES) break
-          const e3 = h3.edge
-          const dst2 = byId.get(h3.peer)
-          if (!dst2 || dst2.id === src.id || dst2.id === mid1.id || dst2.id === dst.id) continue
-          if (!isNodeSuppressed(dst2)) {
-            emitContracted(
-              src,
-              dst2,
-              [mid1.name, dst.name],
-              e3,
-              e1,
-              Boolean(e1.directionUnknown || e2.directionUnknown || e3.directionUnknown),
-            )
-          }
-        }
-      }
-    }
-  }
-
   // Helper to decide whether a server-contracted shortcut should be kept against a target
   // set of actually-rendered nodes (only drop when an intermediary is visibly rendered).
   const retainServerContracted = (
     renderedNodeIds: Set<string>,
     renderedEdges: Map<string, ArchEdge>,
   ) => {
-    const renderedPlatformOrOverriddenNames = new Set<string>()
+    const renderedPlatformNames = new Set<string>()
     for (const id of renderedNodeIds) {
       const n = byId.get(id)
-      if (!n) continue
-      if (n.layer === 'platform' || overrides.layers[n.id]) {
-        renderedPlatformOrOverriddenNames.add(n.name)
+      if (n && n.layer === 'platform') {
+        renderedPlatformNames.add(n.name)
       }
     }
-    // Index rendered edges by endpoint pair so server-contracted edges never duplicate
-    // direct edges or client-synthesized contractions (preferring the richer server edge
-    // over a client-synthesized contraction for the same pair).
+    // Index rendered edges by endpoint pair so server-contracted edges never duplicate direct edges.
     const edgeIdByPair = new Map<string, string>()
     for (const [id, re] of renderedEdges.entries()) {
       edgeIdByPair.set(`${re.source}->${re.target}`, id)
@@ -366,13 +176,14 @@ export function deriveArchView(
       // Only suppress the shortcut if its intermediary is actually rendered in this view.
       const anyIntermediaryRendered =
         Boolean(e.via && e.via.length > 0) &&
-        e.via!.some((v) => renderedPlatformOrOverriddenNames.has(v))
+        e.via!.some((v) => renderedPlatformNames.has(v))
       if (anyIntermediaryRendered) continue
       const pairKey = `${e.source}->${e.target}`
-      const existingId = edgeIdByPair.get(pairKey) ?? (e.directionUnknown ? edgeIdByPair.get(`${e.target}->${e.source}`) : undefined)
+      const existingId =
+        edgeIdByPair.get(pairKey) ??
+        (e.directionUnknown ? edgeIdByPair.get(`${e.target}->${e.source}`) : undefined)
       if (existingId) {
         const existing = renderedEdges.get(existingId)
-        // Keep non-contracted direct edges; replace client-synthesized contractions with the richer server edge.
         if (existing && !existing.contracted) continue
         renderedEdges.delete(existingId)
       }
@@ -479,8 +290,8 @@ export function deriveArchView(
     }
   }
 
-  // Recompute domain counts and worst health status reflecting current local overrides
-  // and revealed infrastructure groups (giving shown infra first-class domain boxes!).
+  // Recompute domain counts and worst health status reflecting revealed
+  // infrastructure groups (giving shown infra first-class domain boxes).
   const domainsById = new Map<string, ArchDomain>()
   for (const d of rawDomains) {
     domainsById.set(d.id, {
@@ -550,7 +361,6 @@ export function deriveArchView(
     hiddenPlatformNodes,
     visiblePlatformIds,
     revealedPlatformIds,
-    hiddenUserNodes,
     standaloneCount,
     hiddenStandaloneIds,
     effectiveById: byId,
@@ -689,8 +499,6 @@ interface ComputeLensOptions {
   hiddenRailFaultCount?: number
   /** Number of unhealthy/degraded workloads currently hidden by Hide standalone. */
   hiddenStandaloneFaultCount?: number
-  /** Number of unhealthy/degraded workloads currently hidden by saved user hides. */
-  hiddenUserFaultCount?: number
 }
 
 const STROKE_ERROR = 'var(--color-rose-500, #F43F5E)'
@@ -955,9 +763,6 @@ export function computeLensOverlay(
     }
     if (opts.hiddenStandaloneFaultCount && opts.hiddenStandaloneFaultCount > 0) {
       summaryParts.push(`+${opts.hiddenStandaloneFaultCount} in hidden standalone`)
-    }
-    if (opts.hiddenUserFaultCount && opts.hiddenUserFaultCount > 0) {
-      summaryParts.push(`+${opts.hiddenUserFaultCount} in hidden components`)
     }
 
     const caveats: string[] = []
