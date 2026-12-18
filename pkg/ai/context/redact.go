@@ -2,7 +2,9 @@ package context
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // secretPattern is a redaction regex plus the literal strings it cannot
@@ -17,14 +19,23 @@ type secretPattern struct {
 	// foldLiterals: the same for a case-insensitive pattern, compared with
 	// the lower-cased text. Lower case only.
 	foldLiterals []string
+	// bare, when set, matches any text re matches, and starts with a literal
+	// Go searches for directly. It is tried first: most lines hold "pat"
+	// (path, pattern), none an Airtable token, and re is slow to say so.
+	bare *regexp.Regexp
 	// keyValue marks keyValueSecretPattern: a value that names where the
-	// credential comes from (an env var name, a file path) stays.
+	// credential comes from (an env var name, a file path) stays, unless
+	// another pattern finds a secret in it.
 	keyValue bool
 	// value, when set, must match the whole value or the match is left
 	// as it is.
 	value *regexp.Regexp
 	// allow: a value one of these matches stays.
 	allow []*regexp.Regexp
+	// wholeToken: a match followed by a letter, digit, '_' or '-' is part
+	// of a longer string, not a token, and stays. It is checked after the
+	// match, not matched, so the next token's boundary is still there.
+	wholeToken bool
 }
 
 func newSecretPattern(expr string, literals ...string) secretPattern {
@@ -52,14 +63,14 @@ const tokenStartAfterBackslash = `(?:^|\W|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\
 // false-positive rate, so they're safe to run over arbitrary CRD string values.
 // A pattern with capture groups redacts only its last group (the value),
 // keeping the key.
-var highConfidenceSecretPatterns = []secretPattern{
+var highConfidenceSecretPatterns = append([]secretPattern{
 	// PEM private keys through their END line, or, when truncated, through
-	// the base64 lines that follow. First, so no token rule marks up a key
-	// body before it is matched whole. The body class excludes quotes so a
+	// the base64 lines that follow. The body class excludes quotes so a
 	// key inside a JSON string never swallows the next field, and a
-	// truncated body continues only on a new line, so prose naming the
-	// header survives. Certificates are public and stay.
-	newSecretPattern(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`, "PRIVATE KEY-----"),
+	// truncated body starts right after the header (its line breaks
+	// stripped) or on a new line, so prose naming the header survives.
+	// Certificates are public and stay.
+	newSecretPattern(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:[A-Za-z0-9+/=]{16,})?(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`, "PRIVATE KEY-----"),
 	newSecretPattern(tokenStartAfterBackslash+`(sk-ant-[A-Za-z0-9_-]{20,})`, "sk-ant-"),                // Anthropic API keys
 	newSecretPattern(tokenStartAfterBackslash+`(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})`, "sk-"), // OpenAI project/service/admin keys
 	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                                                     // OpenAI API keys
@@ -69,17 +80,17 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                                                   // GitHub user-to-server tokens
 	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                                                   // GitHub refresh tokens
 	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"),                                    // GitHub fine-grained PATs
-	gitlabTokenPattern, // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
+	gitlabTokenPattern, // GitLab tokens of every type
 	newSecretPattern(tokenStartAfterBackslash+`(AIza[0-9A-Za-z_-]{35})`, "AIza"),                   // Google API keys
 	newSecretPattern(tokenStartAfterBackslash+`(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
 	newSecretPattern(tokenStart+`(npm_[A-Za-z0-9]{36})`, "npm_"),                                   // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
 	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"), // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+(?:[A-Za-z0-9\-._~+/]*\[REDACTED\](?:\[REDACTED\]|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                                 // Slack tokens
-	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                      // Slack app-level tokens
-	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                     // Slack incoming webhooks
-	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                            // Stripe secret/restricted keys
+	newFoldSecretPattern(`(?i)bearer\s+([A-Za-z0-9\-._~+/]*\[REDACTED\](?:\[REDACTED\]|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                               // Slack tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                    // Slack app-level tokens
+	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                   // Slack incoming webhooks
+	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                          // Stripe secret/restricted keys
 	newSecretPattern(tokenStart+`(rk_(?:live|test)_[A-Za-z0-9]{16,})`, "rk_live_", "rk_test_"),
 	newSecretPattern(tokenStartAfterBackslash+`(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                          // Stripe webhook secrets
 	newSecretPattern(tokenStartAfterBackslash+`(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),         // JWTs
@@ -87,7 +98,7 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`, "pass"), // password= values on the same line, any length
 	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`, "pass"),                              // password: then a value on a later line
 	newSecretPattern(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`, "$"),                                                          // htpasswd/crypt hashes (basicAuth users)
-}
+}, providerTokenPatterns...)
 
 // envSecretAssignmentPattern matches env-style assignments (DB_PASS=…,
 // STRIPE_API_KEY: …). Upper-case only, and only in free text: lower-case
@@ -97,13 +108,16 @@ var highConfidenceSecretPatterns = []secretPattern{
 var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`,
 	"PASS", "PWD", "SECRET", "TOKEN", "KEY")
 
-// GitLab tokens, with the routing suffix of routable ones
-// (glpat-….01.0j0abc). Lower case and digits in three or more
+// GitLab tokens (personal, deploy, runner, pipeline trigger, CI job, feed,
+// feature flag, incoming mail, SCIM, OAuth application, Kubernetes agent),
+// with the routing suffix of routable ones (glpat-….01.0j0abc).
+// Lower case and digits in three or more
 // '-'-separated parts, perhaps with DNS labels after, are a Kubernetes name
 // (glrt-runner-manager-production.default.svc.cluster.local); a random
 // 20-character token is that by about 1 in 170,000, a longer one less.
 var gitlabTokenPattern = func() secretPattern {
-	p := newSecretPattern(tokenStartAfterBackslash+`(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-")
+	p := newSecretPattern(tokenStartAfterBackslash+`(gl(?:(?:pat|dt|rt|ptt|cbt|ft|ffct|imt|soat)-[A-Za-z0-9_-]{20,}|agent-[A-Za-z0-9_-]{50,}|oas-[A-Za-z0-9_-]{64,})(?:\.[A-Za-z0-9_-]+)*)`,
+		"glpat-", "gldt-", "glrt-", "glptt-", "glcbt-", "glft-", "glffct-", "glimt-", "glsoat-", "gloas-", "glagent-")
 	p.allow = []*regexp.Regexp{regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+){2,}(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$`)}
 	return p
 }()
@@ -132,15 +146,15 @@ var azureAccountKeyPattern = secretPattern{
 // a terminal escape, so a JSON string, a query string, the fields of a
 // delimited line, a Markdown code span or a log color around it survives.
 // It cannot start with '$', '{' or '[' (a variable reference, a JSON array
-// or map), except where an earlier rule redacted only the start of the
-// value (api_key=sk-…_rest), whose rest is redacted with it. Go's JSON encoding writes & as \u0026 and a line break as \n,
-// so a name may follow either.
+// or map), except in text that arrives with part of a value masked
+// (api_key=v1.[REDACTED]_rest): the rest goes too. Go's JSON encoding writes &
+// as \u0026 and a line break as \n, so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
 		`(?:^|[^\w\\]|\w\b|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
 		`|(?:^|[^a-z0-9_.\-\\]|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:--?)?token=` +
 		`|(?:[?&]|(?-i:\\u0026))(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)((?-i:\[REDACTED\])[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`)([^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]*(?-i:\[REDACTED\])(?:(?-i:\[REDACTED\])|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<])*|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	// Every name ends in one of these.
 	foldLiterals: []string{"key=", "secret=", "token=", "sig=", "signature="},
 	keyValue:     true,
@@ -173,7 +187,6 @@ var fileExtensionPattern = regexp.MustCompile(`/[^/]*[^/.]\.[a-z0-9]{1,5}$`)
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
 var basicAuthHeaderPattern = newFoldSecretPattern(`(?i)(\b(?:proxy-)?authorization["'\]]?[ \t]*[:=][ \t]*\[?[ \t]*["']?[ \t]*basic[ \t]+)[A-Za-z0-9+/_-]+={0,2}`, "authorization")
-var bearerSchemePrefix = regexp.MustCompile(`(?i)^bearer\s+`)
 var credentialURLPattern = newSecretPattern(`(?i)\b([a-z][a-z0-9+.-]*)://([^:/@\s]*:)[^/\s?#]+@([A-Za-z0-9._~:%\[\]-]*)`, "://")
 var sha256DigestPattern = regexp.MustCompile(`(?i)^sha256:[a-f0-9]{64}$`)
 var sha256DigestPrefixPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])sha256:$`)
@@ -226,123 +239,180 @@ func IsSensitiveEnvName(name string) bool {
 		strings.Contains(compact, "privatekey") || strings.Contains(compact, "clientsecret")
 }
 
-func applyPatterns(text string, patterns []secretPattern) string {
-	return applyPatternsChecked(text, patterns, true)
+// span is the [start, end) part of a text a pattern redacts. keyed: text
+// the reader needs (a key name, a URL) comes right before it, so a base64
+// run reaching across its start is cut there.
+type span struct {
+	start, end int
+	keyed      bool
 }
 
-// applyPatternsChecked applies credentialURLPattern, basicAuthHeaderPattern
-// and patterns in order. With skipAbsent, a pattern whose literals the text
-// lacks is not run; the output is the same either way (tests compare both).
-// Literals are checked against the original text: a replacement inserts
-// only "[REDACTED]", which holds no literal and, being bracketed, cannot
-// join its neighbours into one.
-func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool) string {
-	var lower string
-	lowered := false
-	// Go's case folding maps a few non-ASCII runes to ASCII letters (the
-	// Kelvin sign to k, the long s to s), which strings.ToLower does not
-	// always do, so case-insensitive literals are checked on ASCII text only.
-	ascii := isASCII(text)
-	present := func(p secretPattern) bool {
+// redactSpans replaces spans of text with [REDACTED], overlapping and
+// touching ones with a single marker.
+func redactSpans(text string, spans []span) string {
+	if len(spans) == 0 {
+		return text
+	}
+	slices.SortFunc(spans, func(a, b span) int { return a.start - b.start })
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for i := 0; i < len(spans); {
+		start, end := spans[i].start, spans[i].end
+		for i++; i < len(spans) && spans[i].start <= end; i++ {
+			end = max(end, spans[i].end)
+		}
+		b.WriteString(text[last:start])
+		b.WriteString("[REDACTED]")
+		last = end
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func applyPatterns(text string, patterns []secretPattern) string {
+	return redactSpans(text, secretSpans(text, patterns, true))
+}
+
+// secretSpans returns what credentialURLPattern, basicAuthHeaderPattern and
+// patterns redact in text. Every pattern matches the text as it came, never
+// another's output, so their order does not matter and one that takes part
+// of a secret (a provider's token shape inside a longer key) cannot hide
+// the rest of it from another. With skipAbsent, it skips patterns the
+// text cannot match, by their literals and bare, which changes nothing but
+// the cost.
+func secretSpans(text string, patterns []secretPattern, skipAbsent bool) []span {
+	set := literalSetFor(patterns)
+	var found literalBits
+	if skipAbsent {
+		found = set.find(text)
+	}
+	// Go's case folding maps two non-ASCII runes to ASCII letters, the
+	// Kelvin sign to k and the long s to s; text holding either runs every
+	// case-insensitive pattern.
+	foldAll := strings.Contains(text, "\u212a") || strings.Contains(text, "\u017f")
+	// present(i) reports whether the text holds a literal of pattern i of
+	// credentialURLPattern, basicAuthHeaderPattern, patterns...
+	present := func(i int) bool {
 		if !skipAbsent {
 			return true
 		}
-		for _, l := range p.literals {
-			if strings.Contains(text, l) {
-				return true
-			}
-		}
-		if len(p.foldLiterals) == 0 {
-			return false
-		}
-		if !ascii {
+		m := &set.masks[i]
+		if found.any(m.exact) || found.any(m.fold) || m.fold != (literalBits{}) && foldAll {
 			return true
 		}
-		if !lowered {
-			lower = strings.ToLower(text)
-			lowered = true
-		}
-		for _, l := range p.foldLiterals {
-			if strings.Contains(lower, l) {
+		for _, l := range m.short {
+			if strings.Contains(text, l) {
 				return true
 			}
 		}
 		return false
 	}
 
-	result := text
-	if present(credentialURLPattern) {
-		re := credentialURLPattern.re
-		result = replaceAllSubmatchFunc(re, result, func(match string, loc []int, _ string) string {
-			parts := make([]string, 4)
-			for i := range parts {
-				parts[i] = match[loc[2*i]:loc[2*i+1]]
+	var spans []span
+	// Values of key=value credentials that read as a path or a name.
+	var names []span
+	if present(0) {
+		for _, l := range findAllSubmatches(credentialURLPattern.re, text) {
+			scheme, host := strings.ToLower(text[l[2]:l[3]]), text[l[6]:l[7]]
+			if (scheme == "docker" || scheme == "docker-pullable" || scheme == "oci") && sha256DigestPattern.MatchString(host) {
+				continue
 			}
-			scheme := strings.ToLower(parts[1])
-			if (scheme == "docker" || scheme == "docker-pullable" || scheme == "oci") && sha256DigestPattern.MatchString(parts[3]) {
-				return match
-			}
-			return parts[1] + "://" + parts[2] + "[REDACTED]@" + parts[3]
-		})
+			// The password, between "user:" and "@host".
+			spans = append(spans, span{l[5], l[6] - 1, true})
+		}
 	}
-	if present(basicAuthHeaderPattern) {
-		result = basicAuthHeaderPattern.re.ReplaceAllString(result, "${1}[REDACTED]")
+	if present(1) {
+		for _, l := range findAllSubmatches(basicAuthHeaderPattern.re, text) {
+			spans = append(spans, span{l[3], l[1], true})
+		}
 	}
-	for _, p := range patterns {
-		if !present(p) {
+	for i := range patterns {
+		if !present(i + 2) {
 			continue
 		}
-		pattern := p.re
-		result = replaceAllSubmatchFunc(pattern, result, func(match string, loc []int, after string) string {
-			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
-				return match[:loc[1]] + "[REDACTED]"
+		p := &patterns[i]
+		if skipAbsent && p.bare != nil && !p.bare.MatchString(text) {
+			continue
+		}
+		for _, l := range findAllSubmatches(p.re, text) {
+			s, ok := p.secret(text, l)
+			switch {
+			case !ok:
+			case p.keyValue && isSourceName(text[s.start:s.end]):
+				names = append(names, s)
+			default:
+				spans = append(spans, s)
 			}
-			if n := pattern.NumSubexp(); n > 0 {
-				// Booleans are settings (allowEmptyPassword=false), not values.
-				v := match[loc[2*n]:loc[2*n+1]]
-				end := loc[2*n+1]
-				if p.value != nil {
-					// A sentence may end right after the value.
-					v = strings.TrimRight(v, ".?!")
-					end = loc[2*n] + len(v)
-					// A mount path (AccountKey=/var/run/secrets/azure/key)
-					// is base64's alphabet too.
-					if !p.value.MatchString(v) || isSourceName(v) {
-						return match
-					}
-				}
-				if p.keyValue {
-					// The value ends where a secret another rule already
-					// redacted starts (token=abcd1234/[REDACTED]).
-					if strings.HasPrefix(after, "[REDACTED") {
-						v = strings.TrimRight(v, "/")
-					}
-					// Before '&', the next query or form parameter, a value
-					// ends no sentence or bracket: its marks are its own.
-					if !strings.HasPrefix(after, "&") && !strings.HasPrefix(after, `\u0026`) {
-						v = trimClosingPunctuation(v)
-					}
-					// Punctuation alone (api_key=????????) is no value.
-					if v == "" {
-						return match
-					}
-					end = loc[2*n] + len(v)
-				}
-				for _, a := range p.allow {
-					if a.MatchString(v) {
-						return match
-					}
-				}
-				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
-					p.keyValue && (isSourceName(v) || isTemplate(v) || statusWords[strings.ToLower(v)]) {
-					return match
-				}
-				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
-			}
-			return "[REDACTED]"
-		})
+		}
 	}
-	return result
+	if len(names) == 0 || len(spans) == 0 {
+		return spans
+	}
+	// One with a secret in it is no path (access_token=ab12/sk-…).
+	starts := make([]int, len(spans))
+	for i, s := range spans {
+		starts[i] = s.start
+	}
+	slices.Sort(starts)
+	for _, n := range names {
+		if i, _ := slices.BinarySearch(starts, n.start); i < len(starts) && starts[i] < n.end {
+			spans = append(spans, n)
+		}
+	}
+	return spans
+}
+
+// secret returns the part of a match to redact, its last group or, without
+// groups, all of it; not ok when the match holds no credential. loc is the
+// match's submatch offsets in text.
+func (p *secretPattern) secret(text string, loc []int) (span, bool) {
+	n := p.re.NumSubexp()
+	start, end := loc[2*n], loc[2*n+1]
+	s := span{start, end, n > 1}
+	if n == 0 {
+		return s, true
+	}
+	v, after := text[start:end], text[end:]
+	if p.value != nil {
+		// A sentence may end right after the value.
+		v = strings.TrimRight(v, ".?!")
+		// A mount path (AccountKey=/var/run/secrets/azure/key) is base64's
+		// alphabet too.
+		if !p.value.MatchString(v) || isSourceName(v) {
+			return s, false
+		}
+	}
+	if p.keyValue {
+		// Before '&', the next query or form parameter, a value ends no
+		// sentence or bracket: its marks are its own.
+		if !strings.HasPrefix(after, "&") && !strings.HasPrefix(after, `\u0026`) {
+			v = trimClosingPunctuation(v)
+		}
+		// Punctuation alone (api_key=????????) is no value.
+		if v == "" || isTemplate(v) || statusWords[strings.ToLower(v)] {
+			return s, false
+		}
+	}
+	if p.wholeToken && after != "" && isTokenByte(after[0]) {
+		return s, false
+	}
+	for _, a := range p.allow {
+		if a.MatchString(v) {
+			return s, false
+		}
+	}
+	// Booleans are settings (allowEmptyPassword=false), not values.
+	if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+		return s, false
+	}
+	s.end = start + len(v)
+	return s, true
+}
+
+// isTokenByte reports whether c is an ASCII letter or digit, '_' or '-'.
+func isTokenByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 }
 
 // isTemplate reports whether a value holds a substitution still to be
@@ -384,38 +454,140 @@ func trimClosingPunctuation(v string) string {
 	return v
 }
 
-// replaceAllSubmatchFunc is regexp's ReplaceAllStringFunc, passing fn each
-// match's submatch offsets (relative to the match). Matching the match
-// again on its own can fail: a \b before it saw the character it now
-// lacks.
-func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, loc []int, after string) string) string {
-	// Most text matches nothing, and finding no match is cheaper without
-	// submatches to track.
+// findAllSubmatches is re.FindAllStringSubmatchIndex. Most text matches
+// nothing, and finding no match is cheaper without submatches to track.
+func findAllSubmatches(re *regexp.Regexp, s string) [][]int {
 	if !re.MatchString(s) {
-		return s
+		return nil
 	}
-	locs := re.FindAllStringSubmatchIndex(s, -1)
-	var b strings.Builder
-	b.Grow(len(s))
-	last := 0
-	for _, l := range locs {
-		start := l[0]
-		for i := range l {
-			if l[i] >= 0 {
-				l[i] -= start
-			}
-		}
-		b.WriteString(s[last:start])
-		b.WriteString(fn(s[start:start+l[1]], l, s[start+l[1]:]))
-		last = start + l[1]
-	}
-	b.WriteString(s[last:])
-	return b.String()
+	return re.FindAllStringSubmatchIndex(s, -1)
 }
 
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
+// literalSet finds, in one pass over a text, which literals of a list of
+// patterns it holds. Checking each literal with strings.Contains took a
+// pass per literal, which with every provider's cost more than the
+// patterns that then ran.
+type literalSet struct {
+	lits  []string // lower case when fold
+	fold  []bool
+	byKey map[uint16][]int // first two bytes, ASCII lower case: literal ids
+	keys  [1 << 10]uint64  // bit k set: byKey has k
+	masks []literalMasks   // per pattern
+}
+
+// literalBits is a set of literal ids.
+type literalBits [4]uint64
+
+func (b *literalBits) add(id int)            { b[id>>6] |= 1 << (id & 63) }
+func (b literalBits) any(m literalBits) bool { return b[0]&m[0]|b[1]&m[1]|b[2]&m[2]|b[3]&m[3] != 0 }
+
+type literalMasks struct {
+	exact, fold literalBits
+	// short holds one-byte literals, checked with strings.Contains.
+	short []string
+}
+
+type literalSetKey struct {
+	first *secretPattern
+	n     int
+}
+
+var literalSets sync.Map // literalSetKey: *literalSet
+
+// literalSetFor is the literalSet of credentialURLPattern,
+// basicAuthHeaderPattern and patterns, built once per list.
+func literalSetFor(patterns []secretPattern) *literalSet {
+	key := literalSetKey{n: len(patterns)}
+	if len(patterns) > 0 {
+		key.first = &patterns[0]
+	}
+	if s, ok := literalSets.Load(key); ok {
+		return s.(*literalSet)
+	}
+	all := append([]secretPattern{credentialURLPattern, basicAuthHeaderPattern}, patterns...)
+	s := &literalSet{byKey: map[uint16][]int{}}
+	ids := map[string]int{}
+	id := func(lit string, fold bool) int {
+		k := lit
+		if fold {
+			k = "\x00" + lit
+		}
+		if i, ok := ids[k]; ok {
+			return i
+		}
+		i := len(s.lits)
+		if i >= len(literalBits{})*64 {
+			panic("redact: too many pattern literals")
+		}
+		for j := 0; j < len(lit); j++ {
+			if lit[j] >= 0x80 || fold && lit[j] != lowerASCII(lit[j]) {
+				panic("redact: literal " + lit + " is not ASCII, or a fold literal not lower case")
+			}
+		}
+		ids[k] = i
+		s.lits = append(s.lits, lit)
+		s.fold = append(s.fold, fold)
+		key := uint16(lowerASCII(lit[0]))<<8 | uint16(lowerASCII(lit[1]))
+		s.byKey[key] = append(s.byKey[key], i)
+		s.keys[key>>6] |= 1 << (key & 63)
+		return i
+	}
+	for _, p := range all {
+		var m literalMasks
+		for _, l := range p.literals {
+			if len(l) < 2 {
+				m.short = append(m.short, l)
+			} else {
+				m.exact.add(id(l, false))
+			}
+		}
+		for _, l := range p.foldLiterals {
+			if len(l) < 2 {
+				panic("redact: fold literal " + l + " is shorter than two bytes")
+			}
+			m.fold.add(id(l, true))
+		}
+		s.masks = append(s.masks, m)
+	}
+	actual, _ := literalSets.LoadOrStore(key, s)
+	return actual.(*literalSet)
+}
+
+// find returns the ids of the literals text holds: case-sensitive ones
+// as they are, the others in any ASCII case.
+func (s *literalSet) find(text string) literalBits {
+	var found literalBits
+	for i := 0; i+1 < len(text); i++ {
+		key := uint16(lowerASCII(text[i]))<<8 | uint16(lowerASCII(text[i+1]))
+		if s.keys[key>>6]&(1<<(key&63)) == 0 {
+			continue
+		}
+		for _, id := range s.byKey[key] {
+			lit := s.lits[id]
+			if len(text)-i < len(lit) {
+				continue
+			}
+			w := text[i : i+len(lit)]
+			if s.fold[id] && equalFoldASCII(w, lit) || !s.fold[id] && w == lit {
+				found.add(id)
+			}
+		}
+	}
+	return found
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+// equalFoldASCII reports whether w is lower, a lower-case ASCII string,
+// in any ASCII case.
+func equalFoldASCII(w, lower string) bool {
+	for i := 0; i < len(w); i++ {
+		if lowerASCII(w[i]) != lower[i] {
 			return false
 		}
 	}
@@ -428,7 +600,8 @@ func RedactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	return redactBase64Secrets(RedactKnownSecrets(text), nil)
+	spans := secretSpans(text, freeTextSecretPatterns, true)
+	return redactSpans(text, append(spans, base64Spans(text, spans, nil)...))
 }
 
 // RedactKnownSecrets is RedactSecrets without the base64 catch-all, for
@@ -459,8 +632,8 @@ func RedactProse(text string) string {
 	if text == "" {
 		return text
 	}
-	text = applyPatterns(text, freeTextSecretPatterns)
-	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
+	spans := secretSpans(text, freeTextSecretPatterns, true)
+	return redactSpans(text, append(spans, base64Spans(text, spans, evidenceRefPattern.FindAllStringIndex(text, -1))...))
 }
 
 var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern, keyValueSecretPattern)
@@ -490,21 +663,28 @@ func base64Runs(text string) [][]int {
 	return runs
 }
 
-// redactBase64Secrets redacts base64-looking runs, except those inside a
-// keep span.
-func redactBase64Secrets(text string, keep [][]int) string {
-	matches := base64Runs(text)
-	if len(matches) == 0 {
-		return text
+// base64Spans returns the base64-looking runs of text to redact: not those
+// inside a keep span, nor digests. A run that reaches across the start of a
+// keyed span of found holds the key's name or URL too
+// (hooks.slack.com/services/…), so it is cut there and each part must be
+// long enough on its own. One that starts inside a JSON escape (the n of
+// \n) leaves it, as its '\' stays.
+func base64Spans(text string, found []span, keep [][]int) []span {
+	runs := base64Runs(text)
+	if len(runs) == 0 {
+		return nil
 	}
-
-	var result strings.Builder
-	last := 0
-	for _, match := range matches {
-		result.WriteString(text[last:match[0]])
-		value := text[match[0]:match[1]]
-		prefixStart := max(0, match[0]-12)
-		prefix := text[prefixStart:match[0]]
+	var keyed []int
+	for _, f := range found {
+		if f.keyed {
+			keyed = append(keyed, f.start)
+		}
+	}
+	slices.Sort(keyed)
+	var spans []span
+	for _, run := range runs {
+		value := text[run[0]:run[1]]
+		prefix := text[max(0, run[0]-12):run[0]]
 		preserve := sha256DigestPattern.MatchString("sha256:"+value) &&
 			sha256DigestPrefixPattern.MatchString(prefix)
 		if strings.HasPrefix(value, "//") && sha256DigestPattern.MatchString("sha256:"+value[2:]) &&
@@ -512,19 +692,49 @@ func redactBase64Secrets(text string, keep [][]int) string {
 			preserve = true
 		}
 		for _, k := range keep {
-			if match[0] >= k[0] && match[1] <= k[1] {
+			if run[0] >= k[0] && run[1] <= k[1] {
 				preserve = true
 			}
 		}
 		if preserve {
-			result.WriteString(value)
-		} else {
-			result.WriteString("[REDACTED]")
+			continue
 		}
-		last = match[1]
+		start, escaped := run[0], jsonEscapeLen(text, run[0])
+		for len(keyed) > 0 && keyed[0] < run[1] {
+			if keyed[0] > start {
+				if keyed[0]-start >= minBase64SecretLen {
+					spans = append(spans, span{start: start + escaped, end: keyed[0]})
+				}
+				start, escaped = keyed[0], 0
+			}
+			keyed = keyed[1:]
+		}
+		if run[1]-start >= minBase64SecretLen {
+			spans = append(spans, span{start: start + escaped, end: run[1]})
+		}
 	}
-	result.WriteString(text[last:])
-	return result.String()
+	return spans
+}
+
+var jsonUnicodeEscape = regexp.MustCompile(`^u[0-9a-fA-F]{4}$`)
+
+// jsonEscapeLen returns how many bytes at i complete a JSON escape begun by
+// the '\' before it: 1 for \n, 5 for \u0026. An even number of '\' is
+// escaped backslashes.
+func jsonEscapeLen(text string, i int) int {
+	slashes := 0
+	for slashes < i && text[i-1-slashes] == '\\' {
+		slashes++
+	}
+	switch {
+	case slashes%2 == 0:
+		return 0
+	case jsonUnicodeEscape.MatchString(text[i:min(len(text), i+5)]):
+		return 5
+	case strings.IndexByte("bfnrt/", text[i]) >= 0:
+		return 1
+	}
+	return 0
 }
 
 // RedactInlineSecrets walks an unstructured subtree (a CRD's spec/status) in
