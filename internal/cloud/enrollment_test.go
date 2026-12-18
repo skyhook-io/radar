@@ -691,3 +691,21 @@ func TestEnrollmentReadsThroughTheRebuiltConnection(t *testing.T) {
 	current.Store(newEnrollClientsetWithAPIServer())
 	eventually(t, "the tunnel", func() bool { return len(tunnel.started()) == 1 })
 }
+
+func TestEnrollClientKeepsTheHubPath(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := NewEnrollClient(srv.URL+"/hub/", writeKeyFile(t, testKey), nil)
+	if err != nil {
+		t.Fatalf("NewEnrollClient with a path: %v", err)
+	}
+	_, _ = c.Enroll(context.Background(), EnrollRequest{})
+	if want := "/hub" + enrollPath; gotPath != want {
+		t.Fatalf("enrolled at %q, want %q", gotPath, want)
+	}
+}

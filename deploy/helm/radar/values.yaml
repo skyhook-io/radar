@@ -673,8 +673,9 @@ cloud:
   # Every Radar installed with the same key shows up in the Hub as its own
   # cluster, and joins again with the key every time it starts. Requires
   # replicaCount: 1.
-  # Hub address, e.g. https://hub.example.com. http:// works only for
-  # localhost or a loopback address.
+  # Hub address, e.g. https://hub.example.com, or https://example.com/hub
+  # when the Hub is served under a path. http:// works only for localhost or
+  # a loopback address.
   hubURL: ""
   enrollment:
     # Enrollment key (rhe_...). An owner creates one in Radar Hub under
