@@ -62,13 +62,13 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`, "PRIVATE KEY-----"),
 	newSecretPattern(tokenStartAfterBackslash+`(sk-ant-[A-Za-z0-9_-]{20,})`, "sk-ant-"),                // Anthropic API keys
 	newSecretPattern(tokenStartAfterBackslash+`(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})`, "sk-"), // OpenAI project/service/admin keys
-	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                  // OpenAI API keys
-	newSecretPattern(`ghp_[A-Za-z0-9]{36,}`, "ghp_"),                // GitHub personal access tokens
-	newSecretPattern(`gho_[A-Za-z0-9]{36,}`, "gho_"),                // GitHub OAuth tokens
-	newSecretPattern(`ghs_[A-Za-z0-9]{36,}`, "ghs_"),                // GitHub App installation tokens
-	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                // GitHub user-to-server tokens
-	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                // GitHub refresh tokens
-	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"), // GitHub fine-grained PATs
+	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                                                     // OpenAI API keys
+	newSecretPattern(`ghp_[A-Za-z0-9]{36,}`, "ghp_"),                                                   // GitHub personal access tokens
+	newSecretPattern(`gho_[A-Za-z0-9]{36,}`, "gho_"),                                                   // GitHub OAuth tokens
+	newSecretPattern(`ghs_[A-Za-z0-9]{36,}`, "ghs_"),                                                   // GitHub App installation tokens
+	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                                                   // GitHub user-to-server tokens
+	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                                                   // GitHub refresh tokens
+	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"),                                    // GitHub fine-grained PATs
 	gitlabTokenPattern, // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
 	newSecretPattern(tokenStartAfterBackslash+`(AIza[0-9A-Za-z_-]{35})`, "AIza"),                   // Google API keys
 	newSecretPattern(tokenStartAfterBackslash+`(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
