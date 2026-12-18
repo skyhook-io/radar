@@ -2,6 +2,7 @@ import { useState, type ReactNode, type JSX } from 'react'
 import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info, HeartPulse } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
+import { PodLogShippingSection, type PodLogShippingProps } from './PodLogShippingSection'
 import type { PolicyResourceResponse } from '../../../types/policy'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
 import { getPodResizeConditions, hasResourceRequirementsDiff } from '../../../utils/pod-resize'
@@ -138,6 +139,9 @@ interface PodRendererProps {
   policyData?: PolicyResourceResponse | null
   policyLoading?: boolean
   policyError?: Error | null
+  /** Which Logging operator Flows ship this pod's logs. Undefined: the host
+   *  didn't wire it (or the operator isn't installed); the section is omitted. */
+  logShipping?: Omit<PodLogShippingProps, 'onNavigate'>
   /** Names of the LimitRanges in this Pod's namespace. Absent while the lookup
    *  is pending or unreadable, which leaves the contextual link unrendered. */
   namespaceLimitRangeNames?: string[] | null
@@ -357,6 +361,7 @@ export function PodRenderer({
   policyData,
   policyLoading,
   policyError,
+  logShipping,
   namespaceLimitRangeNames,
   networkAttachmentLookups,
   secretsStore,
@@ -657,6 +662,8 @@ export function PodRenderer({
   const policyBlock = policyData !== undefined ? (
     <PolicySection data={policyData} loading={policyLoading} error={policyError} />
   ) : null
+
+  const logShippingBlock = logShipping ? <PodLogShippingSection {...logShipping} onNavigate={onNavigate} /> : null
 
   const legacyLeadAndStatus = (
     <>
@@ -1449,6 +1456,7 @@ export function PodRenderer({
       secretsStoreContent: secretsStoreBlock,
       permissionsContent: permissionsBlock,
       policyContent: policyBlock,
+      logShippingContent: logShippingBlock,
       extraFooter,
     }
 
@@ -1491,6 +1499,7 @@ export function PodRenderer({
       />
 
       {policyBlock}
+      {logShippingBlock}
       {permissionsBlock}
       {modalsBlock}
     </>
