@@ -209,9 +209,14 @@ type sizingGuardError struct {
 func (e *sizingGuardError) Error() string { return e.message }
 
 var (
-	errSizingRollout   = &sizingGuardError{409, "rollout_in_progress", "Rightsizing requires ready replicas running the current workload template"}
-	errSizingAdmission = &sizingGuardError{409, "pod_resources_changed", "Live Pod resources differ from the workload template. Check admission defaults, a VPA or in-place resizing"}
-	errSizingLimit     = &sizingGuardError{422, "inventory_limit", "Rightsizing supports 512 active candidate Pods or revisions per workload and a scan of 4,096 revisions per namespace"}
+	errSizingRollout = &sizingGuardError{409, "rollout_in_progress", "Rightsizing requires ready replicas running the current workload template"}
+	// Keep the Hub-compatible error_code ("pod_resources_changed") for resize
+	// conflicts so Radar Hub preserves clusterUID and fallback handling.
+	errSizingAdmission        = &sizingGuardError{409, "pod_resources_changed", "Live Pod resources differ from the workload template. Check admission defaults, a VPA or in-place resizing"}
+	errSizingResizeInfeasible = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod has an infeasible in-place resource resize. Resolve the resize or recreate the Pod before rightsizing"}
+	errSizingResizeError      = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod encountered a runtime error while applying an in-place resource resize. Resolve the resize or recreate the Pod before rightsizing"}
+	errSizingResizePending    = &sizingGuardError{409, "pod_resources_changed", "At least one live Pod has a pending or in-progress in-place resource resize. Wait for the resize to settle before rightsizing"}
+	errSizingLimit            = &sizingGuardError{422, "inventory_limit", "Rightsizing supports 512 active candidate Pods or revisions per workload and a scan of 4,096 revisions per namespace"}
 )
 
 // Status describes an earlier observation. Check the live Pods and revision identities too.
@@ -267,6 +272,15 @@ func verifiedSizingPods(ctx context.Context, client kubernetes.Interface, owner 
 		return nil, errSizingRollout
 	}
 	pods := make([]corev1.Pod, 0)
+	eligibleCount := 0
+	var resourceGuard *sizingGuardError
+	resourceGuardRank := 0
+	setResourceGuard := func(guard *sizingGuardError, rank int) {
+		if rank > resourceGuardRank {
+			resourceGuard = guard
+			resourceGuardRank = rank
+		}
+	}
 	for i := range candidates {
 		p := &candidates[i]
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
@@ -287,13 +301,29 @@ func verifiedSizingPods(ctx context.Context, client kubernetes.Interface, owner 
 			!slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
 			return nil, errSizingRollout
 		}
+		eligibleCount++
+		switch resizeState, _, _ := k8s.PodResizeState(p); resizeState {
+		case "infeasible":
+			setResourceGuard(errSizingResizeInfeasible, 4)
+			continue
+		case "error":
+			setResourceGuard(errSizingResizeError, 3)
+			continue
+		case "deferred", "in_progress":
+			setResourceGuard(errSizingResizePending, 2)
+			continue
+		}
 		if !prometheus.SizingPodMatches(p, template.Spec) {
-			return nil, errSizingAdmission
+			setResourceGuard(errSizingAdmission, 1)
+			continue
 		}
 		pods = append(pods, *p)
 	}
-	if len(pods) != scope.Replicas {
+	if eligibleCount != scope.Replicas {
 		return nil, errSizingRollout
+	}
+	if resourceGuard != nil {
+		return nil, resourceGuard
 	}
 	return pods, nil
 }

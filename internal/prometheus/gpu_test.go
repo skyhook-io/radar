@@ -581,6 +581,22 @@ func TestGPU_FiveMissingDataAndScopeStates(t *testing.T) {
 		}
 	})
 
+	t.Run("scope_probe_failure_reports_query_failed", func(t *testing.T) {
+		q := &fakeGPUQuerier{}
+		failedProbe := func(context.Context, ViewScopeRequest) (ViewScope, error) {
+			return unknownViewScope(), nil
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{
+			q: q, resolve: failedProbe,
+		}, target, gpuTelemetryOptions{now: now})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if resp.Status != GPUTelemetryQueryFailed {
+			t.Fatalf("got status=%q, want query_failed on scope probe failure", resp.Status)
+		}
+	})
+
 	t.Run("no_dcgm_series", func(t *testing.T) {
 		q := &fakeGPUQuerier{
 			onInstant: func(string) (*prom.QueryResult, error) {

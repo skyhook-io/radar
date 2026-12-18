@@ -82,7 +82,8 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 		input.ServedAPIs = opts.ServedAPIs
 	}
 	if input.ClusterVersion == "" {
-		input.ClusterVersion = k8s.ServerVersionFor(conn)
+		input.ClusterVersion = k8s.EffectiveAPIVersionFor(conn)
+		input.BinaryVersion = k8s.ServerVersionFor(conn)
 	}
 
 	// Crossplane Managed Resources / Composites / Claims live in the dynamic

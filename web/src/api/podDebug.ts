@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AccessReason } from '@skyhook-io/k8s-ui'
 import { getApiBase } from './config'
 import { fetchJSON, useRadarFeature } from './client'
 import { connectionHeaders, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
@@ -19,7 +20,7 @@ export function createPodDebugContainer(namespace: string, podName: string, conn
 }
 
 interface RefusedAttempt { message: string; rechecked: boolean }
-type PodDebugAccess = { exec?: boolean; refusedAttempt?: RefusedAttempt } & ({ state: 'allowed'; image: string } | { state: 'unknown'; image?: string } | { state: 'denied' | 'unavailable' | 'check_failed' })
+type PodDebugAccess = { exec?: boolean; refusedAttempt?: RefusedAttempt; reasonCode?: AccessReason } & ({ state: 'allowed'; image: string } | { state: 'unknown'; image?: string } | { state: 'denied' | 'unavailable' | 'check_failed' })
 
 function needsNamedRecheck(state?: { data?: PodDebugAccess; error: unknown }) {
   const answer = state?.data?.state

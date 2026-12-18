@@ -285,6 +285,7 @@ type gpuSnapshotOptions struct {
 	skipAttention       bool
 	includeDevices      bool
 	attentionLimit      int
+	skipIssues          bool
 }
 
 // captureGPUClusterSnapshot pins the bound connection's caches and namespace
@@ -448,11 +449,13 @@ func (s *Server) loadGPUClusterSnapshot(r *http.Request, opts gpuSnapshotOptions
 
 	// Surface caller-visible Radar Issues (memoized per cache identity, filtered
 	// down to GPU subjects before per-user authorization).
-	issuesList, issuesCoherent := s.loadGPUAttentionIssues(r, snap, workloadSubjects, opts.nodesOnlyIssues, opts.workloadsOnlyIssues, opts.issueNamespaces)
-	if !issuesCoherent {
-		return snap, false, true
+	if !opts.skipIssues {
+		issuesList, issuesCoherent := s.loadGPUAttentionIssues(r, snap, workloadSubjects, opts.nodesOnlyIssues, opts.workloadsOnlyIssues, opts.issueNamespaces)
+		if !issuesCoherent {
+			return snap, false, true
+		}
+		snap.issues = issuesList
 	}
-	snap.issues = issuesList
 
 	if opts.includeTelemetry {
 		p := gpuPrometheusStatus(r.Context())

@@ -25,6 +25,18 @@ func enrollFlags() cloudStartupFlags {
 }
 
 func TestResolveCloudStartup(t *testing.T) {
+	t.Run("Radar Cloud mode needs something to connect with, and a token needs an address", func(t *testing.T) {
+		if _, err := resolveCloudStartup(cloudStartupFlags{CloudMode: true}); err == nil || !strings.Contains(err.Error(), "no --cloud-token or --cloud-enrollment-key-file") {
+			t.Fatalf("Radar Cloud mode with nothing to connect with must not start, got %v", err)
+		}
+		if _, err := resolveCloudStartup(cloudStartupFlags{Token: "rhc_x", ClusterName: "prod", CloudMode: true}); err == nil || !strings.Contains(err.Error(), "--cloud-url is empty") {
+			t.Fatalf("err = %v, want an empty --cloud-url refused", err)
+		}
+		got, err := resolveCloudStartup(cloudStartupFlags{Token: "rhc_x"})
+		if err != nil || got.mode != cloudOff {
+			t.Fatalf("outside Radar Cloud mode a token alone stays off: mode=%v err=%v", got.mode, err)
+		}
+	})
 	t.Run("nothing configured stays local", func(t *testing.T) {
 		got, err := resolveCloudStartup(cloudStartupFlags{})
 		if err != nil || got.mode != cloudOff {
@@ -41,6 +53,15 @@ func TestResolveCloudStartup(t *testing.T) {
 		}
 		if _, err := resolveCloudStartup(cloudStartupFlags{CloudURL: "wss://hub.example.com/agent"}); err == nil {
 			t.Fatal("cloud-url without a token was accepted")
+		}
+		for _, bad := range []string{"ws://hub.example.com/agent", "wss://hub.example.com:99999/agent", "https://hub.example.com/agent", "wss://u:p@hub.example.com/agent"} {
+			_, err := resolveCloudStartup(cloudStartupFlags{CloudURL: bad, Token: "rhc_x", ClusterName: "prod"})
+			if err == nil || !strings.HasPrefix(err.Error(), "--cloud-url: ") || strings.Contains(err.Error(), "u:p") {
+				t.Fatalf("%s: err = %v, want a refusal that doesn't repeat the URL", bad, err)
+			}
+		}
+		if _, err := resolveCloudStartup(cloudStartupFlags{CloudURL: "ws://127.0.0.1:9000/agent", Token: "rhc_x", ClusterName: "prod"}); err != nil {
+			t.Fatalf("loopback ws:// refused: %v", err)
 		}
 	})
 	t.Run("a token wins over the key", func(t *testing.T) {
@@ -135,7 +156,7 @@ func TestEnrolledStatusPointsAtTheLog(t *testing.T) {
 	}
 	var out bytes.Buffer
 	printCloudStatus(&out, target)
-	if !strings.Contains(out.String(), "Hub: https://hub.example.com (joins with an enrollment key)") {
+	if !strings.Contains(out.String(), "Hub: hub.example.com (joins with an enrollment key)") {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }

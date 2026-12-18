@@ -1530,6 +1530,96 @@ describe("strict evidence adapters", () => {
     expect(groupsOf(result.groups, "crash")[0].historical).toBe(false);
   });
 
+  it("retires crash evidence when expected-absence previous log rows omit the logs stub", () => {
+    const proof = completeLogProof();
+    const previousWithoutLogs = { ...proof.logsPrevious[0] };
+    delete (previousWithoutLogs as { logs?: unknown }).logs;
+    const result = projectInvestigationEvidence(
+      [
+        {
+          status: "done",
+          timeline: [
+            tool("initial", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              crashCause: [
+                {
+                  pods: ["api-abc"],
+                  container: "api",
+                  state: "terminated",
+                  reason: "Error",
+                  exitCode: 1,
+                  logLine: "FATAL: missing DATABASE_URL",
+                  logSource: "previous",
+                  logLineSelection: "fatal_pattern",
+                },
+              ],
+            }),
+          ],
+        },
+        {
+          status: "done",
+          verify: true,
+          timeline: [
+            tool("verification", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              ...proof,
+              logsPrevious: [previousWithoutLogs],
+            }),
+          ],
+        },
+      ],
+      target,
+    );
+
+    expect(groupsOf(result.groups, "crash")[0].historical).toBe(true);
+  });
+
+  it("does not retire crash evidence when a previous log row omits both logs and error", () => {
+    const proof = completeLogProof();
+    const result = projectInvestigationEvidence(
+      [
+        {
+          status: "done",
+          timeline: [
+            tool("initial", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              crashCause: [
+                {
+                  pods: ["api-abc"],
+                  container: "api",
+                  state: "terminated",
+                  reason: "Error",
+                  exitCode: 1,
+                  logLine: "FATAL: missing DATABASE_URL",
+                  logSource: "previous",
+                  logLineSelection: "fatal_pattern",
+                },
+              ],
+            }),
+          ],
+        },
+        {
+          status: "done",
+          verify: true,
+          timeline: [
+            tool("verification", "diagnose", {
+              resource: deployment,
+              pods: 1,
+              ...proof,
+              logsPrevious: [{ pod: "api-abc", container: "api" }],
+            }),
+          ],
+        },
+      ],
+      target,
+    );
+
+    expect(groupsOf(result.groups, "crash")[0].historical).toBe(false);
+  });
+
   it.each([
     ["one container", { container: "sidecar" }, "sidecar"],
     ["a recent time window", { since: "5m" }, "api"],

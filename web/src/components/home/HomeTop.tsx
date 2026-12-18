@@ -4,7 +4,7 @@ import { useCapacityOverview, type DashboardNamespaceRequests, type DashboardNod
 import { getAcceleratorResourceSummary } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { boundedCountLabel } from '@skyhook-io/k8s-ui/utils/resource-coverage'
-import { coverageIsLowerBound, humanizeCode } from '../capacity/shared'
+import { coverageIsLowerBound, humanizeCode } from '../capacity/format'
 import type { ExtendedMainView } from '../../types'
 import { formatCompactCount, formatCompactFloor, formatCount, SplitBar, TONE_TEXT, type CardTone } from './HomeCard'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'

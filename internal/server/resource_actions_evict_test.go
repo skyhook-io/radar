@@ -70,6 +70,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		observe bool
 		scope   pkgactions.TargetScope
 	}{
+		pkgactions.ActionServiceRouteToDeployment:             {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/Deployment/scale":                               {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/scale":                              {observe: false, scope: pkgactions.ScopeNamespaced},
 		"argoproj.io/Rollout/scale":                           {observe: false, scope: pkgactions.ScopeNamespaced},

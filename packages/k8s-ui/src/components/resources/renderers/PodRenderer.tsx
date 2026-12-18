@@ -4,6 +4,7 @@ import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
+import { getPodResizeConditions, hasResourceRequirementsDiff } from '../../../utils/pod-resize'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
 import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames, getRunningEphemeralContainers, formatAge, getInitContainerNames, getLogContainerNames } from '../resource-utils'
 import { getResourceStatusColor } from '../../../utils/badge-colors'
@@ -398,6 +399,11 @@ export function PodRenderer({
   const podName = data.metadata?.name
   const isRunning = data.status?.phase === 'Running'
   const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
+  const podResizeConditions = getPodResizeConditions(data.status?.conditions, data.status?.phase, {
+    deletionTimestamp: data.metadata?.deletionTimestamp,
+    generation: data.metadata?.generation,
+  })
+  const hasActiveResize = podResizeConditions.length > 0
 
   // Check for problems. Suppressed when the detail already shows the dedicated
   // Operational Issues section (the Issues pipeline covers the same pod failures,
@@ -855,16 +861,31 @@ export function PodRenderer({
                         )}
                       </div>
                     )}
-                    {(container.resources?.requests || container.resources?.limits) && (
-                      <div className="flex gap-4 mt-1">
-                        {container.resources?.requests && (
-                          <span>Requests: {formatResources(container.resources.requests)}</span>
-                        )}
-                        {container.resources?.limits && (
-                          <span>Limits: {formatResources(container.resources.limits)}</span>
-                        )}
-                      </div>
-                    )}
+                    {(container.resources?.requests || container.resources?.limits) && (() => {
+                      const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                      return (
+                        <div className="space-y-0.5 mt-1">
+                          <div className="flex gap-4">
+                            {container.resources?.requests && (
+                              <span>{initAppliedDiffers ? 'Desired requests' : 'Requests'}: {formatResources(container.resources.requests)}</span>
+                            )}
+                            {container.resources?.limits && (
+                              <span>{initAppliedDiffers ? 'Desired limits' : 'Limits'}: {formatResources(container.resources.limits)}</span>
+                            )}
+                          </div>
+                          {initAppliedDiffers && (
+                            <div className="flex gap-4 text-theme-text-tertiary">
+                              {status?.resources?.requests && (
+                                <span>Applied requests: {formatResources(status.resources.requests)}</span>
+                              )}
+                              {status?.resources?.limits && (
+                                <span>Applied limits: {formatResources(status.resources.limits)}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                   </div>
                 </div>
               )
@@ -892,7 +913,37 @@ export function PodRenderer({
 
       <Section title={`Containers${containers.length > 1 ? ` (${containers.length})` : ''}`} icon={HardDrive} defaultExpanded contentClassName="">
         <div className="space-y-3">
-          <PodAggregateResources resources={podResources} />
+          {podResizeConditions.length > 0 && (
+            <div className="rounded-lg border border-theme-border bg-theme-elevated/40 p-2.5 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-theme-text-primary">In-place resize</span>
+                {podResizeConditions.map((cond) => (
+                  <Badge key={cond.state} severity={cond.severity} size="sm">{cond.label}</Badge>
+                ))}
+              </div>
+              {podResizeConditions.map((cond) => (
+                cond.message ? (
+                  <div
+                    key={`${cond.state}-msg`}
+                    className={clsx(
+                      'break-words',
+                      cond.severity === 'error'
+                        ? 'text-red-600 dark:text-red-400'
+                        : cond.severity === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-theme-text-secondary',
+                    )}
+                  >
+                    {podResizeConditions.length > 1 ? `${cond.label}: ` : ''}{cond.message}
+                  </div>
+                ) : null
+              ))}
+            </div>
+          )}
+          <PodAggregateResources
+            resources={podResources}
+            statusResources={hasActiveResize ? data.status?.resources : undefined}
+          />
           <div className={clsx(
             expanded && containers.length > 1
               ? 'grid grid-cols-1 @[1250px]/pod-fs:grid-cols-2 gap-3'
@@ -1051,34 +1102,55 @@ export function PodRenderer({
                       ))}
                     </div>
                   )}
-                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {containerMetric?.usage?.cpu && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
-                          <span className="text-theme-text-tertiary">CPU</span>
-                          {formatCPUString(containerMetric.usage.cpu)}
-                        </span>
-                      )}
-                      {containerMetric?.usage?.memory && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
-                          <span className="text-theme-text-tertiary">Mem</span>
-                          {formatMemoryString(containerMetric.usage.memory)}
-                        </span>
-                      )}
-                      {container.resources?.requests && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
-                          <span className="text-theme-text-tertiary">Req</span>
-                          {formatResources(container.resources.requests)}
-                        </span>
-                      )}
-                      {container.resources?.limits && (
-                        <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
-                          <span className="text-theme-text-tertiary">Lim</span>
-                          {formatResources(container.resources.limits)}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (() => {
+                    const containerAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                    return (
+                      <div className="mt-2 space-y-1.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {containerMetric?.usage?.cpu && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                              <span className="text-theme-text-tertiary">CPU</span>
+                              {formatCPUString(containerMetric.usage.cpu)}
+                            </span>
+                          )}
+                          {containerMetric?.usage?.memory && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                              <span className="text-theme-text-tertiary">Mem</span>
+                              {formatMemoryString(containerMetric.usage.memory)}
+                            </span>
+                          )}
+                          {container.resources?.requests && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                              <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Req' : 'Req'}</span>
+                              {formatResources(container.resources.requests)}
+                            </span>
+                          )}
+                          {container.resources?.limits && (
+                            <span className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary">
+                              <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Lim' : 'Lim'}</span>
+                              {formatResources(container.resources.limits)}
+                            </span>
+                          )}
+                        </div>
+                        {containerAppliedDiffers && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {status?.resources?.requests && (
+                              <span className="inline-flex items-center gap-1 rounded bg-theme-elevated/60 px-1.5 py-0.5 font-mono text-[11px] text-theme-text-tertiary">
+                                <span>Applied Req</span>
+                                {formatResources(status.resources.requests)}
+                              </span>
+                            )}
+                            {status?.resources?.limits && (
+                              <span className="inline-flex items-center gap-1 rounded bg-theme-elevated/60 px-1.5 py-0.5 font-mono text-[11px] text-theme-text-tertiary">
+                                <span>Applied Lim</span>
+                                {formatResources(status.resources.limits)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
                   {(() => {
                     const probes = getContainerProbes(container)
                     const mountCount = container.volumeMounts?.length ?? 0

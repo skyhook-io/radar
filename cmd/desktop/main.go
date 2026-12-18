@@ -342,16 +342,22 @@ func main() {
 		bindingsOrigins = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort()))
 	}
 
+	disableTextSubstitutions()
+
+	// Pick a roomy default window on large displays (1920x1150) while clamping
+	// cleanly to smaller laptop/high-DPI screens before Wails creates the window.
+	winW, winH, minW, minH, startState := initialWindowBounds(primaryScreenBounds())
+
 	// Run Wails application
 	err = wails.Run(&options.App{
 		Title:            windowTitle,
-		Width:            1440,
-		Height:           900,
-		MinWidth:         800,
-		MinHeight:        600,
+		Width:            winW,
+		Height:           winH,
+		MinWidth:         minW,
+		MinHeight:        minH,
 		MaxWidth:         7680,
 		MaxHeight:        4320,
-		WindowStartState: options.Maximised,
+		WindowStartState: startState,
 
 		// Closing the window leaves the server running. Quit is explicit
 		// (Cmd+Q / File → Quit).

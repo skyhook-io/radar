@@ -1,8 +1,11 @@
 suite: Trusted origins
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: joins listed origins into one flag
+    templates:
+      - deployment.yaml
     set:
       trustedOrigins:
         - http://radar.internal
@@ -13,6 +16,8 @@ tests:
           content: --trusted-origins=http://radar.internal,https://radar.example.com
 
   - it: rejects a wildcard at install time
+    templates:
+      - deployment.yaml
     set:
       trustedOrigins:
         - https://*.example.com
@@ -20,6 +25,8 @@ tests:
       - failedTemplate: {}
 
   - it: rejects a port out of range at install time
+    templates:
+      - deployment.yaml
     set:
       trustedOrigins:
         - https://radar.example.com:99999

@@ -23,7 +23,15 @@ var (
 // produced by Radar before its private marker was prepended.
 type Records map[string]string
 
+// Call describes the actual private MCP request that produced a reference.
+// Only turns that validate the request as well as the payload retain these.
+type Call struct {
+	Name, Arguments string
+	IsError         bool
+}
+
 type scopeState struct {
+	calls   map[string]Call
 	records Records
 	// connected closes once the agent has completed the MCP handshake on the
 	// private mount, so the runner can report progress before any tool call.
@@ -56,6 +64,12 @@ type Scope struct {
 // Begin reserves a caller-generated turn scope. Reusing a live scope fails
 // closed so two investigations can never share an issuance domain.
 func (r *Registry) Begin(scope string) (*Scope, error) {
+	return r.BeginWithCalls(scope, nil)
+}
+
+// BeginWithCalls records the server-side request for each issued ref in calls.
+// The caller must wait for Close before reading the map.
+func (r *Registry) BeginWithCalls(scope string, calls map[string]Call) (*Scope, error) {
 	if strings.TrimSpace(scope) == "" {
 		return nil, ErrInvalidScope
 	}
@@ -64,7 +78,7 @@ func (r *Registry) Begin(scope string) (*Scope, error) {
 	if _, exists := r.scopes[scope]; exists {
 		return nil, ErrScopeActive
 	}
-	state := &scopeState{records: make(Records), connected: make(chan struct{})}
+	state := &scopeState{calls: calls, records: make(Records), connected: make(chan struct{})}
 	r.scopes[scope] = state
 	return &Scope{registry: r, id: scope, connected: state.connected}, nil
 }
@@ -101,6 +115,11 @@ func (r *Registry) Active(scope string) bool {
 // even a hammered active private endpoint bounded; once full, the tool result is
 // still returned but receives no citable marker.
 func (r *Registry) Issue(scope, payload string) (string, bool) {
+	return r.IssueCall(scope, payload, Call{})
+}
+
+// IssueCall associates the original MCP call and its result under the same lock.
+func (r *Registry) IssueCall(scope, payload string, call Call) (string, bool) {
 	if r == nil {
 		return "", false
 	}
@@ -116,6 +135,9 @@ func (r *Registry) Issue(scope, payload string) (string, bool) {
 			continue
 		}
 		state.records[ref] = payload
+		if state.calls != nil {
+			state.calls[ref] = call
+		}
 		return ref, true
 	}
 }

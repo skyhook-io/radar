@@ -39,7 +39,21 @@ tests:
       rbac.secrets: false
       rbac.selfUpgrade: false
       rbac.helm: false
+      rbac.podExec: false
+      rbac.portForward: false
     asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods/exec]
+            verbs: ["create"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods/portforward]
+            verbs: ["create"]
       - notContains:
           path: rules
           content:
@@ -106,7 +120,7 @@ tests:
   # their release values, which is why the recipe still sets it to false.
   - it: refuses an earlier install command's rbac.secrets with no Secret access, as the recipe says
     templates:
-      - clusterrole.yaml
+      - validate.yaml
     set:
       rbac.secrets: true
       rbac.secretAccess: none
@@ -117,7 +131,7 @@ tests:
 
   - it: refuses the install command's rbac.helm with Helm writes off, as the recipe says
     templates:
-      - clusterrole.yaml
+      - validate.yaml
     set:
       disableHelmWrite: true
     asserts:

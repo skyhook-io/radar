@@ -447,3 +447,214 @@ func TestKedaSummaryKeepsDefaultedTargetIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestSummarizeCustomResourceDefinition(t *testing.T) {
+	t.Run("established CRD surfaces API identity and skips unserved versions", func(t *testing.T) {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata": map[string]any{
+				"name": "networkchaos.chaos-mesh.org",
+			},
+			"spec": map[string]any{
+				"group": "chaos-mesh.org",
+				"scope": "Namespaced",
+				"names": map[string]any{
+					"kind":       "NetworkChaos",
+					"plural":     "networkchaos",
+					"shortNames": []any{"nc", "netchaos"},
+				},
+				"versions": []any{
+					map[string]any{"name": "v1alpha1", "served": true, "storage": true},
+					map[string]any{"name": "v1alpha0", "served": false, "storage": false},
+					map[string]any{"name": "v1", "served": true, "storage": false},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "NamesAccepted", "status": "True", "reason": "NoConflicts"},
+					map[string]any{"type": "Established", "status": "True", "reason": "InitialNamesAccepted"},
+				},
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.Kind != "CustomResourceDefinition" || got.Name != "networkchaos.chaos-mesh.org" {
+			t.Fatalf("identity = %+v", got)
+		}
+		if got.Status != "Established" || got.Issue != "" {
+			t.Fatalf("status=%q issue=%q, want Established / empty", got.Status, got.Issue)
+		}
+		if got.CustomResourceDefinition == nil {
+			t.Fatal("expected CustomResourceDefinition summary block")
+		}
+		crd := got.CustomResourceDefinition
+		if crd.Group != "chaos-mesh.org" || crd.Kind != "NetworkChaos" || crd.Plural != "networkchaos" || crd.Scope != "Namespaced" {
+			t.Fatalf("crd identity = %+v", crd)
+		}
+		if len(crd.ServedVersions) != 2 || crd.ServedVersions[0] != "v1alpha1" || crd.ServedVersions[1] != "v1" {
+			t.Fatalf("servedVersions = %v, want [v1alpha1 v1]", crd.ServedVersions)
+		}
+		if len(crd.ShortNames) != 2 || crd.ShortNames[0] != "nc" || crd.ShortNames[1] != "netchaos" {
+			t.Fatalf("shortNames = %v, want [nc netchaos]", crd.ShortNames)
+		}
+	})
+
+	t.Run("NamesAccepted=False surfaces conflict as status and issue", func(t *testing.T) {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": "widgets.example.io"},
+			"spec": map[string]any{
+				"group": "example.io",
+				"scope": "Cluster",
+				"names": map[string]any{"kind": "Widget", "plural": "widgets"},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "NamesAccepted", "status": "False", "reason": "KindConflict"},
+					map[string]any{"type": "Established", "status": "False", "reason": "NotAccepted"},
+				},
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.Status != "KindConflict" || got.Issue != "KindConflict" {
+			t.Fatalf("status=%q issue=%q, want KindConflict/KindConflict", got.Status, got.Issue)
+		}
+		if got.CustomResourceDefinition == nil {
+			t.Fatal("expected CustomResourceDefinition summary")
+		}
+		// Because NamesAccepted=False with no acceptedNames, rejected kind/plural must not be advertised.
+		if got.CustomResourceDefinition.Kind != "" || got.CustomResourceDefinition.Plural != "" {
+			t.Fatalf("rejected names must not be advertised from spec.names: %+v", got.CustomResourceDefinition)
+		}
+	})
+
+	t.Run("rejected kind and plural with accepted shortName does not fall back to spec.names", func(t *testing.T) {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": "widgets.example.io"},
+			"spec": map[string]any{
+				"group": "example.io",
+				"scope": "Namespaced",
+				"names": map[string]any{"kind": "Widget", "plural": "widgets", "shortNames": []any{"wdg"}},
+			},
+			"status": map[string]any{
+				"acceptedNames": map[string]any{
+					"shortNames": []any{"wdg"},
+				},
+				"conditions": []any{
+					map[string]any{"type": "NamesAccepted", "status": "False", "reason": "PluralConflict"},
+					map[string]any{"type": "Established", "status": "False", "reason": "NotAccepted"},
+				},
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.CustomResourceDefinition == nil {
+			t.Fatal("expected CustomResourceDefinition summary")
+		}
+		if got.CustomResourceDefinition.Kind != "" || got.CustomResourceDefinition.Plural != "" {
+			t.Fatalf("rejected kind/plural leaked from spec.names: %+v", got.CustomResourceDefinition)
+		}
+		if len(got.CustomResourceDefinition.ShortNames) != 1 || got.CustomResourceDefinition.ShortNames[0] != "wdg" {
+			t.Fatalf("shortNames = %v, want [wdg]", got.CustomResourceDefinition.ShortNames)
+		}
+	})
+
+	t.Run("Established=False surfaces status and issue", func(t *testing.T) {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": "widgets.example.io"},
+			"spec": map[string]any{
+				"group": "example.io",
+				"scope": "Namespaced",
+				"names": map[string]any{"kind": "Widget", "plural": "widgets"},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "NamesAccepted", "status": "True"},
+					map[string]any{"type": "Established", "status": "False", "reason": "Installing"},
+				},
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.Status != "Installing" || got.Issue != "Installing" {
+			t.Fatalf("status=%q issue=%q, want Installing/Installing", got.Status, got.Issue)
+		}
+	})
+
+	t.Run("established CRD with rejected shortName edit preserves Established status and acceptedNames", func(t *testing.T) {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": "widgets.example.io"},
+			"spec": map[string]any{
+				"group": "example.io",
+				"scope": "Namespaced",
+				"names": map[string]any{
+					"kind":       "Widget",
+					"plural":     "widgets",
+					"shortNames": []any{"wdg", "po"}, // "po" conflicts with Pod
+				},
+			},
+			"status": map[string]any{
+				"acceptedNames": map[string]any{
+					"kind":       "Widget",
+					"plural":     "widgets",
+					"shortNames": []any{"wdg"},
+				},
+				"conditions": []any{
+					map[string]any{"type": "NamesAccepted", "status": "False", "reason": "ShortNamesCollision"},
+					map[string]any{"type": "Established", "status": "True", "reason": "InitialNamesAccepted"},
+				},
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.Status != "Established" || got.Issue != "ShortNamesCollision" {
+			t.Fatalf("status=%q issue=%q, want Established / ShortNamesCollision", got.Status, got.Issue)
+		}
+		if got.CustomResourceDefinition == nil {
+			t.Fatal("expected CustomResourceDefinition summary")
+		}
+		if len(got.CustomResourceDefinition.ShortNames) != 1 || got.CustomResourceDefinition.ShortNames[0] != "wdg" {
+			t.Fatalf("shortNames = %v, want only accepted [wdg]", got.CustomResourceDefinition.ShortNames)
+		}
+	})
+
+	t.Run("versions and shortNames are bounded with omitted counts", func(t *testing.T) {
+		versions := make([]any, 15)
+		shorts := make([]any, 15)
+		for i := range 15 {
+			versions[i] = map[string]any{"name": "v" + string(rune('a'+i)), "served": true}
+			shorts[i] = "s" + string(rune('a'+i))
+		}
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apiextensions.k8s.io/v1",
+			"kind":       "CustomResourceDefinition",
+			"metadata":   map[string]any{"name": "big.example.io"},
+			"spec": map[string]any{
+				"group":    "example.io",
+				"scope":    "Namespaced",
+				"names":    map[string]any{"kind": "Big", "plural": "bigs", "shortNames": shorts},
+				"versions": versions,
+			},
+		}}
+
+		got := summarizeUnstructured(obj)
+		if got.CustomResourceDefinition == nil {
+			t.Fatal("expected CustomResourceDefinition summary")
+		}
+		if len(got.CustomResourceDefinition.ServedVersions) != maxCRDSummaryVersions || got.CustomResourceDefinition.ServedVersionsOmitted != 5 {
+			t.Fatalf("servedVersions len=%d omitted=%d, want %d / 5", len(got.CustomResourceDefinition.ServedVersions), got.CustomResourceDefinition.ServedVersionsOmitted, maxCRDSummaryVersions)
+		}
+		if len(got.CustomResourceDefinition.ShortNames) != maxCRDSummaryShortNames || got.CustomResourceDefinition.ShortNamesOmitted != 5 {
+			t.Fatalf("shortNames len=%d omitted=%d, want %d / 5", len(got.CustomResourceDefinition.ShortNames), got.CustomResourceDefinition.ShortNamesOmitted, maxCRDSummaryShortNames)
+		}
+	})
+}

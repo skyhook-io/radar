@@ -80,6 +80,10 @@ func retainedExecPlan(retained bool) string {
 // release's setting that kept it off by default.
 func selfUpgradePlan(disabled bool, offReason string) string {
 	switch {
+	case offReason == "rbac.create: false":
+		// The chart then renders no RBAC at all, so whether Radar can patch
+		// its Deployment is up to the RBAC the operator manages.
+		return "not granted by the chart, because the existing release sets rbac.create: false; your own RBAC decides whether Radar can patch its Deployment"
 	case offReason != "":
 		return "disabled because the existing release sets " + offReason
 	case disabled:

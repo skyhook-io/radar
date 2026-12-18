@@ -237,3 +237,35 @@ func GatewayClassOf(gateway *unstructured.Unstructured) (PathRef, bool) {
 	}
 	return PathRef{Ref: resourceid.Ref{Group: GatewayAPIGroup, Kind: "GatewayClass", Name: name}, Path: "spec.gatewayClassName"}, true
 }
+
+// VisitGatewayRouteTraefikMiddlewares visits the Traefik Middlewares a Gateway
+// API route's ExtensionRef filters run, in rules and on backendRefs. An
+// extensionRef is a local reference, so the Middleware is in the route's
+// namespace; Traefik's Gateway provider reads only the traefik.io group.
+func VisitGatewayRouteTraefikMiddlewares(route *unstructured.Unstructured, visit func(PathRef)) {
+	visitFilters := func(owner map[string]any, path string) {
+		filters, _, _ := borrowedSlice(owner, "filters")
+		for _, f := range filters {
+			fm, _ := f.(map[string]any)
+			ext, _ := fm["extensionRef"].(map[string]any)
+			group, _ := ext["group"].(string)
+			kind, _ := ext["kind"].(string)
+			name, _ := ext["name"].(string)
+			if fm["type"] != "ExtensionRef" || group != TraefikGroup || kind != "Middleware" || name == "" {
+				continue
+			}
+			visit(PathRef{Ref: resourceid.Ref{Group: TraefikGroup, Kind: "Middleware", Namespace: route.GetNamespace(), Name: name}, Path: path})
+		}
+	}
+	rules, _, _ := borrowedSlice(route.Object, "spec", "rules")
+	for _, rule := range rules {
+		r, _ := rule.(map[string]any)
+		visitFilters(r, "spec.rules[].filters[].extensionRef")
+		backends, _, _ := borrowedSlice(r, "backendRefs")
+		for _, b := range backends {
+			if bm, ok := b.(map[string]any); ok {
+				visitFilters(bm, "spec.rules[].backendRefs[].filters[].extensionRef")
+			}
+		}
+	}
+}

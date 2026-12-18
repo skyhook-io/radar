@@ -17,6 +17,7 @@ import (
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
 	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyRouting           Family = pkgactions.FamilyRouting
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
@@ -32,6 +33,7 @@ const (
 	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
+	FamilySecret            Family = "secret"
 	FamilyGenericResource   Family = "generic-resource"
 	FamilyHelm              Family = "helm"
 	FamilyCAPI              Family = "capi"
@@ -92,6 +94,7 @@ const (
 	ActionPodDebug             ActionID = "core/Pod/debug"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
+	ActionSecretReveal         ActionID = "core/Secret/reveal"
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       ActionID = "core/Pod/port-forward"
 	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
@@ -215,6 +218,8 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
+		catalogEntry(FamilyRouting, svcTarget, "route-to-deployment"),
+
 		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
@@ -266,6 +271,8 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop"),
 		catalogEntry(FamilyPodEvict, podTarget, "evict"),
+
+		catalogEntry(FamilySecret, builtinTarget("Secret"), "reveal"),
 
 		// Generic Kubernetes resource mutations (4).
 		catalogEntry(FamilyGenericResource, genericTarget, "apply"),

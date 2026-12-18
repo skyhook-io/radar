@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { AlertBanner, EventsSection, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
+import { AlertBanner, EventsSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
 import type { Relationships } from '../../types'
 
 const problems = [
@@ -28,6 +28,44 @@ describe('node health monitor conditions', () => {
   it('leaves unlisted conditions unchanged', () => {
     expect(defaultConditionTone({ type: 'Ready', status: 'True' })).toBe('ok')
     expect(defaultConditionTone({ type: 'MemoryPressure', status: 'True' })).toBe('fail')
+  })
+
+  it('maps DrainInProgress, Drained, and Job SchedulingBlocked conditions cleanly', () => {
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'True', reason: 'KubectlDrainStarted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'True', reason: 'KubectlDrainCompleted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlUncordoned' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'True', reason: 'SchedulingDependencyNotFound' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'False', reason: 'SchedulingObjectsValid' })).toBe('ok')
+  })
+})
+
+describe('Pod resize condition tones', () => {
+  it('treats PodResizePending Infeasible as fail and Deferred as warning', () => {
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Infeasible' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Deferred' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats PodResizeInProgress Error as fail and active resize as neutral unknown', () => {
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True', reason: 'Error' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True' })).toBe('unknown')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats SchedulerEvaluationCompleted True as ok', () => {
+    expect(defaultConditionTone({ type: 'SchedulerEvaluationCompleted', status: 'True', reason: 'DeferredPodResize' })).toBe('ok')
+  })
+
+  it('treats StatefulSet Progressing=False RecreateCompleted as ok while preserving Progressing failures', () => {
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'RecreateCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False' })).toBe('fail')
   })
 })
 
@@ -653,6 +691,29 @@ describe('PodTemplateSection pod-level resources', () => {
     expect(html).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: {}, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: { requests: {}, limits: {} }, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
+  })
+
+  it('shows desired vs applied pod-level resources only when status.resources differs semantically', () => {
+    const html = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '4', memory: '8Gi' }, limits: { memory: '16Gi' } }}
+        statusResources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+      />,
+    )
+    expect(html).toContain('Desired requests')
+    expect(html).toContain('Desired limits')
+    expect(html).toContain('Applied requests')
+    expect(html).toContain('Applied limits')
+
+    const settledHtml = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+        statusResources={{ requests: { cpu: '2000m', memory: '4096Mi' }, limits: { memory: '8192Mi' } }}
+      />,
+    )
+    expect(settledHtml).not.toContain('Desired requests')
+    expect(settledHtml).not.toContain('Applied requests')
+    expect(settledHtml).toContain('Requests')
   })
 })
 

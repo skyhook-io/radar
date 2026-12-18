@@ -430,19 +430,19 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Kustomization": {
       // FluxCD Kustomization - show ready status and resource count
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const resources = nodeData.resourceCount as number;
       return resources ? `${ready} • ${resources} resources` : ready;
     }
     case "HelmRelease": {
       // FluxCD HelmRelease - show ready status and revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const revision = nodeData.revision as number;
       return revision ? `${ready} • rev ${revision}` : ready;
     }
     case "GitRepository": {
       // FluxCD GitRepository - show ready status and branch/revision
-      const ready = (nodeData.ready as string) || "Unknown";
+      const ready = nodeData.suspended ? "Suspended" : (nodeData.ready as string) || "Unknown";
       const branch = nodeData.branch as string;
       return branch ? `${ready} • ${branch}` : ready;
     }

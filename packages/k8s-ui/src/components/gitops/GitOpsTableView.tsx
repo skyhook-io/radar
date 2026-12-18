@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { GITOPS_COUNT_GROUP_PREFIXES } from './gitops-count-group'
+export { isGitOpsCountGroup } from './gitops-count-group'
 import { clsx } from 'clsx'
 import {
   AlertTriangle,
@@ -80,13 +82,6 @@ export type GitOpsMode = 'applications' | 'sources' | 'projects' | 'alerts'
 // the Scope switcher stays hidden until a second category lands. A one-option
 // switcher is just noise (an always-selected pill that can't be changed).
 const AVAILABLE_MODES: GitOpsMode[] = ['applications']
-const GITOPS_COUNT_GROUP_PREFIXES = [
-  'argoproj.io/',
-  'source.toolkit.fluxcd.io/',
-  'kustomize.toolkit.fluxcd.io/',
-  'helm.toolkit.fluxcd.io/',
-  'notification.toolkit.fluxcd.io/',
-]
 export type GitOpsViewMode = 'table' | 'tiles'
 // 'urgency' is the curated DEFAULT order (what needs attention first) — not a
 // column, so no header shows it as active; clicking any header replaces it with
@@ -95,11 +90,6 @@ export type SortKey = 'urgency' | 'name' | 'health' | 'sync' | 'lastSync' | 'pro
 
 function isGitOpsCountKey(key: string): boolean {
   return GITOPS_COUNT_GROUP_PREFIXES.some((prefix) => key.startsWith(prefix))
-}
-
-/** Whether objects of this API group count toward the GitOps table's totals. */
-export function isGitOpsCountGroup(group: string | undefined): boolean {
-  return GITOPS_COUNT_GROUP_PREFIXES.includes(`${group ?? ''}/`)
 }
 
 // Row-level actions surfaced from the table's three-dot menu. The set

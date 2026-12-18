@@ -44,6 +44,8 @@ interface WorkloadRendererProps {
   onViewPods?: () => void
   onScale?: (replicas: number) => Promise<void>
   isScalePending?: boolean
+  /** Why Scale is disabled when Radar itself may not scale this workload (constrained impersonation). */
+  scaleDeniedReason?: string
   resourceActionAdapter?: ResourceActionClientAdapter
   scaleBlockedBy?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -109,9 +111,11 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
     if (cond.status === 'True' && cond.type === 'ReplicaFailure' && cond.message) {
       problems.push(cond.message)
     }
-    // Show condition failures, but skip Available=False during active rollout (that's expected)
+    // Show condition failures, skipping Available=False during active rollout
+    // and StatefulSet Progressing=False with RecreateCompleted (normal completion).
     if (cond.status === 'False' && cond.message) {
       if (rolloutExplainsShortfall && cond.type === 'Available') continue
+      if (cond.type === 'Progressing' && cond.reason === 'RecreateCompleted') continue
       problems.push(`${cond.type}: ${cond.message}`)
     }
   }
@@ -139,7 +143,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, scaleDeniedReason, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -158,9 +162,9 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const scaleBlockedReason = manualScaleBlockedReason(scaleBlockedBy ?? [])
   const scaleDisabledReason = isScaleBlocked
     ? scaleBlockedReason
-    : scaleUnknown
+    : scaleDeniedReason ?? (scaleUnknown
       ? (resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…")
-      : undefined
+      : undefined)
   const isScalable = isScalableKind && hasScaleAction && !scaleDisabledReason
 
   // Scale dialog state
@@ -192,7 +196,13 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   // (richer, with cause/action), so the workload-status problems would duplicate.
   const operationalIssuesShown = useOperationalIssuesShown()
   const rolloutActivity = getWorkloadRolloutActivity(data, kind, workloadPods)
-  const rolloutExplainsShortfall = rolloutActivity.phase === 'applying' || rolloutActivity.phase === 'progressing'
+  const isRecreate =
+    spec.updateStrategy?.type === 'Recreate' ||
+    spec.strategy?.type === 'Recreate'
+  const rolloutExplainsShortfall =
+    rolloutActivity.phase === 'applying' ||
+    rolloutActivity.phase === 'progressing' ||
+    (rolloutActivity.phase === 'waiting' && !rolloutActivity.manual && isRecreate)
   const problems = operationalIssuesShown ? [] : getWorkloadProblems(status, spec, kind, rolloutExplainsShortfall)
   const hasProblems = problems.length > 0
   const displayedActivity = scaledTo !== null && rolloutActivity.phase === 'idle'
@@ -382,7 +392,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
                 <button
                   type="button"
                   disabled
-                  aria-label={scaleDisabledReason}
+                  aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded-md cursor-not-allowed"
                 >
                   <Scale className="w-3 h-3" />

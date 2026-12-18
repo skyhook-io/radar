@@ -104,6 +104,7 @@ export function mapHealthToTone(input: string): StatusTone {
       return 'unhealthy';
     case 'neutral':
     case 'info':
+    case 'suspended':
       return 'neutral';
     default:
       return 'unknown';

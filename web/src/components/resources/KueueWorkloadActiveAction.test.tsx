@@ -125,6 +125,25 @@ describe('KueueWorkloadActiveAction', () => {
     expect(buttons('Resume')).toHaveLength(0)
   })
 
+  it('hides Stop when the person\'s own permissions deny it', async () => {
+    stubFetch(() => Response.json({ access: 'denied', reasonCode: 'user_denied' }))
+    await render(active)
+    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith('/stop/access'))).toBe(true))
+    await act(async () => {})
+    expect(buttons('Stop')).toHaveLength(0)
+  })
+
+  it('shows Stop disabled with the reason when the Radar ceiling refuses it', async () => {
+    stubFetch(() => Response.json({ access: 'denied', reasonCode: 'radar_ceiling' }))
+    await render(active)
+    await vi.waitFor(() => expect(buttons('Stop')).toHaveLength(1))
+    const stop = buttons('Stop')[0]
+    expect(stop.disabled).toBe(true)
+    expect(stop.getAttribute('aria-label')).toBe("Can't stop: Not enabled for Radar on this cluster")
+    await act(async () => stop.click())
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(0)
+  })
+
   it('offers Resume for a stopped Workload and hides both when the server lacks the action', async () => {
     stubFetch(() => Response.json({ access: 'allowed' }))
     await render(stopped)
