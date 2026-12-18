@@ -55,12 +55,13 @@ func (c changesCollection) sinceHint(history *issuesapi.HistoryCoverage) string 
 // Radar's start, which historyCoverage already reports.
 func changesKindCollection(ctx context.Context, kind, namespace string, since time.Duration) (changesCollection, error) {
 	var out changesCollection
-	started := currentReadCache()
-	kind = meaningfulchanges.CanonicalKind(kind)
-	ids := kindIdentities(kind)
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
+	kind = meaningfulchanges.CanonicalKind(ctx, kind)
+	ids := kindIdentities(conn, kind)
 	if len(ids) == 0 {
-		refreshDiscoveryForKind(strings.ToLower(kind), "")
-		ids = kindIdentities(kind)
+		refreshDiscoveryForKind(conn, strings.ToLower(kind), "")
+		ids = kindIdentities(conn, kind)
 	}
 	// Native Helm history is listed as HelmRelease too, and Radar reads it
 	// from release records, not a watch.
@@ -69,7 +70,21 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 	custom := slices.DeleteFunc(slices.Clone(ids), func(id k8score.APIResource) bool { return k8score.IsBuiltInAPIGroup(id.Group) })
 	switch {
 	case len(ids) == 0 && !helm && !builtin:
-		out.hints = append(out.hints, readErrorHint(errKindUnknown(kind, "", nil)))
+		if strings.EqualFold(strings.TrimSpace(kind), "all") {
+			if d := conn.Discovery(); d != nil && d.ResourceDiscovery != nil {
+				if d.LastRefreshFailed() {
+					out.hints = append(out.hints, "Radar's last discovery refresh failed, so it can't verify whether a resource kind named \"all\" is served here. Retry in a few seconds; if you meant all tracked kinds, omit kind on get_changes.")
+					return out, nil
+				}
+				if d.HasPartialDiscovery() {
+					out.hints = append(out.hints, "Discovery of some API groups failed, so a custom kind named \"all\" could exist behind an API that isn't answering; if you meant all tracked kinds, omit kind on get_changes.")
+					return out, nil
+				}
+			}
+			out.hints = append(out.hints, "No resource kind named \"all\" is currently served in this cluster; if you meant all tracked kinds, omit kind on get_changes.")
+			return out, nil
+		}
+		out.hints = append(out.hints, readErrorHint(errKindUnknown(conn, kind, "", nil)))
 		return out, nil
 	case len(custom) == 0:
 		return out, nil
@@ -119,7 +134,7 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 			return out, collectionError(&out, withListCoverage(ctx, err, id.Name, target, clusterScoped), shared, label)
 		}
 	}
-	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false)
+	r, err := readDynamicList(ctx, started, id.Name, id.Group, target, readable, gaps, clusterScoped, false, "")
 	if err != nil {
 		return out, collectionError(&out, err, shared, label)
 	}
@@ -130,11 +145,11 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 	if sentence := collectionSentence(ctx, label, cov); sentence != "" {
 		out.hints = append(out.hints, sentence)
 	}
-	out.since, out.sinceAt = collectionSinceSentence(label, id.Name, id.Group, since)
+	out.since, out.sinceAt = collectionSinceSentence(conn, label, id.Name, id.Group, since)
 	if clusterScoped {
 		out.clusterScoped = label
 	}
-	if currentReadCache() != started {
+	if currentReadCache(conn) != started {
 		return changesCollection{}, errConnectionChanged()
 	}
 	return out, nil
@@ -143,8 +158,8 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 // kindIdentities returns every resource discovery serves under kind,
 // matched by Kind or plural name. Changes are filtered by Kind alone, so all
 // of them can appear in one answer.
-func kindIdentities(kind string) []k8score.APIResource {
-	discovery := k8s.GetResourceDiscovery()
+func kindIdentities(conn *k8s.Connection, kind string) []k8score.APIResource {
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil
 	}
@@ -192,7 +207,7 @@ func readErrorHint(err error) string {
 	next := ""
 	switch {
 	case re.code == readreason.KindUnknown:
-		next = "Check the spelling; list_resources with kind=customresourcedefinitions lists the custom kinds installed here."
+		next = kindUnknownNext(false)
 	case re.coverage != nil:
 		next = retrySteps(*re.coverage)
 	}
@@ -228,9 +243,9 @@ func collectionSentence(ctx context.Context, resource string, cov resourceapi.Co
 // start for every namespace; per-namespace watches start separately, so then
 // the start is not established. A cluster-wide watch still loading is a gap
 // in coverage instead.
-func collectionSinceSentence(resource, name, group string, since time.Duration) (string, time.Time) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	gvr, ok := discoveredGVR(name, group)
+func collectionSinceSentence(conn *k8s.Connection, resource, name, group string, since time.Duration) (string, time.Time) {
+	dynamicCache := conn.DynamicResourceCache()
+	gvr, ok := discoveredGVR(conn, name, group)
 	if dynamicCache == nil || !ok {
 		return "", time.Time{}
 	}
@@ -255,14 +270,14 @@ const collectionStartSlack = time.Minute
 // readableClusterScopedGroups returns the API groups of kind's cluster-scoped
 // resources the caller may list.
 func readableClusterScopedGroups(ctx context.Context, kind string) []string {
-	kind = meaningfulchanges.CanonicalKind(kind)
+	kind = meaningfulchanges.CanonicalKind(ctx, kind)
 	var ids []k8score.APIResource
 	// Built-in cluster-scoped kinds resolve without discovery, whose typed
 	// informers keep recording while it fails.
 	if group, resource, ok := k8s.ClusterOnlyKindGVR(kind); ok {
 		ids = append(ids, k8score.APIResource{Group: group, Name: resource})
 	}
-	ids = append(ids, kindIdentities(kind)...)
+	ids = append(ids, kindIdentities(k8s.BoundOrCurrent(ctx), kind)...)
 	// Change rows name a kind and group, not a resource, so a group counts
 	// only when the caller may list every resource of that kind in it.
 	allowed := map[string]bool{}

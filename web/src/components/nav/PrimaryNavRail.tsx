@@ -1,5 +1,5 @@
-import type { ComponentType } from "react";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode, RefObject } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Home,
   Network,
@@ -11,6 +11,7 @@ import {
   Boxes,
   Activity,
   Coins,
+  Cpu,
   Gauge,
   ShieldCheck,
   Settings,
@@ -23,6 +24,11 @@ import { clsx } from "clsx";
 import type { MainView } from "../../types";
 import { Tooltip } from "../ui/Tooltip";
 import { assetUrl } from "@skyhook-io/k8s-ui";
+import {
+  COMMUNITY_HINT,
+  SLACK_COLORS_ON_ROW_HOVER,
+  SlackIcon,
+} from "../community";
 
 const radarLogoUrl = assetUrl("/images/radar/radar-icon.svg");
 
@@ -37,6 +43,7 @@ type NavRailView =
   | "applications"
   | "cost"
   | "capacity"
+  | "gpus"
   | "checks";
 
 // Primary left nav rail for standalone (non-embedded) Radar.
@@ -62,11 +69,11 @@ interface NavItemDef {
 // The full standalone view set, flat (no group dividers). Order descends by
 // day-to-day frequency: Home, then the Resources/Issues/Topology core ("what's
 // running / what's wrong / how's it wired"), then app + temporal views,
-// delivery, and finally the posture tail (Checks, Capacity, Cost). Capacity
-// sits there — next to Cost, its spend-lever sibling. It renders on every
-// cluster (like Issues/Topology): the view itself reads the cluster's capacity
-// posture across all node managers, not just Karpenter. The rail's vertical
-// room lets us surface every supported standalone destination.
+// delivery, and finally the posture tail (Checks, Capacity, GPUs, Cost).
+// Capacity renders on every cluster (like Issues/Topology): the view reads the
+// cluster's capacity posture across all node managers, not just Karpenter.
+// GPUs sits right next to Capacity and Cost as core compute hardware, and is
+// rendered conditionally only when real GPU evidence is discovered.
 const NAV_ITEMS: NavItemDef[] = [
   { view: "home", icon: Home, label: "Home" },
   { view: "resources", icon: List, label: "Resources" },
@@ -79,6 +86,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { view: "gitops", icon: GitBranch, label: "GitOps" },
   { view: "checks", icon: ShieldCheck, label: "Checks" },
   { view: "capacity", icon: Gauge, label: "Capacity" },
+  { view: "gpus", icon: Cpu, label: "GPUs" },
   { view: "cost", icon: Coins, label: "Cost" },
 ];
 
@@ -91,6 +99,9 @@ interface PrimaryNavRailProps {
   onNavigate: (view: NavRailView) => void;
   pinned: boolean;
   onTogglePinned: () => void;
+  // Conditional top-level GPUs item — rendered only when GPU evidence exists
+  // on the connected cluster (hidden on CPU-only clusters).
+  showGPUs?: boolean;
   // Hidden on narrow windows where the rail is responsively forced slim — an
   // expand control there would just re-breach the content floor.
   showPinToggle?: boolean;
@@ -103,6 +114,7 @@ interface PrimaryNavRailProps {
   whatsNew?: { unread: boolean; onOpen: () => void };
   // Present during the Product Hunt launch: the launch card opens from it.
   productHunt?: { onOpen: () => void; id: string; badge: string };
+  communityUrl?: string;
 }
 
 export function PrimaryNavRail({
@@ -110,14 +122,30 @@ export function PrimaryNavRail({
   onNavigate,
   pinned,
   onTogglePinned,
+  showGPUs = false,
   showPinToggle = true,
   onOpenSettings,
   accountSlot,
   whatsNew,
   productHunt,
+  communityUrl,
 }: PrimaryNavRailProps) {
+  const asideRef = useRef<HTMLElement>(null);
+  const communityRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const visibleItems = showGPUs
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.view !== "gpus");
+  const communityFits = useSlimRailRoomFor(
+    asideRef,
+    communityRef,
+    navRef,
+    !pinned && !!communityUrl,
+    [showPinToggle, showGPUs],
+  );
   return (
     <aside
+      ref={asideRef}
       aria-label="Primary navigation"
       className={clsx(
         // Dedicated sidebar token = the DEEPEST layer of the elevation scale, so
@@ -142,12 +170,13 @@ export function PrimaryNavRail({
           in slim mode. The slim short-window case is doubly-rare (slim is
           width-triggered) and yields to keeping fly-outs intact. */}
       <nav
+        ref={navRef}
         className={clsx(
           "flex flex-col gap-0.5 pt-3 px-2",
           pinned && "flex-1 min-h-0 overflow-y-auto",
         )}
       >
-        {NAV_ITEMS.map((item) => (
+        {visibleItems.map((item) => (
           <NavRailItem
             key={item.view}
             item={item}
@@ -158,7 +187,7 @@ export function PrimaryNavRail({
         ))}
       </nav>
 
-      {!pinned && <div className="flex-1" />}
+      {!pinned && <div data-rail-spacer className="flex-1" />}
 
       {/* "Me & my tools" — account + settings, the conventional rail-bottom
           cluster (VS Code / Discord / ArgoCD / Radar Cloud's own UserOrgMenu).
@@ -184,6 +213,21 @@ export function PrimaryNavRail({
             onClick={whatsNew.onOpen}
             unread={whatsNew.unread}
           />
+        )}
+        {/* Yields first on a short slim rail (useSlimRailRoomFor); ⌘K and
+            Diagnostics still link the community. */}
+        {communityUrl && (
+          <div ref={communityRef} hidden={!pinned && !communityFits}>
+            <RailActionRow
+              icon={SlackIcon}
+              label="Community"
+              ariaLabel="Radar community on Slack"
+              hint={COMMUNITY_HINT}
+              iconHoverClassName={SLACK_COLORS_ON_ROW_HOVER}
+              pinned={pinned}
+              href={communityUrl}
+            />
+          </div>
         )}
         {onOpenSettings && (
           <RailActionRow
@@ -233,6 +277,54 @@ export function PrimaryNavRail({
       )}
     </aside>
   );
+}
+
+// The slim rail can't scroll (see the nav comment), so an optional row renders
+// only while everything else still fits with it; otherwise it would push
+// Settings and the pin toggle off-screen. It measures the rail as rendered,
+// because the rows vary (the account row only with auth, launch-window rows)
+// and so does the room (the Windows desktop title bar sits inside the page).
+// The row's own height is left out of the measurement so hiding it can't flip
+// the answer back. Every length is read from rendered boxes, so the comparison
+// holds under the desktop app's body zoom and any root font size; the row's
+// size comes from two consecutive main-nav rows, which share its h-9 and
+// gap-0.5.
+function useSlimRailRoomFor(
+  asideRef: RefObject<HTMLElement | null>,
+  rowRef: RefObject<HTMLElement | null>,
+  sampleRowsRef: RefObject<HTMLElement | null>,
+  active: boolean,
+  deps: unknown[],
+): boolean {
+  const [fits, setFits] = useState(true);
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    if (!active || !aside || typeof ResizeObserver === "undefined") {
+      setFits(true);
+      return;
+    }
+    const measure = () => {
+      const [first, second] = Array.from(sampleRowsRef.current?.children ?? []);
+      if (!first || !second) return;
+      const rowPx =
+        second.getBoundingClientRect().top - first.getBoundingClientRect().top;
+      let used = 0;
+      for (const child of Array.from(aside.children)) {
+        if (child instanceof HTMLElement && "railSpacer" in child.dataset)
+          continue;
+        used += child.getBoundingClientRect().height;
+      }
+      if (rowRef.current && !rowRef.current.hidden) used -= rowPx;
+      setFits(used + rowPx <= aside.getBoundingClientRect().height);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(aside);
+    for (const child of Array.from(aside.children)) observer.observe(child);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, ...deps]);
+  return fits;
 }
 
 function BrandRow({
@@ -310,33 +402,16 @@ function NavRailItem({
         type="button"
         onClick={() => onNavigate(view)}
         aria-current={active ? "page" : undefined}
+        // State colours (resting, hover, current) are the .nav-rail-item* classes in index.css.
         className={clsx(
-          "relative flex h-9 w-full items-center rounded-md text-sm font-medium transition-colors",
+          "nav-rail-item relative flex h-9 w-full items-center rounded-md text-sm font-medium transition-colors",
           // Slim mode: clip the hit area to the icon column so the (opacity-0)
           // label can't capture clicks meant for content to the right.
           !pinned && "max-w-10 overflow-hidden",
-          active
-            ? "bg-skyhook-600/10 dark:bg-skyhook-500/15 text-skyhook-700 dark:text-skyhook-300"
-            : "text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary",
         )}
       >
-        {/* Left-edge accent bar on active — reads even when the row tint is soft. */}
-        <span
-          aria-hidden
-          className={clsx(
-            "absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-skyhook-600 dark:bg-skyhook-400 transition-opacity",
-            active ? "opacity-100" : "opacity-0",
-          )}
-        />
         <span className="flex w-10 shrink-0 items-center justify-center">
-          <Icon
-            className={clsx(
-              "w-[18px] h-[18px]",
-              active
-                ? "text-skyhook-700 dark:text-skyhook-300"
-                : "text-theme-text-tertiary group-hover/item:text-theme-text-secondary",
-            )}
-          />
+          <Icon className="nav-rail-item-icon w-[18px] h-[18px]" />
         </span>
         <span className={clsx("pr-3 truncate", !pinned && "opacity-0")}>
           {label}
@@ -358,54 +433,112 @@ function NavRailItem({
 }
 
 // A rail-bottom action row — same icon-column + fly-out treatment as NavRailItem
-// but it's an action (onClick), not navigation, so no active-state/accent bar.
+// but it's an action (onClick) or an external link (href), not navigation, so
+// no active-state/accent bar.
 // Exported so the account control (UserMenu rail variant) can match the look.
 export function RailActionRow({
   icon: Icon,
   label,
+  ariaLabel,
   pinned,
   onClick,
+  href,
   unread = false,
   iconClassName,
+  iconHoverClassName,
+  hint,
   id,
   badge,
 }: {
   icon: ComponentType<{ className?: string }>;
   label: string;
+  ariaLabel?: string;
   pinned: boolean;
-  onClick: () => void;
   unread?: boolean;
   iconClassName?: string;
+  // Added to the default icon classes rather than replacing them.
+  iconHoverClassName?: string;
+  // A line under the label: in the fly-out when slim, a tooltip when pinned.
+  hint?: string;
   id?: string;
   // A small tilted tag on the corner, for an item that's only here for now.
   badge?: string;
-}) {
-  return (
-    <div className={clsx("group/item relative", !pinned && "w-10")}>
-      <button
-        type="button"
-        id={id}
-        onClick={onClick}
+} & (
+  { onClick: () => void; href?: never } | { href: string; onClick?: never }
+)) {
+  const rowClassName = clsx(
+    "relative flex h-9 w-full items-center rounded-md text-sm font-medium text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary transition-colors",
+    !pinned && "max-w-10 overflow-hidden",
+  );
+  const content = (
+    <>
+      <span className="relative flex w-10 shrink-0 items-center justify-center">
+        <Icon
+          className={clsx(
+            "w-[18px] h-[18px]",
+            iconClassName ??
+              clsx(
+                "group-hover/item:text-theme-text-secondary",
+                unread ? "text-accent" : "text-theme-text-tertiary",
+              ),
+            iconHoverClassName,
+          )}
+        />
+        {unread && (
+          <span
+            aria-hidden
+            className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-accent ring-2 ring-theme-sidebar"
+          />
+        )}
+      </span>
+      <span
         className={clsx(
-          "relative flex h-9 w-full items-center rounded-md text-sm font-medium text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary transition-colors",
-          !pinned && "max-w-10 overflow-hidden",
+          "pr-3 truncate",
+          !pinned && "opacity-0",
+          unread && "text-theme-text-primary",
         )}
       >
-        <span className="relative flex w-10 shrink-0 items-center justify-center">
-          <Icon className={clsx(
-            "w-[18px] h-[18px]",
-            iconClassName ?? clsx("group-hover/item:text-theme-text-secondary", unread ? "text-accent" : "text-theme-text-tertiary"),
-          )} />
-          {unread && (
-            <span aria-hidden className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-accent ring-2 ring-theme-sidebar" />
-          )}
-        </span>
-        <span className={clsx("pr-3 truncate", !pinned && "opacity-0", unread && "text-theme-text-primary")}>
-          {label}
-          {badge && <span className="sr-only"> ({badge})</span>}
-          {unread && <span className="sr-only"> (unread)</span>}
-        </span>
-      </button>
+        {label}
+        {badge && <span className="sr-only"> ({badge})</span>}
+        {unread && <span className="sr-only"> (unread)</span>}
+      </span>
+    </>
+  );
+  const row = href ? (
+    <a
+      id={id}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={ariaLabel}
+      className={rowClassName}
+    >
+      {content}
+    </a>
+  ) : (
+    <button
+      type="button"
+      id={id}
+      onClick={onClick}
+      aria-label={ariaLabel}
+      className={rowClassName}
+    >
+      {content}
+    </button>
+  );
+  return (
+    <div className={clsx("group/item relative", !pinned && "w-10")}>
+      {pinned && hint ? (
+        <Tooltip
+          content={hint}
+          position="right"
+          wrapperClassName="!block w-full"
+        >
+          {row}
+        </Tooltip>
+      ) : (
+        row
+      )}
       {badge && (
         <span
           aria-hidden
@@ -420,6 +553,11 @@ export function RailActionRow({
           className="pointer-events-none absolute left-full top-1/2 z-50 ml-1 hidden -translate-y-1/2 whitespace-nowrap rounded-md border border-theme-border bg-theme-hover px-2.5 py-1 text-[13px] font-medium text-theme-text-primary opacity-0 shadow-lg shadow-black/30 transition-opacity duration-75 group-hover/item:block group-hover/item:opacity-100"
         >
           {label}
+          {hint && (
+            <span className="block w-56 whitespace-normal text-xs font-normal text-theme-text-secondary">
+              {hint}
+            </span>
+          )}
         </span>
       )}
     </div>

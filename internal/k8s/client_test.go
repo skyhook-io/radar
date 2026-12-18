@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -325,24 +326,35 @@ func TestProspectiveNamespaceScopeTarget(t *testing.T) {
 	}
 }
 
+func admissionRetired(a Admission) bool {
+	select {
+	case <-a.Done():
+		return true
+	default:
+		return false
+	}
+}
+
 // A --namespace-scope switch to a context with no usable scope target must fail
-// at the pre-flight guard *before* tearing down or stopping sessions, so the
-// user keeps their current caches and port-forwards / exec terminals.
+// at the pre-flight guard *before* tearing down or retiring the serving
+// admission, so the user keeps their current caches and sessions.
 func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	ForceNamespaceScope = true
 	t.Cleanup(func() { ForceNamespaceScope = false })
 
 	// No saved pick, no startup --namespace, and the context isn't in any
 	// kubeconfig → prospective scope target is empty → the switch must bail before
-	// CancelOngoingOperations / ResetAllSubsystems / stopActiveSessions.
-	err := PerformContextSwitch("nonexistent-ctx")
+	// CancelOngoingOperations / ResetAllSubsystems.
+	err = PerformContextSwitch("nonexistent-ctx")
 	if err == nil {
 		t.Fatal("expected pre-flight failure for a context with no scope target")
 	}
@@ -351,8 +363,8 @@ func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped before a switch that failed pre-flight")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired before a switch that failed pre-flight")
 	}
 }
 
@@ -391,19 +403,22 @@ func TestContextSwitchMissingSourceLeavesSessionsAlone(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	t.Cleanup(SnapshotTestConnection())
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("remove target kubeconfig: %v", err)
 	}
 
-	err := PerformContextSwitch("target")
+	err = PerformContextSwitch("target")
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped for a context whose source disappeared")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired for a context whose source disappeared")
 	}
 }
 
@@ -471,12 +486,15 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 				clientMu.Unlock()
 			})
 
-			stopped := false
-			SetSessionStopper(func() { stopped = true })
-			t.Cleanup(func() { SetSessionStopper(nil) })
+			t.Cleanup(SnapshotTestConnection())
+			PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+			admission, err := CaptureServingConnection()
+			if err != nil {
+				t.Fatalf("capture serving connection: %v", err)
+			}
 			tt.rewrite(t, target)
 
-			err := PerformContextSwitch("target")
+			err = PerformContextSwitch("target")
 			if !errors.Is(err, ErrContextSwitchPreflight) {
 				t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 			}
@@ -486,8 +504,8 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 			if strings.Contains(err.Error(), target) {
 				t.Fatalf("preflight error leaked the kubeconfig path: %v", err)
 			}
-			if stopped {
-				t.Fatal("sessions were stopped for an invalid cached context source")
+			if admissionRetired(admission) {
+				t.Fatal("admission retired for an invalid cached context source")
 			}
 		})
 	}
@@ -532,6 +550,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -541,11 +560,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
-	beforeSwitch := false
-	OnBeforeContextSwitch(func(string) { beforeSwitch = true })
+	operation := OperationContext()
 
 	err := getRuntimeAuthReconnect()("in-cluster", currentOperationGen())
 	if err == nil {
@@ -554,8 +569,8 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("in-cluster reconnect incorrectly attempted a context switch: %v", err)
 	}
-	if stopped || beforeSwitch {
-		t.Fatalf("in-cluster reconnect ran teardown: stopped=%t beforeSwitch=%t", stopped, beforeSwitch)
+	if operation.Err() != nil {
+		t.Fatal("in-cluster reconnect ran context-switch teardown")
 	}
 }
 
@@ -579,9 +594,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
 	probeCalled := false
 	setRuntimeAuthProbe(func(context.Context) error {
 		probeCalled = true
@@ -601,9 +613,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 	}
 	if !probeCalled || !reconnectCalled {
 		t.Fatalf("retry calls = probe %t, reconnect %t", probeCalled, reconnectCalled)
-	}
-	if stopped {
-		t.Fatal("in-cluster retry stopped active sessions")
 	}
 }
 
@@ -627,9 +636,11 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "in-cluster"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	probeErr := errors.New("probe failed")
 	setRuntimeAuthProbe(func(context.Context) error { return probeErr })
 	reconnectCalled := false
@@ -638,15 +649,62 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		return nil
 	})
 
-	err := RetryCurrentConnection()
+	err = RetryCurrentConnection()
 	if !errors.Is(err, probeErr) {
 		t.Fatalf("RetryCurrentConnection error = %v, want %v", err, probeErr)
 	}
 	if reconnectCalled {
 		t.Fatal("probe failure reinitialized in-cluster caches")
 	}
-	if stopped {
-		t.Fatal("probe failure stopped active sessions")
+	if admissionRetired(admission) {
+		t.Fatal("probe failure retired the serving admission")
+	}
+}
+
+func TestRetryCurrentConnectionInterruptsInClusterRecovery(t *testing.T) {
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	previousMode := ForceInCluster
+	ForceInCluster = true
+	t.Cleanup(func() { ForceInCluster = previousMode })
+	previousContext := SetTestContextName("in-cluster")
+	t.Cleanup(func() { SetTestContextName(previousContext) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	recovery := make(chan error, 1)
+	go func() {
+		recovery <- reconnectInCluster("in-cluster", currentOperationGen(), func(_ *Connection, ctx context.Context, _ func(string)) error {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return errors.New("test released the recovery")
+			}
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("recovery never started")
+	}
+	setRuntimeAuthProbe(func(context.Context) error { return nil })
+	setRuntimeAuthReconnect(func(string, uint64) error { return nil })
+	retry := make(chan error, 1)
+	go func() { retry <- RetryCurrentConnection() }()
+	var err error
+	select {
+	case err = <-retry:
+		close(release)
+	case <-time.After(3 * time.Second):
+		close(release)
+		<-recovery
+		<-retry
+		t.Fatal("manual retry waited for recovery to release the operation lock")
+	}
+	recoveryErr := <-recovery
+	if err != nil || !errors.Is(recoveryErr, ErrReconnectSuperseded) {
+		t.Fatalf("manual retry = %v, interrupted recovery = %v", err, recoveryErr)
 	}
 }
 
@@ -710,6 +768,7 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 	clusterName = "service-account-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -730,26 +789,30 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 		connectionStatusMu.Unlock()
 	})
 
-	contextSwitchMu.Lock()
-	previousCallbacks := contextSwitchCallbacks
-	callbackContext := ""
-	contextSwitchCallbacks = []ContextSwitchCallback{func(name string) { callbackContext = name }}
-	contextSwitchMu.Unlock()
-	t.Cleanup(func() {
-		contextSwitchMu.Lock()
-		contextSwitchCallbacks = previousCallbacks
-		contextSwitchMu.Unlock()
-	})
+	var effects []AdmissionEvent
+	RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
 
+	previousDeadline := ContextSwitchTimeout
+	ContextSwitchTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ContextSwitchTimeout = previousDeadline })
+
+	previousBuild := Current()
 	initialized := false
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, progress func(string)) error {
+		func(build *Connection, ctx context.Context, progress func(string)) error {
 			if ctx.Err() != nil || progress == nil {
 				t.Fatalf("invalid subsystem init inputs: ctxErr=%v progressNil=%t", ctx.Err(), progress == nil)
 			}
+			if build != Current() || build == previousBuild || build.ID() != "" {
+				t.Fatal("reconnect must initialize a new, installed and unadmitted candidate")
+			}
 			initialized = true
+			<-ctx.Done()
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("init context ended with %v", ctx.Err())
+			}
 			return nil
 		},
 	)
@@ -759,8 +822,8 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 	if !initialized {
 		t.Fatal("subsystems were not initialized")
 	}
-	if callbackContext != "in-cluster" {
-		t.Fatalf("completion callback context = %q, want in-cluster", callbackContext)
+	if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "in-cluster"}); len(effects) != 1 || effects[0] != want {
+		t.Fatalf("reconnect effects = %+v, want [%+v]", effects, want)
 	}
 	status := GetConnectionStatus()
 	if status.State != StateConnected || status.Context != "in-cluster" || status.ClusterName != "service-account-cluster" {
@@ -779,6 +842,7 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -798,21 +862,13 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 		connectionStatusMu.Unlock()
 	})
 
-	contextSwitchMu.Lock()
-	previousCallbacks := contextSwitchCallbacks
-	callbackCalled := false
-	contextSwitchCallbacks = []ContextSwitchCallback{func(string) { callbackCalled = true }}
-	contextSwitchMu.Unlock()
-	t.Cleanup(func() {
-		contextSwitchMu.Lock()
-		contextSwitchCallbacks = previousCallbacks
-		contextSwitchMu.Unlock()
-	})
+	effectCalled := false
+	RegisterAdmissionEffect(func(AdmissionEvent) { effectCalled = true })
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(context.Context, func(string)) error {
+		func(*Connection, context.Context, func(string)) error {
 			CancelOngoingOperations()
 			return nil
 		},
@@ -820,8 +876,8 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 	if !errors.Is(err, ErrReconnectSuperseded) {
 		t.Fatalf("reinitialize current context error = %v, want ErrReconnectSuperseded", err)
 	}
-	if callbackCalled {
-		t.Fatal("superseded reinitialize published its context callback")
+	if effectCalled {
+		t.Fatal("superseded reinitialize ran the admission effect")
 	}
 	if status := GetConnectionStatus(); status.State != StateDisconnected {
 		t.Fatalf("superseded reinitialize status = %+v", status)
@@ -836,12 +892,13 @@ func TestInClusterRuntimeReconnectClassifiesCancelledSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, _ func(string)) error {
+		func(_ *Connection, ctx context.Context, _ func(string)) error {
 			CancelOngoingOperations()
 			return ctx.Err()
 		},
@@ -1071,4 +1128,34 @@ func TestExtractAWSProfile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTryKubeconfigSummaryWhileWriterIsBusy(t *testing.T) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	returned := make(chan bool, 1)
+	go func() {
+		_, _, ok := TryKubeconfigSummary()
+		returned <- ok
+	}()
+	select {
+	case available := <-returned:
+		if available {
+			t.Fatal("read kubeconfig while a writer held its lock")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("diagnostics waited for the kubeconfig writer")
+	}
+}
+
+// SwitchContext switches the K8s client to use a different context
+// This reinitializes all clients (k8sClient, discoveryClient, dynamicClient)
+func SwitchContext(name string) error {
+	p, err := prepareContext(name)
+	if err != nil {
+		return err
+	}
+	ResetAllSubsystems()
+	installPreparedContext(p, savedNamespaceScopePreference(name))
+	return nil
 }

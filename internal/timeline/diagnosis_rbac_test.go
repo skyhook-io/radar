@@ -11,7 +11,7 @@ import (
 func TestGetDiagnosis_RecommendationsRespectRBAC(t *testing.T) {
 	m := GetMetrics()
 	m.Reset()
-	RecordDrop("Secret", "team-a", "db-creds", DropReasonNoisyFilter, "update", "")
+	CaptureStore().RecordDrop("Secret", "team-a", "db-creds", DropReasonNoisyFilter, "update", "")
 
 	hasNoisyTip := func(recs []string) bool {
 		for _, r := range recs {
@@ -30,7 +30,7 @@ func TestGetDiagnosis_RecommendationsRespectRBAC(t *testing.T) {
 
 	// allow denies Secret: no drop row AND no tip derived from it.
 	denySecret := func(kind, apiVersion, namespace string) bool { return kind != "Secret" }
-	gated := GetDiagnosis("Secret", "team-a", "db-creds", "", denySecret)
+	gated := GetDiagnosis("Secret", "team-a", "db-creds", "", &DiagnosisFilter{Allow: denySecret})
 	if len(gated.DropHistory) != 0 {
 		t.Fatalf("denied kind must be filtered from DropHistory, got %+v", gated.DropHistory)
 	}

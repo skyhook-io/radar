@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/packages"
 	"github.com/skyhook-io/radar/pkg/subject"
 )
@@ -120,6 +121,9 @@ const (
 	ErrCodeTimedOut     = "timed_out"
 	ErrCodeUnconfigured = "unconfigured"
 	ErrCodeAuthRequired = "auth_required"
+	// ErrCodeCollectionDisabledByPolicy: Radar doesn't read Helm's release
+	// Secrets because --secret-access=none turned its own Secret reads off.
+	ErrCodeCollectionDisabledByPolicy = "collection_disabled_by_policy"
 )
 
 // errorCodeForHelm classifies a Helm error string + status into a
@@ -130,6 +134,10 @@ const (
 func errorCodeForHelm(err string, statusCode int) string {
 	e := strings.ToLower(err)
 	switch {
+	// First: the policy sentence names rbac.secretAccess, which the RBAC
+	// case below would otherwise claim.
+	case strings.Contains(err, k8s.SecretCollectionDisabledMessage):
+		return ErrCodeCollectionDisabledByPolicy
 	case statusCode == http.StatusUnauthorized,
 		strings.Contains(e, "unauthorized"),
 		strings.Contains(e, "credentials expired"),
@@ -176,6 +184,11 @@ type ListPackagesParams struct {
 	// "use the SA identity" (helm.ListReleasesAsUser convention).
 	User   string
 	Groups []string
+	// StatusScope is where the caller may see live object status, which Helm
+	// release health is computed from. Its zero value reads no status, so a
+	// caller that leaves it out gets "unknown" health rather than health over
+	// objects it can't read.
+	StatusScope helm.NamespaceStatusScope
 }
 
 // ErrInvalidSourceCode is returned when ListPackagesParams.Source is set
@@ -207,11 +220,12 @@ func ListPackages(ctx context.Context, p ListPackagesParams) (PackagesResponse, 
 		}, nil
 	}
 
-	cache := k8s.GetResourceCache()
+	ctx = k8s.CaptureConnection(ctx)
+	cache := k8s.ConnectionFrom(ctx).ResourceCache()
 	if cache == nil {
 		return PackagesResponse{}, errResourceCacheUnavailable
 	}
-	cacheKey := packagesCacheKeyFor(cache.Generation(), p.Namespaces)
+	cacheKey := packagesCacheKeyFor(cache.Generation(), p.Namespaces, p.StatusScope)
 	packagesCacheMu.Lock()
 	entry, hit := packagesCache[cacheKey]
 	packagesCacheMu.Unlock()
@@ -225,7 +239,7 @@ func ListPackages(ctx context.Context, p ListPackagesParams) (PackagesResponse, 
 		generatedAt = entry.at
 	} else {
 		var err error
-		rows, sourceErrs, err = computePackagesInternal(ctx, cache, p.Namespaces)
+		rows, sourceErrs, err = computePackagesInternal(ctx, cache, p.Namespaces, p.StatusScope)
 		if err != nil {
 			return PackagesResponse{}, err
 		}
@@ -241,6 +255,11 @@ func ListPackages(ctx context.Context, p ListPackagesParams) (PackagesResponse, 
 			log.Printf("[packages] computed with %d source errors: %+v", len(sourceErrs), sourceErrs)
 		}
 		packagesCacheMu.Lock()
+		for k, e := range packagesCache {
+			if generatedAt.Sub(e.at) >= packagesCacheTTL {
+				delete(packagesCache, k)
+			}
+		}
 		if len(packagesCache) >= packagesCacheMaxEntries {
 			evictOldestPackagesCacheEntry()
 		}
@@ -301,9 +320,11 @@ func clearPackagesCache() {
 // cluster's entries. User identity is intentionally NOT part of the key:
 // inventory reads run via the ServiceAccount (see computePackagesInternal),
 // so the result is identical for any caller with the same namespace
-// scope. Sharing entries across users avoids N-way duplication and
-// premature LRU eviction in multi-user Cloud deployments.
-func packagesCacheKeyFor(generation uint64, namespaces []string) string {
+// scope and status scope. Sharing entries across users avoids N-way
+// duplication and premature LRU eviction in multi-user Cloud deployments.
+// The status scope is in the key because Helm release health counts only
+// objects the caller may see.
+func packagesCacheKeyFor(generation uint64, namespaces []string, status helm.NamespaceStatusScope) string {
 	var b strings.Builder
 	b.WriteString(strconv.FormatUint(generation, 10))
 	b.WriteByte('|')
@@ -316,6 +337,8 @@ func packagesCacheKeyFor(generation uint64, namespaces []string) string {
 		sort.Strings(ns)
 		b.WriteString(strings.Join(ns, ","))
 	}
+	b.WriteString("|status:")
+	b.WriteString(status.CacheKey())
 	return b.String()
 }
 
@@ -333,14 +356,17 @@ func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
 	namespaces := s.parseNamespacesForUser(r)
+	visible, checkFailed := s.getUserNamespacesWithStatus(r, nil)
 	user, groups := userCredsForPackages(r)
 	resp, err := ListPackages(r.Context(), ListPackagesParams{
-		Namespaces: namespaces,
-		Source:     r.URL.Query().Get("source"),
-		Chart:      r.URL.Query().Get("chart"),
-		User:       user,
-		Groups:     groups,
+		Namespaces:  namespaces,
+		Source:      r.URL.Query().Get("source"),
+		Chart:       r.URL.Query().Get("chart"),
+		User:        user,
+		Groups:      groups,
+		StatusScope: helm.NamespaceStatusScope{Namespaces: visible, Checked: !checkFailed},
 	})
 	if err != nil {
 		if errors.Is(err, errResourceCacheUnavailable) {
@@ -370,7 +396,7 @@ func (s *Server) handleListPackages(w http.ResponseWriter, r *http.Request) {
 // cloud-mode (see the helm comment below for the rationale). User
 // identity does still flow through ListPackagesParams for cache
 // scoping and for sensitive Helm endpoints invoked elsewhere.
-func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, namespaces []string) ([]packages.PackageRow, []SourceError, error) {
+func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, namespaces []string, status helm.NamespaceStatusScope) ([]packages.PackageRow, []SourceError, error) {
 	src := packages.Sources{}
 	var errs []SourceError
 
@@ -380,7 +406,7 @@ func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, name
 	// secrets, so impersonating would 403 viewers on inventory metadata
 	// that isn't credential data). Sensitive Helm reads (GetValues,
 	// GetManifest) and all writes still impersonate.
-	helmReleases, helmErrs := collectHelmReleases(ctx, namespaces, nil)
+	helmReleases, helmErrs := collectHelmReleases(ctx, namespaces, nil, status)
 	src.Helm = helmReleases
 	errs = append(errs, helmErrs...)
 
@@ -450,6 +476,21 @@ func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, name
 	return rows, errs, nil
 }
 
+// manualHelmStorageScope splits the namespaces Radar can see into those whose
+// Helm storage it may read and those it was refused. Tests replace it.
+var manualHelmStorageScope = helm.ResolveNoAuthStorageScope
+
+// manualSecretsGrantedNowhere reports whether, under manual, Radar collects
+// Secrets in no namespace, and the namespaces it can see. Tests replace it.
+var manualSecretsGrantedNowhere = func(ctx context.Context) (namespaces []string, nowhere bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	if cache == nil || cache.KindReadinessFor(k8score.Secrets) != k8s.KindUnavailable {
+		return nil, false
+	}
+	namespaces, _ = k8s.GetAccessibleNamespaces(ctx)
+	return namespaces, true
+}
+
 // collectHelmReleases reads Helm releases for the requested namespace
 // scope, attributing per-source errors. RBAC denials are non-fatal —
 // they surface as a SourceError with StatusCode 403 so the caller can
@@ -460,7 +501,7 @@ func computePackagesInternal(ctx context.Context, cache *k8s.ResourceCache, name
 // multi-namespace → one call per namespace; per-namespace forbidden
 // errors are coalesced into one SourceError so a user with access to
 // ns-a but not ns-b still sees ns-a's releases.
-func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.User) ([]packages.HelmRelease, []SourceError) {
+func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.User, status helm.NamespaceStatusScope) ([]packages.HelmRelease, []SourceError) {
 	// Defensive: empty (non-nil) slice means "no namespaces authorized";
 	// callers should short-circuit before reaching here, but guard
 	// against a future caller that forgets and would otherwise fall
@@ -468,7 +509,8 @@ func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.Us
 	if namespaces != nil && len(namespaces) == 0 {
 		return nil, nil
 	}
-	hClient := helm.GetClient()
+	ctx = k8s.CaptureConnection(ctx)
+	hClient := helm.GetClient(ctx)
 	if hClient == nil {
 		return nil, []SourceError{{
 			Source: packages.SourceHelm,
@@ -477,18 +519,40 @@ func collectHelmReleases(ctx context.Context, namespaces []string, user *auth.Us
 		}}
 	}
 	scopes := []string{""}
+	var forbiddenNamespaces []string
 	switch {
 	case len(namespaces) == 1:
 		scopes = []string{namespaces[0]}
 	case len(namespaces) > 1:
 		scopes = namespaces
+	case namespaces == nil && user == nil && k8s.ManualSecretAccess:
+		// Under manual the admin grants Radar Secrets per namespace, so a
+		// cluster-wide list would be refused and hide every grant. Read the
+		// namespaces Radar's Secret scan found readable; the ones it saw
+		// refused are reported below like any other refused namespace.
+		if read, skipped := manualHelmStorageScope(ctx); len(read) > 0 {
+			scopes = read
+			forbiddenNamespaces = skipped
+		} else if refused, nowhere := manualSecretsGrantedNowhere(ctx); nowhere && len(refused) > 0 {
+			// No grant anywhere: every namespace is refused, so name them
+			// rather than report one cluster-wide refusal.
+			scopes = nil
+			forbiddenNamespaces = refused
+		}
 	}
 	var out []packages.HelmRelease
-	var forbiddenNamespaces []string
 	var otherErrNamespaces []string
 	var otherErrs []error
 	for _, ns := range scopes {
-		releases, err := hClient.ListReleasesAsUser(ctx, ns, user)
+		releases, err := hClient.ListReleasesAsUser(ctx, ns, user, status)
+		if errors.Is(err, k8s.ErrSecretCollectionDisabled) {
+			// Every namespace would refuse the same way: one entry says so.
+			return nil, []SourceError{{
+				Source: packages.SourceHelm,
+				Error:  err.Error(),
+				Code:   ErrCodeCollectionDisabledByPolicy,
+			}}
+		}
 		if err == nil {
 			for _, h := range releases {
 				out = append(out, packages.HelmRelease{

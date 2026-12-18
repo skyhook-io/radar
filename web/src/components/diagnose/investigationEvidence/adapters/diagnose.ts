@@ -8,7 +8,10 @@ import {
   type DiagnosisPodLogEntry,
   type DiagnosisResourceRef,
   type DiagnosisStartupBlocker,
+  activeChaosSummary,
   diagnosisSeverityTone,
+  dnsSignalReportsFailure,
+  coreDNSRulesSummary,
 } from "../../diagnoseEvidenceTypes";
 import { metricsWindowLabel } from "./prometheus";
 import {
@@ -28,6 +31,7 @@ import {
   scopeFromArgs,
 } from "../observations";
 import {
+  chaosContext,
   crashCause,
   diagnosisChangeContext,
   event,
@@ -130,7 +134,9 @@ function diagnoseCrashCoverageComplete(
     current.some(
       (entry) => !entry || entry.error !== undefined || !entry.logs,
     ) ||
-    previous.some((entry) => !entry || !entry.logs)
+    previous.some(
+      (entry) => !entry || (entry.error === undefined && !entry.logs),
+    )
   ) {
     return false;
   }
@@ -211,6 +217,13 @@ export function adaptDiagnose(
           "unknown",
         );
       }
+      addDiagnoseChaos(
+        builder,
+        source,
+        value.activeChaos,
+        relevance === "target" ? "producer-related" : "broader",
+      );
+      addDiagnoseLimitations(builder, source, value.limitations);
       return;
     }
   }
@@ -836,17 +849,13 @@ export function adaptDiagnose(
   const dns = record(value.dnsContext);
   if (dns) {
     const signals = stringArray(dns.signals) ?? [];
-    const findings = Array.isArray(dns.coreDNSFindings)
-      ? dns.coreDNSFindings
-      : [];
+    const findings = [dns.coreDNSRules, dns.coreDNSFindings].flatMap((list) =>
+      Array.isArray(list) ? list : [],
+    );
     if (signals.length > 0 || findings.length > 0) {
-      const adverse =
-        findings.length > 0 ||
-        signals.some((signal) =>
-          /\b(error|failed|failures?|timeouts?|nxdomain|servfail)\b/i.test(
-            signal,
-          ),
-        );
+      // Stored CoreDNS rules are configuration. Only a reported failure
+      // makes this card adverse.
+      const adverse = signals.some(dnsSignalReportsFailure);
       builder.observe(`dns:${scopeFromArgs(source)}`, "dns", source, {
         tier: evidenceTierForRelevance(
           adverse ? "supporting" : "context",
@@ -855,15 +864,58 @@ export function adaptDiagnose(
         relevance: relatedRelevance,
         tone: adverse ? "warning" : "info",
         title: adverse ? "DNS failure signals" : "DNS configuration",
-        summary:
-          signals[0] ||
-          `${findings.length} CoreDNS finding${findings.length === 1 ? "" : "s"}`,
+        summary: signals[0] || coreDNSRulesSummary(findings.length),
         data: { type: "dns", dns: dns as unknown as DiagnosisDNSContext },
       });
     }
   } else if (value.dnsContext !== undefined) {
     invalidPayload(builder, source, "DNS context");
   }
+
+  addDiagnoseChaos(builder, source, value.activeChaos, relatedRelevance);
+  addDiagnoseLimitations(builder, source, value.limitations);
+}
+
+function addDiagnoseLimitations(
+  builder: ProjectionBuilder,
+  source: InvestigationEvidenceSource,
+  raw: unknown,
+): void {
+  if (raw === undefined) return;
+  const items = stringArray(raw);
+  if (!items) return;
+  for (const note of items) {
+    builder.limit(source, "Chaos context", note, "unknown");
+  }
+}
+
+function addDiagnoseChaos(
+  builder: ProjectionBuilder,
+  source: InvestigationEvidenceSource,
+  raw: unknown,
+  relevance: InvestigationEvidenceRelevance,
+): void {
+  if (raw === undefined) return;
+  const chaos = chaosContext(raw);
+  if (!chaos) {
+    invalidPayload(builder, source, "Chaos context");
+    return;
+  }
+  if (chaos.experiments.length === 0) return;
+  const hasInjecting = chaos.experiments.some(
+    (exp) => exp.state === "injecting",
+  );
+  builder.observe(`chaos:${scopeFromArgs(source)}`, "chaos", source, {
+    tier: evidenceTierForRelevance(
+      hasInjecting ? "supporting" : "context",
+      relevance,
+    ),
+    relevance,
+    tone: hasInjecting ? "warning" : "info",
+    title: hasInjecting ? "Active chaos injection" : "Chaos Mesh experiments",
+    summary: activeChaosSummary(chaos),
+    data: { type: "chaos", chaos },
+  });
 }
 /**
  * One half of a Go↔TS contract: `diagnoseMetricsCategories` in
@@ -942,12 +994,18 @@ function addDiagnoseMetrics(
       !nonEmptyString(entry.unit) ||
       !Array.isArray(rawSeries) ||
       !series ||
-      series.length !== rawSeries.length
+      series.length !== rawSeries.length ||
+      (entry.incomplete !== undefined && typeof entry.incomplete !== "boolean") ||
+      (entry.incompleteNote !== undefined &&
+        typeof entry.incompleteNote !== "string")
     ) {
       invalidPayload(builder, source, "Workload metrics");
       continue;
     }
     const label = DIAGNOSE_METRICS_LABELS[entry.category];
+    // The store answered this category only in part: what it returned may
+    // understate the workload, so the card and the limitations say so.
+    const incomplete = entry.incomplete === true;
     const data: InvestigationMetricsEvidence = {
       type: "metrics",
       origin: "diagnose",
@@ -978,12 +1036,21 @@ function addDiagnoseMetrics(
           series.length === 0 ? "No samples in the window" : podsLabel,
           windowLabel,
           partial ? "partial pod set" : undefined,
+          incomplete ? "store answered in part" : undefined,
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
         data,
       },
     );
+    if (incomplete) {
+      builder.limit(
+        source,
+        "Workload metrics",
+        `${label}: ${nonEmptyString(entry.incompleteNote) ? entry.incompleteNote : "the metrics store answered only in part"}`,
+        "truncated",
+      );
+    }
   }
   if (nonEmptyString(value.error)) {
     builder.limit(source, "Workload metrics", value.error, "error");

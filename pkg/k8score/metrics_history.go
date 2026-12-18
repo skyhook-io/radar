@@ -146,9 +146,11 @@ type MetricsHistoryStore struct {
 	// It allows callers to record errors in an external error log.
 	OnError func(subsystem, level, format string, args ...any)
 
-	stopCh    chan struct{}
+	// publishMu orders Stop with local writes and OnError callbacks. Discovery and LIST run outside it.
+	publishMu sync.Mutex
+	stopCtx   context.Context
+	cancel    context.CancelFunc
 	startOnce sync.Once
-	stopOnce  sync.Once
 	wg        sync.WaitGroup
 }
 
@@ -165,36 +167,72 @@ type nodeMetricsBuffer struct {
 	lastSeen time.Time
 }
 
+// metricsPoint is the pointer-free internal representation stored in ringBuffer
+// (24 bytes vs 40 bytes for MetricsDataPoint with time.Time's *Location pointer).
+type metricsPoint struct {
+	tsUnixNano int64
+	cpu        int64
+	memory     int64
+}
+
+// toDataPoint reconstructs a MetricsDataPoint in local time, matching time.Now()
+// timestamps recorded during metrics collection.
+func (p metricsPoint) toDataPoint() MetricsDataPoint {
+	return MetricsDataPoint{
+		Timestamp: time.Unix(0, p.tsUnixNano),
+		CPU:       p.cpu,
+		Memory:    p.memory,
+	}
+}
+
 type ringBuffer struct {
-	data  []MetricsDataPoint
-	head  int
-	count int
-	size  int
+	data []metricsPoint
+	head int
+	size int
 }
 
 func newRingBuffer(size int) *ringBuffer {
-	return &ringBuffer{data: make([]MetricsDataPoint, size), size: size}
+	return &ringBuffer{size: size}
 }
 
 func (rb *ringBuffer) Add(point MetricsDataPoint) {
-	rb.data[rb.head] = point
-	rb.head = (rb.head + 1) % rb.size
-	if rb.count < rb.size {
-		rb.count++
+	mp := metricsPoint{
+		tsUnixNano: point.Timestamp.UnixNano(),
+		cpu:        point.CPU,
+		memory:     point.Memory,
 	}
+	if len(rb.data) < rb.size {
+		rb.data = append(rb.data, mp)
+		rb.head = len(rb.data) % rb.size
+		return
+	}
+	rb.data[rb.head] = mp
+	rb.head = (rb.head + 1) % rb.size
+}
+
+func (rb *ringBuffer) Latest() (MetricsDataPoint, bool) {
+	ringLen := len(rb.data)
+	if ringLen == 0 {
+		return MetricsDataPoint{}, false
+	}
+	idx := (rb.head - 1 + ringLen) % ringLen
+	return rb.data[idx].toDataPoint(), true
 }
 
 func (rb *ringBuffer) GetAll() []MetricsDataPoint {
-	if rb.count == 0 {
+	n := len(rb.data)
+	if n == 0 {
 		return nil
 	}
-	result := make([]MetricsDataPoint, rb.count)
-	if rb.count < rb.size {
-		copy(result, rb.data[:rb.count])
+	result := make([]MetricsDataPoint, n)
+	if n < rb.size {
+		for i := 0; i < n; i++ {
+			result[i] = rb.data[i].toDataPoint()
+		}
 	} else {
 		start := rb.head
-		for i := 0; i < rb.count; i++ {
-			result[i] = rb.data[(start+i)%rb.size]
+		for i := 0; i < n; i++ {
+			result[i] = rb.data[(start+i)%rb.size].toDataPoint()
 		}
 	}
 	return result
@@ -253,12 +291,14 @@ func NewMetricsHistoryStore(client dynamic.Interface) *MetricsHistoryStore {
 
 // NewMetricsHistoryStoreWithResolver creates a store that follows discovered metrics API versions.
 func NewMetricsHistoryStoreWithResolver(client dynamic.Interface, resolveGVR MetricsGVRResolver) *MetricsHistoryStore {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &MetricsHistoryStore{
 		dynClient:   client,
 		resolveGVR:  resolveGVR,
 		podMetrics:  make(map[string]*podMetricsBuffer),
 		nodeMetrics: make(map[string]*nodeMetricsBuffer),
-		stopCh:      make(chan struct{}),
+		stopCtx:     ctx,
+		cancel:      cancel,
 	}
 }
 
@@ -271,21 +311,22 @@ func (s *MetricsHistoryStore) Start() {
 	})
 }
 
-// Stop halts background polling and waits for the goroutine to exit.
+// Stop cancels polling. An in-flight discovery refresh can finish after Stop returns.
 func (s *MetricsHistoryStore) Stop() {
-	s.stopOnce.Do(func() { close(s.stopCh) })
-	s.wg.Wait()
-	log.Println("Metrics history collection stopped")
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	s.cancel()
 }
 
 func (s *MetricsHistoryStore) pollLoop() {
 	defer s.wg.Done()
+	defer log.Println("Metrics history collection stopped")
 	s.collectMetrics()
 	ticker := time.NewTicker(MetricsPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.stopCh:
+		case <-s.stopCtx.Done():
 			return
 		case <-ticker.C:
 			s.collectMetrics()
@@ -294,15 +335,24 @@ func (s *MetricsHistoryStore) pollLoop() {
 }
 
 func (s *MetricsHistoryStore) collectMetrics() {
+	s.publishMu.Lock()
+	if s.stopCtx.Err() != nil {
+		s.publishMu.Unlock()
+		return
+	}
 	now := time.Now()
 	s.mu.Lock()
 	s.lastCollectionAttempt = now
 	s.totalCollections++
 	s.mu.Unlock()
-	podCtx, cancelPods := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelPods()
+	s.publishMu.Unlock()
+	podCtx, cancelPods := context.WithTimeout(s.stopCtx, 10*time.Second)
 	s.collectPodMetrics(podCtx, now)
-	nodeCtx, cancelNodes := context.WithTimeout(context.Background(), 10*time.Second)
+	cancelPods()
+	if s.stopCtx.Err() != nil {
+		return
+	}
+	nodeCtx, cancelNodes := context.WithTimeout(s.stopCtx, 10*time.Second)
 	defer cancelNodes()
 	s.collectNodeMetrics(nodeCtx, now)
 }
@@ -366,30 +416,12 @@ func (s *MetricsHistoryStore) recordNodeCollectionError(err error) {
 }
 
 func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Time) {
-	if s.dynClient == nil {
-		var shouldReport bool
-		var count int
-		s.mu.Lock()
-		s.consecutivePodErrors++
-		s.lastPodError = "dynamic client not initialized"
-		shouldReport = s.consecutivePodErrors == 1 || s.consecutivePodErrors%20 == 0
-		count = s.consecutivePodErrors
-		s.mu.Unlock()
-		if shouldReport {
-			log.Printf("[metrics] Pod metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			if s.OnError != nil {
-				s.OnError("metrics", "error", "pod metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			}
-		}
+	items, listed, err := s.listPodMetrics(ctx)
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	if s.stopCtx.Err() != nil {
 		return
 	}
-	podMetricsGVR, ok := s.metricsGVR("pods")
-	if !ok {
-		s.recordPodCollectionError(ErrMetricsAPINotDiscovered)
-		return
-	}
-
-	items, listed, err := s.listPodMetrics(ctx, podMetricsGVR)
 	if !listed {
 		s.recordPodCollectionError(err)
 		return
@@ -473,7 +505,11 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 // listPodMetrics lists pod metrics cluster-wide, or per namespace when
 // Namespaces is set. listed reports whether any LIST succeeded; err joins the
 // failures.
-func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context, gvr schema.GroupVersionResource) (items []unstructured.Unstructured, listed bool, err error) {
+func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstructured.Unstructured, listed bool, err error) {
+	gvr, err := s.resolvePollGVR("pods")
+	if err != nil {
+		return nil, false, err
+	}
 	var namespaces []string
 	if s.Namespaces != nil {
 		namespaces = s.Namespaces()
@@ -506,7 +542,7 @@ func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context, gvr schema.Gro
 		}
 	}
 	err = errors.Join(errs...)
-	if !listed && err != nil {
+	if !listed && err != nil && s.stopCtx.Err() == nil {
 		// The collection error is shown with any pod's history, so it must
 		// not name namespaces the reader may not see. The detail goes to the
 		// Radar log; the cause is kept for classification.
@@ -546,31 +582,31 @@ func firstError(errs []error) error {
 	return nil
 }
 
-func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.Time) {
+func (s *MetricsHistoryStore) resolvePollGVR(resource string) (schema.GroupVersionResource, error) {
 	if s.dynClient == nil {
-		var shouldReport bool
-		var count int
-		s.mu.Lock()
-		s.consecutiveNodeErrors++
-		s.lastNodeError = "dynamic client not initialized"
-		shouldReport = s.consecutiveNodeErrors == 1 || s.consecutiveNodeErrors%20 == 0
-		count = s.consecutiveNodeErrors
-		s.mu.Unlock()
-		if shouldReport {
-			log.Printf("[metrics] Node metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			if s.OnError != nil {
-				s.OnError("metrics", "error", "node metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			}
-		}
-		return
+		return schema.GroupVersionResource{}, errors.New("dynamic client not initialized")
 	}
-	nodeMetricsGVR, ok := s.metricsGVR("nodes")
+	gvr, ok := s.metricsGVR(resource)
+	if err := s.stopCtx.Err(); err != nil {
+		return schema.GroupVersionResource{}, err
+	}
 	if !ok {
-		s.recordNodeCollectionError(ErrMetricsAPINotDiscovered)
+		return schema.GroupVersionResource{}, ErrMetricsAPINotDiscovered
+	}
+	return gvr, nil
+}
+
+func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.Time) {
+	gvr, err := s.resolvePollGVR("nodes")
+	var result *unstructured.UnstructuredList
+	if err == nil {
+		result, err = s.dynClient.Resource(gvr).List(ctx, metav1.ListOptions{})
+	}
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	if s.stopCtx.Err() != nil {
 		return
 	}
-
-	result, err := s.dynClient.Resource(nodeMetricsGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		s.recordNodeCollectionError(err)
 		return
@@ -670,8 +706,7 @@ func (s *MetricsHistoryStore) GetAllPodMetricsLatest() []TopPodMetrics {
 	for _, podBuf := range s.podMetrics {
 		var totalCPU, totalMem int64
 		for _, containerBuf := range podBuf.containers {
-			if points := containerBuf.GetAll(); len(points) > 0 {
-				last := points[len(points)-1]
+			if last, ok := containerBuf.Latest(); ok {
 				totalCPU += last.CPU
 				totalMem += last.Memory
 			}
@@ -702,8 +737,7 @@ func (s *MetricsHistoryStore) GetAllPodContainerMetricsLatest() map[string]map[s
 	for key, podBuf := range s.podMetrics {
 		containers := make(map[string]ContainerResourceMetrics, len(podBuf.containers))
 		for name, buf := range podBuf.containers {
-			if points := buf.GetAll(); len(points) > 0 {
-				last := points[len(points)-1]
+			if last, ok := buf.Latest(); ok {
 				containers[name] = ContainerResourceMetrics{
 					Name:   name,
 					CPU:    last.CPU,
@@ -726,8 +760,7 @@ func (s *MetricsHistoryStore) GetAllNodeMetricsLatest() []TopNodeMetrics {
 
 	result := make([]TopNodeMetrics, 0, len(s.nodeMetrics))
 	for _, nodeBuf := range s.nodeMetrics {
-		if points := nodeBuf.buffer.GetAll(); len(points) > 0 {
-			last := points[len(points)-1]
+		if last, ok := nodeBuf.buffer.Latest(); ok {
 			result = append(result, TopNodeMetrics{Name: nodeBuf.name, CPU: last.CPU, Memory: last.Memory, ObservedAt: last.Timestamp})
 		}
 	}
@@ -745,12 +778,12 @@ func (s *MetricsHistoryStore) CollectionHealth() MetricsCollectionHealth {
 	podDataPoints := 0
 	for _, podBuf := range s.podMetrics {
 		for _, containerBuf := range podBuf.containers {
-			podDataPoints += containerBuf.count
+			podDataPoints += len(containerBuf.data)
 		}
 	}
 	nodeDataPoints := 0
 	for _, nodeBuf := range s.nodeMetrics {
-		nodeDataPoints += nodeBuf.buffer.count
+		nodeDataPoints += len(nodeBuf.buffer.data)
 	}
 
 	health := MetricsCollectionHealth{

@@ -11,7 +11,7 @@ import (
 )
 
 func TestApplicationAuthenticationReferencesAreFilteredWithoutChangingSharedRows(t *testing.T) {
-	s := &Server{permCache: auth.NewPermissionCache()}
+	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	references := []topology.ResourceRef{
 		{Kind: "TriggerAuthentication", Group: "keda.sh", Namespace: "team", Name: "private-local"},
 		{Kind: "ClusterTriggerAuthentication", Group: "keda.sh", Name: "private-cluster"},
@@ -24,7 +24,7 @@ func TestApplicationAuthenticationReferencesAreFilteredWithoutChangingSharedRows
 		permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 		permissions.SetCanI("get", "keda.sh", "triggerauthentications", "team", allowed[0])
 		permissions.SetCanI("get", "keda.sh", "clustertriggerauthentications", "", allowed[1])
-		s.permCache.Set("viewer", nil, permissions)
+		s.seedUserPerms("viewer", nil, permissions)
 		r := httptest.NewRequest(http.MethodGet, "/api/applications", nil)
 		r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "viewer"}))
 		response := s.filterApplicationAuthenticationRefs(r, shared)

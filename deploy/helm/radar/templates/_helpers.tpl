@@ -78,8 +78,8 @@ NOTES.txt (the URL printed after install).
 {{- if .Values.audit -}}
 {{- $_ := set $settings "audit" .Values.audit -}}
 {{- end -}}
-{{- if .Values.helm.ociSources -}}
-{{- $_ := set $settings "helmOciSources" .Values.helm.ociSources -}}
+{{- with dig "ociSources" nil (.Values.helm | default dict) -}}
+{{- $_ := set $settings "helmOciSources" . -}}
 {{- end -}}
 {{- $settings | toPrettyJson -}}
 {{- end -}}
@@ -101,6 +101,32 @@ false
 {{- end -}}
 
 {{/*
+Whether rbac.secretAccess=none keeps every Secret grant away from Radar's own
+identities. An absent value means auto, so a `--reuse-values` upgrade from a
+release that predates the key renders as before.
+*/}}
+{{- define "radar.secretAccessNone" -}}
+{{- if eq (toString .Values.rbac.secretAccess) "none" -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether this chart grants Radar's own identities no Secret read:
+rbac.secretAccess none or manual. Under manual a cluster admin grants it
+outside the chart, and Radar reads Secrets wherever that allows.
+*/}}
+{{- define "radar.secretAccessRestricted" -}}
+{{- if has (toString .Values.rbac.secretAccess) (list "none" "manual") -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether the default read grant for automatic Diagnose (radar:ai:reader) renders.
 An absent value means OFF, as with radar.cloudSystemRbac: a
 `--reuse-values` upgrade from a release that predates the key never gains a
@@ -112,6 +138,14 @@ true
 {{- else -}}
 false
 {{- end -}}
+{{- end -}}
+
+{{/*
+Whether rbac.helm is on. Only the boolean true counts: a string "false" that
+skipped schema validation is truthy to Go templates and would grant writes.
+*/}}
+{{- define "radar.helmEnabled" -}}
+{{- and (kindIs "bool" .Values.rbac.helm) .Values.rbac.helm -}}
 {{- end -}}
 
 {{/*
@@ -193,4 +227,65 @@ rolling hub and chart upgrades stay compatible; remove those in v2.
 {{- else -}}
 {{- list (printf "radar:%s" .) | toJson -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+The roles and the agent admission list must come from the same chart gates.
+*/}}
+{{- define "radar.ownerAccessPolicy" -}}
+{{- $grants := dict -}}
+{{- $blocked := dict -}}
+{{- $rbac := .Values.cloud.defaultRbac -}}
+{{- $builtInOwner := has $rbac.ownerClusterRole (list "admin" "cluster-admin") -}}
+{{- $mode := "kubernetes" -}}
+{{- /* Helm can skip schema validation. Strings must never turn a write gate on. */ -}}
+{{- $managedRoles := ne (include "radar.userTokenMode" .) "true" -}}
+{{- range $gate := list .Values.cloud.enabled .Values.rbac.create $rbac.create -}}
+{{- $managedRoles = and $managedRoles (kindIs "bool" $gate) $gate -}}
+{{- end -}}
+{{- if and $managedRoles (kindIs "bool" $rbac.owner) (not $rbac.owner) -}}
+{{- $mode = "owner-disabled" -}}
+{{- end -}}
+{{- if and $managedRoles (kindIs "bool" $rbac.owner) $rbac.owner -}}
+{{- $mode = ternary "standard" "custom-owner" $builtInOwner -}}
+{{- $policy := .Files.Get "files/integration-write-baseline.yaml" | fromYaml -}}
+{{- $switches := $rbac.integrationWrite -}}
+{{- $enabled := dict -}}
+{{- if or (kindIs "invalid" $switches) (kindIs "map" $switches) -}}
+{{- range $capability, $spec := $policy.capabilities -}}
+{{- $switch := index ($switches | default dict) $capability -}}
+{{- if or (kindIs "invalid" $switch) (kindIs "map" $switch) -}}
+{{- $owner := index ($switch | default dict) "owner" -}}
+{{- if kindIs "invalid" $owner -}}
+{{- $owner = and $spec.default (or (ne $capability "cnpg") $builtInOwner) -}}
+{{- end -}}
+{{- $_ := set $enabled $capability (and (kindIs "bool" $owner) $owner) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $collections := .Values.rbac.crdGroups -}}
+{{- $all := and (kindIs "map" $collections) (kindIs "bool" $collections.all) $collections.all -}}
+{{- range $entry := $policy.entries -}}
+{{- $collect := false -}}
+{{- if kindIs "map" $collections -}}
+{{- $collection := index $collections $entry.collection -}}
+{{- $collect = or $all (and (kindIs "bool" $collection) $collection) -}}
+{{- end -}}
+{{- if and (eq $entry.collection "velero") (or (not (empty $.Values.rbac.namespaces)) (not $builtInOwner)) -}}
+{{- $_ := set $blocked $entry.capability "velero-scope" -}}
+{{- else if not $collect -}}
+{{- $_ := set $blocked $entry.capability "collection" -}}
+{{- else if not (index $enabled $entry.capability) -}}
+{{- $_ := set $blocked $entry.capability "helm" -}}
+{{- else -}}
+{{- $rule := dict "apiGroups" (list $entry.group) "resources" $entry.resources "verbs" $entry.verbs -}}
+{{- $_ := set $grants $entry.capability (append (index $grants $entry.capability | default list) $rule) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "grants" $grants "setup" (dict "mode" $mode "blocked" $blocked)) -}}
+{{- end -}}
+
+{{- define "radar.ownerAccessGrants" -}}
+{{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}

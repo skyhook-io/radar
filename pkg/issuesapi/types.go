@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -57,6 +58,7 @@ const (
 	CategoryWorkloadDegraded  Category = "workload_degraded"
 	CategoryHighRestart       Category = "high_restart"
 	CategoryPodEvicted        Category = "pod_evicted"
+	CategoryDeviceUnhealthy   Category = "device_unhealthy"
 	CategoryJobFailed         Category = "job_failed"
 	CategoryCronJobFailed     Category = "cronjob_failed"
 	// CategoryBatchRunStopped is a batch run its queueing controller stopped
@@ -64,10 +66,14 @@ const (
 	// not establish that the run's Pods ever ran.
 	CategoryBatchRunStopped Category = "batch_run_stopped"
 
-	CategoryMissingConfigRef         Category = "missing_config_ref"
-	CategoryInvalidConfiguration     Category = "invalid_configuration"
-	CategoryPDBBlocksEvictions       Category = "pdb_blocks_evictions"
-	CategorySecretSyncFailed         Category = "secret_sync_failed"
+	CategoryMissingConfigRef     Category = "missing_config_ref"
+	CategoryInvalidConfiguration Category = "invalid_configuration"
+	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
+	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
+	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
+	// egress policy it uses, its controller reports a problem with.
+	CategoryAgentConfiguration       Category = "agent_configuration"
 	CategoryServiceNoEndpoints       Category = "service_no_endpoints"
 	CategoryServiceMixedBackends     Category = "service_mixed_backends"
 	CategoryIngressBackendMissing    Category = "ingress_backend_missing"
@@ -83,17 +89,21 @@ const (
 	CategoryPVCResizeFailed          Category = "pvc_resize_failed"
 	CategoryVolumeMountFailed        Category = "volume_mount_failed"
 	CategoryVolumeAccessModeConflict Category = "volume_access_mode_conflict"
+	CategoryVolumeFaulted            Category = "volume_faulted"
+	CategoryVolumeDegraded           Category = "volume_degraded"
 	CategoryBackupFailed             Category = "backup_failed"
 	CategoryBackupTargetUnavailable  Category = "backup_target_unavailable"
 	CategoryBackupStalled            Category = "backup_stalled"
 	CategoryRolloutStalled           Category = "rollout_stalled"
 	CategoryHPALimitedOrFailed       Category = "hpa_limited_or_failed"
+	CategoryPodResizeFailed          Category = "pod_resize_failed"
 	CategoryRBACForbidden            Category = "rbac_forbidden"
 	CategoryCertificateNotReady      Category = "certificate_not_ready"
 	CategoryCertificateRenewalFailed Category = "certificate_renewal_failed"
 	CategoryPodSecurityViolation     Category = "pod_security_violation"
 	CategoryTerminationStuck         Category = "termination_stuck"
 	CategoryNodeNotReady             Category = "node_not_ready"
+	CategoryNodeFault                Category = "node_fault"
 	CategoryAPIServiceUnavailable    Category = "apiservice_unavailable"
 	CategoryNodeProvisioningFail     Category = "node_provisioning_failed"
 	CategoryCrossplaneReconcile      Category = "crossplane_reconcile_failed"
@@ -146,6 +156,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryWorkloadDegraded:         GroupRuntime,
 	CategoryHighRestart:              GroupRuntime,
 	CategoryPodEvicted:               GroupRuntime,
+	CategoryDeviceUnhealthy:          GroupRuntime,
 	CategoryJobFailed:                GroupRuntime,
 	CategoryCronJobFailed:            GroupRuntime,
 	CategoryBatchRunStopped:          GroupRuntime,
@@ -153,6 +164,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,
 	CategoryIngressBackendMissing:    GroupNetworking,
@@ -168,17 +180,21 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryPVCResizeFailed:          GroupStorage,
 	CategoryVolumeMountFailed:        GroupStorage,
 	CategoryVolumeAccessModeConflict: GroupStorage,
+	CategoryVolumeFaulted:            GroupStorage,
+	CategoryVolumeDegraded:           GroupStorage,
 	CategoryBackupFailed:             GroupStorage,
 	CategoryBackupTargetUnavailable:  GroupStorage,
 	CategoryBackupStalled:            GroupStorage,
 	CategoryRolloutStalled:           GroupScaling,
 	CategoryHPALimitedOrFailed:       GroupScaling,
+	CategoryPodResizeFailed:          GroupScaling,
 	CategoryRBACForbidden:            GroupSecurity,
 	CategoryCertificateNotReady:      GroupSecurity,
 	CategoryCertificateRenewalFailed: GroupSecurity,
 	CategoryPodSecurityViolation:     GroupSecurity,
 	CategoryTerminationStuck:         GroupControlPlane,
 	CategoryNodeNotReady:             GroupControlPlane,
+	CategoryNodeFault:                GroupControlPlane,
 	CategoryAPIServiceUnavailable:    GroupControlPlane,
 	CategoryNodeProvisioningFail:     GroupControlPlane,
 	CategoryCrossplaneReconcile:      GroupControlPlane,
@@ -256,6 +272,15 @@ type DiagnosticFact struct {
 	Confidence    Confidence `json:"confidence,omitempty"`
 	Refs          []Ref      `json:"refs,omitempty"`
 	RelatedIssues []IssueRef `json:"related_issues,omitempty"`
+}
+
+// ReviewedAction names a catalog action, the exact target its preview takes,
+// and the evidence codes that justify it. A code is "<source>:<detail>", e.g.
+// "node_condition:GpuMemWatch=True" for a node condition in its fault status.
+type ReviewedAction struct {
+	ActionID resourceactions.ActionID  `json:"action_id"`
+	Target   resourceactions.TargetRef `json:"target"`
+	Evidence []string                  `json:"evidence"`
 }
 
 // Confidence tiers a causal link by how deterministic the edge is:
@@ -365,6 +390,12 @@ type RecentChange struct {
 	RunningPreviousValue *RunningPreviousValue `json:"running_previous_value,omitempty"`
 	UpdatesInWindow      int                   `json:"updates_in_window,omitempty"`
 	FirstUpdateAt        string                `json:"first_update_at,omitempty"`
+	// EventID is the ID of the timeline event this row was read from, set
+	// only where a caller asks for it (the per-resource issues endpoint's
+	// correlation). A row with several updates folded into it carries its
+	// newest event's ID. Absent on rows that come from no timeline event,
+	// such as native Helm release records.
+	EventID string `json:"event_id,omitempty"`
 }
 
 // RunningPreviousValue describes Pods that likely retain an earlier env value.
@@ -404,24 +435,74 @@ type CreatedObjects struct {
 	Objects     []string          `json:"objects"`
 }
 
+// ClusterContext is cluster-wide context attached to an issues response.
+// DNSConfig holds the CoreDNS rules and the DNS signals that make them relevant.
+// ActiveChaos lists active Chaos Mesh experiments targeting the queried scope.
 type ClusterContext struct {
-	DNS *ClusterDNSContext `json:"dns,omitempty"`
+	DNSConfig   *ClusterDNSContext   `json:"dns_config,omitempty"`
+	ActiveChaos *ClusterChaosContext `json:"active_chaos,omitempty"`
 }
 
+// ClusterChaosContext lists active Chaos Mesh experiments targeting the
+// queried scope, including cross-namespace experiments the caller can read.
+type ClusterChaosContext struct {
+	Experiments []ChaosExperimentSummary `json:"experiments"`
+	Omitted     int                      `json:"omitted,omitempty"`
+	Hint        string                   `json:"hint,omitempty"`
+}
+
+// ChaosExperimentState reports the observed lifecycle state of a Chaos Mesh
+// experiment or Schedule relative to the queried scope.
+type ChaosExperimentState string
+
+const (
+	ChaosStateInjecting        ChaosExperimentState = "injecting"
+	ChaosStateRecovering       ChaosExperimentState = "recovering"
+	ChaosStateRecentlyInjected ChaosExperimentState = "recently_injected"
+	ChaosStateSelected         ChaosExperimentState = "selected"
+	ChaosStateScheduled        ChaosExperimentState = "scheduled"
+)
+
+// ChaosExperimentSummary describes one active Chaos Mesh experiment or
+// recurring Schedule targeting workloads in the queried scope.
+type ChaosExperimentSummary struct {
+	Ref          Ref                  `json:"ref"`
+	State        ChaosExperimentState `json:"state"`
+	ChaosKind    string               `json:"chaos_kind,omitempty"`
+	Action       string               `json:"action,omitempty"`
+	Mode         string               `json:"mode,omitempty"`
+	Schedule     string               `json:"schedule,omitempty"`
+	LastRun      string               `json:"last_run,omitempty"`
+	Namespaces   []string             `json:"namespaces,omitempty"`
+	Selector     string               `json:"selector,omitempty"`
+	Duration     string               `json:"duration,omitempty"`
+	InjectedPods int                  `json:"injected_pods,omitempty"`
+	ScheduledBy  *Ref                 `json:"scheduled_by,omitempty"`
+}
+
+// ClusterDNSContext is attached when DNS is already the subject: DNS failures
+// were seen, or CoreDNS changed recently. It reports what is configured and
+// what was observed, with no verdict.
 type ClusterDNSContext struct {
-	Signals  []string            `json:"signals,omitempty"`
-	Findings []ClusterDNSFinding `json:"findings,omitempty"`
-	Hint     string              `json:"hint,omitempty"`
+	Signals []string         `json:"signals,omitempty"`
+	Rules   []ClusterDNSRule `json:"rules,omitempty"`
+	// OmittedRules counts stored rules left out of Rules by the cap.
+	OmittedRules int    `json:"omitted_rules,omitempty"`
+	Hint         string `json:"hint,omitempty"`
 }
 
-type ClusterDNSFinding struct {
+// ClusterDNSRule is one rewrite or template rule copied from a stored CoreDNS
+// Corefile. It carries no verdict: Text is what the ConfigMap says, not what
+// CoreDNS did.
+type ClusterDNSRule struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	Severity  string `json:"severity"`
-	Reason    string `json:"reason"`
-	Message   string `json:"message,omitempty"`
-	Evidence  string `json:"evidence,omitempty"`
+	Key       string `json:"key"`
+	// Line is the 1-based line of the rule within Key.
+	Line      int    `json:"line"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // RestartLoop describes a container that keeps restarting. A crashloop issue
@@ -484,6 +565,9 @@ type EvidenceRead struct {
 	Resource  string
 	Namespace string
 	Verb      string
+	// Exact asks for the exact (group, resource, namespace, verb) check even
+	// where namespace access usually stands for a namespaced read.
+	Exact bool
 }
 
 // DegradedFinding is a finding as told to a caller who can't make its
@@ -493,6 +577,13 @@ type DegradedFinding struct {
 	Message string
 	Cause   string
 	Action  string
+	// KeepSubjectOnset preserves timing derived from the finding's own
+	// readable subject, independent of the withheld supporting evidence.
+	KeepSubjectOnset bool `json:"-"`
+	// ClearRawMessage clears RawMessage on degradation so a finding that only
+	// populates RawMessage when supporting evidence is present produces the
+	// exact same wire payload as the baseline finding when evidence is denied.
+	ClearRawMessage bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -523,32 +614,82 @@ type FinalizerRemoval struct {
 	Kubectl string `json:"kubectl"`
 }
 
+// SchedulingBlocker names a placement predicate that no observed node satisfies.
+type SchedulingBlocker struct {
+	Kind  string `json:"kind"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+const MissingNodeSelectorBlocker = "missing_node_selector"
+
+// SchedulingBlockerSummary counts matching visible workload issues in one cluster.
+type SchedulingBlockerSummary struct {
+	ID                string            `json:"id"`
+	Blocker           SchedulingBlocker `json:"blocker"`
+	Severity          Severity          `json:"severity"`
+	FirstSeen         *time.Time        `json:"first_seen,omitempty"`
+	AffectedWorkloads int               `json:"affected_workloads"`
+}
+
+type SchedulingBlockerMembership struct {
+	ID string `json:"id"`
+	SchedulingBlocker
+}
+
 type Issue struct {
+	SchedulingBlocker *SchedulingBlockerMembership `json:"scheduling_blocker,omitempty"`
+	SchedulingPodUID  string                       `json:"-"`
+	// SuppressSchedulingBlockerWhenVerified drops SchedulingBlocker once the
+	// caller is authorized for RequiredReads (e.g. a Ready Karpenter NodePool
+	// owns the selector). Denied callers keep SchedulingBlocker so hidden pools
+	// do not alter blocker-view membership.
+	SuppressSchedulingBlockerWhenVerified bool `json:"-"`
+	// KarpenterSchedulingKey carries the untruncated structured identity of a
+	// Karpenter scheduling diagnosis (pool names, readiness details, and full
+	// untolerated taint list) so workload grouping detects disagreement even
+	// when display text truncates past 3 items.
+	KarpenterSchedulingKey string `json:"-"`
+	// MixedSchedulingGroup marks a grouped workload scheduling row whose
+	// headline was neutralized because sibling pods disagree, so Pod-level
+	// RelatedIssues drilldowns return that Pod's own authorized diagnosis.
+	MixedSchedulingGroup bool `json:"-"`
+
 	// Degraded replaces the message, cause and action for a caller who can't
-	// make RequiredReads, and the onset is withheld with it. Without it such a
-	// caller doesn't get the finding.
+	// make RequiredReads. Evidence-derived onset is withheld too, unless the
+	// degraded form preserves independently readable subject timing. Without
+	// a degraded form such a caller doesn't get the finding.
 	Degraded *DegradedFinding `json:"-"`
 
 	// RequiredReads describe the inventories behind a cross-resource finding.
 	// They are retained internally so cached and grouped projections can authorize it.
 	RequiredReads []EvidenceRead `json:"-"`
+	// ExpectedWhenVerified marks a finding the evidence shows is expected: a
+	// caller who can make every RequiredRead doesn't get it, and one who
+	// can't gets Degraded.
+	ExpectedWhenVerified bool `json:"-"`
 	// AffectedRefs are the resources a finding about another subject affects,
 	// all of them rather than the capped links a diagnostic fact shows.
 	// Related-issue lookup matches them; they are never serialized.
-	AffectedRefs  []Ref         `json:"-"`
-	Severity      Severity      `json:"severity"`
-	Source        Source        `json:"source"`
-	Category      Category      `json:"category"`
-	CategoryGroup CategoryGroup `json:"category_group"`
-	ID            string        `json:"id"`
-	GroupingScope Scope         `json:"grouping_scope"`
-	Kind          string        `json:"kind"`
-	Group         string        `json:"group,omitempty"`
-	Namespace     string        `json:"namespace,omitempty"`
-	Name          string        `json:"name"`
-	Reason        string        `json:"reason"`
-	Message       string        `json:"message,omitempty"`
-	RawMessage    string        `json:"raw_message,omitempty"`
+	AffectedRefs []Ref `json:"-"`
+	// DiagnosisSource names a secondary resource (e.g. a Pod's ReplicaSet)
+	// whose spec/template supplied Cause/Action/Hazard. Retained internally so
+	// memoized user-agnostic compositions can redact those fields at read time
+	// when the caller cannot read the source resource.
+	DiagnosisSource *Ref          `json:"-"`
+	Severity        Severity      `json:"severity"`
+	Source          Source        `json:"source"`
+	Category        Category      `json:"category"`
+	CategoryGroup   CategoryGroup `json:"category_group"`
+	ID              string        `json:"id"`
+	GroupingScope   Scope         `json:"grouping_scope"`
+	Kind            string        `json:"kind"`
+	Group           string        `json:"group,omitempty"`
+	Namespace       string        `json:"namespace,omitempty"`
+	Name            string        `json:"name"`
+	Reason          string        `json:"reason"`
+	Message         string        `json:"message,omitempty"`
+	RawMessage      string        `json:"raw_message,omitempty"`
 	// MessageSource is MessageSourceRadar when Message is Radar's own summary
 	// rather than text from Kubernetes or a controller, so a UI doesn't present
 	// it as raw output. A detector that sets it writes a Cause that stands on
@@ -576,6 +717,11 @@ type Issue struct {
 	// ConditionalCleanup is a cleanup that applies only under its stated
 	// condition; it is never part of Action.
 	ConditionalCleanup *ConditionalCleanup `json:"conditional_cleanup,omitempty"`
+	// ReviewedActions point at reviewed resource actions (GET
+	// /api/resource-actions) the evidence supports for this Issue. A pointer
+	// is not an approval: running it still takes that action's preview and
+	// execute.
+	ReviewedActions []ReviewedAction `json:"reviewed_actions,omitempty"`
 	// OperationRetryCount is the controller-operation retry count (e.g. Argo's
 	// "(retried N times)") — distinct from RestartCount, which is pod/container
 	// restarts. Stuck means the issue is not expected to self-recover (retries
@@ -669,12 +815,76 @@ type Issue struct {
 	// or when the candidate fetch saturated and may have missed changes;
 	// absence must never be read as "no changes".
 	NoRecentChanges *NoRecentChangesMarker `json:"no_recent_changes,omitempty"`
-	// CorrelatedChangesIncomplete is set when CorrelatedChanges is non-empty
-	// but the subject's change history in the window was larger than Radar's
-	// fetch bound, so older changes were not read. The listed changes are
-	// leads, not the subject's full history.
+	// CorrelatedChangesIncomplete is set when the change history in the
+	// window was larger than Radar's fetch bound, so older changes were not
+	// read. The listed changes are leads, not the full history. The MCP
+	// issues tool sets it only with a non-empty CorrelatedChanges; an issue
+	// correlated on request (?correlate=) also carries it with no changes,
+	// where it means the empty list is not complete.
 	CorrelatedChangesIncomplete bool `json:"correlated_changes_incomplete,omitempty"`
+	// CorrelatedChangesMoreNotShown is set when the window held more
+	// changes this caller may see than CorrelatedChanges lists.
+	CorrelatedChangesMoreNotShown bool `json:"correlated_changes_more_not_shown,omitempty"`
+	// Correlation describes the window and completeness of the correlated
+	// changes. An issue correlated on request (the per-resource issues
+	// endpoint's correlate parameter) carries all of it. The MCP issues tool
+	// sets only Unknown and History, and only when it withholds
+	// no_recent_changes although the subject's own reads found nothing: a
+	// source couldn't be resolved or isn't collected, a kind was watched only
+	// since after the window began, or the admission policy side is unknown.
+	Correlation *ChangeCorrelation `json:"correlation,omitempty"`
 }
+
+// ChangeCorrelation is the scope of one issue's change correlation.
+type ChangeCorrelation struct {
+	// WindowFrom and WindowTo bound the changes read: an hour before the
+	// issue was first seen, whether or not its onset is known, until the
+	// read; the 24 hours before the read when the issue has no first-seen
+	// time. Always set on an issue correlated on request; the MCP issues tool
+	// leaves them out.
+	WindowFrom time.Time `json:"window_from,omitzero"`
+	WindowTo   time.Time `json:"window_to,omitzero"`
+	// ObservedSince is when this Radar process started recording changes.
+	ObservedSince time.Time `json:"observed_since,omitzero"`
+	// Unknown says why an empty CorrelatedChanges is not "nothing changed".
+	// Listed changes are still real when it is set.
+	Unknown *CorrelationUnknown `json:"unknown,omitempty"`
+	// History is set when Radar's held history does not cover the window.
+	History *HistoryCoverage `json:"history,omitempty"`
+}
+
+// CorrelationUnknown is the reason Radar can't say nothing changed, and the
+// kinds it concerns. Whether it is set depends only on the caller's
+// permissions and Radar's own collection, never on whether a change the
+// caller can't see exists.
+type CorrelationUnknown struct {
+	Reason CorrelationUnknownReason `json:"reason"`
+	Kinds  []UncheckedKind          `json:"kinds,omitempty"`
+}
+
+// CorrelationUnknownReason is a readreason code, or one of the two reasons
+// specific to change correlation. Wire contract: clients branch on the values.
+type CorrelationUnknownReason string
+
+const (
+	CorrelationUnknownUserForbidden         = CorrelationUnknownReason(readreason.UserForbidden)
+	CorrelationUnknownPermissionCheckFailed = CorrelationUnknownReason(readreason.UserPermissionCheckFailed)
+	CorrelationUnknownKindNotCollected      = CorrelationUnknownReason(readreason.RadarKindNotCollected)
+	CorrelationUnknownNamespaceNotCollected = CorrelationUnknownReason(readreason.RadarNamespaceNotCollected)
+	CorrelationUnknownKindSyncPending       = CorrelationUnknownReason(readreason.KindSyncPending)
+	CorrelationUnknownReadError             = CorrelationUnknownReason(readreason.ReadError)
+	// CorrelationUnknownSourcesUnresolved: Radar can't tell which objects the
+	// answer depends on. Either it couldn't read the workload's pod template,
+	// so it doesn't know which ConfigMaps and Secrets it uses (kinds names the
+	// workload), or it can't identify the policy that rejected an admission
+	// request: no cached webhook configuration declares the webhook (kinds
+	// names both configuration kinds), the named ResourceQuota is gone (kinds
+	// names ResourceQuota), or the message names no policy (no kinds).
+	CorrelationUnknownSourcesUnresolved CorrelationUnknownReason = "sources_unresolved"
+	// CorrelationUnknownHistoryIncomplete: the window starts before the
+	// history Radar holds; ChangeCorrelation.History says why.
+	CorrelationUnknownHistoryIncomplete CorrelationUnknownReason = "history_incomplete"
+)
 
 // HistoryGapReason names why Radar's recorded change history does not cover a
 // requested window. Wire contract: clients branch on the values.
@@ -693,8 +903,8 @@ const (
 // history Radar holds, so an empty or short answer does not establish that
 // nothing changed. Present only when Incomplete. CompleteSince is the
 // retained-history boundary, including a later dependent-kind watch when
-// applicable. It can include store-wide activity, so it is sent only to
-// callers who can read the whole cluster.
+// applicable. When events were evicted it dates store-wide activity, so it
+// is then sent only to callers who can read the whole cluster.
 type HistoryCoverage struct {
 	Incomplete    bool               `json:"incomplete"`
 	CompleteSince time.Time          `json:"complete_since,omitzero"`
@@ -706,9 +916,27 @@ type HistoryCoverage struct {
 // window.
 type NoRecentChangesMarker struct {
 	WindowSeconds int `json:"window_seconds"`
+	// Scope narrows what was checked. On an issue correlated on request
+	// (?correlate=), absent means the subject and its referenced ConfigMaps
+	// and Secrets were checked, and for an admission rejection the rejecting
+	// policy too; NoRecentChangesScopeAdmissionPolicy means only the policy
+	// that rejected the admission request was checked, since the subject's
+	// own kind (a Job, a bare ReplicaSet) isn't tracked. The MCP issues tool
+	// never sets Scope.
+	Scope string `json:"scope,omitempty"`
 }
 
+// NoRecentChangesScopeAdmissionPolicy is NoRecentChangesMarker.Scope for a
+// claim about the rejecting admission policy alone.
+const NoRecentChangesScopeAdmissionPolicy = "admission_policy"
+
 type Response struct {
+	SchedulingBlockerView bool                       `json:"scheduling_blocker_view,omitempty"`
+	SchedulingBlockers    []SchedulingBlockerSummary `json:"scheduling_blockers,omitempty"`
+	SchedulingScope       *resourceapi.Scope         `json:"scheduling_scope,omitempty"`
+	SchedulingNodeGap     readreason.Code            `json:"scheduling_node_gap,omitempty"`
+	NextMemberAfter       string                     `json:"next_member_after,omitempty"`
+
 	Issues              []Issue         `json:"issues"`
 	Total               int             `json:"total"`
 	TotalMatched        int             `json:"total_matched"`
@@ -871,6 +1099,11 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
+	// was configured not to collect (Secrets, with rbac.secretAccess: none),
+	// so its own identities never read it. Granting access does not help;
+	// whoever runs Radar would have to turn collection back on.
+	UncheckedReasonCollectionDisabledByPolicy UncheckedReason = "collection_disabled_by_policy"
 )
 
 type BindingType string

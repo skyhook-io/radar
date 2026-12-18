@@ -10,6 +10,7 @@ import {
   Sun,
   Stethoscope,
   Coins,
+  Cpu,
   Gauge,
   ShieldCheck,
   GitBranch,
@@ -18,10 +19,15 @@ import {
   Server,
   Megaphone,
 } from "lucide-react";
+import { SlackIcon } from "../community";
+import type { ContextInfo } from "../../types";
 import { useNamespaces, useContexts } from "../../api/client";
 import { CORE_RESOURCES, useAPIResources } from "../../api/apiResources";
 import { getResourceIcon } from "../../utils/resource-icons";
-import { parseContextForSwitcher, parseContextName } from "../../utils/context-name";
+import {
+  parseContextForSwitcher,
+  parseContextName,
+} from "../../utils/context-name";
 
 export type MainView =
   | "home"
@@ -33,6 +39,7 @@ export type MainView =
   | "traffic"
   | "cost"
   | "capacity"
+  | "gpus"
   | "checks"
   | "gitops"
   | "applications";
@@ -122,19 +129,23 @@ export function bestScore(item: CommandItem, query: string): number {
 export interface CommandItemCallbacks {
   onNavigateView: (view: MainView) => void;
   onNavigateKind: (kind: string, group: string) => void;
-  onSwitchContext: (name: string) => void;
+  onSwitchContext: (context: ContextInfo) => void;
   onSetNamespaces: (ns: string[]) => void;
   onToggleTheme: () => void;
   onShowDiagnostics?: () => void;
   // Present only when release notes exist for this version.
   onShowWhatsNew?: () => void;
+  onOpenCommunity?: () => void;
+  // Present only when real GPU evidence is discovered on the cluster.
+  showGPUs?: boolean;
 }
 
 const VIEW_ENTRIES: {
   view: MainView;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  shortcut: string;
+  shortcut?: string;
+  searchTerms?: string[];
 }[] = [
   { view: "home", label: "Home", icon: Home, shortcut: "g h" },
   { view: "resources", label: "Resources", icon: List, shortcut: "g r" },
@@ -147,6 +158,7 @@ const VIEW_ENTRIES: {
   { view: "traffic", label: "Live Traffic", icon: Activity, shortcut: "g f" },
   { view: "checks", label: "Checks", icon: ShieldCheck, shortcut: "g u" },
   { view: "capacity", label: "Capacity", icon: Gauge, shortcut: "g p" },
+  { view: "gpus", label: "GPUs", icon: Cpu, searchTerms: ["gpu", "accelerators", "nvidia", "mig", "dra"] },
   { view: "cost", label: "Cost", icon: Coins, shortcut: "g c" },
 ];
 
@@ -159,12 +171,14 @@ export function useCommandItems(cb: CommandItemCallbacks): CommandItem[] {
     const result: CommandItem[] = [];
 
     for (const v of VIEW_ENTRIES) {
+      if (v.view === "gpus" && !cb.showGPUs) continue;
       result.push({
         id: `view-${v.view}`,
         label: `Go to ${v.label}`,
         category: "Views",
         icon: v.icon,
         shortcut: v.shortcut,
+        searchTerms: v.searchTerms,
         action: () => cb.onNavigateView(v.view),
       });
     }
@@ -233,9 +247,7 @@ export function useCommandItems(cb: CommandItemCallbacks): CommandItem[] {
           sublabel: sub || undefined,
           category: "Clusters",
           icon: Server,
-          action: () => {
-            if (!ctx.isCurrent) cb.onSwitchContext(ctx.name);
-          },
+          action: () => cb.onSwitchContext(ctx),
           searchTerms: [ctx.name, account || ""].filter(Boolean),
         });
       }
@@ -276,6 +288,23 @@ export function useCommandItems(cb: CommandItemCallbacks): CommandItem[] {
         searchTerms: ["release notes", "changelog", "updates", "new features"],
       });
     }
+    if (cb.onOpenCommunity) {
+      result.push({
+        id: "action-community",
+        label: "Radar community on Slack",
+        category: "Actions",
+        icon: SlackIcon,
+        action: () => cb.onOpenCommunity?.(),
+        searchTerms: [
+          "slack",
+          "community",
+          "help",
+          "support",
+          "chat",
+          "question",
+        ],
+      });
+    }
     if (cb.onShowDiagnostics) {
       result.push({
         id: "action-diagnostics",
@@ -300,5 +329,6 @@ export function useCommandItems(cb: CommandItemCallbacks): CommandItem[] {
     cb.onToggleTheme,
     cb.onShowDiagnostics,
     cb.onShowWhatsNew,
+    cb.onOpenCommunity,
   ]);
 }

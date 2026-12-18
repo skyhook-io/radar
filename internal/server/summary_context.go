@@ -4,8 +4,7 @@
 // The shared core (issue index, kind canonicalization, managedBy
 // resolution, per-row scope dispatch) lives in
 // internal/summarycontext. This file is the REST-specific wrapper —
-// it sources topology from the server-wide broadcaster cache and
-// otherwise just plumbs arguments through.
+// it supplies caller access to the shared family reader.
 
 package server
 
@@ -17,8 +16,6 @@ import (
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	"github.com/skyhook-io/radar/pkg/ownership"
 )
-
-var summaryTopologyGate = summarycontext.NewBudgetGate(1)
 
 // newResourceSummaryContextBuilder assembles the per-request closure for the
 // list/search handlers. A missing typed cache returns nil; WithBudget turns that
@@ -33,17 +30,12 @@ var summaryTopologyGate = summarycontext.NewBudgetGate(1)
 // between a namespaced and a cluster-wide index — search returns mixed
 // kinds in one response, so a single index can't get both right.
 func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []string) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		return nil
 	}
 	idx := summarycontext.BuildIssueIndex(provider, issues.Filters{Namespaces: namespaces, CanReadClusterScoped: s.issueClusterScopedAccess(r), CanReadRelated: s.issueRelatedResourceAccess(r), CanReadSubject: s.issueSubjectAccess(r), CanReadEvidence: s.issueEvidenceAccess(r)})
-	return summarycontext.BuilderFromIndexes(r.Context(), func() summarycontext.IndexedTopology {
-		return summarycontext.WithinContext(r.Context(), summaryTopologyGate, func() summarycontext.IndexedTopology {
-			graph, index := s.broadcaster.GetCachedTopologyWithIndex()
-			return summarycontext.IndexedTopology{Topology: graph, Index: index}
-		})
-	}, idx, idx, s.summaryRefReader(r), s.summaryAgentOwnership(r))
+	return summarycontext.BuilderFromIndexes(r.Context(), idx, idx, s.summaryRefReader(r), s.summaryAgentOwnership(r))
 }
 
 // newSearchSummaryContextBuilder is the search-specific variant. Search
@@ -58,7 +50,7 @@ func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []
 // scanNamespaces (intersection of user RBAC and the query's `ns:`
 // modifier). clusterIdx is composed cluster-wide (nil filter) so
 // namespace="" issues surface. The returned closure dispatches per-hit
-// via k8s.ClassifyKindScope(kind, group). Search-level RBAC
+// via the bound connection's Discovery().ClassifyKindScope(kind, group). Search-level RBAC
 // (CanReadClusterScoped) already gated which cluster-scoped kinds the
 // user can see, so the cluster-wide index doesn't expose unauthorized
 // rows.
@@ -67,7 +59,7 @@ func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []
 // (cluster-wide user) — both indexes would be identical, so one pass
 // suffices.
 func (s *Server) newSearchSummaryContextBuilder(r *http.Request, scanNamespaces []string, statusOnly bool) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		return nil
 	}
@@ -79,12 +71,7 @@ func (s *Server) newSearchSummaryContextBuilder(r *http.Request, scanNamespaces 
 	if statusOnly {
 		return summarycontext.StatusBuilderFromIndexes(r.Context(), namespacedIdx, clusterIdx)
 	}
-	return summarycontext.BuilderFromIndexes(r.Context(), func() summarycontext.IndexedTopology {
-		return summarycontext.WithinContext(r.Context(), summaryTopologyGate, func() summarycontext.IndexedTopology {
-			graph, index := s.broadcaster.GetCachedTopologyWithIndex()
-			return summarycontext.IndexedTopology{Topology: graph, Index: index}
-		})
-	}, namespacedIdx, clusterIdx, s.summaryRefReader(r), s.summaryAgentOwnership(r))
+	return summarycontext.BuilderFromIndexes(r.Context(), namespacedIdx, clusterIdx, s.summaryRefReader(r), s.summaryAgentOwnership(r))
 }
 
 // summaryRefReader is the caller's access to a reference a summary names, as
@@ -97,5 +84,5 @@ func (s *Server) summaryRefReader(r *http.Request) func(group, kind, namespace s
 // summaryAgentOwnership reads each row's controller chain as the request's
 // user, with the exact access the agent resource context reads with.
 func (s *Server) summaryAgentOwnership(r *http.Request) *k8s.AgentOwnership {
-	return k8s.NewAgentOwnership(func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
+	return k8s.NewAgentOwnership(k8s.BoundOrCurrent(r.Context()), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
 }

@@ -21,8 +21,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
+
+	"github.com/skyhook-io/radar/pkg/relations"
 )
 
 var ErrResourceNotFound = errors.New("resource not found")
@@ -53,10 +56,21 @@ type informerKey struct {
 // informerEntry is one running informer plus its lifecycle handle. synced is
 // guarded by DynamicResourceCache.mu.
 type informerEntry struct {
-	informer  cache.SharedIndexInformer
+	informer  entryInformer
 	cancel    context.CancelFunc
 	synced    bool
 	startedAt time.Time
+	// watchingSince is when the cache began observing this scope: startedAt,
+	// or for an informer that replaced an emptyKindWatch, when that watch began.
+	watchingSince time.Time
+}
+
+// entryInformer is what reads use of an entry's informer: a client-go
+// informer, or an emptyKindWatch standing in for one.
+type entryInformer interface {
+	HasSynced() bool
+	GetIndexer() cache.Indexer
+	AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error)
 }
 
 type retainedObservation struct {
@@ -101,9 +115,8 @@ type DynamicResourceCache struct {
 	// re-runs itself on a bounded schedule. Guarded by mu.
 	probeRetries    map[schema.GroupVersionResource]*probeRetry
 	probeSlots      chan struct{}
-	probeCtx        context.Context
-	stopProbes      context.CancelFunc
-	stopCh          chan struct{} // global shutdown; parent of every per-informer context
+	stopCtx         context.Context // cancelled by Stop; parent of every probe and informer context
+	cancelStop      context.CancelFunc
 	stopOnce        sync.Once
 	stopped         bool // set under mu by Stop; startWatching refuses new informers after
 	mu              sync.RWMutex
@@ -123,7 +136,10 @@ type DynamicResourceCache struct {
 	// outside d.mu, so without this a parallel fan-out over N objects of an
 	// unwatched kind would issue N redundant limit=1 list probes before one
 	// caller wins startWatching.
-	watchStarts singleflight.Group
+	watchStarts            singleflight.Group
+	watchRequests          map[schema.GroupVersionResource]bool
+	watchReconcilerOnce    sync.Once
+	watchReconcilerStarted atomic.Bool
 
 	// CRD discovery completion callbacks
 	crdCallbacks   []func()
@@ -138,6 +154,11 @@ type DynamicResourceCache struct {
 	lateCRDScanning bool
 	lateCRDRetries  int
 	lateCRDMu       sync.Mutex
+	// interners deduplicates repeated map keys and short string values across
+	// this cache's dynamic informers; owned per cache so Stop/context-switch
+	// releases all interned strings.
+	interners  *unstructuredInterners
+	informerWG sync.WaitGroup
 }
 
 // NewDynamicResourceCache creates a dynamic resource cache with the given config.
@@ -161,7 +182,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		log.Printf("Using namespace fallback for dynamic informers: %q", cfg.NamespaceFallback)
 	}
 
-	probeCtx, stopProbes := context.WithCancel(context.Background())
+	stopCtx, cancelStop := context.WithCancel(context.Background())
 	d := &DynamicResourceCache{
 		factory:          factory,
 		nsFactories:      make(map[string]dynamicinformer.DynamicSharedInformerFactory),
@@ -170,17 +191,17 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		deniedScopes:     make(map[informerKey]scopeDenial),
 		fanoutIncomplete: make(map[schema.GroupVersionResource]bool),
 		probeRetries:     make(map[schema.GroupVersionResource]*probeRetry),
-		probeCtx:         probeCtx,
+		stopCtx:          stopCtx,
 		probeSlots:       make(chan struct{}, 50),
-		stopProbes:       stopProbes,
+		cancelStop:       cancelStop,
 		informers:        make(map[informerKey]*informerEntry),
-		stopCh:           make(chan struct{}),
 		config:           cfg,
 		discoveryStatus:  CRDDiscoveryIdle,
 		discoveryDone:    make(chan struct{}),
 		gvrHandlers:      make(map[schema.GroupVersionResource][]cache.ResourceEventHandler),
 		seenCRDs:         make(map[string]struct{}),
 		pendingCRDs:      make(map[string]struct{}),
+		interners:        newUnstructuredInterners(),
 	}
 
 	log.Println("Dynamic resource cache initialized")
@@ -251,10 +272,15 @@ func (d *DynamicResourceCache) recentDenial(gvr schema.GroupVersionResource, pre
 	if !ok || d.stopped || time.Since(denial.at) >= deniedScopeTTL {
 		return nil
 	}
-	return noAccessError(gvr, denial.err)
+	return scopeError(gvr, denial.err)
 }
 
-func noAccessError(gvr schema.GroupVersionResource, err error) error {
+// scopeError explains why a kind could not be listed. A walk cut short because
+// the cache stopped is reported as stopped, not as missing access.
+func scopeError(gvr schema.GroupVersionResource, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("stopped listing %s.%s/%s: the cluster connection closed: %w", gvr.Resource, gvr.Group, gvr.Version, err)
+	}
 	return fmt.Errorf("no access to %s.%s/%s: %w", gvr.Resource, gvr.Group, gvr.Version, err)
 }
 
@@ -453,6 +479,14 @@ func (d *DynamicResourceCache) ensureWatching(gvr schema.GroupVersionResource, p
 // discovery and for Radar's access check; the check and any watches it starts
 // belong to the cache and outlive ctx.
 func (d *DynamicResourceCache) EnsureWatchingContext(ctx context.Context, gvr schema.GroupVersionResource, preferredNS string) error {
+	return d.ensureWatchingContext(ctx, gvr, preferredNS, false)
+}
+
+// ensureWatchingContext is EnsureWatchingContext; keepNamespaceWatches stops
+// a cluster-wide check that failed, rather than passed, from replacing the
+// namespace watches gvr already has. Background activation sets it: it runs
+// without a reader, so it must not trade working watches for a guess.
+func (d *DynamicResourceCache) ensureWatchingContext(ctx context.Context, gvr schema.GroupVersionResource, preferredNS string, keepNamespaceWatches bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -498,7 +532,11 @@ func (d *DynamicResourceCache) EnsureWatchingContext(ctx context.Context, gvr sc
 	// cache's own budget, never a caller's context: every caller that joined
 	// it would otherwise inherit the deadline and cancellation of whichever
 	// request started it. ctx bounds only this caller's wait.
-	result := d.watchStarts.DoChan(gvr.String()+"|"+preferredNS, func() (any, error) {
+	key := gvr.String() + "|" + preferredNS
+	if keepNamespaceWatches {
+		key += "|keep"
+	}
+	result := d.watchStarts.DoChan(key, func() (any, error) {
 		if d.hasCoveringInformer(gvr, preferredNS) {
 			return nil, nil
 		}
@@ -519,15 +557,23 @@ func (d *DynamicResourceCache) EnsureWatchingContext(ctx context.Context, gvr sc
 		}
 		o := d.walkScopes(gvr, preferredNS)
 		scopes, complete, err := o.scopes, o.complete, o.err
-		defer d.noteWalk(gvr, o)
+		kept := false
+		defer func() {
+			if !kept {
+				d.noteWalk(gvr, o)
+			}
+		}()
 		if err != nil {
 			if !d.retainAuthProbeFailure(gvr, preferredNS, complete, err) && errors.Is(err, errScopeProbeIncomplete) && preferredNS == "" {
 				d.retainObservation(gvr, DynamicObservationDeferred, "scope_probe_incomplete", true)
 			}
-			return nil, noAccessError(gvr, err)
+			return nil, scopeError(gvr, err)
 		}
 		for _, scopeNS := range scopes {
-			if err := d.startWatching(gvr, scopeNS); err != nil {
+			if err := d.startWatchingScope(gvr, scopeNS, keepNamespaceWatches && o.failedOpen, o.emptyRV); errors.Is(err, errNamespaceWatchesKept) {
+				kept = true
+				return nil, scopeError(gvr, errScopeProbeIncomplete)
+			} else if err != nil {
 				truncated := preferredNS == "" && len(scopes) > 0 && scopes[0] != "" && (!complete || d.config.NamespaceFallbacksTruncated)
 				d.retainObservation(gvr, DynamicObservationDeferred, "watch_start_failed", truncated)
 				return nil, err
@@ -579,11 +625,11 @@ func (d *DynamicResourceCache) hasCoveringInformer(gvr schema.GroupVersionResour
 
 // startWatching creates and starts an informer for (gvr, scopeNS), where
 // scopeNS == "" is cluster-wide. No access probe — the caller has decided the
-// scope. Each informer runs under its own context derived from the global
-// stop channel, so a single informer can be cancelled independently (the
-// idle reaper relies on this) while Stop() still tears them all down.
+// scope. Each informer runs under its own child of the cache's stop context,
+// so a cluster-wide watch can cancel the namespace informers it supersedes
+// while Stop() still tears them all down.
 func (d *DynamicResourceCache) startWatching(gvr schema.GroupVersionResource, scopeNS string) error {
-	return d.startWatchingScope(gvr, scopeNS, false)
+	return d.startWatchingScope(gvr, scopeNS, false, "")
 }
 
 // errNamespaceWatchesKept refuses a cluster-wide watch that would replace
@@ -592,8 +638,10 @@ var errNamespaceWatchesKept = errors.New("namespace watches kept")
 
 // startWatchingScope is startWatching; keepNamespaceWatches refuses a
 // cluster-wide watch that would replace namespace watches, deciding under
-// the same lock that would replace them.
-func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResource, scopeNS string, keepNamespaceWatches bool) error {
+// the same lock that would replace them. A non-empty emptyRV, from a
+// cluster-wide list that held nothing, starts an emptyKindWatch instead of
+// an informer.
+func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResource, scopeNS string, keepNamespaceWatches bool, emptyRV string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -633,8 +681,32 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 				d.informerGeneration++
 			}
 		}
+		if emptyRV != "" {
+			d.startEmptyKindWatchLocked(gvr, emptyRV)
+			return nil
+		}
 	}
+	d.startInformerLocked(gvr, scopeNS, nil)
+	return nil
+}
 
+func (d *DynamicResourceCache) transformUnstructured(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners, false)
+}
+
+func (d *DynamicResourceCache) transformUnstructuredKeysOnly(obj any) (any, error) {
+	return dropUnstructuredManagedFields(obj, d.interners, true)
+}
+
+// startInformerLocked starts the informer for key (gvr, scopeNS), replacing
+// the emptyKindWatch entry replaces when it is non-nil. Everything such an
+// informer's first list delivers was created after the kind was seen empty,
+// so those adds go out as live changes. Caller holds d.mu.
+func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, replaces *informerEntry) {
+	if d.stopped {
+		return
+	}
+	key := informerKey{gvr: gvr, ns: scopeNS}
 	factory := d.factoryForNs(scopeNS)
 	informer := factory.ForResource(gvr).Informer()
 	// Apply the dynamic-cache transform BEFORE informer.Run so every
@@ -642,7 +714,11 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	if err := informer.SetTransform(DropUnstructuredManagedFields); err != nil {
+	transform := d.transformUnstructured
+	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
+		transform = d.transformUnstructuredKeysOnly
+	}
+	if err := informer.SetTransform(transform); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}
 	// The factory makes one informer per GVR and Radar never drops a
@@ -650,12 +726,7 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 	// must build a fresh factory: this one would hand back a stopped informer
 	// that reports synced. Without an index, reads of it from this GVR fail
 	// rather than miss.
-	indexers := cache.Indexers{}
-	if !isEventResource(gvr) {
-		maps.Copy(indexers, ownerUIDIndexers)
-	}
-	maps.Copy(indexers, gitopsMembersIndexers[gvr.GroupResource()])
-	maps.Copy(indexers, kueueQueueIndexers[gvr.GroupResource()])
+	indexers := dynamicIndexers(gvr)
 	for name := range informer.GetIndexer().GetIndexers() {
 		delete(indexers, name)
 	}
@@ -665,33 +736,37 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		select {
-		case <-d.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	ctx, cancel := context.WithCancel(d.stopCtx)
 	d.informerGeneration++
-	d.informers[key] = &informerEntry{
+	entry := &informerEntry{
 		informer:  informer,
 		cancel:    cancel,
 		startedAt: time.Now().UTC(),
 	}
+	entry.watchingSince = entry.startedAt
+	if replaces != nil {
+		entry.synced = true
+		entry.watchingSince = replaces.watchingSince
+	}
+	d.informers[key] = entry
 	delete(d.observations, gvr)
 
 	kind := d.gvrToKind(gvr)
 	d.addDynamicChangeHandlers(informer, kind, gvr)
 	// Re-apply handlers registered via AddGVRChangeHandler so informers created
-	// lazily (or re-created after an idle reap) still feed derived caches.
+	// lazily (per-namespace watches, or a cluster-wide one replacing them) still
+	// feed derived caches.
 	for _, h := range d.gvrHandlers[gvr] {
 		if _, err := informer.AddEventHandler(h); err != nil {
 			log.Printf("Warning: re-applying change handler for %v failed: %v", gvr, err)
 		}
 	}
 
-	go informer.Run(ctx.Done())
+	d.informerWG.Add(1)
+	go func() {
+		defer d.informerWG.Done()
+		informer.RunWithContext(ctx)
+	}()
 
 	informerCount := len(d.informers)
 	scopeDesc := "cluster-wide"
@@ -721,7 +796,19 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 		}
 		d.mu.Unlock()
 	}()
-	return nil
+}
+
+// dynamicIndexers are the indexes every informer of gvr carries beyond the
+// namespace index.
+func dynamicIndexers(gvr schema.GroupVersionResource) cache.Indexers {
+	indexers := cache.Indexers{}
+	if !isEventResource(gvr) {
+		maps.Copy(indexers, ownerUIDIndexers)
+	}
+	maps.Copy(indexers, gitopsMembersIndexers[gvr.GroupResource()])
+	maps.Copy(indexers, kueueQueueIndexers[gvr.GroupResource()])
+	maps.Copy(indexers, relations.ReferrerIndexers[gvr.GroupResource()])
+	return indexers
 }
 
 // nsCtxExpired reports whether a probe error is a context deadline/cancel —
@@ -820,10 +907,13 @@ type probeOutcome struct {
 	// failedOpen marks a cluster-wide scope chosen because the cluster-wide
 	// check failed for a reason other than a refusal, not because it passed.
 	failedOpen bool
+	// emptyRV is the resourceVersion of a cluster-wide list that held no
+	// objects, set only with WatchEmptyKindsLazily.
+	emptyRV string
 }
 
 func (d *DynamicResourceCache) walkScopes(gvr schema.GroupVersionResource, preferredNS string) probeOutcome {
-	return d.walkScopesContext(d.probeCtx, gvr, preferredNS)
+	return d.walkScopesContext(d.stopCtx, gvr, preferredNS)
 }
 
 func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr schema.GroupVersionResource, preferredNS string) (outcome probeOutcome) {
@@ -879,7 +969,7 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	}
 
 	// Cluster-wide first — one informer then serves every namespace.
-	err := d.listProbe(ctx, gvr, "")
+	emptyRV, err := d.clusterListProbe(ctx, gvr)
 	if probeUnanswered(err) {
 		var unanswered []string
 		if preferredNS != "" {
@@ -889,7 +979,7 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	}
 	clusterAnswered = true
 	if err == nil {
-		return probeOutcome{scopes: []string{""}, complete: true, fullWalk: true, answered: []string{""}}
+		return probeOutcome{scopes: []string{""}, complete: true, fullWalk: true, answered: []string{""}, emptyRV: emptyRV}
 	}
 	if apierrors.IsUnauthorized(err) {
 		return probeOutcome{complete: true, fullWalk: true, err: err}
@@ -1099,7 +1189,7 @@ func (d *DynamicResourceCache) noteWalk(gvr schema.GroupVersionResource, o probe
 			r.unanswered = slices.Clone(prev.unanswered)
 			maps.Copy(r.answered, prev.answered)
 		}
-		r.ctx, r.cancel = context.WithCancel(d.probeCtx)
+		r.ctx, r.cancel = context.WithCancel(d.stopCtx)
 		d.probeRetries[gvr] = r
 		go d.retryUnanswered(gvr, r)
 	}
@@ -1254,7 +1344,7 @@ func (d *DynamicResourceCache) retryOnce(ctx context.Context, gvr schema.GroupVe
 		for _, scope := range o.scopes {
 			// A cluster-wide check that failed, rather than passed, is no
 			// reason to replace namespace watches that work: try again.
-			if err := d.startWatchingScope(gvr, scope, o.failedOpen); errors.Is(err, errNamespaceWatchesKept) {
+			if err := d.startWatchingScope(gvr, scope, o.failedOpen, o.emptyRV); errors.Is(err, errNamespaceWatchesKept) {
 				return false
 			} else if err != nil {
 				return true
@@ -1423,10 +1513,10 @@ func (d *DynamicResourceCache) probeCount(gvr schema.GroupVersionResource) (int,
 	select {
 	case d.probeSlots <- struct{}{}:
 		defer func() { <-d.probeSlots }()
-	case <-d.probeCtx.Done():
-		return -2, d.probeCtx.Err()
+	case <-d.stopCtx.Done():
+		return -2, d.stopCtx.Err()
 	}
-	ctx, cancel := context.WithTimeout(d.probeCtx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(d.stopCtx, 5*time.Second)
 	defer cancel()
 
 	var list *unstructured.UnstructuredList
@@ -1648,6 +1738,21 @@ func (d *DynamicResourceCache) WatchedGVRs() []schema.GroupVersionResource {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.distinctGVRsLocked()
+}
+
+// FirstSyncPending reports a watch still on its first list. A stalled watch
+// doesn't count: its observation reads sync_stalled, and readers report it as
+// not loaded rather than loading.
+func (d *DynamicResourceCache) FirstSyncPending() bool {
+	if d == nil {
+		return false
+	}
+	for _, gvr := range d.WatchedGVRs() {
+		if o := d.Observation(gvr); o.State == DynamicObservationSyncing && o.ReasonCode == "initial_sync" {
+			return true
+		}
+	}
+	return false
 }
 
 // distinctGVRsLocked returns the unique GVRs that have at least one informer,
@@ -1978,7 +2083,7 @@ func (d *DynamicResourceCache) CountDirectProbe(ctx context.Context, gvr schema.
 	if d == nil {
 		return 0, fmt.Errorf("dynamic resource cache not initialized")
 	}
-	if d.config.DynamicClient == nil {
+	if d.directClient() == nil {
 		return 0, fmt.Errorf("dynamic client not initialized")
 	}
 	if len(namespaces) == 0 {
@@ -2043,9 +2148,9 @@ func (d *DynamicResourceCache) countDirectProbeOne(ctx context.Context, gvr sche
 	var err error
 	opts := metav1.ListOptions{Limit: directCountProbeLimit}
 	if namespace != "" {
-		list, err = d.config.DynamicClient.Resource(gvr).Namespace(namespace).List(ctx, opts)
+		list, err = d.directClient().Resource(gvr).Namespace(namespace).List(ctx, opts)
 	} else {
-		list, err = d.config.DynamicClient.Resource(gvr).List(ctx, opts)
+		list, err = d.directClient().Resource(gvr).List(ctx, opts)
 	}
 	if err != nil {
 		if isAuthProbeError(err) {
@@ -2150,12 +2255,13 @@ func (d *DynamicResourceCache) readOnlyItems(gvr schema.GroupVersionResource, na
 // ListWatched returns every cached object for gvr across all currently-watched
 // scopes (cluster-wide and/or per-namespace), unioned. It does NOT start or
 // re-probe informers — it reads whatever is already watched. This is for
-// internal "scan what's already cached" callers (Crossplane audit, Kyverno
-// PolicyReport indexing) that iterate WatchedGVRs(): unlike List(gvr, ""),
+// internal "scan what's already cached" callers that iterate WatchedGVRs()
+// and hand the objects on: unlike List(gvr, ""),
 // which is cluster-wide-only, it surfaces namespace-scoped contents so those
 // scanners don't silently drop them in a namespace-restricted install.
-// Request-facing reads must stay on List / ListNamespaces with explicit
-// namespaces.
+// Each object is deep-copied; a scan that only inspects the objects should use
+// ListWatchedReadOnly. Request-facing reads must stay on List / ListNamespaces
+// with explicit namespaces.
 func (d *DynamicResourceCache) ListWatched(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	items, err := d.ListWatchedReadOnly(gvr)
 	if err != nil {
@@ -2292,6 +2398,17 @@ func (d *DynamicResourceCache) ListBlocking(gvr schema.GroupVersionResource, nam
 // watch holds so far; callers that need a complete read check
 // IsNamespaceSynced afterwards.
 func (d *DynamicResourceCache) ListBlockingContext(ctx context.Context, gvr schema.GroupVersionResource, namespace string, timeout time.Duration) ([]*unstructured.Unstructured, error) {
+	return d.listBlocking(ctx, gvr, namespace, timeout, true)
+}
+
+// ListBlockingReadOnlyContext is ListBlockingContext without the per-object
+// copy, under ListReadOnly's rules: callers must not mutate the returned
+// objects or retain them beyond the synchronous computation.
+func (d *DynamicResourceCache) ListBlockingReadOnlyContext(ctx context.Context, gvr schema.GroupVersionResource, namespace string, timeout time.Duration) ([]*unstructured.Unstructured, error) {
+	return d.listBlocking(ctx, gvr, namespace, timeout, false)
+}
+
+func (d *DynamicResourceCache) listBlocking(ctx context.Context, gvr schema.GroupVersionResource, namespace string, timeout time.Duration, copyItems bool) ([]*unstructured.Unstructured, error) {
 	if d == nil {
 		return nil, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -2325,11 +2442,23 @@ func (d *DynamicResourceCache) ListBlockingContext(ctx context.Context, gvr sche
 	result := make([]*unstructured.Unstructured, 0, len(items))
 	for _, item := range items {
 		if u, ok := item.(*unstructured.Unstructured); ok {
-			result = append(result, StripUnstructuredFields(u))
+			if copyItems {
+				u = StripUnstructuredFields(u)
+			}
+			result = append(result, u)
 		}
 	}
 
 	return result, nil
+}
+
+// ObjectReadSyncWait is how long a read of one object waits for an informer
+// that hasn't finished its first list before answering from what has loaded.
+func (d *DynamicResourceCache) ObjectReadSyncWait() time.Duration {
+	if d.config.ObjectReadSyncWait > 0 {
+		return d.config.ObjectReadSyncWait
+	}
+	return 2 * time.Second
 }
 
 // Get returns a single resource by namespace and name.
@@ -2370,7 +2499,7 @@ func (d *DynamicResourceCache) get(gvr schema.GroupVersionResource, namespace, n
 	}
 
 	if !found && !entriesSynced(entries) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), d.ObjectReadSyncWait())
 		for _, e := range entries {
 			cache.WaitForCacheSync(ctx.Done(), e.informer.HasSynced)
 		}
@@ -2418,6 +2547,13 @@ func (d *DynamicResourceCache) ListWithSelector(gvr schema.GroupVersionResource,
 	return result, nil
 }
 
+func (d *DynamicResourceCache) directClient() dynamic.Interface {
+	if d.config.DirectClient != nil {
+		return d.config.DirectClient
+	}
+	return d.config.DynamicClient
+}
+
 // ListDirect fetches resources directly from the API (bypasses cache).
 func (d *DynamicResourceCache) ListDirect(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error) {
 	items, _, err := d.ListDirectSelected(ctx, gvr, namespace, "", 0)
@@ -2433,9 +2569,9 @@ func (d *DynamicResourceCache) ListDirectSelected(ctx context.Context, gvr schem
 	var list *unstructured.UnstructuredList
 
 	if namespace != "" {
-		list, err = d.config.DynamicClient.Resource(gvr).Namespace(namespace).List(ctx, opts)
+		list, err = d.directClient().Resource(gvr).Namespace(namespace).List(ctx, opts)
 	} else {
-		list, err = d.config.DynamicClient.Resource(gvr).List(ctx, opts)
+		list, err = d.directClient().Resource(gvr).List(ctx, opts)
 	}
 
 	if err != nil {
@@ -2474,9 +2610,9 @@ func (d *DynamicResourceCache) getDirect(ctx context.Context, gvr schema.GroupVe
 	var err error
 
 	if namespace != "" {
-		u, err = d.config.DynamicClient.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		u, err = d.directClient().Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	} else {
-		u, err = d.config.DynamicClient.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
+		u, err = d.directClient().Resource(gvr).Get(ctx, name, metav1.GetOptions{})
 	}
 
 	if err != nil {
@@ -2530,7 +2666,7 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 		}
 		allStarted := true
 		for _, scope := range r.scopes {
-			if err := d.startWatching(r.gvr, scope); err == nil {
+			if err := d.startWatchingScope(r.gvr, scope, false, r.outcome.emptyRV); err == nil {
 				started = append(started, informerKey{gvr: r.gvr, ns: scope})
 			} else {
 				allStarted = false
@@ -2551,8 +2687,8 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 	d.mu.RLock()
 	syncFuncs := make([]cache.InformerSynced, 0, len(started))
 	for _, key := range started {
-		if e, ok := d.informers[key]; ok {
-			syncFuncs = append(syncFuncs, e.informer.HasSynced)
+		if _, ok := d.informers[key]; ok {
+			syncFuncs = append(syncFuncs, d.syncedNow(key))
 		}
 	}
 	d.mu.RUnlock()
@@ -2635,12 +2771,12 @@ func (d *DynamicResourceCache) DiscoverAllCRDs() {
 		}
 
 		stats := d.watchSmallCRDs(gvrs)
-		if stats.eager+stats.deferred+stats.noAccess == 0 {
+		if stats.required+stats.eager+stats.deferred+stats.noAccess == 0 {
 			log.Printf("Discovered %d watchable CRDs (all %d already watching from warmup)", len(gvrs), stats.alreadyWatching)
 			return
 		}
-		log.Printf("Discovered %d watchable CRDs (%d already watching, %d small → eager, %d large → on-demand, %d no access)",
-			len(gvrs), stats.alreadyWatching, stats.eager, stats.deferred, stats.noAccess)
+		log.Printf("Discovered %d watchable CRDs (%d already watching, %d required → reconciler, %d small → eager, %d large → on-demand, %d no access)",
+			len(gvrs), stats.alreadyWatching, stats.required, stats.eager, stats.deferred, stats.noAccess)
 	}()
 }
 
@@ -2705,8 +2841,8 @@ func (d *DynamicResourceCache) crdWatchCandidates() ([]schema.GroupVersionResour
 }
 
 type crdWatchStats struct {
-	alreadyWatching, eager, deferred, noAccess int
-	retry                                      []schema.GroupVersionResource
+	alreadyWatching, required, eager, deferred, noAccess int
+	retry                                                []schema.GroupVersionResource
 }
 
 // maxEagerResources is the object count up to which a CRD is watched eagerly.
@@ -2715,7 +2851,7 @@ type crdWatchStats struct {
 const maxEagerResources = 100
 
 // watchSmallCRDs probes each GVR that isn't watched yet and starts watching
-// the ones with at most maxEagerResources objects.
+// the ones with at most maxEagerResources objects, plus required kinds at any size.
 func (d *DynamicResourceCache) watchSmallCRDs(gvrs []schema.GroupVersionResource) crdWatchStats {
 	var stats crdWatchStats
 
@@ -2725,13 +2861,21 @@ func (d *DynamicResourceCache) watchSmallCRDs(gvrs []schema.GroupVersionResource
 		watched[k.gvr] = struct{}{}
 	}
 	stats.alreadyWatching = len(watched)
-	var remaining []schema.GroupVersionResource
+	var remaining, required []schema.GroupVersionResource
 	for _, gvr := range gvrs {
 		if _, exists := watched[gvr]; !exists {
+			if d.requiredWatch(gvr) {
+				required = append(required, gvr)
+				continue
+			}
 			remaining = append(remaining, gvr)
 		}
 	}
 	d.mu.RUnlock()
+	for _, gvr := range required {
+		d.requestWatch(gvr)
+	}
+	stats.required = len(required)
 
 	if len(remaining) == 0 {
 		return stats
@@ -2824,15 +2968,28 @@ func (d *DynamicResourceCache) markCRDsSeen(keys []string) map[string]struct{} {
 	return fresh
 }
 
-// watchLateCRDs subscribes to CRD events so CRDs installed after startup get
-// the same watch decision as DiscoverAllCRDs gave the ones already present,
-// and their resources' changes reach the timeline from install on.
-func (d *DynamicResourceCache) watchLateCRDs() {
-	handler := cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(obj any) { d.onCRDEvent(obj) },
-		UpdateFunc: func(_, obj any) { d.onCRDEvent(obj) },
+func (d *DynamicResourceCache) crdEventHandler() cache.ResourceEventHandler {
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { d.onCRDEvent(nil, obj) },
+		UpdateFunc: func(old, obj any) { d.onCRDEvent(old, obj) },
 		DeleteFunc: func(obj any) { d.forgetCRD(obj) },
 	}
+}
+
+// watchLateCRDs runs once startup discovery is complete. With the watch
+// reconciler started, the CRD handler is already registered and CRDs seen
+// before this point were only queued; scan the ones discovery didn't cover.
+func (d *DynamicResourceCache) watchLateCRDs() {
+	if d.watchReconcilerStarted.Load() {
+		d.lateCRDMu.Lock()
+		if len(d.pendingCRDs) > 0 {
+			d.lateCRDRetries = 0
+			d.scheduleLateCRDScanLocked(lateCRDScanDelay)
+		}
+		d.lateCRDMu.Unlock()
+		return
+	}
+	handler := d.crdEventHandler()
 	if err := d.AddGVRChangeHandler(crdGVR, handler); err == nil {
 		return
 	}
@@ -2864,8 +3021,10 @@ func crdKey(obj any) (string, bool) {
 
 // onCRDEvent schedules a scan for a CRD that hasn't had a watch decision yet.
 // Updates to known CRDs (cert-manager's cainjector rewrites CRD CA bundles
-// regularly) don't trigger one: a scan refreshes discovery, which is costly.
-func (d *DynamicResourceCache) onCRDEvent(obj any) {
+// regularly) don't trigger one, since a scan refreshes discovery; the
+// exception is a required kind whose served versions changed. old is nil for
+// an add.
+func (d *DynamicResourceCache) onCRDEvent(old, obj any) {
 	key, ok := crdKey(obj)
 	if !ok {
 		return
@@ -2873,7 +3032,19 @@ func (d *DynamicResourceCache) onCRDEvent(obj any) {
 	d.lateCRDMu.Lock()
 	defer d.lateCRDMu.Unlock()
 	if _, seen := d.seenCRDs[key]; seen {
-		return
+		if !d.watchReconcilerStarted.Load() || old == nil || !crdServedVersionsChanged(old, obj) {
+			return
+		}
+		required := false
+		for _, k := range d.requiredKinds() {
+			if gvr, ok := d.config.Discovery.GetGVRWithGroup(k.Kind, k.Group); ok && key == gvr.Group+"/"+gvr.Resource {
+				required = true
+				break
+			}
+		}
+		if !required {
+			return
+		}
 	}
 	if _, pending := d.pendingCRDs[key]; !pending {
 		// A newly pending CRD gets the full retry budget, even if it arrives
@@ -2882,6 +3053,35 @@ func (d *DynamicResourceCache) onCRDEvent(obj any) {
 		d.lateCRDRetries = 0
 	}
 	d.scheduleLateCRDScanLocked(lateCRDScanDelay)
+}
+
+// awaitingStartupDiscovery reports CRD events that arrive through the watch
+// reconciler's handler before DiscoverAllCRDs has made its decisions.
+func (d *DynamicResourceCache) awaitingStartupDiscovery() bool {
+	return d.watchReconcilerStarted.Load() && d.GetDiscoveryStatus() != CRDDiscoveryComplete
+}
+
+// crdServedVersionsChanged reports whether an update changed which versions
+// a CRD serves, the only CRD change that can move a kind's watched GVR.
+func crdServedVersionsChanged(old, obj any) bool {
+	served := func(o any) (map[string]bool, bool) {
+		u, ok := o.(*unstructured.Unstructured)
+		if !ok {
+			return nil, false
+		}
+		versions, _, _ := unstructured.NestedSlice(u.Object, "spec", "versions")
+		out := make(map[string]bool, len(versions))
+		for _, v := range versions {
+			m, _ := v.(map[string]any)
+			name, _, _ := unstructured.NestedString(m, "name")
+			on, _, _ := unstructured.NestedBool(m, "served")
+			out[name] = on
+		}
+		return out, true
+	}
+	before, ok1 := served(old)
+	after, ok2 := served(obj)
+	return !ok1 || !ok2 || !maps.Equal(before, after)
 }
 
 // scheduleLateCRDScanLocked starts a scan after delay unless one is already
@@ -2905,7 +3105,9 @@ func (d *DynamicResourceCache) runLateCRDScan() {
 	d.lateCRDMu.Lock()
 	defer d.lateCRDMu.Unlock()
 	d.lateCRDScanning = false
-	if d.isStopped() || len(d.pendingCRDs) == 0 {
+	// Pending CRDs left before startup discovery completes are scanned by
+	// watchLateCRDs, which reads the status after it is set.
+	if d.isStopped() || len(d.pendingCRDs) == 0 || d.awaitingStartupDiscovery() {
 		d.lateCRDRetries = 0
 		return
 	}
@@ -2946,7 +3148,9 @@ func (d *DynamicResourceCache) scanLateCRDs() {
 		log.Printf("[CRD Discovery] Refresh after CRD change failed: %v", err)
 		return
 	}
-	if d.isStopped() {
+	// Before startup discovery completes, the refresh is all the reconciler
+	// needs; the small-CRD decision waits for the deferred-informer gate.
+	if d.isStopped() || d.awaitingStartupDiscovery() {
 		return
 	}
 	gvrs, keys, err := d.crdWatchCandidates()
@@ -2975,9 +3179,9 @@ func (d *DynamicResourceCache) scanLateCRDs() {
 	}
 	d.lateCRDMu.Unlock()
 	// A reinstalled CRD can still have the informer from before its deletion.
-	alreadyWatched := len(fresh) - stats.eager - stats.deferred - stats.noAccess
-	log.Printf("[CRD Discovery] %d CRDs installed after startup (%d small → eager, %d large → on-demand, %d no access, %d already watched)",
-		len(fresh), stats.eager, stats.deferred, stats.noAccess, alreadyWatched)
+	alreadyWatched := len(fresh) - stats.required - stats.eager - stats.deferred - stats.noAccess
+	log.Printf("[CRD Discovery] %d CRDs installed after startup (%d required → reconciler, %d small → eager, %d large → on-demand, %d no access, %d already watched)",
+		len(fresh), stats.required, stats.eager, stats.deferred, stats.noAccess, alreadyWatched)
 }
 
 // ---------------------------------------------------------------------------
@@ -3077,8 +3281,8 @@ func (d *DynamicResourceCache) watchedSince(entries []*informerEntry) (since tim
 		return time.Time{}, false
 	}
 	for _, e := range entries {
-		if e.startedAt.After(since) {
-			since = e.startedAt
+		if e.watchingSince.After(since) {
+			since = e.watchingSince
 		}
 	}
 	return since, true
@@ -3237,6 +3441,10 @@ func (d *DynamicResourceCache) GetInformerCount() int {
 // be non-blocking. A panic in the handler is contained by the upstream
 // informer machinery (no impact on other handlers).
 func (d *DynamicResourceCache) AddGVRChangeHandler(gvr schema.GroupVersionResource, handler cache.ResourceEventHandler) error {
+	return d.addGVRChangeHandler(gvr, handler, false)
+}
+
+func (d *DynamicResourceCache) addGVRChangeHandler(gvr schema.GroupVersionResource, handler cache.ResourceEventHandler, allowUnwatched bool) error {
 	if d == nil {
 		return fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -3250,12 +3458,12 @@ func (d *DynamicResourceCache) AddGVRChangeHandler(gvr schema.GroupVersionResour
 			entries = append(entries, e)
 		}
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 && !allowUnwatched {
 		return fmt.Errorf("no informer for %s.%s/%s; warm up the resource before registering a handler", gvr.Resource, gvr.Group, gvr.Version)
 	}
 
 	// Remember the handler so informers started later for this GVR (lazy
-	// per-namespace watches, or re-creations after an idle reap) get it too —
+	// per-namespace watches, or a cluster-wide one replacing them) get it too —
 	// otherwise derived caches silently miss those namespaces' events.
 	d.gvrHandlers[gvr] = append(d.gvrHandlers[gvr], handler)
 
@@ -3310,7 +3518,7 @@ func (d *DynamicResourceCache) Stop() {
 
 		d.mu.Lock()
 		d.stopped = true
-		d.stopProbes()
+		d.cancelStop()
 		d.mu.Unlock()
 
 		d.discoveryMu.Lock()
@@ -3327,10 +3535,6 @@ func (d *DynamicResourceCache) Stop() {
 		}
 		d.lateCRDMu.Unlock()
 
-		// Closing stopCh cancels every per-informer context (each informer's
-		// watchdog goroutine selects on it), stopping all watches.
-		close(d.stopCh)
-
 		d.mu.RLock()
 		nsFactories := make([]dynamicinformer.DynamicSharedInformerFactory, 0, len(d.nsFactories))
 		for _, f := range d.nsFactories {
@@ -3341,10 +3545,12 @@ func (d *DynamicResourceCache) Stop() {
 		go func() {
 			done := make(chan struct{})
 			go func() {
+				d.informerWG.Wait()
 				d.factory.Shutdown()
 				for _, f := range nsFactories {
 					f.Shutdown()
 				}
+				d.interners.close()
 				close(done)
 			}()
 			select {

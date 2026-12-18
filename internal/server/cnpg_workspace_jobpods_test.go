@@ -99,7 +99,7 @@ func TestCNPGWorkspace_JobPodsFollowJobAccess(t *testing.T) {
 		allow(perms, "", "pods", "pgjob", true)
 		allow(perms, "batch", "jobs", "", u.jobs)
 		allow(perms, "batch", "jobs", "pgjob", u.jobs)
-		env.srv.permCache.Set(u.name, nil, perms)
+		env.srv.seedUserPerms(u.name, nil, perms)
 	}
 
 	withJobs := decodeWorkspace(t, env.authGet(t, "/api/cnpg/workspace", "with-jobs", ""))

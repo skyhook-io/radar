@@ -5,17 +5,20 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
 	pathpkg "path"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -28,7 +31,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"golang.org/x/sync/singleflight"
-	authv1 "k8s.io/api/authorization/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -57,13 +61,14 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/timeline"
-	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/updater"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
+	"github.com/skyhook-io/radar/internal/vulnerabilities"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
@@ -74,16 +79,23 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
-	"github.com/skyhook-io/radar/pkg/rollouts"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
 
 // Server is the Explorer HTTP server
 type Server struct {
+	secretReveals secretRevealLimits
+	contextSwitch k8s.ContextSwitchTracker
+	// gpuFleetSnapshot, when set, replaces the bound connection's fleet GPU
+	// advisory read (tests).
+	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
+	portForwards            *PortForwardManager
+	execSessions            *execSessionManager
 	vitalsMetrics           vitalsMetricsMemo
 	port                    int
 	portFallback            bool
@@ -109,16 +121,15 @@ type Server struct {
 	diagConfig              *DiagConfig
 	effectiveConfig         *config.Config // running config for GET /api/config
 	stopUsageData           context.CancelFunc
-	openCostCurrency        *opencost.CurrencyResolver
 	currencyManaged         bool
-	prometheusConfigMu      sync.Mutex
 	localConnections        *connections.Resolver
-	localRuntime            *connectionruntime.Runtime
+	integrationRuntime      *connectionruntime.Runtime
 	promURLFlag             bool
 	promHeaderFlags         bool
 	authConfig              auth.Config
 	permCache               *auth.PermissionCache
 	oidcHandler             *auth.OIDCHandler
+	mcpOAuth                *auth.MCPOAuthServer
 	saveFileFunc            func(defaultFilename string, data []byte) (string, error)
 	saveFileStreamFunc      func(defaultFilename string, r io.Reader) (string, error)
 	// newExecutor builds the exec client for pod file transfers. Nil in
@@ -141,11 +152,8 @@ type Server struct {
 	// corrupt other users' views).
 	nsPreferences sync.Map
 
-	// scopeMutationMu serializes a forced (--namespace-scope) namespace change so
-	// its persisted pick and the live cache scope move as one commit. Without it,
-	// two concurrent rescope requests could persist one namespace while the cache
-	// ends on another (PerformNamespaceRescope's own lock only serializes the
-	// rebuild, not this handler's persist step).
+	// scopeMutationMu keeps concurrent forced-scope handlers from reordering
+	// their cache changes and in-memory namespace picks.
 	scopeMutationMu sync.Mutex
 
 	// rootHintOnce keeps the base-path misconfiguration hint to a single log
@@ -182,6 +190,7 @@ type Server struct {
 	gitopsIssuesMemo *gitopsIssuesMemo
 
 	capacityIssueMemo *capacityIssueMemo
+	gpuIssueMemo      *capacityIssueMemo
 
 	workloadRevisionMu    sync.Mutex
 	workloadRevisionCache map[string]workloadRevisionTargetCacheEntry
@@ -192,6 +201,12 @@ type Server struct {
 	yamlSchemaBundleCache map[string]yamlSchemaBundleCacheEntry
 	yamlSchemaCacheBytes  int
 	yamlSchemaFetchGroup  singleflight.Group
+
+	// accessReviews collapses identical access reviews in flight at once.
+	accessReviews pkgauth.AccessReviews
+
+	// actionEngine serves the D4 resource-actions API; nil falls back to DefaultEngine.
+	actionEngine *resourceactions.Engine
 
 	// aiMu guards aiDiagnoser and aiRuns: refreshAIEngine turns the engine on
 	// when an agent CLI is installed while Radar runs. Read them through
@@ -237,11 +252,13 @@ type Config struct {
 	PrometheusURLFlag       bool
 	PrometheusHeaderFlags   bool
 	LocalConnections        *connections.Resolver
-	LocalRuntime            *connectionruntime.Runtime
+	IntegrationRuntime      *connectionruntime.Runtime
+	RecordLastContext       func(string)
 	OpenCostCurrency        string      // ISO 4217 code labeling values returned by OpenCost endpoints
 	OpenCostManaged         bool        // true when an explicit CLI/Helm flag owns the running value
 	AuthConfig              auth.Config // Authentication configuration
-	AIHistoryDB             string      // AI run-history SQLite path ("" = memory-only runs)
+	MCPOAuthEnabled         bool
+	AIHistoryDB             string // AI run-history SQLite path ("" = memory-only runs)
 	CloudConnect            CloudConnectConfig
 }
 
@@ -258,9 +275,14 @@ func New(cfg Config) *Server {
 	if cfg.CloudConnect.HubAppURL == "" {
 		cfg.CloudConnect.HubAppURL = "https://app.radarhq.io"
 	}
+	if cfg.IntegrationRuntime == nil {
+		cfg.IntegrationRuntime = connectionruntime.New(nil, connectionruntime.Settings{})
+	}
 	s := &Server{
 		router:                  chi.NewRouter(),
 		broadcaster:             NewSSEBroadcaster(),
+		portForwards:            newPortForwardManager(),
+		execSessions:            newExecSessionManager(),
 		port:                    cfg.Port,
 		portFallback:            cfg.PortFallback,
 		listenAddress:           cfg.ListenAddress,
@@ -281,8 +303,7 @@ func New(cfg Config) *Server {
 		promURLFlag:             cfg.PrometheusURLFlag,
 		promHeaderFlags:         cfg.PrometheusHeaderFlags,
 		localConnections:        cfg.LocalConnections,
-		localRuntime:            cfg.LocalRuntime,
-		openCostCurrency:        opencost.NewCurrencyResolver(cfg.OpenCostCurrency),
+		integrationRuntime:      cfg.IntegrationRuntime,
 		currencyManaged:         cfg.OpenCostManaged,
 		authConfig:              cfg.AuthConfig,
 		cloudConnectCfg:         cfg.CloudConnect,
@@ -290,6 +311,7 @@ func New(cfg Config) *Server {
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
 		rbacMemo:                rbac.NewMemoizer(5 * time.Second),
 		capacityIssueMemo:       newCapacityIssueMemo(5 * time.Second),
+		gpuIssueMemo:            newCapacityIssueMemo(5 * time.Second),
 		yamlSchemaCache:         make(map[string][]byte),
 		yamlSchemaPathCache:     make(map[string]yamlSchemaPathCacheEntry),
 		yamlSchemaBundleCache:   make(map[string]yamlSchemaBundleCacheEntry),
@@ -323,10 +345,11 @@ func New(cfg Config) *Server {
 	if s.allowAnyHost && !cfg.AuthConfig.Enabled() && !cloud.IsLoopbackHostname(cfg.ListenAddress) {
 		log.Printf("WARNING: --allowed-hosts=* turns off Host validation; any web page that rebinds its hostname to this address can use Radar")
 	}
-	opencost.PublishCurrencyResolver(s.openCostCurrency)
 	s.cloudInstall = newCloudInstallManager(cfg.CloudConnect)
 	s.applicationEvidence = newApplicationEvidenceAPI()
 	s.cloudInstall.sharedListener = s.sharedListener
+	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
+	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.RunsAsServer(), s.sharedListener()))
 
 	// Turn on AI investigations if an agent CLI is installed. Later installs are
 	// picked up by refreshAIEngine when a client asks for the agent list.
@@ -334,46 +357,21 @@ func New(cfg Config) *Server {
 	s.aiHistoryDB = cfg.AIHistoryDB
 	s.refreshAIEngine(context.Background())
 
-	// Register a single context-switch callback so every PerformContextSwitch
-	// path (REST switch, CAPI connect, periodic re-auth, …) gets per-user
-	// state cleared automatically. Fires inside step 5 of the swap, strictly
-	// before PerformContextSwitch returns. Mirrors the MCP package's pattern
-	// for mcpPermCache.
-	k8s.OnContextSwitch(func(_ string) {
-		s.finalizePostContextSwitch()
-		// Alongside the subsystem resets in PerformContextSwitch (prometheus,
-		// traffic, helm): the Argo CD connection references the previous
-		// cluster's endpoint/port-forward.
-		argocd.Reset()
+	k8s.RegisterAdmissionEffect(func(event k8s.AdmissionEvent) {
+		s.applyAdmissionEffect(event, cfg.RecordLastContext)
 	})
-	// Cancel + stale AI investigations BEFORE the client repoints at the new
-	// cluster, so an in-flight agent (especially an apply) can't write to it.
-	k8s.OnBeforeContextSwitch(func(_ string) {
-		if runs := s.aiRunManager(); runs != nil {
-			runs.OnContextSwitch()
+	k8s.SetNamespaceScopePreferencePersister(func(ctxName string, pick []string) ([]string, error) {
+		return persistNamespacePick(ctxName, pick, pick != nil)
+	})
+	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
+		if status.State == k8s.StateConnected {
+			go s.attachRestoredRuns()
 		}
-		// Runtime auth-loss demotion fires ONLY this callback (quiesce in
-		// place, no switch follows), and Argo CD's private port-forward lives
-		// outside the session manager — without this it survives the
-		// demotion's teardown indefinitely. Reset is idempotent, so the
-		// second call from OnContextSwitch on a real switch is harmless.
-		argocd.Reset()
 	})
-
-	// Let the destructive cache operations (context switch, namespace rescope)
-	// terminate active sessions at their point of no return, rather than the
-	// handlers stopping them up front — a switch/rescope that fails before
-	// teardown must leave port-forwards / exec terminals intact.
-	k8s.SetSessionStopper(StopAllSessions)
 
 	// Initialize auth components when auth is enabled
 	if s.authConfig.Enabled() {
-		// Stamp cache entries with the current K8s context so an in-flight
-		// request mid-context-switch can't use the previous cluster's
-		// AllowedNamespaces / canI results to authorize the new cluster's
-		// reads. Without the stamp, the window between PerformContextSwitch
-		// step 2 (client swap) and the post-switch invalidation is exploitable.
-		s.permCache = auth.NewPermissionCache().WithContextName(k8s.GetContextName)
+		s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 
 		if s.authConfig.Mode == "oidc" {
 			// Validate required OIDC fields before attempting provider discovery
@@ -406,6 +404,24 @@ func New(cfg Config) *Server {
 
 	}
 
+	if cfg.MCPOAuthEnabled {
+		if s.authConfig.Mode != "oidc" || cloudMode() || cfg.CloudConnect.CloudTunnelConfigured || (s.mcpHandler == nil && s.mcpReadOnlyHandler == nil) {
+			log.Fatal("[auth] MCP OAuth requires OIDC authentication and MCP enabled in a standalone deployment")
+		}
+		var resources []string
+		if s.mcpHandler != nil {
+			resources = append(resources, "/mcp")
+		}
+		if s.mcpReadOnlyHandler != nil {
+			resources = append(resources, "/mcp-readonly")
+		}
+		s.mcpOAuth, err = auth.NewMCPOAuthServer(s.authConfig, basePath, resources)
+		if err != nil {
+			log.Fatalf("[auth] MCP OAuth initialization failed: %v", err)
+		}
+		s.oidcHandler.SetMCPOAuthServer(s.mcpOAuth)
+	}
+
 	// Set up static file system
 	if !cfg.DevMode && cfg.StaticRoot != "" {
 		subFS, err := fs.Sub(cfg.StaticFS, cfg.StaticRoot)
@@ -418,8 +434,25 @@ func New(cfg Config) *Server {
 	return s
 }
 
+func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContext func(string)) {
+	switch event.Reason {
+	case k8s.AdmissionSwitch:
+		s.finalizePostContextSwitch()
+		vulnerabilities.ResetParseCache()
+		s.broadcaster.broadcastContextChanged(event.Context, event.SwitchID)
+		if recordLastContext != nil {
+			recordLastContext(event.Context)
+		}
+	case k8s.AdmissionRescope:
+		s.finalizePostContextSwitch()
+	}
+}
+
 func (s *Server) setupRoutes() {
 	if s.basePath != "" {
+		if s.mcpOAuth != nil {
+			s.mountMCPOAuthMetadata(s.router, s.basePath)
+		}
 		appRouter := chi.NewRouter()
 		s.setupAppRoutes(appRouter)
 		s.router.Get("/", func(w http.ResponseWriter, r *http.Request) {
@@ -498,7 +531,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins: []string{"http://localhost:*", "http://127.0.0.1:*"},
 		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders: []string{"Accept", "Content-Type", requestOriginHeader},
+		AllowedHeaders: []string{"Accept", "Content-Type", requestOriginHeader, connectionHeader},
 		// Without an expose entry, cross-origin JS reads these as "" and the
 		// timeline client silently falls back to full-ring refetches.
 		ExposedHeaders:   []string{"X-Radar-Timeline-Epoch", "X-Radar-Timeline-Max-Seq", "X-Radar-Timeline-Min-Seq"},
@@ -507,10 +540,18 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// Auth middleware (when auth is enabled)
 	if s.authConfig.Enabled() {
-		r.Use(auth.Authenticate(s.authConfig))
+		r.Use(s.authenticate)
 	}
 
 	// Auth routes
+	if s.mcpOAuth != nil {
+		s.mountMCPOAuthMetadata(r, "")
+		r.Get("/auth/mcp/authorize", s.mcpOAuth.HandleAuthorize)
+		r.Post("/auth/mcp/authorize", s.mcpOAuth.HandleAuthorize)
+		r.Post("/auth/mcp/register", s.mcpOAuth.HandleRegister)
+		r.Post("/auth/mcp/token", s.mcpOAuth.HandleToken)
+		r.Post("/auth/mcp/revoke", s.mcpOAuth.HandleRevoke)
+	}
 	if s.oidcHandler != nil {
 		r.Get("/auth/login", s.oidcHandler.HandleLogin)
 		r.Get("/auth/callback", s.oidcHandler.HandleCallback)
@@ -524,13 +565,14 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	}
 
 	metricsHandler := s.newMetricsHandler()
-	r.Get("/metrics", metricsHandler.ServeHTTP)
+	r.With(s.requireSameOrigin).Get("/metrics", metricsHandler.ServeHTTP)
 
 	// Profiling exposes process diagnostics and can trigger costly collection.
 	// Keep unauthenticated shared listeners opt-in and Cloud routes unmounted.
 	if s.pprofEnabled() {
 		log.Printf("[server] pprof endpoints enabled at /debug/pprof/")
 		r.Route("/debug/pprof", func(r chi.Router) {
+			r.Use(s.requireSameOrigin)
 			r.Get("/", pprof.Index)
 			r.Get("/cmdline", func(w http.ResponseWriter, r *http.Request) {
 				if s.authConfig.Enabled() {
@@ -548,38 +590,42 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/heap", pprof.Handler("heap").ServeHTTP)
 			r.Get("/mutex", pprof.Handler("mutex").ServeHTTP)
 			r.Get("/threadcreate", pprof.Handler("threadcreate").ServeHTTP)
-			r.Get("/goroutineleak", pprof.Handler("goroutineleak").ServeHTTP) // requires GOEXPERIMENT=goroutineleakprofile at build time
+			r.Get("/goroutineleak", pprof.Handler("goroutineleak").ServeHTTP)
 		})
 	}
 
 	// API routes
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.requireSameOrigin)
+		r.Use(s.refreshIntegrationProfiles)
+		r.Use(bindRequestConnection)
+		r.Use(k8s.RecordImpersonationRefusals)
 		// Streaming endpoints (SSE/WebSocket) - no timeout
 		r.Get("/events/stream", s.handleSSE)
 		r.Get("/pods/{namespace}/{name}/logs/stream", s.handlePodLogsStream)
-		r.Get("/pods/{namespace}/{name}/exec", s.handlePodExec)
+		s.bindAction(r, http.MethodGet, "/pods/{namespace}/{name}/exec", resourceactions.ActionPodExec, s.execWrite(s.handlePodExec))
 		r.Get("/local-terminal", s.handleLocalTerminal)
 		r.Get("/pods/{namespace}/{name}/files/download", s.handlePodFileDownload)
 		// Desktop-only: streams a pod file to disk server-side. Sits outside the
 		// 60s timeout group for the same reason the download does — a large file
 		// over a slow cluster link legitimately takes longer than that.
-		r.Post("/pods/{namespace}/{name}/files/save", s.handlePodFileSave)
+		s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/files/save", resourceactions.ActionPodSaveFile, s.handlePodFileSave)
 		// Outside the 60s timeout group because a large upload over a slow
 		// cluster link takes longer.
-		r.Post("/pods/{namespace}/{name}/files/upload", s.handlePodFileUpload)
+		s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/files/upload", resourceactions.ActionPodUploadFile, s.bindWrite(s.handlePodFileUpload))
 		// A save is two execs (re-read, then write); it carries its own bound,
 		// podFileEditTimeout, like the upload beside it.
-		r.Put("/pods/{namespace}/{name}/files/content", s.handlePodFileEdit)
+		s.bindAction(r, http.MethodPut, "/pods/{namespace}/{name}/files/content", resourceactions.ActionPodEditFile, s.bindWrite(s.handlePodFileEdit))
 		r.Get("/workloads/{kind}/{namespace}/{name}/logs/stream", s.handleWorkloadLogsStream)
 		r.Get("/cnpg/clusters/{namespace}/{name}/logs/stream", s.handleCNPGClusterLogsStream)
 		// AI investigation event stream via SSE — long-lived; lives outside the
 		// 60s timeout group. The run keeps going server-side after disconnect.
 		r.Get("/diagnose/runs/{id}/stream", s.handleDiagnoseRunStream)
+		r.Get("/vulnerabilities/java4shell/stream", s.handleJava4ShellStream)
 
 		// Node drain — outside the 60s timeout group: it may wait minutes for PDB backoff
 		// and, by default, for the evicted pods to finish terminating.
-		r.Post("/nodes/{name}/drain", s.handleDrainNode)
+		s.bindAction(r, http.MethodPost, "/nodes/{name}/drain", resourceactions.ActionNodeDrain, s.bindWrite(s.handleDrainNode))
 
 		// Cloud Connect prepare/start — outside the 60s timeout group. prepare
 		// downloads and renders the chart and runs the exact-manifest
@@ -588,7 +634,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		// being killed mid-flight is worse than waiting. Both carry their own
 		// bound (see cloudInstallHandlerTimeout).
 		r.Post("/cloud/install/prepare", s.handleCloudInstallPrepare)
-		r.Post("/cloud/install/start", s.handleCloudInstallStart)
+		s.bindAction(r, http.MethodPost, "/cloud/install/start", resourceactions.ActionCloudInstallStart, s.handleCloudInstallStart)
 
 		// All other API routes get a 60-second timeout
 		r.Group(func(r chi.Router) {
@@ -598,10 +644,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/agents", s.handleListAgents)
 			r.Get("/agents/signin", s.handleAgentSignin)
 			// AI investigations as durable server-side jobs (start/list/turn/stop).
-			r.Post("/diagnose/runs", s.handleDiagnoseStart)
+			r.Post("/diagnose/runs", s.bindWrite(s.handleDiagnoseStart))
 			r.Get("/diagnose/runs", s.handleDiagnoseList)
 			r.Get("/diagnose/runs/{id}", s.handleDiagnoseGet)
-			r.Post("/diagnose/runs/{id}/turns", s.handleDiagnoseTurn)
+			r.Get("/diagnose/runs/{id}/original-issue", s.handleDiagnoseOriginalIssue)
+			r.Post("/diagnose/runs/{id}/turns", s.bindWrite(s.handleDiagnoseTurn))
 			r.Post("/diagnose/runs/{id}/stop", s.handleDiagnoseStop)
 			r.Post("/diagnose/history/clear", s.handleDiagnoseHistoryClear)
 			r.Post("/diagnose/consent", s.handleDiagnoseConsent)
@@ -612,9 +659,10 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/dashboard", s.handleDashboard)
 			r.Get("/vitals", s.handleVitals)
 			r.Get("/dashboard/crds", s.handleDashboardCRDs)
-			r.Get("/dashboard/helm", s.handleDashboardHelm)
 			r.Get("/cluster-info", s.handleClusterInfo)
 			r.Get("/capabilities", s.handleCapabilities)
+			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
+			r.Get("/cloud/cluster-access", s.handleCloudClusterAccess)
 			r.Get("/capacity", s.handleCapacityOverview)
 			r.Get("/capacity/pools", s.handleCapacityPools)
 			r.Get("/capacity/pools/{name}", s.handleCapacityPool)
@@ -631,6 +679,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Post("/cloud/install/dismiss", s.handleCloudInstallDismiss)
 			r.Get("/cloud/connect/self", s.handleCloudConnectSelf)
 			r.Get("/topology", s.handleTopology)
+			r.Get("/gitops/capabilities/{kind}/{namespace}/{name}", s.handleGitOpsCapabilities)
 			r.Get("/gitops/tree/{kind}/{namespace}/{name}", s.handleGitOpsTree)
 			r.Get("/gitops/destination/{kind}/{namespace}/{name}", s.handleGitOpsDestination)
 			r.Get("/gitops/insights/{kind}/{namespace}/{name}", s.handleGitOpsInsights)
@@ -647,6 +696,23 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/rbac/role/{kind}/{namespace}/{name}", s.handleRBACRole)
 			r.Get("/rbac/namespace/{namespace}", s.handleRBACNamespace)
 			r.Get("/rbac/whoami", s.handleRBACWhoami)
+			// Agent Substrate workspace. The API-tier routes serve a local
+			// Radar on a private listener or a signed-in user who can mint;
+			// see substrateGate. Only PUT /connection is local-private.
+			r.Get("/substrate/status", s.handleSubstrateStatus)
+			r.Get("/substrate/connection", s.handleGetSubstrateConnection)
+			r.Put("/substrate/connection", s.handlePutSubstrateConnection)
+			r.Get("/substrate/workspace", s.handleSubstrateWorkspace)
+			r.Get("/substrate/actors", s.handleSubstrateActors)
+			r.Get("/substrate/actors/{atespace}/{name}", s.handleSubstrateActor)
+			r.Get("/substrate/actors/{atespace}/{name}/logs", s.handleSubstrateActorLogs)
+			r.Get("/substrate/workers", s.handleSubstrateWorkers)
+			r.Get("/substrate/templates", s.handleSubstrateTemplates)
+			r.Get("/substrate/templates/{atespace}/{name}", s.handleSubstrateTemplate)
+			r.Get("/substrate/workerpools/{namespace}/{name}", s.handleSubstratePool)
+			r.Get("/substrate/kagent/agents/{namespace}/{name}/sessions", s.handleSubstrateKagentAgentSessions)
+			r.Get("/substrate/kagent/summary", s.handleSubstrateKagentSummary)
+			r.Get("/kagent/workspace", s.handleKagentWorkspace)
 			r.Get("/cnpg/workspace", s.handleCNPGWorkspace)
 			r.Get("/cnpg/operator", s.handleCNPGOperator)
 			r.Get("/cnpg/operator/status", s.handleCNPGOperatorStatus)
@@ -657,7 +723,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/clusters/{namespace}/{name}/runtime", s.handleCNPGClusterRuntime)
 			r.Get("/cnpg/clusters/{namespace}/{name}/storage", s.handleCNPGClusterStorage)
 			r.Get("/cnpg/clusters/{namespace}/{name}/recovery", s.handleCNPGClusterRecovery)
-			r.Post("/cnpg/clusters/{namespace}/{name}/restore-validation", s.handleCNPGRestoreValidation)
+			s.bindAction(r, http.MethodPost, "/cnpg/clusters/{namespace}/{name}/restore-validation", resourceactions.ActionCNPGClusterRestoreValidation, s.bindWrite(s.handleCNPGRestoreValidation))
 			r.Get("/cnpg/restore/capability", s.handleCNPGRestoreCapability)
 			r.Get("/cnpg/clusters/{namespace}/{name}/report", s.handleCNPGClusterReport)
 			r.Get("/cnpg/clusters/{namespace}/{name}/history", s.handleCNPGClusterHistory)
@@ -666,11 +732,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/fleet-metrics", s.handleCNPGFleetMetrics)
 			r.Get("/cnpg/poolers/{namespace}/{name}/runtime", s.handleCNPGPoolerRuntime)
 			r.Get("/cnpg/clusters/{namespace}/{name}/capabilities", s.handleCNPGClusterCapabilities)
-			r.Post("/cnpg/clusters/{namespace}/{name}/actions/{action}", s.handleCNPGClusterAction)
+			s.bindActions(r, http.MethodPost, "/cnpg/clusters/{namespace}/{name}/actions/{action}", resourceactions.CNPGClusterActionIDs(), s.bindWrite(s.handleCNPGClusterAction))
 			r.Post("/cnpg/clusters/{namespace}/{name}/protection/preview", s.handleCNPGArchivingPreview)
 			r.Get("/cnpg/clusters/{namespace}/{name}/schedule-preview", s.handleCNPGDraftSchedulePreview)
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/capabilities", s.handleCNPGScheduleCapabilities)
-			r.Post("/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", s.handleCNPGScheduleAction)
+			s.bindActions(r, http.MethodPost, "/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", resourceactions.CNPGScheduleActionIDs(), s.bindWrite(s.handleCNPGScheduleAction))
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/schedule-preview", s.handleCNPGSchedulePreview)
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/method-preview", s.handleCNPGScheduleMethodPreview)
 			r.Get("/cnpg/clusters/{namespace}/{name}/sessions", s.handleCNPGClusterSessions)
@@ -679,11 +745,31 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/clusters/{namespace}/{name}/instances/{pod}/destroy-plan", s.handleCNPGDestroyPlan)
 			r.Get("/cnpg/poolers/{namespace}/{name}/capabilities", s.handleCNPGPoolerCapabilities)
 			r.Get("/cnpg/poolers/{namespace}/{name}/pgbouncer-state", s.handleCNPGPgBouncerState)
-			r.Post("/cnpg/poolers/{namespace}/{name}/actions/{action}", s.handleCNPGPoolerAction)
+			s.bindActions(r, http.MethodPost, "/cnpg/poolers/{namespace}/{name}/actions/{action}", resourceactions.CNPGPoolerActionIDs(), s.bindWrite(s.handleCNPGPoolerAction))
+			r.Get("/agentsandbox/workspace", s.handleAgentSandboxWorkspace)
+			r.Get("/velero/workspace", s.handleVeleroWorkspace)
+			r.Get("/velero/schedules/{namespace}/{name}/activity", s.handleVeleroScheduleActivity)
 			r.Get("/velero/backupstoragelocations/{namespace}/{name}/backups", s.handleVeleroStoredBackups)
+			r.Get("/velero/runs/{kind}", s.handleVeleroRuns)
 			// POST: creates a DownloadRequest, which is the only supported way to
 			// read the messages behind a run's error and warning counts.
-			r.Post("/velero/{kind}/{namespace}/{name}/messages", s.handleVeleroRunMessages)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/messages", resourceactions.VeleroRunArtifactActionIDs("messages"), s.handleVeleroRunMessages)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/contents", resourceactions.VeleroRunArtifactActionIDs("contents"), s.handleVeleroRunContents)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/log", resourceactions.VeleroRunArtifactActionIDs("log"), s.handleVeleroRunLog)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/volumes", resourceactions.VeleroRunArtifactActionIDs("volumes"), s.handleVeleroRunVolumes)
+			r.Get("/velero/{kind}/{namespace}/{name}/volume-operations", s.handleVeleroVolumeOperations)
+			// POST: creates a Backup from the schedule's template, as the caller.
+			s.bindAction(r, http.MethodPost, "/velero/schedules/{namespace}/{name}/backup", resourceactions.ActionVeleroScheduleBackup, s.bindWrite(s.handleVeleroBackupNow))
+			// POST: sets spec.paused as the caller, as `velero schedule pause|unpause` does.
+			s.bindAction(r, http.MethodPost, "/velero/schedules/{namespace}/{name}/pause", resourceactions.ActionVeleroSchedulePause, s.bindWrite(s.handleVeleroSchedulePause(true)))
+			s.bindAction(r, http.MethodPost, "/velero/schedules/{namespace}/{name}/resume", resourceactions.ActionVeleroScheduleResume, s.bindWrite(s.handleVeleroSchedulePause(false)))
+			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
+			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
+			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/devices", s.handleGPUsDevices)
+			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
+			r.Get("/gpus/advisories", s.handleGPUsAdvisories)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -693,11 +779,19 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Head("/resources/{kind}/{namespace}/{name}", s.handleGetResource)
 			r.Post("/resources/preview", s.handlePreviewResources)
 			r.Post("/resources/schemas", s.handleResourceSchemas)
-			r.Post("/resources/apply", s.handleApplyResource)
-			r.Put("/resources/{kind}/{namespace}/{name}", s.handleUpdateResource)
+			s.bindAction(r, http.MethodPost, "/resources/apply", resourceactions.ActionResourceApply, s.bindWrite(s.handleApplyResource))
+			s.bindAction(r, http.MethodPut, "/resources/{kind}/{namespace}/{name}", resourceactions.ActionResourceUpdate, s.bindWrite(s.handleUpdateResource))
 			r.Get("/resources/{kind}/{namespace}/{name}/cascade-preview", s.handleCascadeDeletePreview)
-			r.Delete("/resources/{kind}/{namespace}/{name}", s.handleDeleteResource)
+			// Whether the caller may delete and force-delete this object through Radar.
+			r.Get("/resources/{kind}/{namespace}/{name}/delete-access", s.handleDeleteAccess)
+			s.bindAction(r, http.MethodDelete, "/resources/{kind}/{namespace}/{name}", resourceactions.ActionResourceDelete, s.bindWrite(s.handleDeleteResource))
 			r.Get("/secrets/certificate-expiry", s.handleSecretCertExpiry)
+			s.bindAction(r, http.MethodPost, "/secrets/{namespace}/{name}/reveal", resourceactions.ActionSecretReveal, s.handleRevealSecret)
+			r.Get("/sealedsecrets/controller", s.handleSealedSecretsController)
+			r.Get("/traefik/routes", s.handleTraefikRoutes)
+			// The serving controller's public sealing certificate, from its fixed
+			// /v1/cert.pem; gated on get services/proxy for that Service and port name.
+			r.Get("/sealedsecrets/cert", s.handleSealedSecretsCert)
 			r.Get("/certificates", s.handleCertificates)
 
 			// Cluster audit
@@ -712,12 +806,16 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/policy/policies/{policy}", s.handlePolicyCoverage)
 			r.Get("/policy/policies/{policy}/queued", s.handlePolicyQueued)
 			r.Get("/upgrade-readiness", s.handleUpgradeReadiness)
+			// Scanner findings rolled up to the images that run now.
+			r.Get("/vulnerabilities", s.handleVulnerabilities)
+			r.Get("/vulnerabilities/export", s.handleVulnerabilitiesExport)
+			r.Get("/vulnerabilities/java4shell", s.handleJava4Shell)
 
 			// Network path trace - path-shaped diagnosis for Service /
 			// Ingress / HTTPRoute / GRPCRoute / Gateway. See internal/trace.
 			r.Get("/trace/{kind}/{namespace}/{name}", s.handleTrace)
 			r.Get("/application-evidence/candidates", s.handleApplicationEvidenceCandidates)
-			r.Post("/application-evidence/collect", s.handleCollectApplicationEvidence)
+			s.bindAction(r, http.MethodPost, "/application-evidence/collect", resourceactions.ActionApplicationEvidence, s.handleCollectApplicationEvidence)
 			// Whether the active "test from inside the cluster" (a short-lived,
 			// restricted, self-destructing probe Job as the caller's RBAC) can
 			// run - gates the UI button and names the cluster + namespace the
@@ -726,7 +824,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Whole-subject in-cluster test: runs every route's live probe and folds
 			// them in server-side (canonical merge), returning the finalized trace so
 			// the frontend never reimplements a divergent merge.
-			r.Post("/trace/{kind}/{namespace}/{name}/in-cluster", s.handleTraceInCluster)
+			s.bindAction(r, http.MethodPost, "/trace/{kind}/{namespace}/{name}/in-cluster", resourceactions.ActionTraceProbeInCluster, s.bindWrite(s.handleTraceInCluster))
 
 			// Packages — merged "what's installed" view across Helm
 			// releases, workload labels, CRD registrations, and GitOps
@@ -750,6 +848,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// fan-out for cross-cluster issues.
 			r.Get("/issues", s.handleIssues)
 			r.Get("/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
+			r.Get("/issues/resource/{kind}/{namespace}/{name}/chaos", s.handleResourceActiveChaos)
+			r.Get("/issues/recent-changes", s.handleIssueRecentChanges)
 			r.Get("/settings/audit", s.handleGetAuditSettings)
 			r.Put("/settings/audit", s.handlePutAuditSettings)
 			r.Get("/events", s.handleEvents)
@@ -762,22 +862,24 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Pod logs (non-streaming)
 			r.Get("/pods/{namespace}/{name}/logs", s.handlePodLogs)
 			r.Get("/pods/{namespace}/{name}/environment", s.handlePodEnvironment)
-			r.Post("/pods/{namespace}/{name}/environment/reveal", s.handleRevealPodEnvironment)
+			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
 			r.Get("/services/{namespace}/{name}/endpointslices", s.handleServiceEndpointSlices)
 
 			// Pod debug (ephemeral container)
-			r.Post("/pods/{namespace}/{name}/debug", s.handleCreateDebugContainer)
+			r.Get("/pods/{namespace}/{name}/debug-access", s.bindWrite(s.handlePodDebugAccess))
+			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug", resourceactions.ActionPodDebug, s.execWrite(s.handleCreateDebugContainer))
 
 			// Node debug (privileged debug pod)
-			r.Post("/nodes/{name}/debug", s.handleNodeDebug)
-			r.Delete("/nodes/{name}/debug", s.handleNodeDebugCleanup)
+			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
+			s.bindAction(r, http.MethodDelete, "/nodes/{name}/debug", resourceactions.ActionNodeDebugCleanup, s.bindWrite(s.handleNodeDebugCleanup))
 
-			// Node operations (cordon/uncordon) and the read-only drain plan.
+			// Node operations (cordon/uncordon), read-only drain plan, and scheduled resource allocation.
 			// The drain itself lives outside this timeout group, see above.
-			r.Post("/nodes/{name}/cordon", s.handleCordonNode)
-			r.Post("/nodes/{name}/uncordon", s.handleUncordonNode)
+			s.bindAction(r, http.MethodPost, "/nodes/{name}/cordon", resourceactions.ActionNodeCordon, s.bindWrite(s.handleCordonNode))
+			s.bindAction(r, http.MethodPost, "/nodes/{name}/uncordon", resourceactions.ActionNodeUncordon, s.bindWrite(s.handleUncordonNode))
 			r.Post("/nodes/{name}/drain-plan", s.handleDrainPlan)
+			r.Get("/nodes/{name}/allocated", s.handleNodeAllocated)
 
 			// Pod file browser
 			r.Get("/pods/{namespace}/{name}/files", s.handlePodFileList)
@@ -794,37 +896,49 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// Port forwarding
 			r.Get("/portforwards", s.handleListPortForwards)
-			r.Post("/portforwards", s.handleStartPortForward)
-			r.Delete("/portforwards/{id}", s.handleStopPortForward)
+			s.bindAction(r, http.MethodPost, "/portforwards", resourceactions.ActionPodPortForward, s.bindWrite(s.handleStartPortForward))
+			s.bindAction(r, http.MethodDelete, "/portforwards/{id}", resourceactions.ActionPodPortForwardStop, s.handleStopPortForward)
 			r.Get("/portforwards/available/{type}/{namespace}/{name}", s.handleGetAvailablePorts)
 
 			// Curl a Service's HTTP endpoint server-side (direct in-cluster dial,
 			// no credentials). Works in-cluster/Cloud where port-forward can't.
-			r.Post("/curl/service", s.handleCurlService)
+			s.bindAction(r, http.MethodPost, "/curl/service", resourceactions.ActionServiceCurl, s.handleCurlService)
 
 			// Active sessions (for context switch confirmation)
 			r.Get("/sessions", s.handleGetSessions)
 
 			// CronJob operations
-			r.Post("/cronjobs/{namespace}/{name}/trigger", s.handleTriggerCronJob)
-			r.Post("/cronjobs/{namespace}/{name}/suspend", s.handleSuspendCronJob)
-			r.Post("/cronjobs/{namespace}/{name}/resume", s.handleResumeCronJob)
+			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/trigger", resourceactions.ActionCronJobTrigger, s.bindWrite(s.handleTriggerCronJob))
+			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/suspend", resourceactions.ActionCronJobSuspend, s.bindWrite(s.handleSuspendCronJob))
+			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/resume", resourceactions.ActionCronJobResume, s.bindWrite(s.handleResumeCronJob))
 
-			// Workload restart, scale, rollback
-			r.Post("/workloads/{kind}/{namespace}/{name}/restart", s.handleRestartWorkload)
-			r.Post("/workloads/{kind}/{namespace}/{name}/pause", s.handlePauseDeployment)
-			r.Post("/workloads/{kind}/{namespace}/{name}/resume", s.handleResumeDeployment)
-			r.Post("/workloads/{kind}/{namespace}/{name}/scale", s.handleScaleWorkload)
+			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
+			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
+
+			// Workload restart, scale, rollback. Writes are bound to the connection
+			// the caller names (bindWrite in connection_binding.go).
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRestart), s.bindWrite(s.handleRestartWorkload))
+			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/pause", resourceactions.ActionDeploymentPause, s.bindWrite(s.handlePauseDeployment))
+			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/resume", resourceactions.ActionDeploymentResume, s.bindWrite(s.handleResumeDeployment))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/scale", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyScale), s.bindWrite(s.handleScaleWorkload))
 			r.Get("/workloads/{kind}/{namespace}/{name}/images", s.handleGetWorkloadImages)
-			r.Post("/workloads/{kind}/{namespace}/{name}/images", s.handleSetWorkloadImages)
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/images", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyWorkloadImages), s.bindWrite(s.handleSetWorkloadImages))
 			r.Get("/workloads/{kind}/{namespace}/{name}/revisions", s.handleWorkloadRevisions)
-			r.Post("/workloads/{kind}/{namespace}/{name}/rollback", s.handleRollbackWorkload)
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyWorkloadRollback), s.bindWrite(s.handleRollbackWorkload))
+
+			// Generic reviewed resource-actions API (D4).
+			r.Get("/resource-actions", s.handleResourceActionCatalog)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/access", s.handleResourceActionAccess)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/preview", s.handleResourceActionPreview)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/observe", s.handleResourceActionObserve)
+			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{verb}/execute", s.resourceActionEngine().ActionIDs(), s.handleResourceActionExecute)
 
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)
 			r.Get("/workloads/{kind}/{namespace}/{name}/runs", s.handleWorkloadRuns)
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
+			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -838,93 +952,68 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			helmHandlers.ConfigWriteAllowed = s.requireHelmSourceConfigWrite
 			helmHandlers.ObjectScope = s.helmObjectScope
 			helmHandlers.ResolveStorageNamespaces = s.resolveHelmStorageScope
+			helmHandlers.BindWrite = s.bindWrite
+			helmHandlers.BindAction = func(verb string, handler http.Handler) http.Handler {
+				return resourceactions.BindHTTPHandler(handler, resourceactions.HelmActionID(verb))
+			}
+			helmHandlers.AdmitWrite = s.admitWrite
 			helmHandlers.RegisterRoutes(r)
 
 			// Image inspection routes
-			imageHandlers := images.NewHandlers(func(r *http.Request, namespace string) (bool, bool) {
-				if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
-					return false, false
-				}
-				return s.canReadDecision(r, "", "pods", namespace, "get")
-			}, func(r *http.Request, namespace string) (bool, bool) {
-				if auth.UserFromContext(r.Context()) == nil || s.permCache == nil {
-					return false, false
-				}
-				return s.grantDecision(r, Grant{Verb: "create", Resource: "pods", Subresource: "exec", Namespace: namespace})
-			}, func(r *http.Request, namespace, secretName string) (bool, bool) {
-				user := auth.UserFromContext(r.Context())
-				if user == nil || s.permCache == nil {
-					return false, false
-				}
-				if allowed, authoritative := s.grantDecision(r, Grant{Verb: "create", Resource: "pods", Subresource: "exec", Namespace: namespace}); allowed && authoritative {
-					return true, true
-				}
-				perms := s.permCache.Get(user.Username, user.Groups)
-				key := "secrets/" + secretName
-				if perms != nil {
-					if allowed, ok := perms.CanI("get", "", key, namespace); ok {
-						return allowed, true
-					}
-				}
-				client := k8s.GetClient()
-				if client == nil {
-					return false, false
-				}
-				// Include Name so resourceNames-restricted Secret grants apply.
-				status, err := pkgauth.ReviewSubjectAccess(r.Context(), client, user.Username, user.Groups, authv1.ResourceAttributes{
-					Verb: "get", Resource: "secrets", Namespace: namespace, Name: secretName,
-				})
-				if err != nil {
-					log.Printf("[images] Failed to authorize pull secret %s/%s: %v", k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(secretName), err)
-					return false, false
-				}
-				authoritative := status.EvaluationError == ""
-				if authoritative && perms != nil {
-					perms.SetCanI("get", "", key, namespace, status.Allowed)
-				}
-				return status.Allowed, authoritative
-			})
+			imageHandlers := images.NewHandlers(s.imagePodReadDecision, s.imageExecDecision, s.imagePullSecretDecision)
 			imageHandlers.RegisterRoutes(r)
 
 			// Prometheus metrics routes. Every metrics read runs with Radar's
 			// own Prometheus access, so each route authorizes the caller
 			// through this gate before querying — see prometheusAuthGate.
 			prometheuspkg.SetAuthGate(s.prometheusAuthGate)
+			prometheuspkg.SetOpenObservePath(s.openObservePath)
 			r.Post("/prometheus/rightsizing/scan", s.handleRightsizingScan)
 			r.Get("/prometheus/rightsizing/scan", s.handleRightsizingScan)
 			r.Get("/prometheus/rightsizing/scan/{scanId}", s.handleRightsizingScan)
 			r.Delete("/prometheus/rightsizing/scan/{scanId}", s.handleRightsizingScan)
-			prometheuspkg.RegisterRoutes(r)
+			prometheuspkg.Routes{Capture: connectionruntime.CaptureMetrics}.RegisterRoutes(r)
+			r.Get("/metrics/datadog/agent", s.handleDatadogAgentPresence)
+			r.Get("/metrics/openobserve/collector", s.handleOpenObserveCollectorPresence)
+			r.Get("/agent/metrics-cluster-identity", s.handleMetricsClusterIdentity)
+			r.Get("/agent/metrics-pod-sample", s.handleMetricsPodSample)
+			r.Post("/agent/metrics-source/refresh", s.handleMetricsSourceRefresh)
+			r.Post("/agent/custom-relations/refresh", s.handleCustomRelationsRefresh)
+			r.Get("/custom-relations/status", s.handleCustomRelationsStatus)
+			r.Get("/agent/workload-rightsizing-inventory", s.handleWorkloadRightsizingInventory)
+			r.Get("/agent/workload-rightsizing-scope/{kind}/{namespace}/{name}", s.handleWorkloadRightsizingScope)
+			r.Get("/agent/workload-metrics-scope/{kind}/{namespace}/{name}", s.handleWorkloadMetricsScope)
 
 			// OpenCost routes
 			r.Post("/opencost/application", s.handleOpenCostApplication)
 			r.Post("/opencost/application/trend", s.handleOpenCostApplicationTrend)
 			r.Get("/opencost/workload/{kind}/{namespace}/{name}", s.handleOpenCostWorkload)
 			r.Get("/opencost/workload/{kind}/{namespace}/{name}/trend", s.handleOpenCostWorkloadTrend)
-			opencost.RegisterRoutes(r, s.resolvedOpenCostCurrency, s.openCostRouteScope())
+			opencost.RegisterRoutes(r, s.openCostRouteScope())
 
 			// FluxCD routes
-			r.Post("/flux/{kind}/{namespace}/{name}/reconcile", s.handleFluxReconcile)
-			r.Post("/flux/{kind}/{namespace}/{name}/sync-with-source", s.handleFluxSyncWithSource)
-			r.Post("/flux/{kind}/{namespace}/{name}/suspend", s.handleFluxSuspend)
-			r.Post("/flux/{kind}/{namespace}/{name}/resume", s.handleFluxResume)
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/reconcile", resourceactions.FluxActionIDs("reconcile"), s.bindWrite(s.handleFluxReconcile))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/sync-with-source", resourceactions.FluxActionIDs("sync-with-source"), s.bindWrite(s.handleFluxSyncWithSource))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/suspend", resourceactions.FluxActionIDs("suspend"), s.bindWrite(s.handleFluxSuspend))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/resume", resourceactions.FluxActionIDs("resume"), s.bindWrite(s.handleFluxResume))
 
 			// Argo Rollouts progressive-delivery control plane. Rollback and
 			// revision history are served by the /workloads routes above.
 			r.Get("/rollouts/{namespace}/{name}/capabilities", s.handleRolloutCapabilities)
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
-			r.Post("/rollouts/{namespace}/{name}/{action}", s.handleRolloutOperation)
+			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRolloutDelivery), s.bindWrite(s.handleRolloutOperation))
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
-			r.Post("/argo/applications/{namespace}/{name}/sync", s.handleArgoSync)
-			r.Post("/argo/applications/{namespace}/{name}/validate-resource", s.handleArgoValidateResource)
-			r.Post("/argo/applications/{namespace}/{name}/refresh", s.handleArgoRefresh)
-			r.Post("/argo/applications/{namespace}/{name}/rollback", s.handleArgoRollback)
-			r.Post("/argo/applications/{namespace}/{name}/terminate", s.handleArgoTerminate)
-			r.Post("/argo/applications/{namespace}/{name}/suspend", s.handleArgoSuspend)
-			r.Post("/argo/applications/{namespace}/{name}/resume", s.handleArgoResume)
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/validate-resource", resourceactions.ActionArgoAppValidateResource, s.bindWrite(s.handleArgoValidateResource))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/refresh", resourceactions.ActionArgoAppRefresh, s.bindWrite(s.handleArgoRefresh))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/rollback", resourceactions.ActionArgoAppRollback, s.bindWrite(s.handleArgoRollback))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/terminate", resourceactions.ActionArgoAppTerminate, s.bindWrite(s.handleArgoTerminate))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/suspend", resourceactions.ActionArgoAppSuspend, s.bindWrite(s.handleArgoSuspend))
+			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/resume", resourceactions.ActionArgoAppResume, s.bindWrite(s.handleArgoResume))
 			r.Get("/argo/applications/{namespace}/{name}/resource-diff", s.handleArgoResourceDiff)
+			r.Get("/argo/applications/{namespace}/{name}/sync-diff", s.handleArgoSyncDiff)
 			r.Get("/argo/applications/{namespace}/{name}/revision-metadata", s.handleArgoRevisionMetadata)
 
 			// AI resource preview (minified output for MCP/debugging).
@@ -965,11 +1054,17 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// CAPI routes
 			r.Get("/capi/clusters/{ns}/{name}/kubeconfig", s.handleCAPIClusterKubeconfig)
-			r.Post("/capi/clusters/{ns}/{name}/connect", s.handleCAPIClusterConnect)
+			s.bindAction(r, http.MethodPost, "/capi/clusters/{ns}/{name}/connect", resourceactions.ActionCAPIClusterConnect, s.bindWrite(s.handleCAPIClusterConnect))
 
 			// Connection status routes (for graceful startup)
 			r.Get("/connection", s.handleConnectionStatus)
 			r.Post("/connection/retry", s.handleConnectionRetry)
+
+			// In-product "help us improve Radar OSS" poll.
+			r.Get("/poll", s.handlePollStatus)
+			r.Post("/poll/shown", s.handlePollShown)
+			r.Post("/poll/dismiss", s.handlePollDismiss)
+			r.Post("/poll/submit", s.handlePollSubmit)
 
 			// GitHub star status and action
 			r.Get("/github/starred", s.handleGitHubStarStatus)
@@ -985,7 +1080,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// impersonation).
 			// Requires MY_POD_NAMESPACE + MY_DEPLOYMENT_NAME env vars (set by
 			// the Helm chart when rbac.selfUpgrade=true).
-			r.Post("/agent/self-upgrade", s.handleSelfUpgrade)
+			s.bindAction(r, http.MethodPost, "/agent/self-upgrade", resourceactions.ActionAgentSelfUpgrade, s.handleSelfUpgrade)
 
 			// Settings (persisted user preferences)
 			r.Get("/settings", s.handleGetSettings)
@@ -1006,6 +1101,10 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/integrations/argocd/status", s.handleArgoCDStatus)
 			r.Get("/integrations/connections", s.handleLocalConnections)
 			r.Put("/integrations/connections", s.handleUpdateLocalConnection)
+			r.Get("/integrations/openobserve", s.handleOpenObserveSetupView)
+			r.Delete("/integrations/openobserve", s.handleOpenObserveRemoveAll)
+			r.Post("/integrations/openobserve/setup", s.handleOpenObserveSetup)
+			r.Delete("/integrations/openobserve/cluster", s.handleOpenObserveRemoveCluster)
 
 			// Desktop routes
 			r.Post("/desktop/open-url", s.handleDesktopOpenURL)
@@ -1047,22 +1146,22 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// MCP server (Model Context Protocol for AI tools)
 	if s.mcpHandler != nil {
-		r.Mount("/mcp", s.mcpHandler)
+		r.Mount("/mcp", s.wrapMCPHandler(s.mcpHandler))
 	} else {
 		r.Mount("/mcp", http.NotFoundHandler())
 	}
 	if s.mcpReadOnlyHandler != nil {
-		r.Mount("/mcp-readonly", s.mcpReadOnlyHandler)
+		r.Mount("/mcp-readonly", s.wrapMCPHandler(s.mcpReadOnlyHandler))
 	} else {
 		r.Mount("/mcp-readonly", http.NotFoundHandler())
 	}
 	if s.mcpApplyHandler != nil {
-		r.Mount("/mcp-apply", s.mcpApplyHandler)
+		r.Mount("/mcp-apply", s.bindWriteHandler(s.wrapMCPHandler(s.mcpApplyHandler)))
 	} else {
 		r.Mount("/mcp-apply", http.NotFoundHandler())
 	}
 	if s.mcpInvestigationHandler != nil {
-		r.Mount("/mcp-investigation", s.mcpInvestigationHandler)
+		r.Mount("/mcp-investigation", s.bindWriteHandler(s.wrapMCPHandler(s.mcpInvestigationHandler)))
 	} else {
 		r.Mount("/mcp-investigation", http.NotFoundHandler())
 	}
@@ -1072,8 +1171,10 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	// claude-code parses as a broken OAuth flow and aborts MCP registration.
 	// Radar's MCP server is unauthenticated when run locally; signal that
 	// cleanly with a 404 so clients proceed without an auth handshake.
-	r.Get("/.well-known/oauth-protected-resource", http.NotFound)
-	r.Get("/.well-known/oauth-authorization-server", http.NotFound)
+	if s.mcpOAuth == nil {
+		r.Get("/.well-known/oauth-protected-resource", http.NotFound)
+		r.Get("/.well-known/oauth-authorization-server", http.NotFound)
+	}
 
 	// Static files (frontend) - index.html fallback for client-side routes.
 	if s.staticFS != nil {
@@ -1086,10 +1187,14 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 func (s *Server) openCostRouteScope() opencost.RouteScope {
 	return opencost.RouteScope{
+		Capture: func(r *http.Request) (*opencost.Manager, func() string) {
+			set := connectionruntime.Capture(r.Context())
+			return set.Cost, set.Currency.Resolve
+		},
 		AllowedNamespaces: func(req *http.Request, requested []string) []string {
 			if requested != nil {
 				if k8s.ForceNamespaceScope {
-					target := k8s.GetNamespaceScopeTarget()
+					target := k8s.BoundOrCurrent(req.Context()).NamespaceScopeTarget()
 					if target == "" || !slices.Contains(requested, target) {
 						return []string{}
 					}
@@ -1154,32 +1259,81 @@ func frontendHandler(fsys http.FileSystem, basePath string) http.Handler {
 		// strips the prefix at the router edge. basePath is still needed to
 		// rewrite the asset URLs inside index.html.
 		path := r.URL.Path
+		// The page and its files go out whole. The compression middleware gzips
+		// whatever is written, so a range selected here would carry a
+		// Content-Range counting uncompressed bytes the body doesn't contain.
+		r.Header.Del("Range")
 
 		if path == "/" || path == "/index.html" {
 			serveFrontendIndex(w, r, fsys, basePath)
 			return
 		}
 
-		// Try to open the file
 		f, err := fsys.Open(path)
 		if err != nil {
-			// File doesn't exist - serve index.html for client-side routing
-			serveFrontendIndex(w, r, fsys, basePath)
+			serveFrontendMissing(w, r, fsys, basePath)
 			return
 		}
 		defer f.Close()
 
-		// Check if it's a directory (and not the root)
 		stat, err := f.Stat()
 		if err != nil || (stat.IsDir() && path != "/") {
-			// For directories without index.html, serve root index.html
-			serveFrontendIndex(w, r, fsys, basePath)
+			serveFrontendMissing(w, r, fsys, basePath)
 			return
 		}
 
+		if fingerprintedAsset.MatchString(path) {
+			w = &immutableWhenOK{ResponseWriter: w}
+		}
 		fileServer.ServeHTTP(w, r)
 	})
 }
+
+// serveFrontendMissing answers a path with no file behind it. Client-side routes
+// get the page. A missing asset gets 404: it is usually a chunk an earlier build
+// named, requested by a tab opened before an upgrade, and the page would reach
+// the browser as a 200 script it then rejects, hiding the miss from the logs.
+func serveFrontendMissing(w http.ResponseWriter, r *http.Request, fsys http.FileSystem, basePath string) {
+	if strings.HasPrefix(r.URL.Path, "/assets/") {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
+	}
+	serveFrontendIndex(w, r, fsys, basePath)
+}
+
+// immutableWhenOK marks only a complete answer as cacheable. FileServer can
+// still answer an asset URL with an error, such as 412 for a failed If-Match,
+// and that must not be kept for a year.
+type immutableWhenOK struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *immutableWhenOK) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if code == http.StatusOK {
+			w.Header().Set("Cache-Control", "max-age=31536000, immutable")
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *immutableWhenOK) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// fingerprintedAsset matches the build's content-hashed output, which a new
+// build never reuses under the same name, so browsers can keep it without
+// asking again. The embedded files carry no modification time, so anything
+// else is downloaded in full on every page load. Files copied from web/public
+// keep their names, including the logos under assets/skyhook/, and must not
+// match.
+var fingerprintedAsset = regexp.MustCompile(`^/assets/[^/]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$`)
 
 func serveFrontendIndex(w http.ResponseWriter, r *http.Request, fsys http.FileSystem, basePath string) {
 	f, err := fsys.Open("/index.html")
@@ -1201,6 +1355,9 @@ func serveFrontendIndex(w http.ResponseWriter, r *http.Request, fsys http.FileSy
 	}
 	body = rewriteFrontendIndex(body, basePath)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// The page names the current build's chunks, so it must be fetched again
+	// after an upgrade.
+	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, "index.html", stat.ModTime(), bytes.NewReader(body))
 }
 
@@ -1309,7 +1466,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 		close(ready)
 	}
 
-	return http.Serve(ln, localTCPHandler(s.router))
+	return http.Serve(ln, localTCPHandler(s.router, cloudManagedPage(cloud.CurrentJoinStatus, s.cloudConnectCfg.frontendLookup(), s.cloudConnectCfg.cloudManagedLink(), s.staticFS)))
 }
 
 // listenPreferringPort binds port, or with fallback set and port taken, an
@@ -1330,17 +1487,17 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 
 // localTCPHandler is the handler exposed on Radar's ordinary pod/host listener.
 // In Cloud mode the full application is served only over the authenticated
-// yamux session; this listener exists solely for kubelet health probes. Without
-// this split, any pod that could reach the ClusterIP Service could spoof the
-// Hub's forwarded identity headers and use Radar as a Kubernetes impersonation
-// deputy.
-func localTCPHandler(next http.Handler) http.Handler {
+// yamux session; this listener serves kubelet health probes and, for anyone
+// else, a static page pointing to Radar Cloud. Without this split, any pod that
+// could reach the ClusterIP Service could spoof the Hub's forwarded identity
+// headers and use Radar as a Kubernetes impersonation deputy.
+func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
 	if !cloud.Mode() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/health" {
-			http.NotFound(w, r)
+			cloudManaged.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -1398,13 +1555,22 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
+// StopInvestigations stops Diagnose runs as "stopped", keeping them resumable
+// after a restart. Shutdown calls it before retiring the connection, which would
+// otherwise end their turns as stale.
+func (s *Server) StopInvestigations() {
+	if runs := s.aiRunManager(); runs != nil {
+		runs.Shutdown()
+	}
+}
+
 // Stop gracefully stops the server and releases the listening port.
 func (s *Server) Stop() {
-	prometheuspkg.RightsizingScans().Invalidate()
+	s.contextSwitch.Stop()
+	s.portForwards.stopAll()
+	s.execSessions.stopAll()
 	StopAllLocalTermSessions()
-	if runs := s.aiRunManager(); runs != nil {
-		runs.Shutdown() // cancel investigations so agent children don't outlive us
-	}
+	s.StopInvestigations() // cancel investigations so agent children don't outlive us
 	s.broadcaster.Stop()
 	if s.stopUsageData != nil {
 		s.stopUsageData()
@@ -1418,7 +1584,8 @@ func (s *Server) Stop() {
 // Handlers
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	status := "healthy"
 	if cache == nil {
 		status = "degraded"
@@ -1446,7 +1613,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Get informer counts for diagnostics
 	dynamicInformerCount := 0
-	if dynCache := k8s.GetDynamicResourceCache(); dynCache != nil {
+	if dynCache := conn.DynamicResourceCache(); dynCache != nil {
 		dynamicInformerCount = dynCache.GetInformerCount()
 	}
 	runtimeStats["typedInformers"] = 16 // Fixed count of typed informers in cache.go
@@ -1454,7 +1621,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Get metrics collection health
 	var metricsHealth *k8s.MetricsCollectionHealth
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		h := store.CollectionHealth()
 		metricsHealth = &h
 	}
@@ -1491,46 +1658,109 @@ func (s *Server) handleClusterInfo(w http.ResponseWriter, r *http.Request) {
 // an older binary simply lacks it.
 func advertisedFeatures() k8s.FeatureCapabilities {
 	return k8s.FeatureCapabilities{
-		ApplicationEvidence:      true,
-		ResourceReadCoverage:     true,
-		SearchCoverage:           true,
-		SearchEventContent:       true,
-		YAMLReview:               true,
-		YAMLSchemas:              true,
-		WorkloadImages:           true,
-		DeploymentPause:          true,
-		ResourceIssues:           true,
-		ResourceIssueCoverage:    true,
-		PodEnvironment:           true,
-		PolicyResource:           true,
-		WorkloadHistory:          true,
-		CNPGWorkspace:            true,
-		CNPGProtectionSetup:      true,
-		ServiceEndpointSlices:    true,
-		TrafficRecords:           true,
-		GitOpsWriteEvidence:      true,
-		ArgoRollbackSync:         true,
-		ArgoSyncInheritance:      true,
-		ArgoEnableSelfHealOff:    true,
-		AgentSigninCheck:         true,
-		HelmSourceIdentity:       true,
-		HelmInventory:            true,
-		ClusterScopedPlaceholder: true,
-		KueuePendingPosition:     true,
-		RayClusterPods:           true,
-		PodSidecarMarks:          true,
-		KueueQueueWorkloads:      true,
-		PodFileUpload:            true,
-		PodFileEdit:              true,
+		ApplicationEvidence:          true,
+		DatadogAgentPresence:         true,
+		DatadogRightsizing:           true,
+		SealedSecretsController:      true,
+		TraefikRoutes:                true,
+		SealedSecretsCert:            true,
+		ResourceReadCoverage:         true,
+		SearchCoverage:               true,
+		SearchEventContent:           true,
+		YAMLReview:                   true,
+		YAMLSchemas:                  true,
+		WorkloadImages:               true,
+		DeploymentPause:              true,
+		SubstrateHealthMetrics:       true,
+		SubstrateWorkspace:           true,
+		KagentAttribution:            true,
+		KagentWorkspace:              true,
+		ResourceIssues:               true,
+		ResourceIssueCoverage:        true,
+		ResourceActiveChaos:          true,
+		IssueCorrelation:             true,
+		PodDebugAccess:               true,
+		PodEnvironment:               true,
+		PolicyResource:               true,
+		WorkloadHistory:              true,
+		WorkloadSource:               true,
+		RunningCodeHistory:           true,
+		CNPGWorkspace:                true,
+		CNPGProtectionSetup:          true,
+		CNPGPostureChecks:            true,
+		VeleroWorkspace:              true,
+		VeleroBackupNow:              true,
+		VeleroSchedulePause:          true,
+		VeleroRuns:                   true,
+		VeleroDeleteBackup:           true,
+		ResourceDeletePreconditions:  true,
+		WorkloadRestartPreconditions: true,
+		RolloutPromoteGate:           true,
+		ResourceActions:              true,
+		VeleroRunVolumes:             true,
+		VeleroRunArtifacts:           true,
+		ServiceEndpointSlices:        true,
+		TrafficRecords:               true,
+		GitOpsWriteEvidence:          true,
+		GitOpsActionCapabilities:     true,
+		OwnerAccessGrantReview:       true,
+		CloudClusterAccess:           true,
+		ArgoRollbackSync:             true,
+		ArgoSyncInheritance:          true,
+		ArgoEnableSelfHealOff:        true,
+		AgentSigninCheck:             true,
+		HelmSourceIdentity:           true,
+		HelmInventory:                true,
+		SecretLiveRead:               true,
+		SecretReveal:                 true,
+		ClusterScopedPlaceholder:     true,
+		KueuePendingPosition:         true,
+		RayClusterPods:               true,
+		ReplicaSetLogs:               true,
+		PodSidecarMarks:              true,
+		KueueQueueWorkloads:          true,
+		CapacityKueueAdmission:       true,
+		PodFileUpload:                true,
+		PodFileEdit:                  true,
+		Vulnerabilities:              true,
+		VulnerabilitiesExport:        true,
+		RuntimeAdvisoryChecks:        true,
+		RuntimeAdvisoryProgress:      true,
+		VulnerabilityIntel:           true,
+		CronJobTriggerJobName:        true,
+		WorkflowStop:                 true,
+		AgentSandboxWorkspace:        true,
+		WorkflowTemplateSubmit:       true,
+
+		OpenObserveCollectorPresence: true,
+		OpenObserveLocalSetup:        true,
+		ConstrainedImpersonation:     true,
+		ResourceDeleteAccess:         true,
+		NodeAllocatedResources:       true,
+		GPUTelemetry:                 true,
+		GPUWorkspace:                 true,
+		GPUAdvisory:                  true,
+		GPUAdvisoryFleet:             true,
 	}
 }
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
+	// Every check below reads one connection, so a switch mid-request can't
+	// combine one cluster's grants with another's visibility.
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	var caps *k8s.Capabilities
 	var err error
 
-	// When auth is enabled, check capabilities for the specific user
-	if user := auth.UserFromContext(r.Context()); user != nil {
+	// No RBAC checks until connected. Each one runs the exec credential plugin,
+	// so a page loaded while Radar is still connecting would queue a dozen
+	// extra plugin runs (and browser sign-in tabs) behind the connectivity
+	// check. The browser fetches capabilities again once connected.
+	connected := k8s.GetConnectionStatus().State == k8s.StateConnected
+	if !connected {
+		caps = &k8s.Capabilities{HelmWriteUnavailable: true}
+	} else if user := auth.UserFromContext(r.Context()); user != nil {
+		// When auth is enabled, check capabilities for the specific user
 		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user.Username, user.Groups)
 	} else {
 		caps, err = k8s.CheckCapabilities(r.Context())
@@ -1546,15 +1776,26 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.MCPReadOnly = s.mcpReadOnly()
 	caps.MCPExecTools = s.mcpHandler != nil && s.mcpExecTools
 	caps.MCPHTTPTools = s.mcpHandler != nil && s.mcpHTTPTools
-	caps.MCPHelmTools = s.mcpHandler != nil && !k8s.ForceDisableHelmWrite
+	caps.MCPHelmTools = s.mcpHandler != nil && k8s.HelmWriteAvailable(s.authConfig.Enabled())
 	caps.MCPApplicationEvidence = s.mcpApplicationEvidenceAvailable(r)
 	caps.Deployment = k8s.DeploymentInfo{Mode: deploymentMode()}
+	if cloudMode() && !pkgauth.UserTokenMode() && cloud.OwnerAccessConfigured() {
+		approved := cloud.OwnerAccess()
+		caps.OwnerAccess = &approved
+		caps.OwnerAccessSetup = readOwnerAccessSetup()
+	}
 	caps.CloudConnect = s.cloudConnectCapability()
+	caps.GPUAdvisory = true
 	caps.Features = advertisedFeatures()
+	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
+		ContractVersion: pkgactions.ContractVersion,
+		Actions:         s.resourceActionEngine().ActionIDs(),
+	}
 	// handlePodFileUpload and handlePodFileEdit refuse in Radar Cloud; hide
 	// the controls to match.
 	caps.Features.PodFileUpload = !cloudMode()
 	caps.Features.PodFileEdit = !cloudMode()
+	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
 	status, _ := s.localTerminalUnavailable(r)
@@ -1565,12 +1806,13 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		caps.Username = user.Username
+		caps.Impersonation = k8s.ImpersonationCapabilityFor(conn, user)
 	}
 
 	// Namespace-scoped re-check for controls whose permission can differ by
 	// namespace. This keeps action visibility aligned with the namespace the
 	// user is viewing rather than only the kubeconfig default namespace.
-	if ns := r.URL.Query().Get("namespace"); ns != "" {
+	if ns := r.URL.Query().Get("namespace"); ns != "" && connected {
 		var nsCaps *k8s.NamespaceCapabilities
 		if user := auth.UserFromContext(r.Context()); user != nil {
 			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, ns)
@@ -1581,6 +1823,12 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[capabilities] namespace-scoped check for %q failed: %v", ns, err)
 		} else if nsCaps != nil {
 			mergeNamespaceCapabilities(caps, nsCaps)
+			if caps.PodDebug {
+				caps.PodDebugImage = s.resolveDebugImage("")
+			}
+			if nsCaps.Errors != (k8s.NamespaceCapabilityErrors{}) {
+				caps.ChecksIncomplete = true
+			}
 		}
 	}
 
@@ -1591,7 +1839,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	// regardless of RBAC. Force it off after the namespace merge so a clean
 	// per-namespace RBAC grant can't re-enable a capability the runtime can't
 	// honor. Mirrors LocalTerminal's runtime-mode gate.
-	if k8s.IsInCluster() {
+	if k8s.RunsAsServer() {
 		caps.PortForward = false
 	}
 
@@ -1608,33 +1856,30 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	// caps.Resources (resources field omitted from JSON) is the documented
 	// "no probe data yet" signal; the frontend has separate connection
 	// state to distinguish loading from RBAC restrictions.
-	if result := k8s.GetCachedPermissionResult(); result != nil {
-		caps.Resources = result.Perms
-		caps.Visibility = k8s.BuildVisibilitySummary(result, r.URL.Query().Get("namespace"))
-	} else if k8s.GetResourceCache() != nil {
-		result, isCurrent := k8s.CheckResourcePermissions(r.Context())
-		// Prefer what the cache holds; fall back to the probe's own result only
-		// when it describes the cluster still in effect. A probe superseded by a
-		// context switch describes the cluster it probed, not the one being
-		// rendered, and rendering it would report the previous cluster's
-		// permissions - leaving resources unset is the "no probe data yet"
-		// signal documented above.
-		if cached := k8s.GetCachedPermissionResult(); cached != nil {
-			result, isCurrent = cached, true
-		}
-		if result != nil && isCurrent {
-			caps.Resources = result.Perms
-			caps.Visibility = k8s.BuildVisibilitySummary(result, r.URL.Query().Get("namespace"))
+	result := conn.CachedPermissionResult()
+	if result == nil && conn.ResourceCache() != nil {
+		// A probe superseded by a switch or rescope describes what it probed,
+		// not what is being rendered: leave resources unset instead.
+		if probed, current := conn.CheckResourcePermissions(r.Context()); current {
+			result = conn.CachedPermissionResult()
+			// Only the no-client response is intentionally served without caching.
+			if result == nil && (conn.Client() == nil || conn.Dynamic() == nil) {
+				result = probed
+			}
 		}
 	}
+	if result != nil {
+		caps.Resources = result.Perms
+		caps.Visibility = k8s.BuildVisibilitySummary(result, r.URL.Query().Get("namespace"))
+	}
 
-	caps.Karpenter = s.karpenterCapability(r)
+	caps.Karpenter = s.karpenterCapability(r, conn)
 
 	// Report the PolicyReport index state so the frontend can say WHY a policy
 	// view is empty. Omitted when Kyverno isn't installed at all — there is
 	// nothing for the operator to act on, and a "not installed" note on every
 	// non-Kyverno cluster would be noise.
-	if prStatus := k8s.GetPolicyReportStatus(); prStatus.Status != k8s.KyvernoStatusNotInstalled {
+	if prStatus := conn.PolicyReportStatus(); prStatus.Status != k8s.KyvernoStatusNotInstalled {
 		caps.PolicyReports = &prStatus
 	}
 
@@ -1642,14 +1887,14 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 func mergeNamespaceCapabilities(caps *k8s.Capabilities, nsCaps *k8s.NamespaceCapabilities) {
+	caps.PodExecUID = nsCaps.Exec && !nsCaps.Errors.Exec
+	caps.PodDebug = !cloudMode() && nsCaps.Exec && nsCaps.PodDebug
 	caps.Exec = mergeNamespaceCapability(caps.Exec, nsCaps.Exec, nsCaps.Errors.Exec)
 	caps.Logs = mergeNamespaceCapability(caps.Logs, nsCaps.Logs, nsCaps.Errors.Logs)
 	caps.PortForward = mergeNamespaceCapability(caps.PortForward, nsCaps.PortForward, nsCaps.Errors.PortForward)
 	caps.HelmWrite = mergeNamespaceCapability(caps.HelmWrite, nsCaps.HelmWrite, nsCaps.Errors.HelmWrite)
-	caps.WorkloadWrites.Deployments = mergeNamespaceCapability(caps.WorkloadWrites.Deployments, nsCaps.WorkloadWrites.Deployments, nsCaps.Errors.WorkloadWrites.Deployments)
-	caps.WorkloadWrites.DaemonSets = mergeNamespaceCapability(caps.WorkloadWrites.DaemonSets, nsCaps.WorkloadWrites.DaemonSets, nsCaps.Errors.WorkloadWrites.DaemonSets)
-	caps.WorkloadWrites.StatefulSets = mergeNamespaceCapability(caps.WorkloadWrites.StatefulSets, nsCaps.WorkloadWrites.StatefulSets, nsCaps.Errors.WorkloadWrites.StatefulSets)
-	caps.WorkloadWrites.Rollouts = mergeNamespaceCapability(caps.WorkloadWrites.Rollouts, nsCaps.WorkloadWrites.Rollouts, nsCaps.Errors.WorkloadWrites.Rollouts)
+	k8s.MergeWorkloadWrites(&caps.WorkloadWrites, nsCaps.WorkloadWrites, nsCaps.Errors.WorkloadWrites, mergeNamespaceCapability)
+	k8s.MergeCapabilityReasons(caps, nsCaps)
 }
 
 func mergeNamespaceCapability(global, namespaced, checkErrored bool) bool {
@@ -1686,7 +1931,7 @@ func (s *Server) parseNamespacesForUser(r *http.Request) []string {
 func (s *Server) parseNamespacesForUserWithStatus(r *http.Request) ([]string, bool) {
 	namespaces := parseNamespaces(r.URL.Query())
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		if target == "" {
 			return []string{}, false
 		}
@@ -1702,7 +1947,7 @@ func (s *Server) parseNamespacesForUserWithStatus(r *http.Request) ([]string, bo
 }
 
 // resolveHelmNamespaces decides which namespaces a Helm list (releases, upgrade
-// checks, dashboard summary) should query for this request. Helm releases are
+// checks, the inventory) should query for this request. Helm releases are
 // always namespaced (stored as Secrets/ConfigMaps in a namespace), so unlike
 // cluster-scoped kinds it is always safe to narrow an "all namespaces" request
 // to the identity's accessible namespaces — which is what lets a
@@ -1742,7 +1987,7 @@ func (s *Server) resolveHelmStorageScope(r *http.Request) ([]string, bool, bool,
 		// explicit filter to the pinned namespace (empty when it's out of scope)
 		// instead of reading releases the cache doesn't cover.
 		if k8s.ForceNamespaceScope {
-			if target := k8s.GetNamespaceScopeTarget(); target != "" && slices.Contains(explicit, target) {
+			if target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget(); target != "" && slices.Contains(explicit, target) {
 				return []string{target}, true, true, nil
 			}
 			return []string{}, true, true, nil
@@ -1761,15 +2006,6 @@ func (s *Server) resolveHelmStorageScope(r *http.Request) ([]string, bool, bool,
 // it from request query state.
 func (s *Server) resolveHelmNamespacesForScope(r *http.Request, namespaces []string) ([]string, bool) {
 	return upgrade.ResolveHelmNamespaces(r.Context(), httpUpgradeAuthorizer{s: s, r: r}, namespaces)
-}
-
-// allNamespaceNames returns every namespace name from the shared cache lister,
-// or nil when the namespace informer isn't available. Used as the candidate
-// pool for per-user secrets-SAR filtering — the SAR is the authorization gate,
-// so the (cluster-wide) pool only needs to be a superset of what the user can
-// read.
-func allNamespaceNames() []string {
-	return namespaceNamesInCache(k8s.GetResourceCache())
 }
 
 func namespaceNamesInCache(cache *k8s.ResourceCache) []string {
@@ -1858,7 +2094,7 @@ func (s *Server) canReadDecision(r *http.Request, group, resource, namespace, ve
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
-	if s.permCache.Get(user.Username, user.Groups) == nil {
+	if k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		// Trigger namespace discovery so SAR cache has a parent UserPermissions
 		// entry. parseNamespacesForUser is the canonical path that populates
 		// this; if it hasn't run yet, canReadUser falls through to a fresh SAR.
@@ -1887,37 +2123,35 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
-	perms := s.permCache.Get(user.Username, user.Groups)
-	if perms != nil {
-		if v, ok := perms.CanI(verb, group, resource, namespace); ok {
-			return v, true
-		}
-	}
-	allowed, authoritative := s.canReadUserSAR(ctx, user, group, resource, namespace, verb)
-	// Cache only a real apiserver verdict. A transient failure (no client, SAR
-	// error, timeout) fails closed for this call but must NOT be memoized, or a
-	// momentary blip would deny the tuple for the whole cache TTL.
-	if authoritative && perms != nil {
-		perms.SetCanI(verb, group, resource, namespace, allowed)
-	}
-	return allowed, authoritative
+	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
+	// Keyed by connection generation, not context name: a reconnect under the
+	// same name can reach a different cluster, and the review must run on the
+	// client its key names.
+	conn := k8s.BoundOrCurrent(ctx)
+	client, generation := conn.Client(), conn.ClientGeneration()
+	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
+	allowed, authoritative := s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
+		// A SubjectAccessReview is a POST, which the client's request deadlines
+		// leave unbounded.
+		ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
+		defer cancel()
+		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
+	})
+	return ceilingGatedDecision(ctx, user, group, resource, "", namespace, verb, allowed, authoritative)
 }
 
-// canReadUserSAR runs a single fresh SubjectAccessReview for (group, resource,
-// namespace, verb) against the current apiserver, bypassing the shared
-// permission cache entirely. It returns (allowed, authoritative): authoritative
-// is false when the apiserver couldn't be consulted (no client, SAR error,
-// timeout), in which case allowed is a fail-closed false that callers must not
-// cache — the next call retries.
-//
-// canReadUser wraps this behind the shared cache. The SSE change authorizer
-// calls it directly instead: reusing the shared cache there would let a decision
-// already up to the cache TTL old be re-cached under the SSE memo's own TTL,
-// stacking staleness — and the shared entry's context stamping wouldn't help,
-// because the SSE memo, not the shared cache, is what a long-lived stream reads.
-// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone.
+// canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's
+// client so the SSE memo's TTL does not stack with the shared permission cache's
+// TTL. If nothing is serving or the review fails, it returns a non-authoritative denial.
 func (s *Server) canReadUserSAR(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
-	client := k8s.GetClient()
+	adm, ok := k8s.ServingAdmission()
+	if !ok {
+		return false, false
+	}
+	return canReadUserSARWith(ctx, adm.Connection().Client(), user, group, resource, namespace, verb)
+}
+
+func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
 	if client == nil {
 		// Fail-closed: no apiserver to ask, refuse rather than quietly
 		// serving from the cache.
@@ -1982,7 +2216,7 @@ func (s *Server) partitionNamespacesByCanRead(r *http.Request, group, resource, 
 // are filtered by their exact API group and resource below.
 func (s *Server) deniedClusterScopedTopoKinds(r *http.Request) map[topology.NodeKind]bool {
 	deny := make(map[topology.NodeKind]bool)
-	disc := k8s.GetResourceDiscovery()
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	for _, ck := range topology.ClusterScopedKinds {
 		if ck.Kind == topology.KindNodeClass {
 			continue
@@ -2108,7 +2342,8 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		opts.IncludeReplicaSets = true
 	}
 
-	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	conn := k8s.BoundOrCurrent(r.Context())
+	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
@@ -2138,7 +2373,7 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -2148,8 +2383,12 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	// permCache.Get back after a transient discovery failure conflates
 	// "cluster-admin sentinel" with "cache miss" and would silently leak the
 	// full namespace list to a restricted user during apiserver flakes.
-	allowedNames := s.parseNamespacesForUser(r)
+	allowedNames, discoveryFailed := s.parseNamespacesForUserWithStatus(r)
 	if allowedNames != nil && len(allowedNames) == 0 {
+		if discoveryFailed {
+			s.writeCollectionFailure(w, "namespaces", permissionFailure(false, ""))
+			return
+		}
 		s.writeJSON(w, []map[string]any{})
 		return
 	}
@@ -2167,7 +2406,12 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 		// GetAccessibleNamespaces (SA-listed). Apply the same per-user
 		// filter so restricted users don't see SA-visible names they
 		// have no access to.
-		accessible, _ := k8s.GetAccessibleNamespaces(r.Context())
+		accessible, source := k8s.GetAccessibleNamespacesWithSource(r.Context())
+		if source == k8s.NamespaceListFailed {
+			// The seeds alone would read as the whole list.
+			s.writeCollectionFailure(w, "namespaces", readFailuref(readreason.ReadError, "Radar couldn't list namespaces; retry shortly"))
+			return
+		}
 		result := make([]map[string]any, 0, len(accessible))
 		for _, name := range accessible {
 			if allowedSet != nil && !allowedSet[name] {
@@ -2234,11 +2478,21 @@ func filterDynamicObservationNamespaces(observation k8score.DynamicResourceObser
 	return observation
 }
 
+func (s *Server) writeIfDiscoveryPending(w http.ResponseWriter, r *http.Request) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if !conn.ResourceCache().CustomResourcesPendingWith(conn.DynamicResourceCache()) {
+		return false
+	}
+	s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Kubernetes API discovery is still running")
+	return true
+}
+
 func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource discovery not available")
 		return
@@ -2249,9 +2503,16 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Every cluster serves built-in kinds, so an empty catalog after a failed
+	// refresh means discovery hasn't answered yet, not that nothing exists.
+	if len(resources) == 0 && discovery.LastRefreshFailed() {
+		discovery.RetryFailedRefresh()
+		s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Kubernetes API discovery hasn't answered yet")
+		return
+	}
 
 	result := make([]apiResourceResponse, 0, len(resources))
-	dynamicCache := k8s.GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	// IsCRD is a discovery/category heuristic (also true for aggregated APIs).
 	// Definition links require an observed CRD, read under the existing list
 	// permission. Use only watched inventory: discovery never starts per-kind
@@ -2294,7 +2555,7 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 		}
 		result = append(result, response)
 	}
-	if discovery != k8s.GetResourceDiscovery() {
+	if !k8s.StillBound(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource discovery changed, please retry shortly")
 		return
 	}
@@ -2303,10 +2564,11 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnectedOrSyncing(w) {
+	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	group := r.URL.Query().Get("group") // API group for CRD disambiguation
 	// include follows /api/search's body-verbosity vocabulary: "summary" =
@@ -2330,10 +2592,10 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// DiscoverNamespaces if needed). canRead below relies on it.
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
 
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
-	if readCache() != started {
+	if readCache(conn) != started {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -2352,7 +2614,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -2387,8 +2649,16 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
 		return
 	}
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecretList(w, r, conn, cache, includeSummary, target, namespaces, limit)
+		return
+	}
 	plan, err := typedReadCoverage(cache, key, namespaces, clusterScoped, target.explicit)
-	if len(plan.collected) > 0 {
+	// Under rbac.secretAccess: manual an admin chose where Radar collects
+	// Secrets, so the rest is a gap the answer names, not a narrowing.
+	if gap, ok := manualSecretCollectionGap(cache, key, namespaces, plan); ok && err == nil {
+		plan.gaps = append(plan.gaps, gap)
+	} else if len(plan.collected) > 0 {
 		target = target.narrowedByCollection(plan.collected, plan.uncovered)
 	}
 	if err != nil {
@@ -2401,26 +2671,26 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// namespaces whose own informers have synced; its lister is withheld
 	// until it has loaded everywhere.
 	var partialRows []any
-	count := 0
 	if plan.wholeKindReady {
-		count = typedListCount(cache, key, namespaces)
+		if !s.checkResourceListSize(w, typedListCount(cache, key, namespaces), limit, target, plan.gaps) {
+			return
+		}
 	} else {
 		objs, ok := cache.ReadableObjects(key, namespaces)
 		if !ok {
 			s.writeReadFailure(w, kind, readFailuref(readreason.KindSyncPending, "%s are still loading, please retry shortly", key), &target)
 			return
 		}
+		if !s.checkResourceListSize(w, len(objs), limit, target, plan.gaps) {
+			return
+		}
 		partialRows = make([]any, 0, len(objs))
 		for _, obj := range objs {
 			if secret, ok := obj.(*corev1.Secret); ok {
-				obj = k8score.WithoutHelmReleaseValues(secret)
+				obj = withoutSecretValues(secret)
 			}
 			partialRows = append(partialRows, obj)
 		}
-		count = len(partialRows)
-	}
-	if !s.checkResourceListSize(w, count, limit, target, plan.gaps) {
-		return
 	}
 	var result any
 
@@ -2558,11 +2828,11 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		result, err = listPerNs(
 			func() (any, error) {
 				items, err := lister.List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 			func(ns string) (any, error) {
 				items, err := lister.Secrets(ns).List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 		)
 	case "events":
@@ -2755,7 +3025,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		result = summarizeTypedList(kind, result)
 		result = applySummaryStrip(result)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -2848,20 +3118,20 @@ func informerKeyForKind(kind string) string {
 // through with ok=true so the handlers' existing dynamic/forbidden semantics
 // apply unchanged; the dynamic path keeps the connected gate (the dynamic
 // cache exists only after full initialization).
-func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k8s.ResourceCache, bool) {
+func (s *Server) gateResourceRead(w http.ResponseWriter, conn *k8s.Connection, kind, group string) (*k8s.ResourceCache, bool) {
 	key := informerKeyForKind(kind)
 	if key == "" || (group != "" && !k8s.TypedKindOwnsGroup(kind, group)) {
 		if !s.requireConnected(w) {
 			return nil, false
 		}
-		cache := k8s.GetResourceCache()
+		cache := conn.ResourceCache()
 		if cache == nil {
 			s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 			return nil, false
 		}
 		return cache, true
 	}
-	cache, readiness := k8s.ReadableCacheForKind(key)
+	cache, readiness := conn.ReadableCacheForKind(key)
 	if cache == nil {
 		s.writeNotConnected(w)
 		return nil, false
@@ -2872,7 +3142,7 @@ func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k
 		// existing forbidden semantics need the fully-initialized stack —
 		// mid-sync there is no dynamic cache to fall through to, so answer
 		// "still loading" rather than 500 off a half-built path.
-		if k8s.GetResourceCache() == nil {
+		if conn.ResourceCache() == nil {
 			s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending),
 				fmt.Sprintf("%s are still loading, please retry shortly", key))
 			return nil, false
@@ -2887,7 +3157,7 @@ func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k
 // requireConnected: during initial sync the mid-sync cache handle stands in
 // for connectedness, and per-kind readiness (gateResourceRead) does the real
 // gating. Fully disconnected states keep the exact 503 they had before.
-func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter) bool {
+func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Request) bool {
 	if k8s.IsConnected() {
 		return true
 	}
@@ -2897,18 +3167,12 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter) bool {
 	// initializing. A disconnected cluster keeps its 503 even though a stale
 	// handle may still exist.
 	if k8s.GetConnectionStatus().State == k8s.StateConnecting {
-		if promoted, syncing := k8s.SnapshotCaches(); promoted != nil || syncing != nil {
+		if promoted, syncing := k8s.BoundOrCurrent(r.Context()).SnapshotCaches(); promoted != nil || syncing != nil {
 			return true
 		}
 	}
 	s.writeNotConnected(w)
 	return false
-}
-
-// setTypeMeta sets the APIVersion and Kind fields on typed resources.
-// Delegates to k8s.SetTypeMeta.
-func setTypeMeta(resource any) {
-	k8s.SetTypeMeta(resource)
 }
 
 func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
@@ -2920,10 +3184,11 @@ func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnectedOrSyncing(w) {
+	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
@@ -2943,19 +3208,32 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// "namespaces" is cluster-scoped at the K8s API but exposed as a per-user
 	// filtered list — gate the GET via the user's namespace access for the
 	// requested name, not via cluster-scoped SAR.
+	objectOnly := false
 	if failure := s.preflightResourceGetFrom(r, started, kind, namespace, name, group); failure != nil {
-		s.writeReadFailure(w, kind, failure, nil)
-		return
+		// The Velero lists can be visible without general namespace access.
+		// An exact get grants the object on the row, but no related evidence.
+		if failure.code == readreason.UserNamespaceNotVisible && group == veleroGroup &&
+			slices.Contains([]string{"backups", "restores", "schedules", "backupstoragelocations"}, kind) && outsideNamespacePin(conn, namespace) == nil {
+			allowed, checked := s.canReadDecision(r, group, kind, namespace, "get")
+			objectOnly = allowed && checked
+			if !checked {
+				failure = permissionFailure(false, "")
+			}
+		}
+		if !objectOnly {
+			s.writeReadFailure(w, kind, failure, nil)
+			return
+		}
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
-		if readCache() != started {
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
+		if readCache(conn) != started {
 			failure = readFailuref(readreason.ConnectionChanged, "%s", errReadHandlesChanged)
 		}
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -2968,20 +3246,23 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Radar-Resource-Read", "true")
 	}
 
+	if liveSecretRead(r, kind, group) {
+		s.writeLiveSecret(w, r, conn, cache, namespace, name)
+		return
+	}
+
 	// A found object proves existence before its store can prove a miss.
 	var readable any
 	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
 			target = nil
 		}
 		if obj, found := cache.CachedObject(key, namespace, name); found {
-			readable = obj
-			if secret, ok := obj.(*corev1.Secret); ok {
-				if readable, ok = s.servedSecret(w, r, secret); !ok {
-					return
-				}
+			var ok bool
+			if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+				return
 			}
 		} else {
 			plan, err := typedReadCoverage(cache, key, target, clusterScoped, true)
@@ -2999,11 +3280,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 					s.writeErrorCode(w, http.StatusNotFound, string(readreason.ObjectNotFound), fmt.Sprintf("%s %q not found", key, name))
 					return
 				}
-				readable = obj
-				if secret, ok := obj.(*corev1.Secret); ok {
-					if readable, ok = s.servedSecret(w, r, secret); !ok {
-						return
-					}
+				if readable, ok = s.servedCachedObject(w, r, obj); !ok {
+					return
 				}
 			}
 		}
@@ -3033,7 +3311,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// its own group must still take the typed path below. Without this guard,
 	// deployments?group=apps fell through to the dynamic cache and 400'd with
 	// "unknown resource kind: deployments (group: apps)". Cluster-scoped gating
-	// is already done at the top of this handler via k8s.ClassifyKindScope.
+	// is already done at the top of this handler via conn.Discovery().ClassifyKindScope.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
 		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
@@ -3049,23 +3327,23 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		setTypeMeta(resource)
+		resource = k8s.WithTypeMeta(resource)
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
 		// Service vs core Service).
-		relationships := s.relationshipsFor(r, kind, namespace, name, resource)
-		if readCache() != cache {
+		read := topology.ResourceWithRelationships{Resource: resource}
+		if !objectOnly {
+			read.Relationships = s.relationshipsFor(r, resource)
+			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+			read.HPADiagnosis = hpaDiagnosisFor(resource)
+		}
+		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
 
-		s.writeJSON(w, topology.ResourceWithRelationships{
-			RelatedFindings: issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
-			Resource:        resource,
-			Relationships:   relationships,
-			HPADiagnosis:    hpaDiagnosisFor(resource),
-		})
+		s.writeJSON(w, s.resourceReadResponseFor(r, read))
 		return
 	}
 
@@ -3112,7 +3390,15 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			forbiddenGet("replicasets")
 			return
 		}
-		resource, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		var cached *appsv1.ReplicaSet
+		cached, err = cache.ReplicaSets().ReplicaSets(namespace).Get(name)
+		if err == nil {
+			served, ok := s.servedHistoricalReplicaSet(w, r, cached)
+			if !ok {
+				return
+			}
+			resource = served
+		}
 	case "ingresses", "ingress":
 		if cache.Ingresses() == nil {
 			forbiddenGet("ingresses")
@@ -3290,41 +3576,40 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set APIVersion and Kind for typed resources (informers don't populate these)
-	setTypeMeta(resource)
+	resource = k8s.WithTypeMeta(resource)
 
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
 	response := topology.ResourceWithRelationships{
-		RelatedFindings: issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
-		Relationships:   s.relationshipsFor(r, kind, namespace, name, resource),
+		Relationships:   s.relationshipsFor(r, resource),
 		HPADiagnosis:    hpaDiagnosisFor(resource),
 	}
 
-	// Enrich TLS secrets with parsed certificate info
-	if secret, ok := resource.(*corev1.Secret); ok && secret.Type == corev1.SecretTypeTLS {
-		if certPEM, exists := secret.Data["tls.crt"]; exists && len(certPEM) > 0 {
-			certs := topology.ParsePEMCertificates(certPEM)
-			if len(certs) > 0 {
-				response.CertificateInfo = &SecretCertificateInfo{Certificates: certs}
-			}
-		}
+	if secret, ok := resource.(*corev1.Secret); ok {
+		response.CertificateInfo = topology.ParseSecretCertificates(secret)
+		response.Resource = withoutSecretValues(secret)
 	}
 
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, response)
+	s.writeJSON(w, s.resourceReadResponseFor(r, response))
 }
 
-// servedSecret returns a cached Secret as it may be served. The cache holds
-// digests in place of a Helm release Secret's values, so that one is read
-// live; false means the answer was already written.
+// servedSecret returns a cached Secret as it may be served: without values
+// where the ceiling withholds them, otherwise as cached. The cache holds
+// digests in place of Helm release values and large TLS private keys, so those
+// are read live. False means the answer was already written.
 func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *corev1.Secret) (any, bool) {
+	if s.secretValuesWithheldFor(r, cached.Namespace) != nil {
+		return withoutSecretValues(cached), true
+	}
 	// A HEAD lookup only asks whether the Secret exists, so it never needs
 	// the values the cache replaces with digests.
-	if !k8score.IsHelmReleaseSecret(cached) || r.Method == http.MethodHead {
+	if !k8score.HasDigestedSecretValues(cached) || r.Method == http.MethodHead {
 		return cached, true
 	}
 	live, status, err := s.getLiveSecret(r, cached.Namespace, cached.Name)
@@ -3340,6 +3625,64 @@ func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *co
 		return nil, false
 	}
 	return live, true
+}
+
+// servedCachedObject resolves any typed cached object whose informer transform
+// omits fields (digested Secrets, historical ReplicaSets) via a live API read.
+// Returns false when an error response has already been written.
+func (s *Server) servedCachedObject(w http.ResponseWriter, r *http.Request, obj any) (any, bool) {
+	switch typed := obj.(type) {
+	case *corev1.Secret:
+		return s.servedSecret(w, r, typed)
+	case *appsv1.ReplicaSet:
+		return s.servedHistoricalReplicaSet(w, r, typed)
+	default:
+		return obj, true
+	}
+}
+
+// servedHistoricalReplicaSet returns a cached ReplicaSet as it may be served.
+// Scaled-to-zero Deployment-owned ReplicaSets have their pod template trimmed
+// in the informer cache, so single-object reads fetch them live; false means
+// the error response was already written.
+func (s *Server) servedHistoricalReplicaSet(w http.ResponseWriter, r *http.Request, cached *appsv1.ReplicaSet) (any, bool) {
+	if !k8score.IsHistoricalReplicaSet(cached) || r.Method == http.MethodHead {
+		return cached, true
+	}
+	live, status, err := s.getLiveReplicaSet(r, cached.Namespace, cached.Name)
+	if err != nil {
+		s.writeError(w, status, err.Error())
+		return nil, false
+	}
+	if live.UID != cached.UID {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, "cluster_connecting",
+			fmt.Sprintf("ReplicaSet %s/%s changed while it was being read, please retry", cached.Namespace, cached.Name))
+		return nil, false
+	}
+	return live, true
+}
+
+// getLiveReplicaSet reads one ReplicaSet from the API server as the caller. It
+// returns the HTTP status to answer with when the read fails.
+func (s *Server) getLiveReplicaSet(r *http.Request, namespace, name string) (*appsv1.ReplicaSet, int, error) {
+	client := s.getClientForRequest(r)
+	if client == nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("cluster client not available")
+	}
+	rs, err := client.AppsV1().ReplicaSets(namespace).Get(r.Context(), name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		rs.ManagedFields = nil
+		delete(rs.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		return rs, http.StatusOK, nil
+	case apierrors.IsNotFound(err):
+		return nil, http.StatusNotFound, err
+	case apierrors.IsForbidden(err):
+		return nil, http.StatusForbidden, err
+	default:
+		log.Printf("[resources] Failed to read ReplicaSet %s/%s: %v", namespace, name, err)
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to read ReplicaSet %s/%s: %w", namespace, name, err)
+	}
 }
 
 // getLiveSecret reads one Secret from the API server as the caller. It
@@ -3376,7 +3719,8 @@ func (s *Server) handlePodMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetPodMetrics(r.Context(), namespace, name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetPodMetrics(r.Context(), namespace, name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Pod metrics not found (metrics-server may not be installed)")
@@ -3397,7 +3741,8 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetNodeMetrics(r.Context(), name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetNodeMetrics(r.Context(), name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Node metrics not found (metrics-server may not be installed)")
@@ -3504,14 +3849,15 @@ func metricsHistoryCollectionError(ctx context.Context, source, errMsg string, i
 }
 
 func metricsUnavailableDiagnosis(ctx context.Context, includeAPIServiceConditionMessage bool) string {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return ""
 	}
 
-	contextName := k8s.GetContextName()
+	contextName := conn.ContextName()
 	metricsVersion := ""
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+	if discovery := conn.Discovery(); discovery != nil {
 		if gvr, ok := discovery.GetGVRWithGroup("nodes", k8score.MetricsAPIGroup); ok {
 			metricsVersion = gvr.Version
 		}
@@ -3618,7 +3964,8 @@ func (s *Server) handlePodMetricsHistory(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return
@@ -3659,7 +4006,8 @@ func (s *Server) handleNodeMetricsHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return
@@ -3694,10 +4042,11 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Build metrics lookup (may be empty if metrics-server is unavailable)
 	metricsMap := make(map[string]*k8s.TopPodMetrics)
 	var containerUsage map[string]map[string]k8s.ContainerResourceMetrics
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		raw := store.GetAllPodMetricsLatest()
 		for i := range raw {
 			metricsMap[raw[i].Namespace+"/"+raw[i].Name] = &raw[i]
@@ -3706,7 +4055,7 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get pod lister from cache to enrich with requests/limits
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		// No cache — return metrics-only data
 		result := make([]k8s.TopPodMetrics, 0, len(metricsMap))
@@ -3786,9 +4135,10 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Build metrics lookup (may be empty if metrics-server is unavailable)
 	metricsMap := make(map[string]*k8s.TopNodeMetrics)
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		raw := store.GetAllNodeMetricsLatest()
 		for i := range raw {
 			metricsMap[raw[i].Name] = &raw[i]
@@ -3796,7 +4146,7 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count running pods per node
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	podCounts := make(map[string]int)
 	if cache != nil {
 		if podLister := cache.Pods(); podLister != nil {
@@ -3875,6 +4225,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		Limit:     parseLimit(q.Get("limit")),
 	})
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	if opts.Kind == k8s.TopMetricsKindNodes {
 		if !s.canRead(r, "", "nodes", "", "list") {
 			s.writeJSON(w, k8s.TopMetricsResponse{
@@ -3884,7 +4235,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 
@@ -3899,7 +4250,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if readscope.NoNamespaceAccess(namespaces) {
@@ -3907,12 +4258,12 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if namespaces == nil {
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	s.writeError(w, http.StatusBadRequest, "namespace is required when access is limited to multiple namespaces")
@@ -3934,9 +4285,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	limit, err := parseResourceListLimit(r, false)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	namespaces := s.parseNamespacesForUser(r)
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -3948,13 +4304,23 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var events any
-	var err error
-
 	if readscope.NoNamespaceAccess(namespaces) {
 		s.writeJSON(w, []any{})
 		return
-	} else if len(namespaces) == 1 {
+	}
+
+	if count := k8score.ListCountNamespaced(eventsLister, namespaces); count > limit {
+		s.writeReadFailure(w, "", &resourceReadFailure{
+			code:    readreason.ListTooLarge,
+			message: "Too many resources to load; select fewer namespaces",
+			count:   count,
+			limit:   limit,
+		}, nil)
+		return
+	}
+
+	var events any
+	if len(namespaces) == 1 {
 		events, err = eventsLister.Events(namespaces[0]).List(labels.Everything())
 	} else if len(namespaces) > 1 {
 		var merged []any
@@ -4055,7 +4421,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		FilterPreset:     filterPreset,
 		// The persistent store retains events from previously-connected
 		// clusters; the timeline view answers for the current one only.
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(k8s.BoundOrCurrent(r.Context()).ContextName()),
 	}
 	if r.URL.Query().Has("group") {
 		group := r.URL.Query().Get("group")
@@ -4203,8 +4569,9 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 	}
 	resolved := make([]resolution, len(events))
 	distinct := make(map[key]struct{})
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	for i, e := range events {
-		g, res, clusterScoped, ok := k8s.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
+		g, res, clusterScoped, ok := disc.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
 		// Cluster-scoped kinds authorize at namespace "": the event row may carry
 		// a namespace (a K8s Event about a Node stores the Event's own namespace),
 		// and a namespaced SAR is strictly broader than the cluster-scoped read.
@@ -4220,7 +4587,7 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 
 	// Prime the parent UserPermissions entry once so the parallel canReadUser
 	// calls below share its SAR memo instead of racing to populate it.
-	if s.permCache.Get(user.Username, user.Groups) == nil {
+	if k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 
@@ -4255,7 +4622,96 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 			filtered = append(filtered, e)
 		}
 	}
-	return filtered
+	return s.dropUnreadableRunningCode(ctx, filtered)
+}
+
+// dropUnreadableRunningCode drops RunningCodeChanged rows from namespaces where
+// the ctx user can't get Pods. Those rows hold what Pods run (digests, and
+// commits Radar read with its own or the Pods' registry credentials), the
+// same facts /source gates on get pods; reading the workload isn't enough.
+// Rebuilt rows also derive images and times from ReplicaSets, so they require
+// get apps/replicasets as well. Checks cluster-wide (namespace "") first so
+// cluster readers short-circuit without per-namespace SARs, and fans out
+// remaining per-namespace checks with bounded concurrency. Auth off → unchanged.
+func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		return events
+	}
+	hasRunningCode := false
+	podNamespaces := make(map[string]struct{})
+	rsNamespaces := make(map[string]struct{})
+	for _, e := range events {
+		if e.Reason != timeline.ReasonRunningCodeChanged {
+			continue
+		}
+		hasRunningCode = true
+		if e.Namespace == "" {
+			continue
+		}
+		podNamespaces[e.Namespace] = struct{}{}
+		if k8s.RunningCodeReconstructed(e) {
+			rsNamespaces[e.Namespace] = struct{}{}
+		}
+	}
+	if !hasRunningCode {
+		return events
+	}
+
+	checkNamespaces := func(group, resource string, namespaces map[string]struct{}) (clusterWide bool, perNS map[string]bool) {
+		if len(namespaces) == 0 {
+			return false, nil
+		}
+		if s.canReadUser(ctx, user, group, resource, "", "get") {
+			return true, nil
+		}
+		perNS = make(map[string]bool, len(namespaces))
+		var mu sync.Mutex
+		const maxConcurrent = 16
+		sem := make(chan struct{}, maxConcurrent)
+		var wg sync.WaitGroup
+		for ns := range namespaces {
+			wg.Add(1)
+			go func(ns string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ok := s.canReadUser(ctx, user, group, resource, ns, "get")
+				mu.Lock()
+				perNS[ns] = ok
+				mu.Unlock()
+			}(ns)
+		}
+		wg.Wait()
+		return false, perNS
+	}
+
+	clusterPods, canGetPods := checkNamespaces("", "pods", podNamespaces)
+	if !clusterPods && len(rsNamespaces) > 0 {
+		for ns := range rsNamespaces {
+			if !canGetPods[ns] {
+				delete(rsNamespaces, ns)
+			}
+		}
+	}
+	clusterRS, canGetReplicaSets := checkNamespaces("apps", "replicasets", rsNamespaces)
+
+	out := events[:0]
+	for _, e := range events {
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			if e.Namespace == "" {
+				continue
+			}
+			if !clusterPods && !canGetPods[e.Namespace] {
+				continue
+			}
+			if k8s.RunningCodeReconstructed(e) && !clusterRS && !canGetReplicaSets[e.Namespace] {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // changeAuthorizerForCtx returns a per-kind authorizer bound to the ctx user, for
@@ -4278,13 +4734,14 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 		return events
 	}
 	authz := s.changeAuthorizerForCtx(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	out := events[:0]
 	for _, e := range events {
-		if k8s.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
+		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
 			out = append(out, e)
 		}
 	}
-	return out
+	return s.dropUnreadableRunningCode(ctx, out)
 }
 
 // handleApplyResource creates or updates a Kubernetes resource from YAML.
@@ -4386,11 +4843,16 @@ func (s *Server) handleApplyResource(w http.ResponseWriter, r *http.Request) {
 				s.writeApplyResourceError(w, http.StatusNotFound, errMsg, results, i, len(docs))
 				return
 			}
-			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+				s.writeApplyResourceError(w, http.StatusServiceUnavailable, errMsg, results, i, len(docs))
+				return
+			}
+			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
 				s.writeApplyResourceError(w, http.StatusUnprocessableEntity, errMsg, results, i, len(docs))
 				return
 			}
-			if strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
+			if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) ||
+				strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
 				s.writeApplyResourceError(w, http.StatusBadRequest, errMsg, results, i, len(docs))
 				return
 			}
@@ -4462,6 +4924,18 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+			s.writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) {
+			s.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			s.writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -4474,8 +4948,27 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A successful YAML update must not send other Secret keys back to the client.
+	if result.GetAPIVersion() == "v1" && result.GetKind() == "Secret" {
+		w.Header().Set("Cache-Control", "no-store")
+		if data, ok := result.Object["data"].(map[string]any); ok {
+			for key := range data {
+				data[key] = nil
+			}
+		} else {
+			delete(result.Object, "data")
+		}
+		delete(result.Object, "stringData")
+		annotations := result.GetAnnotations()
+		delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		result.SetAnnotations(annotations)
+	}
 	s.writeJSON(w, result)
 }
+
+// deletePreconditionFailed is the API server's own message when a delete's UID
+// or resourceVersion precondition doesn't match the stored object.
+var deletePreconditionFailed = regexp.MustCompile(`Precondition failed: (UID|ResourceVersion) in precondition`)
 
 // handleDeleteResource deletes a Kubernetes resource
 func (s *Server) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
@@ -4484,6 +4977,12 @@ func (s *Server) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	force := r.URL.Query().Get("force") == "true"
 	group := r.URL.Query().Get("group")
+	// Optional: delete only the object the caller reviewed (409 when it changed).
+	uid, resourceVersion := r.URL.Query().Get("uid"), r.URL.Query().Get("resourceVersion")
+	if force && (uid != "" || resourceVersion != "") {
+		s.writeError(w, http.StatusBadRequest, "force cannot be combined with uid or resourceVersion")
+		return
+	}
 
 	auth.AuditLog(r, namespace, name)
 	if !s.requireConnectedForAction(w) {
@@ -4495,11 +4994,13 @@ func (s *Server) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := k8s.DeleteResourceWithClient(r.Context(), k8s.DeleteResourceOptions{
-		Kind:      kind,
-		Group:     group,
-		Namespace: namespace,
-		Name:      name,
-		Force:     force,
+		Kind:            kind,
+		Group:           group,
+		Namespace:       namespace,
+		Name:            name,
+		Force:           force,
+		UID:             types.UID(uid),
+		ResourceVersion: resourceVersion,
 	}, client)
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -4511,6 +5012,11 @@ func (s *Server) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if apierrors.IsConflict(err) {
+			// A precondition the API server checked, not an admission webhook's 409.
+			if (uid != "" || resourceVersion != "") && deletePreconditionFailed.MatchString(err.Error()) {
+				s.writeError(w, http.StatusConflict, "it changed since you reviewed it, so it was not deleted; review it again")
+				return
+			}
 			s.writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -4560,7 +5066,7 @@ func (s *Server) handleCascadeDeletePreview(w http.ResponseWriter, r *http.Reque
 	stop := context.AfterFunc(operation, cancel)
 	defer stop()
 	r = r.WithContext(ctx)
-	discovery := k8s.GetResourceDiscovery()
+	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource discovery unavailable")
 		return
@@ -4594,377 +5100,6 @@ func (s *Server) handleCascadeDeletePreview(w http.ResponseWriter, r *http.Reque
 	s.writeJSON(w, preview)
 }
 
-// handleTriggerCronJob creates a Job from a CronJob
-func (s *Server) handleTriggerCronJob(w http.ResponseWriter, r *http.Request) {
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	result, err := k8s.TriggerCronJobWithClient(r.Context(), namespace, name, client)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]any{
-		"message": "Job created successfully",
-		"jobName": result.GetName(),
-	})
-}
-
-// handleSuspendCronJob suspends a CronJob
-func (s *Server) handleSuspendCronJob(w http.ResponseWriter, r *http.Request) {
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, true, client)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]string{"message": "CronJob suspended"})
-}
-
-// handleResumeCronJob resumes a suspended CronJob
-func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, false, client)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]string{"message": "CronJob resumed"})
-}
-
-// handleRestartWorkload performs a rolling restart on a Deployment, StatefulSet, or DaemonSet
-func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
-	kind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	// Validate that this is a restartable workload type
-	validKinds := map[string]bool{
-		"deployments":  true,
-		"statefulsets": true,
-		"daemonsets":   true,
-		"rollouts":     true,
-	}
-	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	if !validKinds[normalizedKind] {
-		s.writeError(w, http.StatusBadRequest, "only Deployments, StatefulSets, DaemonSets, and Rollouts can be restarted")
-		return
-	}
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.RestartWorkloadWithClient(r.Context(), kind, namespace, name, client)
-	if err != nil {
-		// Restart reaches a terminating Rollout through get(), so it carries the
-		// same sentinels rollback does.
-		if normalizedKind == "rollouts" {
-			s.writeRolloutError(w, err, "restart", namespace, name)
-			return
-		}
-		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if apierrors.IsForbidden(err) {
-			s.writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]string{"message": "Workload restart initiated"})
-}
-
-// handlePauseDeployment holds a Deployment's pod template changes without rolling them out.
-func (s *Server) handlePauseDeployment(w http.ResponseWriter, r *http.Request) {
-	s.setDeploymentPaused(w, r, true)
-}
-
-// handleResumeDeployment lets a paused Deployment roll out its pod template again.
-func (s *Server) handleResumeDeployment(w http.ResponseWriter, r *http.Request) {
-	s.setDeploymentPaused(w, r, false)
-}
-
-// setDeploymentPaused patches as the caller, so Kubernetes RBAC decides, and it
-// returns 403 when the caller can't patch the Deployment. Without authentication
-// it acts with Radar's own identity, and requireSameOrigin keeps a page on another
-// site from reaching it.
-func (s *Server) setDeploymentPaused(w http.ResponseWriter, r *http.Request, paused bool) {
-	if !s.requireConnected(w) {
-		return
-	}
-
-	kind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	if k8score.NormalizeWorkloadKind(strings.ToLower(kind)) != "deployments" {
-		s.writeError(w, http.StatusBadRequest, "only Deployments can be paused or resumed")
-		return
-	}
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	if err := k8s.SetDeploymentPausedWithClient(r.Context(), namespace, name, paused, client); err != nil {
-		switch {
-		case apierrors.IsNotFound(err):
-			s.writeError(w, http.StatusNotFound, err.Error())
-		case apierrors.IsForbidden(err):
-			s.writeError(w, http.StatusForbidden, err.Error())
-		default:
-			log.Printf("[workload] Failed to set paused=%t on Deployment %s/%s: %v", paused, namespace, name, err)
-			s.writeError(w, http.StatusInternalServerError, err.Error())
-		}
-		return
-	}
-
-	message := "Deployment resumed"
-	if paused {
-		message = "Deployment paused"
-	}
-	s.writeJSON(w, map[string]string{"message": message})
-}
-
-// handleScaleWorkload scales a Deployment or StatefulSet to a new replica count
-func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
-	kind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	// Parse request body
-	var req struct {
-		Replicas int32 `json:"replicas"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	// Validate replica count
-	if req.Replicas < 0 {
-		s.writeError(w, http.StatusBadRequest, "replicas cannot be negative")
-		return
-	}
-	if req.Replicas > 10000 {
-		s.writeError(w, http.StatusBadRequest, "replicas cannot exceed 10000")
-		return
-	}
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.ScaleWorkloadWithClient(r.Context(), kind, namespace, name, req.Replicas, client)
-	if err != nil {
-		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if apierrors.IsForbidden(err) {
-			s.writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "not supported") {
-			s.writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		log.Printf("[scale] Failed to scale %s/%s: %v", namespace, name, err)
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]any{
-		"message":  "Workload scaled",
-		"replicas": req.Replicas,
-	})
-}
-
-var rollbackableWorkloadKinds = map[string]bool{
-	"deployments":  true,
-	"statefulsets": true,
-	"daemonsets":   true,
-	"rollouts":     true,
-}
-
-// handleWorkloadRevisions returns the revision history for a Deployment, StatefulSet, DaemonSet, or Rollout
-func (s *Server) handleWorkloadRevisions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
-		return
-	}
-
-	kind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	// Validate that this is a rollbackable workload type
-	if !rollbackableWorkloadKinds[k8score.NormalizeWorkloadKind(strings.ToLower(kind))] {
-		s.writeError(w, http.StatusBadRequest, "revision history only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
-		return
-	}
-
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "dynamic client not available")
-		return
-	}
-
-	revisions, err := k8s.ListWorkloadRevisionsWithClient(r.Context(), kind, namespace, name, client)
-	if err != nil {
-		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if apierrors.IsForbidden(err) {
-			s.writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		log.Printf("[revisions] Failed to list revisions for %s %s/%s: %v", kind, namespace, name, err)
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, revisions)
-}
-
-// handleRollbackWorkload rolls back a Deployment, StatefulSet, or DaemonSet to a previous revision
-func (s *Server) handleRollbackWorkload(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
-		return
-	}
-
-	kind := chi.URLParam(r, "kind")
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	// Parse request body
-	var req struct {
-		Revision int64 `json:"revision"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	// Validate revision
-	if req.Revision <= 0 {
-		s.writeError(w, http.StatusBadRequest, "revision must be a positive integer")
-		return
-	}
-
-	// Validate that this is a rollbackable workload type
-	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	if !rollbackableWorkloadKinds[normalizedKind] {
-		s.writeError(w, http.StatusBadRequest, "rollback only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
-		return
-	}
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.RollbackWorkloadWithClient(r.Context(), kind, namespace, name, req.Revision, client)
-	if err != nil {
-		// Rollouts carry sentinel errors (unchanged template, unsupported
-		// workloadRef, terminating) that the substring checks below can't map.
-		if normalizedKind == "rollouts" {
-			s.writeRolloutError(w, err, "rollback", namespace, name)
-			return
-		}
-		status := workloadRollbackErrorStatus(err)
-		if status == http.StatusInternalServerError {
-			log.Printf("[rollback] Failed to rollback %s %s/%s to revision %d: %v", kind, namespace, name, req.Revision, err)
-		}
-		s.writeWorkloadRollbackError(w, status, err)
-		return
-	}
-
-	s.writeJSON(w, map[string]string{
-		"message": fmt.Sprintf("Rollback to revision %d initiated", req.Revision),
-	})
-}
-
-// errCodeWorkloadPaused lets the UI point at its own Resume control instead of
-// showing the server's text, which is written for API and agent callers.
-const errCodeWorkloadPaused = "workload_paused"
-
-func (s *Server) writeWorkloadRollbackError(w http.ResponseWriter, status int, err error) {
-	if errors.Is(err, k8score.ErrWorkloadPaused) {
-		s.writeErrorCode(w, status, errCodeWorkloadPaused, err.Error())
-		return
-	}
-	s.writeError(w, status, err.Error())
-}
-
-// workloadRollbackErrorStatus maps a Deployment/StatefulSet/DaemonSet rollback
-// error to its HTTP status. 409 covers the refusals the caller can act on: the
-// workload changed mid-rollback, already runs the revision, or is paused.
-func workloadRollbackErrorStatus(err error) int {
-	switch {
-	case apierrors.IsNotFound(err), errors.Is(err, k8score.ErrResourceNotFound):
-		return http.StatusNotFound
-	case apierrors.IsForbidden(err):
-		return http.StatusForbidden
-	case apierrors.IsConflict(err), errors.Is(err, rollouts.ErrTemplateUnchanged), errors.Is(err, k8score.ErrWorkloadPaused):
-		return http.StatusConflict
-	case strings.Contains(err.Error(), "not found"):
-		return http.StatusNotFound
-	case strings.Contains(err.Error(), "not supported"):
-		return http.StatusBadRequest
-	default:
-		return http.StatusInternalServerError
-	}
-}
-
 // Session management handlers
 
 // SessionCounts returns counts of active sessions
@@ -4976,8 +5111,9 @@ type SessionCounts struct {
 }
 
 func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
-	pf := GetPortForwardCount()
-	exec := GetExecSessionCount()
+	servingID := k8s.ServingConnectionID()
+	pf := s.portForwards.countForAdmission(servingID)
+	exec := s.execSessions.countForAdmission(servingID)
 	lt := GetLocalTermSessionCount()
 	s.writeJSON(w, SessionCounts{
 		PortForwards:   pf,
@@ -4985,13 +5121,6 @@ func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 		LocalTerminals: lt,
 		Total:          pf + exec + lt,
 	})
-}
-
-// StopAllSessions terminates all active port forwards and exec sessions
-func StopAllSessions() {
-	log.Println("Stopping all active sessions...")
-	StopAllPortForwards()
-	StopAllExecSessions()
 }
 
 // Context switching handlers
@@ -5004,6 +5133,14 @@ func (s *Server) handleListContexts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, contexts)
+}
+
+func (s *Server) beginUntrackedSwitch(w http.ResponseWriter) func() {
+	release := s.contextSwitch.BeginUntracked()
+	if release == nil {
+		s.writeError(w, http.StatusConflict, "Another cluster switch is already in progress.")
+	}
+	return release
 }
 
 func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
@@ -5024,12 +5161,53 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 	}
 	name = decodedName
 
-	// Check if we're in-cluster mode
 	if k8s.IsInCluster() {
 		s.writeError(w, http.StatusBadRequest, "cannot switch context when running in-cluster")
 		return
 	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot switch context: this Radar reads one remote cluster, set at startup")
+		return
+	}
 
+	query := r.URL.Query()
+	if (query.Has("cancelSwitch") || query.Has("stopSwitch")) && s.configManagement() != "local" {
+		s.writeError(w, http.StatusForbidden, "Tracked context switches are available on local Radar.")
+		return
+	}
+	if id := query.Get("stopSwitch"); query.Has("stopSwitch") {
+		if !s.contextSwitch.StopSwitch(id, name) {
+			s.writeError(w, http.StatusConflict, "This switch can no longer be stopped.")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if id := query.Get("cancelSwitch"); query.Has("cancelSwitch") {
+		if !s.contextSwitch.Cancel(id, name) {
+			s.writeError(w, http.StatusConflict, "This switch can no longer be cancelled.")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if query.Get("track") == "1" && s.configManagement() == "local" {
+		op, ok := s.contextSwitch.Start(name, countRefusedSwitch)
+		if !ok {
+			s.writeError(w, http.StatusConflict, "Another cluster switch is already in progress.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		s.writeJSON(w, op)
+		return
+	}
+
+	release := s.beginUntrackedSwitch(w)
+	if release == nil {
+		return
+	}
+	defer release()
 	if err := k8s.PerformCheckedContextSwitch(r.Context(), name); err != nil {
 		// A preflight rejection fails before any teardown — the current cluster is
 		// still connected, so don't poison the global connection status.
@@ -5044,31 +5222,27 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		k8s.SetConnectionStatus(k8s.ConnectionStatus{
-			State:     k8s.StateDisconnected,
-			Context:   name,
-			Error:     err.Error(),
-			ErrorType: k8s.ClassifyError(err),
-		})
+
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// Per-user state (permCache, namespace picks, capabilities cache) is
-	// cleared by the OnContextSwitch callback registered in New().
-	// PerformContextSwitch published the connected status while still holding
-	// the context-operation lock; publishing again here would race a queued
-	// operation's teardown.
-
-	// Return the new cluster info
-	info, err := k8s.GetClusterInfo(r.Context())
-	if err != nil {
-		// Context switched successfully but couldn't get info - still return success
-		s.writeJSON(w, map[string]string{"status": "ok", "context": name})
-		return
+	// The optional info read can outlive the switch, especially if an exec
+	// plugin blocks. Release admission first and discard any mixed-cluster read.
+	var operation context.Context
+	k8s.CaptureClusterReads(func() {
+		if k8s.GetContextName() == name {
+			operation = k8s.OperationContext()
+		}
+	})
+	release()
+	if operation != nil && operation.Err() == nil {
+		if info, err := k8s.GetClusterInfo(r.Context()); err == nil && info.Context == name && operation.Err() == nil {
+			s.writeJSON(w, info)
+			return
+		}
 	}
-
-	s.writeJSON(w, info)
+	s.writeJSON(w, map[string]string{"status": "ok", "context": name})
 }
 
 // Connection status handlers (for graceful startup)
@@ -5087,6 +5261,15 @@ func (s *Server) handleConnectionStatus(w http.ResponseWriter, r *http.Request) 
 		// Lets the browser stand down its auto-retry for the whole auth-loss
 		// episode, even when the live errorType flips to non-auth values.
 		"authRecoveryOwed": k8s.RuntimeAuthRecoveryOwed(),
+		"autoRetryStopped": status.AutoRetryStopped,
+	}
+	connectionIdentityFields(status, response)
+
+	if op := s.contextSwitch.Snapshot(); op != nil {
+		if op.Phase == "switching" && op.Target == status.Context && status.State == k8s.StateConnecting && status.ProgressMsg != "" {
+			op.Progress = status.ProgressMsg
+		}
+		response["contextSwitch"] = op
 	}
 	// Context enumeration re-reads kubeconfig files (under the client write
 	// lock in multi-file mode) — too expensive for the UI's perpetual
@@ -5115,28 +5298,37 @@ func (s *Server) handleConnectionStatus(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleConnectionRetry(w http.ResponseWriter, r *http.Request) {
-	ctx := k8s.GetContextName()
-	if ctx == "" {
+	retryCtx, release := s.contextSwitch.BeginRetry()
+	if release == nil {
+		s.writeError(w, http.StatusConflict, "Another cluster switch is already in progress.")
+		return
+	}
+	defer release()
+	if k8s.GetContextName() == "" {
 		s.writeError(w, http.StatusBadRequest, "no context configured")
 		return
 	}
-
-	if err := k8s.RetryCurrentConnection(); err != nil {
+	var err error
+	if s.configManagement() == "local" && !k8s.IsInCluster() {
+		err = k8s.RetryLocalConnection(retryCtx)
+	} else {
+		err = k8s.RetryCurrentConnection()
+	}
+	if err != nil {
 		if errors.Is(err, k8s.ErrContextSwitchPreflight) {
 			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if errors.Is(err, k8s.ErrReconnectSuperseded) {
-			s.writeError(w, http.StatusConflict, err.Error())
+			s.writeErrorCode(w, http.StatusConflict, "reconnect_superseded", err.Error())
+			return
+		}
+		if errors.Is(err, k8s.ErrRetryAfterStop) {
+			s.writeErrorCode(w, http.StatusConflict, "switch_stopped", "The cluster switch was stopped, so there is no connection to retry. Choose a cluster to connect.")
 			return
 		}
 		errorType := k8s.ClassifyError(err)
-		k8s.SetConnectionStatus(k8s.ConnectionStatus{
-			State:     k8s.StateDisconnected,
-			Context:   ctx,
-			Error:     err.Error(),
-			ErrorType: errorType,
-		})
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		if encodeErr := json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "errorType": errorType}); encodeErr != nil {
@@ -5148,7 +5340,7 @@ func (s *Server) handleConnectionRetry(w http.ResponseWriter, r *http.Request) {
 	// RetryCurrentConnection published the connected status under the
 	// context-operation lock; a second publish here would race a queued
 	// operation's teardown.
-	s.writeJSON(w, k8s.GetConnectionStatus())
+	s.writeJSON(w, publishedStatus(k8s.GetConnectionStatus()))
 }
 
 // CAPI handlers
@@ -5173,10 +5365,18 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
+			return
+		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
 			return
 		}
 		if apierrors.IsForbidden(err) {
@@ -5207,6 +5407,11 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 	if !s.requireConfigEditable(w, r) {
 		return
 	}
+	release := s.beginUntrackedSwitch(w)
+	if release == nil {
+		return
+	}
+	defer release()
 	if !s.requireConnected(w) {
 		return
 	}
@@ -5222,19 +5427,38 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "cannot connect to workload cluster when running in-cluster")
 		return
 	}
+	if k8s.FixedTarget() {
+		s.writeError(w, http.StatusBadRequest, "cannot connect to a workload cluster: this Radar reads one remote cluster, set at startup")
+		return
+	}
 
 	client, managementBinding := s.getClientSafetySnapshotForRequest(r)
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 		return
 	}
+	// The snapshot reads the current clients: any switch since admission
+	// changed the connection, so a snapshot that isn't the admitted one fails here.
+	if !k8s.StillBound(r.Context()) {
+		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
+			"Nothing was changed: the cluster changed while connecting. Check the current cluster and try again.")
+		return
+	}
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
+		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
+		return
+	}
 	secret, err := client.CoreV1().Secrets(ns).Get(r.Context(), secretName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
+			return
+		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
 			return
 		}
 		if apierrors.IsForbidden(err) {
@@ -5257,6 +5481,16 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		log.Printf("[capi] Failed to parse kubeconfig from secret %s/%s: %v", ns, secretName, err)
 		s.writeError(w, http.StatusInternalServerError, "failed to parse kubeconfig: "+err.Error())
+		return
+	}
+	// Whoever can write this Secret controls the kubeconfig, but the client
+	// runs here with the operator's credentials, so it must not run commands
+	// or read local files.
+	if reasons := k8s.UntrustedKubeconfigReasons(newConfig); len(reasons) > 0 {
+		log.Printf("[capi] Refused kubeconfig from secret %s/%s: %s", ns, secretName, strings.Join(reasons, "; "))
+		s.writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
+			"Not connected: the kubeconfig in Secret %s/%s would run a command or read a file on this computer (%s). Radar doesn't use those settings from a kubeconfig stored in the cluster. If you trust it, download it, check it and add it to your own kubeconfig.",
+			ns, secretName, strings.Join(reasons, "; ")))
 		return
 	}
 
@@ -5297,23 +5531,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 			s.writeError(w, http.StatusBadRequest, "failed to switch context: "+err.Error())
 			return
 		}
-		statusContext := qualifiedName
-		if discarded {
-			statusContext = k8s.GetContextName()
-		}
-		k8s.SetConnectionStatus(k8s.ConnectionStatus{
-			State:     k8s.StateDisconnected,
-			Context:   statusContext,
-			Error:     err.Error(),
-			ErrorType: k8s.ClassifyError(err),
-		})
+
 		s.writeError(w, http.StatusInternalServerError, "failed to switch context: "+err.Error())
 		return
 	}
-
-	// Per-user state cleared via the OnContextSwitch callback (see New()).
-	// Connected status was published by PerformContextSwitch under the
-	// context-operation lock.
 
 	// Use %q on user-influenced values (context name derived from an uploaded
 	// kubeconfig YAML, temp path partly includes the system TMPDIR) so a
@@ -5341,11 +5562,37 @@ func normalizeNilSlice(data any) any {
 	return data
 }
 
+// Four slots bound idle retention to 64 MiB. A full pod list can grow the
+// buffer to 16 MiB even though the encoded response is about half that size.
+const jsonResponseRetainedCap = 16 << 20
+
+var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
+
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
-	data = normalizeNilSlice(data)
-	if err := json.NewEncoder(w).Encode(data); err != nil {
-		// Can't change HTTP status at this point, but log for debugging
+
+	var buf *bytes.Buffer
+	select {
+	case buf = <-jsonResponseBuffers:
+		buf.Reset()
+	default:
+		buf = new(bytes.Buffer)
+	}
+	defer func() {
+		if buf.Cap() <= jsonResponseRetainedCap {
+			select {
+			case jsonResponseBuffers <- buf:
+			default:
+			}
+		}
+	}()
+
+	if err := jsonv2.MarshalWrite(buf, normalizeNilSlice(data), json.DefaultOptionsV1()); err != nil {
+		log.Printf("Failed to encode JSON response: %v", err)
+		return
+	}
+	buf.WriteByte('\n')
+	if _, err := w.Write(buf.Bytes()); err != nil {
 		log.Printf("Failed to encode JSON response: %v", err)
 	}
 }
@@ -5371,10 +5618,27 @@ func (s *Server) writeSwitchPreflightError(w http.ResponseWriter, prefix string,
 }
 
 func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
-	body := map[string]string{"error": message}
+	s.writeErrorFields(w, status, message, map[string]string{})
+}
+
+func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message string, fields map[string]string) {
+	body := map[string]any{}
+	for k, v := range fields {
+		body[k] = v
+	}
+	body["error"] = message
 	if k8s.IsUserTokenRequired(message) {
 		status = http.StatusForbidden
 		body["reason"] = pkgauth.UserTokenRequiredReason
+	}
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+		status = refusal.Status
+		if refusal.Code != "" {
+			body["error_code"] = refusal.Code
+		}
+		if refusal.Need != nil {
+			body["ceiling"] = refusal.Need
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -5384,15 +5648,23 @@ func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func (s *Server) writeApplyResourceError(w http.ResponseWriter, status int, message string, results []k8s.ApplyResourceResult, failedIndex, total int) {
+	refusal, ok := k8s.ImpersonationRefusal(w, message)
+	if ok {
+		status = refusal.Status
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	payload := struct {
 		Error       string                    `json:"error"`
+		ErrorCode   string                    `json:"error_code,omitempty"`
+		Ceiling     *pkgauth.CeilingNeed      `json:"ceiling,omitempty"`
 		Results     []k8s.ApplyResourceResult `json:"results,omitempty"`
 		FailedIndex int                       `json:"failedIndex"`
 		Total       int                       `json:"total"`
 	}{
 		Error:       message,
+		ErrorCode:   refusal.Code,
+		Ceiling:     refusal.Need,
 		Results:     results,
 		FailedIndex: failedIndex,
 		Total:       total,
@@ -5532,6 +5804,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	for _, c := range auth.ClearSessionCookie(r) {
 		http.SetCookie(w, c)
 	}
+	if s.authConfig.Mode == "proxy" {
+		for _, c := range auth.ClearProxyCookies(r, s.authConfig.ProxyLogoutCookies, s.basePath) {
+			http.SetCookie(w, c)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	resp := map[string]string{"status": "logged out"}
 	// Clearing Radar's cookie alone doesn't switch users: the proxy
@@ -5551,7 +5828,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	// Tells the frontend whether proxy-mode logout can tear down the upstream
 	// session (vs only clearing Radar's cookie), so it can warn the user.
 	if s.authConfig.Mode == "proxy" {
-		resp["proxyLogoutConfigured"] = s.authConfig.ProxyLogoutURL != ""
+		resp["proxyLogoutConfigured"] = s.authConfig.ProxyLogoutURL != "" || len(s.authConfig.ProxyLogoutCookies) > 0
 	}
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		resp["username"] = user.Username
@@ -5577,7 +5854,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("check") == "namespaces" {
 				s.getUserNamespaces(r, nil)
 			}
-			if perms := s.permCache.Get(user.Username, user.Groups); perms != nil {
+			if perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups); perms != nil {
 				resp["noNamespaceAccess"] = readscope.NoNamespaceAccess(auth.FilterNamespacesForUser(nil, user, perms))
 			}
 		}
@@ -5594,15 +5871,9 @@ func (s *Server) getDynamicClientForRequest(r *http.Request) dynamic.Interface {
 }
 
 func (s *Server) getDynamicClientSnapshotForRequest(r *http.Request) (dynamic.Interface, string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, contextName, err := k8s.UserDynamicClientSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return client, contextName
-	}
-	return k8s.GetDynamicClientSnapshot()
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.DynamicClientFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getConfigForRequest returns an impersonated REST config when auth is enabled,
@@ -5614,53 +5885,26 @@ func (s *Server) getConfigForRequest(r *http.Request) *rest.Config {
 }
 
 func (s *Server) getConfigSnapshotForRequest(r *http.Request) (*rest.Config, string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		cfg, contextName, err := k8s.UserConfigSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return cfg, contextName
-	}
-	return k8s.GetConfigSnapshot()
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ConfigFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getClientForRequest returns an impersonated typed client when auth is enabled,
 // or the shared client when auth is disabled. Returns nil if impersonation fails
 // (never falls back to the ServiceAccount client). Callers must handle nil.
 func (s *Server) getClientForRequest(r *http.Request) kubernetes.Interface {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, err := k8s.UserClient(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil
-		}
-		return client
-	}
-	// Typed-nil guard: k8s.GetClient returns *Clientset, and wrapping a nil
-	// pointer in kubernetes.Interface produces a non-nil interface. Callers
-	// do `if client == nil { ... }`, which would slip past and NPE on the
-	// first method call.
-	if c := k8s.GetClient(); c != nil {
-		return c
-	}
-	return nil
+	return k8s.ClientFromContext(r.Context())
 }
 
 func (s *Server) getClientSafetySnapshotForRequest(r *http.Request) (kubernetes.Interface, string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, binding, err := k8s.UserClientSafetySnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, binding
-		}
-		return client, binding
-	}
-	client, binding := k8s.GetClientSafetySnapshot()
-	if client == nil {
-		return nil, binding
-	}
-	return client, binding
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ClientFromContext(ctx), conn.ContextBinding()
+}
+
+func currentPermissionConnection() string {
+	return strconv.FormatUint(k8s.Current().ClientGeneration(), 10)
 }
 
 // getUserNamespaces returns namespace filtering for the current user.
@@ -5680,53 +5924,63 @@ func (s *Server) getUserNamespacesWithStatus(r *http.Request, requested []string
 		return requested, false
 	}
 
-	perms := s.permCache.Get(user.Username, user.Groups)
+	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	if perms != nil {
 		log.Printf("[auth] Using cached permissions for %s: allowed=%v", user.Username, perms.AllowedNamespaces == nil)
 	}
 	if perms == nil {
 		log.Printf("[auth] No cached permissions for %s — discovering namespaces", user.Username)
 		// Discover namespaces synchronously on first request
-		client := k8s.GetClient()
+		conn := k8s.BoundOrCurrent(r.Context())
+		client, generation := conn.Client(), conn.ClientGeneration()
 		if client == nil {
 			log.Printf("[auth] K8s client not available for namespace discovery (user=%s) — denying access", k8s.SanitizeForLog(user.Username))
 			return []string{}, true // fail-closed: cannot verify permissions
 		}
-
-		// Get all namespace names from cache
-		var allNamespaces []string
-		if cache := k8s.GetResourceCache(); cache != nil {
-			if nsLister := cache.Namespaces(); nsLister != nil {
-				nsList, _ := nsLister.List(labels.Everything())
-				for _, ns := range nsList {
-					allNamespaces = append(allNamespaces, ns.Name)
-				}
-			}
-		}
-		// Fallback for namespace-scoped SAs: when the cluster-wide namespace
-		// informer is unavailable (SA lacks list-namespaces RBAC), the lister
-		// is empty and DiscoverNamespaces' per-namespace SAR loop has nothing
-		// to iterate — every non-admin user gets [] even when they have RBAC
-		// on the SA's bound namespace. Seed candidates from the kubeconfig
-		// context / --namespace fallback so those users get surfaced.
-		if len(allNamespaces) == 0 {
-			if accessible, _ := k8s.GetAccessibleNamespaces(r.Context()); len(accessible) > 0 {
-				allNamespaces = accessible
-			}
-		}
-
-		allowed, err := auth.DiscoverNamespaces(r.Context(), client, user.Username, user.Groups, allNamespaces)
-		if err != nil {
-			log.Printf("[auth] Failed to discover namespaces for %s: %v — denying access (fail-closed)", k8s.SanitizeForLog(user.Username), err)
+		var ok bool
+		perms, ok = k8s.PermissionCacheFor(r.Context(), s.permCache).Resolve(r.Context(), user.Username, user.Groups, strconv.FormatUint(generation, 10), func(ctx context.Context) *auth.UserPermissions {
+			return discoverUserPermissions(ctx, client, user)
+		})
+		if !ok {
 			return []string{}, true // fail-closed: no access on discovery error
 		}
-
-		log.Printf("[auth] DiscoverNamespaces result for %s: allowed=%v (nil=all, []=none)", user.Username, allowed)
-		perms = &auth.UserPermissions{AllowedNamespaces: allowed}
-		s.permCache.Set(user.Username, user.Groups, perms)
 	}
 
 	return auth.FilterNamespacesForUser(requested, user, perms), false
+}
+
+// discoverUserPermissions computes the user's namespace access on client, or
+// returns nil when discovery fails.
+func discoverUserPermissions(ctx context.Context, client *kubernetes.Clientset, user *auth.User) *auth.UserPermissions {
+	var allNamespaces []string
+	if cache := k8s.BoundOrCurrent(ctx).ResourceCache(); cache != nil {
+		if nsLister := cache.Namespaces(); nsLister != nil {
+			nsList, _ := nsLister.List(labels.Everything())
+			for _, ns := range nsList {
+				allNamespaces = append(allNamespaces, ns.Name)
+			}
+		}
+	}
+	// Fallback for namespace-scoped SAs: when the cluster-wide namespace
+	// informer is unavailable (SA lacks list-namespaces RBAC), the lister
+	// is empty and DiscoverNamespaces' per-namespace SAR loop has nothing
+	// to iterate — every non-admin user gets [] even when they have RBAC
+	// on the SA's bound namespace. Seed candidates from the kubeconfig
+	// context / --namespace fallback so those users get surfaced.
+	if len(allNamespaces) == 0 {
+		if accessible, _ := k8s.GetAccessibleNamespaces(ctx); len(accessible) > 0 {
+			allNamespaces = accessible
+		}
+	}
+
+	allowed, err := auth.DiscoverNamespaces(ctx, client, user.Username, user.Groups, allNamespaces)
+	if err != nil {
+		log.Printf("[auth] Failed to discover namespaces for %s: %v — denying access (fail-closed)", k8s.SanitizeForLog(user.Username), err)
+		return nil
+	}
+
+	log.Printf("[auth] DiscoverNamespaces result for %s: allowed=%v (nil=all, []=none)", user.Username, allowed)
+	return &auth.UserPermissions{AllowedNamespaces: allowed}
 }
 
 // handleSSE wraps the SSEBroadcaster's HandleSSE with per-user namespace filtering.
@@ -5777,7 +6031,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// available) so the closure's canReadUser calls hit the memo. When auth is
 	// off, UserFromContext is nil and canReadUser short-circuits to allow.
 	user := auth.UserFromContext(r.Context())
-	if user != nil && s.permCache != nil && s.permCache.Get(user.Username, user.Groups) == nil {
+	if user != nil && s.permCache != nil && k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 	s.broadcaster.HandleSSE(w, r, deny, s.newSSEChangeAuthorizer(r.Context(), user))
@@ -5804,24 +6058,19 @@ const (
 	sseChangeAuthMemoCap = 8192
 )
 
+// accessReviewTimeout caps a review shared by the callers asking the same
+// question at once; each caller still stops waiting when its own request ends.
+var accessReviewTimeout = 10 * time.Second
+
 // newSSEChangeAuthorizer returns the per-kind authorizer for one SSE client's
-// change frames, backed by a connection-lived memo.
-//
-// Without the memo, every qualifying change frame for a long-lived client would
-// run a fresh, UNCACHED SubjectAccessReview serially inside the single broadcast
-// goroutine (canReadUser only writes back to the shared permission cache when
-// that entry exists, and the SSE path primes it only once at subscribe, so it
-// TTLs out): stalling every client and multiplying apiserver SAR load by
-// client × (kind, namespace). The memo survives that cache expiry; its own TTL
-// preserves RBAC-change propagation; and the bounded SAR context stops a hung
-// apiserver call from wedging the broadcast loop.
-//
-// The memo keys on the current context name so a kubeconfig context switch —
-// which leaves SSE connections open (they receive a context_changed frame, not
-// a disconnect) — can't authorize new-cluster frames with the previous
-// cluster's decisions; post-switch keys miss and re-run against the new
-// apiserver, mirroring the shared cache's own context stamping. nil user
-// (auth off) is a passthrough.
+// change frames, backed by a stream-lived memo. Without it, every qualifying
+// frame would run an uncached SubjectAccessReview serially in the single
+// broadcast goroutine, stalling every client; the memo's TTL still lets RBAC
+// changes through, and the bounded SAR context stops a hung apiserver call from
+// wedging the loop. The memo keys on the serving admission's ID because a
+// stream survives switches and a reconnect can reuse the same context name.
+// When nothing is serving, it denies without memoizing. A nil user is a
+// passthrough.
 func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) func(group, resource, namespace, verb string) bool {
 	if user == nil || s.permCache == nil {
 		return func(_, _, _, _ string) bool { return true }
@@ -5831,7 +6080,7 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 		defer cancel()
 		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
-	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.GetContextName, time.Now)
+	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
 }
 
 // authMemoEntry is one cached authorization decision in an SSE connection's memo.
@@ -5854,10 +6103,10 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 	return removed
 }
 
-// memoizedAuthorizer wraps an authorization predicate with a per-(context, verb,
+// memoizedAuthorizer wraps an authorization predicate with a per-(admission, verb,
 // group, resource, namespace) TTL memo so repeated lookups don't re-issue the
-// SAR. Keying on contextName scopes decisions to the cluster they were made
-// against. base returns (allowed, authoritative):
+// SAR. If admissionID is provided, an empty ID denies without a review or a
+// memo entry. base returns (allowed, authoritative):
 //
 //   - An authoritative allow/deny is cached for the full ttl.
 //   - A non-authoritative result (transient SAR failure: no client, error, or
@@ -5865,23 +6114,25 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 //     enough that a degraded apiserver doesn't re-pay the SAR timeout on every
 //     frame for the same tuple in the single broadcast goroutine, short enough
 //     that a momentary blip can't deny a readable tuple for the whole ttl.
-//   - If the cluster context changes while base() is in flight, the verdict was
-//     decided against a different apiserver than key names: the frame fails
+//   - If the admission changes while base() is in flight, the frame fails
 //     closed and nothing is cached, so the next frame re-evaluates cleanly.
 //
 // maxEntries soft-bounds the memo: past it, expired entries are swept (time-gated
 // so a large live working set doesn't trigger an O(n) sweep every frame) before
-// the next insert. contextName and now are injectable for tests.
-func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, contextName func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
+// the next insert. admissionID and now are injectable for tests.
+func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, admissionID func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
 	var mu sync.Mutex
 	memo := make(map[string]authMemoEntry)
 	var lastSweep time.Time
 	return func(group, resource, namespace, verb string) bool {
-		ctxName := ""
-		if contextName != nil {
-			ctxName = contextName()
+		id := ""
+		if admissionID != nil {
+			id = admissionID()
+			if id == "" {
+				return false
+			}
 		}
-		key := ctxName + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
+		key := id + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
 		t := now()
 
 		mu.Lock()
@@ -5893,10 +6144,7 @@ func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool
 
 		allowed, authoritative := base(group, resource, namespace, verb)
 
-		// A context switch that landed while base() ran decided this verdict
-		// against a different apiserver than key names. Fail closed for the frame
-		// and don't cache; the next frame re-evaluates against the new cluster.
-		if contextName != nil && contextName() != ctxName {
+		if admissionID != nil && admissionID() != id {
 			return false
 		}
 
@@ -6054,7 +6302,8 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		normalizedCurrency = ""
 	}
 	file.OpenCostCurrency = normalizedCurrency
-	currentURL, currentHeaders := prometheuspkg.CurrentConfig()
+	integrationSettings := s.integrationRuntime.Settings()
+	currentURL, currentHeaders := integrationSettings.Metrics.URL, integrationSettings.Metrics.Headers
 	headerKeys := make([]string, 0, len(currentHeaders))
 	for k := range currentHeaders {
 		headerKeys = append(headerKeys, k)
@@ -6063,10 +6312,10 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	file.PrometheusHeaders = nil
 	kubecostAPIKeySet := file.KubecostAPIKey != ""
 	file.KubecostAPIKey = ""
-	kubecostEnvManaged := opencost.IsEnvManaged()
-	kubecostEnvError := opencost.EnvManagedError()
+	kubecostEnvManaged := integrationSettings.CostEnv
+	kubecostEnvError := integrationErrorText(integrationSettings.CostError)
 	if kubecostEnvManaged {
-		effectiveCost := opencost.ConfigSnapshot()
+		effectiveCost := integrationSettings.Cost
 		file.CostSource = string(effectiveCost.Source)
 		file.KubecostURL = effectiveCost.URL
 		file.KubecostClusterID = effectiveCost.ClusterID
@@ -6079,6 +6328,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	tokenSet := file.ArgoCDToken != ""
 	file.ArgoCDToken = ""
+	redactOpenObserveToken(&file)
 	// When the integration is environment-managed, the on-disk URL/TLS are ignored;
 	// surface the effective env values (and the token-set signal) so the read-only
 	// Settings card shows the real endpoint rather than stale disk config. When env
@@ -6086,16 +6336,16 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	// no token, so the card shows an error state rather than a phantom "configured".
 	envManaged := false
 	envError := ""
-	if envURL, envInsecure, ok := argocd.EnvManagedConfig(); ok {
+	if integrationSettings.ArgoEnv {
 		envManaged = true
 		// Env-managed ignores the on-disk config entirely — present the effective env
 		// values (all empty in the errored state, so neither a stale disk URL nor a
 		// stale disk token-set signal leaks). Only a successfully-seeded env token
 		// counts as set.
-		file.ArgoCDURL = envURL
-		file.ArgoCDInsecureTLS = envInsecure
+		file.ArgoCDURL = integrationSettings.ArgoCD.URL
+		file.ArgoCDInsecureTLS = integrationSettings.ArgoCD.InsecureTLS
 		tokenSet = false
-		if envError = argocd.EnvManagedError(); envError == "" {
+		if envError = integrationErrorText(integrationSettings.ArgoError); envError == "" {
 			tokenSet = true
 		}
 	}
@@ -6122,7 +6372,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.effectiveConfig != nil {
 		effective := *s.effectiveConfig
-		effectiveCost := opencost.ConfigSnapshot()
+		effectiveCost := integrationSettings.Cost
 		effective.CostSource = string(effectiveCost.Source)
 		effective.KubecostURL = effectiveCost.URL
 		effective.KubecostClusterID = effectiveCost.ClusterID
@@ -6131,6 +6381,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		effective.PrometheusHeaders = nil
 		effective.KubecostAPIKey = ""
 		effective.ArgoCDToken = ""
+		redactOpenObserveToken(&effective)
 		resp.Effective = effective
 	}
 	resp.Effective.PrometheusURL = currentURL
@@ -6186,81 +6437,105 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated.OpenCostCurrency = normalizedCurrency
-	result, err := config.Update(func(c *config.Config) {
-		// Integration connection fields are owned exclusively by the live
-		// /api/integrations/* endpoints, not this startup-config PUT. Preserve
-		// ALL of them so a full-config save (which is a full replacement) can
-		// never disturb a live integration — even if it races an in-flight
-		// Apply/Connect or echoes back the redacted token as empty.
-		preserved := struct {
-			promHeaders              map[string]string
-			promHeadersEnv           map[string]string
-			promURL                  string
-			argoURL                  string
-			argoToken                string
-			argoInsecure             bool
-			argoTokenContext         string
-			argoTokenBinding         string
-			costSource               string
-			kubecostURL              string
-			kubecostAPIKey           string
-			kubecostAPIKeyContext    string
-			kubecostClusterID        string
-			kubecostClusterIDContext string
-		}{
-			promHeaders:              c.PrometheusHeaders,
-			promHeadersEnv:           c.PrometheusHeadersFromEnv,
-			promURL:                  c.PrometheusURL,
-			argoURL:                  c.ArgoCDURL,
-			argoToken:                c.ArgoCDToken,
-			argoInsecure:             c.ArgoCDInsecureTLS,
-			argoTokenContext:         c.ArgoCDTokenContext,
-			argoTokenBinding:         c.ArgoCDTokenBinding,
-			costSource:               c.CostSource,
-			kubecostURL:              c.KubecostURL,
-			kubecostAPIKey:           c.KubecostAPIKey,
-			kubecostAPIKeyContext:    c.KubecostAPIKeyContext,
-			kubecostClusterID:        c.KubecostClusterID,
-			kubecostClusterIDContext: c.KubecostClusterIDContext,
-		}
-		*c = updated
-		c.PrometheusHeaders = preserved.promHeaders
-		c.PrometheusHeadersFromEnv = preserved.promHeadersEnv
-		c.PrometheusURL = preserved.promURL
-		c.ArgoCDURL = preserved.argoURL
-		c.ArgoCDToken = preserved.argoToken
-		c.ArgoCDInsecureTLS = preserved.argoInsecure
-		c.ArgoCDTokenContext = preserved.argoTokenContext
-		c.ArgoCDTokenBinding = preserved.argoTokenBinding
-		c.CostSource = preserved.costSource
-		c.KubecostURL = preserved.kubecostURL
-		c.KubecostAPIKey = preserved.kubecostAPIKey
-		c.KubecostAPIKeyContext = preserved.kubecostAPIKeyContext
-		c.KubecostClusterID = preserved.kubecostClusterID
-		c.KubecostClusterIDContext = preserved.kubecostClusterIDContext
-	})
+	var result config.Config
+	persist := func() error {
+		var err error
+		result, err = config.Update(func(c *config.Config) {
+			// Integration connection fields are owned exclusively by the live
+			// /api/integrations/* endpoints, not this startup-config PUT. Preserve
+			// ALL of them so a full-config save (which is a full replacement) can
+			// never disturb a live integration — even if it races an in-flight
+			// Apply/Connect or echoes back the redacted token as empty.
+			preserved := struct {
+				promHeaders              map[string]string
+				promHeadersEnv           map[string]string
+				promURL                  string
+				argoURL                  string
+				argoToken                string
+				argoInsecure             bool
+				argoTokenContext         string
+				argoTokenBinding         string
+				costSource               string
+				kubecostURL              string
+				kubecostAPIKey           string
+				kubecostAPIKeyContext    string
+				kubecostClusterID        string
+				kubecostClusterIDContext string
+				openObserve              *config.OpenObserveConfig
+			}{
+				promHeaders:              c.PrometheusHeaders,
+				promHeadersEnv:           c.PrometheusHeadersFromEnv,
+				promURL:                  c.PrometheusURL,
+				argoURL:                  c.ArgoCDURL,
+				argoToken:                c.ArgoCDToken,
+				argoInsecure:             c.ArgoCDInsecureTLS,
+				argoTokenContext:         c.ArgoCDTokenContext,
+				argoTokenBinding:         c.ArgoCDTokenBinding,
+				costSource:               c.CostSource,
+				kubecostURL:              c.KubecostURL,
+				kubecostAPIKey:           c.KubecostAPIKey,
+				kubecostAPIKeyContext:    c.KubecostAPIKeyContext,
+				kubecostClusterID:        c.KubecostClusterID,
+				kubecostClusterIDContext: c.KubecostClusterIDContext,
+				// Owned by `radar openobserve`; the Settings dialog doesn't edit
+				// it, and GET blanks its token.
+				openObserve: c.OpenObserve,
+			}
+			*c = updated
+			c.PrometheusHeaders = preserved.promHeaders
+			c.PrometheusHeadersFromEnv = preserved.promHeadersEnv
+			c.PrometheusURL = preserved.promURL
+			c.ArgoCDURL = preserved.argoURL
+			c.ArgoCDToken = preserved.argoToken
+			c.ArgoCDInsecureTLS = preserved.argoInsecure
+			c.ArgoCDTokenContext = preserved.argoTokenContext
+			c.ArgoCDTokenBinding = preserved.argoTokenBinding
+			c.CostSource = preserved.costSource
+			c.KubecostURL = preserved.kubecostURL
+			c.KubecostAPIKey = preserved.kubecostAPIKey
+			c.KubecostAPIKeyContext = preserved.kubecostAPIKeyContext
+			c.KubecostClusterID = preserved.kubecostClusterID
+			c.KubecostClusterIDContext = preserved.kubecostClusterIDContext
+			c.OpenObserve = preserved.openObserve
+		})
+		return err
+	}
+	if s.currencyManaged {
+		err = persist()
+	} else {
+		edit := s.integrationRuntime.PrepareShared(k8s.BoundOrCurrent(r.Context()), s.integrationRuntime.Snapshot(), func(next *connectionruntime.Settings) {
+			next.Currency = normalizedCurrency
+		})
+		err = edit.Commit(persist)
+	}
+	if errors.Is(err, k8s.ErrContextConfigurationBusy) {
+		s.connectionError(w, err)
+		return
+	}
 	if err != nil {
 		log.Printf("[config] Failed to save config: %v", err)
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if s.openCostCurrency != nil && !s.currencyManaged {
-		s.openCostCurrency.SetOverride(result.OpenCostCurrency)
-	}
 	result.PrometheusHeaders = nil
 	result.ArgoCDToken = ""
 	result.KubecostAPIKey = ""
+	redactOpenObserveToken(&result)
 	s.writeJSON(w, result)
 }
 
-// handleApplyPrometheusURL re-points the running Prometheus client at a new URL
-// immediately and persists it. The Prometheus URL is one of the few settings
-// that doesn't need a restart: the metrics path reads it from a mutable global
-// per query, so re-pointing it live is safe and saves operators a restart loop
-// when tuning discovery. Reset() drops the cached connection so the next probe
-// rediscovers against the new URL rather than reusing the old endpoint. The
-// response carries the live reachability result so the UI can confirm the URL
-// actually works. An empty URL reverts to auto-discovery.
+// redactOpenObserveToken blanks the saved OpenObserve token in a config about
+// to be served, on a copy so the loaded config is left alone. TokenEnv names
+// a variable, not a secret, and stays.
+func redactOpenObserveToken(c *config.Config) {
+	if c.OpenObserve == nil {
+		return
+	}
+	oc := c.OpenObserve.Clone()
+	oc.Token = ""
+	c.OpenObserve = &oc
+}
+
 func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConfigEditable(w, r) {
 		return
@@ -6305,11 +6580,9 @@ func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Serialize the credential check, persistence and live application. Otherwise
-	// a URL-only edit can reuse credentials replaced by another request mid-save.
-	s.prometheusConfigMu.Lock()
-	defer s.prometheusConfigMu.Unlock()
-	currentURL, currentHeaders := prometheuspkg.CurrentConfig()
+	conn := k8s.BoundOrCurrent(r.Context())
+	base := s.integrationRuntime.Snapshot()
+	currentURL, currentHeaders := base.Metrics.URL, base.Metrics.Headers
 	previous := config.Load()
 	if body.Headers != nil && (s.promHeaderFlags || len(previous.PrometheusHeadersFromEnv) > 0) {
 		s.writeError(w, http.StatusConflict, "Prometheus headers are configured outside Settings. Update their startup flags, environment references or Helm values, then restart Radar; no changes were saved.")
@@ -6357,37 +6630,28 @@ func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Persist first: a failed disk write must not leave the running client
-	// pointed somewhere the on-disk config disagrees with.
-	if _, err := config.Update(func(c *config.Config) {
-		c.PrometheusURL = rawURL
-		if body.Headers != nil {
-			c.PrometheusHeaders = headers
-		}
-	}); err != nil {
-		log.Printf("[config] Failed to persist Prometheus URL: %v", err)
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Apply URL and headers to the running client in one step, dropping the
-	// cached connection with them, so no request can probe the previous
-	// endpoint with the new credentials.
 	effectiveHeaders := headers
 	if body.Headers == nil {
 		effectiveHeaders = currentHeaders
 	}
-	prometheuspkg.Configure(rawURL, effectiveHeaders)
-	// A live traffic source copies URL and headers at construction and reads
-	// them lock-free afterwards, so the only way rotated or cleared
-	// credentials stop being used is to rebuild it — the same teardown a
-	// context switch performs.
-	traffic.SetMetricsConfig(rawURL, effectiveHeaders)
-	if err := k8s.RestartTrafficSubsystem(); err != nil {
-		log.Printf("[traffic] Failed to reinitialize after Prometheus config change: %v", err)
-	}
-	if s.openCostCurrency != nil {
-		s.openCostCurrency.Invalidate()
+	edit := s.integrationRuntime.PrepareShared(conn, base, func(next *connectionruntime.Settings) {
+		next.SetMetrics(prom.Connection{URL: rawURL, Headers: effectiveHeaders})
+		if currentURL != rawURL || !maps.Equal(currentHeaders, effectiveHeaders) {
+			next.Scope = prom.WorkloadMetricsScope{}
+		}
+	}, config.IntegrationMetrics)
+	err := edit.Commit(func() error {
+		_, err := config.Update(func(c *config.Config) {
+			c.PrometheusURL = rawURL
+			if body.Headers != nil {
+				c.PrometheusHeaders = headers
+			}
+		})
+		return err
+	})
+	if err != nil {
+		s.integrationCommitError(w, "Prometheus", err)
+		return
 	}
 
 	resp := struct {
@@ -6395,7 +6659,13 @@ func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request
 		Address   string `json:"address,omitempty"`
 		Error     string `json:"error,omitempty"`
 	}{}
-	if client := prometheuspkg.GetClient(); client != nil {
+	client := edit.Set().Metrics
+	if client == nil && rawURL != "" {
+		client = prometheuspkg.NewClient(nil, nil, conn.ContextName(), nil, false, nil)
+		client.Configure(rawURL, effectiveHeaders)
+		defer client.Close()
+	}
+	if client != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		addr, _, err := client.EnsureConnected(ctx)
@@ -6421,7 +6691,7 @@ func (s *Server) handleDebugEvents(w http.ResponseWriter, r *http.Request) {
 	// Compose both protections: scope to the active cluster (a straggler drop from
 	// a previous cluster, recorded in the async informer-shutdown window, must not
 	// surface here) AND per-user RBAC (drop records name resources).
-	response.RecentDrops = s.filterDropsByRBAC(r, timeline.DropsForCluster(response.RecentDrops, k8s.ActiveClusterContext()))
+	response.RecentDrops = s.filterDropsByRBAC(r, timeline.DropsForCluster(response.RecentDrops, k8s.TimelineClusterContext(k8s.BoundOrCurrent(r.Context()).ContextName())))
 	s.writeJSON(w, response)
 }
 
@@ -6432,9 +6702,10 @@ func (s *Server) filterDropsByRBAC(r *http.Request, drops []timeline.DropRecord)
 	if auth.UserFromContext(r.Context()) == nil {
 		return drops
 	}
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	out := drops[:0]
 	for _, d := range drops {
-		group, resource, clusterScoped, ok := k8s.ResolveChangeGVR(d.Kind, "")
+		group, resource, clusterScoped, ok := disc.ResolveChangeGVR(d.Kind, "")
 		if !ok {
 			continue // unresolved kind → fail closed
 		}
@@ -6461,25 +6732,34 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 	}
 
 	// RBAC + cluster scoping both run inside GetDiagnosis before recommendations:
-	// ActiveClusterContext scopes the store query and the stamped drop history to
-	// the current cluster, and `allow` authorizes each returned row per-kind using
-	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
+	// the request's connection's timeline context scopes the store query and the
+	// stamped drop history to that cluster, and `filter` authorizes each returned
+	// row per-kind (plus per-reason gates like RunningCodeChanged) using its own
+	// apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.
-	var allow func(kind, apiVersion, namespace string) bool
+	conn := k8s.BoundOrCurrent(r.Context())
+	var filter *timeline.DiagnosisFilter
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
-		authz := s.changeAuthorizerForCtx(r.Context())
-		allow = func(kind, apiVersion, namespace string) bool {
-			return k8s.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+		ctx := r.Context()
+		authz := s.changeAuthorizerForCtx(ctx)
+		disc := conn.Discovery()
+		filter = &timeline.DiagnosisFilter{
+			Allow: func(kind, apiVersion, namespace string) bool {
+				return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+			},
+			FilterEvents: func(events []timeline.TimelineEvent) []timeline.TimelineEvent {
+				return s.filterTimelineEventsByRBAC(ctx, events)
+			},
 		}
 	}
-	response := timeline.GetDiagnosis(kind, namespace, name, k8s.ActiveClusterContext(), allow)
+	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), filter)
 	s.writeJSON(w, response)
 }
 
 // handleDebugInformers returns the list of dynamic informers currently running
 func (s *Server) handleDebugInformers(w http.ResponseWriter, r *http.Request) {
-	dynCache := k8s.GetDynamicResourceCache()
+	dynCache := k8s.BoundOrCurrent(r.Context()).DynamicResourceCache()
 	if dynCache == nil {
 		s.writeJSON(w, map[string]any{
 			"typedInformers":   16,

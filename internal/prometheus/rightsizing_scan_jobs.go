@@ -9,7 +9,8 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/cloud"
+	"github.com/skyhook-io/radar/internal/portforward"
 )
 
 const (
@@ -35,7 +36,6 @@ type RightsizingScanProgress struct {
 }
 
 type RightsizingScanRequest struct {
-	Generation uint64
 	Namespaces []string
 	Scope      RightsizingScanScope
 	ID         string
@@ -59,59 +59,65 @@ type rightsizingScanJob struct {
 }
 
 type RightsizingScanManager struct {
-	mu         sync.Mutex
-	generation uint64
-	jobs       map[string]*rightsizingScanJob
-	active     int
-	duration   time.Duration
-	retention  time.Duration
-	prepare    func() (scanRunner, func() bool)
+	mu        sync.Mutex
+	closed    bool
+	jobs      map[string]*rightsizingScanJob
+	active    int
+	duration  time.Duration
+	retention time.Duration
+	prepare   func() (scanRunner, func() bool)
+	member    *Client
 }
 
-var scanManager = sync.OnceValue(func() *RightsizingScanManager {
-	m := newRightsizingScanManager()
-	k8s.OnBeforeContextSwitch(func(string) { m.Invalidate() })
-	k8s.OnContextSwitch(func(string) { m.Invalidate() })
-	k8s.OnNamespaceRescope(func(string) { m.Invalidate() })
+func (client *Client) newRightsizingScanManager() *RightsizingScanManager {
+	m := newRightsizingScanManager(func() (scanRunner, func() bool) {
+		cache := client.cache
+		generation, epoch := client.DiscoveryGeneration(), client.BackendEpoch()
+		return func(ctx context.Context, scope RightsizingScanScope, publish func(RightsizingScanResponse)) RightsizingScanResponse {
+				return runRightsizingScan(ctx, scope, client, cache, publish)
+			}, func() bool {
+				return !client.Closed() && client.DiscoveryGeneration() == generation && client.BackendEpoch() == epoch
+			}
+	})
+	m.member = client
 	return m
-})
+}
 
-func RightsizingScans() *RightsizingScanManager { return scanManager() }
+func NewUnavailableRightsizingScans(reason error) *RightsizingScanManager {
+	return newRightsizingScanManager(func() (scanRunner, func() bool) {
+		return func(_ context.Context, scope RightsizingScanScope, _ func(RightsizingScanResponse)) RightsizingScanResponse {
+			result := newRightsizingScanResponse(time.Now().UTC(), scope)
+			result.Reason = reason.Error()
+			return result
+		}, func() bool { return true }
+	})
+}
 
-func newRightsizingScanManager() *RightsizingScanManager {
+func newRightsizingScanManager(prepare func() (scanRunner, func() bool)) *RightsizingScanManager {
 	return &RightsizingScanManager{
 		jobs: map[string]*rightsizingScanJob{}, duration: rightsizingScanDuration, retention: rightsizingScanRetention,
-		prepare: func() (scanRunner, func() bool) {
-			client, connectionErr := ClientForOperation()
-			cache := k8s.GetResourceCache()
-			var generation, epoch uint64
-			if client != nil {
-				generation, epoch = client.DiscoveryGeneration(), client.backendEpoch()
-			}
-			valid := func() bool {
-				return GetClient() == client && k8s.GetResourceCache() == cache &&
-					(client == nil || client.DiscoveryGeneration() == generation && client.backendEpoch() == epoch)
-			}
-			return func(ctx context.Context, scope RightsizingScanScope, publish func(RightsizingScanResponse)) RightsizingScanResponse {
-				if connectionErr != nil {
-					return RightsizingScanResponse{State: RightsizingScanUnavailable, Reason: connectionErr.Error()}
-				}
-				return runRightsizingScan(ctx, scope, client, cache, publish)
-			}, valid
-		},
+		prepare: prepare,
 	}
 }
 
-func (m *RightsizingScanManager) Generation() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.generation
+func (client *Client) RightsizingScans() *RightsizingScanManager { return client.scans }
+
+func (m *RightsizingScanManager) isClosedLocked() bool {
+	return m.closed || (m.member != nil && m.member.Closed())
 }
 
-func (m *RightsizingScanManager) Invalidate() {
+// Close terminates the scan manager: running scans are canceled and no new
+// scans or lookups are accepted.
+func (m *RightsizingScanManager) Close() {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.generation++
+	if m.closed {
+		return
+	}
+	m.closed = true
 	for _, job := range m.jobs {
 		job.cancel()
 		close(job.changed)
@@ -122,26 +128,35 @@ func (m *RightsizingScanManager) Invalidate() {
 
 // Namespaces reveals only the owning caller's original scope, for reauthorization
 // without applying a different tab's current namespace view filter.
-func (m *RightsizingScanManager) Namespaces(ctx context.Context, id string, generation uint64) ([]string, error) {
+func (m *RightsizingScanManager) Namespaces(ctx context.Context, id string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.isClosedLocked() {
+		return nil, portforward.ErrClosed
+	}
 	job := m.jobs[id]
-	if generation != m.generation || job == nil || job.owner != scanOwner(ctx) || !job.valid() {
+	if job == nil || job.owner != scanOwner(ctx) || !job.valid() {
 		return nil, ErrRightsizingScanNotFound
 	}
 	return slices.Clone(job.namespaces), nil
 }
 
 func scanOwner(ctx context.Context) string {
+	// A fleet request needs UID-bound evidence even if the same user has a
+	// standalone scan of the same namespaces cached on this agent.
+	origin := "standalone:"
+	if cloud.IsAuthenticatedTunnelRequest(ctx) {
+		origin = "hub:"
+	}
 	user := auth.UserFromContext(ctx)
 	if user == nil {
-		return "local"
+		return origin + "local"
 	}
 	data, _ := json.Marshal(struct {
 		Name   string
 		Groups []string
 	}{user.Username, sortedScanStrings(user.Groups)})
-	return string(data)
+	return origin + string(data)
 }
 
 func sortedScanStrings(values []string) []string {
@@ -171,9 +186,9 @@ func (m *RightsizingScanManager) Resolve(ctx context.Context, request Rightsizin
 	}
 	owner, key := scanOwner(ctx), scanScopeKey(request.Namespaces, request.Scope)
 	m.mu.Lock()
-	if request.Generation != m.generation {
+	if m.isClosedLocked() {
 		m.mu.Unlock()
-		return nil, ErrRightsizingScanScopeChanged
+		return nil, portforward.ErrClosed
 	}
 	m.sweepLocked()
 	var job *rightsizingScanJob
@@ -205,7 +220,8 @@ func (m *RightsizingScanManager) Resolve(ctx context.Context, request Rightsizin
 		run, valid := m.prepare()
 		started := time.Now().UTC()
 		deadline := started.Add(m.duration)
-		workCtx, cancel := context.WithDeadline(context.Background(), deadline)
+		// Keep the authenticated tunnel origin while the job outlives its starting HTTP request.
+		workCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		result := newRightsizingScanResponse(started, request.Scope)
 		result.RightsizingScanProgress = RightsizingScanProgress{ScanID: "rs_" + auth.NewSessionID(), ScanStatus: "running", DeadlineAt: &deadline, PollAfterSeconds: 5}
 		result.State, result.Reason = RightsizingScanPartial, "scan_in_progress"
@@ -243,7 +259,10 @@ func (m *RightsizingScanManager) Resolve(ctx context.Context, request Rightsizin
 		}
 	}
 	defer m.mu.Unlock()
-	if m.generation != request.Generation || m.jobs[job.result.ScanID] != job || !job.valid() {
+	if m.isClosedLocked() {
+		return nil, portforward.ErrClosed
+	}
+	if m.jobs[job.result.ScanID] != job || !job.valid() {
 		return nil, ErrRightsizingScanNotFound
 	}
 	out := cloneScanSnapshot(job.result)

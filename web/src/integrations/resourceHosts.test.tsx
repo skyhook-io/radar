@@ -6,10 +6,13 @@ import { ResourceRendererDispatch } from '@skyhook-io/k8s-ui'
 import { encodeDrawerTrail } from '../utils/drawer-trail'
 import { kindToPluralWithGroup } from '../utils/navigation'
 import {
-  decorateResourceDiagnose, renderResourceKindList, resourceKindListMode, resourceKindListTitle, ResourceDrawerNavigation,
+  decorateResourceDiagnose, ResourceDrawerNavigation,
   resourceDetailRedirect, resourceDetailSlots, resourceExpandedPath,
   resourceLogs, resourceRendererOverrides, resourceHosts,
 } from './resourceHosts'
+import {
+  renderResourceKindList, resourceKindListMode, resourceKindListNamespaceFilterTooltip, resourceKindListTitle,
+} from './resourceHostMeta'
 
 vi.mock('../api/client', () => ({
   ApiError: class extends Error { status = 500 },
@@ -49,18 +52,32 @@ describe('application resource hosts', () => {
   it('retains every existing renderer override at a stable module reference', () => {
     expect(Object.keys(resourceRendererOverrides).sort()).toEqual([
       'CustomResourceDefinitionRenderer', 'RayJobRenderer', 'JobRenderer', 'JobSetRenderer', 'RayServiceRenderer', 'RayClusterRenderer',
-      'KueueWorkloadRenderer', 'LocalQueueRenderer', 'ClusterQueueRenderer', 'CAPIClusterRenderer', 'PodRenderer', 'KarpenterNodePoolRenderer',
+      'KueueWorkloadRenderer', 'LocalQueueRenderer', 'ClusterQueueRenderer', 'CAPIClusterRenderer', 'PodRenderer', 'KarpenterNodePoolRenderer', 'LonghornVolumeRenderer',
       'NodeRenderer', 'ServiceRenderer', 'WorkloadRenderer', 'CompositeRenderer', 'ServiceAccountRenderer',
-      'RoleRenderer', 'RoleBindingRenderer', 'NamespaceRenderer', 'HPARenderer', 'PVCRenderer', 'HTTPRouteRenderer',
+      'RoleRenderer', 'RoleBindingRenderer', 'NamespaceRenderer', 'HPARenderer', 'VPARenderer', 'PVCRenderer', 'HTTPRouteRenderer',
       'RolloutRenderer', 'KyvernoPolicyCoverage', 'KyvernoPolicyQueued', 'CNPGObjectStoreRenderer',
       'VeleroBSLRenderer', 'VeleroBackupRenderer', 'VeleroRestoreRenderer', 'CNPGClusterRenderer',
       'CNPGDatabaseRenderer', 'CNPGPublicationRenderer', 'CNPGSubscriptionRenderer', 'CNPGImageCatalogRenderer',
-      'FluxHelmReleaseRenderer', 'OpenTelemetryCollectorRenderer', 'ValidatingAdmissionPolicyRenderer', 'ValidatingAdmissionPolicyBindingRenderer', 'SecretProviderClassRenderer',
+      'FluxHelmReleaseRenderer', 'KagentAgentRenderer', 'OpenTelemetryCollectorRenderer', 'ValidatingAdmissionPolicyRenderer', 'ValidatingAdmissionPolicyBindingRenderer', 'MutatingAdmissionPolicyRenderer', 'MutatingAdmissionPolicyBindingRenderer', 'SecretProviderClassRenderer', 'UpgradePlanRenderer', 'SealedSecretRenderer', 'K3sHelmChartRenderer', 'TraefikIngressRouteRenderer', 'TraefikMiddlewareRenderer',
     ].sort())
     const inherited = [{ id: 'local', label: 'Local', render: () => null }]
     expect(resourceDetailSlots({ kind: 'Pod', group: '', namespace: 'db', name: 'pg-1' }, inherited).extraTabs).toEqual(inherited)
     expect(resourceExpandedPath({ ...cluster, group: undefined })).toBeNull()
     expect(resourceDetailRedirect({ ...cluster, group: '' }, new URLSearchParams('tab=events'))).toBeNull()
+  })
+
+  it('keeps WorkerPool paths on generic detail when the Radar lacks Substrate workspace routes', () => {
+    const pool = { kind: 'WorkerPool', group: 'ate.dev', namespace: 'agents', name: 'pool' }
+    const search = new URLSearchParams('apiGroup=ate.dev')
+    const older = { substrateWorkspace: 'unsupported' } as const
+    const current = { substrateWorkspace: 'supported' } as const
+
+    expect(resourceExpandedPath(pool, undefined, undefined, older)).toBeNull()
+    expect(resourceDetailRedirect(pool, search, older)).toBeNull()
+    expect(resourceDetailSlots(pool, undefined, older)).toEqual({})
+    expect(resourceExpandedPath(pool, undefined, undefined, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailRedirect(pool, search, current)).toBe('/substrate/workerpools/agents/pool')
+    expect(resourceDetailSlots(pool, undefined, current).renderSummary).toBeDefined()
   })
 
   it('owns the LocalQueue header badge and nothing for other Kueue kinds', () => {
@@ -74,7 +91,7 @@ describe('application resource hosts', () => {
     const path = resourceDetailRedirect({ ...cluster, kind: 'clusters' }, search)!
     const url = new URL(path, 'http://radar.test')
     expect(url.pathname).toBe('/cnpg/clusters/db/pg')
-    expect(Object.fromEntries(url.searchParams)).toEqual({ ctx: 'kind-demo', tab: 'activity', drawer: 'pods:pg-1', 'ai-run': 'run' })
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ctx: 'kind-demo', tab: 'events', drawer: 'pods:pg-1', 'ai-run': 'run' })
     expect(search.get('tab')).toBe('events')
     expect(search.get('apiGroup')).toBe('postgresql.cnpg.io')
   })
@@ -135,6 +152,18 @@ describe('application resource hosts', () => {
     expect(resourceKindListTitle(cnpgKind)).toBe('CloudNativePG Clusters')
   })
 
+  it('disables the namespace filter only while a list that ignores it is on screen', () => {
+    for (const name of ['backups', 'restores', 'schedules', 'backupstoragelocations']) {
+      const kind = { name, group: 'velero.io' }
+      expect(resourceKindListNamespaceFilterTooltip(kind, { veleroWorkspace: 'supported' }, false)).toContain('namespace filter doesn’t apply')
+      // The generic table that an older Radar shows does honour the filter.
+      expect(resourceKindListNamespaceFilterTooltip(kind, { veleroWorkspace: 'unsupported' }, false)).toBeUndefined()
+      expect(resourceKindListNamespaceFilterTooltip(kind, { veleroWorkspace: 'unknown' }, false)).toBeUndefined()
+    }
+    expect(resourceKindListNamespaceFilterTooltip({ name: 'deletebackuprequests', group: 'velero.io' }, { veleroWorkspace: 'supported' }, false)).toBeUndefined()
+    expect(resourceKindListNamespaceFilterTooltip(cnpgKind, supported, false)).toBeUndefined()
+  })
+
   it('decorates Diagnose only for the integration-owned resource context', () => {
     const render = vi.fn(() => <span>diagnose</span>)
     const decorated = decorateResourceDiagnose(render)!
@@ -156,4 +185,16 @@ it('registers one CRD renderer and one Schema tab for the exact group', () => {
   expect(resourceDetailSlots({ ...resource, group: 'other.io' })).toEqual({})
   expect(resourceDetailSlots({ ...resource, kind: 'CustomResourceDefinition' }).extraTabs).toHaveLength(1)
   expect(resourceHosts.filter(host => host.renderers?.CustomResourceDefinitionRenderer).map(host => host.id)).toEqual(['crd'])
+})
+
+
+it('gates kagent destinations and composed summaries while keeping the generic renderer', () => {
+  const agent = { kind: 'Agent', group: 'api.kagent.dev', namespace: 'agents', name: 'helper' }
+  for (const kagentWorkspace of ['unknown', 'unsupported'] as const) {
+    expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace })).toBeNull()
+    expect(resourceDetailRedirect(agent, new URLSearchParams(), { kagentWorkspace })).toBeNull()
+    expect(resourceDetailSlots(agent, [], { kagentWorkspace }).renderSummary).toBeUndefined()
+  }
+  expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace: 'supported' })).toBe('/kagent/agents/agents/helper?ctx=test')
+  expect(resourceExpandedPath({ ...agent, group: 'agent.k8s.elastic.co' }, 'test', undefined, { kagentWorkspace: 'supported' })).toBeNull()
 })

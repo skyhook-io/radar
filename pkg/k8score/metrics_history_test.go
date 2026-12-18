@@ -4,17 +4,89 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+func TestMetricsHistoryStopCancelsPodList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		podListStarted := make(chan struct{})
+		httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/apis/metrics.k8s.io/v1beta1/pods" {
+				t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+				return nil, errors.New("unexpected request")
+			}
+			close(podListStarted)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		client, err := dynamic.NewForConfigAndClient(&rest.Config{Host: "https://metrics.test"}, httpClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := NewMetricsHistoryStore(client)
+		store.Start()
+		<-podListStarted
+
+		start := time.Now()
+		store.Stop()
+		store.wg.Wait()
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("Stop advanced the test clock by %s while the pod LIST was blocked", elapsed)
+		}
+		health := store.CollectionHealth()
+		if health.PodMetrics != (MetricsSourceHealth{}) || health.NodeMetrics != (MetricsSourceHealth{}) {
+			t.Errorf("cancelled poll updated source health: %+v", health)
+		}
+	})
+}
+
+func TestMetricsHistoryStopWhileResolving(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resolving := make(chan struct{})
+		release := make(chan struct{})
+		client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+		store := NewMetricsHistoryStoreWithResolver(client, func(string) (schema.GroupVersionResource, bool) {
+			close(resolving)
+			<-release
+			return schema.GroupVersionResource{}, false
+		})
+		store.OnError = func(_, _, format string, args ...any) { t.Errorf(format, args...) }
+		store.Start()
+		<-resolving
+		before := store.CollectionHealth()
+		stopped := make(chan struct{})
+		go func() {
+			store.Stop()
+			store.Stop()
+			close(stopped)
+		}()
+		synctest.Wait()
+		select {
+		case <-stopped:
+		default:
+			t.Error("Stop waited for the blocked metrics resolver")
+		}
+		close(release)
+		store.wg.Wait()
+		if after := store.CollectionHealth(); after != before {
+			t.Errorf("released resolver changed health from %+v to %+v", before, after)
+		}
+	})
+}
 
 func TestMetricsHistoryResolvesServedVersionLazily(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: MetricsAPIGroup, Version: "v1", Resource: "pods"}
@@ -278,5 +350,46 @@ func TestMetricsHistoryAllNamespacesUnavailableStaysClassified(t *testing.T) {
 	}
 	if !MetricsAPIUnavailable(fmt.Errorf("failed to get pod metrics: %s", store.lastPodError)) {
 		t.Errorf("stored error %q is not recognised as metrics unavailable", store.lastPodError)
+	}
+}
+
+func TestRingBufferLazyGrowthWrapAndLatest(t *testing.T) {
+	rb := newRingBuffer(MetricsHistorySize)
+	if _, ok := rb.Latest(); ok {
+		t.Fatal("empty ring buffer should have no latest sample")
+	}
+	if got := rb.GetAll(); got != nil {
+		t.Fatalf("empty ring buffer GetAll = %v, want nil", got)
+	}
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rb.Add(MetricsDataPoint{Timestamp: base, CPU: 100, Memory: 200})
+	if cap(rb.data) > 8 {
+		t.Fatalf("ring buffer preallocated cap=%d after 1 sample, want lazy small cap", cap(rb.data))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 100 || last.Memory != 200 || !last.Timestamp.Equal(base) {
+		t.Fatalf("unexpected latest after 1 add: %+v ok=%v", last, ok)
+	}
+
+	// Fill past capacity (150 > 120) to verify wraparound ordering and Latest.
+	for i := 1; i < 150; i++ {
+		rb.Add(MetricsDataPoint{
+			Timestamp: base.Add(time.Duration(i) * 30 * time.Second),
+			CPU:       int64(i * 10),
+			Memory:    int64(i * 100),
+		})
+	}
+	all := rb.GetAll()
+	if len(all) != MetricsHistorySize {
+		t.Fatalf("len(GetAll) = %d, want %d", len(all), MetricsHistorySize)
+	}
+	if all[0].CPU != 300 || all[len(all)-1].CPU != 1490 {
+		t.Fatalf("wrapped range = [%d..%d], want [300..1490]", all[0].CPU, all[len(all)-1].CPU)
+	}
+	if !all[0].Timestamp.Equal(base.Add(30*30*time.Second)) || !all[len(all)-1].Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("wrapped timestamps = [%v..%v], want [%v..%v]", all[0].Timestamp, all[len(all)-1].Timestamp, base.Add(30*30*time.Second), base.Add(149*30*time.Second))
+	}
+	if last, ok := rb.Latest(); !ok || last.CPU != 1490 || last.Memory != 14900 || !last.Timestamp.Equal(base.Add(149*30*time.Second)) {
+		t.Fatalf("Latest after wrap = %+v ok=%v, want CPU=1490", last, ok)
 	}
 }

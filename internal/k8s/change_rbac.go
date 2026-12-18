@@ -70,11 +70,11 @@ func NamespacedBuiltinGVR(kind string) (group, resource string, ok bool) {
 // scoped kinds must authorize at namespace "" even when the event row carries a
 // namespace (a K8s Event about a Node stores the Event's own namespace, not the
 // cluster-scoped involved object's).
-func ResolveChangeGVR(kind, group string) (gvrGroup, gvrResource string, clusterScoped, ok bool) {
+func (disc *ResourceDiscovery) ResolveChangeGVR(kind, group string) (gvrGroup, gvrResource string, clusterScoped, ok bool) {
 	if kind == "" {
 		return "", "", false, false
 	}
-	if cs, g, r := ClassifyKindScope(kind, group); cs {
+	if cs, g, r := disc.ClassifyKindScope(kind, group); cs {
 		return g, r, true, true
 	}
 	// Namespaced builtins resolve from the static catalogue — discovery-free and
@@ -83,7 +83,6 @@ func ResolveChangeGVR(kind, group string) (gvrGroup, gvrResource string, cluster
 	if g, r, found := NamespacedBuiltinGVR(kind); found && (group == "" || group == g) {
 		return g, r, false, true
 	}
-	disc := GetResourceDiscovery()
 	if disc == nil {
 		return "", "", false, false
 	}
@@ -117,11 +116,11 @@ func ResolveChangeGVR(kind, group string) (gvrGroup, gvrResource string, cluster
 //
 // Unlike ResolveChangeGVR this does not report scope — its callers gate a
 // namespaced ref and a cluster-scoped one through different checks already.
-func LookupResourceGVR(kind, group string) (gvrGroup, resource string) {
+func (disc *ResourceDiscovery) LookupResourceGVR(kind, group string) (gvrGroup, resource string) {
 	if kind == "" {
 		return "", ""
 	}
-	if clusterScoped, g, r := ClassifyKindScope(kind, group); clusterScoped {
+	if clusterScoped, g, r := disc.ClassifyKindScope(kind, group); clusterScoped {
 		return g, r
 	}
 	if g, r, ok := ClusterOnlyKindGVR(kind); ok && (group == "" || group == g) {
@@ -130,7 +129,7 @@ func LookupResourceGVR(kind, group string) (gvrGroup, resource string) {
 	if g, r, ok := NamespacedBuiltinGVR(kind); ok && (group == "" || group == g) {
 		return g, r
 	}
-	if disc := GetResourceDiscovery(); disc != nil {
+	if disc != nil {
 		if ar, ok := disc.GetResourceWithGroup(kind, group); ok {
 			return ar.Group, ar.Name
 		}
@@ -147,8 +146,8 @@ func LookupResourceGVR(kind, group string) (gvrGroup, resource string) {
 // (their row's namespace is not the object's), and fail closed when the kind
 // can't be resolved — during discovery warmup an authenticated caller briefly
 // sees fewer rows rather than unauthorized ones.
-func ChangeReadAllowed(kind, apiVersion, namespace string, authorize func(group, resource, namespace string) bool) bool {
-	group, resource, clusterScoped, ok := ResolveChangeGVR(kind, resourceid.GroupFromAPIVersion(apiVersion))
+func (disc *ResourceDiscovery) ChangeReadAllowed(kind, apiVersion, namespace string, authorize func(group, resource, namespace string) bool) bool {
+	group, resource, clusterScoped, ok := disc.ResolveChangeGVR(kind, resourceid.GroupFromAPIVersion(apiVersion))
 	if !ok {
 		return false
 	}

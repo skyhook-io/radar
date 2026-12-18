@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -33,31 +34,35 @@ type coreDNSAccess struct {
 	replicaSets bool
 }
 
-// CacheProvider adapts radar's in-process caches to the Provider
-// interface. Uses the package-level singletons (k8s.GetResourceCache,
-// k8s.GetDynamicResourceCache, k8s.GetResourceDiscovery).
+// CacheProvider adapts one connection's caches to the Provider interface.
 type CacheProvider struct {
+	conn      *k8s.Connection
 	cache     *k8s.ResourceCache
 	dynamic   *k8s.DynamicResourceCache
 	discovery *k8s.ResourceDiscovery
 
-	webhookRefsOnce    sync.Once
-	webhookRefs        []k8s.AdmissionWebhookServiceReference
-	podTemplateSources podTemplateSources
-	detectScope        *k8s.DetectScope
+	webhookRefsOnce      sync.Once
+	webhookRefs          []k8s.AdmissionWebhookServiceReference
+	chaosExperimentsOnce sync.Once
+	chaosExperiments     []chaosExperiment
+	podTemplateSources   podTemplateSources
+	detectScope          *k8s.DetectScope
+	schedulingNodes      func() []k8s.NodeFacts
+	schedulingNodeRead   readreason.Code
 }
 
-// NewCacheProvider returns a Provider over the live radar caches, or
+// NewCacheProviderFor returns a Provider over conn's caches, or
 // nil if the typed cache isn't ready (cluster connection still pending).
-func NewCacheProvider() *CacheProvider {
-	cache := k8s.GetResourceCache()
+func NewCacheProviderFor(conn *k8s.Connection) *CacheProvider {
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
 	return &CacheProvider{
+		conn:        conn,
 		cache:       cache,
-		dynamic:     k8s.GetDynamicResourceCache(),
-		discovery:   k8s.GetResourceDiscovery(),
+		dynamic:     conn.DynamicResourceCache(),
+		discovery:   conn.Discovery(),
 		detectScope: k8s.NewDetectScope(),
 	}
 }
@@ -85,7 +90,7 @@ func (p *CacheProvider) DetectProblems(namespaces []string) []k8s.Detection {
 }
 
 func (p *CacheProvider) NodeCertificateReport(name string) *k8s.NodeCertificateReport {
-	if p.cache != k8s.GetResourceCache() {
+	if p.cache != p.conn.ResourceCache() {
 		return nil
 	}
 	return k8s.NodeCertificateReportFor(p.cache, p.detectScope, name)
@@ -126,8 +131,12 @@ func (p *CacheProvider) DetectMissingRefs(namespaces []string) []k8s.Detection {
 // admission, post-bind) across namespaces. All rows are namespaced, so the
 // flattenNamespacedProblems convention applies unchanged.
 func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
+	scope := p.detectScope
+	if scope == nil {
+		scope = k8s.NewDetectScope()
+	}
 	detect := func(ns string) []k8s.Detection {
-		out := k8s.DetectSchedulingProblems(p.cache, ns)
+		out := k8s.DetectSchedulingProblemsInScope(p.cache, ns, p.schedulingNodes, scope)
 		out = append(out, k8s.DetectAdmissionProblems(p.cache, ns)...)
 		return out
 	}
@@ -143,6 +152,18 @@ func (p *CacheProvider) DetectScheduling(namespaces []string) []k8s.Detection {
 	out := flattenNamespacedProblems(perNs)
 	out = append(out, k8s.DetectPostBindProblemsForNamespaces(p.cache, namespaces)...)
 	return out
+}
+
+func (p *CacheProvider) ReadSchedulingBlockerEvidence(ctx context.Context) {
+	p.schedulingNodes = sync.OnceValue(func() []k8s.NodeFacts {
+		facts, code := k8s.ReadSchedulingNodeFacts(ctx)
+		p.schedulingNodeRead = code
+		return facts
+	})
+}
+
+func (p *CacheProvider) SchedulingNodeReadError() readreason.Code {
+	return p.schedulingNodeRead
 }
 
 func (p *CacheProvider) DetectCAPIProblems(namespaces []string) []k8s.Detection {
@@ -164,11 +185,11 @@ func (p *CacheProvider) DetectGitOpsProblems(namespaces []string) []k8s.Detectio
 		return nil
 	}
 	if len(namespaces) == 0 {
-		return k8s.DetectGitOpsProblems(p.dynamic, p.discovery, "")
+		return k8s.DetectGitOpsProblems(p.cache, p.dynamic, p.discovery, "")
 	}
 	perNs := make([][]k8s.Detection, 0, len(namespaces))
 	for _, ns := range namespaces {
-		perNs = append(perNs, k8s.DetectGitOpsProblems(p.dynamic, p.discovery, ns))
+		perNs = append(perNs, k8s.DetectGitOpsProblems(p.cache, p.dynamic, p.discovery, ns))
 	}
 	return flattenNamespacedProblems(perNs)
 }
@@ -178,7 +199,7 @@ func (p *CacheProvider) SelectedPodsForService(namespace, name string) []Ref {
 		return nil
 	}
 	svc, err := p.cache.Services().Services(namespace).Get(name)
-	if err != nil || svc == nil || len(svc.Spec.Selector) == 0 {
+	if err != nil || svc == nil || svc.Spec.Type == corev1.ServiceTypeExternalName || len(svc.Spec.Selector) == 0 {
 		return nil
 	}
 	pods, err := p.cache.Pods().Pods(namespace).List(labels.SelectorFromSet(labels.Set(svc.Spec.Selector)))
@@ -423,7 +444,7 @@ func (p *CacheProvider) PodsDependingOnSecretProducer(group, kind, namespace, na
 	if p == nil || p.cache == nil || namespace == "" || name == "" {
 		return "", nil
 	}
-	u, err := p.cache.GetDynamicWithGroup(context.Background(), kind, namespace, name, group)
+	u, err := p.cache.GetDynamicWithGroup(k8s.WithConnection(context.Background(), p.conn), kind, namespace, name, group)
 	if err != nil || u == nil {
 		return "", nil
 	}
@@ -457,36 +478,40 @@ func (p *CacheProvider) ChangeContextForIssue(i Issue) *issuesapi.ChangeContext 
 	return deploymentChangeContext(p.cache, i.Namespace, i.Name)
 }
 
-// ClusterContextForIssues surfaces cross-namespace cluster context (today: the
-// CoreDNS DNS hint) alongside a namespace-scoped issue query. canReadCoreDNS
-// gates kube-system disclosure by the concrete resource being read. A nil
-// predicate means no auth gate (local/no-auth), matching s.canRead /
+// ClusterContextForIssues surfaces cross-namespace cluster context (CoreDNS
+// DNS rules and active Chaos Mesh experiments) alongside an issue query.
+// canReadInNamespace gates disclosure by the concrete (group, resource, namespace)
+// read. A nil predicate means no auth gate (local/no-auth), matching s.canRead /
 // canReadInNamespace passthrough semantics.
-func (p *CacheProvider) ClusterContextForIssues(namespaces []string, canReadCoreDNS func(group, resource string) bool) *issuesapi.ClusterContext {
+func (p *CacheProvider) ClusterContextForIssues(namespaces []string, returnedIssues []Issue, canReadInNamespace func(group, resource, namespace string) bool) *issuesapi.ClusterContext {
 	access := coreDNSAccess{configMaps: true, deployments: true, replicaSets: true}
-	if canReadCoreDNS != nil {
+	if canReadInNamespace != nil {
 		access = coreDNSAccess{
-			configMaps:  canReadCoreDNS("", "configmaps"),
-			deployments: canReadCoreDNS("apps", "deployments"),
-			replicaSets: canReadCoreDNS("apps", "replicasets"),
+			configMaps:  canReadInNamespace("", "configmaps", "kube-system"),
+			deployments: canReadInNamespace("apps", "deployments", "kube-system"),
+			replicaSets: canReadInNamespace("apps", "replicasets", "kube-system"),
 		}
 	}
-	if !access.configMaps {
+	var dns *issuesapi.ClusterDNSContext
+	if access.configMaps {
+		dns = p.clusterDNSContext(namespaces, access)
+	}
+	chaos := p.clusterChaosContext(namespaces, returnedIssues, canReadInNamespace)
+	if dns == nil && chaos == nil {
 		return nil
 	}
-	dns := p.clusterDNSContext(namespaces, access)
-	if dns == nil {
-		return nil
+	return &issuesapi.ClusterContext{
+		DNSConfig:   dns,
+		ActiveChaos: chaos,
 	}
-	return &issuesapi.ClusterContext{DNS: dns}
 }
 
 func (p *CacheProvider) clusterDNSContext(namespaces []string, access coreDNSAccess) *issuesapi.ClusterDNSContext {
 	if p == nil || p.cache == nil {
 		return nil
 	}
-	findings := k8s.DetectSuspiciousCoreDNS(p.cache, time.Now())
-	if len(findings) == 0 {
+	rules, omitted := k8s.CoreDNSRuleExcerpts(p.cache)
+	if len(rules) == 0 {
 		return nil
 	}
 	signals := p.clusterDNSSignals(namespaces, access)
@@ -494,26 +519,20 @@ func (p *CacheProvider) clusterDNSContext(namespaces []string, access coreDNSAcc
 		return nil
 	}
 	out := &issuesapi.ClusterDNSContext{
-		Signals: signals,
-		Hint:    "Cluster DNS context may be relevant: inspect kube-system/CoreDNS before attributing DNS or service-resolution symptoms only to application workloads.",
+		Signals:      signals,
+		OmittedRules: omitted,
+		Hint:         "The CoreDNS ConfigMap has rewrite or template rules. Compare them with the name that fails before attributing DNS or service-resolution symptoms only to application workloads.",
 	}
-	for _, f := range findings {
-		out.Findings = append(out.Findings, issuesapi.ClusterDNSFinding{
-			Kind:      f.Kind,
-			Namespace: f.Namespace,
-			Name:      f.Name,
-			Severity:  f.Severity,
-			Reason:    f.Reason,
-			Message:   f.Message,
-			Evidence:  strings.Join(signals, "; "),
+	for _, r := range rules {
+		out.Rules = append(out.Rules, issuesapi.ClusterDNSRule{
+			Kind:      "ConfigMap",
+			Namespace: r.Namespace,
+			Name:      r.Name,
+			Key:       r.Key,
+			Line:      r.Line,
+			Text:      r.Text,
+			Truncated: r.Truncated,
 		})
-		if len(out.Findings) >= 3 {
-			break
-		}
-	}
-	if len(out.Findings) > 0 {
-		first := out.Findings[0]
-		out.Hint = fmt.Sprintf("%s %s/%s is suspicious (%s); %s", first.Kind, first.Namespace, first.Name, first.Reason, out.Hint)
 	}
 	return out
 }
@@ -532,7 +551,7 @@ func (p *CacheProvider) clusterDNSSignals(namespaces []string, access coreDNSAcc
 		add(p.coreDNSDeploymentRolloutSignal())
 	}
 	if access.configMaps {
-		add(observedCoreDNSConfigMapChangeSignal())
+		add(p.observedCoreDNSConfigMapChangeSignal())
 	}
 	for _, s := range p.namespaceDNSSymptomSignals(namespaces) {
 		add(s)
@@ -568,18 +587,21 @@ func (p *CacheProvider) namespaceDNSSymptomSignals(namespaces []string) []string
 	}
 	var out []string
 	checkNamespace := func(ns string) {
-		events, err := p.cache.Events().Events(ns).List(labels.Everything())
-		if err != nil {
+		found := false
+		if err := p.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.Type() != corev1.EventTypeWarning {
+				return true
+			}
+			if textContainsDNSSymptom(ev.Reason() + " " + ev.Message()) {
+				found = true
+				return false
+			}
+			return true
+		}); err != nil {
 			return
 		}
-		for _, e := range events {
-			if e == nil || e.Type != corev1.EventTypeWarning {
-				continue
-			}
-			if textContainsDNSSymptom(e.Reason + " " + e.Message) {
-				out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution errors", ns))
-				return
-			}
+		if found {
+			out = append(out, fmt.Sprintf("Warning events in namespace %s contain DNS resolution failures", ns))
 		}
 	}
 	for _, ns := range namespaces {
@@ -624,7 +646,7 @@ func dnsSymptomNamespace(namespace string) bool {
 	}
 }
 
-func observedCoreDNSConfigMapChangeSignal() string {
+func (p *CacheProvider) observedCoreDNSConfigMapChangeSignal() string {
 	store := timeline.GetStore()
 	if store == nil {
 		return ""
@@ -634,7 +656,7 @@ func observedCoreDNSConfigMapChangeSignal() string {
 		Kinds:          []string{"ConfigMap"},
 		Since:          time.Now().Add(-clusterDNSContextRecentWindow),
 		Limit:          20,
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(p.conn.ContextName()),
 	})
 	if err != nil {
 		return ""
@@ -786,6 +808,26 @@ func (p *CacheProvider) ListDynamic(gvr schema.GroupVersionResource, namespace s
 		return nil, nil
 	}
 	return p.dynamic.List(gvr, namespace)
+}
+
+func (p *CacheProvider) getWatchedResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	if k8s.ForceNamespaceScope && namespace != p.conn.NamespaceScopeTarget() {
+		return nil, nil
+	}
+	return p.dynamic.GetWatched(gvr, namespace, name)
+}
+
+// NamespaceDeployments are a namespace's Deployments where Radar holds them in
+// full; read=false otherwise, so an empty list is never mistaken for none.
+func (p *CacheProvider) NamespaceDeployments(namespace string) ([]*appsv1.Deployment, bool) {
+	if p == nil || p.cache == nil || p.cache.Deployments() == nil {
+		return nil, false
+	}
+	if !p.cache.AssessKindRead("deployments", []string{namespace}).Complete {
+		return nil, false
+	}
+	deployments, err := p.cache.Deployments().Deployments(namespace).List(labels.Everything())
+	return deployments, err == nil
 }
 
 func (p *CacheProvider) DynamicNamespaceSynced(gvr schema.GroupVersionResource, namespace string) bool {

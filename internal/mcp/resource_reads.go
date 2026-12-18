@@ -19,7 +19,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -112,12 +115,68 @@ type listEnvelope struct {
 	Items    []any                `json:"items"`
 }
 
+type listOptions struct {
+	contextMode   string
+	selector      labels.Selector
+	selectorText  string
+	includeLabels bool
+}
+
+func parseListOptions(input listResourcesInput) (listOptions, error) {
+	opts := listOptions{
+		contextMode:   input.Context,
+		selectorText:  strings.TrimSpace(input.LabelSelector),
+		includeLabels: input.IncludeLabels,
+	}
+	if opts.selectorText != "" {
+		sel, err := labels.Parse(opts.selectorText)
+		if err != nil {
+			return listOptions{}, fmt.Errorf("invalid label_selector %q: %w", opts.selectorText, err)
+		}
+		opts.selector = sel
+	}
+	return opts, nil
+}
+
+func filterObjectsBySelector(objs []runtime.Object, selector labels.Selector) []runtime.Object {
+	if selector == nil {
+		return objs
+	}
+	out := make([]runtime.Object, 0, len(objs))
+	for _, obj := range objs {
+		if obj == nil {
+			continue
+		}
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			continue
+		}
+		if selector.Matches(labels.Set(m.GetLabels())) {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+func filterUnstructuredBySelector(items []*unstructured.Unstructured, selector labels.Selector) []*unstructured.Unstructured {
+	if selector == nil {
+		return items
+	}
+	out := make([]*unstructured.Unstructured, 0, len(items))
+	for _, item := range items {
+		if item != nil && selector.Matches(labels.Set(item.GetLabels())) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // listResult renders a list of resource (its plural, as the summary names it).
-func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage) (*mcp.CallToolResult, any, error) {
+func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage, labelSelector string) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	body, err := json.Marshal(listEnvelope{Summary: listSummary(ctx, resource, len(items), onlyRowKind(items), coverage), Next: listNext(coverage), Coverage: coverage, Items: items})
+	body, err := json.Marshal(listEnvelope{Summary: listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector), Next: listNext(coverage), Coverage: coverage, Items: items})
 	if err != nil {
 		log.Printf("[mcp] Failed to marshal result: %v", err)
 		return nil, nil, fmt.Errorf("failed to marshal result: %w", err)
@@ -137,16 +196,17 @@ type readTarget struct {
 }
 
 func resolveReadTarget(ctx context.Context, requested []string) (readTarget, error) {
-	return resolveReadTargetFrom(ctx, currentReadCache(), requested)
+	return resolveReadTargetFrom(ctx, currentReadCache(k8s.BoundOrCurrent(ctx)), requested)
 }
 
 func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, requested []string) (readTarget, error) {
+	conn := k8s.BoundOrCurrent(ctx)
 	target := readTarget{explicit: requested != nil}
 	user, perms, checked := resolveUserPermsDecision(ctx)
 	ceiling := pkgauth.FilterNamespacesForUser(nil, user, perms)
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := conn.NamespaceScopeTarget()
 		pin = &target
 	}
 	var missing []string
@@ -154,11 +214,11 @@ func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, reques
 		missing = cache.KnownMissingNamespaces(requested)
 	}
 	selection, code := readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: checked}, pin, missing)
-	if currentReadCache() != cache {
+	if currentReadCache(conn) != cache {
 		return target, errConnectionChanged()
 	}
 	if code == readreason.UserPermissionCheckFailed {
-		return target, readErrorf(code, "Radar couldn't check which namespaces you can access, so it read nothing.")
+		return target, errNamespaceCheckFailed()
 	}
 	if code == readreason.UserNoNamespaceAccess {
 		return target, readErrorf(code, "You can't access any namespace in this request's scope, so Radar read nothing. %s %s", withCloudRole(ctx, "A cluster admin can grant access"), namespaceAccessRule)
@@ -180,7 +240,7 @@ func resolveReadTargetFrom(ctx context.Context, cache *k8s.ResourceCache, reques
 				scope = fmt.Sprintf("Namespaces %q don't exist or you can't access them", namespaceForError(gap.Namespaces))
 			}
 			err := &readError{code: gap.Code, err: fmt.Errorf("%s, so Radar can't say what's in it. If the name is right, %s %s", scope, withCloudRole(ctx, "a cluster admin can grant access"), namespaceAccessRule)}
-			if cache := k8s.GetResourceCache(); cache != nil && cache.Namespaces() != nil {
+			if cache := conn.ResourceCache(); cache != nil && cache.Namespaces() != nil {
 				err.next = "Call list_namespaces to see the namespaces you can access."
 			}
 			return target, err
@@ -358,12 +418,19 @@ func (g *gapSet) gaps(ctx context.Context, limit int, clusterScoped bool) []reso
 }
 
 // failure is the error for a read that served nothing: the most actionable
-// code, its own explanation, and every gap.
+// code, its own explanation, and every gap. Preserves a custom next only when
+// every gap shares one code; mixed-code failures leave next empty so
+// readErrorResult derives retry advice from all gaps.
 func (g *gapSet) failure() error {
-	code := readreason.Primary(g.codes())
+	codes := g.codes()
+	code := readreason.Primary(codes)
 	var re *readError
 	if errors.As(g.firstErr[code], &re) {
-		return &readError{code: re.code, err: re.err, unread: g}
+		next := re.next
+		if len(codes) > 1 {
+			next = ""
+		}
+		return &readError{code: re.code, err: re.err, unread: g, next: next}
 	}
 	return &readError{code: code, err: errors.New("Radar couldn't read any part of the requested scope, so it can't say what exists there."), unread: g}
 }
@@ -438,7 +505,14 @@ func withListCoverage(ctx context.Context, err error, resource string, target re
 	if len(s) > 1 || s[0] != re.err.Error() {
 		explanation = &explainedError{msg: strings.Join(s, " "), cause: re.err}
 	}
-	return &readError{code: re.code, err: explanation, unread: re.unread, coverage: cov}
+	// Preserve a custom next only on single-gap failures (e.g. kind="all" or
+	// cluster-wide denial with a narrower namespace suggestion). Multi-gap
+	// failures clear next so readErrorResult falls back to retrySteps.
+	next := re.next
+	if len(cov.Gaps) > 1 {
+		next = ""
+	}
+	return &readError{code: re.code, err: explanation, unread: re.unread, coverage: cov, next: next}
 }
 
 // explainedError is a cause reworded for the caller. It still unwraps to the
@@ -451,8 +525,8 @@ type explainedError struct {
 func (e *explainedError) Error() string { return e.msg }
 func (e *explainedError) Unwrap() error { return e.cause }
 
-func resourceReadCacheIsCurrent(cache *k8s.ResourceCache) bool {
-	active, syncing := k8s.SnapshotCaches()
+func resourceReadCacheIsCurrent(conn *k8s.Connection, cache *k8s.ResourceCache) bool {
+	active, syncing := conn.SnapshotCaches()
 	if active != nil {
 		return cache == active
 	}
@@ -488,16 +562,17 @@ type typedRead struct {
 // Kubernetes rejected when the cache was built is a gap either way: Radar
 // meant to collect it.
 func planResourceInventory(ctx context.Context, kind, group string, namespaces []string, explicit bool) (*k8s.ResourceCache, *typedRead, error) {
+	conn := k8s.BoundOrCurrent(ctx)
 	gvr, builtin := k8s.BuiltinGVRAnyGroup(kind)
 	typed := builtin && (group == "" || group == gvr.Group) && k8s.TypedKindOwnsGroup(kind, gvr.Group)
 	if !typed {
-		cache := k8s.GetResourceCache()
+		cache := conn.ResourceCache()
 		if cache == nil {
 			return nil, nil, errNotConnected()
 		}
 		return cache, nil, nil
 	}
-	cache, syncing := k8s.SnapshotCaches()
+	cache, syncing := conn.SnapshotCaches()
 	if cache == nil {
 		cache = syncing
 	}
@@ -505,7 +580,7 @@ func planResourceInventory(ctx context.Context, kind, group string, namespaces [
 		return nil, nil, errNotConnected()
 	}
 	result := cache.PermissionResult()
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	facts := readplan.Typed(cache, result, gvr.Resource, namespaces, clusterScoped)
 	inventory := readplan.ForInventory(facts, namespaces, explicit, clusterScoped)
 	plan := &typedRead{resource: gvr.Resource, wholeKindReady: inventory.WholeKindReady, read: inventory.Namespaces, all: inventory.All}
@@ -571,8 +646,8 @@ type collectorTarget struct {
 	resource, group, action string
 }
 
-func dynamicCollectorTarget(kind, group, verb string) collectorTarget {
-	gvr, ok := dynamicReadGVR(kind, group)
+func dynamicCollectorTarget(conn *k8s.Connection, kind, group, verb string) collectorTarget {
+	gvr, ok := dynamicReadGVR(conn, kind, group)
 	if !ok {
 		return collectorTarget{resource: kind, group: group, action: "list/watch"}
 	}
@@ -586,9 +661,7 @@ func dynamicCollectorTarget(kind, group, verb string) collectorTarget {
 // directRead reports a read that goes straight to the API server instead of an
 // informer.
 func directRead(gvr schema.GroupVersionResource, verb string) bool {
-	return k8s.ShouldBypassDynamicInformer(gvr) ||
-		(verb == "get" && ((gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions") ||
-			(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")))
+	return k8s.ShouldBypassDynamicInformer(gvr) || (verb == "get" && k8s.ShouldGetDirect(gvr))
 }
 
 func errKindLoading(resource string) error {
@@ -600,6 +673,9 @@ func errKindLoadFailed(resource string) error {
 }
 
 func errKindNotCollected(resource string) error {
+	if resource == k8score.Secrets && k8s.ForceDisableSecretCollection {
+		return readErrorf(readreason.RadarKindNotCollected, "%s, so it can't list Secrets or say which exist. Whoever runs Radar can turn Secret collection back on with rbac.secretAccess: auto.", k8s.SecretCollectionDisabledMessage)
+	}
 	return readErrorf(readreason.RadarKindNotCollected, "Radar isn't collecting %s, so it can't list them or say which exist. Whoever runs Radar must check that its identity can list/watch %s and that Radar is set to collect them.", resource, resource)
 }
 
@@ -738,12 +814,14 @@ func callerVisibleNamespaces(ctx context.Context, namespaces []string) []string 
 // repeated. Direct API reads need no informer and remain authoritative without
 // one.
 func checkDynamicResourceRead(ctx context.Context, kind, group, namespace, verb string, readErr error) (bool, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	gvr, ok := dynamicReadGVR(kind, group)
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	gvr, ok := dynamicReadGVR(conn, kind, group)
 	return checkDynamicResourceReadFrom(ctx, kind, group, namespace, verb, readErr, dynamicCache, gvr, ok)
 }
 
 func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, verb string, readErr error, dynamicCache *k8s.DynamicResourceCache, gvr schema.GroupVersionResource, ok bool) (bool, error) {
+	conn := k8s.BoundOrCurrent(ctx)
 	// A read that ended with the caller's context says nothing about the kind.
 	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(readErr, ctxErr) {
 		return false, ctxErr
@@ -755,7 +833,7 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 	code, _ := readplan.CollectorErrorCode(readErr)
 	switch code {
 	case readreason.KindUnknown:
-		return false, errKindUnknown(kind, group, readErr)
+		return false, errKindUnknown(conn, kind, group, readErr)
 	case readreason.KindSyncPending:
 		return false, errDynamicUnavailable(kind, readErr)
 	}
@@ -765,9 +843,9 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 		if observation := dynamicCache.Observation(gvr); observation.Scope == k8score.DynamicObservationScopeExplicitNamespaces {
 			covered = observation.Namespaces
 		}
-		return false, coverageError(ctx, dynamicCollectorTarget(kind, group, verb), []string{namespace}, covered, readErr)
+		return false, coverageError(ctx, dynamicCollectorTarget(conn, kind, group, verb), []string{namespace}, covered, readErr)
 	}
-	if err := collectorAuthError(ctx, readErr, dynamicCollectorTarget(kind, group, verb), namespace); err != nil {
+	if err := collectorAuthError(ctx, readErr, dynamicCollectorTarget(conn, kind, group, verb), namespace); err != nil {
 		return false, err
 	}
 	if readErr != nil && !isObjectNotFound(readErr) {
@@ -776,7 +854,7 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 			if namespace != "" {
 				target = []string{namespace}
 			}
-			clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+			clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 			facts := readplan.Dynamic(dynamicCache, gvr, target, clusterScoped)
 			for _, part := range facts.Partitions {
 				switch part.Verdict.Code {
@@ -812,7 +890,7 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 	if namespace != "" {
 		target = []string{namespace}
 	}
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	facts := readplan.Dynamic(dynamicCache, gvr, target, clusterScoped)
 	for _, part := range facts.Partitions {
 		if part.Verdict.State != readplan.Readable {
@@ -849,8 +927,8 @@ func dynamicPlanError(ctx context.Context, kind, group, namespace, verb string, 
 // can wait less than the production three seconds.
 var dynamicSyncWait = 3 * time.Second
 
-func discoveredGVR(kind, group string) (schema.GroupVersionResource, bool) {
-	return gvrIn(k8s.GetResourceDiscovery(), kind, group)
+func discoveredGVR(conn *k8s.Connection, kind, group string) (schema.GroupVersionResource, bool) {
+	return gvrIn(conn.Discovery(), kind, group)
 }
 
 func gvrIn(discovery *k8s.ResourceDiscovery, kind, group string) (schema.GroupVersionResource, bool) {
@@ -863,11 +941,11 @@ func gvrIn(discovery *k8s.ResourceDiscovery, kind, group string) (schema.GroupVe
 // refreshDiscoveryForKind refreshes discovery when it can't resolve kind, so
 // a custom resource installed since the last refresh is read rather than
 // reported as kind_unknown.
-func refreshDiscoveryForKind(kind, group string) {
-	if _, ok := dynamicReadGVR(kind, group); ok {
+func refreshDiscoveryForKind(conn *k8s.Connection, kind, group string) {
+	if _, ok := dynamicReadGVR(conn, kind, group); ok {
 		return
 	}
-	k8s.GetResourceDiscovery().LookupRefreshingOnMiss(func(d *k8s.ResourceDiscovery) (schema.GroupVersionResource, bool) {
+	conn.Discovery().LookupRefreshingOnMiss(func(d *k8s.ResourceDiscovery) (schema.GroupVersionResource, bool) {
 		return gvrIn(d, kind, group)
 	})
 }
@@ -877,21 +955,40 @@ func refreshDiscoveryForKind(kind, group string) {
 // refresh returned nothing so the kinds held are out of date, it is a failed
 // read to retry; when an unnamed kind may be in a group that failed, the
 // answer says so.
-func errKindUnknown(kind, group string, cause error) error {
+func errKindAll(kind, why string, partialDiscovery bool) error {
+	msg := fmt.Sprintf("Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s.", kind, why)
+	if partialDiscovery {
+		msg += " Discovery of some API groups failed, so a custom kind by that name could exist behind an API that isn't answering; otherwise, unlike `kubectl get all`, Radar lists one kind at a time."
+	} else {
+		msg += " Unlike `kubectl get all`, Radar lists one kind at a time."
+	}
+	return &readError{
+		code: readreason.KindUnknown,
+		err:  errors.New(msg),
+		next: "Use get_cluster_overview or issues for a broad summary, search to query across kinds, or list_resources with a specific kind (e.g. pods, deployments, services).",
+	}
+}
+
+func errKindUnknown(conn *k8s.Connection, kind, group string, cause error) error {
 	why := ""
 	if cause != nil {
 		why = fmt.Sprintf(" (%v)", cause)
 	}
-	if d := k8s.GetResourceDiscovery(); d != nil && d.ResourceDiscovery != nil {
+	partial := false
+	if d := conn.Discovery(); d != nil && d.ResourceDiscovery != nil {
 		if group != "" && d.GroupHadPartialDiscovery(group) {
 			return readErrorf(readreason.ReadError, "Kubernetes didn't answer discovery for API group %q, so Radar can't resolve %q in it and read nothing%s.", group, kind, why)
 		}
 		if d.LastRefreshFailed() {
 			return readErrorf(readreason.ReadError, "Radar's last discovery refresh failed, so it can't tell whether a resource kind named %q exists here and read nothing%s.", kind, why)
 		}
-		if group == "" && d.HasPartialDiscovery() {
-			return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s. Discovery of some API groups failed, so it may exist behind an API that isn't answering.", kind, why)
-		}
+		partial = d.HasPartialDiscovery()
+	}
+	if group == "" && strings.EqualFold(strings.TrimSpace(kind), "all") {
+		return errKindAll(kind, why, partial)
+	}
+	if group == "" && partial {
+		return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s. Discovery of some API groups failed, so it may exist behind an API that isn't answering.", kind, why)
 	}
 	return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s.", kind, why)
 }
@@ -906,8 +1003,8 @@ func errDynamicUnavailable(kind string, cause error) error {
 	return readErrorf(readreason.ReadError, "Radar's support for this cluster's API resources didn't start, so it can't read %s (%w).", kind, cause)
 }
 
-func dynamicReadGVR(kind, group string) (schema.GroupVersionResource, bool) {
-	if gvr, ok := discoveredGVR(kind, group); ok {
+func dynamicReadGVR(conn *k8s.Connection, kind, group string) (schema.GroupVersionResource, bool) {
+	if gvr, ok := discoveredGVR(conn, kind, group); ok {
 		return gvr, true
 	}
 	gvr, ok := k8s.BuiltinGVRAnyGroup(kind)
@@ -925,12 +1022,13 @@ func dynamicReadGVR(kind, group string) (schema.GroupVersionResource, bool) {
 // A read that stands is not repeated: that would only deep-copy the store
 // again.
 func readDynamicScope[T any](ctx context.Context, kind, group, namespace, verb string, read func() (T, error)) (T, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
-	cache := k8s.GetResourceCache()
-	gvr, ok := dynamicReadGVR(kind, group)
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
+	cache := conn.ResourceCache()
+	gvr, ok := dynamicReadGVR(conn, kind, group)
 	current := func() bool {
-		return dynamicCache == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery() && cache == k8s.GetResourceCache() && (dynamicCache == nil || !dynamicCache.IsStopped())
+		return dynamicCache == conn.DynamicResourceCache() && discovery == conn.Discovery() && cache == conn.ResourceCache() && (dynamicCache == nil || !dynamicCache.IsStopped())
 	}
 	// bracketed reads once and reports whether the same synced informers
 	// served the scope throughout.
@@ -1015,8 +1113,8 @@ func narrowByExactAccess(ctx context.Context, target []string, group, resource, 
 // currentReadCache is the typed cache a read would use now. A handler
 // captures it before authorizing and checks the cache it reads against it,
 // so authorization and rows come from the same connection.
-func currentReadCache() *k8s.ResourceCache {
-	active, syncing := k8s.SnapshotCaches()
+func currentReadCache(conn *k8s.Connection) *k8s.ResourceCache {
+	active, syncing := conn.SnapshotCaches()
 	if active != nil {
 		return active
 	}
@@ -1033,25 +1131,34 @@ func resourceKindName(kind, group string) string {
 // resourceGetError reports a get's failure. A miss is an answer only because
 // callers reach this after establishing that the namespace is readable.
 func resourceGetError(ctx context.Context, err error, kind, namespace, name string) error {
+	return resourceGetErrorWithGroup(ctx, err, kind, "", namespace, name)
+}
+
+func resourceGetErrorWithGroup(ctx context.Context, err error, kind, group, namespace, name string) error {
 	if isObjectNotFound(err) {
-		if gvr, ok := dynamicReadGVR(kind, ""); ok {
+		conn := k8s.BoundOrCurrent(ctx)
+		if gvr, ok := dynamicReadGVR(conn, kind, group); ok {
 			kind = gvr.Resource
+			if group == "" {
+				group = gvr.Group
+			}
 		}
 		msg := fmt.Sprintf("No %s named %q exist in the cluster.", kind, name)
-		if clusterScoped, _, _ := k8s.ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); !clusterScoped && namespace != "" {
 			msg = fmt.Sprintf("No %s named %q exist in namespace %q.", kind, name, namespace)
 		}
-		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNext(ctx, kind, namespace, name)}
+		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNextWithGroup(ctx, kind, group, namespace, name)}
 	}
 	return readErrorf(readreason.ReadError, "Radar failed to get %s %s/%s, so it can't say whether it exists (%w).", kind, namespace, name, err)
 }
 
 func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string) (*unstructured.Unstructured, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
-	gvr, known := dynamicReadGVR(kind, group)
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
+	gvr, known := dynamicReadGVR(conn, kind, group)
 	current := func() bool {
-		return cache == k8s.GetResourceCache() && dynamicCache == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery()
+		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && discovery == conn.Discovery()
 	}
 	if !current() {
 		return nil, errConnectionChanged()
@@ -1072,7 +1179,7 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 		return nil, errConnectionChanged()
 	}
 	if isObjectNotFound(err) {
-		return obj, resourceGetError(ctx, err, kind, namespace, name)
+		return obj, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
 	}
 	return obj, err
 }

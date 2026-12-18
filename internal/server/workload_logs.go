@@ -119,6 +119,8 @@ type workloadReadTarget struct {
 }
 
 var workloadReadTargets = map[string]workloadReadTarget{
+	"replicaset":   {group: "apps", resource: "replicasets"},
+	"replicasets":  {group: "apps", resource: "replicasets"},
 	"deployment":   {group: "apps", resource: "deployments"},
 	"deployments":  {group: "apps", resource: "deployments"},
 	"statefulset":  {group: "apps", resource: "statefulsets"},
@@ -158,14 +160,14 @@ func (s *Server) handleWorkloadPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pods, err := s.getWorkloadPods(kind, namespace, name)
+	pods, err := s.getWorkloadPods(r.Context(), kind, namespace, name)
 	if err != nil {
 		s.writeWorkloadError(w, err)
 		return
 	}
 
 	dynamicClient, contextName := s.getDynamicClientSnapshotForRequest(r)
-	target := s.workloadRevisionTargetForRequest(r, k8s.GetResourceCache(), dynamicClient, contextName, kind, namespace, name)
+	target := s.workloadRevisionTargetForRequest(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), dynamicClient, contextName, kind, namespace, name)
 	podInfos := buildPodInfosForRevision(pods, target)
 	total := len(podInfos)
 	truncated := false
@@ -295,7 +297,7 @@ func (s *Server) readableRunNamespaces(r *http.Request, group, resource string, 
 		if s.canRead(r, group, resource, "", "list") {
 			return nil, true
 		}
-		allowed := s.filterNamespacesByCanRead(r, group, resource, "list", allNamespaceNames())
+		allowed := s.filterNamespacesByCanRead(r, group, resource, "list", namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache()))
 		return allowed, len(allowed) > 0
 	}
 	allowed := s.filterNamespacesByCanRead(r, group, resource, "list", namespaces)
@@ -305,7 +307,7 @@ func (s *Server) readableRunNamespaces(r *http.Request, group, resource string, 
 func (s *Server) authorizeWorkloadPodRead(w http.ResponseWriter, r *http.Request, kind, namespace string) bool {
 	target, ok := workloadReadTargets[kind]
 	if !ok {
-		s.writeError(w, http.StatusBadRequest, "only deployments, statefulsets, daemonsets, rollouts, jobs, and workflows are supported")
+		s.writeError(w, http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, and workflows are supported")
 		return false
 	}
 	if readscope.NoNamespaceAccess(s.getUserNamespaces(r, []string{namespace})) {
@@ -352,7 +354,7 @@ func (s *Server) handleWorkloadLogs(w http.ResponseWriter, r *http.Request) {
 	tailLines := podlogs.ParseTailLines(r.URL.Query().Get("tailLines"), 100)
 	sinceSeconds := podlogs.ParseSinceSeconds(r.URL.Query().Get("sinceSeconds"))
 
-	pods, err := s.getWorkloadPods(kind, namespace, name)
+	pods, err := s.getWorkloadPods(r.Context(), kind, namespace, name)
 	if err != nil {
 		s.writeWorkloadError(w, err)
 		return
@@ -413,7 +415,14 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cache := k8s.GetResourceCache()
+	follow, ok := followUntilRetired(r)
+	if !ok {
+		sendSSEError(w, flusher, logStreamConnectionChanging)
+		return
+	}
+	defer follow.stop()
+
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		sendSSEError(w, flusher, "resource cache not available")
 		return
@@ -425,14 +434,18 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	selector, err := k8s.GetWorkloadSelector(cache, kind, namespace, name)
+	listPods, err := k8s.WorkloadLogPodLister(cache, kind, namespace, name)
 	if err != nil {
 		sendSSEError(w, flusher, err.Error())
 		return
 	}
 
 	// Get initial pods
-	pods := cache.GetPodsForWorkload(namespace, selector)
+	pods, awaitingPods, err := listPods()
+	if err != nil {
+		sendSSEError(w, flusher, err.Error())
+		return
+	}
 	podInfos := podlogs.BuildPodInfos(pods)
 
 	// Send connected event with pod list
@@ -449,13 +462,13 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 	}
 	sendSSEEvent(w, flusher, "connected", connected)
 
-	if len(pods) == 0 && !shouldWaitForPodsInLogStream(kind, emptyMetadata) {
+	if len(pods) == 0 && !awaitingPods && !shouldWaitForPodsInLogStream(kind, emptyMetadata) {
 		sendSSEEvent(w, flusher, "end", workloadLogEndPayload(emptyMetadata))
 		return
 	}
 
 	// Context for managing goroutines
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(follow.ctx)
 	defer cancel()
 
 	// Channel for aggregated log lines
@@ -542,8 +555,14 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 
 	// Main loop: forward logs and handle pod discovery
 	for {
+		if follow.endIfRetired(w, flusher) {
+			return
+		}
 		select {
 		case <-ctx.Done():
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
 			sendSSEEvent(w, flusher, "end", map[string]string{"reason": "client disconnected"})
 			return
 
@@ -574,10 +593,20 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		case <-discoveryTicker.C:
 			generation++
 			// Re-discover pods
-			currentPods := cache.GetPodsForWorkload(namespace, selector)
+			currentPods, awaitingPods, err := listPods()
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
+			if err != nil {
+				sendSSEError(w, flusher, err.Error())
+				return
+			}
 			if len(currentPods) == 0 {
 				metadata := s.describeWorkloadLogEmpty(ctx, kind, namespace, name)
-				if !shouldWaitForPodsInLogStream(kind, metadata) {
+				if follow.endIfRetired(w, flusher) {
+					return
+				}
+				if !awaitingPods && !shouldWaitForPodsInLogStream(kind, metadata) {
 					sendSSEEvent(w, flusher, "end", workloadLogEndPayload(metadata))
 					return
 				}
@@ -776,22 +805,26 @@ type workloadError struct {
 func (e *workloadError) Error() string { return e.message }
 
 // getWorkloadPods validates the kind, retrieves cache, and returns pods for a workload
-func (s *Server) getWorkloadPods(kind, namespace, name string) ([]*corev1.Pod, *workloadError) {
+func (s *Server) getWorkloadPods(ctx context.Context, kind, namespace, name string) ([]*corev1.Pod, *workloadError) {
 	if _, ok := workloadReadTargets[kind]; !ok {
-		return nil, &workloadError{http.StatusBadRequest, "only deployments, statefulsets, daemonsets, rollouts, jobs, and workflows are supported"}
+		return nil, &workloadError{http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, and workflows are supported"}
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
 
-	selector, err := k8s.GetWorkloadSelector(cache, kind, namespace, name)
+	listPods, err := k8s.WorkloadLogPodLister(cache, kind, namespace, name)
 	if err != nil {
 		return nil, workloadSelectorGetError(err)
 	}
 
-	return cache.GetPodsForWorkload(namespace, selector), nil
+	pods, _, err := listPods()
+	if err != nil {
+		return nil, workloadSelectorGetError(err)
+	}
+	return pods, nil
 }
 
 type workloadRevisionTarget struct {
@@ -905,6 +938,9 @@ func daemonSetRevisionTarget(ctx context.Context, dynamicClient dynamic.Interfac
 }
 
 func workloadSelectorGetError(err error) *workloadError {
+	if errors.Is(err, k8s.ErrWorkloadCacheWarming) {
+		return &workloadError{http.StatusServiceUnavailable, err.Error()}
+	}
 	if errors.Is(err, k8s.ErrWorkloadAccessDenied) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
 		return &workloadError{http.StatusForbidden, err.Error()}
 	}
@@ -918,7 +954,7 @@ func workloadSelectorGetError(err error) *workloadError {
 }
 
 func (s *Server) getWorkloadRuns(ctx context.Context, kind, namespace, name string, runNamespaces []string, includeJobSetLauncher bool) ([]WorkloadRun, *workloadError) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
@@ -1040,7 +1076,7 @@ func (s *Server) getJobSetMemberRuns(ctx context.Context, namespace, name string
 }
 
 func loadJobSetJobs(ctx context.Context, namespace, name string) (*unstructured.Unstructured, []*batchv1.Job, *workloadError) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
@@ -1183,14 +1219,16 @@ func jobSetMemberPhaseRank(phase string) int {
 	switch phase {
 	case "Failed", "Error":
 		return 0
-	case "Running", "Pending":
+	case "Scheduling blocked":
 		return 1
-	case "Suspended":
+	case "Running", "Pending":
 		return 2
-	case "Succeeded", "Complete":
+	case "Suspended":
 		return 3
-	default:
+	case "Succeeded", "Complete":
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -1257,17 +1295,20 @@ func workflowReferencesClusterTemplate(workflow *unstructured.Unstructured, name
 func jobRunInfo(job *batchv1.Job) WorkloadRun {
 	completeCondition, complete := jobCondition(job, batchv1.JobComplete)
 	failedCondition, failed := jobCondition(job, batchv1.JobFailed)
+	blockedCondition, blocked := jobCondition(job, health.JobConditionSchedulingBlocked)
 
 	phase := "Pending"
 	switch {
-	case jobIsSuspended(job):
-		phase = "Suspended"
-	case job.Status.Active > 0:
-		phase = "Running"
 	case complete:
 		phase = "Succeeded"
 	case failed:
 		phase = "Failed"
+	case jobIsSuspended(job):
+		phase = "Suspended"
+	case blocked && !health.JobHasTerminalState(job):
+		phase = "Scheduling blocked"
+	case job.Status.Active > 0:
+		phase = "Running"
 	}
 
 	annotations := job.Annotations
@@ -1291,7 +1332,7 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		Name:         job.Name,
 		Phase:        phase,
 		Deleting:     job.DeletionTimestamp != nil,
-		Active:       phase == "Running" || phase == "Pending",
+		Active:       phase == "Running" || phase == "Pending" || job.Status.Active > 0,
 		StartedAt:    formatMetaTime(job.Status.StartTime),
 		ScheduledAt:  scheduledAt,
 		Trigger:      trigger,
@@ -1313,13 +1354,17 @@ func jobRunInfo(job *batchv1.Job) WorkloadRun {
 		applyJobCondition(&run, completeCondition)
 	} else if failed {
 		applyJobCondition(&run, failedCondition)
+	} else if blocked && phase == "Scheduling blocked" {
+		if blockedCondition.Message != "" {
+			run.Message = blockedCondition.Message
+		}
 	}
 	return run
 }
 
 func jobIsSuspended(job *batchv1.Job) bool {
-	if job.Spec.Suspend != nil && *job.Spec.Suspend {
-		return true
+	if job.Spec.Suspend != nil {
+		return *job.Spec.Suspend
 	}
 	for _, condition := range job.Status.Conditions {
 		if string(condition.Type) == "Suspended" && condition.Status == corev1.ConditionTrue {
@@ -1510,8 +1555,10 @@ func addWorkloadLogMetadata(response map[string]any, metadata workloadLogMetadat
 
 func (s *Server) describeWorkloadLogEmpty(ctx context.Context, kind, namespace, name string) workloadLogMetadata {
 	switch kind {
+	case "replicaset", "replicasets":
+		return workloadLogMetadata{EmptyReason: "no-pods", EmptyMessage: "This ReplicaSet currently controls no Pods."}
 	case "job", "jobs":
-		return s.describeJobLogEmpty(namespace, name)
+		return s.describeJobLogEmpty(ctx, namespace, name)
 	case "workflow", "workflows":
 		return s.describeWorkflowLogEmpty(ctx, namespace, name)
 	default:
@@ -1522,13 +1569,13 @@ func (s *Server) describeWorkloadLogEmpty(ctx context.Context, kind, namespace, 
 	}
 }
 
-func (s *Server) describeJobLogEmpty(namespace, name string) workloadLogMetadata {
+func (s *Server) describeJobLogEmpty(ctx context.Context, namespace, name string) workloadLogMetadata {
 	metadata := workloadLogMetadata{
 		EmptyReason:  "no-pods",
 		EmptyMessage: "No pods found for this Job yet. Check the Timeline tab for scheduling or admission events.",
 		Command:      "kubectl logs job/" + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		return metadata
 	}
@@ -1555,7 +1602,7 @@ func (s *Server) describeWorkflowLogEmpty(ctx context.Context, namespace, name s
 		EmptyMessage: "No Workflow pods found yet. Check the Timeline tab for scheduling or admission events.",
 		Command:      "argo logs " + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return metadata
 	}

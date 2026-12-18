@@ -12,6 +12,7 @@ import {
   type Node,
   type Edge,
   type NodeTypes,
+  type EdgeTypes,
   type NodeChange,
   type Viewport,
   type FitViewOptions,
@@ -19,26 +20,28 @@ import {
   MarkerType,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { toCanvas } from 'html-to-image'
 
-import { AlertTriangle, ChevronsDownUp, ChevronsUpDown, Download, Info, Layers, LayoutGrid, Loader2, Maximize, Minus, Pause, Play, Plus, RotateCw, Shield } from 'lucide-react'
+import { AlertTriangle, ChevronsDownUp, ChevronsUpDown, Info, Layers, LayoutGrid, Maximize, Minus, Pause, Play, Plus, RotateCw, Shield } from 'lucide-react'
 import { PaneLoader } from '../ui/PaneLoader'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TopologyOverlayBar } from './TopologyOverlayBar'
-import { Input } from '../ui/Input'
 import { Tooltip } from '../ui/Tooltip'
-import { useToast } from '../ui/Toast'
+import { GraphExportButton } from './GraphExportButton'
+import { describeTopologyNode } from './topology-export'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 
-import { K8sResourceNode } from './K8sResourceNode'
+import { baseSubtitle, K8sResourceNode } from './K8sResourceNode'
 import { GroupNode } from './GroupNode'
 import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { buildHierarchicalElkGraph, applyHierarchicalLayout, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel } from './layout'
+import { buildHierarchicalElkGraph, applyHierarchicalLayout, computeGroupHealth, getGroupKey, isGroupEffectivelyCollapsed, acquireLayoutWorker, releaseLayoutWorker, type GroupDisplayLevel, type EdgeRoute } from './layout'
+import { ElkRoutedEdge } from './ElkRoutedEdge'
+import { placementOverlaps, pickEdgeRoutes } from './layout-continuity'
 import type { Topology, TopologyNode, TopologyEdge, ViewMode, GroupingMode, HealthStatus } from '../../types'
 import { pluralize } from '../../utils/pluralize'
 import { foldHash } from '../../utils/structure-hash'
+import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 import { recordLayoutDuration, recordLayoutSkipped, recordStructureKeyDuration } from '../../perf'
 
 // Edge colors by type
@@ -49,6 +52,7 @@ const EDGE_COLORS = {
   'configures': '#f59e0b', // Amber for config
   'uses': '#ec4899',       // Pink: autoscalers, mounted claims, dependencies
   'protects': '#8b5cf6',   // Violet for policies and disruption budgets
+  'references': '#14b8a6', // Teal: links the org's relationship rules declare
 } as const
 
 function getEdgeColor(type: string, isTrafficView: boolean): string {
@@ -60,13 +64,14 @@ function getEdgeColor(type: string, isTrafficView: boolean): string {
 }
 
 // Human-readable edge legend for the resources view (traffic view is all-green).
-const EDGE_LEGEND: { label: string; color: string }[] = [
+const EDGE_LEGEND: { label: string; color: string; dashed?: boolean }[] = [
   { label: 'manages', color: EDGE_COLORS['manages'] },
   { label: 'exposes', color: EDGE_COLORS['exposes'] },
   { label: 'configures', color: EDGE_COLORS['configures'] },
   { label: 'uses', color: EDGE_COLORS['uses'] },
   { label: 'protects', color: EDGE_COLORS['protects'] },
   { label: 'routes to', color: EDGE_COLORS['routes-to'] },
+  { label: 'references', color: EDGE_COLORS['references'], dashed: true },
 ]
 
 // Memoized edge style cache to avoid creating new objects on every render
@@ -81,7 +86,9 @@ function getEdgeStyle(type: string, isTrafficView: boolean, isTrafficEdge: boole
     style = {
       stroke: edgeColor,
       strokeWidth: isTrafficView ? 2 : 1.5,
-      strokeDasharray: partial ? '6 3' : dashed ? '5 5' : undefined,
+      // A rule's link is declared by the org, not observed: dotted, so it
+      // reads apart from the solid lines Radar derives itself.
+      strokeDasharray: partial ? '6 3' : dashed ? '5 5' : type === 'references' ? '2 3' : undefined,
     }
     edgeStyleCache.set(cacheKey, style)
   }
@@ -123,14 +130,84 @@ function reachEdgeStyle(o: string): React.CSSProperties {
   }
 }
 
+// What an ownership edge's motion depends on, kept on the edge so a change in
+// what its source's controller is doing restyles it in place, without a layout.
+type ManagesEdgeMotion = {
+  managesMotion: true
+  // The resources the edge stands for: one, or several when a collapsed group
+  // folds their edges into one.
+  sourceIds: string[]
+  animations: boolean
+  isTrafficView: boolean
+  isRolloutTrafficEdge: boolean
+  carriesChange: boolean
+} & Record<string, unknown>
+
+function managesEdgeLook(m: ManagesEdgeMotion, carriesChange: boolean): Pick<Edge, 'animated' | 'style'> {
+  const animated = m.animations && (m.isRolloutTrafficEdge || carriesChange)
+  // A changing ownership edge dashes like a rollout traffic edge.
+  return { animated, style: getEdgeStyle('manages', m.isTrafficView, false, animated, false, m.isRolloutTrafficEdge || carriesChange) }
+}
+
+// activitySignature is everything about a node's activity that its card, its
+// group's counts or its edges show, clock included: two payloads that differ
+// only in a renewed request's deadline or a pass's start differ here.
+function activitySignature(data: unknown, now: number): string {
+  const d = data as Record<string, unknown> | undefined
+  const activity = nodeActivity(d, now)
+  return activity ? JSON.stringify([activity.kind, d?.rollout, d?.awaiting, d?.inFlight]) : ''
+}
+
 // Threshold for disabling edge animations (performance optimization)
 const EDGE_ANIMATION_THRESHOLD = 200
 
 // Auto-collapse all namespace groups when cluster has more than this many namespaces
 const LARGE_CLUSTER_NS_THRESHOLD = 5
 
+// refreshManagesEdges restyles the ownership edges whose resources started or
+// stopped carrying a change; the same array when none did.
+export function refreshManagesEdges(edges: Edge[], changingIds: Set<string>): Edge[] {
+  let changed = false
+  const next = edges.map(edge => {
+    const motion = edge.data as ManagesEdgeMotion | undefined
+    if (!motion?.managesMotion) return edge
+    const carriesChange = motion.sourceIds.some(id => changingIds.has(id))
+    if (carriesChange === motion.carriesChange) return edge
+    changed = true
+    return { ...edge, ...managesEdgeLook(motion, carriesChange), data: { ...motion, carriesChange } }
+  })
+  return changed ? next : edges
+}
+
+// refreshGroupActivity updates collapsed groups' health and their in-progress
+// and waiting counts (a rollout that stops moving because it failed must not
+// leave its group reading idle and healthy), and the cards whose payload
+// changed; the same array when nothing did.
+export function refreshGroupActivity(nodes: Node[], byId: Map<string, TopologyNode>, groupMap: Map<string, string[]>, groupPrefix: string): Node[] {
+  let changed = false
+  const next = nodes.map(node => {
+    if (node.type === 'group' && node.id.startsWith(groupPrefix)) {
+      const members = groupMap.get(node.id.slice(groupPrefix.length))
+      if (!members) return node
+      const health = computeGroupHealth(members, byId)
+      const data = node.data as Partial<typeof health>
+      if (data.changingCount === health.changingCount && data.awaitingCount === health.awaitingCount && data.blockedCount === health.blockedCount &&
+        data.worstStatus === health.worstStatus && data.unhealthyCount === health.unhealthyCount) return node
+      changed = true
+      return { ...node, data: { ...node.data, ...health } }
+    }
+    // The whole payload, not only its activity: a layout that lands late can
+    // have painted an older one over a newer status.
+    const wn = byId.get(node.id)
+    if (!wn || (node.data?.nodeData === wn.data && node.data?.status === wn.status)) return node
+    changed = true
+    return { ...node, data: { ...node.data, status: wn.status, nodeData: wn.data } }
+  })
+  return changed ? next : nodes
+}
+
 // Build edges, handling collapsed groups
-function buildEdges(
+export function buildEdges(
   topologyEdges: TopologyEdge[],
   collapsedGroups: Set<string>,
   groupMap: Map<string, string[]>,
@@ -141,9 +218,11 @@ function buildEdges(
   groupLevels?: Map<string, GroupDisplayLevel>,
   smartDefaultActive = false,
   nodes?: TopologyNode[],
+  edgeRoutes?: Map<string, EdgeRoute>,
 ): Edge[] {
   const edges: Edge[] = []
   const seenEdgeIds = new Set<string>() // O(1) duplicate detection
+  const managesEdgeById = new Map<string, Edge>()
 
   // Disable animations for large graphs (performance optimization)
   const enableAnimations = (nodeCount ?? 0) < EDGE_ANIMATION_THRESHOLD
@@ -165,12 +244,18 @@ function buildEdges(
   // Service all the way down to the pods actually serving that role, not stop
   // at the Rollout.
   const nodeTrafficRoleById = new Map<string, string>()
+  // Nodes whose controller is changing them now: their ownership edges carry
+  // the change (a rollout through its ReplicaSets and Pods, a GitOps pass to
+  // what it applies).
+  const changingIds = new Set<string>()
+  const now = Date.now()
   if (nodes) {
     for (const n of nodes) {
       const role = (n.data as Record<string, unknown> | undefined)?.trafficRole
       if (typeof role === 'string' && role) {
         nodeTrafficRoleById.set(n.id, role)
       }
+      if (nodeChanging(n.data as Record<string, unknown> | undefined, now)) changingIds.add(n.id)
     }
   }
 
@@ -200,7 +285,19 @@ function buildEdges(
     // with different outcomes (one verified, one unreachable) are DISTINCT routes -
     // collapsing them would drop the failing route from the diagram.
     const edgeId = `${source}-${target}-${edge.type}${edge.partial ? '-partial' : ''}${edge.reachOutcome ? `-${edge.reachOutcome}` : ''}${edge.label ? `-${edge.label}` : ''}`
-    if (seenEdgeIds.has(edgeId)) continue
+    if (seenEdgeIds.has(edgeId)) {
+      // A folded ownership edge carries a change if any resource behind it does.
+      const folded = managesEdgeById.get(edgeId)
+      const motion = folded?.data as ManagesEdgeMotion | undefined
+      if (folded && motion && edge.type === 'manages') {
+        motion.sourceIds.push(edge.source)
+        if (!motion.carriesChange && changingIds.has(edge.source)) {
+          motion.carriesChange = true
+          Object.assign(folded, managesEdgeLook(motion, true))
+        }
+      }
+      continue
+    }
     seenEdgeIds.add(edgeId)
 
     const reach = edge.reachOutcome
@@ -219,15 +316,25 @@ function buildEdges(
     // Rollout canary/stable/active/preview edges animate regardless of view mode —
     // they only exist in the resources-view topology, so gating on isTrafficView
     // (the separate Network Flow view) would mean they never animate at all.
+    const carriesChange = edge.type === 'manages' && changingIds.has(edge.source)
     const animated = enableAnimations && !reach && !edge.partial && (
-      (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge
+      (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge || carriesChange
     )
+    const managesMotion: ManagesEdgeMotion | undefined = edge.type === 'manages' && !reach && !edge.partial
+      ? { managesMotion: true, sourceIds: [edge.source], animations: enableAnimations, isTrafficView, isRolloutTrafficEdge, carriesChange }
+      : undefined
+
+    // An edge between two drawn nodes follows the route laid out around the
+    // nodes; one redirected to a collapsed group has none and keeps the step
+    // path.
+    const route = source === edge.source && target === edge.target ? edgeRoutes?.get(edge.id) : undefined
 
     edges.push({
       id: edgeId,
       source,
       target,
-      type: 'smoothstep',
+      type: route ? 'elkRouted' : 'smoothstep',
+      ...(route || managesMotion ? { data: { ...managesMotion, ...(route ? { route } : {}) } } : {}),
       animated,
       // labelTitle (declared route when the label shows an overridden tested
       // path) renders as a native SVG <title> tooltip inside React Flow's edge
@@ -241,12 +348,15 @@ function buildEdges(
         width: 12,
         height: 12,
       },
-      style: reach ? reachEdgeStyle(reach) : getEdgeStyle(edge.type, isTrafficView, isTrafficEdge, animated, edge.partial === true, isRolloutTrafficEdge),
+      style: reach ? reachEdgeStyle(reach) : managesMotion ? managesEdgeLook(managesMotion, carriesChange).style : getEdgeStyle(edge.type, isTrafficView, isTrafficEdge, animated, edge.partial === true, isRolloutTrafficEdge),
     })
+    if (managesMotion) managesEdgeById.set(edgeId, edges[edges.length - 1])
   }
 
   return edges
 }
+
+const edgeTypes: EdgeTypes = { elkRouted: ElkRoutedEdge }
 
 // Custom node types
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -264,6 +374,8 @@ interface TopologyGraphProps {
   selectedNodeId?: string
   /** Show image export button in controls. Default: true */
   showExportButton?: boolean
+  /** Saves an exported image instead of a browser download (desktop app). */
+  onDownloadBlob?: (blob: Blob, filename: string) => void
   paused?: boolean
   onTogglePause?: () => void
   /** Called when user clicks "maximize" on a namespace group — sets namespace filter to just that namespace */
@@ -410,6 +522,7 @@ export function TopologyGraph({
   onNodeClick,
   selectedNodeId,
   showExportButton = true,
+  onDownloadBlob,
   paused = false,
   onTogglePause,
   onMaximizeNamespace,
@@ -428,6 +541,13 @@ export function TopologyGraph({
   // Bumped each time an ELK layout lands; the visual-sync effect depends on it so a
   // probe that arrives mid-layout still gets its fresh styles re-applied afterward.
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+
+  // Keep the layout worker warm while Topology is mounted; releasing on unmount
+  // arms the idle teardown grace window once the last consumer leaves.
+  useEffect(() => {
+    acquireLayoutWorker()
+    return () => releaseLayoutWorker()
+  }, [])
 
   // Wrap onNodesChange to track user-dragged positions so they survive re-layouts.
   const onNodesChange = useCallback((changes: NodeChange<Node>[]) => {
@@ -455,6 +575,9 @@ export function TopologyGraph({
   const [fitViewCounter, setFitViewCounter] = useState(0)
   const [isExporting, setIsExporting] = useState(false)
   const [showLegend, setShowLegend] = useState(false)
+  // Only clusters with relationship rules draw references; the legend lists
+  // the color only where the graph has one.
+  const drawsReferences = useMemo(() => topology?.edges.some((e) => e.type === 'references') ?? false, [topology])
   const [warningsOpen, setWarningsOpen] = useState(false)
   const warningsDisclosure = useDisclosure(warningsOpen)
   const prevStructureRef = useRef<string>('')
@@ -463,6 +586,9 @@ export function TopologyGraph({
   // Prevents every cluster change from re-running a full ELK layout (which shifts all nodes).
   const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map())
   const prevRetryCountRef = useRef(0)
+  const prevShapeRef = useRef('')
+  // ELK's routes for the edges of the latest layout, by topology edge id.
+  const edgeRoutesRef = useRef<Map<string, EdgeRoute>>(new Map())
   // Stores the current groupMap so collapse-all can reference group IDs without a stale closure
   const groupMapRef = useRef<Map<string, string[]>>(new Map())
   // Tracks whether the one-time smart default (collapse all for large clusters) has fired
@@ -659,6 +785,15 @@ export function TopologyGraph({
       savedPositionsRef.current.clear()
     }
 
+    // Positions and routes kept from another view or grouping belong to a
+    // different picture: nodes would land at another group's offsets.
+    const shapeKey = `${viewMode}|${groupingMode}`
+    if (shapeKey !== prevShapeRef.current) {
+      prevShapeRef.current = shapeKey
+      savedPositionsRef.current.clear()
+      edgeRoutesRef.current = new Map()
+    }
+
     // For the initial layout (no saved positions yet) run ELK for all nodes.
     // For subsequent updates, preserve existing positions — only new nodes get
     // ELK-computed positions. This prevents the whole graph from shifting every
@@ -718,7 +853,7 @@ export function TopologyGraph({
       { onSetLevel: handleSetLevel, onCardClick: handleCardClick, onMaximizeNamespace },
       hideGroupHeader,
       groupLevels
-    ).then(({ nodes: layoutedNodes, error }) => {
+    ).then(({ nodes: layoutedNodes, edgeRoutes, error }) => {
       // Check if a newer layout has started - if so, discard this stale result
       if (layoutVersionRef.current !== thisLayoutVersion) {
         return
@@ -737,16 +872,26 @@ export function TopologyGraph({
       // present in a previous layout). New nodes use the ELK-computed position.
       // This prevents the whole graph from shifting every time the topology changes.
       // isInitialLayout is captured in the outer effect scope.
-      const positionedNodes = isInitialLayout
+      const heldNodes = isInitialLayout
         ? layoutedNodes
         : layoutedNodes.map(node => {
             const saved = savedPositionsRef.current.get(node.id)
             return saved ? { ...node, position: saved } : node
           })
+      // A new node is placed where this layout put it, which can be where a
+      // kept node still sits (a second Pod beside the first, or kinds shown
+      // again by a filter), and a group that grew can reach its neighbour.
+      // Then the kept positions no longer make a picture, and the whole
+      // layout is used.
+      const relaidOut = !isInitialLayout && placementOverlaps(heldNodes, savedPositionsRef.current)
+      const positionedNodes = relaidOut ? layoutedNodes : heldNodes
+
+      edgeRoutesRef.current = pickEdgeRoutes(workingEdges, layoutedNodes, positionedNodes, edgeRoutes, edgeRoutesRef.current)
 
       // The ReactFlow fitView prop fires against the pre-layout canvas; once
-      // the first ELK layout lands the content can sit off-center. Re-frame it.
-      if (isInitialLayout) {
+      // the first ELK layout lands the content can sit off-center. Re-frame it,
+      // and after a relayout that moved everything.
+      if (isInitialLayout || relaidOut) {
         fitAllAfterLayoutRef.current = true
       }
 
@@ -804,11 +949,14 @@ export function TopologyGraph({
           nodesWithHandlers.length,
           groupLevels,
           smartDefaultActive,
-          workingNodes
+          workingNodes,
+          edgeRoutesRef.current,
         )
         setEdges(builtEdges)
       }
-      if (groupingMode === 'none') setLayoutEpoch(e => e + 1)
+      // Every landed layout bumps the epoch: the syncs below re-apply anything
+      // that changed while it ran (the reachability restyle only in 'none').
+      setLayoutEpoch(e => e + 1)
     }).catch((err) => {
       console.error('[TopologyGraph] Layout post-processing error:', err)
       setLayoutError(err instanceof Error ? err.message : String(err))
@@ -859,11 +1007,34 @@ export function TopologyGraph({
     // fewer edges than nodes, so using edge count here could report "under
     // the threshold" and re-enable animations on a graph that's actually
     // over it.
-    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, isTrafficView, undefined, workingNodes.length, groupLevels, false, workingNodes)))
+    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, isTrafficView, undefined, workingNodes.length, groupLevels, false, workingNodes, edgeRoutesRef.current)))
     // layoutEpoch is a dep so this re-applies AFTER any in-flight ELK layout lands -
     // a stale layout closure can't leave the canvas painted with pre-probe styles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visualKey, layoutEpoch])
+
+  // Activity sync - no relayout. What a controller is doing (utils/node-activity)
+  // changes without the graph's structure changing: a sync starts or finishes,
+  // a rollout reaches a pause that waits for approval, or stops because it
+  // failed. In every grouping mode, refresh the cards whose activity or
+  // subtitle changed (a rollout's "3/4 ready" moves while its status stays),
+  // the collapsed groups' health and counts, and which ownership edges carry a
+  // change, in place.
+  const activityKey = useMemo(() => {
+    const now = Date.now()
+    return foldHash(workingNodes, n => `${n.id}:${n.status}:${baseSubtitle(n.kind, n.data)}:${activitySignature(n.data, now)}`)
+  }, [workingNodes])
+
+  useEffect(() => {
+    if (prevStructureRef.current === '') return
+    const now = Date.now()
+    const byId = new Map(workingNodes.map(n => [n.id, n]))
+    setNodes(prev => refreshGroupActivity(prev, byId, groupMapRef.current, `group-${groupingMode}-`))
+    const changingIds = new Set(workingNodes.filter(n => nodeChanging(n.data as Record<string, unknown> | undefined, now)).map(n => n.id))
+    setEdges(prev => refreshManagesEdges(prev, changingIds))
+    // layoutEpoch: re-apply after a layout lands with older data.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activityKey, layoutEpoch])
 
   // Handle node click
   const handleNodeClick = useCallback(
@@ -1152,6 +1323,7 @@ export function TopologyGraph({
         onNodeMouseEnter={handleNodeMouseEnter}
         onNodeMouseLeave={handleNodeMouseLeave}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         fitView
         fitViewOptions={{ padding: fitViewPadding }}
         minZoom={0.1}
@@ -1197,6 +1369,7 @@ export function TopologyGraph({
           <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
             <CustomControlButtons
               showExportButton={showExportButton}
+              onDownloadBlob={onDownloadBlob}
               paused={paused}
               onTogglePause={onTogglePause}
               onExportingChange={setIsExporting}
@@ -1206,12 +1379,12 @@ export function TopologyGraph({
           {!isTrafficView && (
             <>
               {showLegend && (
-                <div className="rounded-md border border-theme-border bg-theme-surface/95 px-3 py-2 shadow-theme-md backdrop-blur">
+                <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
                   <div className="flex flex-col gap-1">
-                    {EDGE_LEGEND.map((e) => (
+                    {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
                       <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
-                        <span className="inline-block h-0.5 w-5 rounded-full" style={{ background: e.color }} />
+                        <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
                         {e.label}
                       </div>
                     ))}
@@ -1244,285 +1417,17 @@ export function TopologyGraph({
   )
 }
 
-// Read the effective background color from the topology container
-function getTopologyBgColor(): string {
-  const el = document.querySelector('.react-flow')
-  if (el) {
-    const bg = getComputedStyle(el).backgroundColor
-    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return bg
-  }
-  return '#0f172a'
-}
-
-// Compute export dimensions for the dialog preview
-function useExportDimensions(captureMode: 'viewport' | 'full', scale: number) {
-  const { getNodes, getNodesBounds } = useReactFlow()
-  return useMemo(() => {
-    if (captureMode === 'viewport') {
-      const el = document.querySelector('.react-flow') as HTMLElement
-      if (!el) return null
-      const { width, height } = el.getBoundingClientRect()
-      const w = Math.ceil(width)
-      const h = Math.ceil(height)
-      return { pw: w * scale, ph: h * scale }
-    }
-    const nodes = getNodes()
-    if (nodes.length === 0) return null
-    const bounds = getNodesBounds(nodes)
-    const w = Math.ceil(bounds.width + EXPORT_PADDING * 2)
-    const h = Math.ceil(bounds.height + EXPORT_PADDING * 2)
-    // Full capture uses pixelRatio=1, so dimensions are 1:1 with graph bounds
-    return { pw: w, ph: h }
-  }, [captureMode, scale, getNodes, getNodesBounds])
-}
-
-type ImageFormat = 'image/png' | 'image/webp'
-const FORMAT_LABELS: Record<ImageFormat, string> = { 'image/png': 'PNG', 'image/webp': 'WebP' }
-const FORMAT_EXT: Record<ImageFormat, string> = { 'image/png': 'png', 'image/webp': 'webp' }
-
-const EXPORT_PADDING = 16
-const EXPORT_TIMEOUT_MS = 30_000
-
-function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(msg)), ms)),
-  ])
-}
-
-// Export topology as image button + dialog (must be inside ReactFlowProvider)
-function ExportImageButton({ onExportingChange }: { onExportingChange: (v: boolean) => void }) {
-  const [showDialog, setShowDialog] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [filename, setFilename] = useState('')
-  const [transparent, setTransparent] = useState(false)
-  const [scale, setScale] = useState(2)
-  const [captureMode, setCaptureMode] = useState<'viewport' | 'full'>('full')
-  const [format, setFormat] = useState<ImageFormat>('image/webp')
-  const { getNodes, getNodesBounds } = useReactFlow()
-  const { showError, showSuccess } = useToast()
-  const inputRef = useRef<HTMLInputElement>(null)
-  const dims = useExportDimensions(captureMode, scale)
-
-  const openDialog = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation()
-    e.preventDefault()
-    const nodes = getNodes()
-    if (nodes.length === 0) return
-    setFilename(`topology-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}`)
-    setShowDialog(true)
-    setTimeout(() => inputRef.current?.select(), 50)
-  }, [getNodes])
-
-  const doExport = useCallback(async () => {
-    const flowEl = document.querySelector('.react-flow__viewport') as HTMLElement
-    if (!flowEl) return
-
-    const nodes = getNodes()
-    if (nodes.length === 0) return
-
-    setExporting(true)
-
-    const isFullCapture = captureMode === 'full'
-    if (isFullCapture) {
-      onExportingChange(true)
-      // Wait for React to render all off-screen nodes
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    }
-
-    // Yield to let the UI paint the exporting state before heavy DOM work
-    await new Promise(resolve => setTimeout(resolve, 50))
-
-    try {
-      const bgColor = transparent ? 'transparent' : getTopologyBgColor()
-
-      let canvas: HTMLCanvasElement
-      if (isFullCapture) {
-        const bounds = getNodesBounds(nodes)
-        const w = Math.ceil(bounds.width + EXPORT_PADDING * 2)
-        const h = Math.ceil(bounds.height + EXPORT_PADDING * 2)
-        const tx = -bounds.x + EXPORT_PADDING
-        const ty = -bounds.y + EXPORT_PADDING
-        canvas = await withTimeout(toCanvas(flowEl, {
-          backgroundColor: bgColor,
-          width: w,
-          height: h,
-          pixelRatio: 1,
-          skipFonts: true,
-          style: {
-            width: `${w}px`,
-            height: `${h}px`,
-            transform: `translate(${tx}px, ${ty}px) scale(1)`,
-          },
-        }), EXPORT_TIMEOUT_MS, 'Export timed out — topology may be too large')
-      } else {
-        const flowContainer = document.querySelector('.react-flow') as HTMLElement
-        if (!flowContainer) throw new Error('Topology container not found')
-        const { width: vw, height: vh } = flowContainer.getBoundingClientRect()
-
-        canvas = await withTimeout(toCanvas(flowEl, {
-          backgroundColor: bgColor,
-          width: Math.ceil(vw),
-          height: Math.ceil(vh),
-          pixelRatio: scale,
-          skipFonts: true,
-        }), EXPORT_TIMEOUT_MS, 'Export timed out — topology may be too large')
-      }
-
-      const ext = FORMAT_EXT[format]
-      // WebP: quality 1.0 (lossless) when transparent to avoid alpha artifacts, 0.92 for opaque. PNG ignores quality.
-      const quality = format === 'image/webp' ? (transparent ? 1.0 : 0.92) : undefined
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, format, quality))
-      if (!blob) throw new Error('Failed to create image — canvas may be too large or format unsupported')
-
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${filename || 'topology'}.${ext}`
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      const sizeMB = (blob.size / 1024 / 1024).toFixed(1)
-      showSuccess(`Exported ${ext.toUpperCase()} (${sizeMB} MB)`)
-    } catch (err) {
-      console.error('Failed to export topology:', err)
-      showError(`Export failed: ${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      setExporting(false)
-      onExportingChange(false)
-      setShowDialog(false)
-    }
-  }, [getNodes, getNodesBounds, transparent, scale, captureMode, format, filename, showError, showSuccess, onExportingChange])
-
-  useEffect(() => {
-    if (!showDialog) return
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setShowDialog(false) }
-      if (e.key === 'Enter' && !exporting) { e.stopPropagation(); doExport() }
-    }
-    document.addEventListener('keydown', handleKey, true)
-    return () => document.removeEventListener('keydown', handleKey, true)
-  }, [showDialog, exporting, doExport])
-
-  return (
-    <>
-      <Tooltip content="Export as image" delay={100} position="right">
-        <button
-          className="react-flow__controls-button"
-          onClick={openDialog}
-          disabled={exporting}
-        >
-          {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-        </button>
-      </Tooltip>
-      {showDialog && (
-        <div
-          className="absolute bottom-12 left-0 z-50 bg-theme-surface border border-theme-border rounded-lg shadow-2xl p-3 w-72"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="text-sm font-medium text-theme-text-primary mb-3">Export topology</div>
-          <label className="block text-xs text-theme-text-secondary mb-1">Filename</label>
-          <Input
-            ref={inputRef}
-            value={filename}
-            onChange={(e) => setFilename(e.target.value)}
-            className="w-full px-2 py-1.5 text-sm bg-theme-base border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500 mb-3"
-          />
-          <label className="block text-xs text-theme-text-secondary mb-1">Capture</label>
-          <div className="flex gap-1 mb-3">
-            {(['full', 'viewport'] as const).map(mode => (
-              <button
-                key={mode}
-                onClick={() => setCaptureMode(mode)}
-                className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${captureMode === mode ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
-              >
-                {mode === 'full' ? 'Entire graph' : 'Visible area'}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="flex-1">
-              <label className="block text-xs text-theme-text-secondary mb-1">Format</label>
-              <div className="flex gap-1">
-                {(['image/webp', 'image/png'] as ImageFormat[]).map(f => (
-                  <button
-                    key={f}
-                    onClick={() => setFormat(f)}
-                    className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${format === f ? 'btn-brand' : 'bg-theme-base text-theme-text-secondary hover:text-theme-text-primary border border-theme-border'}`}
-                  >
-                    {FORMAT_LABELS[f]}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {captureMode === 'viewport' && (
-              <div className="flex-1">
-                <label className="block text-xs text-theme-text-secondary mb-1">Quality</label>
-                <select
-                  value={scale}
-                  onChange={(e) => setScale(Number(e.target.value))}
-                  className="w-full px-2 py-1.5 text-sm bg-theme-base border border-theme-border rounded text-theme-text-primary outline-none focus:border-blue-500"
-                >
-                  <option value={1}>Standard</option>
-                  <option value={2}>High (2x)</option>
-                  <option value={3}>Ultra (3x)</option>
-                </select>
-              </div>
-            )}
-          </div>
-          {dims && (
-            <div className="text-[10px] text-theme-text-tertiary mb-2">
-              Output: {dims.pw} × {dims.ph} px
-            </div>
-          )}
-          <div className="flex items-center mb-3">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={transparent}
-                onChange={(e) => setTransparent(e.target.checked)}
-                className="rounded"
-              />
-              <span className="text-xs text-theme-text-secondary">Transparent background</span>
-            </label>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => setShowDialog(false)}
-              className="flex-1 px-3 py-1.5 text-sm text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={doExport}
-              disabled={exporting}
-              className="flex-1 px-3 py-1.5 text-sm font-medium btn-brand rounded flex items-center justify-center gap-1.5"
-            >
-              {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-              Export
-            </button>
-          </div>
-        </div>
-      )}
-      {exporting && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40">
-          <div className="bg-theme-surface border border-theme-border rounded-lg px-5 py-4 shadow-2xl">
-            <div className="text-sm text-theme-text-primary animate-pulse">Exporting topology…</div>
-          </div>
-        </div>
-      )}
-    </>
-  )
-}
-
 // Custom control buttons — replaces ReactFlow defaults so we can use our Tooltip component
 function CustomControlButtons({
   showExportButton,
+  onDownloadBlob,
   paused,
   onTogglePause,
   onExportingChange,
   fitViewPadding,
 }: {
   showExportButton: boolean
+  onDownloadBlob?: (blob: Blob, filename: string) => void
   paused: boolean
   onTogglePause?: () => void
   onExportingChange: (v: boolean) => void
@@ -1547,7 +1452,15 @@ function CustomControlButtons({
           <Maximize className="w-3 h-3" />
         </button>
       </Tooltip>
-      {showExportButton && <ExportImageButton onExportingChange={onExportingChange} />}
+      {showExportButton && (
+        <GraphExportButton
+          defaultFilename="topology"
+          title="Export topology"
+          onExportingChange={onExportingChange}
+          onDownloadBlob={onDownloadBlob}
+          describeNode={describeTopologyNode}
+        />
+      )}
       {onTogglePause && (
         <Tooltip content={paused ? 'Resume live updates' : 'Pause live updates'} delay={TIP} position="right">
           <button

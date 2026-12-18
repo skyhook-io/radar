@@ -27,9 +27,9 @@ export interface MCPToolInfo {
 
 export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   {
-    name: 'get_dashboard',
-    desc: 'Cluster or namespace health overview: resource counts, failing pods, unhealthy workloads, recent warning events, and Helm status. Start here before drilling into specific resources.',
-    params: [{ arg: 'namespace', desc: 'filter to a specific namespace' }],
+    name: 'get_cluster_overview',
+    desc: 'Where am I and where should I look: which cluster this is, its nodes and workload counts, what you can see, and live issue counts by severity, category and namespace with a few headlines. Start here, then call issues for the problems themselves.',
+    params: [{ arg: 'namespace', desc: 'orient on one namespace' }],
   },
   {
     name: 'top_resources',
@@ -38,7 +38,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'kind', desc: 'pods (default), workloads, or nodes' },
       { arg: 'namespace', desc: 'filter pods/workloads to a namespace' },
       { arg: 'sort', desc: 'cpu (default) or memory' },
-      { arg: 'limit', desc: 'max rows (default 20, max 100)' },
+      { arg: 'limit', desc: 'max rows (default 10, max 100)' },
     ],
   },
   {
@@ -48,19 +48,22 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'kind', required: true, desc: 'resource kind, e.g. pods, deployments, services' },
       { arg: 'group', desc: 'API group when the kind is ambiguous (e.g. serving.knative.dev)' },
       { arg: 'namespace', desc: 'filter to a specific namespace' },
+      { arg: 'label_selector', desc: 'Kubernetes label selector filter (e.g. app=api, tier in (web,api))' },
+      { arg: 'include_labels', desc: 'include metadata.labels on each row (default false)' },
       { arg: 'context', desc: 'per-row context: default (summaryContext) or none' },
     ],
   },
   {
     name: 'get_resource',
-    desc: 'A single resource: minified spec/status/metadata plus resourceContext (relationships, refs, issue/audit/policy rollups). Optionally include heavier event/metrics/change/revision data.',
+    desc: 'A single resource: minified spec/status/metadata plus resourceContext (relationships, refs, issue/audit/policy rollups) and, for workloads, cached runningCode and GitOps configRevision. Optionally include heavier event/metrics/change/revision/source data.',
     params: [
       { arg: 'kind', required: true, desc: 'resource kind, e.g. pod, deployment, service' },
       { arg: 'name', required: true, desc: 'resource name' },
       { arg: 'namespace', desc: 'omit for cluster-scoped kinds (Node, ClusterRole, IngressClass, etc.)' },
       { arg: 'group', desc: 'API group when the kind is ambiguous (e.g. serving.knative.dev for Knative Service vs core Service)' },
-      { arg: 'include', desc: 'events, metrics, changes, issues, drain-plan (Node pod/PDB estimate), revisions (rollback targets for Deployment/StatefulSet/DaemonSet/Rollout)' },
+      { arg: 'include', desc: 'identity (observed UID and resourceVersion), events, metrics, changes, issues, drain-plan (Node pod/PDB estimate), revisions (rollback targets for Deployment/StatefulSet/DaemonSet/Rollout), source (reads registries for code repo/commit, runningSince/previous, imageSetBy, and GitOps revision for workloads)' },
       { arg: 'context', desc: 'resourceContext tier: basic (default) or none' },
+      { arg: 'relationship', desc: 'one relationship field a partial-preview warning named (e.g. dependents), returned with up to 200 entries' },
     ],
   },
   {
@@ -110,7 +113,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'diagnose',
-    desc: 'Bounded, point-in-time evidence bundle for one narrowed target — not an agent run and not an authoritative root-cause verdict. Batch targets return cached context, Issues and events without runtime logs or metrics. For pod-backed workloads, including Argo Rollout, Radar attempts selected, capped current and previous logs where available, alongside resource context, a capped warning-event sample, and startup blockers; GitOps reconcilers, including Flux HelmRelease, get status summary + parsed related issues; network entry kinds (Service / Ingress / HTTPRoute / GRPCRoute / Gateway) get a coverage-honest path trace that identifies a broken hop only when the evidence establishes one, with an optional one-shot reachability test.',
+    desc: 'Bounded, point-in-time evidence bundle for one narrowed target — not an agent run and not an authoritative root-cause verdict. Batch targets return cached context, Issues and events without runtime logs or metrics. For pod-backed workloads, including Argo Rollout, Radar attempts selected, capped current and previous logs where available, alongside resource context, cached runningCode (for Pods, scoped to the owning workload\'s cohorts), GitOps configRevision, a capped warning-event sample, and startup blockers; GitOps reconcilers, including Flux HelmRelease, get status summary + parsed related issues; network entry kinds (Service / Ingress / HTTPRoute / GRPCRoute / Gateway) get a coverage-honest path trace that identifies a broken hop only when the evidence establishes one, with an optional one-shot reachability test.',
     params: [
       { arg: 'kind', required: true, desc: 'pod, deployment, statefulset, daemonset, Argo Rollout, Job, JobSet, RayJob, Kueue Workload, application, kustomization, Flux HelmRelease, service, ingress, httproute, grpcroute, or gateway' },
       { arg: 'group', desc: 'API group for CRDs or kind collisions (for example argoproj.io for Rollout); built-ins are inferred' },
@@ -130,7 +133,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_changes',
-    desc: 'Recent meaningful changes from the Kubernetes timeline plus native Helm deployment history (source=helm). Includes failed upgrades, rollbacks, and current Helm revisions; sourcesErrored marks partial source failures.',
+    desc: 'Recent meaningful changes from the Kubernetes timeline, live running-code changes (old → new commit per container; rebuilt ReplicaSet history is excluded), and native Helm deployment history (source=helm). Includes failed upgrades, rollbacks, and current Helm revisions; sourcesErrored marks partial source failures.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
       { arg: 'kind', desc: 'filter to a resource kind (e.g. Deployment)' },
@@ -159,6 +162,19 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'offset', desc: 'page through findings beyond the per-call cap' },
       { arg: 'scan_id', desc: 'binds paging to one scan snapshot (required with offset)' },
       { arg: 'refresh', desc: 'bypass the cached scan after changing something' },
+    ],
+  },
+  {
+    name: 'list_vulnerabilities',
+    desc: 'Which running images carry known CVEs and which workloads run them, from Trivy Operator reports: by image, by CVE, by package upgrade (fix), or by workload. Running images without a report are listed as unscanned, not clean. Listed only where Trivy Operator runs.',
+    params: [
+      { arg: 'view', desc: 'image (default), cve, fix, workload, or summary' },
+      { arg: 'namespace', desc: 'limit to one namespace' },
+      { arg: 'severity', desc: 'comma-separated: critical, high, medium, low, unknown' },
+      { arg: 'fixable', desc: 'only findings with a fixed version' },
+      { arg: 'query', desc: 'image, CVE ID, package, or workload substring' },
+      { arg: 'workload', desc: 'one workload as Kind/namespace/name' },
+      { arg: 'limit', desc: 'max rows (default 10, max 100)' },
     ],
   },
   {
@@ -286,7 +302,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'name', desc: 'workloads: exact workload name (needs kind); nodes: exact node name' },
       { arg: 'range', desc: 'trend only: 6h, 24h (default), or 7d' },
       { arg: 'include_points', desc: 'trend only: include raw points (default false); summaries are always returned' },
-      { arg: 'limit', desc: 'max rows (default 20, max 100)' },
+      { arg: 'limit', desc: 'max rows (default 10, max 100)' },
     ],
   },
   {
@@ -404,6 +420,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'action', required: true, desc: 'trigger, suspend, or resume' },
       { arg: 'namespace', required: true, desc: 'cronjob namespace' },
       { arg: 'name', required: true, desc: 'cronjob name' },
+      { arg: 'job_name', desc: 'trigger only: name for the new Job; omit to generate one' },
     ],
   },
   {

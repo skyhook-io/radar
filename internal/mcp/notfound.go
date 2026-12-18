@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 )
@@ -18,6 +20,11 @@ import (
 // resource in a namespace the caller can't access. Secrets are excluded from
 // suggestions entirely.
 const maxNotFoundSuggestions = 3
+
+// endpointSliceHintSARTimeout caps the optional SubjectAccessReview used to
+// decide whether an EndpointSlice not-found hint may mention a same-named
+// Service. A slow apiserver review must not stall an already-completed 404.
+var endpointSliceHintSARTimeout = 2 * time.Second
 
 // notFoundError wraps a not-found error with retry suggestions when the
 // cache knows a likely match. Falls back to the bare error otherwise.
@@ -160,7 +167,107 @@ func kindMatchesProbe(requested, probeKind string) bool {
 	return r == p || r == p+"s" || strings.TrimSuffix(r, "es") == p
 }
 
+func directReadBuiltinGVR(kind, group string) (schema.GroupVersionResource, bool) {
+	gvr, ok := k8s.BuiltinGVRAnyGroup(strings.TrimSpace(kind))
+	if !ok {
+		return schema.GroupVersionResource{}, false
+	}
+	if group != "" && !strings.EqualFold(strings.TrimSpace(group), gvr.Group) {
+		return schema.GroupVersionResource{}, false
+	}
+	if !k8s.ShouldBypassDynamicInformer(gvr) {
+		return schema.GroupVersionResource{}, false
+	}
+	return gvr, true
+}
+
+func isCoreEndpointSliceGVR(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "discovery.k8s.io" && gvr.Resource == "endpointslices"
+}
+
+func listResourcesCall(resource, group, namespace string) string {
+	var args []string
+	args = append(args, fmt.Sprintf("kind=%q", resource))
+	if group != "" {
+		args = append(args, fmt.Sprintf("group=%q", group))
+	}
+	if namespace != "" {
+		args = append(args, fmt.Sprintf("namespace=%q", namespace))
+	}
+	return "list_resources(" + strings.Join(args, ", ") + ")"
+}
+
+func canSeeService(ctx context.Context, cache *k8s.ResourceCache, namespace, name string) bool {
+	if cache == nil || namespace == "" || name == "" {
+		return false
+	}
+	if cache.Services() == nil {
+		return false
+	}
+	// Cap the entire authorization path (namespace discovery + per-kind SAR) so
+	// an optional hint cannot stall an already-completed 404.
+	sarCtx, cancel := context.WithTimeout(ctx, endpointSliceHintSARTimeout)
+	defer cancel()
+	if !checkNamespaceAccess(sarCtx, namespace) || pinExcludesVisible(sarCtx, []string{namespace}) {
+		return false
+	}
+	// Authorize before checking the shared cache so an uncached SAR round-trip
+	// cannot reveal Service existence via timing when the caller is denied.
+	if !canReadInNamespace(sarCtx, "", "services", namespace, "get") {
+		return false
+	}
+	// Revalidate both the bound connection and its cache after the review in
+	// case the connection retired or rotated while authorization was in flight.
+	if !k8s.StillBound(ctx) || k8s.BoundOrCurrent(ctx).ResourceCache() != cache {
+		return false
+	}
+	svcLister := cache.Services()
+	if svcLister == nil {
+		return false
+	}
+	_, err := svcLister.Services(namespace).Get(name)
+	return err == nil
+}
+
+// endpointSliceNotFoundHint explains Kubernetes' generated-suffix naming for
+// EndpointSlices (<service>-<hash>) and points to supported MCP calls.
+// EndpointSlices are also a direct-read kind not indexed by search, so
+// list_resources is the right fallback rather than search. Service existence
+// is revealed only when the caller can read Services in that namespace so a
+// not-found hint cannot become an RBAC existence oracle.
+func endpointSliceNotFoundHint(ctx context.Context, group, namespace, name string) string {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	listCall := listResourcesCall("endpointslices", group, namespace)
+	if namespace != "" {
+		if canSeeService(ctx, cache, namespace, name) {
+			return fmt.Sprintf(
+				"EndpointSlices typically use generated names (<service>-<hash>); found Service %s/%s — call diagnose(kind=\"service\", namespace=%q, name=%q) or get_resource(kind=\"service\", namespace=%q, name=%q), or call %s",
+				namespace, name, namespace, name, namespace, name, listCall,
+			)
+		}
+		return fmt.Sprintf(
+			"EndpointSlices typically use generated names (<service>-<hash>); call %s to find slices in this namespace",
+			listCall,
+		)
+	}
+	return fmt.Sprintf("EndpointSlices typically use generated names (<service>-<hash>); call %s to find slices", listCall)
+}
+
 func notFoundSuggestion(ctx context.Context, kind, namespace, name string) string {
+	return notFoundSuggestionWithGroup(ctx, kind, "", namespace, name)
+}
+
+func notFoundSuggestionWithGroup(ctx context.Context, kind, group, namespace, name string) string {
+	if gvr, ok := directReadBuiltinGVR(kind, group); ok {
+		if isCoreEndpointSliceGVR(gvr) {
+			return endpointSliceNotFoundHint(ctx, gvr.Group, namespace, name)
+		}
+		parts := notFoundAlternatives(ctx, kind, namespace, name)
+		if len(parts) == 0 {
+			return ""
+		}
+		return strings.Join(parts, "; ") + "; or call " + listResourcesCall(gvr.Resource, gvr.Group, namespace)
+	}
 	parts := notFoundAlternatives(ctx, kind, namespace, name)
 	if len(parts) == 0 {
 		return ""
@@ -169,8 +276,23 @@ func notFoundSuggestion(ctx context.Context, kind, namespace, name string) strin
 }
 
 // notFoundNext is what get_resource's agent can try after a miss: the same
-// name under another kind or namespace, else a search for it.
+// name under another kind or namespace, else a search (or list_resources for
+// direct-read built-ins that search does not index).
 func notFoundNext(ctx context.Context, kind, namespace, name string) string {
+	return notFoundNextWithGroup(ctx, kind, "", namespace, name)
+}
+
+func notFoundNextWithGroup(ctx context.Context, kind, group, namespace, name string) string {
+	if gvr, ok := directReadBuiltinGVR(kind, group); ok {
+		if isCoreEndpointSliceGVR(gvr) {
+			return endpointSliceNotFoundHint(ctx, gvr.Group, namespace, name) + "."
+		}
+		fallback := fmt.Sprintf("call %s to list them", listResourcesCall(gvr.Resource, gvr.Group, namespace))
+		if parts := notFoundAlternatives(ctx, kind, namespace, name); len(parts) > 0 {
+			return upperFirst(strings.Join(parts, "; ")) + ". Otherwise, " + fallback + "."
+		}
+		return upperFirst(fallback) + "."
+	}
 	// Naming the kind lets search reach kinds a broad search skips, such as
 	// deferred ones and Events.
 	search := fmt.Sprintf("call search with query %q to look for it in every namespace you can read", "kind:"+kind+" "+name)
@@ -184,7 +306,7 @@ func notFoundNext(ctx context.Context, kind, namespace, name string) string {
 // kind in the same namespace, or the same kind in another namespace the
 // caller can access, each with the retry that reaches it.
 func notFoundAlternatives(ctx context.Context, kind, namespace, name string) []string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || name == "" {
 		return nil
 	}

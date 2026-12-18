@@ -3,6 +3,7 @@ import { type UncheckedSource } from "../../../api/client";
 import { type TimeSeries } from "@skyhook-io/k8s-ui/components/charts";
 import {
   type DiagnosisChangeContext,
+  type DiagnosisChaosContext,
   type DiagnosisCrashCause,
   type DiagnosisDNSContext,
   type DiagnosisEvidenceLimitationBase,
@@ -62,6 +63,7 @@ export type InvestigationEvidenceKind =
   | "events"
   | "changes"
   | "dns"
+  | "chaos"
   | "network"
   | "relationships"
   | "topology"
@@ -264,6 +266,8 @@ export interface InvestigationHelmOwnedResource {
   message?: string;
   summary?: string;
   issue?: string;
+  /** Why the caller isn't shown this object's live status (a read code). */
+  statusUnread?: string;
 }
 export interface InvestigationHelmRelease {
   name: string;
@@ -280,7 +284,13 @@ export interface InvestigationHelmRelease {
   resourceHealth?: string;
   healthIssue?: string;
   healthSummary?: string;
+  /** Workloads and Pods whose live status wasn't read. */
+  statusUnreadCount?: number;
+  managedByFlux?: boolean;
   managedByFluxHelmRelease?: string;
+  /** k3s/RKE2 ownership, kept when the HelmChart is withheld. */
+  managedByK3s?: boolean;
+  controller?: InvestigationHelmController;
   lastOperation?: InvestigationHelmOperation;
   resources: InvestigationHelmOwnedResource[];
   /** Newest first; the tool returns the release's stored revisions. */
@@ -445,6 +455,7 @@ export type InvestigationEvidenceData =
       subject?: { kind?: string; namespace?: string; name: string };
     }
   | { type: "dns"; dns: DiagnosisDNSContext }
+  | { type: "chaos"; chaos: DiagnosisChaosContext }
   | { type: "network"; network: InvestigationNetworkEvidence }
   | {
       type: "relationships";
@@ -474,6 +485,11 @@ export type InvestigationEvidenceData =
        * many to list; they were read, so they are not a gap.
        */
       namespacesReadOmitted?: number;
+      /**
+       * Kubernetes label selector from the listing call, when filtered: rows
+       * missing from the listing may simply not match this selector.
+       */
+      labelSelector?: string;
       /**
        * Radar's own sentence for a partial or narrowed list: what it didn't
        * read and why, shown with the rows so they never read as everything.
@@ -639,4 +655,13 @@ export interface InvestigationRootCauseEvidenceLink {
 export interface InvestigationRootCauseEvidenceResolution {
   status: "linked" | "missing" | "invalid";
   links: InvestigationRootCauseEvidenceLink[];
+}
+
+export interface InvestigationHelmController {
+  tool: string;
+  kind: string;
+  namespace: string;
+  name: string;
+  /** "Kind namespace/name" of the object values are changed in, when one exists. */
+  values?: string;
 }

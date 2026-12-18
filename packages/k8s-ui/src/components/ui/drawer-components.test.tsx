@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { AlertBanner, EventsSection, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
+import { AlertBanner, EventsSection, PodAggregateResources, PodTemplateSection, ProblemAlerts, OperationalIssuesShownContext, RelatedResourcesSection, defaultConditionTone } from './drawer-components'
 import type { Relationships } from '../../types'
 
 const problems = [
@@ -13,6 +13,59 @@ describe('GKE node condition polarity', () => {
     expect(defaultConditionTone({ type, status: 'False' })).toBe('ok')
     expect(defaultConditionTone({ type, status: 'True' })).toBe('fail')
     expect(defaultConditionTone({ type, status: 'Unknown' })).toBe('unknown')
+  })
+})
+
+describe('node health monitor conditions', () => {
+  it('reads each listed condition by its fault status', () => {
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'True' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'NVLinkStatusInactive', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'AcceleratedHardwareReady', status: 'False' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'GpuMemWatch', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('leaves unlisted conditions unchanged', () => {
+    expect(defaultConditionTone({ type: 'Ready', status: 'True' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'MemoryPressure', status: 'True' })).toBe('fail')
+  })
+
+  it('maps DrainInProgress, Drained, and Job SchedulingBlocked conditions cleanly', () => {
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'True', reason: 'KubectlDrainStarted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'DrainInProgress', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'True', reason: 'KubectlDrainCompleted' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlUncordoned' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Drained', status: 'False', reason: 'KubectlDrainFailed' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'True', reason: 'SchedulingDependencyNotFound' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'SchedulingBlocked', status: 'False', reason: 'SchedulingObjectsValid' })).toBe('ok')
+  })
+})
+
+describe('Pod resize condition tones', () => {
+  it('treats PodResizePending Infeasible as fail and Deferred as warning', () => {
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Infeasible' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True', reason: 'Deferred' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'True' })).toBe('warning')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizePending', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats PodResizeInProgress Error as fail and active resize as neutral unknown', () => {
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True', reason: 'Error' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'True' })).toBe('unknown')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'False' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'PodResizeInProgress', status: 'Unknown' })).toBe('unknown')
+  })
+
+  it('treats SchedulerEvaluationCompleted True as ok', () => {
+    expect(defaultConditionTone({ type: 'SchedulerEvaluationCompleted', status: 'True', reason: 'DeferredPodResize' })).toBe('ok')
+  })
+
+  it('treats StatefulSet Progressing=False RecreateCompleted as ok while preserving Progressing failures', () => {
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'RecreateCompleted' })).toBe('ok')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' })).toBe('fail')
+    expect(defaultConditionTone({ type: 'Progressing', status: 'False' })).toBe('fail')
   })
 })
 
@@ -47,6 +100,42 @@ function RelationshipsWithTruncatedChildren() {
   return <RelatedResourcesSection relationships={{ children: [{ kind: 'Pod', namespace: 'shop', name: 'web-0' }], ownership: { children: { complete: false, truncated: true } } }} />
 }
 
+describe('RelatedResourcesSection relationship rules', () => {
+  it('lists what a rule links as References and Referenced By', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc' }
+    const app = { kind: 'InternalApp', group: 'platform.acme.io', namespace: 'shop', name: 'checkout' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc], referencedBy: [app] }} onNavigate={() => {}} />)
+    expect(html).toContain('References')
+    expect(html).toContain('checkout-svc')
+    expect(html).toContain('Referenced By')
+    expect(html).toContain('checkout')
+  })
+
+  it('names each rule link by its label', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc', label: 'backend' }
+    const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'checkout-config', label: 'config' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc, cm] }} onNavigate={() => {}} />)
+    expect(html).toContain('References · backend')
+    expect(html).toContain('References · config')
+  })
+
+  it('leaves out a reference to an older revision already listed under Children', () => {
+    const old = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-1' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ olderRevisions: [old], references: [old] }} onNavigate={() => {}} />)
+    expect(html).not.toContain('>References<')
+  })
+
+  it('leaves out a referrer another group already lists', () => {
+    const scaler = { kind: 'ScaledObject', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
+    expect(html).toContain('Autoscaler')
+    expect(html).not.toContain('Referenced By')
+    // Single ResourceRefBadge chip (MiddleEllipsis renders a ghost + visible copy inside one badge button)
+    expect(html.match(/<button[^>]*class="badge\b/g)).toHaveLength(1)
+    expect(html).toContain('web-scaler')
+  })
+})
+
 describe('RelatedResourcesSection ownership', () => {
   const rs = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-7d9f8' }
   const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'web-config' }
@@ -56,7 +145,9 @@ describe('RelatedResourcesSection ownership', () => {
     const html = renderToString(<RelatedResourcesSection relationships={{ owner: rs, owners: [rs, cm] }} onNavigate={() => {}} />)
     expect(html).toContain('Also Owned By')
     expect(html).toContain('web-config')
-    expect(html.match(/web-7d9f8/g)).toHaveLength(1)
+    // Only two badge chips rendered: one for owner (web-7d9f8) and one for extra owner (web-config)
+    expect(html.match(/<button[^>]*class="badge\b/g)).toHaveLength(2)
+    expect(html).toContain('web-7d9f8')
   })
 
   it('says how Managed By differs from Owner', () => {
@@ -156,12 +247,16 @@ describe('RelatedResourcesSection ownership', () => {
     }
   })
 
-  it('says outright when children could not be checked for an unusual reason, even with none found', () => {
+  it('keeps loading in the hint beside a Children section', () => {
     const loading = renderToString(
-      <RelatedResourcesSection relationships={{ ownership: { children: { complete: false, notChecked: [{ kind: 'Pod', namespace: 'shop', reason: 'kind_sync_pending' }] } } }} />,
+      <RelatedResourcesSection kind="deployments" relationships={{ ownership: { children: { complete: false, notChecked: [{ kind: 'Pod', namespace: 'shop', reason: 'kind_sync_pending' }] } } }} />,
     )
     expect(loading).toContain('Children')
-    expect(loading).toContain('Couldn&#x27;t check Pod (still loading).')
+    expect(loading).toContain('aria-label="Radar is still loading Pod objects, so children of that kind aren&#x27;t listed yet."')
+    expect(loading).toContain('No children among the kinds Radar checked.')
+  })
+
+  it('keeps routine collection limits in the hint', () => {
     const routine = renderToString(
       <RelatedResourcesSection relationships={{ ownership: { children: { complete: false, notChecked: [{ kind: 'Lease', namespace: 'shop', reason: 'radar_kind_not_collected' }] } } }} />,
     )
@@ -184,6 +279,57 @@ describe('RelatedResourcesSection ownership', () => {
     )
     expect(elsewhere).toContain('Radar doesn&#x27;t collect every namespace, so children in the others aren&#x27;t listed.')
     expect(elsewhere).not.toContain('Couldn&#x27;t check')
+  })
+
+  it('hides a 90-kind warmup on a leaf and counts it beside Children on a parent', () => {
+    const notChecked = Array.from({ length: 90 }, (_, i) => ({ kind: `Pending${i}`, reason: 'kind_sync_pending' }))
+    const ownership = { children: { complete: false, notChecked } }
+    const leaf = renderToString(<RelatedResourcesSection kind="configmaps" relationships={{ owner: rs, ownership }} />)
+    expect(leaf).toContain('Owner')
+    expect(leaf).not.toContain('Children')
+    const parent = renderToString(<RelatedResourcesSection kind="deployments" relationships={{ ownership }} />)
+    expect(parent).toContain('No children among the kinds Radar checked.')
+    expect(parent).toContain('aria-label="Radar is still loading 90 resource kinds (Pending0, Pending1, Pending2 and 87 more), so children of those kinds aren&#x27;t listed yet."')
+    expect(parent).not.toContain('Pending3')
+  })
+
+  it('groups and bounds warnings by reason while keeping uncollected kinds in the hint', () => {
+    const notChecked = [
+      ...['A', 'B', 'C', 'D', 'E'].map(kind => ({ kind, reason: 'radar_forbidden' })),
+      { kind: 'B', namespace: 'other', reason: 'radar_forbidden' },
+      { kind: 'F', reason: 'kind_sync_timed_out' },
+      { kind: 'L', reason: 'kind_sync_failed' },
+      { kind: 'G', reason: 'kind_not_watchable' },
+      ...['H', 'I', 'J', 'K'].map(kind => ({ kind, reason: 'radar_kind_not_collected' })),
+    ]
+    const html = renderToString(<RelatedResourcesSection kind="configmaps" relationships={{ ownership: { children: { complete: false, notChecked } } }} />)
+    expect(html).toContain('>Couldn&#x27;t check A, B, C and 2 more (Radar may not list it); F and L (loading is overdue); G (its API can&#x27;t be watched).</div>')
+    expect(html).toContain('aria-label="Radar doesn&#x27;t collect objects of 4 kinds (H, I, J and 1 more), so none of those are listed."')
+  })
+
+  it('merges warnings with the same wording and preserves distinct reasons for the same kind', () => {
+    const notChecked = [
+      { group: 'apps', kind: 'Deployment', namespace: 'shop', reason: 'radar_forbidden' },
+      { group: 'apps', kind: 'Deployment', namespace: 'ops', reason: 'radar_credentials_rejected' },
+      { group: 'apps', kind: 'StatefulSet', reason: 'radar_credentials_rejected' },
+      { group: 'apps', kind: 'Deployment', namespace: 'dev', reason: 'future_read_code' },
+      { kind: 'Pod', reason: 'read_error' },
+    ]
+    const html = renderToString(<RelatedResourcesSection relationships={{ ownership: { children: { complete: false, notChecked } } }} />)
+    expect(html).toContain('>Couldn&#x27;t check Deployment and StatefulSet (Radar may not list it); Deployment and Pod (the read failed).</div>')
+  })
+
+  it('distinguishes kinds sharing a name across groups and collapses namespaces', () => {
+    const notChecked = [
+      { kind: 'Service', namespace: 'first', reason: 'kind_sync_pending' },
+      { kind: 'Service', namespace: 'second', reason: 'kind_sync_pending' },
+      { kind: 'Service', group: 'serving.knative.dev', reason: 'kind_sync_pending' },
+      { kind: 'Cluster', group: 'postgresql.cnpg.io', reason: 'radar_forbidden' },
+      { kind: 'Cluster', group: 'cluster.x-k8s.io', reason: 'kind_sync_timed_out' },
+    ]
+    const html = renderToString(<RelatedResourcesSection relationships={{ ownership: { children: { complete: false, notChecked } } }} />)
+    expect(html).toContain('Radar is still loading Service (core) and Service (serving.knative.dev) objects, so children of those kinds aren&#x27;t listed yet.')
+    expect(html).toContain('Couldn&#x27;t check Cluster (postgresql.cnpg.io) (Radar may not list it); Cluster (cluster.x-k8s.io) (loading is overdue).')
   })
 
   it('says why a GitOps manager\'s member list could not be read', () => {
@@ -255,7 +401,16 @@ describe('RelatedResourcesSection ownership', () => {
       <RelatedResourcesSection relationships={{ ownership: { children: { complete: true }, managers: { remote: 1, notChecked: [{ group: 'argoproj.io', kind: 'Application', reason: 'kind_sync_pending' }] } } }} />,
     )
     expect(html).toContain('Managed By')
-    expect(html).toContain('1 manager lists it for a cluster Radar can&#x27;t confirm is this one; couldn&#x27;t check Application (still loading).')
+    expect(html).toContain('>1 manager lists it for a cluster Radar can&#x27;t confirm is this one.</div>')
+    expect(html).toMatch(/aria-label="[^"]*Radar is still loading Application objects, so managers of that kind aren&#x27;t checked yet\./)
+  })
+
+  it('does not create a Managed By section during warmup and names all three loading kinds beside a listed manager', () => {
+    const notChecked = ['Application', 'Kustomization', 'HelmRelease'].map(kind => ({ kind, reason: 'kind_sync_pending' }))
+    const ownership = { children: { complete: true }, managers: { notChecked } }
+    expect(renderToString(<RelatedResourcesSection relationships={{ ownership, owner: rs }} />)).not.toContain('Managed By')
+    const listed = renderToString(<RelatedResourcesSection relationships={{ ownership, managers: [app] }} />)
+    expect(listed).toMatch(/aria-label="[^"]*Radar is still loading Application, Kustomization and HelmRelease objects, so managers of those kinds aren&#x27;t checked yet\./)
   })
 
   it("keeps it to the hint beside a listed manager", () => {
@@ -271,9 +426,8 @@ describe('RelatedResourcesSection ownership', () => {
     const html = renderToString(<RelatedResourcesSection relationships={{ children: [rs], ownership: { children: { complete: true }, managers: { notChecked: gaps } } }} onNavigate={() => {}} />)
     expect(html).not.toContain('Managed By')
     const listed = renderToString(<RelatedResourcesSection relationships={{ managers: [app], ownership: { children: { complete: true }, managers: { notChecked: gaps } } }} onNavigate={() => {}} />)
-    expect(listed).toContain('Radar couldn&#x27;t search Application objects, so those managers aren&#x27;t checked.')
-    expect(listed).toContain('Radar couldn&#x27;t search Kustomization objects, so those managers aren&#x27;t checked.')
-    expect(listed).not.toContain('Radar couldn&#x27;t search Application objects, so those managers aren&#x27;t checked.</div><div>Radar couldn&#x27;t search Application')
+    expect(listed).toMatch(/aria-label="[^"]*Radar couldn&#x27;t search Application or Kustomization objects, so those managers aren&#x27;t checked\./)
+    expect(listed.match(/Radar couldn&#x27;t search/g)).toHaveLength(1)
   })
 
   it('keeps an unreadable list to the hint, since it may name any resource', () => {
@@ -484,8 +638,8 @@ describe('related resource chips', () => {
       services: [{ kind: 'Service', namespace: 'team', name: 'web-private' }],
       routedFrom: [{ kind: 'Service', group: 'serving.knative.dev', namespace: 'team', name: 'web' }],
     }} onNavigate={() => {}} />)
-    expect(html).toContain('>svc<!-- -->/</span>web-private<')
-    expect(html).toContain('>ksvc<!-- -->/</span>web<')
+    expect(html).toMatch(/>svc<!-- -->\/<\/span>.*web-private</)
+    expect(html).toMatch(/>ksvc<!-- -->\/<\/span>.*web</)
   })
 })
 
@@ -537,5 +691,41 @@ describe('PodTemplateSection pod-level resources', () => {
     expect(html).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: {}, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
     expect(renderToString(<PodTemplateSection template={{ spec: { resources: { requests: {}, limits: {} }, containers: [container] } }} />)).not.toContain('Pod (aggregate)')
+  })
+
+  it('shows desired vs applied pod-level resources only when status.resources differs semantically', () => {
+    const html = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '4', memory: '8Gi' }, limits: { memory: '16Gi' } }}
+        statusResources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+      />,
+    )
+    expect(html).toContain('Desired requests')
+    expect(html).toContain('Desired limits')
+    expect(html).toContain('Applied requests')
+    expect(html).toContain('Applied limits')
+
+    const settledHtml = renderToString(
+      <PodAggregateResources
+        resources={{ requests: { cpu: '2', memory: '4Gi' }, limits: { memory: '8Gi' } }}
+        statusResources={{ requests: { cpu: '2000m', memory: '4096Mi' }, limits: { memory: '8192Mi' } }}
+      />,
+    )
+    expect(settledHtml).not.toContain('Desired requests')
+    expect(settledHtml).not.toContain('Applied requests')
+    expect(settledHtml).toContain('Requests')
+  })
+})
+
+describe('references the viewer may not read', () => {
+  it('lists a referenced Secret by name without a link', () => {
+    const configMap = { kind: 'ConfigMap', namespace: 'shop', name: 'web-config' }
+    const secret = { kind: 'Secret', namespace: 'shop', name: 'web-tls', state: 'denied' as const }
+    const html = renderToString(<RelatedResourcesSection relationships={{ configRefs: [configMap, secret] }} onNavigate={() => {}} />)
+    const buttons = html.match(/<button[\s\S]*?<\/button>/g) ?? []
+    expect(html).toContain('web-tls')
+    expect(html).toContain('not viewable')
+    expect(buttons.some((b) => b.includes('web-config'))).toBe(true)
+    expect(buttons.some((b) => b.includes('web-tls'))).toBe(false)
   })
 })

@@ -31,13 +31,14 @@ func handleStrimziDiagnose(ctx context.Context, input diagnoseInput, kind string
 	if !checkNamespaceAccess(ctx, input.Namespace) {
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
-	cache, discovery := k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache, discovery := conn.DynamicResourceCache(), conn.Discovery()
 	if cache == nil || discovery == nil {
 		return nil, nil, errNotConnected()
 	}
 	gvr, ok := discovery.GetGVRWithGroup(kind, group)
 	if !ok {
-		return nil, nil, errKindUnknown(kind, group, nil)
+		return nil, nil, errKindUnknown(conn, kind, group, nil)
 	}
 	plan := readplan.Dynamic(cache, gvr, []string{input.Namespace}, false)
 	for _, part := range plan.Partitions {
@@ -58,14 +59,18 @@ func handleStrimziDiagnose(ctx context.Context, input diagnoseInput, kind string
 		OperatorSnapshot issues.StrimziSnapshotAssessment `json:"operatorSnapshot"`
 		Resource         any                              `json:"resource"`
 		ResourceContext  *resourcecontext.ResourceContext `json:"resourceContext,omitempty"`
+		Warnings         []string                         `json:"warnings,omitempty"`
 		RelatedIssues    []issues.Issue                   `json:"relatedIssues,omitempty"`
 		Coverage         string                           `json:"coverage"`
 	}{
 		OperatorSnapshot: issues.AssessStrimziSnapshot(gvr, obj),
 		Coverage:         "Cached operator evidence only; Pods, logs and live application endpoints were not collected.",
 		Resource:         map[string]any{"apiVersion": obj.GetAPIVersion(), "kind": kind, "metadata": map[string]any{"name": obj.GetName(), "namespace": obj.GetNamespace(), "generation": obj.GetGeneration()}},
-		ResourceContext:  buildMCPResourceContext(ctx, obj, kind, input.Namespace, input.Name, resourcecontext.TierBasic, nil, true),
+		ResourceContext:  buildMCPResourceContext(ctx, obj, kind, input.Namespace, input.Name, resourcecontext.TierBasic, nil),
 	}
+	// Strimzi diagnosis exposes curated evidence only. Derive warnings from
+	// its context without feeding the raw connector object into advisories.
+	resp.Warnings = resourceContextWarnings(nil, resp.ResourceContext, "")
 	// Generic condition messages may contain credentials or exception traces.
 	resp.ResourceContext.StatusSummary = nil
 	if kind == "KafkaConnector" {
@@ -82,7 +87,7 @@ func handleStrimziDiagnose(ctx context.Context, input diagnoseInput, kind string
 			resp.ResourceContext.StatusSummary.Conditions = []resourcecontext.ConditionSummary{{Type: "Ready", Status: status}}
 		}
 	}
-	if cache != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery() || cache.IsStopped() {
+	if cache.IsStopped() {
 		return nil, nil, errConnectionChanged()
 	}
 	return toJSONResult(resp)

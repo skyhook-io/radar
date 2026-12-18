@@ -14,7 +14,15 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
+
+// ConnectionLease identifies the cluster connection admission a run belongs to.
+type ConnectionLease interface {
+	ID() string
+	Done() <-chan struct{}
+}
 
 // RunManager owns AI investigations as durable, server-side jobs. An investigation
 // runs in a goroutine bound to a manager-owned context — NOT to any HTTP request —
@@ -43,6 +51,9 @@ type RunManager struct {
 	// a slow discovery cannot hold a turn back.
 	MetricsAvailability func(context.Context) MetricsAvailability
 
+	// OriginalIssue rechecks the detector on the connection used for Apply.
+	OriginalIssue func(context.Context, *Run, string) issuesapi.OriginalIssueObservation
+
 	baseCtx    context.Context // parent of every run ctx; cancelled on Shutdown
 	baseCancel context.CancelFunc
 
@@ -54,18 +65,20 @@ type RunManager struct {
 	// "" if creating it failed (then runs get no workdir — Cursor falls back to
 	// its own temp workspace per turn, losing cross-turn resume but staying correct).
 	workRootOnce sync.Once
+	shutdownOnce sync.Once
 	workRoot     string
 
 	// store persists runs + event logs across restarts (nil = memory-only,
 	// the historical behavior). Owned here: Shutdown closes it.
 	store RunStore
 
-	mu            sync.Mutex
-	runs          map[string]*Run
-	order         []string // insertion order, for eviction
-	maxRetained   int      // total runs kept in memory (running + finished)
-	maxConcurrent int      // concurrent IN-FLIGHT turns (= live agent processes)
-	sweptCtx      string   // last kube-context the loaded-run staleness sweep ran for
+	mu                sync.Mutex
+	runs              map[string]*Run
+	order             []string // insertion order, for eviction
+	watchedAdmissions map[string]struct{}
+	maxRetained       int    // total runs kept in memory (running + finished)
+	maxConcurrent     int    // concurrent IN-FLIGHT turns (= live agent processes)
+	sweptCtx          string // last kube-context the loaded-run staleness sweep ran for
 	// historyUnavailable marks that persistence was requested but is broken
 	// (store failed to open, or its existing contents couldn't be loaded) — the
 	// UI must say history won't survive a restart instead of implying it will.
@@ -92,6 +105,9 @@ type Run struct {
 	Effort    string           // immutable — optional reasoning effort (Codex; "" = default)
 	ManagedBy string           // immutable — GitOps/Helm owner of the target ("" = none), for the Apply warning
 	Health    *ResourceHealthSignal
+
+	IssueID       string
+	IssueSnapshot *issuesapi.IssueSnapshot
 	// Question, Namespaces and LookBack are immutable: the engineer's opening
 	// description of the problem and where and since when to start looking.
 	// A run with a Question and no Name has no target.
@@ -111,6 +127,8 @@ type Run struct {
 	// store mirrors RunManager.store (nil = memory-only) so the event hot path
 	// can persist without reaching back to the manager.
 	store RunStore
+
+	admissionID string // guarded by RunManager.mu; admission of the latest turn
 
 	mu        sync.Mutex
 	status    string // running | done | error | stopped | stale
@@ -151,6 +169,9 @@ type RunSummary struct {
 	Effort    string                `json:"effort,omitempty"`
 	ManagedBy string                `json:"managedBy,omitempty"`
 	Health    *ResourceHealthSignal `json:"health,omitempty"`
+
+	IssueID       string                   `json:"issueId,omitempty"`
+	IssueSnapshot *issuesapi.IssueSnapshot `json:"issueSnapshot,omitempty"`
 	// Question is the run's opening question, not a later turn's.
 	Question   string     `json:"question,omitempty"`
 	Namespaces []string   `json:"namespaces,omitempty"`
@@ -175,8 +196,8 @@ var (
 	// ErrNoSession is returned when a follow-up/apply is attempted before the
 	// agent has produced a resumable session id.
 	ErrNoSession = errors.New("investigation has no resumable session yet")
-	// ErrStale is returned when continuing a run whose cluster context changed.
-	ErrStale = errors.New("investigation ran against a different cluster")
+	// ErrStale is returned when continuing a run whose cluster connection closed.
+	ErrStale = errors.New("the cluster connection this investigation ran on has closed; start a new investigation")
 	// ErrHistoryUnavailable is returned when a run's persisted transcript can't
 	// be loaded — appending without it could overwrite stored history.
 	ErrHistoryUnavailable = errors.New("investigation history is unavailable right now — try again")
@@ -212,7 +233,7 @@ const (
 	// apply gets the same immediate read-only check even if the initiating browser
 	// disconnects. It deliberately asks for current evidence, not an optimistic
 	// confirmation that the write worked.
-	automaticVerificationPrompt = "Did the fix resolve the issue? Re-check the resource's current status and health now, and say whether it's healthy."
+	automaticVerificationPrompt = "Did the fix resolve the original issue? Re-check the original symptom and explain what the current evidence confirms."
 
 	// An interrupted or structurally ambiguous apply must be checked without
 	// presuming either success or failure. This still runs through the canonical
@@ -309,7 +330,8 @@ func (m *RunManager) loadPersisted() {
 			ID: s.ID, Kind: s.Kind, Group: s.Group, Namespace: s.Namespace, Name: s.Name,
 			Context: s.Context, Agent: s.Agent, Profile: s.Profile,
 			Model: s.Model, Effort: s.Effort, ManagedBy: s.ManagedBy,
-			Health: s.Health, Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
+			Health: s.Health, IssueID: s.IssueID, IssueSnapshot: s.IssueSnapshot,
+			Question: s.Question, Namespaces: s.Namespaces, LookBack: s.LookBack,
 			AskedAt:   derefTime(s.AskedAt),
 			CreatedAt: s.CreatedAt, OwnerPID: s.OwnerPID,
 			store:  m.store,
@@ -424,7 +446,9 @@ func (m *RunManager) runWorkDir(id string) string {
 // BEFORE their contexts are cancelled so the run goroutines' terminal-status
 // guard keeps them from persisting a spurious "context canceled" error; the
 // store then drains and closes, and anything appended after that is a no-op.
-func (m *RunManager) Shutdown() {
+func (m *RunManager) Shutdown() { m.shutdownOnce.Do(m.shutdown) }
+
+func (m *RunManager) shutdown() {
 	m.mu.Lock()
 	runs := make([]*Run, 0, len(m.runs))
 	for _, r := range m.runs {
@@ -488,7 +512,7 @@ func (m *RunManager) MaxConcurrent() int { return m.maxConcurrent }
 // beginTurn atomically reserves a turn slot for r: enforces the concurrency cap
 // and the run's preconditions, then marks it in-flight — so two concurrent turn
 // requests can't both spawn an agent. Returns the session to resume.
-func (m *RunManager) beginTurn(r *Run, requireSession bool) (string, error) {
+func (m *RunManager) beginTurn(r *Run, requireSession bool, lease ConnectionLease) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// AddTurn resolves a run before entering this manager critical section.
@@ -520,6 +544,7 @@ func (m *RunManager) beginTurn(r *Run, requireSession bool) (string, error) {
 	if r.store != nil {
 		r.store.SaveRun(r.summaryLocked())
 	}
+	m.recordAdmissionLocked(r, lease)
 	return r.sessionID, nil
 }
 
@@ -547,6 +572,9 @@ type StartSpec struct {
 	Model, Effort                string
 	ManagedBy                    string
 	Health                       *ResourceHealthSignal
+	IssueID                      string
+	IssueSnapshot                *issuesapi.IssueSnapshot
+	Lease                        ConnectionLease
 }
 
 // Start creates and launches an investigation, or focuses an existing live run for
@@ -572,11 +600,15 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 		m.mu.Unlock()
 		return RunSummary{}, ErrAtCapacity
 	}
+	var leaseID string
+	if spec.Lease != nil {
+		leaseID = spec.Lease.ID()
+	}
 	id := newRunID()
 	r := &Run{
 		ID: id, Kind: spec.Kind, Group: spec.Group, Namespace: spec.Namespace,
 		Name: spec.Name, Context: cur, Agent: spec.Agent, WorkDir: m.runWorkDir(id), Profile: spec.Profile,
-		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health,
+		Model: spec.Model, Effort: spec.Effort, ManagedBy: spec.ManagedBy, Health: spec.Health, IssueID: spec.IssueID, IssueSnapshot: spec.IssueSnapshot,
 		Question: spec.Question, Namespaces: spec.Namespaces, LookBack: spec.LookBack,
 		AskedAt: spec.AskedAt, CreatedAt: nowUTC(),
 		OwnerPID: os.Getpid(),
@@ -587,31 +619,32 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 	}
 	m.runs[r.ID] = r
 	m.order = append(m.order, r.ID)
+	m.recordAdmissionLocked(r, spec.Lease)
 	m.evictLocked()
 	m.mu.Unlock()
 	if m.store != nil {
 		m.store.SaveRun(r.Summary())
 	}
 
-	m.launchTurn(r, runTurn{})
+	m.launchTurn(r, runTurn{connectionID: leaseID})
 	return r.Summary(), nil
 }
 
 // AddTurn runs a follow-up, manual verification, or apply turn (with the
 // confirmed fix). beginTurn atomically enforces the cap + preconditions and
 // marks the run in-flight.
-func (m *RunManager) AddTurn(id, question string, apply bool, fix string, verify bool) error {
-	return m.addTurn(id, question, apply, fix, verify, 0)
+func (m *RunManager) AddTurn(id, question string, apply bool, fix string, verify bool, lease ConnectionLease) error {
+	return m.addTurn(id, question, apply, fix, verify, 0, lease)
 }
 
-func (m *RunManager) AddExplanation(id string, assessmentSeq int) error {
+func (m *RunManager) AddExplanation(id string, assessmentSeq int, lease ConnectionLease) error {
 	if assessmentSeq <= 0 {
 		return ErrInvalidExplanation
 	}
-	return m.addTurn(id, "Explain simply", false, "", false, assessmentSeq)
+	return m.addTurn(id, "Explain simply", false, "", false, assessmentSeq, lease)
 }
 
-func (m *RunManager) addTurn(id, question string, apply bool, fix string, verify bool, explanationSeq int) error {
+func (m *RunManager) addTurn(id, question string, apply bool, fix string, verify bool, explanationSeq int, lease ConnectionLease) error {
 	if apply && verify {
 		return ErrInvalidTurn
 	}
@@ -643,12 +676,16 @@ func (m *RunManager) addTurn(id, question string, apply bool, fix string, verify
 			return err
 		}
 	}
-	session, err := m.beginTurn(r, true)
+	session, err := m.beginTurn(r, true, lease)
 	if err != nil {
 		return err
 	}
+	var leaseID string
+	if lease != nil {
+		leaseID = lease.ID()
+	}
 	m.launchTurn(r, runTurn{question: question, apply: apply, fix: fix, verify: verify,
-		canonicalSession: session, explanation: explanation, explainAssessment: explanationSeq})
+		canonicalSession: session, connectionID: leaseID, explanation: explanation, explainAssessment: explanationSeq})
 	return nil
 }
 
@@ -666,6 +703,7 @@ type runTurn struct {
 	verify            bool
 	evidenceScope     string
 	canonicalSession  string
+	connectionID      string
 	ctx               context.Context
 	cancel            context.CancelFunc
 	timeout           time.Duration
@@ -735,13 +773,14 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 		turn.cancel()
 		return
 	}
+	var scale *scaleverify.Check
 	for {
 		var mutation applyMutationTracker
 		diag, err := diagnose(turn.ctx, Request{
 			Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
-			MCPAddress: m.mcpAddress(), MCPBasePath: m.mcpBasePath,
+			MCPAddress: m.mcpAddress(), MCPBasePath: m.mcpBasePath, ConnectionID: turn.connectionID,
 			EvidenceScope: turn.evidenceScope, SessionID: turn.canonicalSession,
-			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify,
+			Question: turn.question, Apply: turn.apply, Fix: turn.fix, Verify: turn.verify, scale: scale,
 			Explanation: turn.explanation,
 			Agent:       r.Agent, Profile: r.Profile, Model: r.Model, Effort: r.Effort,
 			Health: r.Health, WorkDir: r.WorkDir,
@@ -769,6 +808,9 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			sameContext := m.ctx() == r.Context
 			if needsVerification && sameContext {
 				verifyQuestion := automaticVerificationPrompt
+				if outcome == ApplyMutationConfirmed {
+					scale = mutation.confirmedScale()
+				}
 				if outcome == ApplyMutationUnknown {
 					verifyQuestion = automaticUncertainVerificationPrompt
 				}
@@ -786,6 +828,7 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 					verify:           true,
 					evidenceScope:    newEvidenceScope(),
 					canonicalSession: turn.canonicalSession,
+					connectionID:     turn.connectionID,
 					ctx:              verifyCtx,
 					cancel:           verifyCancel,
 					timeout:          verifyTimeout,
@@ -811,6 +854,16 @@ func (m *RunManager) executeTurns(r *Run, turn runTurn) {
 			return
 		}
 
+		// Recheck outside the run lock. Missing or interrupted reads of a
+		// linked issue must never turn it into an unlinked investigation.
+		if scale != nil && diag.Healthy && err == nil && r.IssueID != "" {
+			obs := issuesapi.OriginalIssueObservation{Status: "unknown"}
+			if m.OriginalIssue != nil && turn.ctx.Err() == nil {
+				obs = m.OriginalIssue(turn.ctx, r, turn.connectionID)
+			}
+			scale.OriginalIssue = &obs
+		}
+		diag.scale = scale
 		r.finishTurn(diag, err, turn.apply, turn.timeout)
 		turn.cancel()
 		return
@@ -1013,6 +1066,8 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		diag.citations = investigation.Citations{}
 		diag.evidenceScope = ""
 		diag.issuedEvidence = nil
+		diag.issuedCalls = nil
+		diag.scale = nil
 	}()
 	matches := r.runEvidenceMatchesLocked(diag)
 	refLinked := func(ref string) bool {
@@ -1020,6 +1075,11 @@ func (r *Run) bindRootCauseEvidenceLocked(diag *Diagnosis) {
 		return candidate.count == 1 && candidate.valid
 	}
 	investigation.Bind(&diag.Verdict, diag.citations, refLinked)
+	if diag.Healthy && diag.scale != nil {
+		if assessment := diag.scale.Assess(diag.Evidence); !assessment.Supported {
+			diag.Verdict = assessment.Inconclusive
+		}
+	}
 }
 
 type evidenceMatch struct {
@@ -1044,6 +1104,7 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 	// from needlessly invalidating otherwise complete evidence. Call IDs repeat
 	// across turns, so the key carries the turn.
 	type toolIdentity struct {
+		summary   string
 		name      string
 		known     bool
 		conflicts bool
@@ -1073,19 +1134,30 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 		} else if identity.name != tool {
 			identity.conflicts = true
 		}
+		if diag.scale != nil && step.Summary != "" {
+			identity.summary = step.Summary
+		}
 		toolsByStep[key] = identity
 	}
 
 	matches := make(map[string]evidenceMatch)
 	for i, retained := range r.events {
 		step := retained.Event.Step
-		if retained.Event.Type != "step" || step == nil || step.EvidenceRef == "" {
+		if retained.Event.Type != "step" || step == nil {
+			continue
+		}
+		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
+		current := i >= turnStart
+		if step.EvidenceRef == "" {
+			// Even without a result, a failed retry of this target invalidates
+			// an earlier success. This path can only withdraw evidence.
+			if current && diag.scale != nil && diag.Healthy && !tool.conflicts && step.Status == "done" && (step.Truncated || step.IsError != nil && *step.IsError) {
+				diag.scale.Observe(tool.name, tool.summary, "", "", false)
+			}
 			continue
 		}
 		candidate := matches[step.EvidenceRef]
 		candidate.count++
-		tool := toolsByStep[stepKey{turnOf[i], step.ID}]
-		current := i >= turnStart
 		// The current turn is proven against the private transport snapshot
 		// taken as this turn closed. An earlier turn's snapshot is gone; its
 		// proof is the RadarEvidence flag its own validator persisted, and its
@@ -1106,6 +1178,15 @@ func (r *Run) runEvidenceMatchesLocked(diag *Diagnosis) map[string]evidenceMatch
 			step.Status == "done" &&
 			step.IsError != nil && !*step.IsError &&
 			!step.Truncated && strings.TrimSpace(step.Result) != ""
+		// A normal assessment may cite the whole run. Proving a scale needs
+		// fresh observations from this verification turn alone.
+		if current && diag.scale != nil && diag.Healthy && step.Status == "done" {
+			// Even a truncated or mismatched result can withdraw earlier
+			// proof for the exact request. Only a fully bound result can add it.
+			if call, issued := diag.issuedCalls[step.EvidenceRef]; issued {
+				diag.scale.Observe(call.Name, call.Arguments, step.Result, step.EvidenceRef, candidate.valid && !call.IsError && call.Name == tool.name)
+			}
+		}
 		matches[step.EvidenceRef] = candidate
 	}
 	return matches
@@ -1166,14 +1247,67 @@ func (m *RunManager) stopWithBarrier(id string, beforeTerminalAppend func()) err
 	return nil
 }
 
-// OnContextSwitch cancels running investigations and marks every run stale + closed:
-// their reasoning is about the previous cluster, so they can't safely continue or
-// apply against the newly-connected one.
-func (m *RunManager) OnContextSwitch() {
+// AttachRestored ties runs restored from history, which no turn in this process
+// has admitted yet, to the connection now serving, so the next reconnect makes
+// them stale like any other run. Restart-resume on that connection is unchanged.
+func (m *RunManager) AttachRestored(lease ConnectionLease) {
 	m.mu.Lock()
-	runs := make([]*Run, 0, len(m.runs))
+	defer m.mu.Unlock()
 	for _, r := range m.runs {
-		runs = append(runs, r)
+		if r.admissionID == "" {
+			m.recordAdmissionLocked(r, lease)
+		}
+	}
+}
+
+// recordAdmissionLocked ties r's current turn to the connection admission it
+// runs under. Caller holds m.mu.
+func (m *RunManager) recordAdmissionLocked(r *Run, lease ConnectionLease) {
+	if lease == nil || lease.ID() == "" || lease.Done() == nil {
+		return
+	}
+	r.admissionID = lease.ID()
+	if m.watchedAdmissions == nil {
+		m.watchedAdmissions = map[string]struct{}{}
+	}
+	if _, watching := m.watchedAdmissions[r.admissionID]; watching {
+		return
+	}
+	m.watchedAdmissions[r.admissionID] = struct{}{}
+	go m.watchAdmission(r.admissionID, lease.Done())
+}
+
+func (m *RunManager) watchAdmission(id string, done <-chan struct{}) {
+	var baseDone <-chan struct{}
+	if m.baseCtx != nil {
+		baseDone = m.baseCtx.Done()
+	}
+	select {
+	case <-done:
+		if baseDone != nil {
+			select {
+			case <-baseDone:
+				return
+			default:
+			}
+		}
+		m.retireAdmission(id)
+	case <-baseDone:
+		return
+	}
+}
+
+// retireAdmission makes the runs last admitted under a retired connection stale:
+// a reconnect may point the same context name at another cluster, and their
+// agents' MCP calls are refused from now on.
+func (m *RunManager) retireAdmission(id string) {
+	m.mu.Lock()
+	delete(m.watchedAdmissions, id)
+	var runs []*Run
+	for _, r := range m.runs {
+		if r.admissionID == id {
+			runs = append(runs, r)
+		}
 	}
 	m.mu.Unlock()
 	for _, r := range runs {
@@ -1227,8 +1361,8 @@ func (m *RunManager) MarkHistoryUnavailable(dbPath string) {
 }
 
 // sweepForeignLocked marks runs loaded from a PREVIOUS process against a
-// different kube-context as stale — the same treatment OnContextSwitch gives
-// live runs when the context changes under them. Runs once per observed context
+// different kube-context as stale — the same treatment a live run gets when
+// its cluster connection retires. Runs once per observed context
 // label; the label callback resolves only after the cluster connects, which is
 // why this can't happen at load time. Caller holds m.mu.
 func (m *RunManager) sweepForeignLocked() {
@@ -1373,7 +1507,8 @@ func (r *Run) summaryLocked() RunSummary {
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
 		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy,
-		Health: r.Health, Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
+		Health: r.Health, IssueID: r.IssueID, IssueSnapshot: r.IssueSnapshot,
+		Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),
 		Status:  r.status, SessionID: r.sessionID, OwnerPID: r.OwnerPID,
 		Preview: r.preview, AssessedAt: optionalTime(r.assessedAt),
@@ -1452,10 +1587,10 @@ func (r *Run) markStale() bool {
 	c := r.cancel
 	r.status = "stale"
 	r.updatedAt = nowUTC()
-	staleEv := StreamEvent{Type: "error", Error: "Cluster context changed — this investigation was about a different cluster."}
+	staleEv := StreamEvent{Type: "error", Error: "The cluster connection changed (a cluster switch, a retry or a sign-in refresh), so this investigation can't continue. Start a new one on the current cluster."}
 	if r.activeTurnLocked().Apply {
 		staleEv.ApplyOutcome = ApplyMutationUnknown
-		staleEv.Error = "Cluster context changed during an apply. The change may have completed on the previous cluster, but Radar cannot verify it here; reconnect to that cluster and check current state before retrying."
+		staleEv.Error = "The cluster connection changed during an apply. The change may have completed, but Radar cannot verify it; check the workload's current state before retrying."
 	}
 	if r.hydrated {
 		// The terminal pair and stale summary are one store transaction, while the
@@ -1620,12 +1755,13 @@ func (r *Run) appendEventsLocked(events []StreamEvent, persistSummary bool) {
 		return
 	}
 	batch := make([]RunEvent, 0, len(events))
+	r.updatedAt = nowUTC()
 	for _, event := range events {
+		event.RecordedAt = r.updatedAt.Format(time.RFC3339Nano)
 		re := RunEvent{Seq: len(r.events) + 1, Event: event}
 		r.events = append(r.events, re)
 		batch = append(batch, re)
 	}
-	r.updatedAt = nowUTC()
 	if r.store != nil {
 		var sum *RunSummary
 		if persistSummary {

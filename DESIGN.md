@@ -21,11 +21,15 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 ### Backgrounds
 | Token | CSS Variable | Light | Dark | Use for |
 |-------|-------------|-------|------|---------|
-| `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#0B0F1E` | Page background, header, toolbar chrome |
-| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#14192A` | Sidebars, cards, panels, drawers |
-| `bg-theme-elevated` | `--bg-elevated` | `#E6ECF5` | `#1E2338` | Inputs, count badges, dropdowns |
-| `bg-theme-hover` | `--bg-hover` | `#DDE5F2` | `#282E48` | Hover states on interactive elements |
-| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#1C2840` | Active/pressed states |
+| `bg-theme-base` | `--bg-base` | `#F0F3F9` | `#050B14` | Page background, header, toolbar chrome |
+| `bg-theme-surface` | `--bg-surface` | `#F8FBFE` | `#0E1A2C` | Panels: cards, tables, side panes, graph nodes |
+| `bg-theme-raised` | `--bg-raised` | `#FFFFFF` | `#17253D` | Small things that float over the page: menus, popovers, dialogs, chart tooltips, canvas controls |
+| `bg-theme-sheet` | `--bg-sheet` | = surface | = surface | Drawers and side sheets. `bg-theme-sheet-expanded` (= sheet) is a drawer opened to full page |
+| `bg-theme-well` | `--bg-well` | `#F1F4F9` | `#0A1626` | A recessed area inside a panel or sheet: inner cards (`.card-inner`, `.card-inner-lg`), code and log blocks, inline code chips |
+| `bg-theme-field` | `--bg-field` | = well | = well | Text inputs, selects and checkboxes drawn as wells |
+| `bg-theme-elevated` | `--bg-elevated` | `#EBEFF6` | `#142238` | Fills inside a panel: inputs, chips, count badges, header strips, subtle hover fills. Never a floating surface |
+| `bg-theme-hover` | `--bg-hover` | `#E1E7F2` | `#1F2F4A` | Hover states on interactive elements |
+| `bg-theme-active` | `--bg-active` | `#D3DCEC` | `#283B59` tinted with brand | Active/pressed states |
 
 ### Text
 | Token | CSS Variable | Light | Dark | Use for |
@@ -39,8 +43,8 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 ### Borders
 | Token | CSS Variable | Light | Dark | Use for |
 |-------|-------------|-------|------|---------|
-| `border-theme-border` | `--border-default` | `#D8E0EE` | `#222840` | Standard borders (cards, inputs, dividers) |
-| `border-theme-border-light` | `--border-light` | `#CDD6E8` | `#2C324A` | Slightly heavier borders |
+| `border-theme-border` | `--border-default` | `#D8E0EE` | `#22304A` | Standard borders (cards, inputs, dividers) |
+| `border-theme-border-light` | `--border-light` | `#CDD6E8` | `#2A3853` | Slightly heavier borders |
 | `border-theme-border-subtle` | `--border-subtle` | `rgba(74,100,180,0.07)` | `rgba(255,255,255,0.04)` | Very subtle separators |
 
 ### Brand & Accent
@@ -51,15 +55,32 @@ Cool, professional, data-dense. A barely-blue-tinted neutral palette — not gen
 | `bg-accent-muted` | `--accent-muted` | `rgba(74,124,201,0.12)` | `rgba(106,159,224,0.18)` | Subtle accent backgrounds |
 | `text-accent-text` | `--accent-text` | `#3B66A8` | `#8BB5EA` | Accent-colored text |
 
-Full Skyhook brand scale: `--color-skyhook-50` (`#EBF2FA`) through `--color-skyhook-900` (`#1F365C`), centered on `--color-skyhook` (`#5088CC`). Available as `bg-skyhook-*` / `text-skyhook-*` utilities.
+Full brand scale: `--brand-50` (`#EBF2FA`) through `--brand-900` (`#1F365C`) in `variables.css`, available as `bg-skyhook-*` / `text-skyhook-*` utilities. It is the only place the hue is set: `--color-brand`, `--color-brand-light`, the accent, selection and glow tokens, the `skyhook-*` utilities and the topology focus ring all read from it. Never write a brand hex or `rgba(74, 124, 201, …)` elsewhere; mix from the scale (`color-mix(in srgb, var(--brand-600) 12%, transparent)`).
+
+### Where each part of the look is set
+One place each, so a change of look is a change there, not at every use:
+
+| Part | Set in | Used by |
+|---|---|---|
+| Brand hue | `--brand-*` in `packages/k8s-ui/src/theme/variables.css` | Everything brand-coloured (above) |
+| Text on a brand fill | `--on-brand` (`text-on-brand`) in `variables.css` | `.btn-brand`, current-step and count chips on `bg-accent` / `bg-skyhook-*` |
+| Page drawings | The renderer given to `PageArtProvider` (`packages/k8s-ui/src/components/ui/PageArt.tsx`); none by default | `PageHeader` (`page` prop), `WorkspaceHeader`, `PageArtFrame` on headers with their own layout |
+| Primary nav item states | `.nav-rail-item*` in `web/src/index.css` | `PrimaryNavRail` |
+| Typeface of figures | `.num` in `components.css` | Counts and totals shown as figures (Home's counts and amounts) |
+| Surfaces | `--bg-sidebar`, `--bg-base`, `--bg-surface`, `--bg-raised`, `--bg-sheet`, `--bg-well`, `--bg-field`, `--bg-elevated` in `variables.css` | Each surface by its role (Backgrounds above) |
+| Page floor decoration | `--canvas-decoration` in `variables.css` (`none` by default) | `.app-canvas` on the app shell |
+
+New page headers use `PageHeader` with a `page`, or `WorkspaceHeader` for a workspace screen, so they get the page's drawing when there is one.
 
 ### Semantic Status
 | Color | Variable | Hex | Use for |
 |-------|----------|-----|---------|
 | Success | `--color-success` | `#22C55E` | Healthy, running, active, ready |
-| Warning | `--color-warning` | `#F59E0B` | Degraded, pending, suspended |
+| Warning | `--color-warning` | `#F59E0B` | Degraded, pending |
 | Error | `--color-error` | `#EF4444` | Unhealthy, failed, crashloop |
 | Info | `--color-info` | `#3B82F6` | Completed, informational |
+
+A state someone chose on purpose, such as a suspended Flux object or Argo CD application, is neutral (sky), not a warning.
 
 Crossplane’s declared reconciliation pause is neutral context alongside recorded readiness and independent errors. A requested operation that pause may defer, such as deletion cleanup, gets an inline warning.
 
@@ -104,6 +125,13 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
 Hover/disabled states are built into the classes. For non-brand buttons, use shadcn/ui `<Button>` variants.
+
+### Object actions (drawer and page action rows)
+An integration's actions on one object follow the regular resource actions, in the drawer and on the page (where they sit at the end of the tab bar, see [Detail page headers](#detail-page-headers)):
+- `objectActionClass('write')` (filled `btn-brand`) for an action that changes something; `objectActionClass('open')` (`btn-brand-muted`) for one that opens or shows something. Always an icon and a label — no icon-only object actions.
+- At most about three buttons in a row; the rest go in a `RowActionMenu` with `variant="toolbar"` (vertical dots, an anchored dropdown — never a dialog behind a caret). Give each item a one-line `description` in plain words; name the operator's own term second (`Switch primary (switchover)…`).
+- A disabled action stays in place, dimmed, with the reason in its tooltip (in a described menu item, in place of the description). Never write a reason into the action row: it reflows the row.
+- Don't repeat the header's expand as an "Open …" button.
 
 ### Badges
 Use the `<Badge>` component from `@skyhook-io/k8s-ui` — **never hand-write badge
@@ -159,6 +187,21 @@ Use CSS classes from `components.css` for status cells in table rows:
 - `.status-unknown` — gray (uses theme variables)
 - `.status-violet`, `.status-purple`, `.status-orange`, `.status-cyan` — special cases
 
+### Resource Table Column Widths
+Resource tables size their columns from the data (rules in `packages/k8s-ui/src/components/resources/column-sizing.ts`):
+- Cells and column headers are `px-3.5 py-2.5`, the toolbar row above the table `px-4 py-2.5` with a `py-1.5` search input. These come from `TABLE_DENSITY` in `packages/k8s-ui/src/components/ui/table-density.ts`, shared by the sortable header (`TH_CLASS`), the Applications and GitOps toolbars and the GitOps insight rows, repeated in web/ for Helm releases and the Upgrade readiness and Rightsizing rows (radar-app supports older k8s-ui releases), and read by the Resources table's column-width measuring (`CELL_PADDING_PX`, the header padding): change density there, never in a cell's class list, and update the web/ copies with it (`HELM_CELL` in `HelmView.tsx`, the row classes in `UpgradeReadinessView.tsx` and `RightsizingScanView.tsx`).
+- Most columns keep their curated width (the `w-*` on the column, never narrower than its header).
+- Name fits its longest name, 200–480px and at most half the table's width. It is the last column to give way when the table is short, and only down to the width three quarters of its names need, and never holds more than 320px: only names wider than that are cut, and only when the alternative is scrolling sideways. When the table is still short, Name goes on to the width half its names need, but only when that ends the scrolling altogether; a table that would need more than that scrolls instead, with the columns where the first rules left them, since a Name column that cuts most names no longer does its job. Below 1920px no other column goes under its content to avoid scrolling: a usage bar without its limit or an Event without its message is worse than scrolling. Events' Name gets no such protection — the Object column already names the object — and gives way first.
+- Namespace and Node fit the 95th percentile of their values, so one outlier doesn't set the width.
+- Short values that are useless cut — status badges, enums, the name of a referenced object — are marked `sizing: 'fit'` on the column and fit their longest value (up to 400px, and at least the curated width) while there is room; when the table is short they give way to the curated width, or below it to what their heading and longest value need when that is less. Each needs a reader of what its cell shows, badge padding included, in `column-content-width.ts`.
+- Long free text (Event messages, selectors, image lists, URLs, uncurated CRD printer columns) is marked `sizing: 'grow'` on the column. Grow columns and the fit columns' longer values share the room left over by weight, each up to its longest value.
+- Room beyond that is spread over every column in proportion to its width, so the table fills the screen and keeps its proportions.
+- When the table is short of room, grow columns are already at their floor; then Node shrinks toward its header (its values cut, with the full value on hover); then curated columns shrink toward their content (never below their header) where Radar knows what their cells show — the CPU and Memory bars down to their "used / limit" label; then Namespace toward its header, and the short-value fit columns no further than their curated width (or their longest value, if narrower), so they cut no more than before; then Name toward the 75th percentile of its names (at most 320px); then the table scrolls. From a 1920px-wide window up (a maximized 1080p screen with Radar's default sidebars) the table never scrolls sideways: past those bounds every column gives way, in the same order, to its heading and Name to 200px. A column that can never offer a filter (Containers, CPU, Memory, GPU, Restarts…) reserves no room for the filter button in its header.
+- A few low-priority columns per kind (`dropOrder` on the column: Pods' Node; Nodes' Roles, Taints, Version and Pods; Deployments' Up-to-date; DaemonSets' Up-to-date and Available; Services' External; Ingresses' Address; PVCs' Volume; Velero Backups' Duration; InferenceServices' Mode) are left out while the table is short of room — kubectl's `-o wide` in reverse. Which ones go is decided by the room the table still lacks once every column has given back what it can without a value being cut (Name down to the width three quarters of its names need); the give-way order above then runs on the columns that remain. They come back when there is room, stay in the column picker marked "Hidden to fit" (the Columns button shows how many), and a column the user turns on, pins, sorts or filters by is never left out. Uncurated printer columns never drop: kubectl already hid their `-o wide` tier.
+- Namespace is left out while the namespace picker narrows the list to one namespace; GPU shows while a listed Pod or Node requests GPUs. Neither changes the user's saved column choice.
+- While the data set stays the same, measured content only widens and shared room stays with the column that had it, so columns rarely move as rows stream in (a column can still give room back when a fit column's 95th percentile grows). A width the user drags is saved and kept (from settings saved by older versions, which saved every column's width on the first drag, only Name's width is kept); "Reset widths" in the column picker undoes it.
+- A cut cell ends in "…" and shows its full text on hover. Use `<TruncatedText>` for a text cell, not `<Tooltip>` around a `truncate` span, which shows a tooltip even when nothing is cut.
+
 ### Cards & Containers
 | Class | Use for |
 |-------|---------|
@@ -194,6 +237,25 @@ Go text uses `pkg/timeutil.FormatAgeShort`, with the same tiers.
 
 ## 5. Layout Principles
 
+### Detail page headers
+
+A workspace page (`WorkloadView` with `workspaceHeader`) has two header rows
+above the tabs:
+1. The location (breadcrumb) and the object's name. The page controls sit at the
+   right: Investigate, copy link, refresh and collapse to drawer.
+2. What the object is: its status, namespace and other essential context.
+
+The object's own actions (Connect, Back up now, Pause…) sit at the end of the tab
+bar with compare and delete, as on a regular full view, never mixed into the page
+controls. When the tabs and actions don't fit on one line, the tabs drop their
+icons first, then the actions wrap to a line of their own. Keep critical warnings
+visible below the header.
+
+Investigate is the same on every detail page: labelled when the object has a
+problem, an icon otherwise. It reads the same status as the header's badge, so an
+integration that replaces the badge with its own reading (`renderStatusBadge`)
+also gives Investigate that reading, through its resource host's `diagnoseAction`. Use a disclosure for optional metadata and complete diagnostics.
+
 ### Spacing
 Standard Tailwind spacing scale. No custom base unit.
 
@@ -221,9 +283,11 @@ Wider than Tailwind defaults — Radar is a desktop-first tool.
 |-------|-----------|---------|
 | Base | `bg-theme-base`, no shadow | Page background |
 | Surface | `bg-theme-surface`, optional `shadow-theme-sm` | Panels, sidebars, cards |
-| Elevated | `bg-theme-elevated`, `shadow-theme-md` | Dropdowns, popovers, inputs |
-| Floating | `bg-theme-surface`, `shadow-theme-lg` | Modals, command palette |
-| Drawer | `bg-theme-surface`, `shadow-drawer` | Slide-out resource drawers |
+| Fill | `bg-theme-elevated` | Inputs, chips, badges inside a panel |
+| Raised | `bg-theme-raised`, `shadow-theme-md` | Dropdowns, popovers |
+| Floating | `bg-theme-raised`, `shadow-theme-lg` | Modals, command palette |
+| Drawer | `bg-theme-sheet`, `shadow-drawer` | Slide-out resource drawers |
+| Inner card | `.card-inner` / `.card-inner-lg` (`bg-theme-well`) | A card inside a panel or drawer |
 
 Dark mode adds heavier shadows with subtle white inset borders for edge definition.
 
@@ -239,6 +303,7 @@ One curve, a handful of durations, and a primitive per surface. All timing lives
 | Bottom sheet | recipe with `'sheet'` | 280ms in / 220ms out |
 | Side drawer | `TRANSITION_DRAWER`; backdrop uses `'drawer'` | 300ms both ways |
 | Hover-revealed row action (row content that swaps for an action on hover / keyboard focus) | `HOVER_REVEAL_REST` on what it replaces, `HOVER_REVEAL_ACTION` on the overlay that brings the action in, `HOVER_REVEAL_HIT` on the control inside it, all in one `group` | `DURATION_HOVER_REVEAL_IN` 200ms after `HOVER_INTENT_DELAY` 60ms / `DURATION_HOVER_REVEAL_OUT` 120ms with no delay, 3px of travel. Slower than the menu clock to match Radar's 150–200ms hover effects; the delay stops actions rippling in as the pointer sweeps a long list. Only the control takes clicks, and only while shown |
+| Card that opens a page (Home cards) | `CARD_HOVER_LIFT` on the card with a hover border in its own tone, `CARD_HOVER_CHEVRON` on its chevron, in one `group`. A card whose body has its own links puts the `group` on its header and doesn't rise | 200ms on the UI curve: rises 2px onto `shadow-theme-lg`, settles back while pressed (100ms); the chevron slides 4px and takes the accent |
 | Dock height, drawer↔fullscreen morph | `DURATION_DOCK`, `DURATION_DRAWER_MORPH` | Deliberately their own clocks — direct manipulation, not a reveal |
 
 The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out of the gate, gentle settle: the click reads as the cause of the motion and content is legible early).
@@ -301,7 +366,10 @@ Desktop-first tool. Most views assume 1100px+ viewport. Key patterns:
 ```
 Page background:     bg-theme-base
 Panel/card bg:       bg-theme-surface
-Input/dropdown bg:   bg-theme-elevated
+Input/chip bg:       bg-theme-elevated
+Menu/popover:        bg-theme-raised
+Drawer:              bg-theme-sheet
+Inner card/code:     .card-inner or bg-theme-well
 Hover state:         bg-theme-hover
 
 Primary text:        text-theme-text-primary
@@ -340,6 +408,9 @@ Table status cell:   .status-healthy / .status-degraded / .status-unhealthy
 
 // Primary action button
 <button className="btn-brand px-4 py-2 text-sm font-medium">Deploy</button>
+
+// A Resources table cell (padding from TABLE_DENSITY.cellClass)
+<td className={clsx('border-b-subtle', TABLE_DENSITY.cellClass)}>…</td>
 
 // Status in a table cell
 <span className="badge status-healthy">Running</span>

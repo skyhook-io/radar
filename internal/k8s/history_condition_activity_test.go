@@ -31,7 +31,8 @@ func TestComputeDiff_ConditionCapacityActivity(t *testing.T) {
 		wantReason string
 	}{
 		{"ready", [][3]string{{"Ready", "True", "Ready"}}, capacityapi.ActivityProvision, capacityapi.ActivityCompleted, "nodeclaim_ready"},
-		{"launch failure", [][3]string{{"Launched", "Unknown", "InsufficientInstanceCapacity"}}, capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"},
+		{"launch failure", [][3]string{{"Launched", "Unknown", "InsufficientInstanceCapacity"}}, capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "insufficient_capacity"},
+		{"generic launch failure", [][3]string{{"Launched", "Unknown", "LaunchFailed"}}, capacityapi.ActivityLaunchFailure, capacityapi.ActivityFailed, "launch_failed"},
 		{"registration failure", [][3]string{{"Registered", "Unknown", "RegistrationFailed"}}, capacityapi.ActivityRegistrationFailure, capacityapi.ActivityFailed, "registration_failed"},
 		{"initialization failure", [][3]string{{"Initialized", "Unknown", "InitializationFailed"}}, capacityapi.ActivityInitializationFailure, capacityapi.ActivityFailed, "initialization_failed"},
 		{"ready failure", [][3]string{{"Ready", "Unknown", "LaunchFailed"}}, capacityapi.ActivityProvision, capacityapi.ActivityFailed, "nodeclaim_not_ready"},

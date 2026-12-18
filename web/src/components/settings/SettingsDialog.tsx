@@ -1,19 +1,21 @@
+import { hasPrometheusCharts, metricsConnectionLabel, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Settings, X, RotateCcw, RotateCw, Loader2, Copy, Check, Pin, Shield, Lock, Plug,
   Terminal, Boxes, Activity, GitBranch, Sparkles, SlidersHorizontal, Zap,
-  LayoutDashboard, ChevronRight, AlertTriangle, Coins, EyeOff,
+  LayoutDashboard, ChevronRight, AlertTriangle, Coins, EyeOff, Bot,
   type LucideIcon,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useQueryClient } from '@tanstack/react-query'
+import { invalidateIntegrationQueries } from './integrationQueries'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_BACKDROP, TRANSITION_PANEL, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import { apiUrl, getApiBase, getAuthHeaders, getCredentialsMode, mcpEndpointUrl } from '../../api/config'
 import {
   useCloudRole, useVersionCheck, useClusterInfo, usePrometheusStatus, useArgoStatus,
-  useOpenCostSummary,
+  useOpenCostSummary, useMetricsRelayCheck, useMetricsRelayChecking,
 } from '../../api/client'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { Input, ResourceRefBadge, SelectMenu, type ResourceRef } from '@skyhook-io/k8s-ui'
@@ -34,16 +36,25 @@ import {
   costSourcePreferenceLabel,
   COST_SOURCE_OPTIONS,
 } from '../cost/source'
-import { costSourceApplyLabel, pendingSectionLabels, pendingSections, shouldShowSettingsFooter } from './settings-state'
+import { costSourceApplyLabel, pendingSectionLabels, pendingSections, shouldShowSettingsFooter, showsSubstrateSection } from './settings-state'
 import { PrometheusConfigField } from './PrometheusConfigField'
 import { LocalConnectionSettings, type IntegrationProfiles, type IntegrationKind } from './LocalConnectionSettings'
 import { LocalIntegrationStatus } from './LocalIntegrationStatus'
+import { MetricsBackendSwitch } from './MetricsBackendSwitch'
 import { LocalConfigurationDetails, SavedClusterConnections, PreviousIntegrationSettingsNotice } from './LocalConfigurationDetails'
 import { useContextSwitch } from '../../context/ContextSwitchContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { previousIntegrationSettingsKey, type IntegrationSettingsResponse } from '../../hooks/usePreviousIntegrationSettings'
 import type { SettingsSectionId } from './settings-state'
 import { OperatorManagedNotice } from './OperatorManagedNotice'
+import { CloudHintLink } from '../cloudHints/CloudHintLink'
+import { useCloudHintsEnabled } from '../cloudHints/cloudHints'
 import { FormSaveActions } from './FormSaveActions'
+import { SubstrateSettings } from './SubstrateSettings'
+import { useAPIResources } from '../../api/apiResources'
+import { useRadarFeature } from '../../api/client'
+import { useSubstrateConnection } from '../../api/substrateWorkspace'
+import { substrateDiscovered } from '../substrate/useSubstrateSidebarWorkspace'
 export type { SettingsSectionId } from './settings-state'
 
 interface Config {
@@ -145,6 +156,7 @@ export function SettingsDialog({
   onNavigateToResource,
 }: SettingsDialogProps) {
   const queryClient = useQueryClient()
+  useMetricsRelayCheck(open)
   const dialogRef = useRef<HTMLDivElement>(null)
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('dialog'))
   const { data: versionInfo } = useVersionCheck()
@@ -152,6 +164,7 @@ export function SettingsDialog({
   const capabilities = useCapabilitiesContext()
   const { data: settingsCluster } = useClusterInfo()
   const { isSwitching } = useContextSwitch()
+  const costDisabled = useIsFeatureDisabled('cost')
   const settingsApiBase = getApiBase()
   const [prometheusCredentialDirty, setPrometheusCredentialDirty] = useState(false)
   const [localDirty, setLocalDirty] = useState<Record<IntegrationKind, boolean>>({ metrics: false, argocd: false, cost: false })
@@ -165,6 +178,8 @@ export function SettingsDialog({
   const metricsDirtyChange = useCallback((dirty: boolean) => setLocalDirty(value => ({ ...value, metrics: dirty })), [])
   const argoDirtyChange = useCallback((dirty: boolean) => setLocalDirty(value => ({ ...value, argocd: dirty })), [])
   const costDirtyChange = useCallback((dirty: boolean) => setLocalDirty(value => ({ ...value, cost: dirty })), [])
+  const [substrateDirty, setSubstrateDirty] = useState(false)
+  const [substrateBusy, setSubstrateBusy] = useState(false)
   const [connectionsChangedAt, setConnectionsChangedAt] = useState(0)
   const overviewHeading = useRef<HTMLHeadingElement>(null)
   const previousNoticeDismissed = useCallback(() => {
@@ -177,21 +192,27 @@ export function SettingsDialog({
     } : value)
     void queryClient.resetQueries({ queryKey: [previousIntegrationSettingsKey] })
   }, [queryClient])
-  const connectionsChanged = useCallback((profiles: IntegrationProfiles) => {
+  const connectionsChanged = useCallback((profiles: IntegrationProfiles, changed: IntegrationKind[] = []) => {
     setConnectionsChangedAt(Date.now())
     setConfigData(value => value ? { ...value, integrationProfiles: profiles } : value)
     void queryClient.resetQueries({ queryKey: [previousIntegrationSettingsKey] })
-    void queryClient.invalidateQueries({ predicate: query => typeof query.queryKey[0] === 'string' && /^(prometheus|opencost|gitops|argo)/.test(query.queryKey[0]) })
+    if (changed.length) void invalidateIntegrationQueries(queryClient, changed)
+  }, [queryClient])
+  const openObserveChanged = useCallback(() => {
+    setConnectionsChangedAt(Date.now())
+    void invalidateIntegrationQueries(queryClient, ['metrics'])
   }, [queryClient])
 
   const [configData, setConfigData] = useState<ConfigResponse | null>(null)
   const operatorManaged = configData?.management === 'operator'
+  const cloudHints = useCloudHintsEnabled()
   const canEditConfig = configData != null && !operatorManaged && canAtLeast('owner')
   const [editedConfig, setEditedConfig] = useState<Config>({})
   const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [section, setSection] = useState<SettingsSectionId>('overview')
+  const [selectedSection, setSection] = useState<SettingsSectionId>('overview')
+  const section: SettingsSectionId = costDisabled && selectedSection === 'cost' ? 'overview' : selectedSection
   const [confirmingClose, setConfirmingClose] = useState(false)
   const [costCredentialDirty, setCostCredentialDirty] = useState(false)
   const [costDraftReset, setCostDraftReset] = useState(0)
@@ -202,7 +223,21 @@ export function SettingsDialog({
   const argoStatusQuery = useArgoStatus(
     open && section === 'argocd'
   )
-  const { data: argoSectionStatus, refetch: refetchArgoSectionStatus } = argoStatusQuery
+  const { data: argoSectionStatus } = argoStatusQuery
+  const { data: prometheusStatus } = usePrometheusStatus(open && !!configData?.integrationProfiles)
+  const source = prometheusStatus?.source
+  const sourceKey = prometheusStatus && JSON.stringify([
+    source?.kind, source?.via, source?.pending, source?.matchedBy, source?.unavailable,
+    source?.clusterLabel?.name, source?.clusterLabel?.value, source?.dialect,
+  ])
+  const previousSourceKey = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const previous = previousSourceKey.current
+    previousSourceKey.current = open ? sourceKey : undefined
+    if (open && previous !== undefined && sourceKey !== undefined && previous !== sourceKey) {
+      void invalidateIntegrationQueries(queryClient, ['metrics'], { includeStatus: false })
+    }
+  }, [open, sourceKey, queryClient])
 
   // Local AI preferences save independently of the owner-gated server settings.
   const diag = useDiagnose()
@@ -249,24 +284,28 @@ export function SettingsDialog({
     (editedConfig.costSource ?? 'auto') !== (configData?.file.costSource ?? 'auto') ||
     (editedConfig.kubecostUrl ?? '').trim() !== (configData?.file.kubecostUrl ?? '').trim() ||
     (editedConfig.kubecostClusterId ?? '').trim() !== (configData?.file.kubecostClusterId ?? '').trim()
-  const costIntegrationDirty = costSourceDirty || costCredentialDirty || localDirty.cost
+  const costIntegrationDirty = !costDisabled && (costSourceDirty || costCredentialDirty || localDirty.cost)
   // Merged-pane dirty for the flat nav (Connection = cluster+server, Advanced = mcp+timeline).
   const connectionDirty = clusterDirty || serverDirty
   const advancedDirty = mcpDirty || timelineDirty
   const configDirty = configData != null && (connectionDirty || advancedDirty)
   const prometheusDirty = prometheusCredentialDirty || localDirty.metrics || (editedConfig.prometheusUrl ?? '') !== (configData?.effective.prometheusUrl ?? '')
-  const pending = pendingSections({ prometheus: prometheusDirty, cost: costIntegrationDirty, argocd: localDirty.argocd, ai: aiDirty })
+  const pending = pendingSections({ prometheus: prometheusDirty, cost: costIntegrationDirty, argocd: localDirty.argocd, substrate: substrateDirty, ai: aiDirty })
   const integrationDirty = pending.some(item => item !== 'ai')
   // Drafts that save through their own form, which "Save startup settings" leaves in place.
   const formDirty = pending.length > 0
   const reviewSection = pending.find(item => item !== section)
-  const settingsBusy = saving || costCurrencySaving || integrationBusy || storageBusy
+  const settingsBusy = saving || costCurrencySaving || integrationBusy || storageBusy || substrateBusy
   const metricsDraft = useRef({ open, scope: `${settingsApiBase}:${settingsCluster?.context}`, dirty: false })
   const [draftFrozen, setDraftFrozen] = useState(false)
   const [reloadVersion, setReloadVersion] = useState(0)
   const settingsScope = `${settingsApiBase}:${settingsCluster?.context}`
   const targetChangedWithDraft = open && metricsDraft.current.open && metricsDraft.current.dirty && (isSwitching || metricsDraft.current.scope !== settingsScope)
   const showLocalStatus = open && !draftFrozen && !targetChangedWithDraft && !isSwitching
+  const metricsProfile = configData?.integrationProfiles?.metrics
+  const metricsStatus = metricsProfile && showLocalStatus && section === 'prometheus' && !['error', 'target_changed'].includes(metricsProfile.state)
+    ? <LocalIntegrationStatus kind="metrics" profile={metricsProfile} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} />
+    : undefined
   useEffect(() => {
     if (!open) {
       setDraftFrozen(false)
@@ -278,8 +317,8 @@ export function SettingsDialog({
       return
     }
     if (draftFrozen) return
-    metricsDraft.current = { open, scope: settingsScope, dirty: configData != null && (prometheusDirty || configDirty || costIntegrationDirty || localDirty.argocd || aiDirty) }
-  }, [open, settingsScope, targetChangedWithDraft, draftFrozen, configData, prometheusDirty, configDirty, costIntegrationDirty, localDirty.argocd, aiDirty])
+    metricsDraft.current = { open, scope: settingsScope, dirty: substrateDirty || (configData != null && (prometheusDirty || configDirty || costIntegrationDirty || localDirty.argocd || aiDirty)) }
+  }, [open, settingsScope, targetChangedWithDraft, draftFrozen, configData, prometheusDirty, configDirty, costIntegrationDirty, localDirty.argocd, aiDirty, substrateDirty])
 
   // Load config on open + snapshot AI prefs + pick a default section that's
   // actually accessible to the current identity.
@@ -322,6 +361,33 @@ export function SettingsDialog({
   useEffect(() => {
     if (open) setSection(initialSection)
   }, [open, initialSection])
+
+  const { data: apiResources } = useAPIResources()
+  const { support: substrateSupport } = useRadarFeature('substrateWorkspace')
+  const substrateHere = substrateDiscovered(apiResources)
+  const substrateSupported = substrateSupport !== 'unsupported'
+  const canReadSavedSubstrate = capabilities.substrateLocalConnection === true
+  // A leftover saved connection can be disconnected even after Substrate is removed.
+  const substrateLeftover = useSubstrateConnection(open && apiResources !== undefined && !substrateHere && substrateSupported && canReadSavedSubstrate)
+  const substrateSaved = canReadSavedSubstrate && substrateLeftover.data?.view === 'local' && substrateLeftover.data.saved
+  // Kept until the dialog closes or the cluster changes, so Disconnect doesn't pull the section away mid-use.
+  const [substrateSavedOn, setSubstrateSavedOn] = useState<string | undefined>()
+  useEffect(() => {
+    if (!open) setSubstrateSavedOn(undefined)
+    else if (substrateSaved) setSubstrateSavedOn(settingsCluster?.context)
+  }, [open, substrateSaved, settingsCluster?.context])
+  const showSubstrate = showsSubstrateSection({
+    supported: substrateSupported,
+    discovered: substrateHere,
+    saved: substrateSaved || (substrateSavedOn !== undefined && substrateSavedOn === settingsCluster?.context),
+    dirty: substrateDirty,
+  })
+  const substrateKnown = apiResources !== undefined && (substrateHere || !substrateSupported ||
+    capabilities.substrateLocalConnection === false || substrateLeftover.isFetched)
+  // A cluster without Substrate has no section to stay on.
+  useEffect(() => {
+    if (open && section === 'substrate' && substrateKnown && !showSubstrate) setSection('overview')
+  }, [open, section, substrateKnown, showSubstrate])
 
   useEffect(() => {
     if (!open || diag.agents.length === 0) return
@@ -414,10 +480,7 @@ export function SettingsDialog({
         ...prev,
         file: { ...prev.file, opencostCurrency: saved.opencostCurrency },
       } : prev)
-      void queryClient.invalidateQueries({
-        predicate: (query) =>
-          typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('opencost-'),
-      })
+      void invalidateIntegrationQueries(queryClient, ['cost'])
     } finally {
       costCurrencySavingRef.current = false
       setCostCurrencySaving(false)
@@ -496,7 +559,7 @@ export function SettingsDialog({
   requestCloseRef.current = (afterClose) => {
     if (settingsBusy) return
     pendingCloseActionRef.current = afterClose ?? null
-    if ((canEditConfig && (configDirty || integrationDirty)) || aiDirty) setConfirmingClose(true)
+    if ((canEditConfig && (configDirty || integrationDirty)) || aiDirty || substrateDirty) setConfirmingClose(true)
     else finishClose()
   }
 
@@ -544,17 +607,19 @@ export function SettingsDialog({
   // per-section captions carry the restart-vs-live semantics, so group labels
   // would only add visual weight. AI investigations is always shown (the section
   // explains how to enable it when no agent CLI is installed).
-  const navItems: NavItemDef[] = [
+  const navItems = ([
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, ownerOnly: false, dirty: false },
     { id: 'perms', label: 'My permissions', icon: Shield, ownerOnly: false, dirty: false },
     { id: 'connection', label: 'Connection', icon: Boxes, ownerOnly: true, dirty: connectionDirty },
     { id: 'prometheus', label: 'Metrics', icon: Activity, ownerOnly: true, dirty: prometheusDirty },
     { id: 'cost', label: 'Cost', icon: Coins, ownerOnly: true, dirty: costIntegrationDirty },
     { id: 'argocd', label: 'Argo CD', icon: GitBranch, ownerOnly: true, dirty: localDirty.argocd },
+    // Open to everyone: in a shared Radar it shows how Radar reads Substrate and the person's own access. Only on clusters it applies to.
+    { id: 'substrate', label: 'Agent Substrate', icon: Bot, ownerOnly: false, dirty: substrateDirty },
     { id: 'ai', label: 'AI investigations', icon: Sparkles, ownerOnly: false, dirty: aiDirty },
     { id: 'privacy', label: 'Privacy', icon: EyeOff, ownerOnly: false, dirty: false },
     { id: 'advanced', label: 'Advanced', icon: SlidersHorizontal, ownerOnly: true, dirty: advancedDirty },
-  ]
+  ] as NavItemDef[]).filter((item) => (item.id !== 'substrate' || showSubstrate) && (item.id !== 'cost' || !costDisabled))
 
   const showFooter = shouldShowSettingsFooter({
     canEditConfig,
@@ -592,7 +657,7 @@ export function SettingsDialog({
           requestCloseRef.current()
         }}
         className={clsx(
-          'relative bg-theme-surface border border-theme-border shadow-theme-lg w-full outline-none flex flex-col',
+          'relative bg-theme-raised border border-theme-border shadow-theme-lg w-full outline-none flex flex-col',
           'max-sm:inset-0 max-sm:absolute max-sm:rounded-none max-sm:max-h-full max-sm:border-0',
           // Fixed height so the dialog doesn't jump when switching tabs — short
           // tabs leave breathing room, tall ones scroll inside the content pane.
@@ -676,10 +741,10 @@ export function SettingsDialog({
                 setReloadVersion((version) => version + 1)
               }}>Discard draft and load current cluster</button>
             </div>}
-            {!configData && !['overview', 'perms', 'ai', 'privacy'].includes(section) ? (
+            {!configData && !['overview', 'perms', 'ai', 'privacy', 'substrate'].includes(section) ? (
               <p className="text-sm text-theme-text-secondary">{loadError ? 'Configuration is unavailable. Close Settings and try again.' : 'Loading configuration…'}</p>
             ) : <div inert={draftFrozen || settingsBusy || undefined} className={draftFrozen ? 'opacity-60' : undefined}>
-            {operatorManaged && section !== 'perms' && section !== 'ai' && section !== 'privacy' && <div className="mb-4"><OperatorManagedNotice /></div>}
+            {operatorManaged && section !== 'perms' && section !== 'ai' && section !== 'privacy' && section !== 'substrate' && <div className="mb-4"><OperatorManagedNotice /></div>}
             {/* Overview — status at a glance; the landing section */}
             <div className={clsx(section !== 'overview' && 'hidden')} role="tabpanel" inert={section !== 'overview' || undefined}>
               <div className="mb-1">
@@ -761,9 +826,11 @@ export function SettingsDialog({
               caption={configData?.integrationProfiles ? localIntegrationCaption : 'Connect and manage your metrics backend.'}
               live
               locked={!canEditConfig}
+              lockedContent={configData?.integrationProfiles ? <MetricsBackendSwitch key={`${discardGeneration}:${JSON.stringify(configData.integrationProfiles.metrics.target)}`} locked onChanged={openObserveChanged} status={metricsStatus} prometheus={() => null} /> : undefined}
             >
-              {configData?.integrationProfiles ? <LocalConnectionSettings key={`${discardGeneration}:${JSON.stringify(configData.integrationProfiles.metrics.target)}`} kind="metrics" profiles={configData.integrationProfiles} onChange={connectionsChanged} onDirtyChange={metricsDirtyChange} onBusyChange={metricsBusyChange}
-                status={showLocalStatus && section === 'prometheus' && !['error', 'target_changed'].includes(configData.integrationProfiles.metrics.state) ? <LocalIntegrationStatus kind="metrics" profile={configData.integrationProfiles.metrics} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} /> : undefined} /> : <PrometheusConfigField
+              {configData?.integrationProfiles ? <MetricsBackendSwitch key={`${discardGeneration}:${JSON.stringify(configData.integrationProfiles.metrics.target)}`} onChanged={openObserveChanged} onDirtyChange={metricsDirtyChange} onBusyChange={metricsBusyChange}
+                status={metricsStatus}
+                prometheus={({ status, onDirtyChange, onBusyChange }) => <LocalConnectionSettings kind="metrics" profiles={configData.integrationProfiles!} onChange={connectionsChanged} onDirtyChange={onDirtyChange} onBusyChange={onBusyChange} status={status} />} /> : <PrometheusConfigField
                 key={`${settingsApiBase}:${discardGeneration}`}
                 onBusyChange={metricsBusyChange}
                 onDirtyChange={setPrometheusCredentialDirty}
@@ -775,6 +842,7 @@ export function SettingsDialog({
                 urlFromFlag={configData?.prometheusUrlFromFlag === true}
                 onChange={(v) => updateConfigField('prometheusUrl', v || undefined)}
                 onApplied={(url) => {
+                  void invalidateIntegrationQueries(queryClient, ['metrics'])
                   setEditedConfig((prev) => ({ ...prev, prometheusUrl: url || undefined }))
                   setConfigData((prev) =>
                     prev ? {
@@ -787,6 +855,7 @@ export function SettingsDialog({
               />}
             </SectionPane>
 
+            {!costDisabled && (
             <SectionPane
               id="cost"
               active={section}
@@ -826,12 +895,11 @@ export function SettingsDialog({
                     file: { ...prev.file, costSource: source, kubecostUrl: url || undefined, kubecostClusterId: clusterId || undefined },
                     kubecostApiKeySet: apiKeySet,
                   } : prev)
-                  void queryClient.invalidateQueries({
-                    predicate: (query) => typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('opencost-'),
-                  })
+                  void invalidateIntegrationQueries(queryClient, ['cost'])
                 }}
               />
             </SectionPane>
+            )}
 
             {/* Argo CD — live */}
             <SectionPane
@@ -868,15 +936,20 @@ export function SettingsDialog({
                         }
                       : prev
                   )
-                  void refetchArgoSectionStatus()
-                  // The GitOps detail page the user came from doesn't poll
-                  // when idle; without this the notice that sent them here
-                  // would still be up when they get back.
-                  void queryClient.invalidateQueries({
-                    predicate: (query) => typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('gitops-'),
-                  })
+                  void invalidateIntegrationQueries(queryClient, ['argocd'])
                 }}
               />}
+            </SectionPane>
+
+            {/* Agent Substrate — a local Radar saves this context's connection; elsewhere a read-only summary. */}
+            <SectionPane
+              id="substrate"
+              active={section}
+              title="Agent Substrate"
+              caption={configData?.management === 'local' ? localIntegrationCaption : undefined}
+              live
+            >
+              <SubstrateSettings key={`${discardGeneration}:${reloadVersion}`} active={open && section === 'substrate' && showSubstrate && (substrateHere || canReadSavedSubstrate)} onDirtyChange={setSubstrateDirty} onBusyChange={setSubstrateBusy} />
             </SectionPane>
 
             {/* AI investigations — self-saving, usable by everyone. Same heading block
@@ -893,7 +966,22 @@ export function SettingsDialog({
                     : "Investigate incidents with an AI agent that runs on your own machine — reading logs, events, and topology to understand what's happening. No Radar cloud, no API key."}
                 </p>
               </div>
-              {operatorManaged ? <p className="text-sm text-theme-text-secondary">Local AI investigations are unavailable in a shared installation. Use local Radar with an agent CLI, or Radar Cloud.</p> : aiAvailable ? (
+              {operatorManaged ? (
+                <p className="text-sm text-theme-text-secondary">
+                  Local AI investigations are unavailable in a shared installation. Use local Radar with an agent CLI, or{' '}
+                  {cloudHints ? (
+                    <CloudHintLink
+                      entry="settings-ai"
+                      // Through the close guard, so unsaved startup edits still
+                      // prompt; the Cloud dialog opens once Settings has left.
+                      onBeforeOpen={(open) => requestCloseRef.current(() => window.setTimeout(open, overlayExitMs('dialog')))}
+                    />
+                  ) : (
+                    'Radar Cloud'
+                  )}
+                  .
+                </p>
+              ) : aiAvailable ? (
                 <div className="space-y-4">
                   <AISettingsSection
                     available={diag.available}
@@ -1155,6 +1243,7 @@ function SectionPane({
   caption,
   live,
   locked,
+  lockedContent,
   managed,
   children,
 }: {
@@ -1164,6 +1253,7 @@ function SectionPane({
   caption?: string
   live?: boolean
   locked?: boolean
+  lockedContent?: ReactNode
   managed?: ReactNode
   children: ReactNode
 }) {
@@ -1173,7 +1263,7 @@ function SectionPane({
         <h3 className="text-base font-semibold text-theme-text-primary">{title}</h3>
         {!locked && caption && <SectionCaption live={live}>{caption}</SectionCaption>}
       </div>
-      {managed ?? (locked ? <LockWall /> : <div className="space-y-4">{children}</div>)}
+      {managed ?? (locked ? <div className="space-y-4"><LockWall />{lockedContent}</div> : <div className="space-y-4">{children}</div>)}
     </div>
   )
 }
@@ -1193,9 +1283,11 @@ function SectionCaption({ children, live }: { children: ReactNode; live?: boolea
 }
 
 function OperatorSettingsSummary({ section, config }: { section: SettingsSectionId; config: ConfigResponse }) {
+  const costDisabled = useIsFeatureDisabled('cost')
   const { data: prom, error: promError } = usePrometheusStatus()
+  const metricsChecking = useMetricsRelayChecking()
   const { data: argo, error: argoError } = useArgoStatus(section === 'argocd')
-  const { data: cost, error: costError } = useOpenCostSummary()
+  const { data: cost, error: costError } = useOpenCostSummary(section === 'cost' && !costDisabled)
   const { data: cluster } = useClusterInfo()
   const c = config.effective
   let rows: [string, ReactNode][] = []
@@ -1207,7 +1299,7 @@ function OperatorSettingsSummary({ section, config }: { section: SettingsSection
       break
     case 'prometheus':
       rows = [
-        ['Status', promError ? 'Status unavailable' : !prom ? 'Checking…' : prom.connected ? 'Connected' : prom.discovering ? 'Discovering…' : 'Not connected'],
+        ['Status', promError ? 'Status unavailable' : metricsChecking ? 'Checking…' : metricsConnectionLabel(prom)],
         ['Endpoint', prom?.address || c.prometheusUrl || 'Auto-discovery'],
         ['Headers', config.prometheusHeaderKeys?.join(', ') || 'None configured'],
       ]
@@ -1223,6 +1315,7 @@ function OperatorSettingsSummary({ section, config }: { section: SettingsSection
       detail = config.argoCdEnvError || argo?.reason
       break
     case 'cost':
+      if (costDisabled) return null
       rows = [
         ['Status', costError ? 'Status unavailable' : !cost ? 'Checking…' : cost.available ? 'Available' : 'Unavailable'],
         ['Source preference', costSourcePreferenceLabel(c.costSource)],
@@ -1293,9 +1386,11 @@ interface OverviewRow {
 // cluster and Prometheus status are shared app-wide caches, so they're read
 // unconditionally.
 function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s: SettingsSectionId) => void }) {
+  const costDisabled = useIsFeatureDisabled('cost')
   const { data: cluster } = useClusterInfo()
   const { data: prom } = usePrometheusStatus()
-  const { data: cost } = useOpenCostSummary()
+  const metricsChecking = useMetricsRelayChecking()
+  const { data: cost } = useOpenCostSummary(!costDisabled)
   const { data: argo } = useArgoStatus(active)
   const capabilities = useCapabilitiesContext()
   const diag = useDiagnose()
@@ -1326,11 +1421,11 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
     },
     {
       id: 'prometheus', icon: Activity, label: 'Metrics',
-      tone: prom?.connected ? 'ok' : prom?.discovering ? 'unknown' : prom?.error ? 'warn' : 'off',
-      value: prom?.connected ? 'Connected' : prom?.discovering ? 'Discovering…' : 'Not connected',
-      detail: prom?.connected ? prom.address : prom?.discovering ? undefined : prom?.error ? 'Open Metrics for connection details.' : undefined,
+      tone: metricsChecking ? 'unknown' : hasPrometheusCharts(prom) ? 'ok' : metricsSourceUnavailable(prom) ? 'warn' : prom?.discovering ? 'unknown' : prom?.error ? 'warn' : 'off',
+      value: metricsChecking ? 'Checking…' : prom ? metricsConnectionLabel(prom) : 'Not connected',
+      detail: hasPrometheusCharts(prom) && prom?.connected ? prom.address : prom?.gkeSystemMetrics || prom?.discovering ? undefined : prom?.error || metricsSourceUnavailable(prom) ? 'Open Metrics for connection details.' : undefined,
     },
-    {
+    ...(!costDisabled ? [{
       id: costConfigurationAction(cost?.reason).section, icon: Coins, label: 'Cost',
       tone: cost?.available ? 'ok' : cost ? (costMissing ? 'off' : 'warn') : 'unknown',
       value: cost?.available
@@ -1341,7 +1436,7 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
       detail: cost?.available
         ? costFreshnessLabel(cost.source, cost.window, cost.dataThrough)
         : costUnavailableDetail,
-    },
+    } satisfies OverviewRow] : []),
     {
       id: 'argocd', icon: GitBranch, label: 'Argo CD',
       tone: argo?.connected ? (argo.reason ? 'warn' : 'ok') : argo?.connecting ? 'unknown' : argo?.configured || argo?.reason ? 'warn' : 'off',
@@ -1865,7 +1960,7 @@ function CostSection({
         </div>
       )}
 
-      <div className="space-y-4 rounded-lg border border-theme-border bg-theme-base/40 p-4">
+      <div className="space-y-4 rounded-lg border border-theme-border bg-theme-well/40 p-4">
         <p className="text-sm font-semibold text-theme-text-primary">Cost source</p>
         <div>
           <label htmlFor="cost-source" className="mb-1 block text-sm font-medium text-theme-text-primary">Data source</label>
@@ -1903,7 +1998,7 @@ function CostSection({
             </button>
             <Collapse open={advancedOpen}>
               <div id="cost-advanced-connection" className="pt-3">
-                <div className="space-y-3 rounded-md border border-theme-border-subtle bg-theme-base/60 p-3">
+                <div className="space-y-3 rounded-md border border-theme-border-subtle bg-theme-well/60 p-3">
                   <div>
                     <label htmlFor="cost-kubecost-url" className="mb-1 block text-sm font-medium text-theme-text-primary">Kubecost Aggregator URL</label>
                     <p id="cost-kubecost-url-help" className="mb-1 text-xs text-theme-text-tertiary">
@@ -2042,7 +2137,7 @@ function CostSection({
       </div>
 
       </>}
-      <div className={integration ? 'space-y-4 border-t border-theme-border-subtle pt-4' : 'rounded-lg border border-theme-border bg-theme-base/40 p-4'}>
+      <div className={integration ? 'space-y-4 border-t border-theme-border-subtle pt-4' : 'rounded-lg border border-theme-border bg-theme-well/40 p-4'}>
         {integration && <SubHeading>All clusters</SubHeading>}
         <div>
           <label htmlFor="cost-currency" className="block text-sm font-semibold text-theme-text-primary">

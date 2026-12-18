@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -37,6 +38,7 @@ func RelatedIssues(p Provider, opts RelatedIssueOptions, group, kind, namespace,
 			opts.OnUnchecked(gaps)
 		}
 	}
+	flat = append(flat, relatedKagentDependencyIssues(p, opts, group, kind, namespace, name)...)
 	grouped := GroupIssues(flat)
 	// Run the grouped-mode enrichment (mirrors the cluster path) so the grouped
 	// issues get coverage-gated incident_parent pointers — GroupIssues alone only
@@ -45,6 +47,7 @@ func RelatedIssues(p Provider, opts RelatedIssueOptions, group, kind, namespace,
 	matched := RelatedIssuesFrom(flat, grouped, opts, group, kind, namespace, name)
 	matched = enrichAdmissionWebhookCandidates(matched, p, podTemplateAccess{opts.CanReadClusterScoped, opts.CanReadRelated})
 	if !opts.SkipPodTemplateContext {
+		matched = enrichChaosMeshContext(matched, flat, p, chaosAccess{cluster: opts.CanReadClusterScoped, related: opts.CanReadRelated, evidence: opts.CanReadEvidence}, true)
 		matched = enrichPodTemplateContext(matched, flat, p, podTemplateAccess{opts.CanReadClusterScoped, opts.CanReadRelated}, true,
 			Ref{Group: group, Kind: kind, Namespace: namespace, Name: name})
 	}
@@ -83,11 +86,15 @@ func SummarySubject(i Issue, group, kind, namespace, name string) *resourceconte
 
 // Concerns reports whether an issue is about the resource: its own subject,
 // or the owner a member row folds into (a Pod row under its Deployment). The
-// group is compared the way RelatedIssuesFrom compares it.
+// group is compared the way RelatedIssuesFrom compares it, and so is a run of
+// a Job series (the series issue names one run).
 func Concerns(i Issue, group, kind, namespace, name string) bool {
 	wantGroup := resolveGroup(group, kind)
+	queryJob := strings.EqualFold(kind, "Job")
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
 	same := func(g, k, ns, n string) bool {
-		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup
+		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup ||
+			queryJob && identityKey(Ref{Group: g, Kind: k, Namespace: ns, Name: n}) == queryKey
 	}
 	return same(i.Group, i.Kind, i.Namespace, i.Name) ||
 		(i.Owner.Kind != "" && same(i.Owner.Group, i.Owner.Kind, i.Owner.Namespace, i.Owner.Name))
@@ -118,19 +125,40 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		return opts.CanReadSubject == nil || opts.CanReadSubject(Ref{Group: i.Group, Kind: i.Kind, Namespace: i.Namespace, Name: i.Name})
 	}
 	forEvidence := func(i Issue) (Issue, bool) {
-		shown, ok := ForEvidence(i, opts.CanReadEvidence, opts.AllowUnfilteredEvidence)
-		if !ok && opts.OnEvidenceWithheld != nil {
+		shown, view := forEvidence(i, opts.CanReadEvidence, opts.AllowUnfilteredEvidence)
+		if view == EvidenceWithheld && opts.OnEvidenceWithheld != nil {
 			opts.OnEvidenceWithheld(i)
 		}
-		return shown, ok
+		return shown, view == EvidenceFull || view == EvidenceDegraded
 	}
 	canReadEvidence := func(i Issue) bool {
 		_, ok := forEvidence(i)
 		return ok
 	}
+	// A run of a Job series matches the series issue, which names one run.
+	queryJob := strings.EqualFold(kind, "Job")
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
+	ownRun := func(g Issue) bool {
+		if !opts.OwnRunOnly {
+			return true
+		}
+		for _, f := range flat {
+			if f.ID == g.ID && (match(f.Group, f.Kind, f.Namespace, f.Name) || match(f.Owner.Group, f.Owner.Kind, f.Owner.Namespace, f.Owner.Name)) {
+				return true
+			}
+		}
+		return false
+	}
+	matchSubject := func(g Issue) bool {
+		return match(g.Group, g.Kind, g.Namespace, g.Name) ||
+			queryJob && identityKey(Ref{Group: g.Group, Kind: g.Kind, Namespace: g.Namespace, Name: g.Name}) == queryKey && ownRun(g)
+	}
 	matched := make(map[string]bool) // grouped issue IDs the resource touches
 	for _, g := range grouped {      // as the grouped SUBJECT (owner-collapsed)
-		if match(g.Group, g.Kind, g.Namespace, g.Name) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
+		if g.Group == "api.kagent.dev" && g.Degraded != nil && ViewEvidence(g.RequiredReads, g.Degraded, false, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
+			g = stripKagentImpact(g)
+		}
+		if matchSubject(g) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
 			matched[g.ID] = true
 		}
 		// A finding about another subject matches every resource it affects,
@@ -158,9 +186,18 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 			}
 		}
 	}
+	var directPodMembers map[string]Issue
+	if wantGroup == "" && strings.EqualFold(kind, "Pod") {
+		directPodMembers = make(map[string]Issue)
+	}
 	for _, f := range flat { // as ANY evidence row (uncapped)
 		if match(f.Group, f.Kind, f.Namespace, f.Name) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
 			matched[f.ID] = true
+			if directPodMembers != nil {
+				if existing, ok := directPodMembers[f.ID]; !ok || betterRepresentative(f, existing) {
+					directPodMembers[f.ID] = f
+				}
+			}
 		}
 	}
 	var out []Issue
@@ -168,7 +205,65 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		if !matched[g.ID] || !canReadSubject(g) {
 			continue
 		}
-		if shown, ok := forEvidence(g); ok {
+		target := g
+		// Refold degraded precomposed Karpenter scheduling groups from flat
+		// members so denied callers see exact absent-pool parity without
+		// leaking mixed headlines or stale owner-rollup member refs.
+		isKarpenterGroup := g.MixedSchedulingGroup || g.SuppressSchedulingBlockerWhenVerified || karpenterSchedulingFact(g) != nil
+		if isKarpenterGroup && len(flat) > 0 && len(g.RequiredReads) > 0 &&
+			ViewEvidence(g.RequiredReads, g.Degraded, g.ExpectedWhenVerified, opts.CanReadEvidence, opts.AllowUnfilteredEvidence) == EvidenceDegraded {
+			var members []Issue
+			for _, f := range flat {
+				if f.ID == g.ID && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) {
+					if shown, ok := ForEvidence(f, opts.CanReadEvidence, opts.AllowUnfilteredEvidence); ok {
+						members = append(members, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
+					}
+				}
+			}
+			if len(members) > 0 {
+				rebuilt := foldGroup(members)
+				if g.IncidentParent != nil && rebuilt.IncidentParent == nil {
+					rebuilt.IncidentParent = g.IncidentParent
+				}
+				hasOwnerRollup := false
+				if g.DiagnosticContext != nil {
+					for _, fact := range g.DiagnosticContext.Facts {
+						if fact.Type == factOwnerRollup {
+							hasOwnerRollup = true
+							break
+						}
+					}
+				}
+				if hasOwnerRollup && rebuilt.GroupingScope == issuesapi.ScopeWorkload && len(rebuilt.Members) > 0 {
+					msg := fmt.Sprintf("Grouped from %d affected resource(s) under this %s.", rebuilt.Count, rebuilt.Kind)
+					if rebuilt.MembersTruncated {
+						msg += " Member refs are truncated."
+					}
+					rollup := issuesapi.DiagnosticFact{Type: factOwnerRollup, Message: msg, Refs: limitRefs(rebuilt.Members, maxDiagnosticRefs)}
+					if rebuilt.DiagnosticContext == nil {
+						rebuilt.DiagnosticContext = &issuesapi.DiagnosticContext{Role: issuesapi.DiagnosticRoleRollup, Facts: []issuesapi.DiagnosticFact{rollup}}
+					} else {
+						ctxCopy := *rebuilt.DiagnosticContext
+						ctxCopy.Facts = append(append([]issuesapi.DiagnosticFact(nil), ctxCopy.Facts...), rollup)
+						rebuilt.DiagnosticContext = &ctxCopy
+					}
+				}
+				target = rebuilt
+			}
+		}
+		// When a workload scheduling rollup was neutralized because sibling
+		// pods disagree ("inspect individual pods for details"), drilling into
+		// a specific Pod returns that Pod's own authorized diagnosis rather
+		// than repeating the neutral workload summary.
+		if directPodMembers != nil && target.MixedSchedulingGroup {
+			if member, ok := directPodMembers[g.ID]; ok {
+				if g.IncidentParent != nil && member.IncidentParent == nil {
+					member.IncidentParent = g.IncidentParent
+				}
+				target = member
+			}
+		}
+		if shown, ok := forEvidence(target); ok {
 			// The pair may be user-agnostic (a shared memo), so drop the
 			// links this caller can't read before returning the row.
 			out = append(out, RedactIssueRelatedRefs(shown, opts.CanReadRelated))
@@ -258,9 +353,18 @@ func foldGroup(members []Issue) Issue {
 		AffectedRefs:      rep.AffectedRefs,
 		ChangeContext:     rep.ChangeContext,
 		Degraded:          rep.Degraded,
+		ReviewedActions:   rep.ReviewedActions,
 	}
 	reads := map[EvidenceRead]bool{}
+	g.SchedulingBlocker = rep.SchedulingBlocker
+	g.ExpectedWhenVerified = true
+	g.SuppressSchedulingBlockerWhenVerified = true
 	for _, member := range members {
+		if g.SchedulingBlocker != nil && (member.SchedulingBlocker == nil || *member.SchedulingBlocker != *g.SchedulingBlocker) {
+			g.SchedulingBlocker = nil
+		}
+		g.ExpectedWhenVerified = g.ExpectedWhenVerified && member.ExpectedWhenVerified
+		g.SuppressSchedulingBlockerWhenVerified = g.SuppressSchedulingBlockerWhenVerified && member.SuppressSchedulingBlockerWhenVerified
 		for _, read := range member.RequiredReads {
 			if !reads[read] {
 				reads[read] = true
@@ -268,23 +372,72 @@ func foldGroup(members []Issue) Issue {
 			}
 		}
 	}
+	// Keep Karpenter scheduling facts/headlines only when every folded member
+	// agrees; otherwise neutralize so mixed rolling-update pods stay honest.
+	if karpenterSchedulingDisagrees(members) {
+		if g.DiagnosticContext != nil {
+			kept := make([]issuesapi.DiagnosticFact, 0, len(g.DiagnosticContext.Facts))
+			for _, fact := range g.DiagnosticContext.Facts {
+				if fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool {
+					continue
+				}
+				kept = append(kept, fact)
+			}
+			if len(kept) == 0 {
+				g.DiagnosticContext = nil
+			} else {
+				copyCtx := *g.DiagnosticContext
+				copyCtx.Facts = kept
+				g.DiagnosticContext = &copyCtx
+			}
+		}
+		neutralHeadline := fmt.Sprintf("%d unschedulable pods have mixed scheduling blockers — inspect individual pods for details", len(members))
+		g.Message = neutralHeadline
+		g.RawMessage = ""
+		g.MixedSchedulingGroup = true
+		if g.Degraded != nil {
+			d := *g.Degraded
+			d.Message = neutralHeadline
+			d.Cause = ""
+			d.Action = ""
+			d.ClearRawMessage = true
+			g.Degraded = &d
+		} else if len(g.RequiredReads) > 0 {
+			allDegraded := true
+			for _, m := range members {
+				if len(m.RequiredReads) > 0 && m.Degraded == nil {
+					allDegraded = false
+					break
+				}
+			}
+			if allDegraded {
+				g.Degraded = &issuesapi.DegradedFinding{
+					Message:          neutralHeadline,
+					KeepSubjectOnset: true,
+					ClearRawMessage:  true,
+				}
+			}
+		}
+	}
 	// A parsed diagnosis (cause/action/remediation) describes ONE resource's
 	// failure. Carry it onto the grouped row only when it is true for the
-	// entire group: a single-member group carries its own diagnosis, but a
-	// workload rollup omits diagnosis unless every folded member has the same
-	// tuple.
-	if dg, ok := agreedDiagnosis(members); ok {
-		g.Cause = dg.Cause
-		g.Action = dg.Action
-		g.Hazard = dg.Hazard
-		g.ConditionalCleanup = dg.ConditionalCleanup
-		g.ActionPrimary = dg.ActionPrimary
-		g.ActionSecondaryTitle = dg.ActionSecondaryTitle
-		g.ActionSecondary = dg.ActionSecondary
-		g.RemediationKind = dg.RemediationKind
-		g.RemediationTarget = dg.RemediationTarget
-		g.OperationRetryCount = dg.OperationRetryCount
-		g.Stuck = dg.Stuck
+	// entire group and the group was not neutralized as mixed: a single-member
+	// group carries its own diagnosis, but a workload rollup omits diagnosis
+	// unless every folded member agrees on the exact underlying diagnosis.
+	if !g.MixedSchedulingGroup {
+		if dg, ok := agreedDiagnosis(members); ok {
+			g.Cause = dg.Cause
+			g.Action = dg.Action
+			g.Hazard = dg.Hazard
+			g.ConditionalCleanup = dg.ConditionalCleanup
+			g.ActionPrimary = dg.ActionPrimary
+			g.ActionSecondaryTitle = dg.ActionSecondaryTitle
+			g.ActionSecondary = dg.ActionSecondary
+			g.RemediationKind = dg.RemediationKind
+			g.RemediationTarget = dg.RemediationTarget
+			g.OperationRetryCount = dg.OperationRetryCount
+			g.Stuck = dg.Stuck
+		}
 	}
 
 	var refs []Ref
@@ -361,6 +514,43 @@ func foldGroup(members []Issue) Issue {
 	}
 	g.Members = refs
 	return g
+}
+
+func karpenterSchedulingFact(issue Issue) *issuesapi.DiagnosticFact {
+	if issue.DiagnosticContext == nil {
+		return nil
+	}
+	for i := range issue.DiagnosticContext.Facts {
+		t := issue.DiagnosticContext.Facts[i].Type
+		if t == factKarpenterPoolProvisioning || t == factKarpenterPinnedPool {
+			return &issue.DiagnosticContext.Facts[i]
+		}
+	}
+	return nil
+}
+
+func karpenterSchedulingDisagrees(members []Issue) bool {
+	if len(members) <= 1 {
+		return false
+	}
+	firstFact := karpenterSchedulingFact(members[0])
+	firstHas := firstFact != nil || members[0].SuppressSchedulingBlockerWhenVerified
+	for _, m := range members[1:] {
+		fact := karpenterSchedulingFact(m)
+		has := fact != nil || m.SuppressSchedulingBlockerWhenVerified
+		if has != firstHas {
+			return true
+		}
+		if !firstHas {
+			continue
+		}
+		if (firstFact == nil) != (fact == nil) ||
+			(firstFact != nil && (firstFact.Type != fact.Type || firstFact.Message != fact.Message || !slices.Equal(firstFact.Refs, fact.Refs))) ||
+			m.KarpenterSchedulingKey != members[0].KarpenterSchedulingKey || m.Cause != members[0].Cause || m.Action != members[0].Action {
+			return true
+		}
+	}
+	return false
 }
 
 func foldIssueOnset(members []Issue) (time.Time, bool, *issuesapi.OnsetCoverage, time.Time) {

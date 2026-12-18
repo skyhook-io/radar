@@ -18,7 +18,6 @@ import {
   HelpCircle,
 } from "lucide-react";
 import { stringify as toYaml } from "yaml";
-import { codeToHtml } from "shiki";
 import { DialogPortal } from "@skyhook-io/k8s-ui/components/ui/DialogPortal";
 import { useTheme } from "../../context/ThemeContext";
 import type {
@@ -28,7 +27,7 @@ import type {
   DiagnoseStreamEvent,
   MCPServerStatus,
 } from "../../api/diagnose";
-import { Collapse, CollapseChevron } from "@skyhook-io/k8s-ui";
+import { Collapse, CollapseChevron, highlightCode } from "@skyhook-io/k8s-ui";
 import { Tooltip } from "../ui/Tooltip";
 import type { InvestigationSourceExcerpt } from "./investigationSourceFocus";
 import {
@@ -48,11 +47,13 @@ import {
   WorkingNotes,
 } from "./AssessmentCard";
 import { AIMarkdown, CopyButton } from "./AIMarkdown";
+import { formatDuration } from "@skyhook-io/k8s-ui/components/resources/resource-utils";
 import { prettyTool } from "./toolCallLabel";
 
 // Turn is one round of the conversation: the initial investigation (no question)
 // or a follow-up, each with its own transcript + result.
 export type Turn = {
+  startedAtMs?: number;
   resultSequence?: number;
   explainAssessment?: number;
   question?: string;
@@ -227,7 +228,10 @@ export function upsertTool(
   return [...prev, { kind: "tool", ...step, animate }];
 }
 
+type TurnProgress = { elapsedSeconds: number; quiet?: string };
+
 export function TurnView({
+  progress,
   turn,
   agentLabel,
   onApply,
@@ -245,6 +249,7 @@ export function TurnView({
   openingQuestion,
 }: {
   turn: Turn;
+  progress?: TurnProgress;
   /** The question the run opened with, shown as the engineer's message on
    *  the opening turn (whose own question is empty by design). */
   openingQuestion?: string;
@@ -313,14 +318,16 @@ export function TurnView({
       ) : (
         turn.question &&
         (turn.verify ? (
-          <div className="flex items-center gap-2 rounded-md border border-theme-border/60 bg-theme-base/40 px-2.5 py-2 text-xs text-theme-text-secondary">
+          <div className="flex items-center gap-2 rounded-md border border-theme-border/60 bg-theme-well/40 px-2.5 py-2 text-xs text-theme-text-secondary">
             <RefreshCw className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span className="font-medium text-theme-text-primary">
-              Automatic verification
+              Workload verification
             </span>
-            <span className="text-theme-text-tertiary">
-              Re-checking after apply
-            </span>
+            {turn.status === "running" && (
+              <span className="text-theme-text-tertiary">
+                Checking the current workload
+              </span>
+            )}
           </div>
         ) : (
           <QuestionBubble text={turn.question} actor={turn.actor} />
@@ -328,6 +335,7 @@ export function TurnView({
       )}
       <Timeline
         items={turn.timeline}
+        progress={progress}
         running={turn.status === "running"}
         applyMode={turn.apply}
         followup={followup}
@@ -436,6 +444,7 @@ function QuestionBubble({ text, actor }: { text: string; actor?: string }) {
 }
 
 export function Timeline({
+  progress,
   items,
   running,
   applyMode,
@@ -448,6 +457,7 @@ export function Timeline({
   sourceRevealRequest,
 }: {
   items: TimelineItem[];
+  progress?: TurnProgress;
   running: boolean;
   applyMode?: boolean;
   followup?: boolean;
@@ -562,7 +572,7 @@ export function Timeline({
           />
         );
       })}
-      {running && <RunningStatus label={runningLabel} />}
+      {running && <RunningStatus label={runningLabel} progress={progress} />}
     </div>
   );
 }
@@ -639,44 +649,23 @@ function ThinkingBlock({
   );
 }
 
-// The live "working" line: spinner + shimmering activity verb, plus an elapsed
-// counter and — if the same activity sits with no update for a while — a soft
-// "still working" reassurance, so a long investigation reads as progress and a
-// genuine hang is at least legible (a non-expert can't otherwise tell them apart).
-// Self-contained: counts from when this line mounts; the stall timer resets each
-// time the label changes (i.e. whenever the agent moves to a new tool/phase).
-function RunningStatus({ label }: { label: string }) {
-  const [elapsed, setElapsed] = useState(0);
-  const elapsedRef = useRef(0);
-  const lastChangeRef = useRef(0);
-  const prevLabelRef = useRef(label);
-  // Reset the stall timer synchronously when the label changes (i.e. the agent moved
-  // to a new tool/phase) — doing it during render, not in an effect, so an already-
-  // stalled line never flashes "no update for Ns" for a tick before resetting.
-  if (prevLabelRef.current !== label) {
-    prevLabelRef.current = label;
-    lastChangeRef.current = elapsedRef.current;
-  }
-  useEffect(() => {
-    const id = setInterval(() => {
-      elapsedRef.current += 1;
-      setElapsed(elapsedRef.current);
-    }, 1000);
-    return () => clearInterval(id);
-  }, []);
-  const sinceChange = elapsed - lastChangeRef.current;
-  const stalled = elapsed >= 30 && sinceChange >= 30;
-  const counter = runningElapsedLabel(elapsed);
+function RunningStatus({
+  label,
+  progress,
+}: {
+  label: string;
+  progress?: TurnProgress;
+}) {
+  const counter = runningElapsedLabel(progress?.elapsedSeconds ?? 0);
   return (
-    <div className="flex items-center gap-2 pt-1 text-xs">
+    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
       <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
-      <span className="ai-shimmer min-w-0 truncate">{label}</span>
-      {stalled && (
-        <span className="shrink-0 text-theme-text-tertiary">
-          · still working — no update for {sinceChange}s
-        </span>
+      {progress?.quiet ? (
+        <span className="text-theme-text-secondary">{progress.quiet}</span>
+      ) : (
+        <span className="ai-shimmer min-w-0 truncate">{label}</span>
       )}
-      {counter && !stalled && (
+      {counter && (
         <span className="ml-auto shrink-0 tabular-nums text-theme-text-tertiary">
           {counter}
         </span>
@@ -685,11 +674,10 @@ function RunningStatus({ label }: { label: string }) {
   );
 }
 
-// The wait the operator feels is the whole turn's, so the counter is a
-// row-level figure set apart from the label: "Connected to Radar's tools"
-// followed by "10s" read as if the handshake took that long.
 export function runningElapsedLabel(elapsed: number): string | undefined {
-  return elapsed >= 3 ? `${elapsed}s elapsed` : undefined;
+  return elapsed >= 3
+    ? `${formatDuration(elapsed * 1000, true)} elapsed`
+    : undefined;
 }
 
 // Claude Code reports each MCP server as connected, failed, needs-auth, or
@@ -830,7 +818,7 @@ function ToolRow({
           ? `${prettyTool(step.tool)} ${outcomeLabel.toLowerCase()}`
           : undefined
       }
-      className={`${animate ? "animate-transcript-enter" : ""} scroll-mt-3 rounded-md border border-theme-border/60 bg-theme-base/40 outline-none focus:ring-2 focus:ring-accent/50`}
+      className={`${animate ? "animate-transcript-enter" : ""} scroll-mt-3 rounded-md border border-theme-border/60 bg-theme-field/40 outline-none focus:ring-2 focus:ring-accent/50`}
     >
       <div className="flex min-w-0 items-stretch">
         {hasDetail ? (
@@ -1138,7 +1126,7 @@ function ToolResultDialog({
     if (!open) return;
     setHtml(null);
     let alive = true;
-    codeToHtml(display, {
+    highlightCode(display, {
       lang: language,
       theme: theme === "light" ? "github-light" : "github-dark",
     })
@@ -1187,11 +1175,11 @@ function ToolResultDialog({
       </div>
       {html ? (
         <div
-          className="animate-code-colorize m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-base p-3 text-xs leading-relaxed [&_pre]:!m-0 [&_pre]:!bg-transparent [&_pre]:font-mono [&_pre]:!text-xs [&_pre]:!leading-relaxed"
+          className="animate-code-colorize m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-well p-3 text-xs leading-relaxed [&_pre]:!m-0 [&_pre]:!bg-transparent [&_pre]:font-mono [&_pre]:!text-xs [&_pre]:!leading-relaxed"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-base p-3 font-mono text-xs leading-relaxed text-theme-text-secondary">
+        <pre className="m-3 max-h-[60vh] overflow-auto rounded-md border border-theme-border bg-theme-well p-3 font-mono text-xs leading-relaxed text-theme-text-secondary">
           {display}
         </pre>
       )}

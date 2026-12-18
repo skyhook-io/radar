@@ -1,8 +1,11 @@
-import { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef, ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { automaticRequestHeaders, getApiBase } from '../api/config'
 import { readErrorBody } from '../api/httpErrors'
 import { apiFetch, type SyncStatusSnapshot, type NodeDrainActivity } from '../api/client'
+import { followSwitch, switchInProgress, type ContextSwitchOperation } from '../api/contextSwitch'
+import { observeConnectionStatus } from '../api/connectionBinding'
+import { showApiNotice } from '../components/ui/Toast'
 import { ClusterConnectedContext } from './clusterConnected'
 
 export type ConnectionStateType = 'connected' | 'disconnected' | 'connecting'
@@ -17,33 +20,65 @@ export interface ConnectionState {
   // When this context stopped working (RFC 3339). Set by the server while
   // disconnected; older servers never send it.
   disconnectedAt?: string
+  // The connection Radar is serving (see connectionBinding.ts). Empty while a
+  // switch is between connections; never sent by an in-cluster or older Radar.
+  connectionId?: string
+  // Set while the serving connection's API server doesn't answer Radar's
+  // reachability checks (RFC 3339). The state stays 'connected' and the cache
+  // keeps serving its last state. Absent: reachable, or an older Radar.
+  apiUnreachableSince?: string
+  // The server stopped reconnecting on its own and waits for Retry (desktop).
+  autoRetryStopped?: boolean
   // Per-kind readiness while the initial informer sync runs ('connecting'
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
   syncStatus?: SyncStatusSnapshot
 }
 
+const CONNECTION_STATE_FIELDS = {
+  state: true,
+  context: true,
+  clusterName: true,
+  error: true,
+  errorType: true,
+  progressMessage: true,
+  disconnectedAt: true,
+  connectionId: true,
+  apiUnreachableSince: true,
+  autoRetryStopped: true,
+  syncStatus: true,
+} satisfies Record<keyof ConnectionState, true>
+
+const CONNECTION_STATE_KEYS = Object.keys(CONNECTION_STATE_FIELDS) as (keyof ConnectionState)[]
+
+function isSameConnectionState(a: ConnectionState, b: ConnectionState): boolean {
+  return CONNECTION_STATE_KEYS.every((k) => a[k] === b[k])
+}
+
 interface ConnectionStatusResponse extends ConnectionState {
   // Server-side auth recovery owns the episode: suppress browser auto-retry
   // even when errorType has flipped to a non-auth value.
+  contextSwitch?: ContextSwitchOperation
   authRecoveryOwed?: boolean
 }
 
 interface PolledConnectionStatus extends ConnectionStatusResponse {
   sseGenerationAtStart: number
+  apiBase: string
 }
 
 interface ConnectionContextValue {
   connection: ConnectionState
+  contextSwitch?: ContextSwitchOperation
   retry: () => void
   isRetrying: boolean
-  updateFromSSE: (status: ConnectionState) => void
+  updateFromSSE: (status: ConnectionState, opts?: { handover: boolean }) => void
 }
 
 class ConnectionRetryError extends Error {
   errorType?: string
 
-  constructor(message: string, errorType?: string) {
+  constructor(message: string, readonly status: number, errorType?: string, readonly code?: string) {
     super(message)
     this.name = 'ConnectionRetryError'
     this.errorType = errorType
@@ -67,6 +102,9 @@ const CONNECTION_STATUS_FALLBACK_POLL_MS = 30000
 export function refreshQueriesAfterReconnect(queryClient: QueryClient, previousContext: string, nextContext: string) {
   queryClient.removeQueries({
     predicate: query => {
+      // A context_changed frame can arrive before the operation's terminal poll.
+      // Connection status is process-wide and keeps that poll alive.
+      if (query.queryKey[0] === 'connection-status') return false
       if (query.queryKey[0] !== 'node-drain-activity') return true
       const activity = queryClient.getQueryData<NodeDrainActivity | null>(query.queryKey)
       return activity?.contextName ? activity.contextName !== nextContext : previousContext !== nextContext
@@ -80,7 +118,7 @@ export function shouldAutoRetryConnection(errorType?: string): boolean {
   // reconnect loop for those, and each browser retry would invoke the exec
   // credential plugin again. Manual "Retry Connection" stays available for
   // an immediate check. A settings error can't clear until Radar restarts.
-  return errorType !== 'config' && errorType !== 'settings' && errorType !== 'rbac' && !errorType?.startsWith('auth')
+  return errorType !== 'switch-stopped' && errorType !== 'config' && errorType !== 'settings' && errorType !== 'rbac' && !errorType?.startsWith('auth')
 }
 
 export function shouldApplyPolledConnection(
@@ -88,9 +126,10 @@ export function shouldApplyPolledConnection(
   polledState: ConnectionStateType,
   pollSSEGeneration: number,
   currentSSEGeneration: number,
+  switchingToAnotherContext = false,
 ): boolean {
   return pollSSEGeneration === currentSSEGeneration
-    && (currentState !== 'connected' || polledState !== 'connecting')
+    && (switchingToAnotherContext || currentState !== 'connected' || polledState !== 'connecting')
 }
 
 async function fetchConnectionStatus(sseGenerationAtStart: number): Promise<PolledConnectionStatus> {
@@ -102,24 +141,28 @@ async function fetchConnectionStatus(sseGenerationAtStart: number): Promise<Poll
   // ?contexts=0: context enumeration re-reads kubeconfig files under the
   // client write lock on the server — too costly for a perpetual poll, and
   // nothing here consumes the list (ContextSwitcher has its own query).
-  const response = await apiFetch(`${getApiBase()}/connection?contexts=0`)
+  const base = getApiBase()
+  const response = await apiFetch(`${base}/connection?contexts=0`)
   if (!response.ok) {
     throw new Error('Failed to fetch connection status')
   }
   const status = await response.json() as ConnectionStatusResponse
-  return { ...status, sseGenerationAtStart }
+  return { ...status, sseGenerationAtStart, apiBase: base }
 }
 
 async function retryConnection(automatic = false): Promise<ConnectionState> {
-  const response = await apiFetch(`${getApiBase()}/connection/retry`, {
+  const base = getApiBase()
+  const response = await apiFetch(`${base}/connection/retry`, {
     method: 'POST',
     headers: automatic ? automaticRequestHeaders() : undefined,
   })
   if (!response.ok) {
-    const error = await readErrorBody(response) as { error?: string; errorType?: string }
-    throw new ConnectionRetryError(error.error || `HTTP ${response.status}`, error.errorType)
+    const error = await readErrorBody(response) as { error?: string; errorType?: string; error_code?: string }
+    throw new ConnectionRetryError(error.error || `HTTP ${response.status}`, response.status, error.errorType, error.error_code)
   }
-  return response.json()
+  const result = await response.json() as ConnectionState
+  observeConnectionStatus(result, base)
+  return result
 }
 
 export function ConnectionProvider({ children }: { children: ReactNode }) {
@@ -194,7 +237,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // (status === 'error'); the rest already fetched fresh during 'connecting',
     // so re-fetching the whole cache there would double-load every endpoint.
     if (!firstConnect || cacheWarmAtMountRef.current) {
-      queryClient.invalidateQueries()
+      queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'capabilities' })
     } else {
       // Detail responses served during the progressive shell are partial —
       // the server skips relationship computation while the topology cache
@@ -206,6 +249,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         predicate: (q) => q.state.status === 'error' || q.queryKey[0] === 'resource',
       })
     }
+    // Capabilities answered while connecting are a restricted placeholder
+    // (the server skips RBAC checks until connected), so fetch them again on
+    // every connect. Cancel first: invalidating a query that has no data yet
+    // joins its in-flight request, which would cache the placeholder as fresh.
+    void queryClient.cancelQueries({ queryKey: ['capabilities'] })
+      .then(() => queryClient.invalidateQueries({ queryKey: ['capabilities'] }))
   }, [queryClient])
 
   // Poll quickly while connecting and slowly otherwise so a dropped SSE state
@@ -216,7 +265,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     queryKey: ['connection-status'],
     queryFn: () => fetchConnectionStatus(sseGenerationRef.current),
     staleTime: 500, // Allow frequent refetches while connecting
-    refetchInterval: connection.state === 'connecting' ? 500 : CONNECTION_STATUS_FALLBACK_POLL_MS,
+    refetchInterval: query => switchInProgress(query.state.data?.contextSwitch) ? 1000
+      : connection.state === 'connecting' ? 500 : CONNECTION_STATUS_FALLBACK_POLL_MS,
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   })
@@ -264,6 +314,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       data.state,
       data.sseGenerationAtStart,
       sseGenerationRef.current,
+      Boolean(data.context && current.context && data.context !== current.context),
     )) {
       // SSE owns the state fields, but connection_state frames don't carry
       // per-kind sync progress — merge it from the poll so the progressive
@@ -273,8 +324,20 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       }
       return
     }
-    const becameConnected = current.state !== 'connected' && data.state === 'connected'
-    setConnection({
+    // Only a poll that wins over newer SSE state names the connection, or a
+    // stale reply would leave the tab sending the previous cluster's ID.
+    observeConnectionStatus(data, data.apiBase)
+    // A background tab can miss both the SSE event and the whole operation
+    // between polls. Apply the same cache and URL transition as the initiating tab.
+    if (current.state === 'connected' && current.context && current.context !== data.context &&
+        data.state === 'connected' && data.contextSwitch?.phase === 'succeeded' && data.contextSwitch.target === data.context) {
+      followSwitch(data.contextSwitch.id)
+    }
+    // The API server answering again is a reconnect for the data too: what the
+    // views fetched during the outage may have failed or gone stale.
+    const becameConnected = data.state === 'connected' &&
+      (current.state !== 'connected' || (Boolean(current.apiUnreachableSince) && !data.apiUnreachableSince))
+    const nextConnection: ConnectionState = {
       state: data.state,
       context: data.context,
       clusterName: data.clusterName,
@@ -282,8 +345,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       errorType: data.errorType,
       progressMessage: data.progressMessage,
       disconnectedAt: data.disconnectedAt,
+      connectionId: data.connectionId,
+      apiUnreachableSince: data.apiUnreachableSince,
+      autoRetryStopped: data.autoRetryStopped,
       syncStatus: data.syncStatus,
-    })
+    }
+    setConnection(prev => (isSameConnectionState(prev, nextConnection) ? prev : nextConnection))
     if (becameConnected) {
       refreshCachesOnConnect()
     }
@@ -293,20 +360,23 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const retryMutation = useMutation({
     mutationFn: () => retryConnection(),
     onMutate: () => {
+      const previousConnection = connectionRef.current
       manualRetryPendingRef.current = true
       // Until SSE re-delivers state, a failed retry may report its own error
       // rather than deferring to a stale "connected"
       sseActiveRef.current = false
       // Set connecting state while retrying
-      setConnection(prev => ({
-        ...prev,
+      const pendingConnection: ConnectionState = {
+        ...previousConnection,
         state: 'connecting',
         error: undefined,
         progressMessage: 'Connecting to cluster...',
         // A retry is a fresh attempt — per-kind progress from the previous
         // attempt would mislabel readiness until the next poll.
         syncStatus: undefined,
-      }))
+      }
+      setConnection(prev => prev === previousConnection ? pendingConnection : prev)
+      return { previousConnection, pendingConnection }
     },
     onSuccess: (result) => {
       const previousContext = connectionRef.current.context
@@ -319,8 +389,13 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       }
       refreshQueriesAfterReconnect(queryClient, previousContext, result.context)
     },
-    onError: (error: Error) => {
+    onError: (error: Error, _variables, attempt) => {
       const retryError = error as ConnectionRetryError
+      if (retryError.status === 409) {
+        if (attempt) setConnection(prev => prev === attempt.pendingConnection ? attempt.previousConnection : prev)
+        if (retryError.code !== 'reconnect_superseded' && retryError.code !== 'switch_stopped') showApiNotice('Cluster retry unavailable', error.message, 'info')
+        return
+      }
       setConnection(prev => {
         if (sseActiveRef.current && prev.state === 'connected') return prev
         return {
@@ -405,6 +480,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         .catch((error: Error) => {
           if (stopped) return
           const retryError = error as ConnectionRetryError
+          if (retryError.status === 409) return
           setConnection(prev => {
             if (sseActiveRef.current && prev.state === 'connected') return prev
             return {
@@ -470,48 +546,71 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
   }, [connection.context, connection.errorType, connection.state, queryClient])
 
+  const { isPending: retryPending, mutate: mutateRetry } = retryMutation
   const retry = useCallback(() => {
-    if (retryMutation.isPending || autoRetryInFlightRef.current) return
+    if (retryPending || autoRetryInFlightRef.current) return
     manualRetryPendingRef.current = true
-    retryMutation.mutate()
-  }, [retryMutation])
+    mutateRetry()
+  }, [retryPending, mutateRetry])
 
   // Handler for SSE connection_state events
-  const updateFromSSE = useCallback((status: ConnectionState) => {
+  const updateFromSSE = useCallback((status: ConnectionState, opts?: { handover: boolean }) => {
     // Feed the retry-race guards: a live SSE stream means retry failures must
     // not clobber a recovery it already delivered. The generation bump lets
     // in-flight polls detect they raced this frame.
     sseActiveRef.current = true
     sseGenerationRef.current += 1
+    observeConnectionStatus(status)
+    const previous = connectionRef.current
+    const previousState = previous.state
     setConnection(prev => {
       // Don't transition back to 'connecting' from 'connected'. This happens when the
       // pod restarts and the SSE reconnects while the new pod's K8s cache is still
       // syncing. Hiding the main content here causes a flash — keep the 'connected'
       // state and wait for either 'connected' (sync done) or 'disconnected' (failure).
       // (shouldApplyPolledConnection encodes the same suppression for the poll path.)
-      if (prev.state === 'connected' && status.state === 'connecting') {
+      if (prev.state === 'connected' && status.state === 'connecting' && (!status.context || status.context === prev.context)) {
         return prev
       }
       // connection_state frames don't carry per-kind sync progress — keep the
       // last polled snapshot while still connecting, or each SSE progress
       // frame would flicker the progressive shell back to the splash.
       if (status.state === 'connecting' && !status.syncStatus && prev.state === 'connecting') {
-        return { ...status, syncStatus: prev.syncStatus }
+        const merged = { ...status, syncStatus: prev.syncStatus }
+        return isSameConnectionState(prev, merged) ? prev : merged
       }
-      return status
+      return isSameConnectionState(prev, status) ? prev : status
     })
 
-    if (status.state === 'connected') {
+    // A frame that only says the API server stopped answering is not a
+    // reconnect: refetching now would just fail against the dead endpoint.
+    const onlyLostReachability = status.state === 'connected' && Boolean(status.apiUnreachableSince) && previousState === 'connected'
+    // Neither is a stream replaced for new parameters while connected to the
+    // same, reachable connection: the old stream delivered until the new one
+    // started, so nothing was missed.
+    const handedOver = Boolean(opts?.handover) && status.state === 'connected' && previousState === 'connected'
+      && status.context === previous.context && status.connectionId === previous.connectionId && !previous.apiUnreachableSince
+    if (status.state === 'connected' && !onlyLostReachability && !handedOver) {
       refreshCachesOnConnect()
     }
   }, [refreshCachesOnConnect])
 
-  const value: ConnectionContextValue = {
-    connection,
-    retry,
-    isRetrying: retryMutation.isPending || isAutoRetrying,
-    updateFromSSE,
-  }
+  // Connection state may come from a newer SSE frame or still be applying this
+  // poll. Consume the terminal switch result alongside the matching connection.
+  const polledSwitch = data?.contextSwitch
+  const switchMatchesConnection = data?.state === connection.state && data?.context === connection.context
+  const contextSwitch = switchInProgress(polledSwitch) || switchMatchesConnection ? polledSwitch : undefined
+  const isRetrying = retryPending || isAutoRetrying
+  const value = useMemo<ConnectionContextValue>(
+    () => ({
+      connection,
+      contextSwitch,
+      retry,
+      isRetrying,
+      updateFromSSE,
+    }),
+    [connection, contextSwitch, retry, isRetrying, updateFromSSE],
+  )
 
   return (
     <ConnectionContext.Provider value={value}>

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { investigationEvidenceSubjectRef } from "../index";
+import {
+  investigationEvidenceSubjectRef,
+  projectInvestigationEvidence,
+} from "../index";
 import {
   criticalIssue,
   deployment,
@@ -9,7 +12,397 @@ import {
   warningEvent,
 } from "../evidenceFixtures";
 
+const storedRule = {
+  kind: "ConfigMap",
+  namespace: "kube-system",
+  name: "coredns",
+  key: "Corefile",
+  line: 5,
+  text: "rewrite name regex .*\\.nodes\\.vcluster\\.com kubernetes.default.svc.cluster.local",
+};
+
+// The `coreDNSFindings` shape: a verdict on the ConfigMap.
+const legacyFinding = {
+  kind: "ConfigMap",
+  namespace: "kube-system",
+  name: "coredns",
+  severity: "warning",
+  reason: "CoreDNS service DNS rewrite",
+};
+
 describe("semantic diagnose evidence projection", () => {
+  // The exact strings the server emits (internal/mcp/tools_diagnose.go,
+  // internal/issues/provider.go), and the "errors" wording some versions use. A
+  // stored CoreDNS rule is configuration; only these make DNS evidence adverse.
+  it.each([
+    "pod logs contain DNS resolution failures",
+    "warning events contain DNS resolution failures",
+    "pod logs contain DNS resolution errors",
+    "warning events contain DNS resolution errors",
+  ])("treats %j as a DNS failure with or without stored rules", (signal) => {
+    for (const coreDNSRules of [undefined, [storedRule]]) {
+      const result = project([
+        tool("dns-failure", "diagnose", {
+          resource: deployment,
+          resourceContext: { tier: "basic" },
+          pods: 0,
+          events: [],
+          dnsContext: { signals: [signal], coreDNSRules },
+        }),
+      ]);
+      expect(groupsOf(result.groups, "dns")[0].latest).toMatchObject({
+        tone: "warning",
+        title: "DNS failure signals",
+      });
+    }
+  });
+
+  it("keeps stored CoreDNS rules neutral when no lookup failed", () => {
+    const result = project([
+      tool("dns-config", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        dnsContext: {
+          signals: ["api uses dnsPolicy=None"],
+          coreDNSRules: [storedRule],
+        },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "dns")[0].latest).toMatchObject({
+      tier: "context",
+      tone: "info",
+      title: "DNS configuration",
+    });
+  });
+
+  // The server's configuration signals, with resource names that contain
+  // failure words (internal/mcp/tools_diagnose.go, internal/issues/provider.go).
+  it.each([
+    "errors-api uses dnsPolicy=None",
+    "servfail-exporter sets dnsConfig.nameservers",
+    "failed-jobs sets dnsConfig.searches",
+    "CoreDNS Deployment kube-system/coredns-errors rolled 2m ago (generation=3, 2 owned ReplicaSets, newest=coredns-errors-abc)",
+    "Radar observed ConfigMap kube-system/coredns-failures update 4m ago",
+  ])("reads %j as configuration, whatever the resource is called", (signal) => {
+    const result = project([
+      tool("dns-config-name", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        dnsContext: { signals: [signal], coreDNSRules: [storedRule] },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "dns")[0].latest).toMatchObject({
+      tone: "info",
+      title: "DNS configuration",
+    });
+  });
+
+  it("reads the issues DNS context sent under the dns key", () => {
+    const result = project([
+      tool("issues-dns-legacy", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: {
+          dns: {
+            signals: ["CoreDNS Deployment kube-system/coredns rolled 2m ago"],
+            findings: [legacyFinding],
+          },
+        },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "dns")[0].latest).toMatchObject({
+      tone: "info",
+      data: { type: "dns", dns: { coreDNSFindings: [legacyFinding] } },
+    });
+  });
+
+  it("does not let a CoreDNS verdict make the card adverse", () => {
+    const result = project([
+      tool("dns-legacy", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        dnsContext: { coreDNSFindings: [legacyFinding] },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "dns")[0].latest).toMatchObject({
+      tone: "info",
+      title: "DNS configuration",
+    });
+  });
+
+  it("warns on cluster DNS context only when a lookup failure was seen", () => {
+    const tones = [
+      "Warning events in namespace shop contain DNS resolution failures",
+      "CoreDNS Deployment kube-system/coredns rolled out 2m ago",
+    ].map((signal) => {
+      const result = project([
+        tool("issues-dns", "issues", {
+          issues: [],
+          total: 0,
+          total_matched: 0,
+          cluster_context: {
+            dns_config: {
+              signals: [signal],
+              rules: [storedRule],
+              omitted_rules: 2,
+            },
+          },
+        }),
+      ]);
+      const latest = groupsOf(result.groups, "dns")[0].latest;
+      expect(latest.data).toMatchObject({
+        type: "dns",
+        dns: { coreDNSRules: [storedRule], omittedCoreDNSRules: 2 },
+      });
+      return latest.tone;
+    });
+    expect(tones).toEqual(["warning", "info"]);
+  });
+
+  it("projects activeChaos from diagnose with supporting/warning only when injecting and context/info for non-injecting states", () => {
+    const injectedResult = project([
+      tool("diagnose-chaos-injected", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        activeChaos: {
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              state: "injecting",
+              action: "loss (50%)",
+              mode: "all",
+              namespaces: ["shop"],
+              selector: "labels=app=api",
+              duration: "30m",
+              injected_pods: 2,
+              scheduled_by: {
+                group: "chaos-mesh.org",
+                kind: "Schedule",
+                namespace: "chaos-ops",
+                name: "nightly-loss",
+              },
+            },
+          ],
+          omitted: 1,
+        },
+      }),
+    ]);
+    const injectedGroup = groupsOf(injectedResult.groups, "chaos");
+    expect(injectedGroup).toHaveLength(1);
+    expect(injectedGroup[0].latest).toMatchObject({
+      tier: "supporting",
+      relevance: "producer-related",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "2 active chaos experiments · 1 injecting",
+      data: {
+        type: "chaos",
+        chaos: {
+          omitted: 1,
+          experiments: [
+            {
+              ref: {
+                group: "chaos-mesh.org",
+                kind: "NetworkChaos",
+                namespace: "chaos-ops",
+                name: "net-loss",
+              },
+              state: "injecting",
+              action: "loss (50%)",
+              mode: "all",
+              injected_pods: 2,
+            },
+          ],
+        },
+      },
+    });
+
+    for (const nonInjectingState of [
+      "recovering",
+      "recently_injected",
+      "selected",
+      "scheduled",
+    ] as const) {
+      const result = project([
+        tool(`diagnose-chaos-${nonInjectingState}`, "diagnose", {
+          resource: deployment,
+          resourceContext: { tier: "basic" },
+          pods: 1,
+          events: [],
+          activeChaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: nonInjectingState === "scheduled" ? "Schedule" : "PodChaos",
+                  namespace: "chaos-ops",
+                  name: "nightly-kill",
+                },
+                state: nonInjectingState,
+                chaos_kind: nonInjectingState === "scheduled" ? "PodChaos" : undefined,
+                action: "pod-kill",
+                mode: "one",
+                schedule: nonInjectingState === "scheduled" ? "@every 10m" : undefined,
+                last_run: nonInjectingState === "scheduled" ? "2026-12-16T10:00:00Z" : undefined,
+                namespaces: ["shop"],
+                selector: "labels=app=api",
+              },
+            ],
+          },
+        }),
+      ]);
+      expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+        tier: "context",
+        relevance: "producer-related",
+        tone: "info",
+        title: "Chaos Mesh experiments",
+      });
+    }
+  });
+
+  it("projects activeChaos from network trace diagnose responses for Service/Ingress/HTTPRoute", () => {
+    const result = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool("diagnose-service-chaos", "diagnose", {
+              subject: { kind: "Service", namespace: "shop", name: "api" },
+              verdict: "degraded",
+              summary: {
+                tested: 2,
+                passed: 1,
+                failed: 1,
+                skipped: 0,
+                headline: "1 of 2 routes returned 503",
+              },
+              routes: [],
+              activeChaos: {
+                experiments: [
+                  {
+                    ref: {
+                      group: "chaos-mesh.org",
+                      kind: "HTTPChaos",
+                      namespace: "chaos-ops",
+                      name: "api-503",
+                    },
+                    state: "injecting",
+                    action: "replace (HTTP 503)",
+                    mode: "all",
+                    namespaces: ["shop"],
+                    selector: "labels=app=api",
+                    injected_pods: 1,
+                  },
+                ],
+              },
+            }),
+          ],
+        },
+      ],
+      { kind: "Service", group: "", namespace: "shop", name: "api" },
+    );
+    expect(groupsOf(result.groups, "network")).toHaveLength(1);
+    expect(groupsOf(result.groups, "chaos")).toHaveLength(1);
+    expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+      tier: "supporting",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "HTTPChaos chaos-ops/api-503 · replace (HTTP 503) · mode all · injecting",
+    });
+
+    const limited = project([
+      tool("diagnose-chaos-limit", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 1,
+        events: [],
+        limitations: [
+          "Chaos Mesh experiments in other namespaces could not be checked without cluster-wide chaos-mesh.org read access.",
+        ],
+      }),
+    ]);
+    expect(
+      limited.limitations.some(
+        (item) =>
+          item.source === "Chaos context" &&
+          item.message.includes("other namespaces"),
+      ),
+    ).toBe(true);
+  });
+
+  it("projects cluster_context.active_chaos from issues and flags malformed chaos payloads", () => {
+    const result = project([
+      tool("issues-chaos", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: {
+          active_chaos: {
+            experiments: [
+              {
+                ref: {
+                  group: "chaos-mesh.org",
+                  kind: "StressChaos",
+                  namespace: "shop",
+                  name: "cpu-burn",
+                },
+                state: "injecting",
+                action: "cpu (2 workers, 80%)",
+                mode: "one",
+                injected_pods: 1,
+              },
+            ],
+          },
+        },
+      }),
+    ]);
+    expect(groupsOf(result.groups, "chaos")[0].latest).toMatchObject({
+      tier: "context",
+      relevance: "broader",
+      tone: "warning",
+      title: "Active chaos injection",
+      summary: "StressChaos shop/cpu-burn · cpu (2 workers, 80%) · mode one · injecting",
+    });
+
+    const malformed = project([
+      tool("diagnose-chaos-bad", "diagnose", {
+        resource: deployment,
+        resourceContext: { tier: "basic" },
+        pods: 0,
+        events: [],
+        activeChaos: { experiments: [{ ref: { kind: "PodChaos" } }] },
+      }),
+      tool("issues-chaos-bad", "issues", {
+        issues: [],
+        total: 0,
+        total_matched: 0,
+        cluster_context: { active_chaos: "not-an-object" },
+      }),
+    ]);
+    expect(groupsOf(malformed.groups, "chaos")).toHaveLength(0);
+    const chaosLimits = malformed.limitations.filter(
+      (item) => item.source === "Chaos context",
+    );
+    expect(chaosLimits).toHaveLength(1);
+    expect(chaosLimits[0].sources.map((s) => s.stepId)).toEqual([
+      "diagnose-chaos-bad",
+      "issues-chaos-bad",
+    ]);
+  });
+
   it("promotes only classified smoking guns and audits every partiality signal", () => {
     const result = project([
       tool("diagnose-1", "diagnose", {
@@ -206,6 +599,35 @@ describe("semantic diagnose evidence projection", () => {
       tier: "supporting",
       tone: "warning",
     });
+  });
+
+  it("reads GPU monitor node conditions by their fault status", () => {
+    const nodeWith = (status: string) =>
+      groupsOf(
+        project([
+          tool("diagnose-node", "diagnose", {
+            resource: {
+              apiVersion: "v1",
+              kind: "Node",
+              metadata: { name: "gpu-1" },
+            },
+            resourceContext: {
+              tier: "basic",
+              statusSummary: {
+                conditions: [
+                  { type: "Ready", status: "True" },
+                  { type: "GpuMemWatch", status },
+                ],
+              },
+            },
+            events: [],
+            recentChanges: [],
+          }),
+        ]).groups,
+        "resource",
+      )[0].latest;
+    expect(nodeWith("False").tone).not.toBe("warning");
+    expect(nodeWith("True").tone).toBe("warning");
   });
 });
 
@@ -430,6 +852,41 @@ describe("diagnose metrics evidence", () => {
     if (data.type !== "metrics") throw new Error("expected metrics");
     expect(data.pods).toBe(50);
     expect(data.partial).toBe(true);
+  });
+
+  it("marks a category the store answered only in part", () => {
+    const [cpu, memory, restarts] = vitals().series;
+    const projection = project([
+      tool(
+        "diag",
+        "diagnose",
+        {
+          resource: deployment,
+          pods: 2,
+          metrics: vitals({
+            series: [
+              cpu,
+              {
+                ...memory,
+                incomplete: true,
+                incompleteNote:
+                  "the metrics store answered only in part, so values may be understated: shard eu-2 did not answer",
+              },
+              restarts,
+            ],
+          }),
+        },
+        { summary: JSON.stringify(args) },
+      ),
+    ]);
+    const groups = groupsOf(projection.groups, "metrics");
+    const summaries = groups.map((group) => group.latest.summary);
+    expect(summaries.filter((s) => s?.includes("store answered in part"))).toHaveLength(1);
+    const limitation = projection.limitations.find(
+      (item) => item.source === "Workload metrics",
+    );
+    expect(limitation?.kind).toBe("truncated");
+    expect(limitation?.message).toContain("shard eu-2 did not answer");
   });
 
   it("keeps a neighbour's vitals broader with the neighbour as subject", () => {

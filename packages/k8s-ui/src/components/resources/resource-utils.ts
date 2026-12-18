@@ -1,21 +1,52 @@
 import { getCRDColumnValue } from './resource-utils-crd'
-import { getStrimziConnectorColumnValue } from './resource-utils-strimzi'
+import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
+import { getVolumeSnapshotColumnValue } from './resource-utils-volumesnapshot'
+import { getMetalLBColumnValue } from './resource-utils-metallb'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
+import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
+import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { FLUX_OPERATOR_GROUP, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 // Utility functions for resource display in tables
 
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
 import { effectivePolicyTypeNames } from '../../utils/network-policy'
-import { formatCPUString, formatMemoryString, formatBytes, formatCompactAge } from '../../utils/format'
+import { formatCPUString, formatMemoryString, formatBytes, splitCamelCase } from '../../utils/format'
+import {
+  type HealthLevel,
+  type StatusBadge,
+  healthColors,
+  formatAge,
+  formatDuration,
+  cronToHuman,
+  summarizeSchedulerMessage,
+} from './resource-primitives'
+export {
+  type HealthLevel,
+  type StatusBadge,
+  healthColors,
+  formatAge,
+  formatDuration,
+  cronToHuman,
+  summarizeSchedulerMessage,
+  serializeColumnFilters,
+  parseColumnFilters,
+  parseColumnFilterExcludes,
+  RESOURCE_LIST_FILTER_PARAMS,
+  kindFiltersFromSearch,
+  columnFiltersParam,
+  kindFiltersToSearch,
+} from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'
 import type { WorkloadPodInfo } from '../../types/core'
-import { getArgoRolloutStepNumber, getObservedGeneration, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
+import { getArgoRolloutStepNumber, getObservedGeneration, getRolloutStatus, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
+export { getRolloutStatus } from '../../utils/workload-rollout'
 
 // Import functions from sub-modules used internally by getCellFilterValue
 import { getCertificateStatus, getCertificateRequestStatus, getClusterIssuerStatus, getClusterIssuerType, getOrderState, getChallengeState, getChallengeType } from './resource-utils-certmanager'
 import { getNodePoolStatus, getNodeClaimStatus } from './resource-utils-karpenter'
 import { getScaledObjectStatus, getScaledJobStatus } from './resource-utils-keda'
-import { getGitRepositoryStatus, getOCIRepositoryStatus, getHelmRepositoryStatus, getHelmRepositoryType, getKustomizationStatus, getFluxHelmReleaseStatus, getFluxAlertStatus } from './resource-utils-flux'
+import { getGitRepositoryStatus, getOCIRepositoryStatus, getHelmRepositoryStatus, getHelmRepositoryType, getKustomizationStatus, getFluxHelmReleaseStatus, getFluxAlertStatus, getExternalArtifactStatus, getArtifactGeneratorStatus } from './resource-utils-flux'
 import { getArgoApplicationStatus, getArgoApplicationSetStatus, getArgoApplicationSync, getArgoApplicationHealth, getArgoApplicationProject } from './resource-utils-argo'
 import { getVulnerabilityReportImage as _getVulnerabilityReportImage } from './resource-utils-trivy'
 import { getKyvernoPolicyRuleTypes as _getKyvernoPolicyRuleTypes, getPolicyReportStatus as _getPolicyReportStatus, getKyvernoPolicyStatus as _getKyvernoPolicyStatus } from './resource-utils-kyverno'
@@ -29,6 +60,8 @@ import { getInferencePoolStatus as _getInferencePoolStatus, getInferenceObjectiv
 import { getVolcanoJobStatus as _getVolcanoJobStatus, getVolcanoQueueStatus as _getVolcanoQueueStatus, getVolcanoPodGroupStatus as _getVolcanoPodGroupStatus, getJobFlowStatus as _getJobFlowStatus, getJobTemplateStatus as _getJobTemplateStatus } from './resource-utils-volcano'
 import { getKaiQueueStatus as _getKaiQueueStatus, getKaiPodGroupStatus as _getKaiPodGroupStatus } from './resource-utils-kai'
 import { getKaitoWorkspaceStatus as _getKaitoWorkspaceStatus, getRAGEngineStatus as _getRAGEngineStatus } from './resource-utils-kaito'
+import { getKagentColumnValue } from './resource-utils-kagent'
+import { getAgentRuntimeColumnValue, getSandboxClaimStatus as _getSandboxClaimStatus, getSandboxStatus as _getSandboxStatus, getSandboxWarmPoolStatus as _getSandboxWarmPoolStatus, getWorkerPoolStatus as _getWorkerPoolStatus } from './resource-utils-agent-runtimes'
 import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getNIMCacheStatus, getNIMPipelineStatus as _getNIMPipelineStatus } from './resource-utils-nim'
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
 import { getPyTorchJobStatus as _getPyTorchJobStatus, getTFJobStatus as _getTFJobStatus, getMPIJobStatus as _getMPIJobStatus, getTrainJobStatus as _getTrainJobStatus } from './resource-utils-kubeflow-training'
@@ -40,34 +73,11 @@ import { getGenericResourceStatus } from './generic-status'
 import { getCrossplaneStatus, getProviderStatus, getProviderConfigStatus, isManagedResource, isComposite } from './resource-utils-crossplane'
 import { getIstioGatewayStatus as _getIstioGatewayStatus, getIstioGatewayServerCount as _getIstioGatewayServerCount, getIstioGatewaySelectorString as _getIstioGatewaySelectorString, getAuthorizationPolicySelectorString as _getAuthorizationPolicySelectorString, getDestinationRuleTlsMode as _getDestinationRuleTlsMode } from './resource-utils-istio'
 import { formatKubernetesLabelSelector, getCalicoIPPoolAllowedUses, getCalicoIPPoolBlockSize, getCalicoIPPoolEncapsulation, getCalicoPolicyNamespaceSelector, getCalicoPolicyServiceAccountSelector, getCalicoPolicyTypes, isCalicoApiVersion, isCalicoPolicyResource } from './resource-utils-calico'
+import { getCertificateSigningRequestStatus as _getCertificateSigningRequestStatus, isCertificateSigningRequest as _isCertificateSigningRequest } from './resource-utils-csr'
 
 // ============================================================================
 // STATUS & HEALTH UTILITIES
 // ============================================================================
-
-// Six health levels in escalating urgency order:
-//   healthy < neutral < unknown < degraded < alert < unhealthy
-// `alert` (orange) is the intermediate tier between degraded (amber) and
-// unhealthy (red). Used for severity gradients like Problems/Audit
-// (critical/high/medium → unhealthy/alert/degraded), where collapsing
-// `high` into either neighbor erases real signal.
-export type HealthLevel = 'healthy' | 'degraded' | 'alert' | 'unhealthy' | 'unknown' | 'neutral'
-
-export interface StatusBadge {
-  text: string
-  color: string
-  level: HealthLevel
-}
-
-// Color classes for different health levels (theme-aware)
-export const healthColors: Record<HealthLevel, string> = {
-  healthy: 'status-healthy',
-  degraded: 'status-degraded',
-  alert: 'status-alert',
-  unhealthy: 'status-unhealthy',
-  unknown: 'status-unknown',
-  neutral: 'status-neutral',
-}
 
 // ============================================================================
 // POD UTILITIES
@@ -83,67 +93,6 @@ export interface PodProblem {
   detail?: string
 }
 
-/**
- * Condense a kube-scheduler verdict (the PodScheduled=False / FailedScheduling
- * message) for display: drop the "0/N nodes are available:" prefix and the
- * "preemption: …" tail, keeping the per-predicate clause list — which already
- * names untolerated taints, insufficient resources, and affinity/selector
- * misses. Presentation-only; the backend `scheduling` issue source does the
- * structured decomposition + node-label resolution (e.g. naming arm64).
- */
-export function summarizeSchedulerMessage(message?: string, options: { plain?: boolean } = {}): string {
-  if (!message) return ''
-  let m = message.split('. preemption:')[0].split(' preemption:')[0].trim()
-  if (options.plain) {
-    m = m.replace(/^(?:Pod cannot be scheduled:\s*)?(?:Unschedulable:\s*)?(?:0\/\d+ nodes are available:\s*)?/i, '')
-    // Schedulers with dynamic resource allocation append this after the node reasons.
-    m = m.replace(/no new claims to deallocate,?/i, '').trim()
-  } else {
-    const colon = m.indexOf(':')
-    if (colon >= 0) m = m.slice(colon + 1).trim()
-  }
-  m = m.replace(/\.\s*$/, '').trim()
-  if (!options.plain) return m
-  const total = /0\/(\d+) nodes (?:are )?available/.exec(message)?.[1]
-  const causes: [RegExp, string][] = [
-    [/^(\d+) (?:Too many pods|(?:node\(s\) )?insufficient pods)(?: \(0\/\d+ nodes available\))?$/i, 'have reached their Pod limit'],
-    [/^(\d+) (?:node\(s\) )?Insufficient cpu(?: \(0\/\d+ nodes available\))?$/i, 'do not have enough CPU'],
-    [/^(\d+) (?:node\(s\) )?Insufficient memory(?: \(0\/\d+ nodes available\))?$/i, 'do not have enough memory'],
-    [/^(\d+) node\(s\) (?:didn.t match Pod.s node affinity\/selector|node affinity\/selector mismatch)(?: \(0\/\d+ nodes available\))?$/i, 'do not match the Pod’s node affinity or selector'],
-    [/^(\d+) node\(s\) (?:had )?untolerated taint(?:\(s\))?(?: \{[^}]*\}| [^\s]+)?(?: \(0\/\d+ nodes available\))?$/i, 'have taints the Pod does not tolerate'],
-    [/^(\d+) node\(s\) (?:(?:had )?volume node[- ]affinity conflict|didn.t match PersistentVolume.s node affinity)(?: \(0\/\d+ nodes available\))?$/i, 'do not match the volume’s node affinity'],
-  ]
-  return splitSchedulerClauses(m).filter((part) => part.trim()).map((part) => {
-    const clause = part.trim()
-    for (const [pattern, cause] of causes) {
-      const count = pattern.exec(clause)?.[1]
-      if (count) return `${count === '1' ? '1 node' : count === total && count === '2' ? 'both nodes' : count === total ? 'all nodes' : `${count} nodes`} ${count === '1' ? cause.replace(/^have /, 'has ').replace(/^do /, 'does ') : cause}`
-    }
-    if (/^(?:pod has )?unbound (?:immediate )?PersistentVolumeClaims?(?:\s*\(0\/\d+ nodes available\))?$/i.test(clause)) return 'a required volume claim is not bound'
-    return clause
-  }).join('; ')
-}
-
-// Splits on commas and semicolons, except where the next bracket ahead closes:
-// scheduler taints and resolved node labels can contain comma-separated values.
-// One pass from the end keeps long messages linear.
-function splitSchedulerClauses(m: string): string[] {
-  const parts: string[] = []
-  let end = m.length
-  let insideBrackets = false
-  for (let i = m.length - 1; i >= 0; i--) {
-    const c = m[i]
-    if (c === ']' || c === '}') insideBrackets = true
-    else if (c === '[' || c === '{') insideBrackets = false
-    else if ((c === ',' || c === ';') && !insideBrackets) {
-      parts.push(m.slice(i + 1, end))
-      end = i
-    }
-  }
-  parts.push(m.slice(0, end))
-  return parts.reverse()
-}
-
 /** Tailwind classes for severity dot indicators (used in tooltips and alert banners) */
 export const SEVERITY_DOT_COLOR: Record<PodProblem['severity'], string> = {
   critical: 'bg-red-400',
@@ -151,10 +100,69 @@ export const SEVERITY_DOT_COLOR: Record<PodProblem['severity'], string> = {
   medium: 'bg-yellow-400',
 }
 
-/** Check whether a pod's problems match a given problem category (filter chip label) */
-export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string): boolean {
+/**
+ * The level the dashboard's pod health counts give a pod (pkg/health Pod),
+ * which differs from the badge in four places: a pod on a lost node (phase Unknown) is
+ * unknown whatever its stale container states say; a Pending pod inside the
+ * startup grace is not yet a problem, even when the scheduler has refused it;
+ * a deletion in progress doesn't change the count; and a container back up
+ * after an OOM kill stays unhealthy through the settle window unless a
+ * readiness probe vouches for it, which the badge says only beside a gate.
+ */
+function podHealthCountLevel(pod: any): HealthLevel {
+  if (pod.status?.phase === 'Unknown') return 'unknown'
+  if (pod.status?.phase !== 'Succeeded' && readinessGateOOMRecovery(pod)) return 'unhealthy'
+  const live = pod.metadata?.deletionTimestamp ? { ...pod, metadata: { ...pod.metadata, deletionTimestamp: undefined } } : pod
+  const status = getPodStatus(live)
+  const level = status.level
+  // The badge marks any unready container; the count waits for a readiness
+  // probe failing five minutes, or a container still restarting.
+  if (level === 'degraded' && pod.status?.phase === 'Running' && status.text.startsWith('Running (')) {
+    return runningPodNotReadyCounts(pod) ? 'degraded' : 'healthy'
+  }
+  if (level === 'degraded' && pod.status?.phase === 'Pending' && pod.metadata?.creationTimestamp && minutesSince(pod.metadata.creationTimestamp) < PENDING_STUCK_MINUTES) return 'healthy'
+  return level
+}
+
+const HIGH_RESTART_THRESHOLD = 3
+
+// pkg/health's podHasReadinessProbeFailure and podActiveThrashContainer.
+function runningPodNotReadyCounts(pod: any): boolean {
+  const now = Date.now()
+  const containers: any[] = pod.spec?.containers || []
+  const statuses: any[] = pod.status?.containerStatuses || []
+  const notReadyCondition = (pod.status?.conditions || []).find((c: any) => (c.type === 'Ready' || c.type === 'ContainersReady') && c.status === 'False')
+  const since = Date.parse(notReadyCondition?.lastTransitionTime || pod.metadata?.creationTimestamp)
+  const notReadyLongEnough = !!notReadyCondition && (!Number.isFinite(since) || now - since >= CRASH_SETTLE_MS)
+  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe))
+  const thrashing = statuses.some((cs) => {
+    if ((cs.restartCount ?? 0) <= HIGH_RESTART_THRESHOLD || cs.ready) return false
+    if (cs.state?.waiting) return true
+    const finished = Date.parse(cs.lastState?.terminated?.finishedAt)
+    return Number.isFinite(finished) && now - finished <= CRASH_SETTLE_MS
+  })
+  return probeFailing || thrashing
+}
+
+/**
+ * Check whether a pod's problems match a given problem category (filter chip label).
+ * `Degraded` reads the pod's own health badge (degraded, or unknown on a lost
+ * node) rather than its problem list, which has nothing to say about a pod
+ * pending past its grace.
+ */
+export function podMatchesProblemCategory(problems: PodProblem[], restarts: number, category: string, pod?: any): boolean {
   const msgs = problems.map(p => p.message)
   switch (category) {
+    case 'Degraded': {
+      if (!pod) return false
+      const level = podHealthCountLevel(pod)
+      return level === 'degraded' || level === 'unknown'
+    }
+    // The dashboard's failing-pod count: the badge's unhealthy level, which covers every
+    // fatal waiting reason (Config Error, CreateContainerError, …) and not only
+    // the ones with a chip of their own.
+    case 'Failing':
+      return !!pod && podHealthCountLevel(pod) === 'unhealthy'
     case 'CrashLoopBackOff':
       return msgs.includes('CrashLoopBackOff')
     case 'ImagePullBackOff':
@@ -190,12 +198,12 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
 // also flags at once: fatal *container* states (CrashLoopBackOff, ImagePull,
 // InvalidImageName, OOMKilled, …) and Unschedulable (the scheduler tried and
 // could not place the pod).
-const PENDING_STUCK_MINUTES = 5
+export const PENDING_STUCK_MINUTES = 5
 const TERMINATING_STUCK_MINUTES = 10
 
 // minutesSince returns minutes elapsed since an ISO timestamp, or 0 when it's
 // missing/invalid — so "unknown age" is treated as not-yet-stuck (benign).
-function minutesSince(timestamp?: string): number {
+export function minutesSince(timestamp?: string): number {
   if (!timestamp) return 0
   const t = new Date(timestamp).getTime()
   if (Number.isNaN(t)) return 0
@@ -237,7 +245,7 @@ function containerSettledOk(cs: any): boolean {
 // isFatalWaitingReason. These escalate immediately regardless of pod age or a
 // Terminating overlay (a bad image / config error is a real failure now, not a
 // benign young-Pending pod).
-const FATAL_WAITING_REASONS = new Set([
+export const FATAL_WAITING_REASONS = new Set([
   'CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'InvalidImageName',
   'ImageInspectError', 'CreateContainerConfigError', 'CreateContainerError', 'RunContainerError',
 ])
@@ -358,6 +366,13 @@ function readinessGateOOMRecovery(pod: any): string | null {
     return cs.name
   }
   return null
+}
+
+// Longhorn (and any other operator) can serve a `nodes` plural of its own; only
+// the core Node gets the Node drawer, status and node actions. Data without an
+// apiVersion is a core Node from a typed read.
+export function isCoreNode(data: any): boolean {
+  return !data?.apiVersion || data.apiVersion === 'v1'
 }
 
 export function getPodStatus(pod: any): StatusBadge {
@@ -815,7 +830,8 @@ export function getPodRestarts(pod: any): number {
 
 export interface ContainerSquareState {
   name: string
-  status: 'ready' | 'running' | 'waiting' | 'completed' | 'terminated' | 'unknown'
+  /** starting: waiting on a transient reason (PodInitializing, ContainerCreating), not a failure. */
+  status: 'ready' | 'running' | 'starting' | 'waiting' | 'completed' | 'terminated' | 'unknown'
   restarts: number
   reason?: string
   message?: string
@@ -849,17 +865,80 @@ export function getDefaultContainerName(pod: any): string | undefined {
   return containers[0]?.name
 }
 
+interface EphemeralContainerRef { name: string; image: string; targetContainerName?: string }
+
+export function getRunningEphemeralContainers(pod: {
+  spec?: { ephemeralContainers?: EphemeralContainerRef[] }
+  status?: { ephemeralContainerStatuses?: { name: string; state?: { running?: { startedAt?: string } } }[] }
+}): (EphemeralContainerRef & { startedAt?: string })[] {
+  return [...(pod.spec?.ephemeralContainers ?? [])].reverse().flatMap(container => {
+    const running = pod.status?.ephemeralContainerStatuses?.find(status => status.name === container.name)?.state?.running
+    return running ? [{ ...container, startedAt: running.startedAt }] : []
+  })
+}
+
 /**
  * The containers a terminal can target: the regular containers, then native
  * sidecars (init containers with restartPolicy: Always, Kubernetes 1.29+),
  * which keep running for the pod's lifetime like regular containers.
  */
-export function getExecContainerNames(pod: any): string[] {
+export function getExecContainerNames(pod: any, options?: { runningOnly: boolean }): string[] {
   const regular = (pod?.spec?.containers || []).map((c: any) => c.name)
   const sidecars = (pod?.spec?.initContainers || [])
     .filter((c: any) => c.restartPolicy === 'Always')
     .map((c: any) => c.name)
-  return [...regular, ...sidecars].filter(Boolean)
+  const names: string[] = [...regular, ...sidecars].filter(Boolean)
+  if (!options?.runningOnly) return names
+  const statuses = [...(pod?.status?.containerStatuses ?? []), ...(pod?.status?.initContainerStatuses ?? [])]
+  const running = new Set(statuses.filter(status => status.state?.running).map(status => status.name))
+  return names.filter(name => running.has(name))
+}
+
+/** Init container names in run order, native sidecars included. */
+export function getInitContainerNames(pod: any): string[] {
+  return (pod?.spec?.initContainers || []).map((c: any) => c.name).filter(Boolean)
+}
+
+/** The containers that can have logs: init containers (in run order), then the regular ones. */
+export function getLogContainerNames(pod: any): string[] {
+  return [...(pod?.spec?.initContainers || []), ...(pod?.spec?.containers || [])]
+    .map((c: any) => c.name)
+    .filter(Boolean)
+}
+
+/**
+ * The container to open logs on. While a pod is stuck initializing, its regular
+ * containers wait in PodInitializing and have no logs, so this picks the first
+ * init container that hasn't exited 0, or a native sidecar that hasn't started
+ * while the pod is still initializing. Otherwise it falls back to
+ * getDefaultContainerName.
+ *
+ * Sidecars are only candidates during initialization: kubelet routinely stops
+ * them with a non-zero exit when a pod finishes, and one that fails after
+ * initialization doesn't override the pod's default container. Regular init
+ * containers need no such gate; they have all exited 0 in an initialized pod,
+ * except when a recreated sandbox runs them again while Initialized stays True.
+ * Table rows carry no `started`, so a running sidecar counts as started there.
+ */
+export function getDefaultLogContainerName(pod: any): string | undefined {
+  const phase = pod?.status?.phase
+  const initializing = phase !== 'Succeeded' && phase !== 'Failed' &&
+    !(pod?.status?.conditions || []).some((c: any) => c.type === 'Initialized' && c.status === 'True')
+  const sidecars = new Set(
+    (pod?.spec?.initContainers || []).filter((c: any) => c.restartPolicy === 'Always').map((c: any) => c.name),
+  )
+  const stuck = (pod?.status?.initContainerStatuses || []).find((s: any) =>
+    sidecars.has(s.name)
+      ? initializing && !(s.started ?? Boolean(s.state?.running))
+      : s.state?.terminated?.exitCode !== 0,
+  )
+  return stuck?.name || getDefaultContainerName(pod)
+}
+
+// PodInitializing and ContainerCreating are steps every container passes
+// through, so they read as starting; any other waiting reason is a problem.
+function waitingSquareStatus(reason: string | undefined): ContainerSquareState['status'] {
+  return reason === 'PodInitializing' || reason === 'ContainerCreating' ? 'starting' : 'waiting'
 }
 
 export function getContainerSquareStates(pod: any): ContainerSquareState[] {
@@ -876,7 +955,7 @@ export function getContainerSquareStates(pod: any): ContainerSquareState[] {
     } else if (stateKey === 'running') {
       status = cs.ready ? 'ready' : 'running'
     } else if (stateKey === 'waiting') {
-      status = 'waiting'
+      status = waitingSquareStatus(cs.state?.waiting?.reason)
     } else if (stateKey === 'terminated') {
       status = 'terminated'
     }
@@ -909,7 +988,7 @@ export function getContainerSquareStates(pod: any): ContainerSquareState[] {
       } else if (stateKey === 'terminated') {
         status = 'terminated'
       } else if (stateKey === 'waiting') {
-        status = 'waiting'
+        status = waitingSquareStatus(cs.state?.waiting?.reason)
       }
       const stateDetail = cs.state?.[stateKey]
       const lastTerm = cs.lastState?.terminated
@@ -1012,7 +1091,9 @@ export function getWorkloadStatus(resource: any, kind: string): StatusBadge {
   if (ready >= desired && available >= desired) {
     return { text: `${Math.min(ready, desired)}/${desired}`, color: healthColors.healthy, level: 'healthy' }
   }
-  const partition = kind === 'statefulsets' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
+  const partition = kind === 'statefulsets' && spec.updateStrategy?.type !== 'Recreate'
+    ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0)
+    : 0
   const updateTarget = Math.max(0, desired - partition)
   if (updated < updateTarget && updated > 0) {
     return { text: `Updating ${updated}/${updateTarget}`, color: healthColors.degraded, level: 'degraded' }
@@ -1392,6 +1473,22 @@ export function isKueueQueuedJob(job: any): boolean {
   return Boolean(job?.metadata?.labels?.['kueue.x-k8s.io/queue-name'])
 }
 
+/**
+ * Reports whether a Job is deleting or has reached a terminal/finalizing
+ * condition (Complete, Failed, FailureTarget, SuccessCriteriaMet), after which
+ * the controller stops updating SchedulingBlocked.
+ */
+export function isJobTerminatingOrTerminal(job: any): boolean {
+  if (!job) return false
+  if (job.metadata?.deletionTimestamp) return true
+  const conditions = Array.isArray(job.status?.conditions) ? job.status.conditions : []
+  return conditions.some(
+    (c: any) =>
+      c.status === 'True' &&
+      (c.type === 'Complete' || c.type === 'Failed' || c.type === 'FailureTarget' || c.type === 'SuccessCriteriaMet'),
+  )
+}
+
 export function getJobStatus(job: any): StatusBadge {
   const status = job.status || {}
   const conditions = status.conditions || []
@@ -1412,6 +1509,13 @@ export function getJobStatus(job: any): StatusBadge {
   if (job.spec?.suspend) {
     if (isKueueQueuedJob(job)) return { text: 'Held by Kueue', color: healthColors.neutral, level: 'neutral' }
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
+  }
+
+  if (!isJobTerminatingOrTerminal(job)) {
+    const schedulingBlockedCond = conditions.find((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')
+    if (schedulingBlockedCond) {
+      return { text: 'Scheduling blocked', color: healthColors.degraded, level: 'degraded' }
+    }
   }
 
   if (status.active > 0) {
@@ -1551,7 +1655,7 @@ export function getNodeConditions(node: any): { problems: string[]; healthy: boo
     // Other conditions are problems when True
     if (lifecycle.problems.includes(cond.type) && cond.status === 'True') {
       // Format: "DiskPressure" -> "Disk Pressure"
-      const formatted = cond.type.replace(/([A-Z])/g, ' $1').trim()
+      const formatted = splitCamelCase(cond.type)
       problems.push(formatted)
     }
   }
@@ -1580,82 +1684,6 @@ export function getNodeVersion(node: any): string {
 // ============================================================================
 // FORMATTING UTILITIES
 // ============================================================================
-
-export function formatAge(timestamp: string): string {
-  return formatCompactAge(timestamp) || '-'
-}
-
-export function formatDuration(ms: number, detailed: boolean = false): string {
-  const seconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(seconds / 60)
-  const hours = Math.floor(minutes / 60)
-  const days = Math.floor(hours / 24)
-
-  if (detailed) {
-    // Detailed format: "2d 5h", "5h 30m", "30m 15s"
-    if (days > 0) return `${days}d ${hours % 24}h`
-    if (hours > 0) return `${hours}h ${minutes % 60}m`
-    if (minutes > 0) return `${minutes}m ${seconds % 60}s`
-    return `${seconds}s`
-  }
-
-  // Short format: "2d", "5h", "30m"
-  if (days > 0) return `${days}d`
-  if (hours > 0) return `${hours}h`
-  if (minutes > 0) return `${minutes}m`
-  if (seconds > 0) return `${seconds}s`
-  return '<1s'
-}
-
-// formatBytes is available from @skyhook/k8s-ui utils — no re-export needed
-
-export function cronToHuman(cron: string): string {
-  if (!cron) return '-'
-  const parts = cron.split(' ')
-  if (parts.length !== 5) return cron
-
-  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts
-
-  // Common patterns
-  if (minute === '0' && hour === '0' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    return 'Daily at midnight'
-  }
-  if (minute === '0' && hour.startsWith('*/') && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    const interval = hour.slice(2)
-    return interval === '1' ? 'Every hour' : `Every ${interval} hours`
-  }
-  if (minute === '0' && hour !== '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    return `Daily at ${hour}:00`
-  }
-  // Exclude step-minute ("*/N") here so it falls through to the interval branch
-  // below — otherwise "*/5 * * * *" rendered as "Every hour at :*/5" instead of
-  // "Every 5 minutes". A literal minute like "30" still reads "Every hour at :30".
-  if (minute !== '*' && !minute.startsWith('*/') && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    return `Every hour at :${minute.padStart(2, '0')}`
-  }
-  if (minute === '*' && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    return 'Every minute'
-  }
-  // Only claim a plain "Every N minutes" when nothing else constrains the window;
-  // otherwise "*/5 9 * * *" (only at 09:xx) or "*/5 * * * 1-5" (weekdays only)
-  // would read as an unconstrained interval. Constrained shapes fall through to
-  // the raw cron rather than assert something misleading.
-  if (minute.startsWith('*/') && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
-    const interval = minute.slice(2)
-    return interval === '1' ? 'Every minute' : `Every ${interval} minutes`
-  }
-  // Weekday phrasing needs a literal hour:minute — a wildcard/step in either field
-  // (e.g. "*/5 * * * 1-5") would render "Weekdays at *:*/5", so let it fall to raw.
-  if (
-    (dayOfWeek === '1-5' || dayOfWeek === 'MON-FRI') &&
-    hour !== '*' && !hour.startsWith('*/') &&
-    minute !== '*' && !minute.startsWith('*/')
-  ) {
-    return `Weekdays at ${hour}:${minute.padStart(2, '0')}`
-  }
-
-  return cron
-}
 
 // ============================================================================
 // PVC UTILITIES
@@ -1701,13 +1729,6 @@ export function getPVCAccessModes(pvc: any): string {
 // ============================================================================
 // ROLLOUT UTILITIES (Argo Rollouts CRD)
 // ============================================================================
-
-export function getRolloutStatus(rollout: any): StatusBadge {
-  if (!isArgoRolloutResource(rollout)) {
-    return { text: rollout.status?.phase || 'Unknown', color: healthColors.unknown, level: 'unknown' }
-  }
-  return rolloutActivityBadge(getWorkloadRolloutActivity(rollout, 'rollout'))
-}
 
 /** The AnalysisPhase vocabulary (AnalysisRun, Experiment, and a Rollout's
  *  analysis slots all report it) mapped onto HealthLevel. Shared so a caller
@@ -1877,6 +1898,16 @@ export {
 // ============================================================================
 export {
   getFluxResourceStatus,
+  getExternalArtifactStatus,
+  getExternalArtifactRevision,
+  getExternalArtifactGenerator,
+  getExternalArtifactProducer,
+  getArtifactGeneratorStatus,
+  getArtifactGeneratorSources,
+  getArtifactGeneratorCount,
+  getArtifactGeneratorArtifacts,
+  isArtifactGeneratorPaused,
+  shortArtifactRevision,
   getGitRepositoryStatus,
   getOCIRepositoryStatus,
   getHelmRepositoryStatus,
@@ -2046,18 +2077,36 @@ const GATEWAY_API_GROUP = 'gateway.networking.k8s.io'
  * gateway.networking.k8s.io, Gateway, and the route's own namespace.
  */
 function isReportForParentRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return isSameParent(ref, reported, routeNamespace) &&
+    ref?.sectionName === reported?.sectionName && ref?.port === reported?.port
+}
+
+function isSameParent(a: any, b: any, routeNamespace: string): boolean {
   const norm = (r: any) => ({
     group: r?.group ?? GATEWAY_API_GROUP,
     kind: r?.kind ?? 'Gateway',
     namespace: r?.namespace ?? routeNamespace,
     name: r?.name,
-    sectionName: r?.sectionName,
-    port: r?.port,
   })
-  const a = norm(ref)
-  const b = norm(reported)
-  return a.group === b.group && a.kind === b.kind && a.namespace === b.namespace &&
-    a.name === b.name && a.sectionName === b.sectionName && a.port === b.port
+  const x = norm(a)
+  const y = norm(b)
+  return x.group === y.group && x.kind === y.kind && x.namespace === y.namespace && x.name === y.name
+}
+
+const isListenerScoped = (ref: any) => (ref?.sectionName ?? '') !== '' || ref?.port != null
+
+/**
+ * Whether a listener-scoped report belongs to a Gateway parentRef that names no
+ * listener. NGINX Gateway Fabric reports a single-listener Gateway this way.
+ * Widening a scoped parentRef to an unscoped one leaves the old report behind
+ * in the same shape, so the caller only lets such a report speak through
+ * conditions written for the route's current generation.
+ */
+function isListenerReportForUnscopedRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return !isListenerScoped(ref) && isListenerScoped(reported) &&
+    (reported?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
+    (reported?.kind ?? 'Gateway') === 'Gateway' &&
+    isSameParent(ref, reported, routeNamespace)
 }
 
 // All Gateway API route types share the same status/parents/rules/hostnames structure
@@ -2087,8 +2136,16 @@ function routeParentEvidence(route: any) {
   // parent can carry reports from two controllers while one replaces the other.
   // All of them count: reading a single report would make the verdict depend on
   // their order in the array.
+
+  // A listener report for an unscoped parentRef has nothing else showing it
+  // describes the current spec, so only its conditions written for the current
+  // generation count, and without any it is not this parent's report at all.
+  const isProvenCurrent = (c: any) => generation !== undefined && c?.observedGeneration === generation
+  const isInferredReportFor = (ref: any, p: any) =>
+    isListenerReportForUnscopedRef(ref, p?.parentRef, routeNamespace) &&
+    (p?.conditions || []).some(isProvenCurrent)
   const reportsFor = (ref: any) =>
-    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace))
+    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace) || isInferredReportFor(ref, p))
   const perRef = refs.map(reportsFor)
 
   // A route can also attach to default Gateways without naming them, in which
@@ -2106,6 +2163,10 @@ function routeParentEvidence(route: any) {
   const isDefaultGatewayReport = (p: any) =>
     (p?.parentRef?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
     (p?.parentRef?.kind ?? 'Gateway') === 'Gateway'
+  // A Gateway report on a route attached by default counts in full anyway.
+  const inferred = new Set(attachedByDefault ? [] : reports.filter((p: any) =>
+    !refs.some((ref: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace)) &&
+    refs.some((ref: any) => isInferredReportFor(ref, p))))
   const considered = attachedByDefault
     ? [...perRef.flat(), ...reports.filter((p: any) => !claimed.has(p) && isDefaultGatewayReport(p))]
     : perRef.flat()
@@ -2116,7 +2177,9 @@ function routeParentEvidence(route: any) {
   const isCurrent = (c: any) =>
     c?.observedGeneration === undefined || generation === undefined || c.observedGeneration === generation
   const conditionOf = (report: any, type: string) =>
-    (report?.conditions || []).filter((c: any) => c?.type === type && isCurrent(c)).pop()
+    (report?.conditions || [])
+      .filter((c: any) => c?.type === type && (inferred.has(report) ? isProvenCurrent(c) : isCurrent(c)))
+      .pop()
   const statusOf = (report: any, type: string) => conditionOf(report, type)?.status
 
   // A report whose conditions all describe a superseded spec says nothing about
@@ -2376,150 +2439,33 @@ export function formatResources(resources: any): string {
  * Used by the generic column filter system to match resources against filter values.
  * Reuses existing utility functions for kind-specific columns.
  */
-// Parse column filters from URL `filters` param. Each column is either
-// "col:val1,val2" (implicit include) or "col:exclude:val1,val2" (explicit
-// operator). `|` separates columns, `,` separates values within a column.
-// Keys and values are URI-encoded so their own delimiters survive; the operator,
-// when present, is the literal token "include" or "exclude".
-export function parseColumnFilters(filtersParam: string | null): Record<string, string[]> {
-  // Prototype-less accumulator: the keys come from the URL, so a plain object
-  // would expose Object.prototype as a write target (js/remote-property-injection).
-  const filters: Record<string, string[]> = Object.create(null)
-  if (!filtersParam) return filters
-  for (const pair of filtersParam.split('|')) {
-    const parsed = parseColumnFilterPair(pair)
-    // Guard the dynamic write: the key comes from the URL, so reject the
-    // prototype-polluting names right at the assignment (js/remote-property-injection).
-    if (parsed && parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor') {
-      filters[parsed.key] = parsed.values
-    }
-  }
-  return filters
-}
-
-// Serialize column filters to URL param format. Columns listed in `excludes`
-// emit the explicit "exclude" operator; all others keep the backwards-compatible
-// two-part shape. Keys and values are both URI-encoded so a colon inside a
-// custom-column key (e.g. "label:tier") or a comma inside a value (e.g.
-// "Ready,SchedulingDisabled") survives the round-trip.
-export function serializeColumnFilters(
-  filters: Record<string, string[]>,
-  excludes?: Record<string, boolean>,
-): string {
-  return Object.entries(filters)
-    .filter(([, v]) => v.length > 0)
-    .map(([k, vals]) => {
-      const op = excludes?.[k] ? 'exclude:' : ''
-      return `${encodeURIComponent(k)}:${op}${vals.map(v => encodeURIComponent(v)).join(',')}`
-    })
-    .join('|')
-}
-
-// Which columns are in exclude mode (show non-matching rows). Read from the same
-// `filters` param so the operator can't drift out of sync with the values it
-// negates — a lone exclude operator with no values is structurally impossible.
-export function parseColumnFilterExcludes(filtersParam: string | null): Record<string, boolean> {
-  // Prototype-less accumulator: see parseColumnFilters (js/remote-property-injection).
-  const excludes: Record<string, boolean> = Object.create(null)
-  if (!filtersParam) return excludes
-  for (const pair of filtersParam.split('|')) {
-    const parsed = parseColumnFilterPair(pair)
-    // Guard the dynamic write against prototype-polluting keys from the URL
-    // right at the assignment (js/remote-property-injection).
-    if (
-      parsed && parsed.values.length &&
-      parsed.key !== '__proto__' && parsed.key !== 'prototype' && parsed.key !== 'constructor'
-    ) {
-      // Values are last-write-wins per key in parseColumnFilters, so the mode
-      // must track the same final segment: a later include overrides an
-      // earlier exclude for the same column, otherwise the two disagree.
-      if (parsed.exclude) {
-        excludes[parsed.key] = true
-      } else {
-        delete excludes[parsed.key]
-      }
-    }
-  }
-  return excludes
-}
-
-/** The Resources list's own filter params in the URL (the kind is in the path, `apiGroup` beside it). */
-export const RESOURCE_LIST_FILTER_PARAMS = ['search', 'regex', 'filters', 'problems', 'labels', 'ownerKind', 'ownerName', 'showInactive'] as const
-
-/** The per-kind filters in a query string: what a kind switch resets or restores. */
-export function kindFiltersFromSearch(search: string | undefined) {
-  const params = new URLSearchParams(search ?? '')
-  const filtersParam = params.get('filters')
-  return {
-    columnFilters: parseColumnFilters(filtersParam),
-    columnFilterExcludes: parseColumnFilterExcludes(filtersParam),
-    problemFilters: params.get('problems')?.split(',').filter(Boolean) || [],
-  }
-}
-
-/** The `filters` param value. Drops an exclude flag on a column with no active values. */
-export function columnFiltersParam(colFilters: Record<string, string[]>, colExcludes: Record<string, boolean>): string {
-  const activeExcludes = Object.fromEntries(
-    Object.entries(colExcludes).filter(([k, on]) => on && (colFilters[k]?.length ?? 0) > 0)
-  )
-  return serializeColumnFilters(colFilters, activeExcludes)
-}
-
-/** Inverse of kindFiltersFromSearch: the `filters` + `problems` query, '' when none. */
-export function kindFiltersToSearch(f: ReturnType<typeof kindFiltersFromSearch>): string {
-  const params = new URLSearchParams()
-  const filters = columnFiltersParam(f.columnFilters, f.columnFilterExcludes)
-  if (filters) params.set('filters', filters)
-  if (f.problemFilters.length > 0) params.set('problems', f.problemFilters.join(','))
-  return params.toString()
-}
-
-// Split a single "col[:operator]:values" pair into its decoded key, values, and
-// whether the explicit exclude operator was present. The first literal colon
-// delimits key from the rest (keys are encoded, so their own colons don't
-// count); an optional leading "include"/"exclude" token in the remainder is the
-// operator. Any other leading token is treated as a value (two-part form), so a
-// value literally named "exclude" without a following colon round-trips.
-function parseColumnFilterPair(
-  pair: string,
-): { key: string; values: string[]; exclude: boolean } | null {
-  const colonIdx = pair.indexOf(':')
-  if (colonIdx <= 0) return null
-  const rawKey = pair.slice(0, colonIdx).trim()
-  let rest = pair.slice(colonIdx + 1).trim()
-  let key: string
-  try { key = decodeURIComponent(rawKey) } catch { key = rawKey }
-  if (!key) return null
-  // Guard against prototype-pollution: the key becomes an object property name
-  // downstream, and it comes straight from the URL. Reject the well-known
-  // dangerous names so a crafted `filters` param can't touch the prototype.
-  if (key === '__proto__' || key === 'prototype' || key === 'constructor') return null
-
-  let exclude = false
-  const opIdx = rest.indexOf(':')
-  if (opIdx >= 0) {
-    const op = rest.slice(0, opIdx).trim().toLowerCase()
-    if (op === 'exclude' || op === 'include') {
-      exclude = op === 'exclude'
-      rest = rest.slice(opIdx + 1).trim()
-    }
-  }
-  if (!rest) return null
-  const values = rest.split(',').map(v => {
-    try { return decodeURIComponent(v.trim()) } catch { return v.trim() }
-  }).filter(Boolean)
-  if (!values.length) return null
-  return { key, values, exclude }
-}
-
 export function getCellFilterValue(resource: any, column: string, kind: string): string {
   try {
   const connectorValue = getStrimziConnectorColumnValue(resource, column)
   if (connectorValue !== undefined) return connectorValue
+  const strimziClusterValue = getStrimziClusterColumnValue(resource, column)
+  if (strimziClusterValue !== undefined) return strimziClusterValue
+  const volumeSnapshotValue = getVolumeSnapshotColumnValue(resource, column)
+  if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+  const metalLBValue = getMetalLBColumnValue(resource, column)
+  if (metalLBValue !== undefined) return metalLBValue
   const otelValue = getOpenTelemetryColumnValue(resource, column)
   if (otelValue !== undefined) return otelValue
   const flaggerValue = getFlaggerColumnValue(resource, column)
   if (flaggerValue !== undefined) return flaggerValue
+  const k3sValue = getK3sHelmChartColumnValue(resource, column)
+  if (k3sValue !== undefined) return k3sValue
+  const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)
+  if (agentRuntimeValue !== undefined) return agentRuntimeValue
+  const kagentValue = getKagentColumnValue(resource, column)
+  if (kagentValue !== undefined) return String(kagentValue)
+  const planValue = getUpgradePlanColumnValue(resource, column)
+  if (planValue !== undefined) return planValue
+  if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {
+    if (column === 'status') return getFluxOperatorStatus(resource).text
+    const fluxOperatorValue = getFluxOperatorColumnValue(kind.toLowerCase(), resource, column)
+    if (fluxOperatorValue !== undefined) return fluxOperatorValue
+  }
   const crdValue = getCRDColumnValue(resource, column)
   if (crdValue !== undefined) return crdValue
   const kindLower = kind.toLowerCase()
@@ -2551,6 +2497,7 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'cronjobs') return getCronJobStatus(resource).text
       if (kindLower === 'certificates') return getCertificateStatus(resource).text
       if (kindLower === 'certificaterequests') return getCertificateRequestStatus(resource).text
+      if (kindLower === 'certificatesigningrequests' && _isCertificateSigningRequest(resource)) return _getCertificateSigningRequestStatus(resource).text
       if (kindLower === 'clusterissuers' || kindLower === 'issuers') return getClusterIssuerStatus(resource).text
       if (kindLower === 'persistentvolumeclaims') return getPVCStatus(resource).text
       if (kindLower === 'persistentvolumes') return getPVStatus(resource).text
@@ -2566,6 +2513,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'applications') return getArgoApplicationStatus(resource).text
       if (kindLower === 'applicationsets') return getArgoApplicationSetStatus(resource).text
       if (kindLower === 'gitrepositories') return getGitRepositoryStatus(resource).text
+      if (kindLower === 'externalartifacts' && _isApiGroup(resource.apiVersion, 'source.toolkit.fluxcd.io')) return getExternalArtifactStatus(resource).text
+      if (kindLower === 'artifactgenerators' && _isApiGroup(resource.apiVersion, 'source.extensions.fluxcd.io')) return getArtifactGeneratorStatus(resource).text
       if (kindLower === 'ocirepositories') return getOCIRepositoryStatus(resource).text
       if (kindLower === 'helmrepositories') return getHelmRepositoryStatus(resource).text
       if (kindLower === 'kustomizations') return getKustomizationStatus(resource).text
@@ -2605,6 +2554,10 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'kaiqueues') return _getKaiQueueStatus(resource).text
       if (kindLower === 'kaipodgroups') return _getKaiPodGroupStatus(resource).text
       if (kindLower === 'kaitoworkspaces') return _getKaitoWorkspaceStatus(resource).text
+      if (kindLower === 'substrateworkerpools') return _getWorkerPoolStatus(resource).text
+      if (kindLower === 'agentsandboxes') return _getSandboxStatus(resource).text
+      if (kindLower === 'agentsandboxclaims') return _getSandboxClaimStatus(resource).text
+      if (kindLower === 'agentsandboxwarmpools') return _getSandboxWarmPoolStatus(resource).text
       if (kindLower === 'ragengines') return _getRAGEngineStatus(resource).text
       if (kindLower === 'nimservices') return _getNIMServiceStatus(resource).text
       if (kindLower === 'nimcaches') return _getNIMCacheStatus(resource).text
@@ -2704,6 +2657,11 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       return getStorageClassExpansion(resource)
     case 'automount':
       return getServiceAccountAutomount(resource)
+    case 'mutationCount':
+      return _isApiGroup(resource.apiVersion, 'admissionregistration.k8s.io') && Array.isArray(resource.spec?.mutations) ? String(resource.spec.mutations.length) : ''
+    case 'reinvocationPolicy':
+    case 'policyName':
+      return _isApiGroup(resource.apiVersion, 'admissionregistration.k8s.io') ? resource.spec?.[column] ?? '' : ''
     case 'policyTypes':
       return getNetworkPolicyTypes(resource)
     case 'types':

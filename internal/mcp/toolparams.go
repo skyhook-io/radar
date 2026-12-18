@@ -67,6 +67,9 @@ type toolParamRegistry struct {
 	// explicit input schema. Tools whose schema is generated from the input
 	// struct publish no enums and have no entry.
 	enums map[string]map[string][]string
+	// actions records the live catalog action binding paired at tool
+	// registration for every non-read-only MCP tool.
+	actions map[string]mcpToolActionBinding
 }
 
 func newToolParamRegistry() *toolParamRegistry {
@@ -74,6 +77,7 @@ func newToolParamRegistry() *toolParamRegistry {
 		names:    map[string][]string{},
 		required: map[string][]string{},
 		enums:    map[string]map[string][]string{},
+		actions:  map[string]mcpToolActionBinding{},
 	}
 }
 

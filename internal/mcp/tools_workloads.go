@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 	"sync"
@@ -17,10 +19,10 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -39,7 +41,8 @@ type manageWorkloadInput struct {
 
 // manageWorkloadInputSchema publishes the replica count's real domain. The
 // generator emits int32 bounds, which advertise negative counts.
-func manageWorkloadInputSchema() *jsonschema.Schema {
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var manageWorkloadInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[manageWorkloadInput](nil)
 	if err != nil {
 		panic(err)
@@ -47,7 +50,7 @@ func manageWorkloadInputSchema() *jsonschema.Schema {
 	minReplicas := float64(0)
 	schema.Properties["replicas"].Minimum = &minReplicas
 	return schema
-}
+})
 
 type manageRolloutInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: abort (revert traffic to stable now), retry (clear an abort), promote (advance one step), promote-full (skip all remaining steps/pauses/analysis), or skip-step (advance exactly one canary step)"`
@@ -55,18 +58,11 @@ type manageRolloutInput struct {
 	Name      string `json:"name" jsonschema:"rollout name"`
 }
 
-var rolloutActions = map[string]func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error){
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
-}
-
 type manageCronJobInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: trigger, suspend, or resume"`
 	Namespace string `json:"namespace" jsonschema:"cronjob namespace"`
 	Name      string `json:"name" jsonschema:"cronjob name"`
+	JobName   string `json:"job_name,omitempty" jsonschema:"trigger only: the new Job's name; omit to generate one"`
 }
 
 type getWorkloadLogsInput struct {
@@ -75,9 +71,45 @@ type getWorkloadLogsInput struct {
 	Name      string `json:"name" jsonschema:"workload name"`
 	Container string `json:"container,omitempty" jsonschema:"specific container name, defaults to all containers"`
 	TailLines int    `json:"tail_lines,omitempty" jsonschema:"lines per pod (default 100)"`
-	Grep      string `json:"grep,omitempty" jsonschema:"optional regex; when set, only matching timestamp-prefixed lines are returned, like kubectl logs --timestamps | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
+	Grep      string `json:"grep,omitempty" jsonschema:"optional Go RE2 regex (no lookahead/lookbehind like (?!...)); when set, only matching timestamp-prefixed lines are returned, like kubectl logs --timestamps | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
 	Since     string `json:"since,omitempty" jsonschema:"only return logs newer than this duration (e.g. 30s, 10m, 1h), like kubectl logs --since"`
 	Previous  bool   `json:"previous,omitempty" jsonschema:"return logs from the previous terminated container instance (e.g. for CrashLoopBackOff diagnosis), like kubectl logs -p"`
+}
+
+// validateLogGrep checks that a non-blank grep expression compiles as Go RE2
+// and appends an actionable recovery hint when the caller used Perl regex
+// syntax RE2 does not support (such as lookarounds or backreferences).
+func validateLogGrep(pattern string) error {
+	if strings.TrimSpace(pattern) == "" {
+		return nil
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return formatLogGrepError(err)
+	}
+	return nil
+}
+
+func formatLogGrepError(err error) error {
+	var syntaxErr *syntax.Error
+	if errors.As(err, &syntaxErr) && isUnsupportedRE2PerlSyntax(syntaxErr) {
+		return fmt.Errorf("invalid grep regex: %w — grep uses Go RE2 syntax (no Perl-only extensions such as lookarounds (?!...) or backreferences); match a broader RE2 pattern (e.g. a|b or . with since=) and filter client-side, or omit grep for diagnostic auto-filtering", err)
+	}
+	return fmt.Errorf("invalid grep regex: %w", err)
+}
+
+func isUnsupportedRE2PerlSyntax(err *syntax.Error) bool {
+	switch err.Code {
+	case syntax.ErrInvalidPerlOp:
+		return true
+	case syntax.ErrInvalidNamedCapture:
+		// Go parses (?<name>...) as a named capture, so Perl lookbehinds
+		// (?<=...) and (?<!...) report ErrInvalidNamedCapture instead of ErrInvalidPerlOp.
+		return strings.HasPrefix(err.Expr, "(?<=") || strings.HasPrefix(err.Expr, "(?<!")
+	case syntax.ErrInvalidEscape:
+		return len(err.Expr) >= 2 && err.Expr[0] == '\\' && ((err.Expr[1] >= '1' && err.Expr[1] <= '9') || err.Expr[1] == 'k')
+	default:
+		return false
+	}
 }
 
 // parseLogsSince converts a relative duration string like "30s"/"10m"/"1h"
@@ -118,9 +150,12 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	switch strings.ToLower(input.Action) {
 	case "restart":
+		if !k8score.SupportsWorkloadRestart(kind) {
+			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
+		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
-			return nil, nil, fmt.Errorf("restart failed: %w", err)
+		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+			return nil, nil, restartFailure(err)
 		}
 		resp := map[string]any{
 			"next":    fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
@@ -139,14 +174,23 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		if err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient); err != nil {
+		updated, err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient)
+		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
 		return toJSONResult(map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
+			"action":   "scale",
 			"replicas": *input.Replicas,
+			// Bind verification to the actual write, not a later lookup by name.
+			"uid":       updated.GetUID(),
+			"kind":      updated.GetKind(),
+			"group":     updated.GroupVersionKind().Group,
+			"namespace": updated.GetNamespace(),
+			"name":      updated.GetName(),
+			"scaledAt":  time.Now().UTC(),
 		})
 
 	case "rollback":
@@ -192,6 +236,13 @@ func deploymentPausedResult(namespace, name string, paused bool) map[string]any 
 	}
 }
 
+func restartFailure(err error) error {
+	if errors.Is(err, k8score.ErrRestartPaused) {
+		return fmt.Errorf("restart failed: %w (manage_workload action=resume)", err)
+	}
+	return fmt.Errorf("restart failed: %w", err)
+}
+
 // rollbackResult builds the manage_workload rollback result. A revision whose
 // pod template is already live is reported as a skipped no-op, not a failure,
 // as kubectl rollout undo does.
@@ -229,12 +280,12 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	}
 
 	action := strings.ToLower(strings.TrimSpace(input.Action))
-	op, ok := rolloutActions[action]
+	op, ok := rollouts.LookupOperation(action)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
 
-	result, err := op(ctx, dynClient, input.Namespace, input.Name)
+	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 	}
@@ -262,9 +313,18 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "trigger":
-		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, dynClient)
+	action := strings.ToLower(input.Action)
+	if input.JobName != "" && action != "trigger" {
+		return nil, nil, fmt.Errorf("job_name applies only to action=trigger, not %q", input.Action)
+	}
+	actionID, ok := cronJobActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionCronJobTrigger:
+		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, input.JobName, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("trigger failed: %w", err)
 		}
@@ -274,7 +334,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"jobName": job.GetName(),
 		})
 
-	case "suspend":
+	case resourceactions.ActionCronJobSuspend:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, true, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("suspend failed: %w", err)
 		}
@@ -283,7 +343,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"message": fmt.Sprintf("Suspended CronJob %s/%s", input.Namespace, input.Name),
 		})
 
-	case "resume":
+	case resourceactions.ActionCronJobResume:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, false, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("resume failed: %w", err)
 		}
@@ -291,10 +351,8 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"status":  "ok",
 			"message": fmt.Sprintf("Resumed CronJob %s/%s", input.Namespace, input.Name),
 		})
-
-	default:
-		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 	}
+	return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 }
 
 // workloadPodsHaveContainer accepts every container a log read can target,
@@ -319,7 +377,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -327,6 +385,10 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	client := k8s.ClientFromContext(ctx)
 	if client == nil {
 		return nil, nil, errNotConnected()
+	}
+
+	if err := validateLogGrep(input.Grep); err != nil {
+		return nil, nil, err
 	}
 
 	// The workload's own pods, by controller ownership: a label selector also
@@ -338,7 +400,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, workloadSelectorMCPError(ctx, err, kind, input.Namespace, input.Name)
 	}
 	if len(pods) == 0 {
-		empty := describeMCPWorkloadLogEmpty(ctx, kind, input.Namespace, input.Name)
+		empty := describeMCPWorkloadLogEmpty(ctx, cache, kind, input.Namespace, input.Name)
 		response := map[string]any{
 			"workload": fmt.Sprintf("%s/%s/%s", kind, input.Namespace, input.Name),
 			"pods":     0,
@@ -351,11 +413,6 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	tailLines := int64(100)
 	if input.TailLines > 0 {
 		tailLines = int64(input.TailLines)
-	}
-	if strings.TrimSpace(input.Grep) != "" {
-		if _, err := regexp.Compile(input.Grep); err != nil {
-			return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
-		}
 	}
 	sinceSeconds, err := parseLogsSince(input.Since)
 	if err != nil {
@@ -387,10 +444,8 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	// Heuristic mirrors handleGetPodLogs.
 	for _, e := range allLogs {
 		if int64(e.RawLines) >= tailLines {
-			narrowHint = fmt.Sprintf(
-				"at least one pod's log stream tailed to %d lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
-				tailLines,
-			)
+			hasContainer := strings.TrimSpace(input.Container) != "" || !logEntriesHaveMultipleContainers(allLogs)
+			narrowHint = logStreamTailNarrowHint(true, tailLines, sinceSeconds != nil, strings.TrimSpace(input.Grep) != "", hasContainer)
 			break
 		}
 	}
@@ -441,12 +496,12 @@ type mcpWorkloadLogEmptyMetadata struct {
 	Command string
 }
 
-func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkloadLogEmpty(ctx context.Context, cache *k8s.ResourceCache, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	switch kind {
 	case "jobs":
-		return describeMCPJobLogEmpty(namespace, name)
+		return describeMCPJobLogEmpty(cache, namespace, name)
 	case "workflows":
-		return describeMCPWorkflowLogEmpty(ctx, namespace, name)
+		return describeMCPWorkflowLogEmpty(ctx, cache, namespace, name)
 	default:
 		return mcpWorkloadLogEmptyMetadata{
 			Reason:  "no-pods",
@@ -455,13 +510,12 @@ func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name stri
 	}
 }
 
-func describeMCPJobLogEmpty(namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPJobLogEmpty(cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No pods found for this Job yet. Check scheduling, admission, or controller events.",
 		Command: "kubectl logs job/" + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		return metadata
 	}
@@ -482,13 +536,12 @@ func applyMCPTerminalJobEmptyState(metadata *mcpWorkloadLogEmptyMetadata, job *b
 	metadata.Command = "kubectl describe job/" + name + " -n " + namespace
 }
 
-func describeMCPWorkflowLogEmpty(ctx context.Context, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No Workflow pods found yet. Check scheduling, admission, or controller events.",
 		Command: "argo logs " + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil {
 		return metadata
 	}
@@ -538,7 +591,7 @@ const schedulingBlockerReadBudget = 250 * time.Millisecond
 // block pod creation entirely, so there are no Pending pods to key on, and the
 // FailedCreate event names the controller rather than a Pod.
 func schedulingBlockerWarnings(ctx context.Context, kind, namespace, name string) []string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -676,6 +729,38 @@ type podLogEntry struct {
 	previousLogNotFound bool
 }
 
+// MarshalJSON omits the zero-value logs stub on error rows (encoding/json
+// ignores omitempty on non-pointer structs) while preserving logs on all
+// successful reads, including empty ones.
+func (e podLogEntry) MarshalJSON() ([]byte, error) {
+	type alias podLogEntry
+	wire := struct {
+		alias
+		Logs *aicontext.FilteredLogs `json:"logs,omitempty"`
+	}{
+		alias: alias(e),
+	}
+	if e.Error == "" {
+		logs := e.Logs
+		wire.Logs = &logs
+	}
+	return json.Marshal(wire)
+}
+
+// logEntriesHaveMultipleContainers reports whether allLogs spans more than one
+// container name, so narrowHint only suggests container= when it can narrow.
+func logEntriesHaveMultipleContainers(entries []podLogEntry) bool {
+	var first string
+	for _, e := range entries {
+		if first == "" {
+			first = e.Container
+		} else if e.Container != first {
+			return true
+		}
+	}
+	return false
+}
+
 // expectedPreviousLogAbsence reports when captured Kubernetes status proves
 // this container had no prior instance. A missing status is unknown, while a
 // zero restart count with no last termination covers both an apiserver
@@ -761,7 +846,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 				// pre-validation doesn't silently lose log lines.
 				filtered, filterErr := aicontext.FilterLogsByPattern(string(data), grep)
 				if filterErr != nil {
-					entry.Error = fmt.Sprintf("filter error: %v", filterErr)
+					entry.Error = formatLogGrepError(filterErr).Error()
 				} else {
 					entry.Logs = filtered
 				}
@@ -805,8 +890,14 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "cordon":
+	action := strings.ToLower(input.Action)
+	actionID, ok := nodeActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionNodeCordon:
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)
 		}
@@ -815,7 +906,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s cordoned (marked unschedulable)", input.Name),
 		})
 
-	case "uncordon":
+	case resourceactions.ActionNodeUncordon:
 		if err := k8s.UncordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("uncordon failed: %w", err)
 		}
@@ -824,7 +915,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s uncordoned (marked schedulable)", input.Name),
 		})
 
-	case "drain":
+	case resourceactions.ActionNodeDrain:
 		// Default deleteEmptyDirData to true (most pods use emptyDir for tmp/caches)
 		deleteLocal := true
 		if input.DeleteEmptyDirData != nil {

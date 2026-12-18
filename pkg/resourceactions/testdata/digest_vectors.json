@@ -1,0 +1,538 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "deployment_scale",
+      "input": {
+        "v": 1,
+        "actionId": "apps/Deployment/scale",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-deploy-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {
+          "replicas": 5
+        },
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "uid": "uid-deploy-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/replicas",
+                "before": 2,
+                "after": 5
+              }
+            ]
+          }
+        ]
+      },
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/scale\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":5,\"before\":2,\"path\":\"/spec/replicas\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"parameters\":{\"replicas\":5},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:583139d75c4869b2d652a4ba5837ee2c87fc0c95e12678152b43da48ba6ea613"
+    },
+    {
+      "name": "deployment_pause_omitted_before_normalized_false",
+      "input": {
+        "v": 1,
+        "actionId": "apps/Deployment/pause",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-deploy-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "uid": "uid-deploy-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/paused",
+                "before": false,
+                "after": true
+              }
+            ]
+          }
+        ]
+      },
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/pause\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":true,\"before\":false,\"path\":\"/spec/paused\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"parameters\":{},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:bd64837bf4122abaf37c4e7908b877a48359321f6d71f4e2b221b349b002d646"
+    },
+    {
+      "name": "deployment_restart_first_time_null_before",
+      "input": {
+        "v": 1,
+        "actionId": "apps/Deployment/restart",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-deploy-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "uid": "uid-deploy-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt",
+                "before": null,
+                "after": null
+              }
+            ]
+          }
+        ],
+        "inputs": {
+          "operation": "restart",
+          "paused": false,
+          "podTemplateHash": "v1:sha256:6724e4d2f87a22bb943ef81952103764119d3d9fc464ce4904b358ca42af795e",
+          "replicas": 2,
+          "strategy": {
+            "rollingUpdate": {
+              "maxSurge": "25%",
+              "maxUnavailable": "25%"
+            },
+            "type": "RollingUpdate"
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/restart\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":null,\"before\":null,\"path\":\"/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"operation\":\"restart\",\"paused\":false,\"podTemplateHash\":\"v1:sha256:6724e4d2f87a22bb943ef81952103764119d3d9fc464ce4904b358ca42af795e\",\"replicas\":2,\"strategy\":{\"rollingUpdate\":{\"maxSurge\":\"25%\",\"maxUnavailable\":\"25%\"},\"type\":\"RollingUpdate\"}},\"parameters\":{},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:c0615fe50c8cac18e7791034b7b55de23546d2bd10aad194be8ea9c4c3a0e289"
+    },
+    {
+      "name": "daemonset_restart_no_replicas",
+      "input": {
+        "v": 1,
+        "actionId": "apps/DaemonSet/restart",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "DaemonSet",
+          "namespace": "ops",
+          "name": "agent",
+          "uid": "uid-ds-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "DaemonSet",
+              "namespace": "ops",
+              "name": "agent",
+              "uid": "uid-ds-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt",
+                "before": null,
+                "after": null
+              }
+            ]
+          }
+        ],
+        "inputs": {
+          "operation": "restart",
+          "podTemplateHash": "v1:sha256:09691d7a881c9104140e7ba8addd142ff8731d5d3c2ffc93d3d4c817056084d6",
+          "updateStrategy": {
+            "rollingUpdate": {
+              "maxUnavailable": 1
+            },
+            "type": "RollingUpdate"
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"apps/DaemonSet/restart\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":null,\"before\":null,\"path\":\"/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"name\":\"agent\",\"namespace\":\"ops\",\"uid\":\"uid-ds-1\"}}],\"inputs\":{\"operation\":\"restart\",\"podTemplateHash\":\"v1:sha256:09691d7a881c9104140e7ba8addd142ff8731d5d3c2ffc93d3d4c817056084d6\",\"updateStrategy\":{\"rollingUpdate\":{\"maxUnavailable\":1},\"type\":\"RollingUpdate\"}},\"parameters\":{},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"DaemonSet\",\"name\":\"agent\",\"namespace\":\"ops\",\"uid\":\"uid-ds-1\"},\"v\":1}",
+      "digest": "v1:sha256:0bf5ca6b344298e1727ea5757b14f4a839a9353d51dfc4ef3cd370cbca3aa49b"
+    },
+    {
+      "name": "rollout_restart_previous_cutoff",
+      "input": {
+        "v": 1,
+        "actionId": "argoproj.io/Rollout/restart",
+        "actionVersion": 1,
+        "target": {
+          "group": "argoproj.io",
+          "kind": "Rollout",
+          "namespace": "shop",
+          "name": "canary",
+          "uid": "uid-ro-1",
+          "apiVersion": "argoproj.io/v1alpha1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "argoproj.io/v1alpha1",
+              "kind": "Rollout",
+              "namespace": "shop",
+              "name": "canary",
+              "uid": "uid-ro-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/restartAt",
+                "before": "2026-01-01T00:00:00Z",
+                "after": null
+              }
+            ]
+          }
+        ],
+        "inputs": {
+          "alreadyCovered": false,
+          "operation": "restart",
+          "paused": false,
+          "podTemplateHash": "v1:sha256:8bbe079fb465f62d611daf864568a2cf9ab83ff35c2912081058b040cb2062de",
+          "replicas": 3,
+          "strategy": {
+            "canary": {
+              "steps": [
+                {
+                  "setWeight": 20
+                }
+              ]
+            }
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"argoproj.io/Rollout/restart\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":null,\"before\":\"2026-01-01T00:00:00Z\",\"path\":\"/spec/restartAt\"}],\"object\":{\"apiVersion\":\"argoproj.io/v1alpha1\",\"kind\":\"Rollout\",\"name\":\"canary\",\"namespace\":\"shop\",\"uid\":\"uid-ro-1\"}}],\"inputs\":{\"alreadyCovered\":false,\"operation\":\"restart\",\"paused\":false,\"podTemplateHash\":\"v1:sha256:8bbe079fb465f62d611daf864568a2cf9ab83ff35c2912081058b040cb2062de\",\"replicas\":3,\"strategy\":{\"canary\":{\"steps\":[{\"setWeight\":20}]}}},\"parameters\":{},\"target\":{\"apiVersion\":\"argoproj.io/v1alpha1\",\"group\":\"argoproj.io\",\"kind\":\"Rollout\",\"name\":\"canary\",\"namespace\":\"shop\",\"uid\":\"uid-ro-1\"},\"v\":1}",
+      "digest": "v1:sha256:206059bc0c39e6aaa888b8626a8d9a53bca29bf32ecff7996c1532ab3b80e3ea"
+    },
+    {
+      "name": "rollout_restart_workload_ref",
+      "input": {
+        "v": 1,
+        "actionId": "argoproj.io/Rollout/restart",
+        "actionVersion": 1,
+        "target": {
+          "group": "argoproj.io",
+          "kind": "Rollout",
+          "namespace": "shop",
+          "name": "canary-ref",
+          "uid": "uid-ro-ref-1",
+          "apiVersion": "argoproj.io/v1alpha1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "argoproj.io/v1alpha1",
+              "kind": "Rollout",
+              "namespace": "shop",
+              "name": "canary-ref",
+              "uid": "uid-ro-ref-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/restartAt",
+                "before": null,
+                "after": null
+              }
+            ]
+          }
+        ],
+        "inputs": {
+          "alreadyCovered": false,
+          "operation": "restart",
+          "paused": false,
+          "podTemplateHash": "v1:sha256:6724e4d2f87a22bb943ef81952103764119d3d9fc464ce4904b358ca42af795e",
+          "replicas": 3,
+          "strategy": {
+            "canary": {
+              "steps": [
+                {
+                  "setWeight": 20
+                }
+              ]
+            }
+          },
+          "workloadRef": {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "name": "checkout",
+            "scaleDown": "onsuccess"
+          },
+          "workloadRefTarget": {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "name": "checkout",
+            "namespace": "shop",
+            "uid": "uid-deploy-1"
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"argoproj.io/Rollout/restart\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":null,\"before\":null,\"path\":\"/spec/restartAt\"}],\"object\":{\"apiVersion\":\"argoproj.io/v1alpha1\",\"kind\":\"Rollout\",\"name\":\"canary-ref\",\"namespace\":\"shop\",\"uid\":\"uid-ro-ref-1\"}}],\"inputs\":{\"alreadyCovered\":false,\"operation\":\"restart\",\"paused\":false,\"podTemplateHash\":\"v1:sha256:6724e4d2f87a22bb943ef81952103764119d3d9fc464ce4904b358ca42af795e\",\"replicas\":3,\"strategy\":{\"canary\":{\"steps\":[{\"setWeight\":20}]}},\"workloadRef\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"scaleDown\":\"onsuccess\"},\"workloadRefTarget\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}},\"parameters\":{},\"target\":{\"apiVersion\":\"argoproj.io/v1alpha1\",\"group\":\"argoproj.io\",\"kind\":\"Rollout\",\"name\":\"canary-ref\",\"namespace\":\"shop\",\"uid\":\"uid-ro-ref-1\"},\"v\":1}",
+      "digest": "v1:sha256:5307d10627b56e8f5f1b3a0837b906181f4b7b91213ef459e6c9cdf839de236e"
+    },
+    {
+      "name": "deployment_rollback_unstructured_inputs",
+      "input": {
+        "v": 1,
+        "actionId": "apps/Deployment/rollback",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-deploy-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {
+          "revision": 2
+        },
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "uid": "uid-deploy-1"
+            },
+            "changeType": "update",
+            "deltas": []
+          }
+        ],
+        "inputs": {
+          "liveAnnotations": {},
+          "liveTemplate": {
+            "spec": {
+              "containers": [
+                {
+                  "image": "app:v3",
+                  "name": "app"
+                }
+              ]
+            }
+          },
+          "noop": false,
+          "replicaSetName": "checkout-rs-2",
+          "replicaSetUid": "uid-rs-2",
+          "replicas": 2,
+          "strategy": {
+            "rollingUpdate": {
+              "maxSurge": "25%",
+              "maxUnavailable": "25%"
+            },
+            "type": "RollingUpdate"
+          },
+          "targetAnnotations": {
+            "kubernetes.io/change-cause": "deploy v2"
+          },
+          "targetTemplate": {
+            "spec": {
+              "containers": [
+                {
+                  "image": "app:v2",
+                  "name": "app"
+                }
+              ],
+              "xUnknownField": "preserved"
+            }
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/rollback\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"liveAnnotations\":{},\"liveTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v3\",\"name\":\"app\"}]}},\"noop\":false,\"replicaSetName\":\"checkout-rs-2\",\"replicaSetUid\":\"uid-rs-2\",\"replicas\":2,\"strategy\":{\"rollingUpdate\":{\"maxSurge\":\"25%\",\"maxUnavailable\":\"25%\"},\"type\":\"RollingUpdate\"},\"targetAnnotations\":{\"kubernetes.io/change-cause\":\"deploy v2\"},\"targetTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v2\",\"name\":\"app\"}],\"xUnknownField\":\"preserved\"}}},\"parameters\":{\"revision\":2},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:891635bde08ebd5e3e8f6eadd95954f0a070af74b649c90e067c12dad0088ef0"
+    },
+    {
+      "name": "cronjob_trigger_job_template",
+      "input": {
+        "v": 1,
+        "actionId": "batch/CronJob/trigger",
+        "actionVersion": 1,
+        "target": {
+          "group": "batch",
+          "kind": "CronJob",
+          "namespace": "ops",
+          "name": "nightly",
+          "uid": "uid-cj-1",
+          "apiVersion": "batch/v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "batch/v1",
+              "kind": "Job",
+              "namespace": "ops"
+            },
+            "changeType": "create",
+            "deltas": []
+          }
+        ],
+        "inputs": {
+          "cronJobApiVersion": "batch/v1",
+          "cronJobKind": "CronJob",
+          "jobTemplate": {
+            "spec": {
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "image": "busybox:1.36",
+                      "name": "job"
+                    }
+                  ],
+                  "restartPolicy": "Never"
+                }
+              }
+            }
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"batch/CronJob/trigger\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"create\",\"deltas\":[],\"object\":{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"namespace\":\"ops\"}}],\"inputs\":{\"cronJobApiVersion\":\"batch/v1\",\"cronJobKind\":\"CronJob\",\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"image\":\"busybox:1.36\",\"name\":\"job\"}],\"restartPolicy\":\"Never\"}}}}},\"parameters\":{},\"target\":{\"apiVersion\":\"batch/v1\",\"group\":\"batch\",\"kind\":\"CronJob\",\"name\":\"nightly\",\"namespace\":\"ops\",\"uid\":\"uid-cj-1\"},\"v\":1}",
+      "digest": "v1:sha256:e9b7ab33173015ec7063aab5ad264be313b5d6d9f11ed6eb01c4bfda3611688f"
+    },
+    {
+      "name": "pod_evict_core_group",
+      "input": {
+        "v": 1,
+        "actionId": "core/Pod/evict",
+        "actionVersion": 1,
+        "target": {
+          "group": "",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-abc",
+          "uid": "uid-pod-1",
+          "apiVersion": "v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Pod",
+              "namespace": "shop",
+              "name": "checkout-abc",
+              "uid": "uid-pod-1"
+            },
+            "changeType": "evict",
+            "deltas": []
+          }
+        ],
+        "inputs": {
+          "bypassesPdb": false,
+          "controllerKind": "ReplicaSet",
+          "controllerName": "checkout-rs",
+          "controllerUid": "uid-rs-1",
+          "phase": "Running"
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":false,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Running\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
+      "digest": "v1:sha256:f5135ed58217c69f1d9744c3da8ccabf2ce02bd48549e590a277f575c85f8529"
+    },
+    {
+      "name": "pod_evict_pending_bypasses_pdb",
+      "input": {
+        "v": 1,
+        "actionId": "core/Pod/evict",
+        "actionVersion": 1,
+        "target": {
+          "group": "",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-abc",
+          "uid": "uid-pod-1",
+          "apiVersion": "v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Pod",
+              "namespace": "shop",
+              "name": "checkout-abc",
+              "uid": "uid-pod-1"
+            },
+            "changeType": "evict",
+            "deltas": []
+          }
+        ],
+        "inputs": {
+          "bypassesPdb": true,
+          "controllerKind": "ReplicaSet",
+          "controllerName": "checkout-rs",
+          "controllerUid": "uid-rs-1",
+          "phase": "Pending"
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":true,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Pending\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
+      "digest": "v1:sha256:77e6d41cd87a37a17270cd62dd8ca26f2100a9658819d457e7d20945793b4565"
+    },
+    {
+      "name": "node_cordon_cluster_scope",
+      "input": {
+        "v": 1,
+        "actionId": "core/Node/cordon",
+        "actionVersion": 1,
+        "target": {
+          "group": "",
+          "kind": "Node",
+          "name": "worker-1",
+          "uid": "uid-node-1",
+          "apiVersion": "v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Node",
+              "name": "worker-1",
+              "uid": "uid-node-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/unschedulable",
+                "before": false,
+                "after": true
+              }
+            ]
+          }
+        ]
+      },
+      "canonicalJson": "{\"actionId\":\"core/Node/cordon\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":true,\"before\":false,\"path\":\"/spec/unschedulable\"}],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"name\":\"worker-1\",\"uid\":\"uid-node-1\"}}],\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Node\",\"name\":\"worker-1\",\"uid\":\"uid-node-1\"},\"v\":1}",
+      "digest": "v1:sha256:d3ff4be6fd6ecf0ec32959b08b1b69359cfc6991f37e496a95a4af096b57f44b"
+    }
+  ]
+}

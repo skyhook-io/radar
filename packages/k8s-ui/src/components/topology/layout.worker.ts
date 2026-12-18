@@ -2,17 +2,17 @@
  * Web Worker for ELK layout calculations.
  * Moves expensive layout operations off the main thread.
  *
- * We use elk-api.js which doesn't spawn its own worker - we ARE the worker.
- * The algorithms run synchronously here but off the main thread.
+ * Uses elk.bundled.js directly inside this worker thread so layout runs
+ * off the main thread without spawning a second nested Web Worker.
  */
-import ELK from 'elkjs/lib/elk-api.js'
-import elkWorkerAlgorithm from 'elkjs/lib/elk-worker.min.js?url'
-import { assetUrl } from '../../utils/asset-url'
+import ELK from 'elkjs/lib/elk.bundled.js'
 
-// Create ELK with explicit worker URL (runs the algorithm in our worker context)
-const elk = new ELK({
-  workerUrl: assetUrl(elkWorkerAlgorithm),
-})
+// Instantiate ELK synchronously before assigning self.onmessage below:
+// elk.bundled.js initializes elk-worker.min.js on first construction, which
+// assigns self.onmessage when running in a WorkerGlobalScope. Installing our
+// message handler afterward ensures this module owns worker messages while ELK
+// executes inside this worker thread via its in-process FakeWorker.
+const elk = new ELK({ algorithms: ['layered'] })
 
 // ELK options for laying out nodes within a single group
 const elkOptionsGroup = {
@@ -50,6 +50,7 @@ interface ElkEdge {
   id: string
   sources: string[]
   targets: string[]
+  labels?: Array<{ text: string; width: number; height: number }>
 }
 
 interface ElkGraph {
@@ -66,6 +67,38 @@ interface ElkLayoutResult {
   width?: number
   height?: number
   children?: ElkLayoutResult[]
+  edges?: Array<{
+    id: string
+    sections?: Array<{ startPoint: { x: number; y: number }; endPoint: { x: number; y: number }; bendPoints?: Array<{ x: number; y: number }> }>
+    labels?: Array<{ x?: number; y?: number; width?: number; height?: number }>
+  }>
+}
+
+interface EdgeRouteResult {
+  id: string
+  groupId: string
+  points: Array<{ x: number; y: number }>
+  label?: { x: number; y: number }
+}
+
+// Canonical version: extractEdgeRoutes in layout.ts, kept inline here because the
+// worker is intentionally self-contained.
+function extractEdgeRoutes(groupId: string, layout: ElkLayoutResult): EdgeRouteResult[] {
+  const out: EdgeRouteResult[] = []
+  for (const e of layout.edges ?? []) {
+    const section = e.sections?.[0]
+    if (!section) continue
+    const label = e.labels?.[0]
+    out.push({
+      id: e.id,
+      groupId,
+      points: [section.startPoint, ...(section.bendPoints ?? []), section.endPoint],
+      label: label && label.x !== undefined && label.y !== undefined
+        ? { x: label.x + (label.width ?? 0) / 2, y: label.y + (label.height ?? 0) / 2 }
+        : undefined,
+    })
+  }
+  return out
 }
 
 interface GroupPadding {
@@ -105,6 +138,7 @@ interface LayoutResponse {
   groupLayouts: GroupLayoutResult[]
   ungroupedNodes: UngroupedNodeResult[]
   groupPositions: Array<[string, { x: number; y: number }]>
+  edgeRoutes: EdgeRouteResult[]
   error?: string
 }
 
@@ -116,6 +150,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
   try {
     const groupLayouts: GroupLayoutResult[] = []
     const ungroupedNodes: UngroupedNodeResult[] = []
+    const edgeRoutes: EdgeRouteResult[] = []
 
     // Map each node to its group once. Serves both the intra-group edge
     // bucketing here (filtering all edges per group would be O(groups × edges))
@@ -137,15 +172,25 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
       }
     }
 
-    // Phase 1: Layout each group independently
+    // Phase 1: Submit all expanded group layouts in one turn so ELK's in-process
+    // FakeWorker timers do not form a nested setTimeout chain subject to browser
+    // 4ms timer clamping, then collect results in elkGraph.children order.
+    // In elk.bundled.js, elk.layout() executes synchronously per timer task,
+    // mutates groupGraph in place, and releases its internal GWT working state
+    // before returning, so submitting all groups together does not increase
+    // peak retained memory beyond the input elkGraph.
+    type Phase1Entry =
+      | { kind: 'expanded'; child: ElkNode; groupKey: string; minWidth: number; promise: Promise<ElkLayoutResult> }
+      | { kind: 'collapsed'; layout: GroupLayoutResult }
+      | { kind: 'ungrouped'; node: UngroupedNodeResult }
+
+    const phase1Entries: Phase1Entry[] = []
     for (const child of elkGraph.children) {
       const isGroup = child.id.startsWith('group-')
 
       if (isGroup && child.children && child.children.length > 0) {
         const groupKey = child.id.replace(`group-${groupingMode}-`, '')
         const minWidth = hideGroupHeader ? 300 : Math.max(500, groupKey.length * 16 + 200)
-
-        // Layout this group independently with only intra-group edges
         const intraGroupEdges = intraEdgesByGroup.get(child.id) ?? []
 
         const groupGraph: ElkGraph = {
@@ -158,15 +203,57 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
           edges: intraGroupEdges,
         }
 
-        const layoutResult = await elk.layout(groupGraph) as ElkLayoutResult
+        phase1Entries.push({
+          kind: 'expanded',
+          child,
+          groupKey,
+          minWidth,
+          promise: elk.layout(groupGraph) as Promise<ElkLayoutResult>,
+        })
+      } else if (isGroup) {
+        const groupKey = child.id.replace(`group-${groupingMode}-`, '')
+        const minWidth = Math.max(400, groupKey.length * 16 + 180)
+        phase1Entries.push({
+          kind: 'collapsed',
+          layout: {
+            groupId: child.id,
+            groupKey,
+            width: Math.max(child.width || 280, minWidth),
+            height: child.height || 90,
+            children: [],
+            isCollapsed: true,
+          },
+        })
+      } else {
+        phase1Entries.push({
+          kind: 'ungrouped',
+          node: {
+            id: child.id,
+            width: child.width || 200,
+            height: child.height || 56,
+          },
+        })
+      }
+    }
+
+    const expandedEntries = phase1Entries.filter(
+      (entry): entry is Extract<Phase1Entry, { kind: 'expanded' }> => entry.kind === 'expanded'
+    )
+    const expandedResults = await Promise.all(expandedEntries.map(entry => entry.promise))
+    let expandedIdx = 0
+
+    for (const entry of phase1Entries) {
+      if (entry.kind === 'expanded') {
+        const layoutResult = expandedResults[expandedIdx++]
+        edgeRoutes.push(...extractEdgeRoutes(entry.child.id, layoutResult))
 
         const finalWidth = hideGroupHeader
           ? (layoutResult.width || 300)
-          : Math.max(layoutResult.width || 300, minWidth)
+          : Math.max(layoutResult.width || 300, entry.minWidth)
 
         groupLayouts.push({
-          groupId: child.id,
-          groupKey,
+          groupId: entry.child.id,
+          groupKey: entry.groupKey,
           width: finalWidth,
           height: layoutResult.height || 200,
           children: (layoutResult.children || []).map(c => ({
@@ -176,25 +263,10 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
           })),
           isCollapsed: false,
         })
-      } else if (isGroup) {
-        // Collapsed group
-        const groupKey = child.id.replace(`group-${groupingMode}-`, '')
-        const minWidth = Math.max(400, groupKey.length * 16 + 180)
-        groupLayouts.push({
-          groupId: child.id,
-          groupKey,
-          width: Math.max(child.width || 280, minWidth),
-          height: child.height || 90,
-          children: [],
-          isCollapsed: true,
-        })
+      } else if (entry.kind === 'collapsed') {
+        groupLayouts.push(entry.layout)
       } else {
-        // Ungrouped node
-        ungroupedNodes.push({
-          id: child.id,
-          width: child.width || 200,
-          height: child.height || 56,
-        })
+        ungroupedNodes.push(entry.node)
       }
     }
 
@@ -230,6 +302,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
     }
 
     const metaLayoutResult = await elk.layout(metaGraph) as ElkLayoutResult
+    edgeRoutes.push(...extractEdgeRoutes('meta-root', metaLayoutResult))
 
     // Build position map
     const groupPositions: Array<[string, { x: number; y: number }]> = []
@@ -243,6 +316,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
       groupLayouts,
       ungroupedNodes,
       groupPositions,
+      edgeRoutes,
     }
 
     self.postMessage(response)
@@ -254,6 +328,7 @@ self.onmessage = async (e: MessageEvent<LayoutRequest>) => {
       groupLayouts: [],
       ungroupedNodes: [],
       groupPositions: [],
+      edgeRoutes: [],
       error: `Layout failed: ${errorMessage}`,
     }
     self.postMessage(response)

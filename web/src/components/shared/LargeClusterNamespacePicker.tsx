@@ -2,8 +2,10 @@ import { useState, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { Search } from 'lucide-react'
 import { Input } from '@skyhook-io/k8s-ui'
 
-export function LargeClusterNamespacePicker({ namespaces, onSelect, ranked = false, renderMeta }: {
+export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranked = false, renderMeta }: {
   namespaces: { name: string }[] | undefined
+  /** Why the namespace list couldn't be read, when it couldn't. */
+  error?: string | null
   onSelect: (ns: string) => void
   /** Keep the given order (already ranked) instead of sorting by name. */
   ranked?: boolean
@@ -38,11 +40,15 @@ export function LargeClusterNamespacePicker({ namespaces, onSelect, ranked = fal
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search namespaces..."
-          className="w-full bg-theme-base text-theme-text-primary text-sm rounded-lg px-3 py-2 pl-9 border border-theme-border-light focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 placeholder:text-theme-text-tertiary"
+          className="w-full bg-theme-field text-theme-text-primary text-sm rounded-lg px-3 py-2 pl-9 border border-theme-border-light focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 placeholder:text-theme-text-tertiary"
         />
       </div>
-      <div className="max-h-[240px] overflow-y-auto rounded-lg border border-theme-border bg-theme-base">
-        {!namespaces ? (
+      <div className="max-h-[240px] overflow-y-auto rounded-lg border border-theme-border bg-theme-well">
+        {!namespaces && error ? (
+          <div role="alert" className="px-3 py-6 text-center text-sm text-theme-text-secondary">
+            {error}
+          </div>
+        ) : !namespaces ? (
           <div className="px-3 py-6 text-center text-sm text-theme-text-tertiary">
             Loading namespaces…
           </div>

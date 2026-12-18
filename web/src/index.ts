@@ -4,6 +4,7 @@
 // bundler that transpiles TSX and resolves workspace-style peer deps. The
 // same source is consumed by Radar's binary via main.tsx.
 export { RadarApp, type RadarAppProps } from './RadarApp';
+export type { PrometheusRightsizing, RightsizingScanResponse, RightsizingScanWorkload } from './api/client';
 export type { ClusterLoadState } from './types/clusterLoadState';
 export {
   setApiBase,
@@ -15,7 +16,7 @@ export {
   getAuthHeaders,
   getCredentialsMode,
 } from './api/config';
-export type { NavCustomization, FleetTakeoverTarget } from './context/NavCustomization';
+export type { NavCustomization, FleetTakeoverTarget, DisabledFeature } from './context/NavCustomization';
 export type { RadarUpgradeRequest } from './context/RadarUpgradeHost';
 // Timeline data-source selection — lets an embedder back the timeline with a
 // retained-history endpoint instead of Radar's local event store. Additive;
@@ -30,6 +31,7 @@ export type {
 export type {
   RenderDiagnoseAction,
   RenderInvestigationRunActions,
+  RenderInvestigationFindingsFooter,
   RenderInvestigationRefusalAction,
   DiagnoseConsentCopy,
 } from './context/DiagnoseCustomization';
@@ -67,6 +69,8 @@ export type { ClusterSwitcherProps, ClusterSwitcherItem } from '@skyhook-io/k8s-
 // their own per-cluster scope (Hub via ?namespaces= on the embedded RadarApp).
 export { NamespacePicker } from '@skyhook-io/k8s-ui';
 export type {
+  NamespaceCollection,
+  NamespaceCollectionGroup,
   NamespacePickerProps,
   NamespacePickerHandle,
   NamespaceScopeView,

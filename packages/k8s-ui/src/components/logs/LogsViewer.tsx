@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { parseLogLine, parseLogRange } from '../../utils/log-format'
 import { triggerDownload } from '../../utils/download'
 import { useLogBuffer } from './useLogBuffer'
@@ -9,6 +9,8 @@ import type { LogExportPayload } from '../../utils/log-export'
 import type { LogPalette } from './log-palette'
 import { Tooltip } from '../ui/Tooltip'
 import { useToast } from '../ui/Toast'
+import { AlertTriangle } from 'lucide-react'
+import { toneTextClass } from '../ui/status-tone'
 
 export interface LogsFetchParams {
   container: string
@@ -22,6 +24,8 @@ export interface LogsViewerProps {
   podName: string
   containers: string[]
   initialContainer?: string
+  /** Which of `containers` are init containers, labelled in the selector. */
+  initContainers?: string[]
   /** Called to fetch logs. Return value is { [containerName]: rawLogText } */
   fetchLogs: (params: LogsFetchParams) => Promise<{ [container: string]: string }>
   /** If provided, the stream button is enabled. Called to open an SSE connection. */
@@ -68,6 +72,7 @@ function PodLogsViewer({
   podName,
   containers,
   initialContainer,
+  initContainers,
   fetchLogs,
   createStream,
   overrideDownload,
@@ -76,6 +81,13 @@ function PodLogsViewer({
   autoStream = false,
 }: LogsViewerProps) {
   const [selectedContainer, setSelectedContainer] = useState(initialContainer || containers[0] || '')
+  // When the list arrives after mount (the pod was still loading) or no longer
+  // has the selected container, open the preferred one, else the first.
+  useEffect(() => {
+    if (containers.length === 0 || containers.includes(selectedContainer)) return
+    setSelectedContainer(initialContainer && containers.includes(initialContainer) ? initialContainer : containers[0])
+  }, [containers, initialContainer, selectedContainer])
+  const initContainerSet = useMemo(() => new Set(initContainers), [initContainers])
   const [isLoading, setIsLoading] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [emptyMessage, setEmptyMessage] = useState<string | null>(null)
@@ -242,7 +254,7 @@ function PodLogsViewer({
 
   const renderToolbarExtra = ({ isDark, palette }: { isDark: boolean; palette: LogPalette }) => (
     <>
-      <ContainerSelect containers={containers} value={selectedContainer} onChange={setSelectedContainer} isDark={isDark} />
+      <ContainerSelect containers={containers} value={selectedContainer} onChange={setSelectedContainer} isDark={isDark} initContainers={initContainerSet} />
 
       <Tooltip content={streamBusy ? 'Stop streaming to view the previous instance' : "Show logs from the pod's previous instance (if it was restarted). Useful for troubleshooting crashed containers."} position="bottom">
         <label className={`flex items-center gap-1.5 text-xs ${palette.textSecondary} ${streamBusy ? 'opacity-50 cursor-not-allowed' : ''}`}>
@@ -269,6 +281,14 @@ function PodLogsViewer({
   return (
     <div className="flex h-full min-h-0 flex-col">
     {(fetchError || streamError) && entries.length > 0 && <div role="alert" className="shrink-0 border-b border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">{fetchError || streamError} · Previously loaded logs remain below.</div>}
+    {/* With lines on screen the empty state can't carry the notice, e.g. why
+        the stream ended. */}
+    {streamNotice && entries.length > 0 && (
+      <div role="status" className="flex shrink-0 items-baseline gap-1.5 border-b border-theme-border bg-theme-elevated px-3 py-1 text-xs text-theme-text-secondary">
+        <AlertTriangle className={`h-3 w-3 shrink-0 self-center ${toneTextClass('degraded')}`} aria-hidden />
+        <span>{streamNotice}</span>
+      </div>
+    )}
     <div className="min-h-0 flex-1">
     <LogCore
       entries={entries}

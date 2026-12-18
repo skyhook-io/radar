@@ -20,7 +20,7 @@ export function HelmReleaseNotes({ notes, copied, onCopy }: {
           Copy
         </button>
       </div>
-      <pre className="text-xs font-mono whitespace-pre text-theme-text-secondary bg-theme-base/50 rounded p-3 max-h-64 overflow-auto">{text}</pre>
+      <pre className="text-xs font-mono whitespace-pre text-theme-text-secondary bg-theme-well/50 rounded p-3 max-h-64 overflow-auto">{text}</pre>
     </div>
   )
 }

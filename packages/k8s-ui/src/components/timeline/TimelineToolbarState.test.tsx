@@ -162,7 +162,7 @@ describe('TimelineList routine activity toggle', () => {
     ]
     const folded = renderToString(<TimelineList events={rows} isLoading={false} foldPerResource={(e) => e.kind === 'Pod'} />)
     expect(folded).toContain('3<!-- --> more on this <!-- -->Pod<!-- -->: <!-- -->BackOff ×2, 1 status change')
-    expect(folded).toContain('deploy<!-- -->/</span>api')
+    expect(folded).toMatch(/deploy<!-- -->\/<\/span>.*api/)
     expect(folded).toContain('data-event-id="newest"')
     const plain = renderToString(<TimelineList events={rows} isLoading={false} />)
     expect(plain).not.toContain('more on this')
@@ -182,5 +182,25 @@ describe('TimelineList routine activity toggle', () => {
   it('keeps the (i) explanation reachable by keyboard', () => {
     const html = renderToString(<TimelineList events={EVENTS} isLoading={false} routineEvents={[]} onShowRoutineChange={() => {}} />)
     expect(html).toContain('<button type="button" aria-label="About routine activity"')
+  })
+})
+
+describe('filtered-empty timeline surfaces', () => {
+  it('offers clearing filters once in the list', () => {
+    const html = renderToString(<TimelineList events={EVENTS} isLoading={false} search="no-such-resource" initialTimeRange="all" />)
+    expect(html.match(/No activity found/g)).toHaveLength(1)
+    expect(html).toContain('no-such-resource')
+    expect(html.match(/Clear filters/g)).toHaveLength(1)
+    expect(html).not.toContain('No events yet')
+    expect(html).not.toContain('Activity will appear')
+  })
+
+  it('offers clearing filters once in the swimlane', () => {
+    const html = renderToString(<TimelineSwimlanes events={EVENTS} search="no-such-resource" />)
+    expect(html.match(/No matching events/g)).toHaveLength(1)
+    expect(html).toContain('no-such-resource')
+    expect(html.match(/Clear filters/g)).toHaveLength(1)
+    expect(html).not.toContain('No activity found')
+    expect(html).not.toContain('No events yet')
   })
 })

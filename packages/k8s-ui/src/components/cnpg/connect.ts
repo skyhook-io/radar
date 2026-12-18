@@ -1,5 +1,6 @@
 import { cnpgHASourceText, type CNPGClusterHA } from './ha'
 import { getCNPGClusterIsReplica } from '../resources/resource-utils-cnpg'
+import { shellWord } from '../../utils/shell'
 
 /** The port CloudNativePG gives PostgreSQL and PgBouncer when a Service template sets none. */
 export const CNPG_DEFAULT_PORT = 5432
@@ -127,10 +128,6 @@ export function cnpgConnectionURI(ep: CNPGConnectEndpoint, info: CNPGConnectInfo
   return `postgresql://${user}:<password>@${ep.host}:${ep.port}/${db}`
 }
 
-function shellWord(v: string): string {
-  return /^[A-Za-z0-9_.@%+=:,/-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`
-}
-
 /** psql prompts for the password; nothing secret is put on the command line. */
 export function cnpgPsqlCommand(ep: CNPGConnectEndpoint, info: CNPGConnectInfo): string {
   return `psql -h ${ep.host} -p ${ep.port} -U ${shellWord(info.owner.value ?? '<user>')} -d ${shellWord(info.database.value ?? '<database>')}`
@@ -138,6 +135,11 @@ export function cnpgPsqlCommand(ep: CNPGConnectEndpoint, info: CNPGConnectInfo):
 
 export function cnpgPortForwardCommand(ep: CNPGConnectEndpoint, namespace: string, localPort = CNPG_DEFAULT_PORT, kubeconfigContext?: string): string {
   return `kubectl${kubeconfigContext ? ` --context ${shellWord(kubeconfigContext)}` : ''} -n ${shellWord(namespace)} port-forward ${shellWord(`service/${ep.name}`)} ${localPort}:${ep.port}`
+}
+
+/** Prints the application password from its Secret; run by the user, never by Radar. */
+export function cnpgPasswordCommand(secretName: string, namespace: string, kubeconfigContext?: string): string {
+  return `kubectl${kubeconfigContext ? ` --context ${shellWord(kubeconfigContext)}` : ''} -n ${shellWord(namespace)} get secret ${shellWord(secretName)} -o jsonpath='{.data.password}' | base64 -d`
 }
 
 export function cnpgEndpointAvailability(ep: CNPGConnectEndpoint, ha?: CNPGClusterHA, unreadReason?: string): { text: string; source?: string } {

@@ -1541,7 +1541,7 @@ test('contextual Argo health and diff preserve benefits and open Argo settings',
   await page.goto('/gitops/detail/applications/argocd/storefront')
   await expect(page.getByRole('note')).toContainText(previousHint)
   await expect(page.getByRole('note').getByRole('button', { name: 'connect Radar to your Argo CD server', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Resources', exact: true }).last().click()
+  await page.getByRole('tab', { name: 'Resources', exact: true }).click()
   await expect(page.getByText('for the full Git-rendered diff.')).toBeVisible()
   await expect(page.getByText(previousHint)).toHaveCount(1)
   await page.getByRole('button', { name: 'Connect Argo CD', exact: true }).click()

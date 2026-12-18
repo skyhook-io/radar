@@ -1,4 +1,7 @@
-import { createContext, useContext, useState, useCallback, useRef, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useMemo, useRef, ReactNode } from 'react'
+import { parseContextName } from '../utils/context-name'
+import { useConnection } from './ConnectionContext'
+import { switchInProgress } from '../api/contextSwitch'
 import type { SelectedResource } from '../types'
 
 export interface ParsedContextInfo {
@@ -20,6 +23,8 @@ export interface FailedSwitch {
 
 interface ContextSwitchState {
   isSwitching: boolean
+  dismissed: boolean
+  setDismissed: (value: boolean) => void
   failedSwitch: FailedSwitch | null
   setFailedSwitch: (failed: FailedSwitch | null) => void
   targetContext: ParsedContextInfo | null
@@ -37,6 +42,9 @@ interface ContextSwitchState {
 const ContextSwitchContext = createContext<ContextSwitchState | null>(null)
 
 export function ContextSwitchProvider({ children }: { children: ReactNode }) {
+  const { contextSwitch } = useConnection()
+  const tracking = switchInProgress(contextSwitch) ? contextSwitch : undefined
+  const [dismissedId, setDismissedId] = useState<string>()
   const [isSwitching, setIsSwitching] = useState(false)
   const [targetContext, setTargetContext] = useState<ParsedContextInfo | null>(null)
   const [progressMessage, setProgressMessage] = useState<string | null>(null)
@@ -69,8 +77,52 @@ export function ContextSwitchProvider({ children }: { children: ReactNode }) {
     return target && target.context === context ? target.resource : null
   }, [])
 
+  const hasTracking = !!tracking
+  const trackingId = tracking?.id
+  const trackingTarget = tracking?.target
+  const trackingProgress = tracking?.progress
+
+  const setDismissed = useCallback((value: boolean) => {
+    setDismissedId(value ? trackingId : undefined)
+  }, [trackingId])
+
+  const effectiveIsSwitching = isSwitching || hasTracking
+  const effectiveDismissed = hasTracking && dismissedId === trackingId
+  const effectiveTargetContext = useMemo(
+    () => (hasTracking ? parseContextName(trackingTarget ?? '') : targetContext),
+    [hasTracking, trackingTarget, targetContext],
+  )
+  const effectiveProgressMessage = trackingProgress || progressMessage
+
+  const value = useMemo<ContextSwitchState>(() => ({
+    isSwitching: effectiveIsSwitching,
+    dismissed: effectiveDismissed,
+    setDismissed,
+    failedSwitch,
+    setFailedSwitch,
+    targetContext: effectiveTargetContext,
+    progressMessage: effectiveProgressMessage,
+    startSwitch,
+    updateProgress,
+    endSwitch,
+    setOpenAfterSwitch,
+    takeOpenAfterSwitch,
+  }), [
+    effectiveIsSwitching,
+    effectiveDismissed,
+    setDismissed,
+    failedSwitch,
+    effectiveTargetContext,
+    effectiveProgressMessage,
+    startSwitch,
+    updateProgress,
+    endSwitch,
+    setOpenAfterSwitch,
+    takeOpenAfterSwitch,
+  ])
+
   return (
-    <ContextSwitchContext.Provider value={{ isSwitching, failedSwitch, setFailedSwitch, targetContext, progressMessage, startSwitch, updateProgress, endSwitch, setOpenAfterSwitch, takeOpenAfterSwitch }}>
+    <ContextSwitchContext.Provider value={value}>
       {children}
     </ContextSwitchContext.Provider>
   )

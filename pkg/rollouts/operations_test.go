@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/skyhook-io/radar/pkg/workloadrestart"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
@@ -166,6 +171,37 @@ func mainPatchBodies(t *testing.T, client *fake.FakeDynamicClient) []map[string]
 	return patchBodies(t, client, "")
 }
 
+func TestBuildAbortStatusMergePatch(t *testing.T) {
+	gotAbort, err := BuildAbortStatusMergePatch(true, "")
+	if err != nil || string(gotAbort) != `{"status":{"abort":true}}` {
+		t.Fatalf("unconditional abort = (%s, %v), want {\"status\":{\"abort\":true}}", gotAbort, err)
+	}
+	gotRetry, err := BuildAbortStatusMergePatch(false, "")
+	if err != nil || string(gotRetry) != `{"status":{"abort":false}}` {
+		t.Fatalf("unconditional retry = (%s, %v), want {\"status\":{\"abort\":false}}", gotRetry, err)
+	}
+
+	gotGuarded, err := BuildAbortStatusMergePatch(true, "42")
+	if err != nil {
+		t.Fatalf("preconditioned abort: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(gotGuarded, &parsed); err != nil {
+		t.Fatalf("unmarshal preconditioned patch: %v", err)
+	}
+	want := map[string]any{
+		"metadata": map[string]any{"resourceVersion": "42"},
+		"status":   map[string]any{AbortField: true},
+	}
+	if !reflect.DeepEqual(parsed, want) {
+		t.Fatalf("preconditioned patch = %#v, want %#v", parsed, want)
+	}
+
+	if body, err := BuildAbortStatusMergePatch(true, "  "); err == nil {
+		t.Fatalf("BuildAbortStatusMergePatch(true, %q) unexpectedly succeeded: %s", "  ", body)
+	}
+}
+
 func TestAbortPatchesStatusSubresource(t *testing.T) {
 	client := newFakeRollouts(rolloutForTest("prod", "web", nil))
 
@@ -177,13 +213,9 @@ func TestAbortPatchesStatusSubresource(t *testing.T) {
 		t.Errorf("Operation = %q, want abort", res.Operation)
 	}
 
-	body := statusPatchBody(t, client)
-	status, ok := body["status"].(map[string]any)
-	if !ok {
-		t.Fatalf("patch has no status object: %v", body)
-	}
-	if status["abort"] != true {
-		t.Errorf("status.abort = %v, want true", status["abort"])
+	patches := recordedPatches(t, client)
+	if len(patches) != 1 || patches[0].subresource != "status" || string(patches[0].raw) != `{"status":{"abort":true}}` {
+		t.Fatalf("Abort patches = %+v, want single unconditional status patch", patches)
 	}
 	// Abort must not touch spec — that's what makes it instant and reversible.
 	if len(mainPatchBodies(t, client)) != 0 {
@@ -199,9 +231,12 @@ func TestRetryClearsAbort(t *testing.T) {
 	if _, err := Retry(context.Background(), client, "prod", "web"); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
-	status := statusPatchBody(t, client)["status"].(map[string]any)
-	if status["abort"] != false {
-		t.Errorf("status.abort = %v, want false", status["abort"])
+	patches := recordedPatches(t, client)
+	if len(patches) != 1 || patches[0].subresource != "status" || string(patches[0].raw) != `{"status":{"abort":false}}` {
+		t.Fatalf("Retry patches = %+v, want single unconditional status patch", patches)
+	}
+	if len(mainPatchBodies(t, client)) != 0 {
+		t.Errorf("Retry issued a main-resource patch: %v", mainPatchBodies(t, client))
 	}
 }
 
@@ -482,6 +517,62 @@ func TestRestartUsesRestartAtNotTemplateAnnotation(t *testing.T) {
 	}
 	if _, touched := spec["template"]; touched {
 		t.Errorf("Restart patched spec.template, which would re-run every canary step: %v", spec)
+	}
+}
+
+func TestReviewedRolloutRestart(t *testing.T) {
+	at := time.Date(2026, 6, 10, 12, 0, 0, 987654321, time.UTC)
+	second := at.Format(time.RFC3339)
+	for _, tc := range []struct {
+		name        string
+		uid         string
+		terminating bool
+		stored      string
+		wantErr     error
+		wantChanged bool
+	}{
+		{name: "whole-second patch", uid: "rollout-uid", wantChanged: true},
+		{name: "later restart already covers request", uid: "rollout-uid", stored: "2026-06-10T12:00:02Z"},
+		{name: "earlier restart needs a new cutoff", uid: "rollout-uid", stored: "2026-06-10T11:59:59Z", wantChanged: true},
+		{name: "same second", uid: "rollout-uid", stored: second},
+		{name: "same controller second with fraction and offset", uid: "rollout-uid", stored: "2026-06-10T14:00:00.123+02:00"},
+		{name: "terminating even in same second", uid: "rollout-uid", stored: second, terminating: true, wantErr: ErrResourceTerminating},
+		{name: "replacement before terminating check", uid: "old-uid", terminating: true, wantErr: workloadrestart.ErrChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ro := rolloutForTest("prod", "web", nil)
+			ro.SetResourceVersion("12")
+			if tc.terminating {
+				ts := metav1.NewTime(at)
+				ro.SetDeletionTimestamp(&ts)
+			}
+			if tc.stored != "" {
+				ro.Object["spec"].(map[string]any)[RestartAtField] = tc.stored
+			}
+			client := newFakeRollouts(ro)
+			got, err := restartReviewed(t.Context(), client, "prod", "web", workloadrestart.Preconditions{UID: types.UID(tc.uid)}, at)
+			wantMarker := tc.stored
+			if tc.wantChanged {
+				wantMarker = second
+			}
+			if !errors.Is(err, tc.wantErr) || got.Changed != tc.wantChanged || (err == nil && got.RestartedAt != wantMarker) {
+				t.Fatalf("result = %+v, error = %v", got, err)
+			}
+			patches := mainPatchBodies(t, client)
+			if !tc.wantChanged {
+				if len(patches) != 0 {
+					t.Fatalf("unexpected patches: %v", patches)
+				}
+				return
+			}
+			want := map[string]any{
+				"metadata": map[string]any{"uid": "rollout-uid", "resourceVersion": "12"},
+				"spec":     map[string]any{RestartAtField: second},
+			}
+			if len(patches) != 1 || !reflect.DeepEqual(patches[0], want) {
+				t.Errorf("patches = %v, want %v", patches, want)
+			}
+		})
 	}
 }
 
@@ -1408,5 +1499,42 @@ func TestPromoteFullJudgesTheReappliedFlagFromItsOwnWrite(t *testing.T) {
 	}
 	if bodies := statusPatchBodies(t, client); len(bodies) != 2 {
 		t.Errorf("want the initial patch and one re-apply, got %d: %v", len(bodies), bodies)
+	}
+}
+
+func TestOperationsLookupOrderAndDispatch(t *testing.T) {
+	wantOrder := []string{"abort", "retry", "promote", "promote-full", "skip-step"}
+
+	ops := Operations()
+	gotOrder := make([]string, len(ops))
+	for i, op := range ops {
+		gotOrder[i] = op.Verb
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("Operations() = %v, want %v", gotOrder, wantOrder)
+	}
+	ops[0].Verb = "mutated"
+	if Operations()[0].Verb != "abort" {
+		t.Fatal("Operations() returned backing slice instead of a copy")
+	}
+
+	for _, excluded := range []string{"", "rollback", "restart", "scale", "undo", "ABORT", " abort ", "promote_full"} {
+		if op, ok := LookupOperation(excluded); ok {
+			t.Errorf("LookupOperation(%q) = %+v, want false", excluded, op)
+		}
+	}
+
+	for _, verb := range wantOrder {
+		op, ok := LookupOperation(verb)
+		if !ok || op.Verb != verb || op.Run == nil {
+			t.Fatalf("LookupOperation(%q) = (%+v, %v), want valid operation", verb, op, ok)
+		}
+		ro := rolloutForTest("prod", "web", func(o map[string]any) {
+			o["status"] = map[string]any{"currentPodHash": "stable-hash", "stableRS": "stable-hash"}
+		})
+		res, err := op.Run(context.Background(), newFakeRollouts(ro), "prod", "web")
+		if err != nil || res.Operation != verb {
+			t.Fatalf("op.Run(%q) = (%q, %v), want (%q, nil)", verb, res.Operation, err, verb)
+		}
 	}
 }

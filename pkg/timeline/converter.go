@@ -176,6 +176,21 @@ func ownerFromReference(ref metav1.OwnerReference) *OwnerInfo {
 	return &OwnerInfo{Kind: ref.Kind, Name: ref.Name, APIVersion: ref.APIVersion, UID: string(ref.UID)}
 }
 
+var interestingLabels = [...]string{
+	"app.kubernetes.io/name",
+	"app.kubernetes.io/instance",
+	"app.kubernetes.io/part-of",
+	"app.kubernetes.io/component",
+	"app",
+	"name",
+	"component",
+	"argocd.argoproj.io/instance",
+	"helm.toolkit.fluxcd.io/name",
+	"karpenter.sh/nodepool",
+	"karpenter.sh/nodeclaim",
+	"karpenter.sh/capacity-type",
+}
+
 // ExtractLabels extracts labels useful for grouping from an object
 func ExtractLabels(obj any) map[string]string {
 	meta, ok := obj.(metav1.Object)
@@ -191,34 +206,22 @@ func ExtractLabels(obj any) map[string]string {
 	// nothing to match against on a deleted member's events. Native Helm
 	// identity is an annotation (meta.helm.sh/release-name), which events
 	// deliberately never carry.
-	relevant := make(map[string]string)
-	interestingLabels := []string{
-		"app.kubernetes.io/name",
-		"app.kubernetes.io/instance",
-		"app.kubernetes.io/part-of",
-		"app.kubernetes.io/component",
-		"app",
-		"name",
-		"component",
-		"argocd.argoproj.io/instance",
-		"helm.toolkit.fluxcd.io/name",
-		"karpenter.sh/nodepool",
-		"karpenter.sh/nodeclaim",
-		"karpenter.sh/capacity-type",
-	}
-
+	var relevant map[string]string
 	for _, key := range interestingLabels {
 		if v, ok := allLabels[key]; ok && v != "" {
+			if relevant == nil {
+				relevant = make(map[string]string, 4)
+			}
 			relevant[key] = v
 		}
 	}
 	if cluster := cnpgOwningCluster(obj, allLabels); cluster != "" {
+		if relevant == nil {
+			relevant = make(map[string]string, 1)
+		}
 		relevant[CNPGClusterLabel] = cluster
 	}
 
-	if len(relevant) == 0 {
-		return nil
-	}
 	return relevant
 }
 

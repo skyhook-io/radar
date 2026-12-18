@@ -78,11 +78,12 @@ export function formatCPUString(cpuString: string): string {
  */
 export function formatMemoryBytes(bytes: number): string {
   if (bytes < 0) return `-${formatMemoryBytes(-bytes)}`
-  if (bytes >= 1024 * 1024 * 1024) {
+  // Switch units where the smaller one would round to 1024, not at the exact power.
+  if (bytes >= 1024 * 1024 * 1023.5) {
     const gib = bytes / (1024 * 1024 * 1024)
     return gib >= 10 ? `${gib.toFixed(1)} GiB` : `${gib.toFixed(2)} GiB`
   }
-  if (bytes >= 1024 * 1024) {
+  if (bytes >= 1024 * 1023.5) {
     return `${Math.round(bytes / (1024 * 1024))} MiB`
   }
   if (bytes >= 1024) {
@@ -220,11 +221,11 @@ export function formatCPUMillicores(millicores: number): string {
 // Time Formatting
 // =============================================================================
 
-export function formatCompactAge(value?: string): string {
+export function formatCompactAge(value?: string, now = Date.now()): string {
   if (!value) return ''
   const time = Date.parse(value)
   if (!Number.isFinite(time)) return ''
-  const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000))
+  const seconds = Math.max(0, Math.floor((now - time) / 1000))
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes}m`
@@ -346,4 +347,18 @@ export function midTruncate(s: string, max = 24): string {
   const tail = Math.min(10, Math.floor(max / 2) - 1)
   const head = max - tail - 1
   return `${s.slice(0, head)}…${s.slice(-tail)}`
+}
+
+/**
+ * A camelCase or PascalCase name as words, keeping acronym runs whole:
+ * podIPs → "pod IPs", hostIP → "host IP", CSIDriver → "CSI Driver",
+ * containerID → "container ID". Keep plural acronym suffixes and versions
+ * together (APIs, IPv6). A one-letter "s" suffix can also be part of a short
+ * word like "Is", so TLSIsEnabled reads "TLSIs Enabled".
+ */
+export function splitCamelCase(name: string): string {
+  return name
+    .replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}(?!s(?!\p{Ll})|v\d)\p{Ll})/gu, '$1 $2')
+    .trim()
 }

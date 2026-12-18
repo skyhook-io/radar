@@ -108,8 +108,8 @@ describe('curated column ownership', () => {
   // Brace-counting, not parsing: assert the extraction actually saw the whole
   // table, or a silently-missed key would let the guard above pass vacuously.
   it('extracted every curated key', () => {
-    expect(CURATED.length).toBe(246)
-    expect(OWNED.size).toBe(207)
+    expect(CURATED.length).toBe(276)
+    expect(OWNED.size).toBe(236)
     expect(CURATED).toContain('pods')
     expect(CURATED).toContain('crossplanemanagedresources')
     expect([...OWNED]).toContain('awsmanagedcontrolplanes')
@@ -127,7 +127,7 @@ describe('curated sets are reachable', () => {
 
   // Keys named after a vendor are Radar's own invention rather than a real API
   // plural, so something has to route to them explicitly.
-  const VENDOR_PREFIXES = /^(cnpg|capi|knative|calico|velero|kyverno|nvidia|crossplane|istio)/
+  const VENDOR_PREFIXES = /^(cnpg|capi|knative|calico|velero|kyverno|nvidia|crossplane|istio|kagent)/
 
   // Reached by predicate rather than by the qualified map.
   const PREDICATE_REACHED = new Set(['crossplanemanagedresources'])
@@ -154,6 +154,10 @@ describe('curated sets are reachable', () => {
     expect(hasCuratedColumns('services', 'serving.knative.dev')).toBe(true)
     // ...and that an unrelated vendor still gets nothing.
     expect(hasCuratedColumns('policies', 'someone-else.io')).toBe(false)
+    // Longhorn's printer columns (State, Robustness, Scheduled, Size, Node) already
+    // say what a curated set would; neither its Volume nor its Node takes the core set.
+    expect(hasCuratedColumns('volumes', 'longhorn.io')).toBe(false)
+    expect(hasCuratedColumns('nodes', 'longhorn.io')).toBe(false)
   })
 })
 
@@ -166,7 +170,7 @@ describe('every declaration resolves', () => {
     .map(m => [m[1], m[2].split(',').map(g => g.trim().replace(/'/g, ''))] as const)
 
   it('covers the whole ownership table', () => {
-    expect(DECLARED.length).toBe(207)
+    expect(DECLARED.length).toBe(236)
   })
 
   it.each(DECLARED)('%s is curated under each group it claims', (key, groups) => {
@@ -187,6 +191,7 @@ describe('foreign CRDs do not inherit curated columns', () => {
     ['providers', 'notification.toolkit.fluxcd.io', 'pkg.crossplane.io'],
     ['services', 'example.com', ''],
     ['backups', 'third-party.io', 'velero.io'],
+    ['sandboxtemplates', 'extensions.agents.x-k8s.io', 'api.kagent.dev'],
     ['clusters', 'kubeblocks.io', ''],
     ['certificates', 'unrelated.io', 'cert-manager.io'],
   ])('%s.%s is not treated as curated', (plural, foreignGroup) => {

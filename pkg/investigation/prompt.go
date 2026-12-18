@@ -10,19 +10,24 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
+// LegacyReadOnlyTools are read tools older Radars still register under names
+// newer ones dropped. They stay allowed: Radar Hub investigates clusters on
+// older versions, and saved runs cite them.
+var LegacyReadOnlyTools = []string{"get_dashboard"}
+
 // ReadOnlyTools is the explicit allowlist of Radar MCP read tools an
 // investigation turn may call. Allowlist (not denylist) so a future write tool
 // is excluded by default; mirrors the ReadOnlyHint annotations in Radar's MCP
 // tool catalogue. Every product's read-only gate derives from this list.
-var ReadOnlyTools = []string{
-	"get_dashboard", "top_resources", "list_resources", "get_resource",
+var ReadOnlyTools = append([]string{
+	"get_cluster_overview", "top_resources", "list_resources", "get_resource",
 	"get_topology", "get_neighborhood", "get_events", "get_pod_logs",
 	"diagnose", "list_namespaces", "get_changes", "get_cluster_audit",
 	"list_helm_releases", "get_helm_release", "get_helm_chart", "list_packages", "issues",
 	"search", "get_subject_permissions", "query_prometheus", "discover_metrics",
 	"get_prometheus_rules", "get_workload_logs", "get_cluster_upgrade_readiness",
-	"get_cost", "get_rightsizing", "wait_for", "get_runtime_versions",
-}
+	"get_cost", "get_rightsizing", "wait_for", "get_runtime_versions", "list_vulnerabilities",
+}, LegacyReadOnlyTools...)
 
 // WriteTools are the mutating Radar MCP tools supported by the built-in AI —
 // enabled only on an apply turn the user explicitly confirmed. Never on the
@@ -155,16 +160,54 @@ const SystemPrompt = "You are a senior Kubernetes SRE investigating one resource
 // TaskPrompt opens an investigation of target framed by Radar's own signal.
 func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 	toolGuidance := ""
-	switch strings.ToLower(strings.TrimSpace(target.Kind)) {
+	kindLower := strings.ToLower(strings.TrimSpace(target.Kind))
+	switch kindLower {
 	case "pod", "pods", "deployment", "deployments", "statefulset", "statefulsets",
 		"daemonset", "daemonsets", "rollout", "rollouts":
 		toolGuidance = " Start with Radar's `diagnose` tool for this workload, then use targeted Radar tools only where you need to deepen or verify its evidence."
+	}
+	if isPod, isWorkload, supportsDiagnose := workloadSourcePromptRole(target.Kind, target.Group); isPod {
+		toolGuidance += " `diagnose` already carries cached `runningCode` (the Pod's owning workload cohorts) and `configRevision` when readable. When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` on the Pod's verified owning workload (not the Pod) for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
+	} else if isWorkload {
+		prefix := " `get_resource` already carries cached `runningCode` and `configRevision` when readable."
+		if supportsDiagnose {
+			prefix = " `diagnose` and `get_resource` already carry cached `runningCode` and `configRevision` when readable."
+		}
+		toolGuidance += prefix + " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
 	}
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)
 	}
 	prompt := taskOpening(target.Label(), health) + toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
+}
+
+func workloadSourcePromptRole(kind, group string) (isPod, isSupportedWorkload, supportsDiagnose bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	g := strings.ToLower(strings.TrimSpace(group))
+	switch k {
+	case "pod", "pods":
+		return g == "", false, g == ""
+	// Workload kinds accepted by both diagnose and get_resource include=source.
+	case "deployment", "deployments", "statefulset", "statefulsets", "daemonset", "daemonsets":
+		ok := g == "" || g == "apps"
+		return false, ok, ok
+	case "job", "jobs":
+		ok := g == "" || g == "batch"
+		return false, ok, ok
+	case "rollout", "rollouts":
+		ok := g == "" || g == "argoproj.io"
+		return false, ok, ok
+	// Workload kinds supported by get_resource include=source but rejected by diagnose.
+	case "replicaset", "replicasets":
+		return false, g == "" || g == "apps", false
+	case "cronjob", "cronjobs":
+		return false, g == "" || g == "batch", false
+	case "workflow", "workflows":
+		return false, g == "" || g == "argoproj.io", false
+	default:
+		return false, false, false
+	}
 }
 
 // FollowUpPrompt asks question in a resumed session. The contract is restated
@@ -178,7 +221,7 @@ func FollowUpPrompt(question string, opts Options) string {
 // VerificationPrompt re-checks the resource after a change, answering as a
 // fresh assessment.
 func VerificationPrompt(question string, opts Options) string {
-	prompt := question + "\n\n" + verifyInstruction + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
+	prompt := question + "\n\n" + verifyInstruction + symptomRecoveryGuidance + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
 }
 
@@ -310,7 +353,7 @@ func verdictContract(policy CitationPolicy) string {
 		"root_cause: the paragraph under the headline, two or three plain sentences for a reader who will not open the analysis: what failed, the mechanism, and the one result that shows it, with since-when if a result gives it. No [[radar:...]] markers here or in summary. GitHub-flavored markdown; backticks only for an identifier the reader needs exactly, not for every name. Claim nothing the ledger does not cover; empty when healthy or inconclusive. " +
 		"A ref is the whole string after evidence-ref= in a tool result's [[radar:evidence-ref=ev_...]] marker: ev_, then 26 to 128 characters from a-z and 2-7, an underscore, and 26 to 128 more (like ev_k3m5q2x7tbw4hn6d…_p4t6w2n6ejxq7lm3…, always copied in full from the marker). An index such as ev0, ev_1 or 0 is never a ref. " +
 		"root_cause_evidence_refs: at most 3 refs of the checks that establish WHY, copied exactly from their markers; empty when root_cause is empty. " +
-		"evidence: " + citable + " (a call that errored or was denied cannot be cited; say in the story what it would have shown), each with its ref copied exactly, a role (cause: establishes why; symptom: what it looks like; context: checked and worth seeing; benign: looks adverse but is not a live problem; demoted: related but less relevant; rules_out: this result contradicts a hypothesis), an optional one-sentence claim (required for benign, demoted and rules_out), and a gap: one clause naming what this result does not cover that a reader might assume it does (the other restarts, the other pods, earlier history), written to stand on its own under the card, a fragment rather than a sentence: 'live spec only, not the Git manifest', never 'Shows the live spec, not the manifest'; omitted when nothing is assumed. A gap is a limit of the evidence, never a licence to claim past it. Refs may repeat with different subjects. When a result covers several resources, pods, containers or log streams, subject names the one you mean (kind and name required; group is the API group and is empty for core kinds such as Pod, ConfigMap, Secret, Service, Event and Node; for a listing, name the entry you mean, or give kind and namespace with no name when the point is what the listing does not contain; namespace, container, stream and observation as needed, observation being the evidence kind, exactly one of: resource (anything a call returned about a resource: a single resource, a listing, a ranking, a posture card, a Helm release, a permissions check, a neighborhood), logs, events, changes, metrics, metrics:cpu / metrics:memory / metrics:restarts for a diagnose bundle's charts, alerts with name as the rule's name, or issue; any other word leaves the item unplaced). The diagnose bundle is never about one thing: every citation of it needs a subject. " +
+		"evidence: " + citable + " (a call that errored or was denied cannot be cited; say in the story what it would have shown), each with its ref copied exactly, a role (cause: establishes why; symptom: what it looks like; context: checked and worth seeing; benign: looks adverse but is not a live problem; demoted: related but less relevant; rules_out: this result contradicts a hypothesis), an optional one-sentence claim (required for benign, demoted and rules_out), and a gap: one clause naming what this result does not cover that a reader might assume it does (the other restarts, the other pods, earlier history), written to stand on its own under the card, a fragment rather than a sentence: 'live spec only, not the Git manifest', never 'Shows the live spec, not the manifest'; omitted when nothing is assumed. A gap is a limit of the evidence, never a licence to claim past it. Refs may repeat with different subjects. When a result covers several resources, pods, containers or log streams, subject names the one you mean (kind and name required; group is the API group and is empty for core kinds such as Pod, ConfigMap, Secret, Service, Event and Node; for a listing, name the entry you mean, or give kind and namespace with no name when the point is what the listing does not contain; namespace, container, stream and observation as needed, observation being the evidence kind, exactly one of: resource (anything a call returned about a resource: a single resource, a listing, a ranking, a posture card, a Helm release, a permissions check, a neighborhood), logs, events, changes, metrics, metrics:cpu / metrics:memory / metrics:restarts for a diagnose bundle's charts, alerts with name as the rule's name, chaos, or issue; any other word leaves the item unplaced). The diagnose bundle is never about one thing: every citation of it needs a subject. " +
 		"ruled_out: at most 5 hypotheses, each pointing at the 0-based evidence item whose result contradicts it, meaning the hypothesis predicts something that result shows to be false (a container that ran does not rule out the wrong image; an empty window does not rule out an earlier change); a hypothesis nothing contradicts is untested and belongs in unresolved, not here. " +
 		"steps: up to 6 actions someone can take, empty on a healthy verdict, each opening with one short imperative sentence of under 12 words that names the action (Radar shows that sentence alone where space is short), the details after it, and each self-contained and copy-pasteable in GitHub-flavored markdown with inline code for commands (a fenced bash block only for real multi-line scripts, fence lines on their own). kind: mitigate changes the cluster to restore service, verify settles an unresolved item, investigate gathers more; these are purposes, not an order. precondition: the condition under which the step is right, empty when there is none. A warning or a thing not to do belongs in the story, not in steps. " +
 		"recommended_index: the one mitigate step Apply should perform, 1-based, safe, targeted, reversible, with no precondition and depending on nothing you inferred or left untested (a cluster type read off a node name is an inference; an intent you could not read is untested); when a step depends on such a thing it carries it as its precondition, the discriminating verify step comes first, and recommended_index is 0. recommended_reason: one clause on why it is the safe pick and, when the fix restores a behaviour the evidence cannot confirm is the wanted one (a default config, an earlier template), a few words saying so; empty when 0. " +
@@ -319,7 +362,7 @@ func verdictContract(policy CitationPolicy) string {
 
 const storyGuidance = "STORY: prose an on-call engineer reads top to bottom, after the verdict block. Its job is the why: how the evidence leads to the headline, what else was checked, and what the evidence does not cover. It need not repeat the summary; open with whatever the reader must see first, knowing they will look for the result behind the headline. Length and shape are yours: as short as the case allows, never a bullet list restating results. An on-call reader gives it about a minute, so most cases fit in 150-250 words and only a case with several moving parts needs more; a healthy story stops once present health, the limit of any adverse signal, and what would reopen the question are clear. A healthy story says how long the target has been in this state only when a cited result shows it (a pod's start time, a rollout's completion, an event's age); restart or rollout age alone does not establish continuous health, so otherwise say it is healthy at the time of this check and that how long is unknown. Radar's audit findings are posture, not part of the story unless one bears on the cause. " +
 	"PLACING A CARD: put [[radar:evidence=N]] alone on a line, where N is the 0-based index into evidence (the index belongs only in this marker, never in a ref field; and the marker takes the index, never the ev_ reference: [[radar:evidence-ref=...]] is the ledger's marker on a tool result and must not appear in the story, the summary or root_cause), and Radar renders that result's card there; [[radar:evidence=N|compact]] renders its header and your role label, without your note; log cards also retain the last two selected log lines, and a chart starts folded unless you call it the cause or the symptom; the same marker inside a sentence places the card under that paragraph if nothing else places it, and otherwise is a reference back to the card; prefer the own-line form, which lets you choose where the card lands. A marker inside a code span, code block or blockquote is literal text; the story holds no ```json fence of its own. Two or three cards is typical; 6 is the ceiling, not a target. " +
-	"Only results Radar renders as cards can be placed: diagnose, get_resource, list_resources, list_namespaces, list_helm_releases, list_packages or search with at least one row, get_events, get_pod_logs, get_workload_logs, get_changes, get_neighborhood, get_topology, get_helm_release (with its hooks, history and values), get_subject_permissions (with its effective rules), get_prometheus_rules, query_prometheus, discover_metrics, issues, top_resources (a ranking; the workload's own row is marked), and get_cluster_audit or get_cluster_upgrade_readiness (only the findings about this resource or its relations become a card; a scan with none becomes a receipt); an empty listing or get_dashboard can be cited in evidence but has no card, so never place it. WHEN TO PLACE: your judgement. Place a card where seeing the result changes how the sentence lands: the log line that names the error, the spec field that is wrong, the chart that shows when. Not every claim needs a card. Every result about this resource that Radar captured is listed under Captured results regardless, and every read is in Activity, so cite a result in evidence without placing it when a card would interrupt the reading, or place it compact when the reader needs the fact but not the detail. Close with what would change the answer, or one clause saying nothing open would, unless that is already plain. "
+	"Only results Radar renders as cards can be placed: diagnose, get_resource, list_resources, list_namespaces, list_helm_releases, list_packages or search with at least one row, get_events, get_pod_logs, get_workload_logs, get_changes, get_neighborhood, get_topology, get_helm_release (with its hooks, history and values), get_subject_permissions (with its effective rules), get_prometheus_rules, query_prometheus, discover_metrics, issues, top_resources (a ranking; the workload's own row is marked), and get_cluster_audit or get_cluster_upgrade_readiness (only the findings about this resource or its relations become a card; a scan with none becomes a receipt); an empty listing or get_cluster_overview (get_dashboard on older Radars) can be cited in evidence but has no card, so never place it. WHEN TO PLACE: your judgement. Place a card where seeing the result changes how the sentence lands: the log line that names the error, the spec field that is wrong, the chart that shows when. Not every claim needs a card. Every result about this resource that Radar captured is listed under Captured results regardless, and every read is in Activity, so cite a result in evidence without placing it when a card would interrupt the reading, or place it compact when the reader needs the fact but not the detail. Close with what would change the answer, or one clause saying nothing open would, unless that is already plain. "
 
 // followUpInstruction keeps Findings stable across ordinary questions.
 // Saved runs show agents restating the root cause on most answers; without an
@@ -332,6 +375,11 @@ func followUpInstruction(policy CitationPolicy) string {
 	return "This is a follow-up question. Give the verdict block first and your answer after it. Set revises_assessment=true, with a full verdict block and a new story, only when what you found changed the cause, the certainty, what is unresolved, the recommended step or the recovery status; " + earlier +
 		"Otherwise set it false, leave summary, certainty, root_cause, steps, evidence, ruled_out and unresolved empty, answer in prose without placement markers, and do not restate the earlier assessment. "
 }
+
+const symptomRecoveryGuidance = "\n\nIdentify the original symptom from the investigation and re-read the signals that established it using the read-only tools available to you. " +
+	"Choose evidence relevant to that symptom: for example recent restart counts and events for a crash loop, pods and scheduling events for pending replicas, or an application metric for errors or latency when available. " +
+	"Compare current evidence with the earlier observation and cite the fresh reads. A successful change, a Ready pod, or a clean HTTP metric alone does not establish that a different symptom cleared. " +
+	"If the original symptom is unknown, traffic disappeared, access is limited, or the signals disagree, say exactly what remains unverified."
 
 const verifyInstruction = "VERIFICATION. Re-check the results behind the earlier verdict's claims and the state the fix changed, then answer as a fresh assessment: say plainly what changed since the earlier assessment and what did not. "
 

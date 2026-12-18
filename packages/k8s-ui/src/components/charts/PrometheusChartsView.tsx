@@ -4,9 +4,15 @@ import { BarChart3, Wifi, WifiOff, Loader2 } from "lucide-react";
 import { Collapse, CollapseChevron, useDisclosure } from "../ui/Collapse";
 import { AreaChart } from "./AreaChart";
 import { PaneLoader } from "../ui/PaneLoader";
+import { ClusterScopeNote } from "../ui/ClusterScopeNote";
+import {
+  isClusterScopeWithheld,
+  type ClusterScope,
+} from "../../types/cluster-scope";
 import { MetricsSummary } from "./MetricsSummary";
 import { SeriesLegend } from "./SeriesLegend";
-import type { TimeSeries, ReferenceLine } from "./types";
+import { SEVERITY_BORDER, SEVERITY_TEXT } from "../../utils/badge-colors";
+import type { TimeSeries, ReferenceLine, ChartAnnotation } from "./types";
 
 // Pure presentational Prometheus charts view, shared between radar's WorkloadView
 // and Radar Hub's Application metrics tab. It owns NO data fetching — the host
@@ -116,6 +122,7 @@ const SUPPORTED_KINDS = new Set([
 ]);
 
 export interface PrometheusResourceMetricsResult {
+  source?: "gke";
   unit: string;
   result?: { series?: TimeSeries[] };
   query?: string;
@@ -127,7 +134,15 @@ export interface PrometheusResourceMetricsResult {
    */
   pods?: number;
   podsTotal?: number;
+  /** How the query was kept to this cluster; older Radar omits it. */
+  clusterScope?: ClusterScope | null;
+  /** The store answered only partly: drawn, but samples may be missing. */
+  partial?: boolean;
 }
+
+/** The muted line under a chart drawn from a partial answer. */
+export const PARTIAL_DATA_NOTE =
+  "Partial data: the metrics store answered only in part, so some samples may be missing.";
 
 /**
  * One line under a workload chart saying which pods it covers. Membership is
@@ -156,6 +171,7 @@ export interface PrometheusChartsViewProps {
   // Connection status (host-provided)
   statusLoading: boolean;
   isConnected: boolean;
+  gkeOnly?: boolean;
   statusError?: string;
   onConnect: () => void;
   connecting: boolean;
@@ -171,6 +187,7 @@ export interface PrometheusChartsViewProps {
   metricsLoading: boolean;
   metricsError?: Error | null;
   referenceLines?: ReferenceLine[];
+  annotations?: ChartAnnotation[];
 }
 
 export function PrometheusChartsView({
@@ -178,6 +195,7 @@ export function PrometheusChartsView({
   showEmptyState = false,
   statusLoading,
   isConnected,
+  gkeOnly = false,
   statusError,
   onConnect,
   connecting,
@@ -190,14 +208,16 @@ export function PrometheusChartsView({
   metricsLoading,
   metricsError,
   referenceLines,
+  annotations,
 }: PrometheusChartsViewProps) {
   const categories =
-    kind === "Node" ? NODE_METRIC_CATEGORIES : WORKLOAD_METRIC_CATEGORIES;
+    kind === "Node" ? NODE_METRIC_CATEGORIES : gkeOnly ? WORKLOAD_METRIC_CATEGORIES.filter((item) => item.key !== "filesystem") : WORKLOAD_METRIC_CATEGORIES;
   const isSupported = SUPPORTED_KINDS.has(kind);
   const activeCategoryDef =
     categories.find((c) => c.key === category) || categories[0];
   const series = metrics?.result?.series ?? [];
   const coverageNote = metrics ? describePodCoverage(metrics) : undefined;
+  const withheld = isClusterScopeWithheld(metrics?.clusterScope);
 
   if (!isSupported) return null;
 
@@ -210,7 +230,14 @@ export function PrometheusChartsView({
 
   if (!showEmptyState) {
     if (!isConnected) return null;
-    if (!metricsLoading && !metricsError && !series.length) return null;
+    if (
+      !metricsLoading &&
+      !metricsError &&
+      !series.length &&
+      !withheld &&
+      !metrics?.partial
+    )
+      return null;
   }
 
   if (!isConnected && discovering) {
@@ -252,8 +279,11 @@ export function PrometheusChartsView({
     );
   }
 
+  const hasChart = !metricsError && !withheld && series.length > 0;
+  const needsChartSpace = metricsLoading || hasChart;
+
   return (
-    <div className="flex h-full flex-col">
+    <div className={clsx("flex flex-col", needsChartSpace && "h-full")}>
       {/* Toolbar */}
       <div className="flex shrink-0 items-center justify-between border-b border-theme-border bg-theme-surface/50 px-4 py-2.5">
         <div className="flex items-center gap-1">
@@ -262,6 +292,7 @@ export function PrometheusChartsView({
             <button
               key={cat.key}
               type="button"
+              aria-pressed={category === cat.key}
               onClick={() => onCategoryChange(cat.key)}
               className={clsx(
                 "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -275,6 +306,7 @@ export function PrometheusChartsView({
           ))}
         </div>
         <select
+          aria-label="Metrics time range"
           value={range}
           onChange={(e) => onRangeChange(e.target.value as PrometheusTimeRange)}
           className="rounded-md border border-theme-border bg-theme-elevated px-2 py-1 text-xs text-theme-text-secondary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
@@ -288,13 +320,22 @@ export function PrometheusChartsView({
       </div>
 
       {/* Chart area */}
-      <div className="min-h-[280px] flex-1 p-4">
+      <div className={clsx("p-4", needsChartSpace && "min-h-[280px] flex-1")}>
         {metricsLoading ? (
           <PaneLoader label="Loading metrics…" className="min-h-[240px]" />
         ) : metricsError ? (
-          <div className="flex h-full items-center justify-center text-sm text-red-400">
+          <div
+            role="alert"
+            className={clsx(
+              "rounded-lg border bg-theme-surface/40 px-3.5 py-3 text-xs",
+              SEVERITY_BORDER.error,
+              SEVERITY_TEXT.error,
+            )}
+          >
             Failed to load metrics: {(metricsError as Error).message}
           </div>
+        ) : withheld ? (
+          <ClusterScopeNote scope={metrics?.clusterScope} />
         ) : series.length ? (
           <div className="flex h-full flex-col gap-4">
             <MetricsSummary
@@ -309,6 +350,7 @@ export function PrometheusChartsView({
                 fillColor={activeCategoryDef.fillColor}
                 unit={metrics!.unit}
                 referenceLines={referenceLines}
+                annotations={annotations}
               />
             </div>
             {series.length > 1 && (
@@ -317,33 +359,109 @@ export function PrometheusChartsView({
                 color={activeCategoryDef.chartColor}
               />
             )}
+            {metrics?.source === "gke" && (category === "memory" || category === "filesystem") &&
+              <p className="text-xs text-theme-text-tertiary">{category === "memory" ? "Non-evictable memory" : "Ephemeral storage used"} · GKE system metrics</p>}
             {coverageNote && (
               <p className="text-xs text-theme-text-tertiary">{coverageNote}</p>
             )}
+            {metrics?.partial && (
+              <p className="text-xs text-theme-text-tertiary">
+                {PARTIAL_DATA_NOTE}
+              </p>
+            )}
           </div>
         ) : (
-          <div className="flex h-full flex-col items-center justify-center text-theme-text-tertiary">
-            <BarChart3 className="mb-2 h-8 w-8 opacity-40" />
-            <p className="text-sm">No data for this time range</p>
-            <p className="mt-1 text-xs text-theme-text-quaternary">
-              Try a different time range or check that metrics are being
-              collected
-            </p>
-            {/* An empty chart is where the pod set matters most: it separates
-                "these pods reported nothing" from "we charted the wrong pods". */}
-            {coverageNote && (
-              <p className="mt-2 max-w-lg text-center text-xs text-theme-text-tertiary">
-                {coverageNote}
-              </p>
-            )}
-            {metrics?.hint && (
-              <p className="mt-3 w-full max-w-lg rounded border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-400">
-                {metrics.hint}
-              </p>
-            )}
-            {metrics?.query && <QueryDiagnostics query={metrics.query} />}
-          </div>
+          <EmptyMetricsState
+            kind={kind}
+            range={range}
+            metrics={metrics}
+            coverageNote={coverageNote}
+          />
         )}
+      </div>
+    </div>
+  );
+}
+
+function EmptyMetricsState({
+  kind,
+  range,
+  metrics,
+  coverageNote,
+}: {
+  kind: string;
+  range: PrometheusTimeRange;
+  metrics?: PrometheusResourceMetricsResult;
+  coverageNote?: string;
+}) {
+  const isPartial = metrics?.partial === true;
+  const noPods = !isPartial && metrics?.pods === 0;
+  const isMaxRange = range === "7d" || range === "14d";
+  const hint = noPods ? undefined : metrics?.hint;
+
+  // A partial answer with no samples is not "no data": the missing part of the
+  // store may hold all of it. Zero current pods is a known workload fact, not
+  // a scrape failure or time-range issue.
+  const headline = isPartial
+    ? "No samples in a partial answer"
+    : noPods
+      ? "No current pods to chart"
+      : "No data for this time range";
+
+  let detail: string | undefined;
+  if (isPartial) {
+    detail = PARTIAL_DATA_NOTE;
+  } else if (noPods) {
+    detail =
+      "Charts here match currently running pods; replaced or scaled-down pods are not included.";
+  } else if (!hint) {
+    if (kind === "Node") {
+      detail = isMaxRange
+        ? "Check that node metrics are being collected for this cluster."
+        : "Try a wider time range or check that node metrics are being collected.";
+    } else if (metrics?.source === "gke") {
+      detail = isMaxRange
+        ? "GKE system metrics returned no samples — newly started or restarting pods need a few minutes to report."
+        : "Try a wider time range — newly started or restarting pods also need a few minutes to report in GKE system metrics.";
+    } else {
+      detail = isMaxRange
+        ? "Pods may be newly started or restarting between scrapes, or metrics may not be collected for this workload."
+        : "Try a wider time range — pods may also be newly started or restarting between scrapes, or metrics may not be collected.";
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-theme-border bg-theme-surface/40 px-3.5 py-3">
+      <div className="flex items-start gap-2.5">
+        <BarChart3
+          className="mt-0.5 h-4 w-4 shrink-0 text-theme-text-tertiary"
+          aria-hidden
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-sm font-medium text-theme-text-primary">
+            {headline}
+          </p>
+          {detail && (
+            <p className="text-xs text-theme-text-secondary">{detail}</p>
+          )}
+          {/* An empty chart is where the pod set matters most: it separates
+              "these pods reported nothing" from "we charted the wrong pods". */}
+          {!noPods && coverageNote && (
+            <p className="text-xs text-theme-text-tertiary">{coverageNote}</p>
+          )}
+          {hint && (
+            <p
+              className={clsx(
+                "mt-2 rounded border bg-amber-500/10 px-2.5 py-1.5 text-xs",
+                SEVERITY_BORDER.warning,
+                SEVERITY_TEXT.warning,
+              )}
+            >
+              {hint}
+            </p>
+          )}
+          {metrics?.query && <QueryDiagnostics query={metrics.query} />}
+        </div>
       </div>
     </div>
   );
@@ -356,18 +474,18 @@ function QueryDiagnostics({ query }: { query: string }) {
   const [open, setOpen] = useState(false);
   const { panelId, buttonProps } = useDisclosure(open);
   return (
-    <div className="mt-3 w-full max-w-lg text-left">
+    <div className="pt-1">
       <button
         {...buttonProps}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1 text-xs text-theme-text-quaternary hover:text-theme-text-tertiary"
+        className="flex items-center gap-1 text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
       >
         <CollapseChevron open={open} className="h-3 w-3" />
-        Diagnostics: show PromQL query
+        Show PromQL query
       </button>
       <Collapse open={open} id={panelId}>
-        <div className="mt-2 break-all rounded border border-theme-border bg-theme-base p-2 font-mono text-xs text-theme-text-secondary">
+        <div className="mt-2 break-all rounded border border-theme-border bg-theme-well p-2 font-mono text-xs text-theme-text-secondary">
           {query}
         </div>
       </Collapse>

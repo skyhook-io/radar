@@ -41,6 +41,8 @@ const restrictedCapabilities: Capabilities = {
     daemonSets: false,
     statefulSets: false,
     rollouts: false,
+    cronJobs: false,
+    createJobs: false,
   },
   mcpEnabled: false,
   mcpExecTools: false,
@@ -165,13 +167,20 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
   // the global value is not an answer for this namespace.
   const namespaceUnknown = Boolean(namespace && !nsCaps && (isPending || error))
   return useMemo(() => ({
+    canOpenEphemeralTerminal: !error && nsCaps?.podExecUID === true,
+    podDebugImage: nsCaps?.podDebug ? nsCaps.podDebugImage : undefined,
     canExec: nsCaps?.exec ?? globalCaps.exec,
     canViewLogs: nsCaps?.logs ?? globalCaps.logs,
     canPortForward: nsCaps?.portForward ?? globalCaps.portForward,
     canHelmWrite: nsCaps?.helmWrite ?? globalCaps.helmWrite,
     workloadWrites: nsCaps?.workloadWrites ?? globalCaps.workloadWrites,
+    // Once the namespace answer exists it is the whole answer: no reasons
+    // there means nothing is refused there, not "use the global reasons".
+    reasons: nsCaps ? nsCaps.reasons : globalCaps.reasons,
+    needs: nsCaps ? nsCaps.needs : globalCaps.needs,
+    impersonation: globalCaps.impersonation,
     workloadWritesPending: Boolean(namespace && isPending),
     helmWriteUnknown: namespaceUnknown,
     logsUnknown: namespaceUnknown,
-  }), [globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, isPending, namespace, nsCaps, namespaceUnknown])
+  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, globalCaps.reasons, globalCaps.needs, globalCaps.impersonation, isPending, namespace, nsCaps, namespaceUnknown])
 }

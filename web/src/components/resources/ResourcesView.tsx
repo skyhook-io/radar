@@ -1,19 +1,22 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchJSON, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAudit, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
 import type { Issue, AuditBadgeMessage } from '@skyhook-io/k8s-ui'
 import { stripBasename } from '../../api/config'
-import { createListRefetchInterval, type ResourceListResult } from '../../api/resourceLists'
+import { createListRefetchInterval, listSyncPending, type ResourceListResult } from '../../api/resourceLists'
 import { useAPIResources } from '../../api/apiResources'
 import { useConnection } from '../../context/ConnectionContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
-import { useCNPGSidebarWorkspace } from '../cnpg/useCNPGSidebarWorkspace'
-import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHosts'
+import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
+import { isVeleroBackupKind } from '../velero/routes'
+import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHostMeta'
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
   canBulkRestartKind,
@@ -23,11 +26,13 @@ import {
   intersectWorkloadWrites,
   hasCuratedColumns,
 } from '@skyhook-io/k8s-ui'
-import type { Capabilities, ResourceQueryResult, WorkloadWritePermissions } from '@skyhook-io/k8s-ui'
+import type { APIResource, Capabilities, ResourceQueryResult, WorkloadWritePermissions } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { apiVersionToGroup, kindToPluralWithGroup, type NavigateToResource } from '../../utils/navigation'
 import { CreateResourceDialog } from '../shared/CreateResourceDialog'
 import { getSkeletonYaml } from '../../utils/skeleton-yaml'
+import { EmptyNamespaceHint } from './EmptyNamespaceHint'
+import { emptyNamespaceHint } from './namespaceHint'
 
 interface ResourcesViewProps {
   namespaces: string[]
@@ -70,6 +75,13 @@ function resourceCountKey(kind: NonNullable<SelectedKindInfo>): string {
   return kind.group ? `${kind.group}/${kind.kind}` : kind.kind
 }
 
+function namespacedKind(apiResources: APIResource[] | undefined, kind: SelectedKindInfo): boolean {
+  if (!kind) return false
+  const match = apiResources?.find(r => r.name === kind.name && r.group === kind.group)
+    ?? CORE_RESOURCES.find(r => r.name === kind.name && r.group === kind.group)
+  return match?.namespaced ?? false
+}
+
 function hasResourceCount(counts: Record<string, number> | undefined, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(counts ?? {}, key)
 }
@@ -78,6 +90,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const location = useLocation()
   const navigate = useNavigate()
   const { connection } = useConnection()
+  const { data: namespaceScope } = useNamespaceScope()
 
   const { data: capabilities, isPending: capabilitiesPending } = useCapabilities()
   const hostFeatures = useResourceHostFeatures()
@@ -123,7 +136,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     }
     return result
   }, [issuesData])
-  const cnpgSidebarWorkspace = useCNPGSidebarWorkspace({ apiResources, namespaces, withMetrics: selectedKind?.group === 'postgresql.cnpg.io' })
+  const sidebarCategoryWorkspaces = useIntegrationSidebars({ apiResources, namespaces, cnpg: { withMetrics: selectedKind?.group === 'postgresql.cnpg.io' } })
   const workloadWrites = namespaces.length === 0
     ? capabilities?.workloadWrites
     : namespaces.length === 1
@@ -161,9 +174,10 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // kind shared across groups doesn't bleed findings across the two lists. Only
   // "badge-worthy" findings count (reference-integrity / lifecycle) — posture
   // and best-practice nags fire near-universally and would just be noise.
-  const audit = useAudit(namespaces)
+  const checksDisabled = useIsFeatureDisabled('checks')
+  const audit = useAuditBadges(namespaces, { enabled: !checksDisabled })
   const auditBadges = useMemo(() => {
-    if (!selectedKind || !audit.data?.findings) return undefined
+    if (checksDisabled || !selectedKind || !audit.data?.findings) return undefined
     const wantGroup = selectedKind.group
     const map: Record<string, { danger: number; warning: number; messages: AuditBadgeMessage[] }> = {}
     for (const f of audit.data.findings) {
@@ -180,9 +194,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       cur.messages.sort((a, b) => (a.severity === 'danger' ? 0 : 1) - (b.severity === 'danger' ? 0 : 1))
     }
     return map
-  }, [audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
+  }, [checksDisabled, audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
 
-  const selectedCountKey = selectedKind ? resourceCountKey(selectedKind) : ''
+  const selectedCountKey = selectedKind && selectedKindCanonical
+    ? resourceCountKey({ ...selectedKind, kind: selectedKindCanonical })
+    : ''
   const selectedCount = selectedCountKey ? countsData?.counts[selectedCountKey] : undefined
   const selectedCountKnown = selectedCountKey ? hasResourceCount(countsData?.counts, selectedCountKey) : false
   const selectedCountUnavailable = selectedCountKey ? countsData?.unavailable?.includes(selectedCountKey) ?? false : false
@@ -233,6 +249,22 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     : null
 
   const loadingInterval = useMemo(() => createListRefetchInterval(120000), [])
+  const { support: secretLiveReadSupport } = useRadarFeature('secretLiveRead')
+  const secretLiveRead = secretLiveReadSupport === 'supported'
+  // Read live as the person on each request, with no watch behind it: the
+  // list refreshes when they ask, not on a timer.
+  const secretsReadLive = secretLiveRead && capabilities?.secretCollection === 'disabled-by-policy'
+  const viewingSecrets = selectedKind?.kind === 'Secret' && !selectedKind.group
+  const selectedKindReadLive = secretsReadLive && viewingSecrets
+
+  // Certificate expiry for the Secrets list. Read live, it is only fetched
+  // while that list is open, so elsewhere it waits to learn how it is read.
+  const certExpiryQuery = useSecretCertExpiry(namespaces, viewingSecrets || (!capabilitiesPending && !secretsReadLive), secretsReadLive)
+  const certExpiry = certExpiryQuery.data
+  const certExpiryError = certExpiryQuery.isError
+  const refetchCertExpiry = certExpiryQuery.refetch
+
+  const selectedKindListsAsTable = resourceKindListMode(selectedKind, hostFeatures, capabilitiesPending) === 'table'
 
   // Fetch full data only for the selected kind
   const selectedKindQuery = useQuery({
@@ -249,11 +281,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
         summary: selectedKindSummaryServed, table: wantsTable, signal,
       })
     },
-    enabled: !!selectedKind && !selectedKindQueryBlocked && resourceKindListMode(selectedKind, hostFeatures, capabilitiesPending) === 'table',
+    enabled: !!selectedKind && !selectedKindQueryBlocked && selectedKindListsAsTable,
     staleTime: 30000,
     // Safety net — SSE k8s_event drives near-real-time invalidation. A list
     // whose namespaces are still loading is re-read until they finish.
-    refetchInterval: loadingInterval,
+    refetchInterval: selectedKindReadLive ? false : loadingInterval,
     retry: (failureCount: number, error: Error) => {
       if (isForbiddenError(error) || isKindSyncFailed(error) || isUnretryableReadError(error)) return false
       // Cluster still connecting, or this kind's informer still completing
@@ -267,6 +299,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   })
 
   // Map to ResourceQueryResult shape
+  const refetchSelectedKind = selectedKindQuery.refetch
   const selectedKindQueryResult: ResourceQueryResult | undefined = useMemo(() => {
     if (!selectedKind) return undefined
     return {
@@ -276,17 +309,32 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
-      refetch: selectedKindQuery.refetch,
+      refetch: selectedKindReadLive
+        ? () => { void refetchSelectedKind(); void refetchCertExpiry() }
+        : refetchSelectedKind,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, refetchSelectedKind, selectedKindQuery.dataUpdatedAt, selectedKindReadLive, refetchCertExpiry])
+
+  // An empty filtered list reads as "there are none" unless it says what the
+  // filter hides. Under --namespace-scope the cache holds no other namespace,
+  // so there is nothing to count. The All-namespaces counts are the query the
+  // sidebar runs at All, and it runs only while a filtered list is empty.
+  const selectedKindRows = selectedKindQueryResult && !selectedKindQueryResult.isLoading && !largeListGuard ? selectedKindQueryResult.data?.length : undefined
+  const selectedKindNamespaced = namespacedKind(apiResources, selectedKind)
+  const wantsEmptyHint = namespaces.length > 0 && selectedKindRows === 0 && selectedKindNamespaced &&
+    namespaceScope?.cacheScoped === false && !listSyncPending(selectedKindQueryResult?.coverage) && selectedKindListsAsTable
+  const { data: allNamespaceCounts } = useResourceCounts([], { enabled: wantsEmptyHint })
+  const emptyHint = useMemo(() => {
+    if (!wantsEmptyHint || !selectedCountKey) return null
+    const total = hasResourceCount(allNamespaceCounts?.counts, selectedCountKey) ? allNamespaceCounts?.counts[selectedCountKey] : undefined
+    return emptyNamespaceHint(total, allNamespaceCounts?.coverage?.[selectedCountKey])
+  }, [wantsEmptyHint, selectedCountKey, allNamespaceCounts])
 
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const { data: topNodeMetrics } = useTopNodeMetrics({ enabled: topNodeMetricsEnabled })
 
-  // Certificate expiry
-  const { data: certExpiry, isError: certExpiryError } = useSecretCertExpiry(namespaces)
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -318,11 +366,13 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Dock actions
   const openLogs = useOpenLogs()
   const openWorkloadLogs = useOpenWorkloadLogs()
+  const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
 
   // Bulk delete
   const bulkDeleteMutation = useBulkDeleteResources()
   const bulkRestartMutation = useBulkRestartWorkloads()
   const bulkScaleMutation = useBulkScaleWorkloads()
+  const resourceActionAdapter = useResourceActionAdapter()
 
   // Navigation adapter. k8s-ui constructs paths from `basePath` (which
   // includes the router basename so they line up with window.location.pathname
@@ -345,9 +395,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const [createDialogYaml, setCreateDialogYaml] = useState('')
   const [createDialogTitle, setCreateDialogTitle] = useState<string | undefined>()
 
-  const handleCreateResource = useCallback((kind: { name: string; kind: string; group: string } | null) => {
+  const handleCreateResource = useCallback((kind: SelectedKindInfo, initialYaml?: string) => {
     if (kind?.kind) {
-      setCreateDialogYaml(getSkeletonYaml(kind.kind, kind.group))
+      setCreateDialogYaml(initialYaml ?? getSkeletonYaml(kind.kind, kind.group))
       setCreateDialogTitle(`Create ${kind.kind}`)
     } else {
       setCreateDialogYaml('')
@@ -380,6 +430,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       rememberedKindSearch={rememberedKindSearch}
       onKindFiltersChange={onKindFiltersChange}
       onApplyNamespacesToAllSections={onApplyNamespacesToAllSections}
+      emptyScopeHint={emptyHint && selectedKindCanonical
+        ? <EmptyNamespaceHint hint={emptyHint} namespaces={namespaces} kind={selectedKindCanonical} onShowAll={namespaceScope?.canClearNamespace ? onClearNamespaces : undefined} />
+        : undefined}
+      secretCollection={capabilities?.secretCollection}
+      secretLiveRead={secretLiveRead}
       // Injected data
       apiResources={apiResources}
       // Lightweight counts for sidebar (replaces 233 parallel queries)
@@ -395,7 +450,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
         ? { kind: selectedKind.name, reason: 'too-many', count: typeof selectedKindQuery.error.data?.count === 'number' ? selectedKindQuery.error.data.count : undefined, limit: selectedKindRowLimit, namespaces }
         : largeListGuard}
       onSelectedKindChange={setSelectedKind}
-      sidebarCategoryWorkspaces={cnpgSidebarWorkspace}
+      sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
       topNodeMetrics={topNodeMetrics}
       certExpiry={certExpiry}
@@ -422,16 +477,19 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       // Dock actions
       onOpenLogs={openLogs}
       onOpenWorkloadLogs={openWorkloadLogs}
+      replicaSetLogs={replicaSetLogSupport === 'supported'}
       // Create resource
       onCreateResource={handleCreateResource}
       renderKindView={renderKindView}
       // Bulk operations
-      onBulkDelete={(items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
+      // A Velero backup is deleted one at a time, through Velero (Delete backup in its drawer).
+      onBulkDelete={isVeleroBackupKind(selectedKind?.name, selectedKind?.group) ? undefined : (items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
       isBulkDeleting={bulkDeleteMutation.isPending}
       onBulkRestart={canBulkRestartSelectedKind ? (items, options) => bulkRestartMutation.mutate({ items }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkRestarting={canBulkRestartSelectedKind && bulkRestartMutation.isPending}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
+      resourceActionAdapter={resourceActionAdapter}
     />
     <CreateResourceDialog
       open={createDialogOpen}

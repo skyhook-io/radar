@@ -3,6 +3,7 @@ import { investigationEvidenceSubjectRef } from "../index";
 import { groupsOf, project, tool } from "../evidenceFixtures";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HelmBody } from "../bodies/platform";
+import { EvidenceNavigationContext } from "../navigation";
 
 const helmRelease = {
   name: "shop",
@@ -302,4 +303,85 @@ describe("helm release card detail", () => {
     expect(html).toContain("{ color, message }");
     expect(html).toContain("[2 items]");
   });
+
+  it("carries a k3s owner and names it on the card", () => {
+    const projection = project([
+      tool("helm-k3s", "get_helm_release", { ...helmRelease, controller: { tool: "k3s", kind: "HelmChart", group: "helm.cattle.io", namespace: "kube-system", name: "shop", valuesRef: { kind: "HelmChartConfig", group: "helm.cattle.io", namespace: "kube-system", name: "shop", exists: true } } }, { summary: JSON.stringify({ namespace: "shop", name: "shop" }) }),
+    ]);
+    const [group] = groupsOf(projection.groups, "helm");
+    const data = group.latest.data;
+    if (data.type !== "helm") throw new Error("expected a helm card");
+    expect(data.release.controller).toEqual({ tool: "k3s", kind: "HelmChart", namespace: "kube-system", name: "shop", values: "HelmChartConfig kube-system/shop" });
+    expect(renderToStaticMarkup(<HelmBody data={data} />)).toContain("Managed by k3s HelmChart kube-system/shop · values in HelmChartConfig kube-system/shop");
+  });
+
+  it("shows k3s ownership without naming a hidden HelmChart", () => {
+    const projection = project([tool("helm", "get_helm_release", { ...helmRelease, managedByK3s: true })]);
+    const [group] = groupsOf(projection.groups, "helm");
+    const data = group.latest.data;
+    if (data.type !== "helm") throw new Error("expected a helm card");
+    expect(data.release.managedByK3s).toBe(true);
+    expect(data.release.controller).toBeUndefined();
+    const html = renderToStaticMarkup(<HelmBody data={data} />);
+    expect(html).toContain("Managed by the k3s/RKE2 helm-controller");
+    expect(html).not.toContain("undefined");
+  });
+
+  it("drops a malformed controller instead of showing it", () => {
+    const projection = project([
+      tool("helm-k3s-bad", "get_helm_release", { ...helmRelease, controller: { tool: 7, kind: "HelmChart", name: "shop" } }, { summary: JSON.stringify({ namespace: "shop", name: "shop" }) }),
+    ]);
+    expect(groupsOf(projection.groups, "helm").every((g) => g.latest.data.type !== "helm" || g.latest.data.release.controller === undefined)).toBe(true);
+  });
+
+  it("says how many objects were not checked and does not link them", () => {
+    const projection = project([
+      tool(
+        "helm",
+        "get_helm_release",
+        {
+          ...helmRelease,
+          resourceHealth: "unknown",
+          statusUnreadCount: 1,
+          resources: [
+            helmRelease.resources[1],
+            {
+              kind: "Deployment",
+              apiVersion: "apps/v1",
+              name: "worker",
+              namespace: "shared",
+              statusUnread: "user_namespace_not_visible",
+            },
+          ],
+        },
+        { summary: JSON.stringify({ namespace: "shop", name: "shop" }) },
+      ),
+    ]);
+    const [group] = groupsOf(projection.groups, "helm");
+    const data = group.latest.data;
+    if (data.type !== "helm") throw new Error("expected a helm card");
+    expect(data.release.statusUnreadCount).toBe(1);
+    const html = renderToStaticMarkup(
+      <EvidenceNavigationContext.Provider value={{ onOpenResource: () => {} }}>
+        <HelmBody data={data} />
+      </EvidenceNavigationContext.Provider>,
+    );
+    expect(html).toContain("1 not checked");
+    expect(html).toContain("No access");
+    expect(html.match(/<button[^>]*>[^<]*shop\/api/)).not.toBeNull();
+    expect(html.match(/<button[^>]*>[^<]*shared\/worker/)).toBeNull();
+  });
+  it("shows Flux ownership without exposing or linking a hidden controller", () => {
+    const projection = project([tool("helm", "get_helm_release", {...helmRelease, managedByFlux: true})]);
+    const [group] = groupsOf(projection.groups, "helm");
+    const data = group.latest.data;
+    if (data.type !== "helm") throw new Error("expected a helm card");
+    expect(data.release.managedByFlux).toBe(true);
+    expect(data.release.managedByFluxHelmRelease).toBeUndefined();
+    const html = renderToStaticMarkup(<HelmBody data={data} />);
+    expect(html).toContain("Managed by Flux");
+    expect(html).not.toContain("undefined");
+    expect(html).not.toContain("private-manager");
+  });
+
 });

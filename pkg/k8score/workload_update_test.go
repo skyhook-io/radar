@@ -3,10 +3,12 @@ package k8score
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,21 +43,13 @@ func newFakeDynamicWithClusterPolicy(t *testing.T) (*dynamicfake.FakeDynamicClie
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds), gvr
 }
 
-// stubDiscovery installs a single Kind→GVR mapping so UpdateResource skips the
-// real discovery client. ResourceDiscovery's exported API doesn't allow direct
-// seeding, but the unexported maps are package-internal — fine for tests.
 func stubDiscovery(t *testing.T, kind string, gvr schema.GroupVersionResource) *ResourceDiscovery {
 	t.Helper()
 	rd := &ResourceDiscovery{
-		resourceMap: map[string]APIResource{
-			strings.ToLower(kind): {Kind: kind, Name: gvr.Resource, Group: gvr.Group, Version: gvr.Version, Namespaced: false},
-			gvr.Resource:          {Kind: kind, Name: gvr.Resource, Group: gvr.Group, Version: gvr.Version, Namespaced: false},
-		},
-		gvrMap: map[string]schema.GroupVersionResource{
-			strings.ToLower(kind): gvr,
-			gvr.Resource:          gvr,
-		},
+		resourceMap: map[string]APIResource{},
+		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	rd.AddAPIResource(APIResource{Kind: kind, Name: gvr.Resource, Group: gvr.Group, Version: gvr.Version, Namespaced: false})
 	return rd
 }
 
@@ -293,12 +287,12 @@ func TestApplyResource_RejectsStaleReviewedVersionBeforePatch(t *testing.T) {
 		return true, nil, nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -333,12 +327,12 @@ func TestApplyResource_RejectsResourceCreatedAfterReview(t *testing.T) {
 		return true, nil, nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -383,12 +377,12 @@ func TestApplyResource_ReviewedCreateIsAtomic(t *testing.T) {
 		return true, nil, nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -415,12 +409,12 @@ func TestApplyResource_ReviewedCreateReportsCreated(t *testing.T) {
 		map[schema.GroupVersionResource]string{gvr: "DeploymentList"},
 	)
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	result, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -463,12 +457,12 @@ func TestApplyResource_PreviewUsesCreateForAbsentResource(t *testing.T) {
 		return true, nil, nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	result, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -536,12 +530,12 @@ func TestApplyResource_RetriesOnlyRadarOwnershipConflictWithForce(t *testing.T) 
 		return true, existing.DeepCopy(), nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	result, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -620,12 +614,12 @@ func TestApplyResource_DoesNotReclaimWhenExternalConflictAppears(t *testing.T) {
 		}}
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -679,12 +673,12 @@ func TestPreviewUpdateResource_ReclaimsRadarOwnershipWithWarning(t *testing.T) {
 		return true, existing.DeepCopy(), nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	result, err := mgr.PreviewUpdateResource(context.Background(), UpdateResourceOptions{
@@ -762,12 +756,12 @@ func TestApplyResource_DryRunWarningsUseAdmittedObject(t *testing.T) {
 		return true, pre.DeepCopy(), nil
 	})
 	discovery := &ResourceDiscovery{
-		resources: []APIResource{{
-			Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-		}},
 		resourceMap: map[string]APIResource{},
 		gvrMap:      map[string]schema.GroupVersionResource{},
 	}
+	discovery.AddAPIResource(APIResource{
+		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
+	})
 	mgr := NewWorkloadManager(dyn, discovery)
 
 	result, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
@@ -797,4 +791,251 @@ spec:
 	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "nodeSelector") {
 		t.Fatalf("Warnings = %v, want retained nodeSelector warning", result.Warnings)
 	}
+}
+
+func TestRejectMaskedSecretBeforeWrite(t *testing.T) {
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	mgr := NewWorkloadManager(dyn, stubDiscovery(t, "Secret", gvr))
+	const body = `apiVersion: v1
+kind: Secret
+metadata:
+  name: db
+  namespace: shop
+data:
+  user: dXNlcg==
+  password: null
+`
+	_, updateErr := mgr.UpdateResource(t.Context(), UpdateResourceOptions{Kind: "Secret", Name: "db", Namespace: "shop", YAML: body})
+	_, applyErr := mgr.ApplyResource(t.Context(), ApplyResourceOptions{YAML: body})
+	for _, err := range []error{updateErr, applyErr} {
+		if err == nil || !strings.Contains(err.Error(), "hidden or null") {
+			t.Errorf("expected masked Secret rejection, got %v", err)
+		}
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatal("masked Secret reached Kubernetes")
+	}
+	if err := rejectMaskedSecret(&unstructured.Unstructured{Object: map[string]any{"data": nil}}, gvr); err == nil {
+		t.Fatal("allowed null Secret data")
+	}
+	empty := &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"password": ""}}}
+	if err := rejectMaskedSecret(empty, gvr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyAndUpdateResource_MultiVersionGVRResolution(t *testing.T) {
+	v1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "referencegrants"}
+	v1beta1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}
+	coreSvcGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	knativeSvcGVR := schema.GroupVersionResource{Group: "serving.knative.dev", Version: "v1", Resource: "services"}
+
+	disc := &ResourceDiscovery{
+		resourceMap: map[string]APIResource{},
+		gvrMap:      map[string]schema.GroupVersionResource{},
+	}
+	disc.AddAPIResource(APIResource{Group: v1GVR.Group, Version: v1GVR.Version, Kind: "ReferenceGrant", Name: v1GVR.Resource, Namespaced: true, IsCRD: true})
+	disc.AddAPIResource(APIResource{Group: v1beta1GVR.Group, Version: v1beta1GVR.Version, Kind: "ReferenceGrant", Name: v1beta1GVR.Resource, Namespaced: true, IsCRD: true})
+	disc.AddAPIResource(APIResource{Group: coreSvcGVR.Group, Version: coreSvcGVR.Version, Kind: "Service", Name: coreSvcGVR.Resource, Namespaced: true})
+	disc.AddAPIResource(APIResource{Group: knativeSvcGVR.Group, Version: knativeSvcGVR.Version, Kind: "Service", Name: knativeSvcGVR.Resource, Namespaced: true, IsCRD: true})
+
+	newMgr := func() (*WorkloadManager, *dynamicfake.FakeDynamicClient) {
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+			v1GVR:         "ReferenceGrantList",
+			v1beta1GVR:    "ReferenceGrantList",
+			coreSvcGVR:    "ServiceList",
+			knativeSvcGVR: "ServiceList",
+		})
+		dyn.PrependReactor("patch", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			patch := a.(clienttesting.PatchAction)
+			obj := &unstructured.Unstructured{}
+			if err := json.Unmarshal(patch.GetPatch(), &obj.Object); err != nil {
+				return true, nil, err
+			}
+			return true, obj, nil
+		})
+		return NewWorkloadManager(dyn, disc), dyn
+	}
+
+	t.Run("apply non-preferred served version targets submitted GVR", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		res, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
+			YAML: `apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`,
+		})
+		if err != nil {
+			t.Fatalf("ApplyResource(v1beta1) failed: %v", err)
+		}
+		if res.APIVersion != "gateway.networking.k8s.io/v1beta1" {
+			t.Fatalf("APIVersion = %q, want gateway.networking.k8s.io/v1beta1", res.APIVersion)
+		}
+		if len(dyn.Actions()) == 0 {
+			t.Fatal("expected dynamic client actions")
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1beta1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1beta1GVR)
+			}
+		}
+	})
+
+	t.Run("apply preferred version targets preferred GVR", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		if _, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
+			YAML: `apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`,
+		}); err != nil {
+			t.Fatalf("ApplyResource(v1) failed: %v", err)
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1GVR)
+			}
+		}
+	})
+
+	t.Run("apply core v1 targets core group even when CRD shares kind", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		if _, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
+			YAML: `apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: default
+`,
+		}); err != nil {
+			t.Fatalf("ApplyResource(core v1 Service) failed: %v", err)
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != coreSvcGVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), coreSvcGVR)
+			}
+		}
+	})
+
+	t.Run("apply unserved version returns actionable ErrUnsupportedAPIVersion", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
+			YAML: `apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, ErrUnsupportedAPIVersion) {
+			t.Fatalf("err = %v, want ErrUnsupportedAPIVersion", err)
+		}
+		if !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1") || !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1beta1") {
+			t.Fatalf("error %q should list served versions", err.Error())
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster calls on unserved version: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("apply malformed apiVersion returns ErrInvalidAPIVersion", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		for _, bad := range []string{"gateway.networking.k8s.io/", "/v1", "a/b/c", " v1"} {
+			_, err := mgr.ApplyResource(context.Background(), ApplyResourceOptions{
+				YAML: fmt.Sprintf("apiVersion: %q\nkind: ReferenceGrant\nmetadata:\n  name: allow-tls\n  namespace: certs\n", bad),
+			})
+			if !errors.Is(err, resourceid.ErrInvalidAPIVersion) {
+				t.Errorf("apiVersion %q: err = %v, want ErrInvalidAPIVersion", bad, err)
+			}
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster calls on malformed apiVersion: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("update and preview update target submitted non-preferred version", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		live := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1beta1",
+			"kind":       "ReferenceGrant",
+			"metadata": map[string]any{
+				"name":            "allow-tls",
+				"namespace":       "certs",
+				"resourceVersion": "7",
+			},
+		}}
+		dyn.PrependReactor("get", "referencegrants", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.GetResource() != v1beta1GVR {
+				return true, nil, fmt.Errorf("unexpected GET GVR %v", a.GetResource())
+			}
+			return true, live.DeepCopy(), nil
+		})
+		const body = `apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`
+		if _, err := mgr.UpdateResource(context.Background(), UpdateResourceOptions{
+			Kind:      "referencegrants",
+			Namespace: "certs",
+			Name:      "allow-tls",
+			YAML:      body,
+		}); err != nil {
+			t.Fatalf("UpdateResource(v1beta1) failed: %v", err)
+		}
+		if _, err := mgr.PreviewUpdateResource(context.Background(), UpdateResourceOptions{
+			Kind:      "referencegrants",
+			Namespace: "certs",
+			Name:      "allow-tls",
+			YAML:      body,
+		}); err != nil {
+			t.Fatalf("PreviewUpdateResource(v1beta1) failed: %v", err)
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1beta1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1beta1GVR)
+			}
+		}
+	})
+
+	t.Run("update rejects unserved and malformed apiVersion cleanly", func(t *testing.T) {
+		mgr, dyn := newMgr()
+		_, err := mgr.UpdateResource(context.Background(), UpdateResourceOptions{
+			Kind:      "referencegrants",
+			Namespace: "certs",
+			Name:      "allow-tls",
+			YAML: `apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, ErrUnsupportedAPIVersion) {
+			t.Fatalf("unserved UpdateResource err = %v, want ErrUnsupportedAPIVersion", err)
+		}
+		_, err = mgr.UpdateResource(context.Background(), UpdateResourceOptions{
+			Kind:      "referencegrants",
+			Namespace: "certs",
+			Name:      "allow-tls",
+			YAML: `apiVersion: "gateway.networking.k8s.io/"
+kind: ReferenceGrant
+metadata:
+  name: allow-tls
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, resourceid.ErrInvalidAPIVersion) {
+			t.Fatalf("malformed UpdateResource err = %v, want ErrInvalidAPIVersion", err)
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster calls: %v", dyn.Actions())
+		}
+	})
 }

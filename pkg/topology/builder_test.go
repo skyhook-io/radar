@@ -185,84 +185,6 @@ func (m *rolloutDynamicProvider) IsCRDGVR(gvr schema.GroupVersionResource) bool 
 	return gvr == m.gvr
 }
 
-func TestArgoWorkflowTemplateRefsFromWorkflowSpec(t *testing.T) {
-	obj := map[string]any{
-		"spec": map[string]any{
-			"workflowTemplateRef": map[string]any{"name": "main"},
-			"templates": []any{
-				map[string]any{
-					"name": "dag",
-					"dag": map[string]any{
-						"tasks": []any{
-							map[string]any{"name": "build", "templateRef": map[string]any{"name": "shared", "clusterScope": true}},
-							map[string]any{"name": "test", "templateRef": map[string]any{"name": "shared", "clusterScope": true}},
-						},
-					},
-				},
-				map[string]any{
-					"name": "steps",
-					"steps": []any{
-						[]any{map[string]any{"name": "cleanup", "templateRef": map[string]any{"name": "cleanup"}}},
-					},
-				},
-			},
-		},
-	}
-
-	refs := argoWorkflowTemplateRefsFromWorkflowSpec(obj, "spec")
-	if len(refs) != 3 {
-		t.Fatalf("expected 3 deduped refs, got %#v", refs)
-	}
-	want := []argoWorkflowTemplateRef{
-		{name: "main"},
-		{name: "shared", clusterScope: true},
-		{name: "cleanup"},
-	}
-	for i := range want {
-		if refs[i] != want[i] {
-			t.Fatalf("ref %d = %#v, want %#v", i, refs[i], want[i])
-		}
-	}
-}
-
-func TestAddArgoWorkflowTemplateEdges(t *testing.T) {
-	edges := addArgoWorkflowTemplateEdges(nil, "workflow/demo/run", "demo", []argoWorkflowTemplateRef{
-		{name: "local"},
-		{name: "global", clusterScope: true},
-		{name: "missing"},
-	}, map[string]string{
-		"demo/local": "workflowtemplate/demo/local",
-	}, map[string]string{
-		"global": "clusterworkflowtemplate//global",
-	})
-
-	if len(edges) != 2 {
-		t.Fatalf("expected 2 edges, got %#v", edges)
-	}
-	if edges[0].Source != "workflowtemplate/demo/local" || edges[0].Target != "workflow/demo/run" || edges[0].Type != EdgeConfigures {
-		t.Fatalf("local edge = %#v", edges[0])
-	}
-	if edges[1].Source != "clusterworkflowtemplate//global" || edges[1].Target != "workflow/demo/run" || edges[1].Type != EdgeConfigures {
-		t.Fatalf("cluster edge = %#v", edges[1])
-	}
-}
-
-func TestArgoWorkflowCronOwnerNamePrefersControllerOwnerReference(t *testing.T) {
-	controller := true
-	wf := &unstructured.Unstructured{}
-	wf.SetLabels(map[string]string{"workflows.argoproj.io/cron-workflow": "label-owner"})
-	wf.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion: "argoproj.io/v1alpha1",
-		Kind:       "CronWorkflow",
-		Name:       "owner-ref",
-		Controller: &controller,
-	}})
-
-	if got := argoWorkflowCronOwnerName(wf); got != "owner-ref" {
-		t.Fatalf("argoWorkflowCronOwnerName = %q, want owner-ref", got)
-	}
-}
-
 func TestCreatePodOwnerEdgesAddsScaledJobShortcut(t *testing.T) {
 	controller := true
 	pod := &corev1.Pod{
@@ -281,6 +203,7 @@ func TestCreatePodOwnerEdgesAddsScaledJobShortcut(t *testing.T) {
 		pod,
 		"pod/demo/run-pod",
 		BuildOptions{},
+		nil,
 		nil,
 		nil,
 		nil,
@@ -756,8 +679,8 @@ func TestBuildResourcesTopology_PrometheusMonitors(t *testing.T) {
 			if indexed {
 				idx = IndexByResource(topo)
 			}
-			mr := GetRelationshipsWithIndex(monitor.Kind, monitor.Namespace, monitor.Name, topo, provider, dynamic, idx)
-			tr := GetRelationshipsWithIndex(target.Kind, target.Namespace, target.Name, topo, provider, dynamic, idx)
+			mr := graphRelationshipsWithIndex(monitor.Kind, monitor.Namespace, monitor.Name, topo, provider, dynamic, idx)
+			tr := graphRelationshipsWithIndex(target.Kind, target.Namespace, target.Name, topo, provider, dynamic, idx)
 			if mr == nil || len(mr.MonitorTargets) != 1 || mr.MonitorTargets[0] != *target || len(mr.Consumers) != 0 {
 				t.Fatalf("monitor relationships = %+v", mr)
 			}
@@ -954,6 +877,51 @@ func TestLargeClusterRequiresNamespaceFilter(t *testing.T) {
 	}
 	if len(topo.Warnings) == 0 {
 		t.Error("Warnings should contain guidance for MCP consumers")
+	}
+}
+
+// Live-update tabs that don't draw the graph read Status instead of a build,
+// so it must say what Build would for every scope.
+func TestStatusAgreesWithBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		provider   *mockProvider
+		namespaces []string
+		relCache   bool
+		want       bool
+	}{
+		{"small cluster", smallProvider(), nil, false, false},
+		{"large cluster, all namespaces", largeProvider(), nil, false, true},
+		{"large cluster, one namespace", largeProvider(), []string{"default"}, false, false},
+		{"large cluster, relationship cache", largeProvider(), nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := DefaultBuildOptions()
+			opts.Namespaces = tc.namespaces
+			opts.ForRelationshipCache = tc.relCache
+			b := NewBuilder(tc.provider)
+			status, err := b.Status(opts)
+			if err != nil {
+				t.Fatalf("Status() error: %v", err)
+			}
+			topo, err := b.Build(opts)
+			if err != nil {
+				t.Fatalf("Build() error: %v", err)
+			}
+			if status.RequiresNamespaceFilter != tc.want || topo.RequiresNamespaceFilter != tc.want {
+				t.Errorf("RequiresNamespaceFilter: Status %v, Build %v, want %v", status.RequiresNamespaceFilter, topo.RequiresNamespaceFilter, tc.want)
+			}
+			wantEstimate := 0
+			if len(tc.namespaces) == 0 && !tc.relCache {
+				wantEstimate = topo.EstimatedNodes
+			}
+			if status.EstimatedNodes != wantEstimate {
+				t.Errorf("EstimatedNodes: Status %d, want %d (Build %d)", status.EstimatedNodes, wantEstimate, topo.EstimatedNodes)
+			}
+			if status.CRDDiscoveryStatus != topo.CRDDiscoveryStatus {
+				t.Errorf("CRDDiscoveryStatus: Status %q, Build %q", status.CRDDiscoveryStatus, topo.CRDDiscoveryStatus)
+			}
+		})
 	}
 }
 

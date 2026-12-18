@@ -1,14 +1,19 @@
 import { dedupeResourceRefs, omitResourceRefs, resourceRefKey } from '../../utils/resource-refs'
-import { gapReasonText } from '../../utils/read-actions'
+import { canonicalReadCode, gapReasonText } from '../../utils/read-actions'
 import { customResourceDefinitionRef, getCRDDefinitionsSnapshot, subscribeCRDDefinitions } from '../../utils/navigation'
 import { Disclosure } from './Disclosure'
 import { createContext, useContext, useState, useSyncExternalStore } from 'react'
-import { Copy, Check, Tag, AlertTriangle, CheckCircle, ExternalLink, Layers, X, Minus } from 'lucide-react'
+import { Copy, Check, Tag, AlertTriangle, ExternalLink, Layers, X, Minus, Lock } from 'lucide-react'
+import { AlertBanner } from './AlertBanner'
+export { AlertBanner, type AlertBannerProps } from './AlertBanner'
 import { clsx } from 'clsx'
 import { formatDuration, formatResources } from '../resources/resource-utils'
 import { getEffectiveResources } from '../../utils/extended-resources'
+import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
+import { MiddleEllipsis } from './MiddleEllipsis'
 import { getKindColorClass } from '../ui/Badge'
+import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 
 // ============================================================================
@@ -86,11 +91,12 @@ interface SectionProps {
   icon?: React.ComponentType<{ className?: string }>
   children: React.ReactNode
   defaultExpanded?: boolean
+  mountLazily?: boolean
   contentClassName?: string
   variant?: 'plain' | 'card'
 }
 
-export function Section({ title, icon: Icon, children, defaultExpanded = true, contentClassName, variant = 'plain' }: SectionProps) {
+export function Section({ title, icon: Icon, children, defaultExpanded = true, mountLazily, contentClassName, variant = 'plain' }: SectionProps) {
   const [expanded, setExpanded] = useState(defaultExpanded)
   const { panelId, buttonProps } = useDisclosure(expanded)
 
@@ -105,7 +111,7 @@ export function Section({ title, icon: Icon, children, defaultExpanded = true, c
         {Icon && <Icon className="w-4 h-4 text-theme-text-secondary" />}
         <span className={clsx("font-medium text-theme-text-secondary", variant === 'card' ? 'text-xs uppercase tracking-wider' : 'text-sm')}>{title}</span>
       </button>
-      <Collapse open={expanded} id={panelId}>
+      <Collapse open={expanded} id={panelId} mountLazily={mountLazily}>
         <div className={contentClassName ?? (variant === 'card' ? 'p-3' : 'pl-6')}>{children}</div>
       </Collapse>
     </div>
@@ -163,21 +169,28 @@ export function Property({ label, value, copyable, onCopy, copied }: PropertyPro
   // If value is a React element, render it directly; otherwise convert to string
   const displayValue = isReactElement(value) ? value : String(value)
   const strValue = isReactElement(value) ? '' : String(value)
+  const showCopy = copyable && onCopy && !isReactElement(value)
 
   return (
     <div className="flex items-start gap-2 text-sm">
       <span className="text-theme-text-tertiary w-40 shrink-0">{label}</span>
-      {/* break-words, not break-all: a long unbroken token (image ref, UID)
-          still wraps because it has to, while a sentence keeps its words
-          intact. break-all split "PostgreSQL" across two lines. */}
-      <span className={clsx('text-theme-text-primary flex-1 min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
-      {copyable && onCopy && !isReactElement(value) && (
-        <button
-          onClick={() => onCopy(strValue, labelKey)}
-          className="p-0.5 text-theme-text-tertiary hover:text-theme-text-primary shrink-0"
-        >
-          {copied === label ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
-        </button>
+      {showCopy ? (
+        <div className="flex flex-1 min-w-0 items-start gap-1.5">
+          {/* break-words, not break-all: a long unbroken token (image ref, UID)
+              still wraps because it has to, while a sentence keeps its words
+              intact. break-all split "PostgreSQL" across two lines. */}
+          <span className={clsx('text-theme-text-primary min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
+          <button
+            type="button"
+            onClick={() => onCopy(strValue, labelKey)}
+            aria-label={`Copy ${labelKey}`}
+            className="mt-0.5 p-0.5 text-theme-text-tertiary hover:text-theme-text-primary shrink-0 rounded hover:bg-theme-hover transition-colors"
+          >
+            {copied === labelKey ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+          </button>
+        </div>
+      ) : (
+        <span className={clsx('text-theme-text-primary flex-1 min-w-0', isReactElement(value) ? 'break-normal' : 'break-words')}>{displayValue}</span>
       )}
     </div>
   )
@@ -217,6 +230,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'NamespaceFinalizersRemaining',
   // Core K8s — workloads
   'ReplicaFailure',
+  'SchedulingBlocked',
   // NPD — upstream default configs
   'KernelDeadlock',
   'CperHardwareErrorFatal',
@@ -256,6 +270,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'OutOfSync',
   // ArgoCD ApplicationSet
   'ErrorOccurred',
+  'InvalidRolloutConfig',
   // FluxCD (meta)
   'Stalled',
   // Gateway API (sigs.k8s.io/gateway-api v1)
@@ -298,7 +313,32 @@ function isConditionHealthy(cond: { type?: string; status?: string }): boolean {
 
 export type ConditionTone = 'ok' | 'warning' | 'fail' | 'unknown' | 'neutral'
 
-export function defaultConditionTone(cond: { type?: string; status?: string }): Exclude<ConditionTone, 'neutral'> {
+export function defaultConditionTone(cond: { type?: string; status?: string; reason?: string }): Exclude<ConditionTone, 'neutral'> {
+  const faultTone = getNodeFaultConditionTone(cond)
+  if (faultTone) return faultTone
+  if (cond.type === 'Progressing' && cond.status === 'False' && cond.reason === 'RecreateCompleted') {
+    return 'ok'
+  }
+  if (cond.type === 'PodResizePending') {
+    if (cond.status === 'True') return cond.reason === 'Infeasible' ? 'fail' : 'warning'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'PodResizeInProgress') {
+    if (cond.status === 'True') return cond.reason === 'Error' ? 'fail' : 'unknown'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'DrainInProgress') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'Drained') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
+    return 'unknown'
+  }
   if (cond.status !== 'True' && cond.status !== 'False') return 'unknown'
   return isConditionHealthy(cond) ? 'ok' : 'fail'
 }
@@ -393,86 +433,6 @@ export function ConditionsSection({
   )
 }
 
-// ============================================================================
-// ALERT BANNER
-// ============================================================================
-
-const ALERT_COLORS = {
-  alert:   { bg: 'status-alert', border: '', title: '', message: '', list: '', bullet: '' },
-  unknown: { bg: 'status-unknown', border: '', title: '', message: '', list: '', bullet: '' },
-  error:   { bg: 'bg-red-50 dark:bg-red-950/30', border: 'border-red-200 dark:border-red-800/30', title: 'text-red-700 dark:text-red-300', message: 'text-red-600/80 dark:text-red-300/70', list: 'text-red-600 dark:text-red-400', bullet: 'text-red-400/60 dark:text-red-400/50' },
-  warning: { bg: 'bg-amber-50 dark:bg-amber-950/30', border: 'border-amber-200 dark:border-amber-800/30', title: 'text-amber-700 dark:text-amber-300', message: 'text-amber-600/80 dark:text-amber-300/70', list: 'text-amber-600 dark:text-amber-400', bullet: 'text-amber-400/60 dark:text-amber-400/50' },
-  info:    { bg: 'bg-sky-50 dark:bg-sky-950/30', border: 'border-sky-200 dark:border-sky-800/30', title: 'text-sky-700 dark:text-sky-300', message: 'text-sky-600/80 dark:text-sky-300/70', list: 'text-sky-600 dark:text-sky-400', bullet: 'text-sky-400/60 dark:text-sky-400/50' },
-  success: { bg: 'bg-emerald-50 dark:bg-emerald-950/30', border: 'border-emerald-200 dark:border-emerald-800/30', title: 'text-emerald-700 dark:text-emerald-300', message: 'text-emerald-600/80 dark:text-emerald-300/70', list: 'text-emerald-600 dark:text-emerald-400', bullet: 'text-emerald-400/60 dark:text-emerald-400/50' },
-} as const
-
-const DEFAULT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  alert: AlertTriangle,
-  unknown: AlertTriangle,
-  error: AlertTriangle,
-  warning: AlertTriangle,
-  info: AlertTriangle,
-  success: CheckCircle,
-}
-
-interface AlertBannerProps {
-  variant: keyof typeof ALERT_COLORS
-  icon?: React.ComponentType<{ className?: string }>
-  title: string
-  message?: React.ReactNode
-  items?: React.ReactNode[]
-  children?: React.ReactNode
-  /** A control at the end of the title line, e.g. a link to where the problem is handled. */
-  action?: React.ReactNode
-  /** Replaces the default bottom margin (`mb-4`). */
-  className?: string
-}
-
-export function AlertBanner({ variant, icon, title, message, items, children, action, className }: AlertBannerProps) {
-  const colors = ALERT_COLORS[variant]
-  const Icon = icon || DEFAULT_ICONS[variant]
-  const hasBody = message || items || children
-
-  return (
-    <div className={clsx('p-3 border rounded-lg', className ?? 'mb-4', colors.bg, colors.border)}>
-      <div className={clsx('flex gap-2', hasBody ? 'items-start' : 'items-center')}>
-        <Icon className={clsx('w-4 h-4 shrink-0', colors.title, hasBody && 'mt-0.5')} />
-        {hasBody ? (
-          <div className="flex-1 min-w-0">
-            {action ? (
-              <div className={clsx('flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1', items && 'mb-1')}>
-                <div className={clsx('min-w-0 text-sm font-medium', colors.title)}>{title}</div>
-                <div className="shrink-0">{action}</div>
-              </div>
-            ) : (
-              <div className={clsx('text-sm font-medium', colors.title, items && 'mb-1')}>{title}</div>
-            )}
-            {message && <div className={clsx('text-xs mt-1 break-words', colors.message)}>{message}</div>}
-            {items && items.length > 0 && (
-              <ul className={clsx('text-xs space-y-1', colors.list)}>
-                {items.map((item, i) => (
-                  <li key={i} className="flex items-start gap-1.5">
-                    <span className={clsx(colors.bullet, 'mt-0.5')}>•</span>
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {children}
-          </div>
-        ) : action ? (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div className={clsx('min-w-0 text-sm font-medium', colors.title)}>{title}</div>
-            <div className="shrink-0">{action}</div>
-          </div>
-        ) : (
-          <div className={clsx('text-sm font-medium', colors.title)}>{title}</div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 /** KNative "Not Ready" alert banner — shared across all KNative renderers */
 export function KnativeNotReadyBanner({ status, data, resourceType }: { status: { level: string }; data: any; resourceType: string }) {
   if (status.level !== 'unhealthy') return null
@@ -502,6 +462,12 @@ export interface Problem {
 // them would hide real problems, which is worse than an occasional duplicate.
 export const OperationalIssuesShownContext = createContext(false)
 export const useOperationalIssuesShown = () => useContext(OperationalIssuesShownContext)
+
+// True when a composed Overview summary already owns problem presentation and
+// the current view is the secondary "Spec & status" tab. GenericRenderer reads
+// this so it doesn't repeat or contradict Overview's diagnosis banner.
+export const SummaryOwnsDiagnosisContext = createContext(false)
+export const useSummaryOwnsDiagnosis = () => useContext(SummaryOwnsDiagnosisContext)
 
 export function ProblemAlerts({ problems }: { problems: Problem[] }) {
   if (problems.length === 0) return null
@@ -590,10 +556,21 @@ function ContainerResourcesLine({ resources }: { resources: any }) {
 
 // Pod-level budget (spec.resources) is shared by all containers, so it stays
 // its own row rather than being merged into the container rows.
-export function PodAggregateResources({ resources }: { resources: any }) {
+export function PodAggregateResources({
+  resources,
+  statusResources,
+}: {
+  resources: any
+  statusResources?: any
+}) {
   const hasRequests = Object.keys(resources?.requests ?? {}).length > 0
   const hasLimits = Object.keys(resources?.limits ?? {}).length > 0
   if (!hasRequests && !hasLimits) return null
+
+  const hasStatusRequests = Object.keys(statusResources?.requests ?? {}).length > 0
+  const hasStatusLimits = Object.keys(statusResources?.limits ?? {}).length > 0
+  const statusDiffers = hasResourceRequirementsDiff(resources, statusResources)
+
   return (
     <div className="rounded-[10px] border border-dashed border-theme-border p-3">
       <div className="flex items-baseline justify-between gap-2 mb-2">
@@ -601,8 +578,14 @@ export function PodAggregateResources({ resources }: { resources: any }) {
         <span className="text-xs text-theme-text-tertiary">Shared by all containers</span>
       </div>
       <div className="text-xs text-theme-text-secondary space-y-1">
-        {hasRequests && <div>Requests: {formatResources(resources.requests)}</div>}
-        {hasLimits && <div>Limits: {formatResources(resources.limits)}</div>}
+        {hasRequests && <div>{statusDiffers ? 'Desired requests' : 'Requests'}: {formatResources(resources.requests)}</div>}
+        {hasLimits && <div>{statusDiffers ? 'Desired limits' : 'Limits'}: {formatResources(resources.limits)}</div>}
+        {statusDiffers && hasStatusRequests && (
+          <div className="text-theme-text-tertiary">Applied requests: {formatResources(statusResources.requests)}</div>
+        )}
+        {statusDiffers && hasStatusLimits && (
+          <div className="text-theme-text-tertiary">Applied limits: {formatResources(statusResources.limits)}</div>
+        )}
       </div>
     </div>
   )
@@ -841,7 +824,7 @@ export type CopyHandler = (text: string, key: string) => void
 // RELATED RESOURCES SECTION
 // ============================================================================
 
-import type { TimelineEvent, Relationships, ResourceRef, OwnershipCoverage, ManagerAnswer } from '../../types'
+import type { TimelineEvent, Relationships, ResourceRef, OwnershipCoverage, OwnershipGap, ManagerAnswer } from '../../types'
 import { isChangeEvent, isK8sEvent } from '../../types'
 import { Info, Link } from 'lucide-react'
 import { formatRelativeAgeTime } from '../../utils/format'
@@ -862,11 +845,38 @@ interface RelatedResourcesSectionProps {
 // would carry the note.
 const KINDS_WITH_CHILDREN = new Set(['deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'services', 'rollouts'])
 
+// byRuleLabel groups a rule's links by the rule's label, which is what says
+// what each link means; unlabelled links come first.
+function byRuleLabel(refs: ResourceRef[]): Array<[string, ResourceRef[]]> {
+  const groups = new Map<string, ResourceRef[]>()
+  for (const ref of refs) {
+    const key = ref.label ?? ''
+    groups.set(key, [...(groups.get(key) ?? []), ref])
+  }
+  return [...groups].sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
+}
+
 export function RelatedResourcesSection({ relationships, onNavigate, kind, trackedBy }: RelatedResourcesSectionProps) {
   if (!relationships) return null
 
   const configRefs = omitResourceRefs(relationships.configRefs ?? [], relationships.dependencies ?? [])
   const consumers = omitResourceRefs(relationships.consumers ?? [], relationships.dependents ?? [])
+  // A rule that restates a link Radar already shows elsewhere (a ScaledObject
+  // naming its Deployment) would list the same object twice.
+  const shownElsewhere = [
+    relationships.owner, relationships.deployment, relationships.node, relationships.scaleTarget,
+    ...(relationships.owners ?? []), ...(relationships.managers ?? []), ...(relationships.manages ?? []),
+    ...(relationships.children ?? []), ...(relationships.olderRevisions ?? []), ...(relationships.services ?? []), ...(relationships.ingresses ?? []),
+    ...(relationships.gateways ?? []), ...(relationships.routes ?? []), ...(relationships.pods ?? []),
+    ...(relationships.configRefs ?? []), ...(relationships.consumers ?? []), ...(relationships.scalers ?? []),
+    ...(relationships.storageRefs ?? []), ...(relationships.pdbs ?? []), ...(relationships.networkPolicies ?? []),
+    ...(relationships.resourceClaims ?? []), ...(relationships.dependencies ?? []), ...(relationships.dependents ?? []),
+    ...(relationships.monitors ?? []), ...(relationships.monitorTargets ?? []), ...(relationships.backends ?? []),
+    ...(relationships.routedFrom ?? []), ...(relationships.protects ?? []), ...(relationships.healthChecks ?? []),
+    ...(relationships.stagedPolicies ?? []),
+  ].filter((r): r is ResourceRef => !!r)
+  const references = omitResourceRefs(relationships.references ?? [], shownElsewhere)
+  const referencedBy = omitResourceRefs(relationships.referencedBy ?? [], shownElsewhere)
   const alsoOwnedBy = omitResourceRefs(relationships.owners ?? [], relationships.owner ? [relationships.owner] : [])
   const managesNote = membersNote(relationships.ownership?.manages, (relationships.manages?.length ?? 0) > 0)
   const managers = dedupeResourceRefs(relationships.managers ?? [])
@@ -909,6 +919,8 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
     (relationships.resourceClaims && relationships.resourceClaims.length > 0) ||
     (relationships.dependencies && relationships.dependencies.length > 0) ||
     (relationships.dependents && relationships.dependents.length > 0) ||
+    references.length > 0 ||
+    referencedBy.length > 0 ||
     (relationships.monitors && relationships.monitors.length > 0) ||
     (relationships.monitorTargets && relationships.monitorTargets.length > 0) ||
     (relationships.backends && relationships.backends.length > 0) ||
@@ -999,6 +1011,12 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
         {relationships.dependents && relationships.dependents.length > 0 && (
           <RelationshipGroup label="Required By" refs={dedupeResourceRefs(relationships.dependents)} onNavigate={onNavigate} />
         )}
+        {byRuleLabel(references).map(([ruleLabel, refs]) => (
+          <RelationshipGroup key={`references-${ruleLabel}`} label={ruleLabel ? `References · ${ruleLabel}` : 'References'} refs={dedupeResourceRefs(refs)} onNavigate={onNavigate} />
+        ))}
+        {byRuleLabel(referencedBy).map(([ruleLabel, refs]) => (
+          <RelationshipGroup key={`referenced-by-${ruleLabel}`} label={ruleLabel ? `Referenced By · ${ruleLabel}` : 'Referenced By'} refs={dedupeResourceRefs(refs)} onNavigate={onNavigate} />
+        ))}
         {relationships.monitors && relationships.monitors.length > 0 && (
           <RelationshipGroup label="Monitored By" refs={dedupeResourceRefs(relationships.monitors)} onNavigate={onNavigate} />
         )}
@@ -1057,35 +1075,73 @@ export function ownerNote(coverage: OwnershipCoverage | undefined): Relationship
   return undefined
 }
 
-// childrenNote says what a Children list may be missing. Kinds Radar doesn't
-// collect are a hint, since most lists miss a few; kinds it couldn't check
-// for any other reason, a list cut short, and places the viewer may not read
-// are said outright.
+function boundedKinds(kinds: string[], conjunction: 'and' | 'or') {
+  if (kinds.length > 3) return `${kinds.slice(0, 3).join(', ')} and ${kinds.length - 3} more`
+  if (kinds.length === 1) return kinds[0]
+  return `${kinds.slice(0, -1).join(', ')} ${conjunction} ${kinds[kinds.length - 1]}`
+}
+
+function coverageGapNote(gaps: OwnershipGap[], relation: 'children' | 'managers') {
+  const groups = new Map<string, Set<string>>()
+  for (const { kind, group = '' } of gaps) {
+    if (!kind) continue
+    if (!groups.has(kind)) groups.set(kind, new Set())
+    groups.get(kind)!.add(group)
+  }
+
+  const byReason = new Map<string, Set<string>>()
+  let undiscovered = false
+  for (const { kind, group = '', reason } of gaps) {
+    if (!kind) {
+      undiscovered = true
+      continue
+    }
+    const label = groups.get(kind)!.size > 1 ? `${kind} (${group || 'core'})` : kind
+    const code = String(canonicalReadCode(reason))
+    if (!byReason.has(code)) byReason.set(code, new Set())
+    byReason.get(code)!.add(label)
+  }
+
+  const hint: string[] = []
+  const warnings = new Map<string, Set<string>>()
+  const children = relation === 'children'
+  for (const [reason, labels] of byReason) {
+    const kinds = [...labels]
+    if (reason === 'kind_sync_pending') {
+      const names = boundedKinds(kinds, 'and')
+      const loading = kinds.length <= 3 ? `${names} objects` : `${kinds.length} resource kinds (${names})`
+      const which = kinds.length === 1 ? 'that kind' : 'those kinds'
+      hint.push(`Radar is still loading ${loading}, so ${relation} of ${which} aren't ${children ? 'listed yet' : 'checked yet'}.`)
+    } else if (reason === 'radar_kind_not_collected' || (!children && reason === 'read_error')) {
+      const verb = reason === 'read_error' ? "couldn't search" : "doesn't collect"
+      const objects = kinds.length <= 3 ? `${boundedKinds(kinds, 'or')} objects` : `objects of ${kinds.length} kinds (${boundedKinds(kinds, 'or')})`
+      hint.push(`Radar ${verb} ${objects}, so ${children ? 'none of those are listed' : "those managers aren't checked"}.`)
+    } else if (children && reason === 'radar_namespace_not_collected') {
+      hint.push("Radar doesn't collect every namespace, so children in the others aren't listed.")
+    } else {
+      const text = gapReasonText(reason)
+      const combined = warnings.get(text) ?? new Set<string>()
+      for (const label of labels) combined.add(label)
+      warnings.set(text, combined)
+    }
+  }
+  // An API group whose discovery fails, often a metrics API with no server
+  // behind it, leaves every answer with this gap; most such groups hold no
+  // related objects, so it is a hint, not a warning.
+  if (undiscovered) hint.push(`Radar's API discovery missed some API groups, so ${relation} of their kinds aren't ${children ? 'listed' : 'checked'}.`)
+  const pressing = Array.from(warnings, ([text, labels]) => `${boundedKinds([...labels], 'and')} (${text})`)
+  return { hint, pressing }
+}
+
 function childrenNote(coverage: OwnershipCoverage | undefined): RelationshipNote | undefined {
   const children = coverage?.children
   if (!children) return undefined
-  const uncollected = new Set<string>()
-  let someNamespaces = false
-  let undiscovered = false
-  const pressing = new Map<string, string>()
-  for (const g of children.notChecked ?? []) {
-    if (!g.kind) undiscovered = true
-    else if (g.reason === 'radar_kind_not_collected') uncollected.add(g.kind)
-    else if (g.reason === 'radar_namespace_not_collected') someNamespaces = true
-    else if (!pressing.has(g.kind)) pressing.set(g.kind, gapReasonText(g.reason))
-  }
+  const { hint, pressing } = coverageGapNote(children.notChecked ?? [], 'children')
   const note: RelationshipNote = {}
-  const hint: string[] = []
-  if (uncollected.size > 0) hint.push(`Radar doesn't collect ${joinOr(Array.from(uncollected))} objects, so none of those are listed.`)
-  if (someNamespaces) hint.push("Radar doesn't collect every namespace, so children in the others aren't listed.")
-  // An API group whose discovery fails, often a metrics API with no server
-  // behind it, leaves every answer with this gap; most such groups hold no
-  // children, so it is a hint, not a warning.
-  if (undiscovered) hint.push("Radar's API discovery missed some API groups, so children of their kinds aren't listed.")
   if (children.narrowed) hint.push('Only children you can view are listed.')
   if (hint.length > 0) note.hint = hint
   const text: string[] = []
-  if (pressing.size > 0) text.push(`Couldn't check ${Array.from(pressing, ([kind, why]) => `${kind} (${why})`).join(', ')}.`)
+  if (pressing.length > 0) text.push(`Couldn't check ${pressing.join('; ')}.`)
   if (children.truncated) text.push('More children than shown.')
   if (text.length > 0) note.text = text.join(' ')
   return note.hint || note.text ? note : undefined
@@ -1093,10 +1149,6 @@ function childrenNote(coverage: OwnershipCoverage | undefined): RelationshipNote
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1)
-}
-
-function joinOr(items: string[]): string {
-  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`
 }
 
 // membersNote says what a GitOps manager's status records beyond the members
@@ -1201,16 +1253,9 @@ function managersNote(coverage: OwnershipCoverage | undefined, listed: number, t
     const n = coverageOf.remote
     open.push(`${n} ${n === 1 ? 'manager lists' : 'managers list'} it for a cluster Radar can't confirm is this one`)
   }
-  const pressing = new Map<string, string>()
-  for (const g of coverageOf?.notChecked ?? []) {
-    // An unserved manager kind under incomplete discovery reads as read_error
-    // on every resource, like discovery's own gap.
-    if (!g.kind) hint.push("Radar's API discovery missed some API groups, so managers of their kinds aren't checked.")
-    else if (g.reason === 'read_error') hint.push(`Radar couldn't search ${g.kind} objects, so those managers aren't checked.`)
-    else if (g.reason === 'radar_kind_not_collected') hint.push(`Radar doesn't collect ${g.kind} objects, so those managers aren't checked.`)
-    else if (!pressing.has(g.kind)) pressing.set(g.kind, gapReasonText(g.reason))
-  }
-  if (pressing.size > 0) open.push(`couldn't check ${Array.from(pressing, ([kind, why]) => `${kind} (${why})`).join(', ')}`)
+  const gaps = coverageGapNote(coverageOf?.notChecked ?? [], 'managers')
+  hint.push(...gaps.hint)
+  if (gaps.pressing.length > 0) open.push(`couldn't check ${gaps.pressing.join('; ')}`)
   const text: string[] = []
   if (trackedBy) text.push(`Its tracking label names ${trackedBy}, whose status doesn't list it.`)
   if (open.length > 0) {
@@ -1303,20 +1348,41 @@ export function ResourceRefBadge({ resourceRef, onClick, wrapAtSeparator }: Reso
     </>
   ) : (
     <>
-      <span className="opacity-60">{kindName}/</span>
-      {resourceRef.name}
+      <span className="shrink-0 opacity-60">{kindName}/</span>
+      <span className="min-w-0 max-w-[230px] text-left">
+        <MiddleEllipsis text={resourceRef.name} />
+      </span>
     </>
   )
   const layoutClass = wrapAtSeparator
     ? 'badge max-w-full min-w-0 flex-wrap items-center whitespace-normal text-left leading-tight'
-    : 'badge'
-  const tooltip = `${resourceRef.kind}: ${resourceRef.namespace}/${resourceRef.name}`
+    : 'badge max-w-full min-w-0 inline-flex items-center text-left whitespace-nowrap'
+  const tooltip = resourceRef.namespace
+    ? `${resourceRef.kind}: ${resourceRef.namespace}/${resourceRef.name}`
+    : `${resourceRef.kind}: ${resourceRef.name}`
+
+  if (resourceRef.state) {
+    // Named by this resource's spec, but not readable by the viewer: show the
+    // name without implying it exists or can be opened.
+    const why = resourceRef.state === 'denied'
+      ? `You can't view this ${resourceRef.kind}.`
+      : `Radar couldn't check whether you can view this ${resourceRef.kind}.`
+    return (
+      <Tooltip content={`${why} It's listed because this resource references it; whether it exists isn't shown.`} delay={150}>
+        <span className={clsx(layoutClass, kindClass, 'opacity-70')} aria-label={`${tooltip}, not viewable`}>
+          <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+          {content}
+        </span>
+      </Tooltip>
+    )
+  }
 
   if (onClick) {
     return (
       <Tooltip content={tooltip} delay={150}>
         <button
           onClick={() => onClick(resourceRef)}
+          aria-label={tooltip}
           className={clsx(
             layoutClass,
             'hover:brightness-[0.92] dark:hover:brightness-125 transition-[filter]',

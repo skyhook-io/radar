@@ -31,6 +31,9 @@ func nodeFromTopology(n topology.Node, ref ResourceRef, role NodeRole, tool Tool
 	info := infoFromTopology(n)
 	if health == "" {
 		health = healthFromTopology(n.Status)
+		if suspendedInTopology(n) {
+			health = "Suspended"
+		}
 		source = HealthSourceRadar
 	}
 	status := string(n.Status)
@@ -133,11 +136,19 @@ func enrichNodeFromObject(node Node, obj *unstructured.Unstructured) Node {
 	if rev, ok, _ := unstructured.NestedString(obj.Object, "status", "operationState", "syncResult", "revision"); ok && rev != "" {
 		node.Data["lastSyncRevision"] = truncateRevision(rev)
 	}
+	// A Flux HelmRelease's revisions are chart versions, not Git revisions.
+	// Cut to 12 characters, a version with build metadata (1.4.2+0f3c9a1b7e)
+	// no longer equals the whole version status.history records, and the tree
+	// flags a healthy release as a failed attempt.
+	displayRevision := truncateRevision
+	if obj.GetKind() == "HelmRelease" && gitops.ToolOf(obj) == gitops.ToolFluxCD {
+		displayRevision = func(rev string) string { return rev }
+	}
 	if rev, ok, _ := unstructured.NestedString(obj.Object, "status", "lastAppliedRevision"); ok && rev != "" {
-		node.Data["revision"] = truncateRevision(rev)
+		node.Data["revision"] = displayRevision(rev)
 	}
 	if rev, ok, _ := unstructured.NestedString(obj.Object, "status", "lastAttemptedRevision"); ok && rev != "" {
-		node.Data["attemptedRevision"] = truncateRevision(rev)
+		node.Data["attemptedRevision"] = displayRevision(rev)
 	}
 	if rev, ok, _ := unstructured.NestedInt64(obj.Object, "status", "lastReleaseRevision"); ok && rev > 0 {
 		node.Data["revision"] = fmt.Sprintf("rev:%d", rev)
@@ -153,10 +164,23 @@ func enrichNodeFromObject(node Node, obj *unstructured.Unstructured) Node {
 			node.Data["lastReconciledAt"] = parsed.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	if strings.HasSuffix(apiGroup(obj), ".toolkit.fluxcd.io") {
+	if group := apiGroup(obj); strings.HasSuffix(group, ".toolkit.fluxcd.io") || group == "source.extensions.fluxcd.io" {
 		recordFluxReady(node, obj)
 	}
+	recordActivity(node.Data, obj)
 	return enrichFluxSource(node, obj)
+}
+
+// recordActivity puts what the object's controller is doing now on its node,
+// read from the live object, which can be a few seconds ahead of the copy the
+// node brings from topology: a workload's rollout and what it awaits, and a
+// GitOps controller's pass with its own message.
+func recordActivity(data map[string]any, obj *unstructured.Unstructured) {
+	topology.AnnotateWorkloadActivity(data, obj)
+	delete(data, "inFlight")
+	if activity, ok := gitops.ActivityOf(obj); ok {
+		data["inFlight"] = activity.Data()
+	}
 }
 
 // recordFluxReady keeps a Flux object's own Ready verdict on its node, so a
@@ -265,6 +289,16 @@ func healthToTopology(health string) string {
 	}
 }
 
+// suspendedInTopology reports a topology node for a suspended Flux object or
+// an Application Argo CD reports as Suspended. Neutral alone also covers other
+// states, such as a completed Job.
+func suspendedInTopology(n topology.Node) bool {
+	if suspended, _ := n.Data["suspended"].(bool); suspended {
+		return true
+	}
+	return n.Kind == topology.KindApplication && n.Data["healthStatus"] == "Suspended"
+}
+
 func healthFromTopology(status topology.HealthStatus) string {
 	switch status {
 	case topology.StatusHealthy:
@@ -360,6 +394,42 @@ func Summarize(nodes []Node) Summary {
 	return s
 }
 
+// ownHealth is a nested GitOps object's own controller verdict: an Argo CD
+// Application's status.health, or a Flux reconciler's, source's or artifact
+// generator's conditions and pause, a Flux Operator reconciler's conditions and
+// reconcile annotation, or a suspended notification object. Empty for anything else.
+func ownHealth(obj *unstructured.Unstructured) string {
+	if obj == nil {
+		return ""
+	}
+	switch apiGroup(obj) + "/" + obj.GetKind() {
+	case "argoproj.io/Application":
+		return rootStatus(obj, ToolArgoCD).Health
+	case "kustomize.toolkit.fluxcd.io/Kustomization", "helm.toolkit.fluxcd.io/HelmRelease",
+		"source.toolkit.fluxcd.io/GitRepository", "source.toolkit.fluxcd.io/OCIRepository",
+		"source.toolkit.fluxcd.io/HelmRepository", "source.toolkit.fluxcd.io/Bucket",
+		"source.toolkit.fluxcd.io/HelmChart", "source.toolkit.fluxcd.io/ExternalArtifact":
+		return gitops.FluxStatus(obj).Health
+	case "source.extensions.fluxcd.io/ArtifactGenerator":
+		if gitops.ArtifactGeneratorPaused(obj) {
+			return "Suspended"
+		}
+		return gitops.FluxStatus(obj).Health
+	case "fluxcd.controlplane.io/ResourceSet", "fluxcd.controlplane.io/ResourceSetInputProvider",
+		"fluxcd.controlplane.io/FluxInstance":
+		if obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"] == "disabled" {
+			return "Suspended"
+		}
+		return gitops.FluxStatus(obj).Health
+	case "notification.toolkit.fluxcd.io/Alert", "notification.toolkit.fluxcd.io/Provider":
+		// No status since v1beta3, so suspension is the only state they have.
+		if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
+			return "Suspended"
+		}
+	}
+	return ""
+}
+
 // classifyGitOpsKind returns (tool, kind) when the object is itself a
 // GitOps detail-page CR, or ("", "") otherwise. The kind list is the
 // authoritative source for "this node is a portal to its own GitOps
@@ -403,6 +473,31 @@ func classifyGitOpsKind(obj *unstructured.Unstructured) (tool, kind string) {
 }
 
 func enrichFluxSource(node Node, obj *unstructured.Unstructured) Node {
+	if node.Tool == ToolFluxCD && apiGroup(obj) == "source.extensions.fluxcd.io" && obj.GetKind() == "ArtifactGenerator" {
+		// A generator composes artifacts but holds none itself.
+		node.Sync = ""
+		state := gitops.FluxStatus(obj)
+		node.Health = state.Health
+		if gitops.ArtifactGeneratorPaused(obj) {
+			node.Health = "Suspended"
+			node.Data["paused"] = true
+		}
+		node.HealthSource = HealthSourceController
+		node.TopologyStatus = healthToTopology(node.Health)
+		node.Info = nil
+		// source-watcher 2.3 also lists the Namespaces it manages; entries from
+		// earlier versions carry no kind. No inventory leaves the count unknown.
+		if inventory, ok, _ := unstructured.NestedSlice(obj.Object, "status", "inventory"); ok {
+			count := 0
+			for _, raw := range inventory {
+				if e, ok := raw.(map[string]any); ok && (e["kind"] == nil || e["kind"] == "" || e["kind"] == "ExternalArtifact") {
+					count++
+				}
+			}
+			node.Data["generatedCount"] = count
+		}
+		return node
+	}
 	if node.Tool != ToolFluxCD || apiGroup(obj) != "source.toolkit.fluxcd.io" {
 		return node
 	}
@@ -469,6 +564,9 @@ func enrichFluxSource(node Node, obj *unstructured.Unstructured) Node {
 		// nothing a user would look for; the chart carries the version.
 		if obj.GetKind() != "HelmRepository" {
 			node.Data["revision"] = sourceRevisionDisplay(obj.GetKind(), revision)
+			if updated := gitops.StringValue(artifact["lastUpdateTime"]); updated != "" {
+				node.Data["artifactUpdatedAt"] = updated
+			}
 		}
 	}
 	conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")

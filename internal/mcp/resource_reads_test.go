@@ -317,10 +317,17 @@ func TestResourceReadsReportFailedAndDisabledTypedKinds(t *testing.T) {
 
 func TestResourceReadsDynamicPendingAndCollectorDenial(t *testing.T) {
 	previousWait := dynamicSyncWait
-	dynamicSyncWait = 200 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
 	for _, denied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collectorDenied=%v", denied), func(t *testing.T) {
+			// Without denial every initial list fails, so each read waits out
+			// both bounds before reporting kind_sync_pending; short bounds prove
+			// the same. A denial must reach the informer within the bound.
+			dynamicSyncWait = 200 * time.Millisecond
+			if !denied {
+				dynamicSyncWait = 10 * time.Millisecond
+				t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(10 * time.Millisecond))
+			}
 			if err := k8s.InitTestResourceCache(fake.NewClientset(fixtureNamespaces()...)); err != nil {
 				t.Fatal(err)
 			}
@@ -1268,7 +1275,7 @@ func TestResourceReadsDynamicStallIsPerNamespace(t *testing.T) {
 		}
 	}))
 	t.Cleanup(api.Close)
-	client, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})
+	client, err := dynamic.NewForConfig(&rest.Config{QPS: -1, Host: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1378,8 +1385,8 @@ func TestResourceReadsCollectorReasons(t *testing.T) {
 		restore()
 	}
 	old := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnecting})
-	t.Cleanup(func() { k8s.SetConnectionStatus(old) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnecting})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(old) })
 	_, err := checkDynamicResourceRead(context.Background(), "widgets", "example.test", "alpha", "list", k8s.ErrDynamicNotReady)
 	if err == nil || !strings.HasPrefix(err.Error(), "kind_sync_pending:") {
 		t.Fatalf("connecting dynamic: %v", err)
@@ -1972,6 +1979,7 @@ func TestDiagnoseRejectsUnsyncedDynamicTargets(t *testing.T) {
 	previousWait := dynamicSyncWait
 	dynamicSyncWait = 20 * time.Millisecond
 	t.Cleanup(func() { dynamicSyncWait = previousWait })
+	t.Cleanup(k8s.SetTestDynamicObjectReadSyncWait(500 * time.Millisecond))
 	listKinds := map[schema.GroupVersionResource]string{}
 	var resources []k8s.APIResource
 	for _, b := range []resourceid.Builtin{
@@ -2140,7 +2148,7 @@ func TestResourceReadsNoNamespaceKindResolution(t *testing.T) {
 	// Without discovery, a connecting Radar is still loading; a connected one
 	// failed to start it, which says nothing about Radar's access.
 	for state, want := range map[k8s.ConnectionState]string{k8s.StateConnecting: "kind_sync_pending:", k8s.StateConnected: "read_error:"} {
-		k8s.SetConnectionStatus(k8s.ConnectionStatus{State: state})
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: state})
 		_, _, err := handleGetResource(context.Background(), nil, getResourceInput{Kind: "widgets", Name: "present"})
 		if err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Fatalf("%s without discovery: %v", state, err)
@@ -2230,7 +2238,7 @@ func TestListDynamicResourcesRejectsRetiredCacheHandle(t *testing.T) {
 	retired := k8s.GetResourceCache()
 	k8s.ResetResourceCache()
 	target := readTarget{namespaces: []string{"alpha", "beta"}}
-	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, "none")
+	_, _, err := listDynamicResources(context.Background(), retired, "widgets", "example.test", target, target.namespaces, gapSet{}, false, listOptions{contextMode: "none"})
 	if err == nil || !strings.HasPrefix(err.Error(), "connection_changed:") {
 		t.Fatalf("retired cache served a multi-namespace read: %v", err)
 	}
@@ -2275,7 +2283,7 @@ func TestTypedReadRejectsRetainedPreviousCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := k8s.GetResourceCache()
-	if !resourceReadCacheIsCurrent(previous) {
+	if !resourceReadCacheIsCurrent(k8s.Current(), previous) {
 		t.Fatal("current cache rejected")
 	}
 	k8s.ResetResourceCache()
@@ -2285,7 +2293,7 @@ func TestTypedReadRejectsRetainedPreviousCache(t *testing.T) {
 	if _, err := k8s.FetchResource(previous, "pods", "alpha", "old"); err != nil {
 		t.Fatalf("retained old cache no longer serves its rows: %v", err)
 	}
-	if resourceReadCacheIsCurrent(previous) || !resourceReadCacheIsCurrent(k8s.GetResourceCache()) {
+	if resourceReadCacheIsCurrent(k8s.Current(), previous) || !resourceReadCacheIsCurrent(k8s.Current(), k8s.GetResourceCache()) {
 		t.Fatal("cache generation replacement was not detected")
 	}
 }
@@ -2494,7 +2502,7 @@ func TestListNamesRadarCloudOwnerOnlyForDenials(t *testing.T) {
 		for ns, ok := range canI {
 			perms.SetCanI("list", "", "secrets", ns, ok)
 		}
-		getPermCache().Set(name, groups, perms)
+		seedTestPermCache(name, groups, perms)
 		return pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name, Groups: groups})
 	}
 
@@ -2869,6 +2877,25 @@ func TestRBACResourceReadsRequireExactNamespaceAccess(t *testing.T) {
 			} else if err != nil || !strings.Contains(extractText(t, result), "entry") {
 				t.Fatalf("allowed get: %v", err)
 			}
+		}
+	}
+}
+
+// With Secret collection turned off, Secret reads keep the not-collected code
+// and say it was a policy setting, not a missing grant to fix.
+func TestResourceReadsReportSecretCollectionDisabledByPolicy(t *testing.T) {
+	prev := k8s.ForceDisableSecretCollection
+	k8s.ForceDisableSecretCollection = true
+	t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{"pods": {Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	_, _, listErr := handleListResources(context.Background(), nil, listResourcesInput{Kind: "secrets"})
+	_, _, getErr := handleGetResource(context.Background(), nil, getResourceInput{Kind: "secrets", Namespace: "default", Name: "db"})
+	for verb, err := range map[string]error{"list": listErr, "get": getErr} {
+		if err == nil || !strings.HasPrefix(err.Error(), "radar_kind_not_collected: ") || !strings.Contains(err.Error(), "rbac.secretAccess: none") {
+			t.Fatalf("%s: want the policy not-collected error, got %v", verb, err)
 		}
 	}
 }

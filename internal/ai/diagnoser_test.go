@@ -262,6 +262,13 @@ func TestDiagnoseStreamUsesRestrictedApplyMount(t *testing.T) {
 	if got, want := agent.spec.mcpURL, "http://localhost:9280/radar/mcp-apply"; got != want {
 		t.Fatalf("URL %q, want %q", got, want)
 	}
+	_, err = diagnoser.DiagnoseStream(context.Background(), Request{Kind: "Pod", Namespace: "lab", Name: "test", MCPAddress: "localhost:9280", MCPBasePath: "/radar", ConnectionID: "a/b+1", Apply: true}, func(StreamEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := agent.spec.mcpURL, "http://localhost:9280/radar/mcp-apply?connection=a%2Fb%2B1"; got != want {
+		t.Fatalf("bound apply URL %q, want %q", got, want)
+	}
 }
 
 func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
@@ -276,7 +283,7 @@ func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
 	var evidenceStep *StepInfo
 	diagnosis, err := diagnoser.DiagnoseStream(context.Background(), Request{
 		Kind: "Pod", Namespace: "shop", Name: "api", MCPAddress: "localhost:9280",
-		MCPBasePath: "/radar", EvidenceScope: scope,
+		MCPBasePath: "/radar", ConnectionID: "a/b+1", EvidenceScope: scope,
 	}, func(event StreamEvent) {
 		if event.Step != nil && event.Step.Status == "done" {
 			evidenceStep = event.Step
@@ -285,7 +292,7 @@ func TestDiagnoseStreamUsesPerTurnScopedInvestigationMount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantURL := "http://localhost:9280/radar/mcp-investigation?scope=" + scope
+	wantURL := "http://localhost:9280/radar/mcp-investigation?scope=" + scope + "&connection=a%2Fb%2B1"
 	if agent.spec.mcpURL != wantURL {
 		t.Fatalf("mcp URL = %q, want %q", agent.spec.mcpURL, wantURL)
 	}
@@ -488,6 +495,39 @@ func TestAgentExitError_Classifies(t *testing.T) {
 	got := agentExitError("claude", "claude auth login", "request failed: 401 unauthorized", "provider rejected the token").Error()
 	if !strings.Contains(got, "stopped unexpectedly") || !strings.Contains(got, "401 unauthorized") || !strings.Contains(got, "provider rejected the token") {
 		t.Errorf("ambiguous auth failure should preserve both details, got %q", got)
+	}
+}
+
+// Only Cursor's exact policy sentences get the policy message; any other
+// Cursor failure, or the same words from another agent, keeps today's text.
+func TestAgentExitError_CursorRunEverythingPolicy(t *testing.T) {
+	for _, detail := range []string{
+		"Your team administrator has disabled the 'Run Everything' option.",
+		"Please run without '--force' to approve commands individually.",
+		"Error: Your team administrator has disabled the 'Run Everything' option.\nPlease run without '--force' to approve commands individually.",
+	} {
+		got := agentExitError("cursor-agent", "cursor-agent login", detail, "").Error()
+		const want = "Cursor refused to start because a Cursor policy on this account turns off Run Everything, which Radar needs to run investigations through Cursor.\n"
+		if !strings.HasPrefix(got, want) {
+			t.Errorf("detail %q → %q, want it to start with %q", detail, got, want)
+		}
+		if first, _, _ := strings.Cut(detail, "\n"); !strings.Contains(got, first) {
+			t.Errorf("detail %q → %q, want Cursor's own text kept", detail, got)
+		}
+	}
+	for _, c := range []struct{ name, detail string }{
+		{"cursor-agent", "run everything is disabled"},
+		{"cursor-agent", "Error: --force is not supported"},
+		{"cursor-agent", "panic: nil pointer"},
+		{"claude", "Your team administrator has disabled the 'Run Everything' option."},
+	} {
+		got := agentExitError(c.name, "login", c.detail, "").Error()
+		if strings.Contains(got, "Cursor policy") {
+			t.Errorf("%s detail %q → %q, must not read as a Cursor policy block", c.name, c.detail, got)
+		}
+		if !strings.Contains(got, "stopped unexpectedly") {
+			t.Errorf("%s detail %q → %q, want today's fallback", c.name, c.detail, got)
+		}
 	}
 }
 

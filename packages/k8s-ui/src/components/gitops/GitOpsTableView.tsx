@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { GITOPS_COUNT_GROUP_PREFIXES } from './gitops-count-group'
+export { isGitOpsCountGroup } from './gitops-count-group'
 import { clsx } from 'clsx'
 import {
   AlertTriangle,
@@ -32,6 +34,7 @@ import { PageHeader } from '../ui/PageHeader'
 import { SummaryTile, type SummaryTone } from '../ui/SummaryTile'
 import { FacetSection, FacetButton } from '../ui/Facet'
 import { SortableTh, TH_CLASS, type SortDir } from '../ui/SortableTh'
+import { TABLE_DENSITY } from '../ui/table-density'
 import { DistributionBar } from '../ui/DistributionBar'
 import { RowActionMenu, type RowActionItem } from '../ui/RowActionMenu'
 import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
@@ -79,13 +82,6 @@ export type GitOpsMode = 'applications' | 'sources' | 'projects' | 'alerts'
 // the Scope switcher stays hidden until a second category lands. A one-option
 // switcher is just noise (an always-selected pill that can't be changed).
 const AVAILABLE_MODES: GitOpsMode[] = ['applications']
-const GITOPS_COUNT_GROUP_PREFIXES = [
-  'argoproj.io/',
-  'source.toolkit.fluxcd.io/',
-  'kustomize.toolkit.fluxcd.io/',
-  'helm.toolkit.fluxcd.io/',
-  'notification.toolkit.fluxcd.io/',
-]
 export type GitOpsViewMode = 'table' | 'tiles'
 // 'urgency' is the curated DEFAULT order (what needs attention first) — not a
 // column, so no header shows it as active; clicking any header replaces it with
@@ -221,6 +217,9 @@ export interface GitOpsTableViewProps {
   // rendered leading the header actions. The host owns the mode + data, so this
   // shared table makes no assumption about whether the view auto-updates.
   freshnessSlot?: ReactNode
+  // Optional host content shown inside the scrolling table area above the
+  // rows (Radar's Flux Operator card). Hosts that don't pass it are unchanged.
+  headerSlot?: ReactNode
   // Row click — caller routes to its own detail page. When the host also
   // passes `rowHrefFor`, the callback receives the MouseEvent so it can
   // `preventDefault()` for same-tree nav (e.g. react-router) or skip the
@@ -289,6 +288,7 @@ export interface GitOpsTableViewProps {
   // entirely — keeps Hub and other consumers' layout unchanged until they
   // opt in.
   onRowAction?: (row: GitOpsRow, action: GitOpsRowAction) => void
+  renderRowActions?: (row: GitOpsRow, items: RowActionItem[]) => ReactNode
   // In-flight action state, keyed by `row.id`. Drives the per-item
   // spinner so the user can tell which Sync/Refresh is still running.
   pendingRowActions?: Map<string, Set<GitOpsRowAction>>
@@ -323,6 +323,7 @@ export function GitOpsTableView({
   countsPartial,
   coverageStatus = 'unknown',
   freshnessSlot,
+  headerSlot,
   onRowClick,
   rowHrefFor,
   onDestinationClick,
@@ -337,6 +338,7 @@ export function GitOpsTableView({
   globalNamespaces,
   onClearNamespaces,
   onRowAction,
+  renderRowActions,
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
@@ -460,19 +462,15 @@ export function GitOpsTableView({
     Application: allRows.filter((row) => row.kind === 'Application').length,
     ApplicationSet: allRows.filter((row) => row.kind === 'ApplicationSet').length,
   }), [allRows])
-  // The Destination column earns its width only when destinations actually vary
-  // — in single-cluster OSS every row is the same in-cluster API server, so the
-  // column is dead weight. Show it when any row is cross-cluster (Hub) or when
-  // destinations differ; hide when they all collapse to the in-cluster default.
+  // The Destination column earns its width only when some row deploys elsewhere
+  // — in single-cluster OSS every row is the local cluster, however it is
+  // spelled, so the column is dead weight.
   const showDestination = useMemo(() => {
     // Fleet/Hub mode owns the Destination column outright (it's the multi-cluster
     // product surface — the destination filter + cross-cluster matching live here).
     if (onDestinationFilterChange) return true
     if (allRows.some((r) => r._destination && r._destination.match !== 'in_cluster')) return true
-    const dests = new Set(allRows.map((r) => r.destination).filter(Boolean))
-    if (dests.size > 1) return true
-    const only = [...dests][0] ?? ''
-    return !!only && !/kubernetes\.default\.svc/i.test(only)
+    return allRows.some((r) => r.destination && compactClusterURL(r.destination.trim()) !== 'in-cluster')
   }, [allRows, onDestinationFilterChange])
   const labels = useMemo(() => countLabels(allRows), [allRows])
   const filteredRows = useMemo(() => {
@@ -576,15 +574,18 @@ export function GitOpsTableView({
   // be hidden behind a "nothing here" screen.
   if (totalGitOps === 0 && allRowsInput.length === 0 && !loading && !hasGlobalNamespaceFilter && !hasUnavailableGitOpsCounts && coverageStatus !== 'partial') {
     return (
-      <div className="flex h-full min-h-0 flex-1 items-start justify-center bg-theme-base px-4 pb-4 pt-[22vh]">
-        <div className="rounded-lg border border-theme-border bg-theme-surface p-8 text-center">
-          <GitBranch className="mx-auto h-8 w-8 text-theme-text-tertiary" />
-          <h2 className="mt-3 text-base font-semibold text-theme-text-primary">
-            {emptyStateTitle ?? 'No GitOps resources detected'}
-          </h2>
-          <p className="mt-1 text-sm text-theme-text-secondary">
-            {emptyStateBody ?? 'No ArgoCD Applications or FluxCD resources were found.'}
-          </p>
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto bg-theme-base">
+        {headerSlot}
+        <div className="flex flex-1 items-start justify-center px-4 pb-4 pt-[22vh]">
+          <div className="rounded-lg border border-theme-border bg-theme-surface p-8 text-center">
+            <GitBranch className="mx-auto h-8 w-8 text-theme-text-tertiary" />
+            <h2 className="mt-3 text-base font-semibold text-theme-text-primary">
+              {emptyStateTitle ?? 'No GitOps resources detected'}
+            </h2>
+            <p className="mt-1 text-sm text-theme-text-secondary">
+              {emptyStateBody ?? 'No ArgoCD Applications or FluxCD resources were found.'}
+            </p>
+          </div>
         </div>
       </div>
     )
@@ -635,7 +636,7 @@ export function GitOpsTableView({
       key: 'suspended',
       label: 'Suspended',
       value: statusSummary.suspended,
-      tone: 'warning',
+      tone: 'info',
       active: automationFilters.size === 1 && automationFilters.has('suspended'),
       apply: () => filters.setSet('automation', ['suspended']),
       clear: () => filters.setSet('automation', []),
@@ -669,6 +670,7 @@ export function GitOpsTableView({
       {/* Full-width header on top; the filter facet + content sit below it. */}
       <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-4">
         <PageHeader
+          page="gitops"
           icon={GitBranch}
           title="GitOps"
           description="Applications and reconciliations with source, destination, sync, and health state."
@@ -743,7 +745,7 @@ export function GitOpsTableView({
           </div>
         )}
 
-        <div className="shrink-0 border-b border-theme-border bg-theme-surface/70 px-4 py-3">
+        <div className={clsx('shrink-0 border-b border-theme-border bg-theme-surface/70', TABLE_DENSITY.toolbarClass)}>
           <StatusDistribution rows={filteredRows} />
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <div className="relative w-full max-w-md">
@@ -753,7 +755,7 @@ export function GitOpsTableView({
                 value={search}
                 onChange={(e) => filters.setString('q', e.target.value)}
                 placeholder="Search applications, repos, paths..."
-                className="h-8 w-full rounded-md border border-theme-border bg-theme-base pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+                className="h-8 w-full rounded-md border border-theme-border bg-theme-field pl-8 pr-3 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:outline-none focus:ring-1 focus:ring-blue-500/50"
               />
             </div>
             {filteredRows.length !== allRows.length && (
@@ -826,9 +828,10 @@ export function GitOpsTableView({
             the bottom row's action trigger sits under them and can't be clicked
             once the list fills the viewport. Only needed when the actions column
             is present — consumers without onRowAction (e.g. Hub) skip the slack. */}
-        <div className={clsx('min-h-0 min-w-0 flex-1 overflow-auto bg-theme-base', onRowAction && 'pb-20')}>
+        <div className={clsx('@container/gitops-table min-h-0 min-w-0 flex-1 overflow-auto bg-theme-base', onRowAction && 'pb-20')}>
+          {headerSlot}
           {mode !== 'applications' ? (
-            <div className="flex h-full items-center justify-center text-sm text-theme-text-secondary">
+            <div className={clsx('flex items-center justify-center text-sm text-theme-text-secondary', headerSlot ? 'py-12' : 'h-full')}>
               {modeLabel(mode)} view is queued behind the application list.
             </div>
           ) : initialLoading ? (
@@ -836,7 +839,7 @@ export function GitOpsTableView({
           ) : error ? (
             <div className="p-4 text-sm text-red-500">Failed to load GitOps applications: {error.message}</div>
           ) : filteredRows.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-theme-text-secondary">
+            <div className={clsx('flex flex-col items-center justify-center gap-3 text-sm text-theme-text-secondary', headerSlot ? 'py-12' : 'h-full')}>
               <p>{noApplicationsMessage(allRows.length > 0, coverageStatus, hasGlobalNamespaceFilter)}</p>
               {hasGlobalNamespaceFilter && globalNamespaces && (
                 <p className="text-xs text-theme-text-tertiary">
@@ -866,6 +869,7 @@ export function GitOpsTableView({
               showDestination={showDestination}
               onDestinationClick={onDestinationClick}
               destinationHrefFor={destinationHrefFor}
+              renderRowActions={renderRowActions}
               onRowAction={onRowAction}
               pendingRowActions={pendingRowActions}
               argoResumeUpgrade={argoResumeUpgrade}
@@ -983,7 +987,7 @@ function GitOpsFilterSidebar({
                 onClick={() => onModeChange(item)}
                 className={`rounded-md px-2 py-1.5 text-left text-[11px] transition-colors ${
                   mode === item
-                    ? 'bg-skyhook-500 text-white'
+                    ? 'bg-skyhook-500 text-on-brand'
                     : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
                 }`}
               >
@@ -1006,7 +1010,7 @@ function GitOpsFilterSidebar({
           <GitOpsFacetButton label="Healthy" count={healthCounts.get('Healthy') ?? 0} active={healthFilters.has('Healthy')} tone="success" onClick={() => onToggleHealth('Healthy')} />
           <GitOpsFacetButton label="Progressing" count={healthCounts.get('Progressing') ?? 0} active={healthFilters.has('Progressing')} tone="info" onClick={() => onToggleHealth('Progressing')} />
           <GitOpsFacetButton label="Degraded" count={healthCounts.get('Degraded') ?? 0} active={healthFilters.has('Degraded')} tone="error" onClick={() => onToggleHealth('Degraded')} />
-          <GitOpsFacetButton label="Suspended" count={healthCounts.get('Suspended') ?? 0} active={healthFilters.has('Suspended')} tone="warning" onClick={() => onToggleHealth('Suspended')} />
+          <GitOpsFacetButton label="Suspended" count={healthCounts.get('Suspended') ?? 0} active={healthFilters.has('Suspended')} tone="info" onClick={() => onToggleHealth('Suspended')} />
           <GitOpsFacetButton label="Unknown" count={healthCounts.get('Unknown') ?? 0} active={healthFilters.has('Unknown')} onClick={() => onToggleHealth('Unknown')} />
         </GitOpsFilterSection>
 
@@ -1023,8 +1027,8 @@ function GitOpsFilterSidebar({
 
         <GitOpsFilterSection icon={CircleDot} title="Automation (Sync policy)">
           <GitOpsFacetButton label="Auto-sync" count={automationCounts.auto} active={automationFilters.has('auto')} onClick={() => onToggleAutomation('auto')} />
-          <GitOpsFacetButton label="Manual" count={automationCounts.manual} active={automationFilters.has('manual')} onClick={() => onToggleAutomation('manual')} />
-          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="warning" onClick={() => onToggleAutomation('suspended')} />
+          <GitOpsFacetButton label="Auto-sync off" count={automationCounts.manual} active={automationFilters.has('manual')} onClick={() => onToggleAutomation('manual')} />
+          <GitOpsFacetButton label="Suspended" count={automationCounts.suspended} active={automationFilters.has('suspended')} tone="info" onClick={() => onToggleAutomation('suspended')} />
         </GitOpsFilterSection>
 
         {terminatingCount > 0 && (
@@ -1043,7 +1047,7 @@ function GitOpsFilterSidebar({
                     lifecycleFilter === value
                       ? value === 'terminating'
                         ? 'bg-orange-500 text-white'
-                        : 'bg-skyhook-500 text-white'
+                        : 'bg-skyhook-500 text-on-brand'
                       : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
                   }`}
                 >
@@ -1099,7 +1103,7 @@ export function GitOpsIconToggle({ active, label, icon: Icon, onClick }: { activ
         type="button"
         onClick={onClick}
         className={`inline-flex h-8 w-8 items-center justify-center transition-colors ${
-          active ? 'bg-skyhook-500 text-white' : 'bg-theme-base text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
+          active ? 'bg-skyhook-500 text-on-brand' : 'bg-theme-base text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
         }`}
       >
         <Icon className="h-3.5 w-3.5" />
@@ -1141,7 +1145,7 @@ function GitOpsSortMenu({ sortKey, onChange }: { sortKey: SortKey; onChange: (ke
         <ChevronDown className="h-3 w-3 opacity-60" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-surface py-1 shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-theme-border bg-theme-raised py-1 shadow-xl">
           {SORT_OPTIONS.map(([key, label]) => (
             <button
               key={key}
@@ -1211,7 +1215,7 @@ function LabelsDropdown({
         )}
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-surface shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-1 w-80 overflow-hidden rounded-lg border border-theme-border bg-theme-raised shadow-xl">
           <div className="border-b border-theme-border p-2">
             <div className="mb-2 text-xs text-theme-text-secondary">
               Selected labels are combined with <span className="font-semibold text-theme-text-primary">AND</span>.
@@ -1293,6 +1297,13 @@ function StatusDistribution({ rows }: { rows: GitOpsRow[] }) {
   )
 }
 
+// The row menu stays at the table's right edge while the other columns scroll
+// under it, so it needs its own opaque background. A sticky cell is a stacking
+// context, and the cells of the rows below would paint over a menu opened
+// inside one, so the menu is portaled out of the table. A host's own menu
+// rendered inside the cell is raised above those rows instead.
+const ROW_ACTIONS_STICKY = 'sticky right-0 bg-theme-base'
+
 function GitOpsTable({
   rows,
   sort,
@@ -1303,6 +1314,7 @@ function GitOpsTable({
   onDestinationClick,
   destinationHrefFor,
   onRowAction,
+  renderRowActions,
   pendingRowActions,
   argoResumeUpgrade,
   argoResumeBlockedReason,
@@ -1315,6 +1327,7 @@ function GitOpsTable({
   showDestination?: boolean
   onDestinationClick?: (row: GitOpsRow, destination: FleetDestinationStamp) => void
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
+  renderRowActions?: (row: GitOpsRow, items: RowActionItem[]) => ReactNode
   onRowAction?: (row: GitOpsRow, action: GitOpsRowAction) => void
   pendingRowActions?: Map<string, Set<GitOpsRowAction>>
   argoResumeUpgrade?: RadarUpgradeRequirement | null
@@ -1322,18 +1335,18 @@ function GitOpsTable({
 }) {
   const showActions = !!onRowAction
   return (
-    <table className="w-full min-w-[1040px] table-fixed border-separate border-spacing-0 text-sm">
+    <table className={clsx('w-full table-fixed border-separate border-spacing-0 text-sm', showDestination ? 'min-w-[1040px]' : 'min-w-[880px]')}>
       <thead className="sticky top-0 z-10 bg-theme-base">
         <tr>
           <SortableTh label="Application" sortKey="name" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className={showActions ? 'w-[16%]' : 'w-[22%]'} />
           <SortableTh label="Project" sortKey="project" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%]" />
-          <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%]" />
-          <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%]" />
+          <SortableTh label="Sync" sortKey="sync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-[8.75rem]" />
+          <SortableTh label="Health" sortKey="health" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[9%] @max-[1400px]/gitops-table:w-32" />
           <th className={clsx(TH_CLASS, showDestination ? 'w-[20%]' : 'w-[28%]')}>Source</th>
           {showDestination && <th className={clsx(TH_CLASS, 'w-[14%]')}>Destination</th>}
           <SortableTh label="Activity" sortKey="lastSync" activeKey={sort?.key ?? null} direction={sort?.dir ?? 'asc'} onSort={onSort} className="w-[10%]" />
           {showActions && (
-            <th className={clsx(TH_CLASS, 'w-[6%] text-right')}>
+            <th className={clsx(TH_CLASS, ROW_ACTIONS_STICKY, 'w-[6%] text-right')}>
               <span className="sr-only">Actions</span>
             </th>
           )}
@@ -1347,7 +1360,7 @@ function GitOpsTable({
               key={row.id}
               onClick={href ? undefined : () => onOpen(row)}
               className={clsx(
-                'border-b border-theme-border bg-theme-base hover:bg-theme-hover',
+                'group/row border-b border-theme-border bg-theme-base hover:bg-theme-hover',
                 !href && 'cursor-pointer',
                 row.terminating && 'opacity-70',
               )}
@@ -1422,10 +1435,10 @@ function GitOpsTable({
               </TableCell>
               {showActions && onRowAction && (
                 <td
-                  className="overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle"
+                  className={clsx(ROW_ACTIONS_STICKY, 'overflow-visible border-b border-theme-border px-2 py-2 text-right align-middle group-hover/row:bg-theme-hover has-[[role=menu]]:z-20')}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <RowActionMenu items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />
+                  {renderRowActions ? renderRowActions(row, buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)) : <RowActionMenu portal items={buildRowActionItems(row, onRowAction, pendingRowActions, argoResumeUpgrade, argoResumeBlockedReason)} />}
                 </td>
               )}
             </tr>
@@ -1694,9 +1707,9 @@ function GitOpsTile({
 }
 
 // DestinationCell renders line 1 of the Destination column. Three modes:
-//   - No fleet stamp (single-cluster OSS): show the raw `row.destination`
-//     string from the Argo/Flux spec (typically `https://kubernetes.default.svc`
-//     for in-cluster, or a public LB URL for hub-spoke).
+//   - No fleet stamp (single-cluster OSS): the `row.destination` from the
+//     Argo/Flux spec, compacted like the card view (the local API server
+//     reads "in-cluster", others lose their scheme), raw in the tooltip.
 //   - Fleet stamp with `in_cluster` or no destination match (Flux rows):
 //     show muted "same cluster" — the workload lives where the controller
 //     lives.
@@ -1717,9 +1730,8 @@ function DestinationCell({
   destinationHrefFor?: (row: GitOpsRow, destination: FleetDestinationStamp) => string
 }) {
   const dest = row._destination
-  // Non-fleet (OSS) path — show the raw destination string.
   if (!dest) {
-    return <div className="block truncate text-theme-text-primary">{row.destination || '-'}</div>
+    return <div className="block truncate text-theme-text-primary" title={row.destination || undefined}>{row.destination ? compactClusterURL(row.destination) : '-'}</div>
   }
   if (dest.match === 'in_cluster') {
     return <span className="block truncate text-theme-text-tertiary">same cluster</span>
@@ -1983,7 +1995,7 @@ function compactRepoSource(repo: string, path: string): string {
 function compactClusterURL(dest: string): string {
   return dest
     .replace(/^https?:\/\//, '')
-    .replace(/^kubernetes\.default\.svc(:\d+)?\/?$/, 'in-cluster')
+    .replace(/^kubernetes\.default\.svc(\.cluster\.local)?(:\d+)?\/?$/, 'in-cluster')
 }
 
 // How long deletion has been pending, not when it started.
@@ -2001,7 +2013,7 @@ function pendingFor(startedAt?: string): string {
 
 export function normalizeArgoApplication(resource: any): GitOpsRow {
   const status = getGitOpsResourceStatus('applications', resource)
-  const dest = resource.spec?.destination?.server ?? resource.spec?.destination?.name ?? ''
+  const dest = resource.spec?.destination?.server || resource.spec?.destination?.name || ''
   // history?.length on the SAME optional-chain so a missing history
   // doesn't crash on `.length`. Argo populates status before history
   // on freshly-created Applications (between create and first sync),
@@ -2042,13 +2054,6 @@ export function normalizeArgoApplication(resource: any): GitOpsRow {
   }
 }
 
-// An ApplicationSet is a generator, not a deployed app — it has no sync/health
-// of its own in the sense the fleet table shows for Applications. Its own
-// status.conditions use a different vocabulary (ErrorOccurred,
-// ParametersGenerated, ResourcesUpToDate — never Ready), so the generic
-// getGitOpsResourceStatus fallback below correctly bottoms out at
-// Unknown/Unknown rather than us inventing a fleet-health rollup from
-// generator-run conditions that don't mean what a Synced/Healthy chip implies.
 // An ApplicationSet's template fields may carry generator placeholders
 // ({{path}}, {{cluster.name}}, …) that only resolve per generated Application.
 // Rendering the raw placeholder is worse than rendering nothing, so a value is
@@ -2133,12 +2138,21 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
   }
 }
 
+function fluxDestination(resource: any): string {
+  const secretName = resource.spec?.kubeConfig?.secretRef?.name
+  if (secretName) return `remote (${secretName})`
+  if (resource.spec?.kubeConfig) return 'remote'
+  return 'in-cluster'
+}
+
 export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<string, string>): GitOpsRow {
   const status = getGitOpsResourceStatus('kustomizations', resource)
   const lastApply = getFluxLastApply(resource)
-  const sourceName = resource.spec?.sourceRef?.name ?? ''
-  const sourceKind = resource.spec?.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = resource.spec?.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2159,7 +2173,7 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
     targetRevision: resource.status?.lastAppliedRevision ?? resource.status?.lastAttemptedRevision ?? '',
     path: resource.spec?.path ?? '',
     chart: '',
-    destination: 'in-cluster',
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastApply?.time ?? getFluxLastStatusChange(resource) ?? '',
@@ -2177,10 +2191,15 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const status = getGitOpsResourceStatus('helmreleases', resource)
   const deployedRelease = getFluxDeployedRelease(resource)
   const lastDeployed = deployedRelease?.chartVersion ? deployedRelease.lastDeployed : undefined
+  // spec.chartRef points straight at an OCIRepository or HelmChart and
+  // replaces spec.chart; either one may name a source in another namespace.
+  const chartRef = resource.spec?.chartRef
   const chartSpec = resource.spec?.chart?.spec ?? {}
-  const sourceName = chartSpec.sourceRef?.name ?? ''
-  const sourceKind = chartSpec.sourceRef?.kind ?? ''
-  const repository = fluxSourceUrls?.get(`${sourceKind}/${resource.metadata?.namespace ?? ''}/${sourceName}`) ?? sourceName
+  const sourceRef = chartRef?.name ? chartRef : chartSpec.sourceRef
+  const sourceName = sourceRef?.name ?? ''
+  const sourceKind = sourceRef?.kind ?? ''
+  const sourceNamespace = sourceRef?.namespace || resource.metadata?.namespace || ''
+  const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
@@ -2200,8 +2219,8 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
     repository,
     targetRevision: getFluxHelmChartVersion(resource) || resource.status?.lastAttemptedRevision || '',
     path: '',
-    chart: chartSpec.chart ?? '',
-    destination: 'in-cluster',
+    chart: chartRef?.name ? '' : (chartSpec.chart ?? ''),
+    destination: fluxDestination(resource),
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
     lastSync: lastDeployed ?? getFluxLastStatusChange(resource) ?? '',
@@ -2227,9 +2246,15 @@ export function buildFluxSourceUrlMap(sources: any[]): Map<string, string> {
     const name = src.metadata?.name ?? ''
     const url = src.spec?.url ?? src.spec?.endpoint ?? ''
     if (!kind || !name || !url) continue
-    out.set(`${kind}/${ns}/${name}`, url)
+    out.set(fluxSourceKey(src._cluster?.id, kind, ns, name), url)
   }
   return out
+}
+
+// Hub feeds every cluster's sources into one index, so a reference resolves
+// only against sources from its own cluster.
+function fluxSourceKey(clusterId: string | undefined, kind: string, namespace: string, name: string): string {
+  return `${clusterId ?? ''}|${kind}/${namespace}/${name}`
 }
 
 function isTerminating(resource: any): boolean {

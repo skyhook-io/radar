@@ -2,18 +2,26 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 func TestDecodeBoundedJSONBody(t *testing.T) {
@@ -168,6 +176,11 @@ func TestPreviewErrorStatus(t *testing.T) {
 			want: "rejected",
 		},
 		{name: "new CRD kind", err: errors.New("unknown resource kind: Widget"), want: "unavailable"},
+		{name: "typed unknown kind", err: fmt.Errorf("%w: Widget (apiVersion: example.io/v1)", k8score.ErrUnknownResourceKind), want: "unavailable"},
+		{name: "incomplete discovery", err: fmt.Errorf("%w: cannot verify apiVersion example.io/v1beta1 for Widget", k8score.ErrDiscoveryIncomplete), want: "unavailable"},
+		{name: "unserved version of known kind", err: fmt.Errorf("%w: example.io/v2 is not served for Widget (served versions: example.io/v1)", k8score.ErrUnsupportedAPIVersion), want: "rejected"},
+		{name: "unserved version with sideeffects in kind name stays rejected", err: fmt.Errorf("%w: example.io/v2 is not served for SideEffects (served versions: example.io/v1)", k8score.ErrUnsupportedAPIVersion), want: "rejected"},
+		{name: "malformed apiVersion", err: fmt.Errorf("%w: %q", resourceid.ErrInvalidAPIVersion, "example.io/"), want: "rejected"},
 		{name: "webhook dry run", err: errors.New("admission webhook does not support dry run"), want: "unavailable"},
 		{name: "validation", err: errors.New("spec.replicas must be greater than zero"), want: "rejected"},
 	}
@@ -333,8 +346,8 @@ func TestReadBoundedTextBodyRejectsOversizeBodyWith413(t *testing.T) {
 // syntax that may be perfectly fine.
 func TestHandlePreviewResourcesRejectsOversizeBodyWith413(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	oversize := `{"yaml":"` + strings.Repeat("x", maxYAMLPreviewRequestBytes) + `"}`
 	recorder := httptest.NewRecorder()
@@ -363,8 +376,8 @@ func TestHandlePreviewResourcesRejectsOversizeBodyWith413(t *testing.T) {
 // the surface a file picker points at, and the body is the manifest itself.
 func TestHandleApplyResourceRejectsOversizeBody(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	oversize := strings.Repeat("x", maxYAMLApplyRequestBytes+1)
 	recorder := httptest.NewRecorder()
@@ -382,8 +395,8 @@ func TestHandleApplyResourceRejectsOversizeBody(t *testing.T) {
 // stops the two routes disagreeing about the same bundle.
 func TestHandleApplyResourceRejectsTooManyDocuments(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	doc := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: n\n"
 	body := strings.Repeat(doc+"---\n", maxYAMLApplyDocuments+1)
@@ -440,8 +453,8 @@ func TestPreviewEnvelopeAbsorbsWorstCaseEscaping(t *testing.T) {
 // survive review, not 413 somewhere short of it because of escaping.
 func TestPreviewAcceptsYAMLAtTheAdvertisedLimit(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	// Real manifest shape, padded to exactly the limit, with the newlines that
 	// make the encoded envelope larger than the document.
@@ -469,8 +482,8 @@ func TestPreviewAcceptsYAMLAtTheAdvertisedLimit(t *testing.T) {
 
 func TestPreviewRejectsYAMLOverTheLimitDespiteAFittingEnvelope(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	// Plain text, so the envelope stays well under its own bound while the
 	// document itself is over the limit — the case only a decoded check catches.
@@ -496,8 +509,8 @@ func TestPreviewRejectsYAMLOverTheLimitDespiteAFittingEnvelope(t *testing.T) {
 // entirely of characters that double under JSON encoding.
 func TestPreviewAcceptsFullyEscapedYAMLAtTheLimit(t *testing.T) {
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 
 	worstCase := strings.Repeat(`"`, maxYAMLContentBytes)
 	body, err := json.Marshal(yamlPreviewRequest{YAML: worstCase, Mode: "apply"})
@@ -515,4 +528,185 @@ func TestPreviewAcceptsFullyEscapedYAMLAtTheLimit(t *testing.T) {
 	if recorder.Code == http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = 413 for a document at the limit whose encoding doubled it: %s", recorder.Body.String())
 	}
+}
+
+func TestApplyUpdateAndPreviewHTTPMultiVersionGVRAndErrorStatus(t *testing.T) {
+	prevConn := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
+
+	v1GVR := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "widgets"}
+	v1beta1GVR := schema.GroupVersionResource{Group: "example.io", Version: "v1beta1", Resource: "widgets"}
+	existingBeta := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "example.io/v1beta1",
+		"kind":       "Widget",
+		"metadata": map[string]any{
+			"name":            "demo",
+			"namespace":       "default",
+			"resourceVersion": "5",
+		},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		v1GVR:      "WidgetList",
+		v1beta1GVR: "WidgetList",
+	}, existingBeta)
+	dyn.PrependReactor("patch", "widgets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		patch := a.(clienttesting.PatchAction)
+		obj := &unstructured.Unstructured{}
+		if err := json.Unmarshal(patch.GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
+		}
+		return true, obj, nil
+	})
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "example.io", Version: "v1", Kind: "Widget", Name: "widgets", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "patch", "create"}},
+		{Group: "example.io", Version: "v1beta1", Kind: "Widget", Name: "widgets", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "patch", "create"}},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	srv := &Server{}
+
+	t.Run("apply non-preferred version returns 200 and hits submitted GVR", func(t *testing.T) {
+		dyn.ClearActions()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/resources/apply", strings.NewReader(`apiVersion: example.io/v1beta1
+kind: Widget
+metadata:
+  name: demo
+  namespace: default
+`))
+		srv.handleApplyResource(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1beta1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1beta1GVR)
+			}
+		}
+	})
+
+	t.Run("apply unserved version returns 422 with served versions", func(t *testing.T) {
+		dyn.ClearActions()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/resources/apply", strings.NewReader(`apiVersion: example.io/v1alpha2
+kind: Widget
+metadata:
+  name: demo
+  namespace: default
+`))
+		srv.handleApplyResource(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "example.io/v1") || !strings.Contains(rec.Body.String(), "example.io/v1beta1") {
+			t.Fatalf("body %q should name served versions", rec.Body.String())
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("apply malformed apiVersion returns 400", func(t *testing.T) {
+		dyn.ClearActions()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/resources/apply", strings.NewReader(`apiVersion: "example.io/"
+kind: Widget
+metadata:
+  name: demo
+  namespace: default
+`))
+		srv.handleApplyResource(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("update unserved and malformed apiVersion return 4xx", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			apiVersion string
+			wantCode   int
+		}{
+			{name: "unserved", apiVersion: "example.io/v1alpha2", wantCode: http.StatusUnprocessableEntity},
+			{name: "malformed", apiVersion: "example.io/", wantCode: http.StatusBadRequest},
+			{name: "malformed containing not found stays 400", apiVersion: "not found", wantCode: http.StatusBadRequest},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dyn.ClearActions()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPut, "/api/resources/widgets/default/demo", strings.NewReader(fmt.Sprintf(
+					"apiVersion: %q\nkind: Widget\nmetadata:\n  name: demo\n  namespace: default\n",
+					tc.apiVersion,
+				)))
+				rctx := chi.NewRouteContext()
+				rctx.URLParams.Add("kind", "widgets")
+				rctx.URLParams.Add("namespace", "default")
+				rctx.URLParams.Add("name", "demo")
+				req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+
+				srv.handleUpdateResource(rec, req)
+				if rec.Code != tc.wantCode {
+					t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantCode, rec.Body.String())
+				}
+				if len(dyn.Actions()) != 0 {
+					t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+				}
+			})
+		}
+	})
+
+	t.Run("preview apply and update accept served non-preferred version and reject unserved", func(t *testing.T) {
+		for _, mode := range []string{"apply", "update"} {
+			dyn.ClearActions()
+			payload := yamlPreviewRequest{
+				YAML: "apiVersion: example.io/v1beta1\nkind: Widget\nmetadata:\n  name: demo\n  namespace: default\n",
+				Mode: mode,
+			}
+			if mode == "update" {
+				payload.Target = &yamlPreviewTarget{Kind: "widgets", Namespace: "default", Name: "demo"}
+			}
+			raw, _ := json.Marshal(payload)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/resources/preview", bytes.NewReader(raw))
+			srv.handlePreviewResources(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("mode=%s status = %d, want 200; body=%s", mode, rec.Code, rec.Body.String())
+			}
+			var resp yamlPreviewResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("mode=%s unmarshal: %v", mode, err)
+			}
+			if len(resp.Documents) != 1 || resp.Documents[0].Status != "accepted" {
+				t.Fatalf("mode=%s docs = %+v, want single accepted doc", mode, resp.Documents)
+			}
+			for _, act := range dyn.Actions() {
+				if act.GetResource() != v1beta1GVR {
+					t.Errorf("mode=%s action %s targeted %v, want %v", mode, act.GetVerb(), act.GetResource(), v1beta1GVR)
+				}
+			}
+		}
+
+		// Unserved version is rejected (not unavailable).
+		raw, _ := json.Marshal(yamlPreviewRequest{
+			YAML: "apiVersion: example.io/v1alpha2\nkind: Widget\nmetadata:\n  name: demo\n  namespace: default\n",
+			Mode: "apply",
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/resources/preview", bytes.NewReader(raw))
+		srv.handlePreviewResources(rec, req)
+		var resp yamlPreviewResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(resp.Documents) != 1 || resp.Documents[0].Status != "rejected" || !strings.Contains(resp.Documents[0].Error, "example.io/v1beta1") {
+			t.Fatalf("docs = %+v, want rejected naming served versions", resp.Documents)
+		}
+	})
 }

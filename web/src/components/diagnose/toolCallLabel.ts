@@ -1,3 +1,5 @@
+import { formatDuration } from "@skyhook-io/k8s-ui/components/resources/resource-utils";
+
 // One readable sentence for a tool call in flight, from the call's arguments:
 // "Reading logs for pod shop/api-7d4 / api" tells the reader what the agent
 // is looking at; "Get Pod Logs" tells them which tool ran.
@@ -19,7 +21,7 @@ export function describeToolCall(tool: string, args?: string): string {
         ? `Reading ${kind ?? "resource"} ${target}`
         : "Reading a resource";
     case "list_resources":
-      return scoped(`Listing ${a.kind ? pluralLabel(a.kind) : "resources"}`);
+      return `${scoped(`Listing ${a.kind ? pluralLabel(a.kind) : "resources"}`)}${a.labelSelector ? ` matching ${a.labelSelector}` : ""}`;
     case "get_events":
       return target ? `Reading events for ${target}` : scoped("Reading events");
     case "get_pod_logs":
@@ -62,6 +64,9 @@ export function describeToolCall(tool: string, args?: string): string {
         : "Looking up packages";
     case "top_resources":
       return "Ranking resources";
+    case "get_cluster_overview":
+      return "Reading the cluster overview";
+    // Saved runs, and Radars older than get_cluster_overview, still name it.
     case "get_dashboard":
       return "Reading the cluster dashboard";
     case "get_cluster_audit":
@@ -93,6 +98,7 @@ interface ToolArgs {
   kind?: string;
   namespace?: string;
   name?: string;
+  labelSelector?: string;
   container?: string;
   previous?: boolean;
   query?: string;
@@ -111,6 +117,7 @@ function parseArgs(args: string | undefined): ToolArgs {
       kind: str("kind"),
       namespace: str("namespace"),
       name: str("name"),
+      labelSelector: str("label_selector"),
       container: str("container"),
       previous: raw.previous === true,
       query: str("query"),
@@ -138,37 +145,51 @@ export function prettyTool(tool: string): string {
   return tool.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-const THINKING_AFTER_MS = 8000;
-
-/**
- * The Assessment card's running row: the call in flight or just finished on
- * the left, the read count and the timer on the right. A finished call keeps
- * its name for a few quiet seconds, then the label admits the agent is
- * thinking rather than showing a stale read.
- */
+// Silence is not evidence that the model is thinking or that a job failed.
 export function investigationRunningLabel({
   lastTool,
-  reads,
+  reasoning,
+  untimed,
+  calls,
   quietFor,
   elapsedSeconds,
 }: {
   lastTool?: { tool?: string; status?: string; summary?: string };
-  reads: number;
+  reasoning?: boolean;
+  untimed?: boolean;
+  calls: number;
   quietFor: number;
   elapsedSeconds: number;
-}): { current: string; meta: string } {
-  let current = "Investigating";
-  if (lastTool?.tool) {
-    current =
-      lastTool.status === "running" || quietFor < THINKING_AFTER_MS
-        ? describeToolCall(lastTool.tool, lastTool.summary)
-        : "Thinking";
+}): { current: string; meta: string; quiet?: string } {
+  const quiet =
+    quietFor >= 30_000
+      ? `No update for ${formatDuration(quietFor, true)}`
+      : undefined;
+  const recent = quietFor < 8000;
+  let current = "Investigating…";
+  if (quiet) {
+    current = lastTool?.tool
+      ? `${quiet} · ${lastTool.status === "running" ? "Waiting for" : "Last call was"} ${prettyTool(lastTool.tool)}`
+      : quiet;
+  } else if (untimed) {
+    current = "Waiting for an update…";
+  } else if (lastTool?.tool && lastTool.status === "running") {
+    current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
+  } else if (reasoning && recent) {
+    current = "Reasoning…";
+  } else if (lastTool?.tool && recent) {
+    current = `${describeToolCall(lastTool.tool, lastTool.summary)}…`;
+  } else if (lastTool?.tool || reasoning) {
+    current = "Waiting for an update…";
   }
   return {
-    current: `${current}…`,
+    quiet: quiet ?? (untimed ? current : undefined),
+    current,
     meta: [
-      reads > 0 ? `${reads} ${reads === 1 ? "read" : "reads"}` : undefined,
-      elapsedSeconds >= 2 ? `${elapsedSeconds} s` : undefined,
+      calls > 0 ? `${calls} ${calls === 1 ? "call" : "calls"}` : undefined,
+      elapsedSeconds >= 2
+        ? formatDuration(elapsedSeconds * 1000, true)
+        : undefined,
     ]
       .filter(Boolean)
       .join(" · "),

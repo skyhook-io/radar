@@ -2,6 +2,7 @@
 // on the user's own machine/subscription against Radar's MCP; this just starts
 // the investigation and consumes its SSE event stream.
 import { getApiBase, getAuthHeaders, getCredentialsMode } from "./config";
+import { connectionHeaderValue, connectionHeaders } from "./connectionBinding";
 
 export interface AgentInfo {
   name: string;
@@ -20,8 +21,10 @@ export interface AgentInfo {
   /** The backend re-checks the resource after an Apply. Absent means it does not. */
   verification?: boolean;
   /** The backend opens a run from a question, with or without a resource.
-   *  Absent means it accepts only a resource. */
+   *  Also enables resource-pinned questions. */
   questions?: boolean;
+  /** The backend accepts an opening question about one selected resource. */
+  targetQuestions?: boolean;
 }
 
 export interface AgentsResponse {
@@ -32,6 +35,10 @@ export interface AgentsResponse {
   // "install an agent to enable this" (eligible && !enabled) apart from "not
   // available here" (auth/cloud/--no-mcp). Absent on older servers / embed hosts.
   eligible?: boolean;
+  // Why investigations can't run here when not eligible: "shared" for a team
+  // installation (auth or operator-managed config), "no-mcp" when the MCP
+  // mount is off. Empty when eligible; absent on older servers.
+  unavailableReason?: "" | "shared" | "no-mcp";
   // cliOverride: RADAR_AI_CLI_BIN is set, pinning the engine to one CLI. With
   // CLIs detected and investigations still off, that variable is what's broken.
   // Absent on older servers and embed hosts.
@@ -187,6 +194,8 @@ export interface MCPServerStatus {
 }
 
 export interface DiagnoseStreamEvent {
+  /** Server time of the saved event, or current server time at the replay boundary. */
+  recordedAt?: string;
   type:
     | "turn"
     | "phase"
@@ -232,8 +241,7 @@ export interface RunSummary {
   group: string;
   namespace: string;
   name: string;
-  /** The issue this session is for, on hosts that key sessions by issue. Always
-   *  absent from Radar's own backend, which records no issue. */
+  /** The original issue, when the backend verified one at admission. */
   issueId?: string;
   context: string;
   agent?: string; // backend CLI that drove this run ("claude"/"codex")
@@ -341,6 +349,13 @@ export interface DiagnoseRefusal {
 // The sentence to show is `detail` when a host sends one, else `error`. A
 // host's machine-readable code is `code`, or `error` when that is not the
 // sentence itself.
+const connectionRefusals: Record<string, string> = {
+  context_changed:
+    "The cluster changed since this view loaded. Check which cluster you're on and ask again.",
+  cluster_unavailable:
+    "Radar isn't connected to a cluster right now. Ask again once it reconnects.",
+};
+
 async function diagnoseError(res: Response): Promise<DiagnoseError> {
   let body: Record<string, unknown> | null = null;
   try {
@@ -353,7 +368,10 @@ async function diagnoseError(res: Response): Promise<DiagnoseError> {
     typeof v === "string" && v.trim() !== "" ? v : undefined;
   const detail = str(body?.detail);
   const error = str(body?.error);
-  const message = detail ?? error ?? `request failed (${res.status})`;
+  // The connection check refuses before Diagnose runs; its general wording is
+  // about writes ("Nothing was changed"), which reads oddly for an investigation.
+  const refusal = connectionRefusals[str(body?.error_code) ?? ""];
+  const message = refusal ?? detail ?? error ?? `request failed (${res.status})`;
   return new DiagnoseError(res.status, message, {
     code: str(body?.code) ?? (detail && error !== detail ? error : undefined),
     reason: str(body?.reason),
@@ -442,6 +460,26 @@ export function investigationRefusal(
 
 const RUNS = () => `${getApiBase()}/diagnose/runs`;
 
+/** A fresh observation of the specific issue associated with an investigation. */
+export interface OriginalIssueObservation {
+  status: 'active' | 'cleared' | 'unknown';
+  reason: 'detected' | 'detected_again' | 'healthy_target' | 'unverified_origin' | 'incomplete_read' | 'unconfirmed_health' | 'recently_stable'
+    | 'target_changed' | 'different_occurrence' | 'read_unavailable';
+  checkedAt: string;
+  category?: string;
+  evidence?: string;
+}
+
+export async function getOriginalIssue(runId: string, signal: AbortSignal): Promise<OriginalIssueObservation> {
+  const response = await fetch(`${RUNS()}/${encodeURIComponent(runId)}/original-issue`, {
+    credentials: getCredentialsMode(),
+    headers: { ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
+    signal,
+  });
+  if (!response.ok) throw await diagnoseError(response);
+  return response.json();
+}
+
 // createRun starts a server-side investigation (or focuses a live one for the same
 // target) and returns its run summary.
 export async function createRun(
@@ -451,10 +489,7 @@ export async function createRun(
     group: string;
     namespace: string;
     name: string;
-    // Associates the session with the issue it was started from, for hosts that
-    // group sessions that way. Inert for Radar's own backend, which neither reads
-    // it on start nor emits it on RunSummary — carried so both hosts share one
-    // request shape.
+    // The backend validates this issue against the investigated resource.
     issueId?: string;
     // Start a new session rather than continuing whatever the backend would
     // otherwise hand back for this target. Inert for Radar's own backend, which
@@ -475,7 +510,7 @@ export async function createRun(
   const res = await fetch(RUNS(), {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify({ ...target, ...opts }),
   });
   if (!res.ok) throw await diagnoseError(res);
@@ -553,7 +588,7 @@ export async function addTurn(
   const res = await fetch(`${RUNS()}/${id}/turns`, {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await diagnoseError(res);

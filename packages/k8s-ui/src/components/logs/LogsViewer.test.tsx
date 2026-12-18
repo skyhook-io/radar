@@ -390,6 +390,22 @@ it('a stream failure after lines arrived is shown above them', async () => {
   expect(element.textContent).toContain('OTHER 1')
 })
 
+it('says why a stream ended above the lines it already showed', async () => {
+  const ended = 'This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh).'
+  await renderViewer(async () => ({ app: '' }))
+  await act(async () => button('Stream').click())
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'before the switch', container: 'app' }))
+  await nextFrame()
+  await act(async () => FakeEventSource.last?.emit('notice', { notice: ended, notice_code: 'connection_closed' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'connection_closed' }))
+
+  expect(element.querySelector('[role="status"]')?.textContent).toBe(ended)
+  expect(element.querySelector('[role="alert"]')).toBeNull()
+  expect(element.textContent).toContain('OTHER 1')
+  expect(button('Stream')).toBeTruthy()
+})
+
 const NOT_STARTED = 'This container has not started yet, so it has no logs. Kubernetes reports ContainerCreating.'
 
 it('shows a container that has not started in the empty-pane style', async () => {
@@ -411,4 +427,37 @@ it('shows what the live stream is waiting for, and drops it once lines arrive', 
 
   expect(element.textContent).not.toContain(waiting)
   expect(element.textContent).toContain('OTHER 1')
+})
+
+async function renderPod(containers: string[], initialContainer?: string, initContainers?: string[], fetchLogs = vi.fn(async () => ({}))) {
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer namespace="default" podName="job-0" containers={containers} initialContainer={initialContainer} initContainers={initContainers} fetchLogs={fetchLogs} />
+      </ToastProvider>,
+    ),
+  )
+  return fetchLogs
+}
+
+it('opens the preferred container, else the first, when the containers arrive after mount', async () => {
+  const fetchLogs = await renderPod([])
+  await renderPod(['migrate', 'app'], 'migrate', ['migrate'], fetchLogs)
+  expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'migrate' }))
+
+  await renderPod(['sidecar', 'app'], undefined, undefined, fetchLogs)
+  expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'sidecar' }))
+})
+
+it('labels init containers in the container selector', async () => {
+  await renderPod(['migrate', 'app'], 'migrate', ['migrate'])
+  const select = [...element.querySelectorAll('select')].find((s) => s.value === 'migrate')!
+  expect([...select.options].map((o) => o.textContent)).toEqual(['migrate (init)', 'app'])
+})
+
+it('keeps a selection that is still listed when the preferred container changes', async () => {
+  const fetchLogs = await renderPod(['migrate', 'app'], 'migrate', ['migrate'])
+  await renderPod(['migrate', 'app'], 'app', ['migrate'], fetchLogs)
+  expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'migrate' }))
+  expect(fetchLogs).not.toHaveBeenCalledWith(expect.objectContaining({ container: 'app' }))
 })

@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 )
 
@@ -64,13 +65,8 @@ func useCNPGHistoryPrometheusAnswering(t *testing.T, answer func(q string) strin
 			_, _ = io.WriteString(w, empty("vector"))
 		}
 	}))
-	prometheuspkg.Initialize(nil, nil, "test")
-	prometheuspkg.SetManualURL(srv.URL)
-	t.Cleanup(func() {
-		srv.Close()
-		prometheuspkg.Reset()
-		prometheuspkg.Initialize(nil, nil, "")
-	})
+	installTestMetrics(t, srv.URL)
+	t.Cleanup(srv.Close)
 	return &seen
 }
 
@@ -89,7 +85,7 @@ func getCNPGHistory(t *testing.T, path string) (int, cnpgsvc.CNPGClusterHistoryR
 
 func TestCNPGClusterHistory_NoPrometheusSaysSo(t *testing.T) {
 	seedCNPGStorageCluster(t, "pghi1")
-	prometheuspkg.Reset()
+	t.Cleanup(k8s.SetTestIntegrations(nil))
 	status, got, body := getCNPGHistory(t, "/api/cnpg/clusters/pghi1/pg-orders/history?range=15m")
 	if status != http.StatusOK {
 		t.Fatalf("status = %d: %s", status, body)
@@ -151,7 +147,7 @@ func TestCNPGClusterHistory_GatesPerSource(t *testing.T) {
 	perms.SetCanI("get", cnpgsvc.Group, "clusters", "pghi3", true)
 	allow(perms, "", "persistentvolumeclaims", "pghi3", false)
 	allow(perms, "", "pods", "pghi3", false)
-	env.srv.permCache.Set("dba", nil, perms)
+	env.srv.seedUserPerms("dba", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/clusters/pghi3/pg-orders/history?range=15m", "dba", "")
 	defer resp.Body.Close()
@@ -171,7 +167,7 @@ func TestCNPGClusterHistory_GatesPerSource(t *testing.T) {
 
 	perms2 := &auth.UserPermissions{AllowedNamespaces: []string{"pghi3"}}
 	perms2.SetCanI("get", cnpgsvc.Group, "clusters", "pghi3", false)
-	env.srv.permCache.Set("nobody", nil, perms2)
+	env.srv.seedUserPerms("nobody", nil, perms2)
 	denied := env.authGet(t, "/api/cnpg/clusters/pghi3/pg-orders/history", "nobody", "")
 	denied.Body.Close()
 	if denied.StatusCode != http.StatusForbidden {
@@ -295,7 +291,7 @@ func TestCNPGFleetMetricsSlotsFollowPodsGate(t *testing.T) {
 	allow(perms, cnpgsvc.Group, "clusters", "pgfd", true)
 	perms.SetCanI("get", "", "pods", "pgfd", false)
 	allow(perms, "", "persistentvolumeclaims", "pgfd", false)
-	env.srv.permCache.Set("dba", nil, perms)
+	env.srv.seedUserPerms("dba", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/fleet-metrics?namespaces=pgfd", "dba", "")
 	defer resp.Body.Close()

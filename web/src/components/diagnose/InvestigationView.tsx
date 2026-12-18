@@ -60,8 +60,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
-import { Badge, gitOpsRouteForOwner, type GitOpsOwnerRef, type GitOpsWrite } from "@skyhook-io/k8s-ui";
+import { useWorkspaceNavigate } from "../workspace/useWorkspaceNavigate";
+import { Badge, Collapse, CollapseChevron, gitOpsRouteForOwner, useDisclosure, type GitOpsOwnerRef, type GitOpsWrite } from "@skyhook-io/k8s-ui";
 import { useResource } from "../../api/client";
 import { getApiBase } from "../../api/config";
 import { kindToPluralWithGroup } from "../../utils/navigation";
@@ -88,6 +88,7 @@ import {
   type RunSummary,
 } from "../../api/diagnose";
 import { useDiagnose } from "./DiagnoseContext";
+import { useDiagnoseCustomization } from "../../context/DiagnoseCustomization";
 import {
   ExampleInvestigationProvider,
   replayExampleInvestigation,
@@ -118,6 +119,7 @@ import {
 } from "./InvestigationEvidencePane";
 import { partitionInvestigationEvidence } from "./investigationEvidencePartition";
 import type { DiagnosisResourceRef } from "./diagnoseEvidenceTypes";
+import { OriginalIssueStatus, useOriginalIssueStatus } from "./OriginalIssueStatus";
 import { QuestionFocus } from "./QuestionFocus";
 import { focusFromCase } from "./investigationFocus";
 import {
@@ -267,6 +269,22 @@ export function InvestigationStatusCheckNotice({
   );
 }
 
+function focusFindingsSection(
+  scroller: HTMLElement,
+  section: HTMLElement,
+  behavior: ScrollBehavior,
+) {
+  section.focus({ preventScroll: true });
+  scroller.scrollTo({
+    top:
+      scroller.scrollTop +
+      section.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      12,
+    behavior,
+  });
+}
+
 function captureEvidenceCardLayout(container: HTMLElement) {
   const containerTop = container.getBoundingClientRect().top;
   return new Map(
@@ -357,6 +375,7 @@ export function InvestigationView({
   onHandoffAllowedChange?: (allowed: boolean) => void;
 }) {
   const { kind, namespace, name } = run;
+  const { renderFindingsFooter, originalIssueRecovery = false } = useDiagnoseCustomization();
   const {
     refreshRuns,
     openInvestigation,
@@ -391,6 +410,7 @@ export function InvestigationView({
   const [busy, setBusy] = useState(false);
   const [requestPending, setRequestPending] = useState(false);
   const explanationRequestSerial = useRef(0);
+  const followupRequestSerial = useRef(0);
   const [explanationRequest, setExplanationRequest] = useState<{
     sequence: number;
     status: "running" | "error";
@@ -453,6 +473,9 @@ export function InvestigationView({
   const evidenceScrollTopRef = useRef(0);
   const evidenceContentRef = useRef<HTMLDivElement>(null);
   const nextStepsRef = useRef<HTMLElement>(null);
+  const assessmentRef = useRef<HTMLElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [focusTarget, setFocusTarget] = useState<HTMLElement | null>(null);
   const evidenceCardLayoutRef = useRef(
     new Map<string, { top: number; height: number }>(),
   );
@@ -511,6 +534,11 @@ export function InvestigationView({
     }
   }, [queryClient, kind, namespace, name]);
 
+  const summaryRef = useRef(run);
+  summaryRef.current = run;
+  const serverOffsetMs = useRef(0);
+  const lastProgressAt = useRef<number | undefined>(undefined);
+  const observedAt = useRef(0);
   const updateTurns = (fn: (prev: Turn[]) => Turn[]) => {
     if (!replayCompleteRef.current) {
       replayTurnsRef.current = fn(replayTurnsRef.current);
@@ -616,6 +644,8 @@ export function InvestigationView({
     pendingApplyStartedLiveRef.current = false;
     localApplyRequestRef.current = false;
     replayCompleteRef.current = false;
+    serverOffsetMs.current = 0;
+    lastProgressAt.current = undefined;
     streamInFlightRef.current = false;
     suppressEvidenceMotionRef.current = true;
     seenEvidenceGroupRevisionsRef.current.clear();
@@ -641,8 +671,28 @@ export function InvestigationView({
     const cancel = subscribe(run.id, {
       onEvent: (ev: DiagnoseStreamEvent, sequence?: number) => {
         const live = replayCompleteRef.current;
+        // Reconnects and replay boundaries aren't agent activity. Count actual
+        // events even when two consecutive calls have the same display label.
+        const recordedAt = ev.recordedAt ? Date.parse(ev.recordedAt) : NaN;
+        const eventTime = Number.isFinite(recordedAt)
+          ? recordedAt
+          : live
+            ? Date.now() + serverOffsetMs.current
+            : undefined;
+        if (
+          ev.type === "turn" ||
+          ev.type === "phase" ||
+          ev.type === "step" ||
+          ev.type === "thinking"
+        ) {
+          lastProgressAt.current = eventTime;
+          // A replay from an untimed stream only tells us how long this
+          // tab has seen no further activity. An empty reconnect adds none.
+          if (eventTime === undefined) observedAt.current = Date.now();
+        }
         switch (ev.type) {
-          case "turn":
+          case "turn": {
+            const summary = summaryRef.current;
             flushReveal(live); // close out the prior turn's reasoning before the new one
             setRequestPending(false);
             if (ev.explainAssessment) setExplanationRequest(null);
@@ -668,6 +718,15 @@ export function InvestigationView({
             updateTurns((prev) => [
               ...prev,
               {
+                // On Hub streams without event times, updatedAt records the
+                // claim of the running turn. Local runs update it per event.
+                startedAtMs:
+                  eventTime ??
+                  (!prev.length
+                    ? Date.parse(summary.createdAt)
+                    : summary.agent === "hub" && summary.status === "running"
+                      ? Date.parse(summary.updatedAt)
+                      : undefined),
                 question: ev.question,
                 actor: ev.actor,
                 explainAssessment: ev.explainAssessment,
@@ -680,6 +739,7 @@ export function InvestigationView({
               },
             ]);
             break;
+          }
           case "phase":
             // Startup phases only feed the pending status line; a replayed
             // finished turn is not running, so nothing shows for it.
@@ -782,7 +842,47 @@ export function InvestigationView({
             setBusy(false);
             setRequestPending(false);
             break;
-          case "replay_complete":
+          case "replay_complete": {
+            // Anchor both clocks to the server, even if this device is ahead.
+            if (Number.isFinite(recordedAt))
+              serverOffsetMs.current = recordedAt - Date.now();
+            // A crashed writer can leave an unfinished transcript even after
+            // the server has marked the run failed. A newer turn always wins
+            // over a stale run summary fetched before the stream opened.
+            const summary = summaryRef.current;
+            const replay = replayTurnsRef.current;
+            // Without event timestamps we can only identify the first turn.
+            // A later turn may have started after the summary was fetched.
+            const coveredBySummary =
+              lastProgressAt.current === undefined
+                ? replay.length === 1
+                : lastProgressAt.current <= Date.parse(summary.updatedAt);
+            if (
+              (summary.status === "error" || summary.status === "stopped") &&
+              replay.at(-1)?.status === "running" &&
+              coveredBySummary
+            ) {
+              streamInFlightRef.current = false;
+              updateLast((turn) =>
+                investigationTurnWithTerminalEvent(
+                  turn,
+                  {
+                    type: "error",
+                    error:
+                      summary.status === "stopped"
+                        ? "Investigation stopped."
+                        : "The investigation ended without a saved result.",
+                  },
+                  false,
+                ),
+              );
+            }
+            // A terminal event can arrive in the replay suffix on a peer.
+            if (
+              turnsRef.current.at(-1)?.status === "running" &&
+              !streamInFlightRef.current
+            )
+              refreshRuns();
             turnsRef.current = replayTurnsRef.current;
             setTurns(replayTurnsRef.current);
             if (!paneSelectionTouchedRef.current) {
@@ -804,6 +904,7 @@ export function InvestigationView({
             setStreamReady(true);
             setBusy(streamInFlightRef.current);
             break;
+          }
         }
       },
       onReplayStart: () => {
@@ -924,6 +1025,45 @@ export function InvestigationView({
   const readOnly = unavailable || !canContinue;
   const endedEarly = investigationEndedBeforeConclusion(run.status, lastTurn);
   const rebuildingReplay = !streamReady && turns.length === 0;
+  // Initial and explicit verification turns update Findings, as do completed
+  // follow-ups that revise the verdict. Other answers stay in Activity.
+  const assessmentIndexes = investigationAssessmentTurnIndexes(turns);
+  const currentAssessmentIdx = assessmentIndexes.at(-1) ?? -1;
+  const initialAssessmentIdx = assessmentIndexes[0] ?? -1;
+  const hasMultipleAssessments = assessmentIndexes.length > 1;
+  const currentAssessment =
+    currentAssessmentIdx >= 0 ? turns[currentAssessmentIdx] : undefined;
+  // Mount a host footer after replay so inserting the restored Findings above
+  // it cannot move a deep-link landing. A permanent history error is settled.
+  const findingsSettled =
+    !rebuildingReplay || historyUnavailable?.retryable === false;
+  const tracksOriginalIssue =
+    !example && !gone && !stale && originalIssueRecovery && !!run.issueId;
+  const showOriginalIssue =
+    tracksOriginalIssue && findingsSettled && (maximized || narrowPane === "evidence");
+  const originalIssue = useOriginalIssueStatus(run.id, showOriginalIssue);
+  const originalIssueCleared = !originalIssue.isError && originalIssue.data?.status === "cleared";
+  const originalIssueChanged =
+    !originalIssue.isError && originalIssue.data?.reason === "different_occurrence";
+  const superseded = tracksOriginalIssue && (originalIssueCleared || originalIssueChanged);
+  const [supersededRunId, setSupersededRunId] = useState<string>();
+  // Once the original incident is superseded, this run is useful as a
+  // record. A fresh investigation binds a new repair to the current issue.
+  const earlierRecommendations =
+    tracksOriginalIssue && (superseded || supersededRunId === run.id);
+  const originalIssueActive =
+    !originalIssue.isError && originalIssue.data?.status === "active";
+  const originalIssueRecentlyStable =
+    !originalIssue.isError && originalIssue.data?.reason === "recently_stable";
+  // Apply needs current evidence on the original target. A short quiet
+  // interval after a restart can coexist with a recurring issue.
+  const applyRecommendationAllowed =
+    !earlierRecommendations && (!tracksOriginalIssue || originalIssueActive || originalIssueRecentlyStable);
+  if (superseded && supersededRunId !== run.id) {
+    setSupersededRunId(run.id);
+  }
+  const [earlierRecommendationsOpen, setEarlierRecommendationsOpen] = useState(false);
+  const earlierRecommendationsDisclosure = useDisclosure(earlierRecommendationsOpen);
   const historyUnavailablePresentation = historyUnavailable
     ? investigationHistoryUnavailablePresentation(historyUnavailable)
     : null;
@@ -934,6 +1074,8 @@ export function InvestigationView({
     readOnly,
     verificationPending,
   });
+
+  const canAskQuestion = !example && !canStop && !interactionsBlocked;
 
   const submitFollowup = () => {
     const q = input.trim();
@@ -946,9 +1088,16 @@ export function InvestigationView({
     setNarrowPane("activity");
     suppressEvidenceMotionRef.current = false;
     pinnedRef.current = true; // a user-initiated turn always follows to the bottom
+    const serial = ++followupRequestSerial.current;
     setRequestPending(true);
     addTurn(run.id, { question: q }).catch((e) => {
       setRequestPending(false);
+      // Hand the question back so a refusal (too long, say) can be fixed
+      // instead of retyped. Only when the server answered with a refusal: a
+      // network failure may hide an accepted turn. Not when a newer follow-up
+      // was sent since, or the engineer has started typing.
+      if (e instanceof DiagnoseError && serial === followupRequestSerial.current)
+        setInput((current) => (current === "" ? q : current));
       setActionError(e instanceof DiagnoseError ? e.message : "Couldn't send.");
       setActionRefusal(investigationRefusal(e));
     });
@@ -1023,6 +1172,10 @@ export function InvestigationView({
   // Apply: a user-confirmed remediation turn. Any step is applyable; the chosen
   // step's text is sent so the server binds the apply to it.
   const [confirmApply, setConfirmApply] = useState(false);
+  const applyDialogOpen = confirmApply && applyRecommendationAllowed;
+  useEffect(() => {
+    if (!applyRecommendationAllowed) setConfirmApply(false);
+  }, [applyRecommendationAllowed]);
   // The agent's change can touch any field of the target, so the guard
   // classifies an unknown spec write.
   const { guard: applyGitOpsGuard, ownership: applyOwnership } =
@@ -1030,16 +1183,16 @@ export function InvestigationView({
       target: { kind, group: run.group, namespace, name },
       writes: APPLY_WRITES,
       declaredManager: run.managedBy,
-      enabled: confirmApply,
+      enabled: applyDialogOpen,
     });
   const applyTarget = useResource<unknown>(
-    confirmApply ? kindToPluralWithGroup(kind, run.group) : "",
+    applyDialogOpen ? kindToPluralWithGroup(kind, run.group) : "",
     namespace,
     name,
     run.group || undefined,
-    { enabled: confirmApply, cacheScope: getApiBase() },
+    { enabled: applyDialogOpen, cacheScope: getApiBase() },
   );
-  const navigateRouter = useNavigate();
+  const navigateRouter = useWorkspaceNavigate();
   const {
     owner: applyOwner,
     ownerVerified: applyOwnerVerified,
@@ -1078,13 +1231,13 @@ export function InvestigationView({
   );
   const [pendingFix, setPendingFix] = useState("");
   const requestApply = (fix: string) => {
-    if (interactionsBlocked) return;
+    if (interactionsBlocked || !applyRecommendationAllowed) return;
     setPendingFix(fix);
     setConfirmApply(true);
   };
   const runApply = () => {
     setConfirmApply(false);
-    if (interactionsBlocked) return;
+    if (interactionsBlocked || !applyRecommendationAllowed) return;
     setActionError(null);
     setActionRefusal(null);
     setVerificationError(null);
@@ -1163,16 +1316,6 @@ export function InvestigationView({
       lastApplyOutcome = t.applyOutcome;
     }
   });
-
-  // Initial and explicit verification turns update the Findings assessment,
-  // and so does a question whose verdict revises it and is complete. Other
-  // questions remain conversational answers in Activity.
-  const assessmentIndexes = investigationAssessmentTurnIndexes(turns);
-  const currentAssessmentIdx = assessmentIndexes.at(-1) ?? -1;
-  const initialAssessmentIdx = assessmentIndexes[0] ?? -1;
-  const hasMultipleAssessments = assessmentIndexes.length > 1;
-  const currentAssessment =
-    currentAssessmentIdx >= 0 ? turns[currentAssessmentIdx] : undefined;
 
   const laterVerificationRecorded = investigationApplyAttemptVerified({
     localApplyAttemptAssessmentIdx,
@@ -1480,15 +1623,22 @@ export function InvestigationView({
     (domId: string, evidence: boolean) => {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          const marker = document.getElementById(domId);
+          const container = evidence
+            ? evidenceScrollRef.current
+            : scrollRef.current;
+          const marker =
+            (evidence && container
+              ? Array.from(
+                  container.querySelectorAll<HTMLElement>(
+                    `[id="${domId.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`,
+                  ),
+                ).find((candidate) => !candidate.closest("[inert]"))
+              : undefined) ?? document.getElementById(domId);
           const target = evidence
             ? ((marker?.closest(
                 "[data-evidence-card], [data-evidence-source-container]",
               ) as HTMLElement | null) ?? marker)
             : marker;
-          const container = evidence
-            ? evidenceScrollRef.current
-            : scrollRef.current;
           if (target && container) {
             const containerRect = container.getBoundingClientRect();
             const targetRect = target.getBoundingClientRect();
@@ -1549,6 +1699,38 @@ export function InvestigationView({
       );
     },
     [focusAfterPaneSwitch],
+  );
+
+  const evidenceLink = useCallback(
+    (ref: string) => {
+      // A proposed change can cite an earlier turn. Resolve exactly one
+      // complete read across this run, even after a newer assessment arrives.
+      const [link] = resolveInvestigationRootCauseEvidence(
+        projection,
+        { status: "linked", refs: [ref] },
+        turns.length - 1,
+      ).links;
+      if (!link) return undefined;
+      const source = link.source;
+      // A grouped Findings card opens its latest read. Older citations should
+      // open their own saved payload, including when both reads look alike.
+      const currentCard = projection.groups.some(
+        (group) =>
+          group.id === link.originalGroupId &&
+          visibleEvidenceGroupIds.has(group.id) &&
+          group.latest.source.id === source.id,
+      );
+      return currentCard
+        ? () => viewEvidenceSource(source.id)
+        : () => viewActivitySource(source.id);
+    },
+    [
+      projection,
+      turns.length,
+      visibleEvidenceGroupIds,
+      viewEvidenceSource,
+      viewActivitySource,
+    ],
   );
 
   const verificationRunning = turns.some(
@@ -1733,49 +1915,40 @@ export function InvestigationView({
       }),
     };
   }, [investigationCase, run, agentLabel]);
-  // While the agent works, name the read in flight instead of describing the
-  // pane's mechanics, with how many reads so far and how long it has been.
-  // The clock starts when this client sees the turn running; a replay of a
-  // finished turn never shows it.
+  // One clock for Activity and Findings. Derive durations from wall time
+  // so background-tab throttling can't slow the clock.
   const turnRunning = lastTurn?.status === "running";
-  const runningSinceRef = useRef<number | undefined>(undefined);
   const [, setRunningTick] = useState(0);
   useEffect(() => {
-    if (!turnRunning) {
-      runningSinceRef.current = undefined;
-      return;
-    }
-    runningSinceRef.current ??= Date.now();
+    if (!turnRunning) return;
     const id = window.setInterval(() => setRunningTick((t) => t + 1), 1000);
     return () => window.clearInterval(id);
   }, [turnRunning]);
-  // A finished read is not what the agent is doing eight seconds later; after
-  // a quiet spell the label says it is thinking rather than naming a stale read.
-  const lastTool = [...(lastTurn?.timeline ?? [])]
-    .reverse()
-    .find((item) => item.kind === "tool");
-  const toolSignature = lastTool
-    ? `${lastTool.id}:${lastTool.status}`
-    : undefined;
-  const toolChangedAtRef = useRef<number>(Date.now());
-  const toolSeenRef = useRef(toolSignature);
-  useEffect(() => {
-    toolSeenRef.current = toolSignature;
-    toolChangedAtRef.current = Date.now();
-  }, [toolSignature]);
+  const now = Date.now() + serverOffsetMs.current;
+  const elapsedSeconds =
+    turnRunning && lastTurn.startedAtMs
+      ? Math.max(0, Math.floor((now - lastTurn.startedAtMs) / 1000))
+      : 0;
+  const quietFor = Math.max(
+    0,
+    lastProgressAt.current === undefined
+      ? Date.now() - observedAt.current
+      : now - lastProgressAt.current,
+  );
+  const calls = turnRunning
+    ? lastTurn.timeline.filter((item) => item.kind === "tool")
+    : [];
   const investigatingLabel = investigationRunningLabel({
-    lastTool: lastTool && lastTool.kind === "tool" ? lastTool : undefined,
-    reads: (lastTurn?.timeline ?? []).filter((item) => item.kind === "tool")
-      .length,
-    // The render that first shows a changed tool is not quiet yet; the effect
-    // that stamps the change runs after it.
-    quietFor:
-      toolSeenRef.current === toolSignature
-        ? Date.now() - toolChangedAtRef.current
-        : 0,
-    elapsedSeconds: runningSinceRef.current
-      ? Math.round((Date.now() - runningSinceRef.current) / 1000)
-      : 0,
+    lastTool:
+      calls
+        .slice()
+        .reverse()
+        .find((call) => call.status === "running") ?? calls.at(-1),
+    reasoning: lastTurn?.timeline.at(-1)?.kind === "thinking",
+    calls: calls.length,
+    untimed: lastProgressAt.current === undefined,
+    quietFor: turnRunning ? quietFor : 0,
+    elapsedSeconds,
   });
   const showSidePanes = maximized;
   const splitGridClass = showSidePanes
@@ -1798,6 +1971,33 @@ export function InvestigationView({
       setUnreadEvidence(false);
     }
   };
+  // An external link can resolve its card while Findings is hidden. Select
+  // the pane first, then position and focus in its post-commit layout.
+  const revealInFindings = useCallback((element: HTMLElement) => {
+    paneSelectionTouchedRef.current = true;
+    setNarrowPane("evidence");
+    setUnreadEvidence(false);
+    setFocusTarget(element);
+  }, []);
+  const viewAssessment = useCallback(() => {
+    if (assessmentRef.current) revealInFindings(assessmentRef.current);
+  }, [revealInFindings]);
+  const askQuestion = useCallback(() => {
+    if (!composerRef.current || composerRef.current.disabled) return;
+    paneSelectionTouchedRef.current = true;
+    setNarrowPane("activity");
+    setFocusTarget(composerRef.current);
+  }, []);
+  useLayoutEffect(() => {
+    if (!focusTarget) return;
+    const scroller = evidenceScrollRef.current;
+    if (scroller?.contains(focusTarget)) {
+      focusFindingsSection(scroller, focusTarget, "instant");
+    } else if (focusTarget === composerRef.current) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    setFocusTarget(null);
+  }, [focusTarget]);
   const viewActivity = () => {
     paneSelectionTouchedRef.current = true;
     setNarrowPane("activity");
@@ -1888,6 +2088,7 @@ export function InvestigationView({
       ) : (
         <div className="flex items-end gap-2">
           <textarea
+            ref={composerRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -1897,13 +2098,7 @@ export function InvestigationView({
               }
             }}
             rows={1}
-            disabled={
-              !streamReady ||
-              readOnly ||
-              busy ||
-              requestPending ||
-              verificationPending
-            }
+            disabled={!canAskQuestion}
             placeholder={
               !streamReady
                 ? historyUnavailablePresentation?.loading
@@ -1917,7 +2112,7 @@ export function InvestigationView({
                     ? "Agent is working…"
                     : "Ask a follow-up or refine…"
             }
-            className="max-h-32 min-h-[38px] flex-1 resize-none rounded-lg border border-theme-border bg-theme-base px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:border-accent focus:outline-none disabled:opacity-50"
+            className="max-h-32 min-h-[38px] flex-1 resize-none rounded-lg border border-theme-border bg-theme-field px-3 py-2 text-sm text-theme-text-primary placeholder:text-theme-text-tertiary focus:border-accent focus:outline-none disabled:opacity-50"
           />
           <button
             type="button"
@@ -1933,8 +2128,74 @@ export function InvestigationView({
     </div>
   ) : null;
 
+  const showRecheckSteps =
+    earlierRecommendations && currentAssessment?.verify && currentAssessmentIdx !== initialAssessmentIdx;
+  const recommendationContent = hasNextSteps && currentAssessment?.diagnosis ? (
+    <ResultCard
+      diagnosis={currentAssessment.diagnosis}
+      section="actions"
+      compactActions
+      actionNotice={
+        showRecheckSteps
+          ? "Start a new investigation on the current issue before applying a fix."
+          : earlierRecommendations
+          ? undefined
+          : earlierPlan
+            ? assessmentNeedsCurrentStateVerification
+              ? "Proposed before the apply attempt. Current state has not been verified."
+              : "Proposed before the latest evidence. Reassess before applying."
+            : originalIssueRecentlyStable
+              ? "The containers are stable at this check. Confirm the proposed change still addresses the earlier failure."
+              : tracksOriginalIssue && !originalIssueActive
+              ? originalIssue.isPending
+                ? "Checking the original issue before offering Apply."
+                : "Radar could not confirm the original issue is still active. Check the current state before applying a fix."
+              : questionOnly
+                ? "To apply a fix, investigate the resource it changes from Focused on above."
+                : undefined
+      }
+      onApply={
+        applyRecommendationAllowed &&
+        canOfferInvestigationApply({
+          currentAssessmentIdx,
+          lastRemediationIdx,
+          lastApplyAttemptIdx,
+          localApplyAttemptAssessmentIdx,
+          interactionsBlocked,
+          canApply,
+          hasNewerEvidence: hasEvidenceCollectedAfterAssessment,
+        })
+          ? requestApply
+          : undefined
+      }
+      animate={!earlierRecommendations && currentAssessment.animateResult !== false}
+      showDisclaimer={false}
+    />
+  ) : undefined;
   const nextStepsSection =
-    hasNextSteps && currentAssessment?.diagnosis ? (
+    earlierRecommendations && !showRecheckSteps && recommendationContent ? (
+      <section className="rounded-xl border border-theme-border bg-theme-surface">
+        <button
+          type="button"
+          {...earlierRecommendationsDisclosure.buttonProps}
+          onClick={() => setEarlierRecommendationsOpen(open => !open)}
+          className="flex w-full items-start gap-2 rounded-xl p-3 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <CollapseChevron open={earlierRecommendationsOpen} className="mt-0.5 size-4" />
+          <span className="min-w-0">
+            {hasMultipleAssessments ? "Recommendations for reference" : "Earlier recommendations"}
+            <span className="mt-0.5 block text-xs font-normal text-theme-text-secondary">
+              {originalIssueCleared
+                ? "The original issue cleared. These steps are kept for reference."
+                : "These steps were for the original issue. Start a new investigation before applying a fix."}
+            </span>
+          </span>
+        </button>
+        <Collapse open={earlierRecommendationsOpen} id={earlierRecommendationsDisclosure.panelId} mountLazily>
+          <div className="px-3 pb-3">{recommendationContent}</div>
+        </Collapse>
+      </section>
+    ) : recommendationContent ? (
       <section
         ref={nextStepsRef}
         tabIndex={-1}
@@ -1945,37 +2206,9 @@ export function InvestigationView({
           id={`${viewId}-next-steps`}
           className="text-lg font-semibold text-theme-text-primary"
         >
-          {earlierPlan ? "Earlier proposed steps" : "Next steps"}
+          {showRecheckSteps ? "Next steps from AI recheck" : earlierPlan ? "Earlier proposed steps" : "Next steps"}
         </h2>
-        <ResultCard
-          diagnosis={currentAssessment.diagnosis}
-          section="actions"
-          compactActions
-          actionNotice={
-            earlierPlan
-              ? assessmentNeedsCurrentStateVerification
-                ? "Proposed before the apply attempt. Current state has not been verified."
-                : "Proposed before the latest evidence. Reassess before applying."
-              : questionOnly
-                ? "To apply a fix, investigate the resource it changes from Focused on above."
-                : undefined
-          }
-          onApply={
-            canOfferInvestigationApply({
-              currentAssessmentIdx,
-              lastRemediationIdx,
-              lastApplyAttemptIdx,
-              localApplyAttemptAssessmentIdx,
-              interactionsBlocked,
-              canApply,
-              hasNewerEvidence: hasEvidenceCollectedAfterAssessment,
-            })
-              ? requestApply
-              : undefined
-          }
-          animate={currentAssessment.animateResult !== false}
-          showDisclaimer={false}
-        />
+        {recommendationContent}
       </section>
     ) : undefined;
 
@@ -2024,8 +2257,8 @@ export function InvestigationView({
                 {parseContextName(run.context).clusterName}
               </span>
             </Tooltip>
-            . It is read-only because its agent session was closed after a
-            cluster switch.
+            . It is read-only because the cluster connection it ran on has
+            closed.
           </span>
         </div>
       ) : null}
@@ -2253,6 +2486,14 @@ export function InvestigationView({
                     return (
                       <Fragment key={index}>
                         <TurnView
+                          progress={
+                            turn === lastTurn
+                              ? {
+                                  elapsedSeconds,
+                                  quiet: investigatingLabel.quiet,
+                                }
+                              : undefined
+                          }
                           turn={turn}
                           agentLabel={agentLabel}
                           turnIndex={index}
@@ -2498,6 +2739,9 @@ export function InvestigationView({
           <div
             ref={evidenceScrollRef}
             data-investigation-findings-scroll
+            // A linked footer can reserve one visible pane of scroll room so a
+            // short card's heading also lands at the top, above its controls.
+            style={renderFindingsFooter ? { containerType: "size" } : undefined}
             onScroll={(event) => {
               if (event.currentTarget.offsetParent === null) return;
               evidenceScrollTopRef.current = event.currentTarget.scrollTop;
@@ -2509,6 +2753,9 @@ export function InvestigationView({
             className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]"
           >
             <div ref={evidenceContentRef} className="min-w-0 space-y-4">
+              {showOriginalIssue && (
+                <OriginalIssueStatus run={run} query={originalIssue} onOpenResource={onOpenResource} />
+              )}
               {rebuildingReplay ? (
                 <div className="flex min-h-28 flex-col items-center justify-center rounded-lg border border-dashed border-theme-border px-4 text-center">
                   {historyUnavailablePresentation &&
@@ -2539,8 +2786,10 @@ export function InvestigationView({
                       not a fifth, and it fills the pane it is given. */}
                   <div className="space-y-3">
                     <section
+                      ref={assessmentRef}
+                      tabIndex={-1}
                       aria-labelledby={`${viewId}-assessment-heading`}
-                      className="investigation-assessment rounded-xl border p-3"
+                      className="investigation-assessment rounded-xl border p-3 outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         {/* A label for the block, not its headline: the
@@ -2549,14 +2798,16 @@ export function InvestigationView({
                           id={`${viewId}-assessment-heading`}
                           className="text-sm font-medium text-theme-text-secondary"
                         >
-                          {assessmentNeedsCurrentStateVerification
+                          {earlierRecommendations && currentAssessmentIdx === initialAssessmentIdx
+                            ? "Earlier assessment"
+                            : assessmentNeedsCurrentStateVerification
                             ? "Assessment before apply"
                             : hasEvidenceCollectedAfterAssessment
                               ? "Earlier assessment"
                               : !currentAssessment
                                 ? "Assessment"
                                 : currentAssessment.verify
-                                  ? "Verification result"
+                                  ? "AI recheck"
                                   : currentAssessmentIdx ===
                                         initialAssessmentIdx &&
                                       hasMultipleAssessments
@@ -2593,6 +2844,11 @@ export function InvestigationView({
                           acting.
                         </p>
                       ) : null}
+                      {originalIssueActive && currentAssessment?.verify && currentAssessment.diagnosis?.healthy && (
+                        <p className="mt-1 text-xs text-theme-text-secondary">
+                          Radar still detects the original issue on this resource.
+                        </p>
+                      )}
                       {currentAssessment?.diagnosis ? (
                         <ResultCard
                           key={
@@ -2613,7 +2869,7 @@ export function InvestigationView({
                             storyShape ? undefined : assessmentSourcesNode
                           }
                           assessmentAction={
-                            hasNextSteps ? (
+                            hasNextSteps && (!earlierRecommendations || showRecheckSteps) ? (
                               <NextStepJump
                                 label={
                                   earlierPlan
@@ -2625,17 +2881,11 @@ export function InvestigationView({
                                   const section = nextStepsRef.current;
                                   const scroller = evidenceScrollRef.current;
                                   if (!section || !scroller) return;
-                                  section.focus({ preventScroll: true });
-                                  scroller.scrollTo({
-                                    top:
-                                      scroller.scrollTop +
-                                      section.getBoundingClientRect().top -
-                                      scroller.getBoundingClientRect().top -
-                                      12,
-                                    behavior: prefersReducedMotion()
-                                      ? "auto"
-                                      : "smooth",
-                                  });
+                                  focusFindingsSection(
+                                    scroller,
+                                    section,
+                                    prefersReducedMotion() ? "auto" : "smooth",
+                                  );
                                 }}
                               />
                             ) : null
@@ -2672,7 +2922,7 @@ export function InvestigationView({
                           )}
                           {busy || requestPending ? (
                             <>
-                              <span className="min-w-0 flex-1 truncate">
+                              <span className="min-w-0 flex-1 break-words">
                                 {investigatingLabel.current}
                               </span>
                               {investigatingLabel.meta ? (
@@ -2797,13 +3047,23 @@ export function InvestigationView({
                   />
                 </div>
               )}
+              {!example && !gone && findingsSettled &&
+                renderFindingsFooter?.({
+                  run,
+                  revealInFindings,
+                  evidenceLink,
+                  viewAssessment: currentAssessment?.diagnosis
+                    ? viewAssessment
+                    : undefined,
+                  askQuestion: canAskQuestion ? askQuestion : undefined,
+                })}
             </div>
           </div>
         </section>
       </div>
 
       <ApplyDialog
-        open={confirmApply}
+        open={applyDialogOpen}
         onClose={() => setConfirmApply(false)}
         onConfirm={runApply}
         agentLabel={agentLabel}

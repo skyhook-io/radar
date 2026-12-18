@@ -151,62 +151,27 @@ func WithinContext[T any](ctx context.Context, gate *BudgetGate, build func() T)
 	}
 }
 
-// IndexedTopology pairs a graph with its own index; a nil Index permits inline
-// edge scans. A nil Topology means the graph is unavailable.
-type IndexedTopology struct {
-	Topology *topology.Topology
-	Index    *topology.RelationshipsIndex
-}
-
-// BuilderFromIndexes composes canonical ownership next hops and optional issue
-// counts. The graph is obtained only for residual spec-declared relations.
-// canRead gates Trivy scan targets. A nil owners skips other ownership enrichment
-// without an omission note; production callers supply a caller-scoped session.
-func BuilderFromIndexes(ctx context.Context, topologySource func() IndexedTopology, namespacedIdx, clusterIdx *IssueIndex, canRead func(group, kind, namespace string) bool, owners *k8s.AgentOwnership) Builder {
-	return builderFromIndexes(ctx, topologySource, namespacedIdx, clusterIdx, canRead, owners, true)
+// BuilderFromIndexes composes canonical ownership next hops and optional
+// issue counts. canRead gates Trivy scan targets; owners reads other leads.
+func BuilderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *IssueIndex, canRead func(group, kind, namespace string) bool, owners *k8s.AgentOwnership) Builder {
+	return builderFromIndexes(ctx, namespacedIdx, clusterIdx, canRead, owners, true)
 }
 
 // StatusBuilderFromIndexes uses already-authorized issue counts and cached health;
 // it performs no ownership, topology or live scan-target reads.
 func StatusBuilderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *IssueIndex) Builder {
-	return builderFromIndexes(ctx, nil, namespacedIdx, clusterIdx, nil, nil, false)
+	return builderFromIndexes(ctx, namespacedIdx, clusterIdx, nil, nil, false)
 }
 
-func builderFromIndexes(ctx context.Context, topologySource func() IndexedTopology, namespacedIdx, clusterIdx *IssueIndex, canRead func(group, kind, namespace string) bool, owners *k8s.AgentOwnership, navigation bool) Builder {
-	var topo *topology.Topology
-	var relIdx *topology.RelationshipsIndex
-	var resourceProvider topology.ResourceProvider
-	var dynamicProvider topology.DynamicProvider
-	loaded := false
-	relationships := func(kind, namespace, name string, obj any) *topology.Relationships {
-		if !loaded {
-			loaded = true
-			if topologySource != nil {
-				snapshot := topologySource()
-				topo, relIdx = snapshot.Topology, snapshot.Index
-			}
-			if topo != nil {
-				resourceProvider = k8s.NewTopologyResourceProvider(k8s.GetResourceCache())
-				dynamicProvider = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
-			}
-		}
-		if topo == nil {
-			return nil
-		}
-		rel := topology.GetRelationshipsWithObject(kind, namespace, name, obj, topo,
-			resourceProvider, dynamicProvider, relIdx)
-		if rel == nil {
-			return &topology.Relationships{}
-		}
-		return rel
-	}
+func builderFromIndexes(ctx context.Context, namespacedIdx, clusterIdx *IssueIndex, canRead func(group, kind, namespace string) bool, owners *k8s.AgentOwnership, navigation bool) Builder {
+	conn := k8s.BoundOrCurrent(ctx)
 	return func(obj runtime.Object, u *unstructured.Unstructured, group, kind, namespace, name string) *resourcecontext.ResourceSummaryContext {
 		var source runtime.Object = obj
 		if source == nil && u != nil {
 			source = u
 		}
 		idx := namespacedIdx
-		if clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group); clusterScoped {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); clusterScoped {
 			idx = clusterIdx
 		}
 		if !navigation {
@@ -225,22 +190,34 @@ func builderFromIndexes(ctx context.Context, topologySource func() IndexedTopolo
 				omitted = append(omitted, resourcecontext.OmittedField{Field: "scanned", Reason: resourcecontext.OmittedBudgetExceeded})
 			}
 		} else if u != nil && group == aicontext.TrivyGroup {
-			managedBy, scanned = trivyScanTarget(k8s.GetResourceCache(), u, canRead)
+			managedBy, scanned = trivyScanTarget(conn.ResourceCache(), u, canRead)
 		} else if m, ok := source.(metav1.Object); ok && owners != nil {
 			ref := resourceid.Ref{Group: group, Kind: kind, Namespace: namespace, Name: name}
-			chain := owners.Of(m, ref)
+			chain := owners.Of(m, ref).ToManager()
 			if top := chain.Top(); top != nil {
 				managedBy = resourcecontext.ControllerSummary(*top)
 			} else if chain == nil || chain.Stop != "" || len(chain.Refs) > 0 {
 				var other []topology.ResourceRef
 				if chain != nil && chain.Stop == "" && len(chain.Refs) > 0 {
-					rel := relationships(kind, namespace, name, source)
-					other, residualUnavailable = owners.OtherManagers(rel, ref)
+					// owners' session is shared by every row. A read abandoned
+					// at the deadline can't race a later row's: ctx stays done,
+					// so no later row reads owners.
+					answer := WithinContext(ctx, specGeneratorGate, func() *specGenerators {
+						refs, incomplete := owners.OtherManagers(source, ref)
+						return &specGenerators{refs: refs, incomplete: incomplete}
+					})
+					residualUnavailable = answer == nil || answer.incomplete
+					if answer != nil {
+						other = answer.refs
+					}
 				}
 				if len(other) > 0 {
 					managedBy = resourcecontext.ControllerSummary(other[0])
 				} else {
-					answer := owners.Manager(ref)
+					answer := ownership.ManagerAnswer{}
+					if ctx.Err() == nil {
+						answer = owners.Manager(ref)
+					}
 					managedBy = resourcecontext.ManagerSummary(answer)
 					if managedBy == nil && answer.State != ownership.ManagerNone {
 						omitted = []resourcecontext.OmittedField{{Field: "managedBy", Reason: resourcecontext.OmittedUnavailable}}
@@ -319,7 +296,14 @@ func (i *IssueIndex) omissions(group, kind, namespace, name string) []resourceco
 }
 
 func issueIndexKey(group, kind, namespace, name string) string {
-	return group + "|" + strings.ToLower(CanonicalSingular(kind)) + "|" + namespace + "|" + name
+	kind = strings.ToLower(CanonicalSingular(kind))
+	// Every run of a Job series shares the series issue, as its own page does.
+	if kind == "job" {
+		if series, ok := issues.JobSeriesName(name); ok {
+			kind, name = "jobseries", series
+		}
+	}
+	return group + "|" + kind + "|" + namespace + "|" + name
 }
 
 // CanonicalSingular collapses common plural forms back to the singular
@@ -439,4 +423,14 @@ func BuildIssueIndex(p issues.Provider, filters issues.Filters) *IssueIndex {
 		idx.counts[k] = len(ids)
 	}
 	return idx
+}
+
+// Rows of one page already read one at a time; this bounds the lookups left
+// running past their callers' deadlines without letting one of them stall
+// every other caller's page, as preparationGate does for preparations.
+var specGeneratorGate = NewBudgetGate(8)
+
+type specGenerators struct {
+	refs       []topology.ResourceRef
+	incomplete bool
 }

@@ -51,6 +51,34 @@ describe('ResourceIssuesSection', () => {
   })
 })
 
+// Under its own subject's drawer the header already names the resource, so
+// the collapsed row does not repeat it; under any other resource it must.
+describe('the collapsed row under the issue subject', () => {
+  const crashing: Issue = { ...issue, kind: 'Deployment', group: 'apps', namespace: 'gl-crash-config', name: 'api', reason: 'CrashLoopBackOff', affected: { pods: 2 } }
+  const row = (subjectResource: { kind: string; group?: string; namespace: string; name: string }) =>
+    renderToString(<ResourceIssuesSection issues={[crashing]} subjectResource={subjectResource} />)
+
+  it('leaves out the kind and name the drawer header shows', () => {
+    const html = row({ kind: 'deployments', group: 'apps', namespace: 'gl-crash-config', name: 'api' })
+    expect(html).not.toContain('gl-crash-config / ')
+    expect(html).not.toContain('>Deployment<')
+    expect(html).toContain('Affects 2 pods')
+  })
+
+  it('names the subject under another resource', () => {
+    const html = row({ kind: 'pods', namespace: 'gl-crash-config', name: 'api-7c6f9c7bb9-jnv72' })
+    expect(html).toContain('gl-crash-config / <!-- -->api')
+    expect(html).toContain('>Deployment<')
+    expect(html).not.toContain('Affects')
+  })
+
+  it('drops the line when nothing else is on it', () => {
+    const html = renderToString(<IssueRow issue={{ ...crashing, affected: undefined }} open={false} onToggle={() => {}} hideSubject />)
+    expect(html).not.toContain('>·<')
+    expect(html).not.toContain('gl-crash-config')
+  })
+})
+
 describe('sameResource', () => {
   const subject = { kind: 'PersistentVolumeClaim', namespace: 'demo', name: 'data' }
 
@@ -64,6 +92,16 @@ describe('sameResource', () => {
 
   it('does not match a different name', () => {
     expect(sameResource(subject, { kind: 'persistentvolumeclaims', namespace: 'demo', name: 'other' })).toBe(false)
+  })
+
+  it('requires the same API group, a missing one being core', () => {
+    const velero = { kind: 'Backup', group: 'velero.io', namespace: 'velero', name: 'nightly' }
+    expect(sameResource(velero, { kind: 'backups', group: 'velero.io', namespace: 'velero', name: 'nightly' })).toBe(true)
+    expect(sameResource(velero, { kind: 'backups', group: 'postgresql.cnpg.io', namespace: 'velero', name: 'nightly' })).toBe(false)
+    // A core Pod's feed can hold an issue about a same-named owner in another group.
+    expect(sameResource({ kind: 'Pod', group: 'example.com', namespace: 'demo', name: 'worker' }, { kind: 'pods', namespace: 'demo', name: 'worker' })).toBe(false)
+    // An issue with no group under a non-core drawer keeps its name rather than risk hiding another's.
+    expect(sameResource({ ...velero, group: undefined }, { kind: 'backups', group: 'velero.io', namespace: 'velero', name: 'nightly' })).toBe(false)
   })
 
   it('does not match a different kind', () => {
@@ -133,4 +171,105 @@ it.each(['Cluster', 'Deployment'])('wraps compact scheduling causes aggregated u
   const regular = renderToString(<IssueRow issue={aggregated} open={false} onToggle={() => {}} />)
   expect(regular).toContain('Unschedulable')
   expect(regular).not.toContain('both nodes have reached their Pod limit')
+})
+
+it('uses compact drawer geometry and subtle severity wash when collapsed, and keeps regular queue cards neutral', () => {
+  const critical: Issue = { ...issue, severity: 'critical', reason: 'BackoffLimitExceeded', message: 'Job has reached the specified backoff limit' }
+  const warning: Issue = { ...issue, severity: 'warning', reason: 'MissingService', message: 'Service does not exist' }
+
+  const compactCrit = renderToString(<IssueRow issue={critical} compact open={false} onToggle={() => {}} />)
+  expect(compactCrit).toContain('rounded-lg')
+  expect(compactCrit).toContain('bg-red-50/45')
+  expect(compactCrit).toContain('line-clamp-2')
+  expect(compactCrit).toContain('BackoffLimitExceeded')
+
+  const compactWarn = renderToString(<IssueRow issue={warning} compact open={false} onToggle={() => {}} />)
+  expect(compactWarn).toContain('bg-amber-50/50')
+
+  const compactOpen = renderToString(<IssueRow issue={critical} compact open onToggle={() => {}} />)
+  expect(compactOpen).toContain('bg-theme-surface')
+  expect(compactOpen).not.toContain('bg-red-50/45')
+
+  const regular = renderToString(<IssueRow issue={critical} open={false} onToggle={() => {}} />)
+  expect(regular).toContain('rounded-xl')
+  expect(regular).toContain('bg-theme-surface')
+  expect(regular).not.toContain('bg-red-50/45')
+})
+
+describe('Chaos Mesh operator surfaces', () => {
+  const chaosIssue: Issue = {
+    ...issue,
+    kind: 'Deployment',
+    group: 'apps',
+    namespace: 'shop',
+    name: 'checkout',
+    reason: 'OOMKilled',
+    cause: 'Container exceeded its memory limit.',
+    action: 'Increase memory limit.',
+    diagnostic_context: {
+      role: 'candidate',
+      facts: [
+        {
+          type: 'active_chaos_experiment',
+          confidence: 'medium',
+          message: 'Active Chaos Mesh StressChaos chaos-ops/mem-burn (memory (2 workers, 256MB), injected into checkout-pod-1).',
+          refs: [{ group: 'chaos-mesh.org', kind: 'StressChaos', namespace: 'chaos-ops', name: 'mem-burn' }],
+        },
+        {
+          type: 'pod_template_divergence',
+          message: 'Memory limit is 64Mi; template specifies 128Mi.',
+        },
+      ],
+    },
+  }
+
+  it('surfaces a Chaos active chip when collapsed and promotes chaos warning above Next step when expanded', () => {
+    const collapsed = renderToString(<IssueRow issue={chaosIssue} open={false} onToggle={() => {}} />)
+    expect(collapsed).toContain('Chaos active')
+
+    const expanded = renderToString(
+      <IssueRow
+        issue={chaosIssue}
+        open
+        onToggle={() => {}}
+        resourceHref={ref => `/resources/${ref.kind}/${ref.namespace}/${ref.name}`}
+      />,
+    )
+    expect(expanded).toContain('Active chaos experiment')
+    expect(expanded).toContain('StressChaos chaos-ops/mem-burn')
+    expect(expanded).toContain('/resources/StressChaos/chaos-ops/mem-burn')
+    expect(expanded.indexOf('Active chaos experiment')).toBeLessThan(expanded.indexOf('Next step'))
+    // Must not duplicate active_chaos_experiment inside the lower Context list, while preserving other facts.
+    expect(expanded.match(/StressChaos chaos-ops\/mem-burn/g)).toHaveLength(1)
+    expect(expanded).toContain('Pod/template differences')
+  })
+
+  it('renders drawer ActiveChaosNotice even when a resource has zero operational issues', () => {
+    const html = renderToString(
+      <ResourceIssuesSection
+        issues={[]}
+        activeChaos={{
+          experiments: [
+            {
+              ref: { group: 'chaos-mesh.org', kind: 'NetworkChaos', namespace: 'chaos-ops', name: 'api-latency' },
+              state: 'injecting',
+              action: 'delay (500ms)',
+              mode: 'all',
+              namespaces: ['shop'],
+              selector: 'labels=app=checkout',
+              injected_pods: 2,
+            },
+          ],
+        }}
+        onResourceClick={() => {}}
+      />,
+    )
+    expect(html).toContain('data-active-chaos-notice="drawer"')
+    expect(html).toContain('Active Chaos Mesh fault injection')
+    expect(html).toContain('chaos-ops/api-latency')
+    expect(html).toContain('delay (500ms)')
+    expect(html).toContain('mode all')
+    expect(html).toContain('2 pods injected')
+    expect(html).not.toContain('Operational issues')
+  })
 })

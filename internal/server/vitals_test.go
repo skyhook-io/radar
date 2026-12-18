@@ -46,12 +46,12 @@ func TestVitals_HappyPath(t *testing.T) {
 
 func TestVitals_NodeRBACDeniedSurfacesRestricted(t *testing.T) {
 	if testServerSrv.permCache == nil {
-		testServerSrv.permCache = pkgauth.NewPermissionCache()
+		testServerSrv.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	}
 	const username = "vitals-node-denied"
 	perms := &pkgauth.UserPermissions{}
 	perms.SetCanI("list", "", "nodes", "", false)
-	testServerSrv.permCache.Set(username, nil, perms)
+	testServerSrv.seedUserPerms(username, nil, perms)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/vitals", nil)
 	req = req.WithContext(pkgauth.ContextWithUser(req.Context(), &pkgauth.User{Username: username}))
@@ -97,7 +97,7 @@ func TestVitals_DeploymentsOnlyUserGetsNoPodData(t *testing.T) {
 		}
 	})
 	if testServerSrv.permCache == nil {
-		testServerSrv.permCache = pkgauth.NewPermissionCache()
+		testServerSrv.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	}
 	const username = "vitals-deploys-only"
 	perms := &pkgauth.UserPermissions{}
@@ -105,7 +105,7 @@ func TestVitals_DeploymentsOnlyUserGetsNoPodData(t *testing.T) {
 	perms.SetCanI("list", "", "pods", "", false)
 	perms.SetCanI("list", "apps", "deployments", "", true)
 	perms.SetCanI("list", "", "nodes", "", true)
-	testServerSrv.permCache.Set(username, nil, perms)
+	testServerSrv.seedUserPerms(username, nil, perms)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/vitals", nil)
 	req = req.WithContext(pkgauth.ContextWithUser(req.Context(), &pkgauth.User{Username: username}))
@@ -135,7 +135,7 @@ func TestVitals_DeploymentsOnlyUserGetsNoPodData(t *testing.T) {
 
 func TestVitals_MixedNamespacePodAccessMarksPartial(t *testing.T) {
 	if testServerSrv.permCache == nil {
-		testServerSrv.permCache = pkgauth.NewPermissionCache()
+		testServerSrv.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	}
 	const username = "vitals-mixed-ns"
 	perms := &pkgauth.UserPermissions{}
@@ -146,7 +146,7 @@ func TestVitals_MixedNamespacePodAccessMarksPartial(t *testing.T) {
 	perms.SetCanI("list", "apps", "deployments", "kube-system", true)
 	perms.SetCanI("list", "", "nodes", "", true)
 	perms.AllowedNamespaces = []string{"default", "kube-system"}
-	testServerSrv.permCache.Set(username, nil, perms)
+	testServerSrv.seedUserPerms(username, nil, perms)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/vitals", nil)
 	req = req.WithContext(pkgauth.ContextWithUser(req.Context(), &pkgauth.User{Username: username}))
@@ -174,7 +174,7 @@ func TestVitalsMetricsMemo_SingleFlightCollapsesConcurrentMisses(t *testing.T) {
 	fetch := func() vitalsMetricsEntry {
 		atomic.AddInt32(&calls, 1)
 		time.Sleep(20 * time.Millisecond) // widen the race window
-		return vitalsMetricsEntry{cpuMillis: 100, ok: true}
+		return vitalsMetricsEntry{samples: map[string]nodeUsage{"n": {cpuMillis: 100}}}
 	}
 	const n = 20
 	var wg sync.WaitGroup

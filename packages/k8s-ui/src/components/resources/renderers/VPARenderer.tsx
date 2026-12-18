@@ -1,13 +1,15 @@
 import { Cpu } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { objectReferenceToResourceRef } from '../../../utils/navigation'
 import type { ResourceRef } from '../../../types'
-import { CORE_RESOURCES } from '../../../utils/api-resources'
+import { vpaTargetRef, type ContainerRequests } from '../../../utils/vpa'
+import { formatMemoryBytes, parseQuantity } from '../../../utils/format'
 
 interface VPARendererProps {
   data: any
   onNavigate?: (ref: ResourceRef) => void
+  /** Declared requests of the target's containers; undefined while unknown. */
+  targetRequests?: ContainerRequests
 }
 
 function formatResource(value: string | undefined): string {
@@ -15,20 +17,26 @@ function formatResource(value: string | undefined): string {
   return value
 }
 
-export function VPARenderer({ data, onNavigate }: VPARendererProps) {
+// The recommender writes memory as plain bytes ("225086805").
+function formatMemory(value: string | undefined): string {
+  if (!value) return '-'
+  const bytes = parseQuantity(value)
+  return bytes === null ? value : formatMemoryBytes(bytes)
+}
+
+function requested(requests: ContainerRequests, container: string, resource: 'cpu' | 'memory'): string {
+  const declared = requests[container]
+  if (!declared) return '-'
+  const value = declared[resource]
+  if (!value) return 'not set'
+  return resource === 'memory' ? formatMemory(value) : value
+}
+
+export function VPARenderer({ data, onNavigate, targetRequests }: VPARendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const targetRef = spec.targetRef || {}
-  const namespace = data.metadata?.namespace
-  const builtin = !targetRef.apiVersion ? CORE_RESOURCES.find(resource => resource.kind === targetRef.kind) : undefined
-  const builtinAPIVersion = builtin
-    ? (builtin.group ? `${builtin.group}/${builtin.version}` : builtin.version)
-    : targetRef.kind === 'ReplicationController' ? 'v1' : undefined
-  const target = objectReferenceToResourceRef({
-    ...targetRef,
-    apiVersion: targetRef.apiVersion || builtinAPIVersion,
-    namespace,
-  })
+  const target = vpaTargetRef(data)
   const updatePolicy = spec.updatePolicy || {}
   const resourcePolicy = spec.resourcePolicy || {}
   const containerPolicies = resourcePolicy.containerPolicies || []
@@ -114,26 +122,33 @@ export function VPARenderer({ data, onNavigate }: VPARendererProps) {
                       </tr>
                     </thead>
                     <tbody>
+                      {targetRequests && (
+                        <tr>
+                          <td className="py-1 pr-3 text-theme-text-secondary">Requested</td>
+                          <td className="text-right py-1 px-2 text-theme-text-primary">{requested(targetRequests, rec.containerName, 'cpu')}</td>
+                          <td className="text-right py-1 px-2 text-theme-text-primary">{requested(targetRequests, rec.containerName, 'memory')}</td>
+                        </tr>
+                      )}
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Target</td>
                         <td className="text-right py-1 px-2 text-green-400 font-medium">{formatResource(rec.target?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-green-400 font-medium">{formatResource(rec.target?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-green-400 font-medium">{formatMemory(rec.target?.memory)}</td>
                       </tr>
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Lower Bound</td>
                         <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.lowerBound?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.lowerBound?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatMemory(rec.lowerBound?.memory)}</td>
                       </tr>
                       <tr>
                         <td className="py-1 pr-3 text-theme-text-secondary">Upper Bound</td>
                         <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.upperBound?.cpu)}</td>
-                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatResource(rec.upperBound?.memory)}</td>
+                        <td className="text-right py-1 px-2 text-theme-text-secondary">{formatMemory(rec.upperBound?.memory)}</td>
                       </tr>
                       {rec.uncappedTarget && (
                         <tr>
                           <td className="py-1 pr-3 text-theme-text-tertiary">Uncapped</td>
                           <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatResource(rec.uncappedTarget?.cpu)}</td>
-                          <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatResource(rec.uncappedTarget?.memory)}</td>
+                          <td className="text-right py-1 px-2 text-theme-text-tertiary">{formatMemory(rec.uncappedTarget?.memory)}</td>
                         </tr>
                       )}
                     </tbody>
@@ -168,7 +183,7 @@ export function VPARenderer({ data, onNavigate }: VPARendererProps) {
                       <span className="text-xs">
                         {policy.minAllowed.cpu && `CPU: ${policy.minAllowed.cpu}`}
                         {policy.minAllowed.cpu && policy.minAllowed.memory && ' · '}
-                        {policy.minAllowed.memory && `Mem: ${policy.minAllowed.memory}`}
+                        {policy.minAllowed.memory && `Mem: ${formatMemory(policy.minAllowed.memory)}`}
                       </span>
                     } />
                   )}
@@ -177,7 +192,7 @@ export function VPARenderer({ data, onNavigate }: VPARendererProps) {
                       <span className="text-xs">
                         {policy.maxAllowed.cpu && `CPU: ${policy.maxAllowed.cpu}`}
                         {policy.maxAllowed.cpu && policy.maxAllowed.memory && ' · '}
-                        {policy.maxAllowed.memory && `Mem: ${policy.maxAllowed.memory}`}
+                        {policy.maxAllowed.memory && `Mem: ${formatMemory(policy.maxAllowed.memory)}`}
                       </span>
                     } />
                   )}

@@ -1,4 +1,4 @@
-.PHONY: build install clean dev frontend backend test test-changed test-e2e test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest
+.PHONY: build install clean dev frontend backend test test-changed test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
 .PHONY: calico-demo calico-demo-down calico-demo-status
 .PHONY: kueue-demo kueue-demo-down kueue-demo-status kueue-demo-verify
 .PHONY: cilium-demo cilium-demo-down cilium-demo-status
@@ -6,6 +6,8 @@
 .PHONY: kubecost-demo kubecost-demo-down kubecost-demo-status
 .PHONY: jobset-demo jobset-demo-down jobset-demo-reset jobset-demo-status jobset-demo-verify
 .PHONY: kuberay-demo kuberay-demo-down kuberay-demo-reset kuberay-demo-status kuberay-demo-verify
+.PHONY: kagent-demo kagent-demo-down kagent-demo-status
+.PHONY: substrate-demo substrate-demo-down substrate-demo-status substrate-demo-restart
 .PHONY: release release-binaries-dry docker docker-test docker-multiarch docker-push
 .PHONY: desktop desktop-binary desktop-dev desktop-package-darwin desktop-package-windows desktop-package-linux
 
@@ -155,8 +157,8 @@ clean:
 
 # Run tests
 test:
-	go test -v ./...
-	cd pkg && go test -v ./...
+	go test -v -ldflags=-w ./...
+	cd pkg && go test -v -ldflags=-w ./...
 
 # Fast dev loop: vet/test only the changed Go packages, tsc, and `vitest related`
 # for changed frontend files. BASE defaults to origin/main. Not a completion check.
@@ -166,6 +168,10 @@ test-changed:
 # Run e2e tests against the current kubeconfig cluster (on-demand, not in CI)
 test-e2e:
 	go test -tags e2e -v -timeout 5m ./internal/k8s/
+
+# Run the cluster scope checks against a real Prometheus in Docker (on-demand, not in CI)
+test-prom-engine:
+	RADAR_PROMENGINE=1 go test -tags promengine ./internal/prometheus/ -run Engine -count=1 -v
 
 # Smoke-test the Helm chart's template rendering (requires `helm` on PATH)
 test-chart:
@@ -243,6 +249,16 @@ LOADTEST_PORT ?= 9281
 PODS ?= 50000
 loadtest: frontend embed
 	go run ./cmd/testserver -port $(LOADTEST_PORT) -pods $(PODS)
+
+# Measure what Radar's relationship answers cost today: the shared relationship
+# graph's retained heap and rebuild, drawer and summary reads from it, and the
+# relist and churn cost of cache indexes. Fixtures and how to read the numbers:
+# docs/loadtest.md#relationship-cost-baselines. Takes a few minutes; run it on
+# an otherwise idle machine.
+bench-relationships:
+	cd pkg && go test ./k8score -run '^$$' -bench 'BenchmarkIndexRelist|BenchmarkIndexedStoreChurn|BenchmarkOwnerIndexUpdate' -benchtime 2s -count 1
+	cd pkg && go test ./topology -run '^$$' -bench 'BenchmarkRelationshipGraphRetained|BenchmarkSharedRelationshipBuild|BenchmarkDrawerRelationships|BenchmarkSummaryRelationshipsPage' -benchtime 3x -count 1 -timeout 30m
+	cd pkg && go test ./relations -run '^$$' -bench 'BenchmarkConfigConsumers' -benchtime 2s -count 1
 
 # Bootstrap a kind cluster pre-loaded with curated Velero fixtures (all 13
 # Backup phases, the supersession series, a paused+invalid Schedule, an
@@ -341,6 +357,19 @@ gpu-ecosystem-demo-down:
 gpu-ecosystem-demo-status:
 	./scripts/gpu-ecosystem-demo.sh status
 
+# Fake GPU nodes and Pods on kind plus a static DCGM exposition (both exporter
+# schemas) scraped by Prometheus: each sharing, attribution and freshness case. Read
+# scripts/gpu-metrics-demo/README.md first.
+.PHONY: gpu-metrics-demo gpu-metrics-demo-check gpu-metrics-demo-down
+gpu-metrics-demo:
+	bash scripts/gpu-metrics-demo.sh up
+
+gpu-metrics-demo-check:
+	bash scripts/gpu-metrics-demo.sh check
+
+gpu-metrics-demo-down:
+	bash scripts/gpu-metrics-demo.sh down
+
 # Kubecost 3 on kind with ephemeral storage, deterministic prices, accelerated
 # FinOps Agent exports, and Deployment/StatefulSet/DaemonSet fixtures. Exercises
 # the real allocation/asset API plus Radar's local port-forward and in-cluster
@@ -402,6 +431,32 @@ kuberay-demo-status:
 
 kuberay-demo-verify:
 	./scripts/kuberay-demo.sh verify
+
+kagent-demo:
+	./scripts/kagent-demo.sh
+
+kagent-demo-down:
+	./scripts/kagent-demo.sh --cleanup
+
+kagent-demo-status:
+	./scripts/kagent-demo.sh --status
+
+# A fake Agent Substrate API server on this machine, serving Substrate's real
+# wire protocol with deterministic actors, plus real WorkerPools and worker Pods
+# in an EXISTING cluster (default context radar-test-nonprod; override with
+# SUBSTRATE_DEMO_CONTEXT). Not a kind cluster. Prints the Radar connection
+# settings. See scripts/substrate-demo/README.md for every scenario and what is fake.
+substrate-demo:
+	./scripts/substrate-demo.sh up
+
+substrate-demo-down:
+	./scripts/substrate-demo.sh down
+
+substrate-demo-status:
+	./scripts/substrate-demo.sh status
+
+substrate-demo-restart:
+	./scripts/substrate-demo.sh restart
 
 # Bootstrap a kind cluster running real Calico with its aggregated API server,
 # plus the policy shapes the Calico surfaces render (both API groups serving the
@@ -533,6 +588,7 @@ help:
 	@echo "  make run             - Run built binary"
 	@echo "  make test            - Run tests"
 	@echo "  make test-changed    - Fast loop: only what the change touches (BASE=origin/main)"
+	@echo "  make bench-relationships - Relationship graph and cache-index cost baselines"
 	@echo ""
 	@echo "Demo clusters:"
 	@echo "  make gitops-demo      - GitOps fixtures (Argo CD + Flux)"
@@ -547,11 +603,14 @@ help:
 	@echo "  make beyla-demo       - Grafana Beyla eBPF traffic fixtures"
 	@echo "  make cilium-demo      - Cilium + Hubble Relay, all Radar connection lanes"
 	@echo "  make gpu-ecosystem-demo - 37 GPU, batch, and AI/ML resource fixtures"
+	@echo "  make gpu-metrics-demo - Fake GPU nodes + DCGM metrics for GPU telemetry"
 	@echo "  make kubecost-demo    - Kubecost 3 current-cost API and Radar connection lanes"
 	@echo "  make kueue-demo      - Live Kueue admission and pre-Pod blocker fixtures"
 	@echo "  make jobset-demo      - Live JobSet role, dependency, and failure fixtures"
 	@echo "  make kuberay-demo     - Real RayService active/pending revision lifecycle"
 	@echo "  make calico-demo      - Real Calico, both API groups, staged policies"
+	@echo "  make kagent-demo      - kagent workspace scenarios on an existing test cluster"
+	@echo "  make substrate-demo   - Fake Agent Substrate API + worker Pods on an existing cluster"
 	@echo ""
 	@echo "Desktop:"
 	@echo "  make desktop                - Build desktop app (frontend + Wails binary)"

@@ -1,11 +1,20 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bell, Check, Cloud, Globe, History, Sparkles, Users, X } from 'lucide-react'
+import { Bell, Check, Cloud, Globe, History, Loader2, Sparkles, Users, X } from 'lucide-react'
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
+import { prefersReducedMotion } from '@skyhook-io/k8s-ui/utils/animation'
 import { Tooltip } from './ui/Tooltip'
-import { CloudConnectFlow } from './CloudConnectFlow'
-import { SelfManagedStart } from './SelfManagedStart'
+import { ErrorBoundary } from './ui/ErrorBoundary'
+import { lazyNamed } from '../utils/lazyNamed'
+import {
+  type CloudHintEntry,
+  type CloudHintSubject,
+  OPEN_CLOUD_FUNNEL_EVENT,
+  readOpenRequest,
+  withCloudHintEntry,
+} from './cloudHints/cloudHints'
+import { cloudResourceUrl } from './cloudHints/cloudLinks'
 import {
   type Handoff,
   exitFor,
@@ -32,6 +41,20 @@ import {
   useCloudInstallStatus,
   useClusterInfo,
 } from '../api/client'
+
+const loadCloudConnectFlow = () => import('./CloudConnectFlow')
+const loadSelfManagedStart = () => import('./SelfManagedStart')
+const CloudConnectFlow = lazyNamed(loadCloudConnectFlow, 'CloudConnectFlow')
+const SelfManagedStart = lazyNamed(loadSelfManagedStart, 'SelfManagedStart')
+const preloadCloudModals = () => {
+  void loadCloudConnectFlow().catch(() => {})
+  void loadSelfManagedStart().catch(() => {})
+}
+const CLOUD_PANEL_FALLBACK = (
+  <div className="flex min-h-[240px] items-center justify-center px-8 py-12">
+    <Loader2 className="h-5 w-5 animate-spin text-theme-text-tertiary" aria-label="Loading" />
+  </div>
+)
 
 // OSS → Cloud funnel: a quiet globe button in the top bar that opens a modal
 // pitching Radar Cloud: Radar for you and your team, every cluster, around the
@@ -64,20 +87,20 @@ const DEFAULT_ASSURANCES = [
   'SOC 2 Type II · SSO & SCIM on Enterprise',
   '3 clusters free, no card required',
 ]
-// Other OSS surfaces (a GitOps app that deploys to another cluster, say)
-// point at Radar Cloud by asking this button to open its dialog, so there
-// is one pitch and one flow. The button is mounted whenever Radar runs
-// standalone; embedded hosts never mount it and never dispatch this.
-const OPEN_EVENT = 'radar:open-cloud-funnel'
-
-export function openCloudFunnel() {
-  window.dispatchEvent(new Event(OPEN_EVENT))
-}
+// Other surfaces open this dialog through openCloudFunnel (see cloudHints).
+export { openCloudFunnel } from './cloudHints/cloudHints'
 const ABOUT_URL = 'https://radarhq.io/about'
 const BENCHMARK_URL = 'https://radarhq.io/benchmark'
 const PRICING_URL = 'https://radarhq.io/pricing'
 const SEEN_KEY = 'radar.cloudFunnel.seen'
 const PREPARE_MUTATION_KEY = ['cloud-install-prepare']
+// Unseen badge attention cue: noticeable finite burst shortly after mount, then
+// occasional short reminders while unseen and visible. Ripple spans unmount on
+// animationend so the compositor returns to idle between bursts.
+const CLOUD_CUE_INITIAL_DELAY_MS = 350
+const CLOUD_CUE_REMINDER_MS = 30_000
+const CLOUD_CUE_INITIAL_MAX_MS = 4_200
+const CLOUD_CUE_REMINDER_MAX_MS = 3_000
 
 // localStorage access can throw (SecurityError) where storage is denied —
 // sandboxed embeds, some privacy modes. This button mounts in the top bar
@@ -103,6 +126,9 @@ function markSeen() {
 export function CloudFunnelButton() {
   const [open, setOpen] = useState(false)
   const [seen, setSeen] = useState(readSeen)
+  const [pulsePhase, setPulsePhase] = useState<'idle' | 'initial' | 'reminder'>('idle')
+  const hasPlayedInitialRef = useRef(false)
+  const pulseEndTimerRef = useRef<number | undefined>(undefined)
   const [inFlowView, setInFlowView] = useState(false)
   const [selfManaged, setSelfManaged] = useState(false)
   const [blocked, setBlocked] = useState<CloudInstallBlocked | null>(null)
@@ -126,6 +152,11 @@ export function CloudFunnelButton() {
   // and is reset below when the kubeconfig context changes — it must never
   // describe a cluster the user has switched away from.
   const [handoff, setHandoff] = useState<Handoff | null>(null)
+  // Which in-context hint opened the dialog, and for a share the resource it
+  // was about. Both last for one open: the globe button, or the next hint,
+  // starts clean.
+  const [entry, setEntry] = useState<CloudHintEntry | null>(null)
+  const [subject, setSubject] = useState<CloudHintSubject | null>(null)
   const prepareFailed = handoff?.retryable ?? false
 
   const capabilities = useCapabilities()
@@ -138,7 +169,8 @@ export function CloudFunnelButton() {
   // the user opens; Radar sends nothing on its own. Only the blocked card may
   // deep-link the install page (see exitFor); the pitch buttons and the
   // footer link go to signup.
-  const signupUrl = buildSignupUrl(appUrl, 'wizard-signup-button')
+  const tag = (url: string) => withCloudHintEntry(url, entry)
+  const signupUrl = tag(buildSignupUrl(appUrl, 'wizard-signup-button'))
 
   // Only while the dialog is open — never on the capabilities poll. The Hub
   // learns that someone opened it, which is congruent with what the dialog is
@@ -146,6 +178,7 @@ export function CloudFunnelButton() {
   const connectInfo = useCloudConnectInfo(capabilities.data?.cloudConnect?.apiUrl, open, {
     lane: pitchLane,
     mode: capabilities.data?.deployment?.mode,
+    entry,
   })
 
   // In-cluster Radar can't install its own connection, but it knows exactly
@@ -225,14 +258,18 @@ export function CloudFunnelButton() {
     // a running install. Toast explicitly on the paths that are failures.
   })
 
-  const openModal = () => {
+  const openModal = useCallback((event?: Event) => {
+    const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
+    setEntry(request.entry)
+    setSubject(request.subject)
     setOpen(true)
-    setSelfManaged(false)
+    setSelfManaged(request.view === 'self-managed')
     setSeen(true)
+    setPulsePhase('idle')
     markSeen()
     // Re-open lands on a live flow if one is running.
     if (lane === 'driver' && flowLive) setInFlowView(true)
-  }
+  }, [lane, flowLive])
 
   const startConnect = () => {
     setBlocked(null)
@@ -284,9 +321,9 @@ export function CloudFunnelButton() {
   }
 
   useEffect(() => {
-    window.addEventListener(OPEN_EVENT, openModal)
-    return () => window.removeEventListener(OPEN_EVENT, openModal)
-  })
+    window.addEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
+    return () => window.removeEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
+  }, [openModal])
 
   // Re-attach to a server-owned flow whenever one is observed while the modal
   // is open — the status query may resolve after openModal ran.
@@ -306,11 +343,145 @@ export function CloudFunnelButton() {
     setBlocked(null)
   }, [contextName])
 
+  const showUnseenCue = Boolean(capabilities.data?.cloudConnect) && !seen && !cloudInstallActive(flow?.state) && !open
+  const activePulse = showUnseenCue ? pulsePhase : 'idle'
+
+  useEffect(() => {
+    if (!showUnseenCue) return
+
+    let startTimer: number | undefined
+    let reminderTimer: number | undefined
+
+    const clearEndTimer = () => {
+      if (pulseEndTimerRef.current !== undefined) {
+        window.clearTimeout(pulseEndTimerRef.current)
+        pulseEndTimerRef.current = undefined
+      }
+    }
+
+    const clearAllTimers = () => {
+      if (startTimer !== undefined) {
+        window.clearTimeout(startTimer)
+        startTimer = undefined
+      }
+      if (reminderTimer !== undefined) {
+        window.clearTimeout(reminderTimer)
+        reminderTimer = undefined
+      }
+      clearEndTimer()
+    }
+
+    const scheduleReminder = () => {
+      if (reminderTimer !== undefined) window.clearTimeout(reminderTimer)
+      reminderTimer = window.setTimeout(() => {
+        reminderTimer = undefined
+        triggerPulse('reminder')
+      }, CLOUD_CUE_REMINDER_MS)
+    }
+
+    const triggerPulse = (phase: 'initial' | 'reminder') => {
+      if (document.visibilityState !== 'visible' || prefersReducedMotion()) return
+      if (phase === 'initial') hasPlayedInitialRef.current = true
+      setPulsePhase(phase)
+      clearEndTimer()
+      pulseEndTimerRef.current = window.setTimeout(
+        () => {
+          pulseEndTimerRef.current = undefined
+          setPulsePhase('idle')
+        },
+        phase === 'initial' ? CLOUD_CUE_INITIAL_MAX_MS : CLOUD_CUE_REMINDER_MAX_MS,
+      )
+      scheduleReminder()
+    }
+
+    const armSchedule = () => {
+      if (document.visibilityState !== 'visible' || prefersReducedMotion()) return
+      if (!hasPlayedInitialRef.current) {
+        if (startTimer === undefined) {
+          startTimer = window.setTimeout(() => {
+            startTimer = undefined
+            triggerPulse('initial')
+          }, CLOUD_CUE_INITIAL_DELAY_MS)
+        }
+      } else if (reminderTimer === undefined) {
+        scheduleReminder()
+      }
+    }
+
+    armSchedule()
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        clearAllTimers()
+        setPulsePhase('idle')
+      } else if (!prefersReducedMotion()) {
+        if (!hasPlayedInitialRef.current) {
+          if (startTimer !== undefined) {
+            window.clearTimeout(startTimer)
+            startTimer = undefined
+          }
+          triggerPulse('initial')
+        } else {
+          armSchedule()
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+    const onMotionChange = () => {
+      if (prefersReducedMotion()) {
+        clearAllTimers()
+        setPulsePhase('idle')
+      } else {
+        armSchedule()
+      }
+    }
+    motionQuery?.addEventListener?.('change', onMotionChange)
+
+    return () => {
+      clearAllTimers()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      motionQuery?.removeEventListener?.('change', onMotionChange)
+      setPulsePhase('idle')
+    }
+  }, [showUnseenCue])
+
+  const handlePulseEnd = () => {
+    if (pulseEndTimerRef.current !== undefined) {
+      window.clearTimeout(pulseEndTimerRef.current)
+      pulseEndTimerRef.current = undefined
+    }
+    setPulsePhase('idle')
+  }
+
   // The server owns the "nothing to pitch" decision: an already-tunneled
   // deployment gets no cloudConnect capability at all. Waiting for
   // capabilities (rather than defaulting to visible) keeps the funnel from
   // flashing at a connected cluster's operator before that answer arrives.
   if (!capabilities.data?.cloudConnect) return null
+
+  const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
+  // Opened to share one resource: once Radar knows the Radar Cloud cluster
+  // (already connected, or connected just now), the main action goes straight
+  // to that resource in Cloud instead of the cluster's front page. Only when
+  // that Cloud cluster is the subject's own: the same name on another cluster
+  // is a different resource. clusterContext is where clusterUrl came from:
+  // discovery runs on the current context, but an install flow keeps the
+  // context it started on across a switch.
+  const intentAction = (
+    clusterUrl: string | undefined,
+    clusterContext: string | undefined,
+  ): { label: string; href: string } | null => {
+    if (!subject || !clusterUrl || !clusterContext) return null
+    if (subject.context !== clusterContext) return null
+    const href = cloudResourceUrl(clusterUrl, subject)
+    return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
+  }
+  const connectedIntent = intentAction(alreadyConnected?.clusterUrl, contextName)
+  // The share body describes the subject's cluster while the footer connects
+  // the current one, so after a switch the dialog falls back to the pitch.
+  const shareSubject = subject && subject.context === contextName ? subject : null
 
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
@@ -340,18 +511,37 @@ export function CloudFunnelButton() {
         disabled={open}
       >
         <button
-          onClick={openModal}
+          onPointerEnter={preloadCloudModals}
+          onFocus={preloadCloudModals}
+          onClick={() => openModal()}
           aria-label="Radar Cloud"
           aria-haspopup="dialog"
+          data-radar-cloud-button
           className="relative p-1.5 rounded-md bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
         >
-          <Cloud className="w-4 h-4" />
+          <Cloud
+            className={`w-4 h-4 transition-colors ${activePulse === 'initial' ? 'text-emerald-700 dark:text-emerald-400 cloud-cue-icon-initial' : ''}`}
+          />
           {cloudInstallActive(flow?.state) ? (
             <span className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500 animate-pulse motion-reduce:animate-none" />
           ) : (
             !seen && (
-              <span className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500">
-                <span className="absolute -inset-[3px] rounded-full border border-emerald-500/70 animate-ping motion-reduce:animate-none" />
+              <span aria-hidden="true" className="absolute top-0.5 right-0.5 w-[7px] h-[7px] rounded-full bg-emerald-500 ring-2 ring-emerald-500/30">
+                {activePulse !== 'idle' && (
+                  <>
+                    <span
+                      className={`pointer-events-none absolute -inset-[2px] rounded-full border-[1.5px] border-emerald-600/85 dark:border-emerald-400/90 bg-emerald-500/20 opacity-0 ${
+                        activePulse === 'initial' ? 'cloud-cue-ripple-initial' : 'cloud-cue-ripple-reminder'
+                      }`}
+                    />
+                    <span
+                      onAnimationEnd={handlePulseEnd}
+                      className={`pointer-events-none absolute -inset-[2px] rounded-full border-[1.5px] border-emerald-600/70 dark:border-emerald-400/75 opacity-0 ${
+                        activePulse === 'initial' ? 'cloud-cue-ripple-initial-delayed' : 'cloud-cue-ripple-reminder-delayed'
+                      }`}
+                    />
+                  </>
+                )}
               </span>
             )
           )}
@@ -375,31 +565,47 @@ export function CloudFunnelButton() {
         {/* Only the body scrolls on short viewports — the close control and
             the footer CTA stay pinned so they never scroll away. This matters
             more with the connect flow, whose plan card is the tallest state. */}
-        {showFlow && flowForView ? (
+        {/* A request for the Self-Managed view wins over a hosted install in
+            progress; that install continues, and Back returns to it. */}
+        {!selfManaged && showFlow && flowForView ? (
           <div className="min-h-0 overflow-y-auto">
             <div className="px-8 pt-7">
               <Eyebrow />
             </div>
-            <CloudConnectFlow
-              status={flowForView}
-              blocked={blocked}
-              exit={exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context)}
-              where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
-              onStatus={applyStatus}
-              onExit={() => exitFlow(outcomeOf(flowForView))}
-            />
+            <ErrorBoundary resetKey="cloud-flow" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <CloudConnectFlow
+                  status={flowForView}
+                  blocked={blocked}
+                  exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
+                  tagUrl={tag}
+                  connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
+                  where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
+                  onStatus={applyStatus}
+                  onExit={() => exitFlow(outcomeOf(flowForView))}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         ) : selfManaged ? (
           <>
             <div className="shrink-0 px-8 pt-7">
               <Eyebrow />
             </div>
-            <SelfManagedStart appUrl={appUrl} onBack={() => setSelfManaged(false)} />
+            <ErrorBoundary resetKey="cloud-self" active={open} onDismiss={() => setOpen(false)}>
+              <Suspense fallback={CLOUD_PANEL_FALLBACK}>
+                <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+              </Suspense>
+            </ErrorBoundary>
           </>
         ) : (
           <>
             <div className="min-h-0 overflow-y-auto">
-              <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
+              {shareSubject ? (
+                <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
+              ) : (
+                <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
+              )}
             </div>
             <ModalFooter
               lane={lane}
@@ -407,18 +613,20 @@ export function CloudFunnelButton() {
               signupUrl={signupUrl}
               // One link name whether or not an attempt preceded the click; the
               // outcome, when present, is what says an attempt happened.
-              driverBrowserUrl={buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff)}
+              driverBrowserUrl={tag(buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff))}
               prepareFailed={prepareFailed}
               // A prepare error's reason, kept on the pitch after its toast is gone.
               prepareError={handoff?.detail}
               assurances={connectInfo.data?.assurances}
               notice={connectInfo.data?.notice}
-              self={inCluster ? self.data : undefined}
+              self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
               clusterName={clusterInfo.data?.context}
-              alreadyConnected={alreadyConnected}
+              alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
+              connectedIntent={connectedIntent}
+              quiet={!!shareSubject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
-              clustersUrl={`${appUrl}/clusters`}
+              clustersUrl={tag(`${appUrl}/clusters`)}
               // Also covers the capabilities query: until it resolves, lane
               // defaults to wizard and Radar does not yet know it is
               // in-cluster, so the CTA would escape before classification.
@@ -481,6 +689,8 @@ function ModalFooter({
   connectedCount = 0,
   discoverPending = false,
   clustersUrl,
+  connectedIntent,
+  quiet = false,
   onConnect,
   onSelfManaged,
   onLater,
@@ -514,6 +724,12 @@ function ModalFooter({
   // The configured Hub's clusters list — where to look when an install's
   // settings say it is connected but not where.
   clustersUrl?: string
+  // Opened to share a resource and this cluster is already in Radar Cloud: go
+  // straight to that resource there.
+  connectedIntent?: { label: string; href: string } | null
+  // Opened to share one resource: the dialog stays about that, so it carries
+  // no assurance ticks.
+  quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
   onLater: () => void
@@ -525,15 +741,22 @@ function ModalFooter({
   // evidence it could not verify). A GitOps install with a link goes to the
   // wizard's Argo/Flux tab, which generates a values patch for the repo rather
   // than an imperative command the controller would revert.
+  const nkp = self?.platform === 'nkp'
   const cliOnly = (gitops || ambiguous) && !self?.wizardUrl
   // Until classification resolves we cannot know which lane applies, and a
   // fast click would escape to signup before we could route this install.
   const selfPending = selfLoading === true
   return (
     <div className="shrink-0 px-8 py-6 bg-theme-base border-t border-theme-border">
-      {self && self.ownership !== 'unknown' && (
+      {self && (self.ownership !== 'unknown' || nkp) && (
         <div className="mb-3.5 card-inner p-3 text-[12px] leading-relaxed text-theme-text-secondary">
-          {ambiguous ? (
+          {nkp ? (
+            <>
+              NKP manages this Radar, so a change made to it directly would be undone. Radar Cloud gives you
+              settings to paste into the Radar app&apos;s configuration in NKP. They apply to every cluster in the
+              workspace.
+            </>
+          ) : ambiguous ? (
             <>
               Radar found conflicting management metadata on this install, so it can't say whether a Helm
               upgrade or a repository change is the right move. Run{' '}
@@ -599,12 +822,12 @@ function ModalFooter({
           // Another Hub is named, not linked: the link would open ours.
           !alreadyConnected.hubHost && (
             <a
-              href={alreadyConnected.clusterUrl || clustersUrl}
+              href={connectedIntent?.href ?? (alreadyConnected.clusterUrl || clustersUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="whitespace-nowrap px-6 py-2.5 rounded-[10px] bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-[14px] font-bold shadow-[0_0_22px_rgba(16,185,129,0.35)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] hover:-translate-y-px transition-all"
             >
-              {alreadyConnected.clusterUrl ? 'Open in Radar Cloud' : 'Open Radar Cloud'}
+              {connectedIntent?.label ?? (alreadyConnected.clusterUrl ? 'Open in Radar Cloud' : 'Open Radar Cloud')}
             </a>
           )
         ) : lane === 'driver' && clusterConnected ? (
@@ -628,7 +851,7 @@ function ModalFooter({
             onClick={(e) => { if (selfPending) e.preventDefault() }}
             className={`px-5 py-2 rounded-[10px] bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-[13.5px] font-bold shadow-[0_0_22px_rgba(16,185,129,0.35)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] hover:-translate-y-px transition-all ${selfPending ? 'opacity-60 pointer-events-none' : ''}`}
           >
-            {lane === 'driver' ? 'Continue in Radar Cloud' : self?.ownership === 'helm' || gitops ? 'Connect this cluster' : 'Try Cloud free'}
+            {lane === 'driver' ? 'Continue in Radar Cloud' : nkp ? 'Connect your NKP workspace' : self?.ownership === 'helm' || gitops ? 'Connect this cluster' : 'Try Cloud free'}
           </a>
         )}
         {/* Self-Managed is a paid product with its own trial, so it gets a real
@@ -681,14 +904,58 @@ function ModalFooter({
           share a single row with the other three at this width, and flex
           wrapping strands it as a 3+1 orphan. Two balanced columns read as a
           designed layout at any chip length the Hub sends. */}
-      <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
-        {assuranceItems(assurances).map((item) => (
-          <span key={item} className="flex items-center gap-1">
-            <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            {item}
-          </span>
-        ))}
+      {!quiet && (
+        <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
+          {assuranceItems(assurances).map((item) => (
+            <span key={item} className="flex items-center gap-1">
+              <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              {item}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Opened to share one resource: the same dialog and footer, with a body about
+// sharing it instead of the general pitch. It says where the link works and
+// for whom, and nothing about how the connection works; the footer carries
+// that for the lane.
+function ShareBody({ subject, connected }: { subject: CloudHintSubject; connected: boolean }) {
+  const chips = [
+    `${subject.kind} ${subject.name}`,
+    subject.namespace ? `namespace ${subject.namespace}` : undefined,
+    subject.context,
+  ].filter((c): c is string => !!c)
+  return (
+    <div className="px-8 pt-7 pb-4">
+      <Eyebrow />
+      <h3 className="flex items-center gap-2.5 text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-4">
+        <Users className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {`Share ${subject.name} with your team`}
+      </h3>
+      <div className="card-inner p-3 mb-4">
+        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">Resource</div>
+        <div className="flex flex-wrap gap-1.5">
+          {chips.map((chip) => (
+            <span key={chip} className="rounded-md bg-theme-elevated px-2 py-0.5 text-[12px] text-theme-text-primary">
+              {chip}
+            </span>
+          ))}
+        </div>
       </div>
+      <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
+        In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
+        their RBAC allows.
+      </p>
+      {/* Sharing starts by connecting the whole cluster, so say what that keeps,
+          as the general pitch does. */}
+      {!connected && (
+        <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
+          Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.
+        </p>
+      )}
     </div>
   )
 }

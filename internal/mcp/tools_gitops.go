@@ -9,6 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
@@ -56,8 +57,12 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 
 	switch tool {
 	case "argocd":
-		switch action {
-		case "sync":
+		actionID, ok := argoCDActionIDs[action]
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown ArgoCD action %q: must be sync, refresh, terminate, rollback, suspend, or resume", action)
+		}
+		switch actionID {
+		case resourceactions.ActionArgoAppSync:
 			result, err = gitops.SyncArgoApp(ctx, dynClient, input.Namespace, input.Name, gitops.ArgoSyncOptions{
 				Revision:    input.Revision,
 				Prune:       input.Prune,
@@ -66,11 +71,11 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 				ApplyOnly:   input.ApplyOnly,
 				SyncOptions: input.SyncOptions,
 			})
-		case "refresh":
+		case resourceactions.ActionArgoAppRefresh:
 			result, err = gitops.RefreshArgoApp(ctx, dynClient, input.Namespace, input.Name, "normal")
-		case "terminate":
+		case resourceactions.ActionArgoAppTerminate:
 			result, err = gitops.TerminateArgoSync(ctx, dynClient, input.Namespace, input.Name)
-		case "rollback":
+		case resourceactions.ActionArgoAppRollback:
 			if input.HistoryID == nil || *input.HistoryID < 0 {
 				return nil, nil, fmt.Errorf("rollback requires history_id (non-negative integer from Application status.history[].id)")
 			}
@@ -79,12 +84,10 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 				Prune:  input.Prune,
 				DryRun: input.DryRun,
 			})
-		case "suspend":
+		case resourceactions.ActionArgoAppSuspend:
 			result, err = gitops.SetArgoAutoSync(ctx, dynClient, input.Namespace, input.Name, false)
-		case "resume":
+		case resourceactions.ActionArgoAppResume:
 			result, err = gitops.SetArgoAutoSync(ctx, dynClient, input.Namespace, input.Name, true)
-		default:
-			return nil, nil, fmt.Errorf("unknown ArgoCD action %q: must be sync, refresh, terminate, rollback, suspend, or resume", action)
 		}
 
 	case "fluxcd":
@@ -95,13 +98,13 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 		if resolveErr != nil {
 			return nil, nil, resolveErr
 		}
-		entry = entry.Served(k8s.ServedGVR)
+		entry = entry.Served(k8s.ServedGVRFor(ctx))
 
 		switch action {
 		case "reconcile":
 			result, err = gitops.ReconcileFlux(ctx, dynClient, entry, input.Namespace, input.Name)
 		case "sync-with-source":
-			result, err = gitops.SyncFluxWithSource(ctx, dynClient, input.Kind, input.Namespace, input.Name, k8s.ServedGVR)
+			result, err = gitops.SyncFluxWithSource(ctx, dynClient, input.Kind, input.Namespace, input.Name, k8s.ServedGVRFor(ctx))
 		case "suspend":
 			result, err = gitops.SetFluxSuspend(ctx, dynClient, entry, input.Namespace, input.Name, true)
 		case "resume":
@@ -117,6 +120,28 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 	if err != nil {
 		if tool == "argocd" && errors.Is(err, gitops.ErrAutoSyncEnabled) {
 			return nil, nil, fmt.Errorf("%w (MCP: manage_gitops with tool=argocd and action=suspend)", err)
+		}
+		var denied *gitops.PermissionDenied
+		var admission *gitops.AdmissionDenied
+		var body map[string]any
+		switch {
+		case errors.As(err, &denied):
+			body = map[string]any{"error": denied.Summary(), "error_code": "rbac_denied", "verb": denied.Verb, "group": denied.Group, "resource": denied.Resource, "namespace": denied.Namespace, "name": denied.Name, "kind": denied.Kind}
+		case errors.As(err, &admission):
+			body = map[string]any{"error": admission.Summary(), "error_code": "admission_denied"}
+		}
+		if body != nil {
+			body["raw_error"] = err.Error()
+			var partial *gitops.PartialSyncError
+			if errors.As(err, &partial) {
+				body["note"] = partial.Note()
+			}
+			response, _, marshalErr := toJSONResult(body)
+			if marshalErr != nil {
+				return nil, nil, marshalErr
+			}
+			response.SetError(err)
+			return response, nil, nil
 		}
 		return nil, nil, err
 	}

@@ -5,22 +5,13 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/argoapi"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
-func PrepareCandidate(connection argoapi.Connection) func(context.Context) error {
-	m := NewManager()
-	client, cfg := k8s.GetClientInterface(), k8s.GetConfig()
-	name, binding, inCluster := k8s.GetContextName(), k8s.ClusterSafetyBinding(context.Background()), k8s.IsInCluster()
-	m.k8sClient = func() kubernetes.Interface { return client }
-	m.k8sConfig = func() *rest.Config { return cfg }
-	m.contextName = func() string { return name }
-	m.contextBinding = func(context.Context) string { return binding }
-	m.inCluster = func() bool { return inCluster }
+func PrepareCandidateFor(conn *k8s.Connection, inCluster bool, binding string, connection argoapi.Connection) func(context.Context) error {
+	m := NewConnectionManager(conn, inCluster, binding)
 	m.SetConfig(connection.URL, connection.Token, connection.InsecureTLS, true)
 	return func(ctx context.Context) error {
-		defer m.Reset()
+		defer m.Close()
 		return m.Probe(ctx)
 	}
 }

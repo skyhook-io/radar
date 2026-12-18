@@ -180,4 +180,19 @@ describe('getWorkloadStatus', () => {
 
     expect(getCellFilterValue(resource, 'status', 'deployments')).toBe('Unhealthy')
   })
+
+  it('ignores stale rollingUpdate.partition on Recreate StatefulSets', () => {
+    const resource = {
+      metadata: { generation: 3 },
+      spec: { replicas: 5, updateStrategy: { type: 'Recreate', rollingUpdate: { partition: 2 } } },
+      status: {
+        observedGeneration: 3,
+        updatedReplicas: 2,
+        readyReplicas: 2,
+        availableReplicas: 2,
+      },
+    }
+
+    expect(getWorkloadStatus(resource, 'statefulsets')).toMatchObject({ text: 'Updating 2/5', level: 'degraded' })
+  })
 })

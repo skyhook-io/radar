@@ -69,6 +69,48 @@ func TestBuildRevisionsReadsPerRevisionReadiness(t *testing.T) {
 	}
 }
 
+// Traffic moves to the new revision before post-promotion analysis finishes,
+// while stableRS still names the old one.
+func TestBuildRevisionsFollowsTheBlueGreenActiveSelector(t *testing.T) {
+	ro := rolloutForTest("prod", "web", func(o map[string]any) {
+		o["status"] = map[string]any{
+			"currentPodHash": "hash-v2",
+			"stableRS":       "hash-v1",
+			"blueGreen":      map[string]any{"activeSelector": "hash-v2", "previewSelector": "hash-v2"},
+		}
+	})
+	v1 := replicaSetForTest("prod", "web-1", "1", "hash-v1", "web:v1", "rollout-uid")
+	v2 := replicaSetForTest("prod", "web-2", "2", "hash-v2", "web:v2", "rollout-uid")
+	// The active selector still points at v2 when all its pods are unready.
+	_ = unstructured.SetNestedField(v1.Object, int64(1), "status", "readyReplicas")
+	_ = unstructured.SetNestedField(v2.Object, int64(0), "status", "readyReplicas")
+
+	revisions := BuildRevisions([]unstructured.Unstructured{*v1, *v2}, ro)
+	byNumber := map[int64]Revision{}
+	for _, r := range revisions {
+		byNumber[r.Number] = r
+	}
+	if s := byNumber[2].Serving; s == nil || !*s {
+		t.Errorf("active revision serving = %v, want true", s)
+	}
+	if s := byNumber[1].Serving; s == nil || *s {
+		t.Errorf("old revision serving = %v, want false", s)
+	}
+	if !byNumber[1].IsStable {
+		t.Errorf("rev 1 should still be stable")
+	}
+}
+
+func TestBuildRevisionsLeavesCanaryServingUnset(t *testing.T) {
+	ro := rolloutForTest("prod", "web", func(o map[string]any) {
+		o["status"] = map[string]any{"currentPodHash": "hash-v2", "stableRS": "hash-v1", "blueGreen": map[string]any{}}
+	})
+	revisions := BuildRevisions([]unstructured.Unstructured{*replicaSetForTest("prod", "web-1", "1", "hash-v1", "web:v1", "rollout-uid")}, ro)
+	if len(revisions) != 1 || revisions[0].Serving != nil {
+		t.Fatalf("revisions = %+v, want Serving unset", revisions)
+	}
+}
+
 func TestBuildRevisionsIgnoresForeignReplicaSets(t *testing.T) {
 	ro := rolloutForTest("prod", "web", nil)
 	rsList := []unstructured.Unstructured{
@@ -389,9 +431,49 @@ func TestStripPodTemplateHashRemovesEmptyLabelMap(t *testing.T) {
 	template := map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{PodTemplateHashLabel: "abc"}},
 	}
-	stripPodTemplateHash(template)
+	StripPodTemplateHash(template)
 
 	if _, found, _ := unstructured.NestedMap(template, "metadata", "labels"); found {
 		t.Error("labels map should be removed once the only key is stripped")
+	}
+}
+
+func TestBuildUndoJSONPatchGuardOpsAndLegacyParity(t *testing.T) {
+	tpl := map[string]any{
+		"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "web:v1"}}},
+	}
+
+	legacy, err := BuildUndoJSONPatch("", "", []string{"spec", "template"}, tpl)
+	if err != nil {
+		t.Fatalf("BuildUndoJSONPatch(legacy): %v", err)
+	}
+	var legacyOps []map[string]any
+	if err := json.Unmarshal(legacy, &legacyOps); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyOps) != 1 || legacyOps[0]["op"] != "replace" || legacyOps[0]["path"] != "/spec/template" {
+		t.Fatalf("legacy ops = %#v, want single /spec/template replace", legacyOps)
+	}
+
+	guarded, err := BuildUndoJSONPatch("42", "ro-uid-1", []string{"spec", "template"}, tpl)
+	if err != nil {
+		t.Fatalf("BuildUndoJSONPatch(guarded): %v", err)
+	}
+	var guardedOps []map[string]any
+	if err := json.Unmarshal(guarded, &guardedOps); err != nil {
+		t.Fatal(err)
+	}
+	if len(guardedOps) != 3 {
+		t.Fatalf("guarded ops count = %d, want 3 (%s)", len(guardedOps), guarded)
+	}
+	for _, op := range guardedOps {
+		if op["op"] != "replace" {
+			t.Fatalf("expected only replace ops (no RFC 6902 test ops), got %#v", guardedOps)
+		}
+	}
+	if guardedOps[0]["path"] != "/metadata/resourceVersion" || guardedOps[0]["value"] != "42" ||
+		guardedOps[1]["path"] != "/metadata/uid" || guardedOps[1]["value"] != "ro-uid-1" ||
+		guardedOps[2]["path"] != "/spec/template" {
+		t.Fatalf("unexpected guarded ops: %#v", guardedOps)
 	}
 }

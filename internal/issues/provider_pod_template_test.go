@@ -71,7 +71,7 @@ func TestPodTemplateProviderOwnershipAndAuthorization(t *testing.T) {
 			if err := k8s.InitTestResourceCache(fake.NewClientset(append(unsupported, p, wrongUID, wrongGroup, orphan, nonController, owner)...)); err != nil {
 				t.Fatal(err)
 			}
-			provider := NewCacheProvider()
+			provider := NewCacheProviderFor(k8s.Current())
 			issue := Issue{Kind: "Pod", Namespace: "test", Name: p.Name, Category: issuesapi.CategoryOOMKilled}
 			fact := provider.podTemplateFact(issue, podTemplateAccess{})
 			if fact == nil || len(fact.Refs) != 2 || !strings.Contains(fact.Message, "64Mi") || !strings.Contains(fact.Message, "Writer and timing are unknown") {
@@ -219,7 +219,7 @@ func TestPodTemplateCurrentCandidatesAreAuthorizedAndBounded(t *testing.T) {
 	}
 	differences := []templateDifference{{path: "priorityClassName", templateMissing: true}, {path: "containers[app].resources.requests.cpu", resource: corev1.ResourceCPU, resourceKind: "requests", value: resource.MustParse("1"), templateMissing: true}}
 	for _, denied := range []string{"", "PriorityClass", "MutatingWebhookConfiguration", "LimitRange"} {
-		provider := NewCacheProvider()
+		provider := NewCacheProviderFor(k8s.Current())
 		candidates, _ := provider.templateCandidates(pod, differences, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != denied }})
 		want := 3
 		if denied != "" {
@@ -234,7 +234,7 @@ func TestPodTemplateCurrentCandidatesAreAuthorizedAndBounded(t *testing.T) {
 			}
 		}
 	}
-	provider := NewCacheProvider()
+	provider := NewCacheProviderFor(k8s.Current())
 	candidates, _ := provider.templateCandidates(pod, differences, podTemplateAccess{cluster: func(string, string) bool { return false }})
 	if len(candidates) != 1 || candidates[0].ref.Kind != "LimitRange" {
 		t.Fatalf("cluster scope denial: %+v", candidates)
@@ -266,7 +266,7 @@ func TestPodTemplateGroupedCacheEvidenceAndCaps(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(objects...)); err != nil {
 		t.Fatal(err)
 	}
-	rows, stats := ComposeWithStats(NewCacheProvider(), Filters{Grouped: true})
+	rows, stats := ComposeWithStats(NewCacheProviderFor(k8s.Current()), Filters{Grouped: true})
 	found := false
 	for _, row := range rows {
 		if row.DiagnosticContext == nil {
@@ -317,7 +317,7 @@ func TestPodTemplateUpdateCandidatesOnlyForImageChanges(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
-	p := NewCacheProvider()
+	p := NewCacheProviderFor(k8s.Current())
 	p.podTemplateSources.webhooksOnce.Do(func() {
 		p.podTemplateSources.webhooks = []templateWebhook{{configuration: Ref{Group: "admissionregistration.k8s.io", Kind: "MutatingWebhookConfiguration", Name: "update-only"}, name: "update.test", update: true, namespace: labels.Everything(), object: labels.Everything()}}
 	})

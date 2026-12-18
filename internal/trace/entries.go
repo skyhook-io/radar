@@ -419,10 +419,7 @@ func buildPodsHop(deps Deps, svc *corev1.Service, pods []*corev1.Pod, unreadable
 	// counting only kubelet-ready pods there would render a by-design 0-ready
 	// state (StatefulSet peer discovery, bootstrap ordering) as an outage.
 	// Per-pod kubelet readiness stays visible in Config.Pods.
-	readyEndpoints := readyCount(pods)
-	if pnr {
-		readyEndpoints = publishedEndpointCount(pods)
-	}
+	readyEndpoints, _ := EndpointPodCounts(svc, pods)
 	meta := map[string]any{
 		"selected": len(pods),
 		"ready":    readyEndpoints,
@@ -459,7 +456,7 @@ func buildPodsHop(deps Deps, svc *corev1.Service, pods []*corev1.Pod, unreadable
 			})
 		case len(backends.Workloads) == 1 && backends.Workloads[0].Kind != "Pod" && hop.Config != nil:
 			w := backends.Workloads[0]
-			ns, _ := k8s.WorkloadAccessNamespace(w, svc.Namespace)
+			ns, _ := k8s.WorkloadAccessNamespace(deps.Discovery, w, svc.Namespace)
 			hop.Config.Workload = &ResourceRef{Group: w.Group, Kind: w.Kind, Namespace: ns, Name: w.Name}
 		}
 	}
@@ -884,10 +881,10 @@ func podFanoutFindings(deps Deps, pods []*corev1.Pod) []Finding {
 				// never-started pod) and - only when the detector left it blank -
 				// a plain-English cause that leads with the real blocking state
 				// instead of the raw issue Message ("Completed - back-off…").
-				if command != "" {
+				if command != "" && !f.aboutOther {
 					f.Command = command
 				}
-				if f.Cause == "" && cause != "" {
+				if f.Cause == "" && cause != "" && !f.aboutOther {
 					f.Cause = cause
 				}
 				seen[f.Code] = f
@@ -1088,6 +1085,17 @@ func publishedEndpointCount(pods []*corev1.Pod) int {
 		n++
 	}
 	return n
+}
+
+// EndpointPodCounts is a Service's backend count as the trace reads it from
+// its selected pods: total is every selected pod, ready the endpoints the
+// dataplane routes to (kubelet-ready pods, or every published pod for a
+// publishNotReadyAddresses Service).
+func EndpointPodCounts(svc *corev1.Service, pods []*corev1.Pod) (ready, total int) {
+	if svc != nil && svc.Spec.PublishNotReadyAddresses {
+		return publishedEndpointCount(pods), len(pods)
+	}
+	return readyCount(pods), len(pods)
 }
 
 func readyCount(pods []*corev1.Pod) int {
@@ -2335,7 +2343,7 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 		return false
 	}
 	for _, w := range workloads {
-		ns, ok := k8s.WorkloadAccessNamespace(w, namespace)
+		ns, ok := k8s.WorkloadAccessNamespace(deps.Discovery, w, namespace)
 		if !ok || !deps.CanReadWorkload(w.Group, w.Kind, ns) {
 			return false
 		}

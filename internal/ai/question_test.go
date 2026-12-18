@@ -69,7 +69,7 @@ func TestQuestionRunsAreNeverFocusedOntoALiveRun(t *testing.T) {
 func TestApplyNeedsAResource(t *testing.T) {
 	m, r, _ := controlledRunManager(t, nil)
 	r.Kind, r.Namespace, r.Name, r.Question = "", "", "", "checkout is slow"
-	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false); !errors.Is(err, ErrApplyNeedsTarget) {
+	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false, nil); !errors.Is(err, ErrApplyNeedsTarget) {
 		t.Fatalf("AddTurn(apply) on a question-only run = %v, want ErrApplyNeedsTarget", err)
 	}
 }

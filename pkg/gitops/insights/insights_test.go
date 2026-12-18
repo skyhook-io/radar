@@ -780,6 +780,29 @@ func TestDetectManualDriftWithoutAutoSync(t *testing.T) {
 	}
 }
 
+func TestManualDriftGuidanceDoesNotInferWhoInitiatesSync(t *testing.T) {
+	for _, explicitFalse := range []bool{false, true} {
+		t.Run(fmt.Sprint("explicit disabled: ", explicitFalse), func(t *testing.T) {
+			root := stuckLoopApp(t, func(u *unstructured.Unstructured) {
+				unstructured.RemoveNestedField(u.Object, "spec", "syncPolicy", "automated")
+				if explicitFalse {
+					_ = unstructured.SetNestedField(u.Object, false, "spec", "syncPolicy", "automated", "enabled")
+				}
+				_ = unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+					"apiVersion": "argoproj.io/v1alpha1", "kind": "ApplicationSet", "name": "clusters", "uid": "parent", "controller": true,
+				}}, "metadata", "ownerReferences")
+			})
+			if describeArgoAutoSync(root) != "Manual" {
+				t.Fatal("auto-sync wire value changed")
+			}
+			issue := detectManualDriftWithoutAutoSync(root, "")
+			if issue == nil || issue.Message != "Application is OutOfSync and auto-sync is disabled." || issue.Action != "Review the desired changes and sync policy before deciding whether to sync." {
+				t.Fatalf("unexpected guidance: %+v", issue)
+			}
+		})
+	}
+}
+
 func TestBuildIssuesArgoRollbackState(t *testing.T) {
 	ctx := context.Background()
 	gvr := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
@@ -838,7 +861,7 @@ func TestBuildIssuesArgoRollbackState(t *testing.T) {
 		{
 			name: "multi-source result names every revision", reason: "RolledBack",
 			message: "Last rollback deployed rev-a, rev-b by alice.",
-			cause:   "Auto-sync is off, so Argo won't deploy a new revision on its own. Changes made since the rollback can also show as drift. Syncing or enabling auto-sync deploys the current revisions and can undo the rollback.",
+			cause:   "Auto-sync is off. Changes made since the rollback can also show as drift. Syncing or enabling auto-sync deploys the current revisions and can undo the rollback.",
 			mutate: func(u *unstructured.Unstructured) {
 				unstructured.RemoveNestedField(u.Object, "status", "operationState", "syncResult", "revision")
 				_ = unstructured.SetNestedStringSlice(u.Object, []string{"rev-a", "rev-b"}, "status", "operationState", "syncResult", "revisions")
@@ -929,13 +952,13 @@ func TestBuildIssuesArgoRollbackState(t *testing.T) {
 			if tc.reason == "RolledBack" {
 				wantCause := tc.cause
 				if wantCause == "" {
-					wantCause = "Auto-sync is off, so Argo won't deploy a new revision on its own. Changes made since the rollback can also show as drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback."
+					wantCause = "Auto-sync is off. Changes made since the rollback can also show as drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback."
 				}
 				if issue.Cause != wantCause {
 					t.Fatalf("cause = %q, want %q", issue.Cause, wantCause)
 				}
 			}
-			if tc.reason == "ManualDrift" && (issue.Severity != SeverityWarning || issue.Message != "Application is OutOfSync and auto-sync is disabled — nothing will reconcile until you click Sync." || issue.Action != "Open Changes to review the per-resource diff, then click Sync to apply. Enable auto-sync if you want this to fix itself going forward.") {
+			if tc.reason == "ManualDrift" && (issue.Severity != SeverityWarning || issue.Message != "Application is OutOfSync and auto-sync is disabled." || issue.Action != "Review the desired changes and sync policy before deciding whether to sync.") {
 				t.Fatalf("manual drift changed: %+v", issue)
 			}
 		})
@@ -1151,6 +1174,38 @@ func TestBuildHistoryArgo_RunningOpStaysOnTop(t *testing.T) {
 	hist := BuildHistory(root)
 	if len(hist) < 1 || hist[0].Phase != "Running" {
 		t.Fatalf("expected the running operation to sort to the top; got hist=%+v", hist)
+	}
+	if hist[0].StartedAt != "2026-05-03T13:00:00Z" {
+		t.Fatalf("running operation StartedAt = %q, want 2026-05-03T13:00:00Z", hist[0].StartedAt)
+	}
+}
+
+func TestBuildHistoryArgo_ExposesStartedAt(t *testing.T) {
+	root := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Succeeded",
+			"startedAt":  "2026-05-03T10:10:00Z",
+			"finishedAt": "2026-05-03T10:12:00Z",
+			"syncResult": map[string]any{"revision": "bbbb"},
+		},
+		"history": []any{
+			map[string]any{
+				"id":              int64(1),
+				"revision":        "aaaa",
+				"deployStartedAt": "2026-05-03T09:59:00Z",
+				"deployedAt":      "2026-05-03T10:00:00Z",
+			},
+		},
+	})
+	hist := BuildHistory(root)
+	if len(hist) != 2 {
+		t.Fatalf("len(hist) = %d, want 2: %+v", len(hist), hist)
+	}
+	if hist[0].StartedAt != "2026-05-03T10:10:00Z" || hist[0].DeployedAt != "2026-05-03T10:12:00Z" {
+		t.Fatalf("op entry = %+v, want StartedAt=10:10 DeployedAt=10:12", hist[0])
+	}
+	if hist[1].StartedAt != "2026-05-03T09:59:00Z" || hist[1].DeployedAt != "2026-05-03T10:00:00Z" {
+		t.Fatalf("history entry = %+v, want StartedAt=09:59 DeployedAt=10:00", hist[1])
 	}
 }
 
@@ -2332,7 +2387,7 @@ func TestBuildIssuesArgoDriftAdviceRespectsSyncHazards(t *testing.T) {
 		{"manual, shared", "ManualDrift", "also tracked by Application payments", nil, map[string]any{"conditions": shared}},
 		{"self-heal off, shared", "SelfHealDisabled", "also tracked by Application payments", map[string]any{"prune": true}, map[string]any{"conditions": shared}},
 		{"manual, empty render", "ManualDrift", "The render includes none of the resources this Application manages. A sync with Prune enabled could delete all of them. Prune=false blocks direct Argo pruning; Prune=confirm requires confirmation. Pruning a rendered Namespace deletes its contents, regardless of their Prune options.", nil, map[string]any{"resources": prunedResources()}},
-		{"manual, plain drift", "ManualDrift", "click Sync", nil, map[string]any{}},
+		{"manual, plain drift", "ManualDrift", "before deciding whether to sync", nil, map[string]any{}},
 	} {
 		status := map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
 		for k, v := range tc.status {
@@ -2354,14 +2409,14 @@ func TestBuildIssuesArgoDriftAdviceRespectsSyncHazards(t *testing.T) {
 		if !strings.Contains(drift.Action, tc.wantAction) {
 			t.Errorf("%s: action %q, want %q", tc.name, drift.Action, tc.wantAction)
 		}
-		if tc.wantAction == "click Sync" {
+		if tc.wantAction == "before deciding whether to sync" {
 			if drift.Hazard != "" {
 				t.Errorf("%s: plain drift must not carry a hazard: %+v", tc.name, drift)
 			}
 		} else if drift.Hazard != drift.Action {
 			t.Errorf("%s: resource rows need the same hazard as the drift advice: %+v", tc.name, drift)
 		}
-		if tc.wantAction != "click Sync" && (strings.Contains(drift.Action, "click Sync") || strings.Contains(drift.Message, "click Sync") || strings.Contains(drift.Message, "until you sync")) {
+		if tc.wantAction != "before deciding whether to sync" && (strings.Contains(drift.Action, "click Sync") || strings.Contains(drift.Message, "click Sync") || strings.Contains(drift.Message, "until you sync")) {
 			t.Errorf("%s: sync advice despite the hazard: %+v", tc.name, drift)
 		}
 	}
@@ -3022,4 +3077,108 @@ func TestArgoApplicationConditionsCreateNamespaceAlreadySet(t *testing.T) {
 			t.Errorf("unset remote Action should offer the option: %q", got.Action)
 		}
 	})
+}
+
+// Ready moves on every reconcile, so a healthy Kustomization that deployed weeks
+// ago must not read as deployed just now.
+func TestKustomizationHistoryDatesARevisionByItsFirstReconcile(t *testing.T) {
+	root := fluxKustomization(map[string]any{
+		"lastAppliedRevision": "main@sha1:bbb",
+		"conditions": []any{map[string]any{
+			"type": "Ready", "status": "True", "reason": "ReconciliationSucceeded",
+			"message": "Applied revision: main@sha1:bbb", "lastTransitionTime": "2026-11-07T00:52:54Z",
+		}},
+		"history": []any{
+			map[string]any{"digest": "sha256:b", "firstReconciled": "2026-11-07T00:32:53Z", "lastReconciled": "2026-11-07T00:52:54Z", "lastReconciledStatus": "ReconciliationSucceeded", "metadata": map[string]any{"revision": "main@sha1:bbb"}},
+			map[string]any{"digest": "sha256:a", "firstReconciled": "2026-11-01T10:00:00Z", "lastReconciled": "2026-11-07T00:30:00Z", "lastReconciledStatus": "ReconciliationSucceeded", "metadata": map[string]any{"revision": "main@sha1:aaa"}},
+		},
+	})
+
+	got := BuildHistory(root)
+	if len(got) != 2 {
+		t.Fatalf("history = %+v, want one item per revision", got)
+	}
+	if got[0].Revision != "main@sha1:bbb" || got[0].DeployedAt != "2026-11-07T00:32:53Z" || got[0].Phase != "Succeeded" {
+		t.Fatalf("newest item = %+v", got[0])
+	}
+	if got[1].Revision != "main@sha1:aaa" || got[1].DeployedAt != "2026-11-01T10:00:00Z" {
+		t.Fatalf("older item = %+v", got[1])
+	}
+}
+
+func TestKustomizationHistoryKeepsAFailedReconcile(t *testing.T) {
+	root := fluxKustomization(map[string]any{
+		"lastAppliedRevision": "main@sha1:aaa",
+		"conditions": []any{map[string]any{
+			"type": "Ready", "status": "False", "reason": "BuildFailed",
+			"message": "kustomization path not found", "lastTransitionTime": "2026-11-07T01:00:00Z",
+		}},
+		"history": []any{
+			map[string]any{"digest": "sha256:a", "firstReconciled": "2026-11-01T10:00:00Z", "lastReconciledStatus": "ReconciliationSucceeded", "metadata": map[string]any{"revision": "main@sha1:aaa"}},
+		},
+	})
+
+	got := BuildHistory(root)
+	if len(got) != 2 || got[0].Phase != "Failed" || got[0].DeployedAt != "2026-11-07T01:00:00Z" {
+		t.Fatalf("history = %+v, want the failure first", got)
+	}
+}
+
+func TestKustomizationWithoutHistoryFallsBackToConditions(t *testing.T) {
+	root := fluxKustomization(map[string]any{
+		"lastAppliedRevision": "main@sha1:aaa",
+		"conditions": []any{map[string]any{
+			"type": "Ready", "status": "True", "reason": "ReconciliationSucceeded",
+			"message": "Applied revision: main@sha1:aaa", "lastTransitionTime": "2026-11-07T00:52:54Z",
+		}},
+	})
+
+	got := BuildHistory(root)
+	if len(got) != 1 || got[0].DeployedAt != "2026-11-07T00:52:54Z" {
+		t.Fatalf("history = %+v", got)
+	}
+}
+
+func TestFluxHelmReleaseHistoryDistinguishesSnapshotsFromConditions(t *testing.T) {
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"status": map[string]any{
+			"lastAttemptedRevision": "2.1",
+			"history":               []any{map[string]any{"version": int64(14), "chartVersion": "2.1", "status": "failed", "lastDeployed": "2026-11-22T12:00:00Z"}},
+			"conditions":            []any{map[string]any{"type": "Stalled", "status": "True", "reason": "UpgradeFailed", "lastTransitionTime": "2026-11-22T12:01:00Z"}},
+		},
+	}}
+	got := BuildHistory(root)
+	if len(got) != 2 || !got[0].Condition || got[1].Condition || got[1].Revision != "14" || got[1].Phase != "failed" || got[1].Source != "2.1" {
+		t.Fatalf("unexpected records: %+v", got)
+	}
+}
+
+func TestBuildHistoryArgoCompareOnlyAdjacentSyncsFromSameSource(t *testing.T) {
+	entry := func(id int64, repo, path string) map[string]any {
+		return map[string]any{"id": id, "revision": fmt.Sprintf("%040x", id), "source": map[string]any{"repoURL": repo, "path": path}}
+	}
+	multi := entry(6, "repo", "prod")
+	multi["sources"] = []any{map[string]any{"repoURL": "other"}}
+	root := argoApp(map[string]any{"history": []any{
+		entry(2, "repo", "prod"), entry(1, "repo", "prod"), entry(4, "repo", "prod"),
+		entry(5, "other", "prod"), multi, entry(7, "repo", "prod"), entry(8, "repo", "stage"),
+	}})
+	root.Object["spec"].(map[string]any)["source"] = map[string]any{"repoURL": "repo", "path": "prod"}
+	items := BuildHistory(root)
+	for _, item := range items {
+		if item.ID == "6" {
+			if item.Git != nil {
+				t.Fatal("unexpected single-source comparison for multi-source sync")
+			}
+			continue
+		}
+		want, wantID := "", ""
+		if item.ID == "2" {
+			want, wantID = fmt.Sprintf("%040x", 1), "2"
+		}
+		if item.Git == nil || item.Git.PreviousRevision != want || item.Git.HistoryID != wantID {
+			t.Errorf("sync %s git = %+v, want previous %q and history ID %q", item.ID, item.Git, want, wantID)
+		}
+	}
 }

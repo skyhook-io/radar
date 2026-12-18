@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,7 +44,7 @@ func runtimeLocalCaller(next http.Handler) http.Handler {
 
 func runtimeEvidenceAllowed(ctx context.Context) bool {
 	local, _ := ctx.Value(runtimeLocalCallerKey{}).(bool)
-	return local && !k8s.IsInCluster() && !cloud.Mode() && !cloud.IsAuthenticatedTunnelRequest(ctx) && auth.UserFromContext(ctx) == nil
+	return local && !k8s.RunsAsServer() && !cloud.Mode() && !cloud.IsAuthenticatedTunnelRequest(ctx) && auth.UserFromContext(ctx) == nil
 }
 
 func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input RuntimeEvidenceInput) (*mcpsdk.CallToolResult, any, error) {
@@ -62,12 +63,16 @@ func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input
 	}
 	var operationCtx context.Context
 	var config *rest.Config
+	stillBound := true
 	if !k8s.CaptureClusterReads(func() {
+		if stillBound = k8s.StillBound(ctx); !stillBound {
+			return
+		}
 		operationCtx = k8s.OperationContext()
 		if current := k8s.ConfigFromContext(ctx); current != nil {
 			config = rest.CopyConfig(current)
 		}
-	}) {
+	}) || !stillBound {
 		return nil, nil, fmt.Errorf("Kubernetes connection is changing; retry application evidence collection after it completes")
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -94,11 +99,12 @@ func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input
 	return toJSONResult(result)
 }
 
-func applicationEvidenceInputSchema() *jsonschema.Schema {
+// Shared across servers via SchemaCache; never mutate the returned schema.
+var applicationEvidenceInputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema, err := jsonschema.For[RuntimeEvidenceInput](nil)
 	if err != nil {
 		panic(err)
 	}
 	schema.Properties["application"].Enum = []any{"rabbitmq", "nats", "vault"}
 	return schema
-}
+})

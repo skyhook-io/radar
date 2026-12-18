@@ -41,6 +41,10 @@ const (
 	// RadarNamespaceNotCollected: the target reaches namespaces Radar
 	// does not collect.
 	RadarNamespaceNotCollected Code = "radar_namespace_not_collected"
+	// RadarCeiling: the ceiling constrained impersonation puts on Radar
+	// refused a read Radar makes as the user. Whoever runs Radar grants it;
+	// the user's own access doesn't help.
+	RadarCeiling Code = "radar_ceiling"
 
 	// KindSyncPending: the kind is still loading.
 	KindSyncPending Code = "kind_sync_pending"
@@ -79,6 +83,11 @@ const (
 
 	// ObjectNotFound: the object is absent from a scope Radar read in full.
 	ObjectNotFound Code = "object_not_found"
+	// LegacyGroupOnly: the object a reference names exists only in an older
+	// API group, while the group its controller reads first is served and
+	// lacks it. A controller that still reads the older group uses it; one
+	// that no longer does, such as Traefik 3 for traefik.containo.us, doesn't.
+	LegacyGroupOnly Code = "legacy_group_only"
 	// ListTooLarge: the list is over the request's size budget.
 	ListTooLarge Code = "list_too_large"
 	// FilterEvalFailed: a search filter could not be evaluated on objects
@@ -135,6 +144,7 @@ var actions = map[Code]Action{
 	RadarForbidden:             ActionRadarConfig,
 	RadarCredentialsRejected:   ActionRadarConfig,
 	RadarNamespaceNotCollected: ActionRadarConfig,
+	RadarCeiling:               ActionRadarConfig,
 	KindSyncPending:            ActionRetry,
 	KindSyncTimedOut:           ActionWait,
 	RadarKindNotCollected:      ActionRadarConfig,
@@ -146,6 +156,7 @@ var actions = map[Code]Action{
 	NamespaceNotFound:          ActionChangeRequest,
 	NamespaceRequired:          ActionChangeRequest,
 	ObjectNotFound:             ActionNone,
+	LegacyGroupOnly:            ActionNone,
 	ListTooLarge:               ActionChangeRequest,
 	FilterEvalFailed:           ActionChangeRequest,
 	FindingsScanIncomplete:     ActionChangeRequest,
@@ -203,9 +214,9 @@ var precedence = []Code{
 	KindSyncPending, UserPermissionCheckFailed,
 	UserForbidden, UserNoNamespaceAccess, UserNamespaceNotVisible, NamespaceNotFound,
 	OutsideNamespacePin,
-	RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
+	RadarCeiling, RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
 	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ReadError,
-	ObjectNotFound,
+	LegacyGroupOnly, ObjectNotFound,
 }
 
 // Primary returns the code an error reports when several codes apply, such

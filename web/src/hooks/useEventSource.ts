@@ -1,26 +1,31 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { Topology, K8sEvent, ViewMode } from '../types'
 import type { ConnectionState } from '../context/ConnectionContext'
 import { getApiBase, getCredentialsMode } from '../api/config'
 
+/** What a screen needs from a topology cycle without drawing the graph. */
+export type TopologyStatus = Pick<Topology, 'requiresNamespaceFilter' | 'crdDiscoveryStatus'>
+
 interface UseEventSourceReturn {
+  /** Set only while the stream asks for topology frames. */
   topology: Topology | null
-  events: K8sEvent[]
+  /** From topology_status frames, or from topology frames (an older Radar sends those to every tab). */
+  topologyStatus: TopologyStatus | null
   connected: boolean
   connecting: boolean
   reconnect: () => void
+  applyContextChange: (context: string, switchId?: string) => void
 }
 
 interface UseEventSourceOptions {
   onContextSwitchComplete?: () => void
   onContextSwitchProgress?: (message: string) => void
   onContextChanged?: (context: string) => void
-  onConnectionStateChange?: (status: ConnectionState) => void
+  /** handover: the stream was replaced for new parameters, so nothing was missed. */
+  onConnectionStateChange?: (status: ConnectionState, opts?: { handover: boolean }) => void
   onDeferredReady?: () => void
   onK8sEvent?: (event: K8sEvent) => void
 }
-
-const MAX_EVENTS = 100 // Keep last 100 events
 
 // Dynamic throttle based on cluster size - fast for small, protective for large
 function getTopologyThrottleMs(nodeCount: number): number {
@@ -31,21 +36,46 @@ function getTopologyThrottleMs(nodeCount: number): number {
 }
 const INITIAL_RECONNECT_DELAY_MS = 3000
 const MAX_RECONNECT_DELAY_MS = 30000 // Cap at 30 seconds
+// After a handover the previous stream keeps delivering change events until
+// the new one is reading its own (its first status or graph frame, written
+// after any initial build) and at least this long, since a change it queued
+// before the new stream subscribed can still be in flight behind a large frame.
+// Changes sent to both arrive twice meanwhile; applying one is idempotent.
+const HANDOVER_DRAIN_MS = 3000
+// A drain still waiting this long ends as a reconnect: refetch everything.
+const HANDOVER_DRAIN_LIMIT_MS = 30000
+
+interface Drain {
+  source: EventSource
+  successor: EventSource
+  elapsed: boolean
+  successorReading: boolean
+  timers: number[]
+}
 
 export function useEventSource(
-  namespaces: string[],
   viewMode: ViewMode = 'resources',
   options?: UseEventSourceOptions,
   /** When set, SSE reconnects with this namespace filter (for large clusters that require server-side filtering) */
   forceNamespaceFilter?: string[],
   /** When true, evaluates NetworkPolicies and annotates edges with allow/block/unprotected */
   showPolicyEffect?: boolean,
+  /** When true, the stream carries topology frames; only the Topology screen draws them. */
+  wantsTopology = false,
 ): UseEventSourceReturn {
   const [topology, setTopology] = useState<Topology | null>(null)
-  const [events, setEvents] = useState<K8sEvent[]>([])
+  const [topologyStatus, setTopologyStatus] = useState<TopologyStatus | null>(null)
   const [connected, setConnected] = useState(false)
   const [connecting, setConnecting] = useState(true)
   const eventSourceRef = useRef<EventSource | null>(null)
+  // A stream opened for new parameters, delivering nothing until its first
+  // frame replaces eventSourceRef's stream (see handover).
+  const pendingSourceRef = useRef<EventSource | null>(null)
+  // The stream whose opening connection_state has been delivered, so the
+  // receiver has reconciled anything missed before it. Only that one can be
+  // handed over from without missing anything.
+  const liveSourceRef = useRef<EventSource | null>(null)
+  const drainRef = useRef<Drain | null>(null)
   const reconnectTimeoutRef = useRef<number | null>(null)
   const waitingForTopologyAfterSwitch = useRef(false)
   const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY_MS) // Exponential backoff
@@ -56,50 +86,199 @@ export function useEventSource(
   const throttleTimeoutRef = useRef<number | null>(null)
   const currentNodeCountRef = useRef<number>(0) // Track node count for dynamic throttle
 
-  // Serialize namespaces for stable dependency (used for events clearing)
-  const namespacesKey = namespaces.join(',')
-
   // SSE namespace filter: only used for large clusters that require server-side filtering.
   // Small/medium clusters get all-namespace data and filter on the frontend.
   const sseNamespaceFilter = forceNamespaceFilter?.join(',') || ''
+
+  const streamParams = useMemo(() => {
+    const params = new URLSearchParams()
+    if (sseNamespaceFilter) {
+      params.set('namespaces', sseNamespaceFilter)
+    }
+    // view and policyEffect only shape topology frames.
+    if (wantsTopology) {
+      params.set('topology', '1')
+      if (viewMode && viewMode !== 'resources') {
+        params.set('view', viewMode)
+      }
+      if (showPolicyEffect) {
+        params.set('policyEffect', 'true')
+      }
+    }
+    return params.toString()
+  }, [sseNamespaceFilter, viewMode, showPolicyEffect, wantsTopology])
+  const streamParamsRef = useRef(streamParams)
+  streamParamsRef.current = streamParams
 
   // Use ref to avoid stale closures while not triggering reconnection on callback changes
   const optionsRef = useRef(options)
   optionsRef.current = options
 
-  const connect = useCallback(() => {
-    setConnecting(true)
-    // Clean up existing connection
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close()
-      // Clear stale topology so consumers show loading state instead of old data
-      setTopology(null)
-    }
+  // A completion can reach the tab through either SSE or the connection poll.
+  // Reconnects omit the switch ID and must always discard the old snapshot.
+  const lastSwitch = useRef('')
+  const applyContextChange = useCallback((context: string, switchId?: string) => {
+    if (switchId && lastSwitch.current === switchId) return false
+    if (switchId) lastSwitch.current = switchId
+    if (throttleTimeoutRef.current !== null) window.clearTimeout(throttleTimeoutRef.current)
+    throttleTimeoutRef.current = null
+    pendingTopologyRef.current = null
+    waitingForTopologyAfterSwitch.current = true
+    setTopology(null)
+    setTopologyStatus(null)
+    optionsRef.current?.onContextChanged?.(context)
+    return true
+  }, [])
+
+  const applyStatus = useCallback((next: TopologyStatus) => {
+    const status: TopologyStatus = { requiresNamespaceFilter: Boolean(next.requiresNamespaceFilter), crdDiscoveryStatus: next.crdDiscoveryStatus }
+    setTopologyStatus(prev => (prev && prev.requiresNamespaceFilter === status.requiresNamespaceFilter && prev.crdDiscoveryStatus === status.crdDiscoveryStatus ? prev : status))
+  }, [])
+
+  // The first topology cycle after context_changed means the new cluster is
+  // ready. A tab that doesn't draw the graph sees it as topology_status.
+  const finishSwitchWait = useCallback(() => {
+    if (!waitingForTopologyAfterSwitch.current) return false
+    waitingForTopologyAfterSwitch.current = false
+    optionsRef.current?.onContextSwitchComplete?.()
+    return true
+  }, [])
+
+  // Also restarts the throttle clock, so a new stream's first graph shows at once.
+  const clearPendingTopology = useCallback(() => {
+    if (throttleTimeoutRef.current !== null) window.clearTimeout(throttleTimeoutRef.current)
+    throttleTimeoutRef.current = null
+    pendingTopologyRef.current = null
+    lastTopologyUpdateRef.current = 0
+  }, [])
+
+  // open(false) is a hard reconnect: on mount, after an error, a manual
+  // reconnect, or a context change, where frames already queued on the old
+  // stream must not arrive. open(true) hands over to new parameters: the old
+  // stream keeps delivering until the new one's first frame, which the server
+  // writes after subscribing it, so no change event falls between the two.
+  // The last connection_state delivered, to report a reconnect after all when
+  // a drain can't finish.
+  const lastConnectionStateRef = useRef<ConnectionState | null>(null)
+  const stopDrain = useCallback(() => {
+    const drain = drainRef.current
+    if (!drain) return
+    drain.timers.forEach(clearTimeout)
+    drain.source.close()
+    drainRef.current = null
+  }, [])
+  // The previous stream stopped before it could hand over everything it had.
+  const cutDrain = useCallback(() => {
+    if (!drainRef.current) return
+    stopDrain()
+    const state = lastConnectionStateRef.current
+    if (state) optionsRef.current?.onConnectionStateChange?.(state, { handover: false })
+  }, [stopDrain])
+  const finishDrainIfDone = useCallback(() => {
+    const drain = drainRef.current
+    if (drain?.elapsed && drain.successorReading) stopDrain()
+  }, [stopDrain])
+
+  const open = useCallback((handover: boolean) => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current)
+      reconnectTimeoutRef.current = null
+    }
+    pendingSourceRef.current?.close()
+    pendingSourceRef.current = null
+    const replacing = handover && eventSourceRef.current !== null && liveSourceRef.current === eventSourceRef.current
+    if (!replacing) {
+      stopDrain()
+      setConnecting(true)
+      eventSourceRef.current?.close()
+      eventSourceRef.current = null
+      // Clear stale topology so consumers show loading state instead of old data
+      setTopology(null)
+      clearPendingTopology()
     }
 
-    // Build URL — only pass namespace filter for large clusters (forceNamespaceFilter)
-    const params = new URLSearchParams()
-    if (sseNamespaceFilter) {
-      params.set('namespaces', sseNamespaceFilter)
-    }
-    if (viewMode && viewMode !== 'resources') {
-      params.set('view', viewMode)
-    }
-    if (showPolicyEffect) {
-      params.set('policyEffect', 'true')
-    }
-    const url = `${getApiBase()}/events/stream${params.toString() ? `?${params}` : ''}`
+    const params = streamParamsRef.current
+    const wantsGraph = new URLSearchParams(params).get('topology') === '1'
+    const url = `${getApiBase()}/events/stream${params ? `?${params}` : ''}`
 
     // Mirror the fetch credentials mode: 'include' sets withCredentials so
     // cookies flow cross-origin (embedded in Radar Hub); 'omit' turns them
     // off (pure-bearer auth). Default same-origin standalone behaves as
     // before.
     const es = new EventSource(url, { withCredentials: getCredentialsMode() === 'include' })
-    eventSourceRef.current = es
+    if (replacing) {
+      pendingSourceRef.current = es
+    } else {
+      eventSourceRef.current = es
+    }
+    let connectionStateSeen = false
+    // Set at promotion: whether the old stream was still delivering, so
+    // nothing fell between the two.
+    let handedOver = false
+
+    const current = () => {
+      if (pendingSourceRef.current === es) {
+        const previous = eventSourceRef.current
+        // A drain still running means the previous handover hasn't settled.
+        handedOver = previous !== null && liveSourceRef.current === previous && drainRef.current === null
+        eventSourceRef.current = es
+        pendingSourceRef.current = null
+        stopDrain()
+        if (previous && handedOver) {
+          const drain: Drain = { source: previous, successor: es, elapsed: false, successorReading: false, timers: [] }
+          drain.timers.push(
+            window.setTimeout(() => {
+              drain.elapsed = true
+              finishDrainIfDone()
+            }, HANDOVER_DRAIN_MS),
+            window.setTimeout(cutDrain, HANDOVER_DRAIN_LIMIT_MS),
+          )
+          drainRef.current = drain
+        } else {
+          previous?.close()
+        }
+        setTopology(null)
+        clearPendingTopology()
+        setConnected(true)
+        setConnecting(false)
+        reconnectDelayRef.current = INITIAL_RECONNECT_DELAY_MS
+      }
+      return eventSourceRef.current === es
+    }
+    const listen = (type: string, handle: (event: MessageEvent) => void) => {
+      es.addEventListener(type, (event: MessageEvent) => {
+        if (current()) handle(event)
+      })
+    }
+    const draining = () => drainRef.current?.source === es
+    const reading = () => {
+      const drain = drainRef.current
+      if (drain?.successor !== es) return
+      drain.successorReading = true
+      finishDrainIfDone()
+    }
+    // Change events, cluster switches and deferred readiness still count from a
+    // draining stream; its graph, status and connection state are superseded.
+    const listenWhileDraining = (type: string, handle: (event: MessageEvent) => void) => {
+      es.addEventListener(type, (event: MessageEvent) => {
+        if (current() || draining()) handle(event)
+      })
+    }
+
+    const retryLater = () => {
+      setConnected(false)
+      setConnecting(false)
+      const delay = reconnectDelayRef.current
+      reconnectTimeoutRef.current = window.setTimeout(() => {
+        console.log(`SSE reconnecting after ${delay}ms...`)
+        open(false)
+      }, delay)
+      // Increase delay for next attempt (exponential backoff with cap)
+      reconnectDelayRef.current = Math.min(delay * 1.5, MAX_RECONNECT_DELAY_MS)
+    }
 
     es.onopen = () => {
+      if (eventSourceRef.current !== es) return
       console.log('SSE connected')
       setConnected(true)
       setConnecting(false)
@@ -108,25 +287,50 @@ export function useEventSource(
     }
 
     es.onerror = (error) => {
+      if (draining()) {
+        cutDrain()
+        return
+      }
+      if (pendingSourceRef.current === es) {
+        // The new parameters' stream failed before delivering anything (for
+        // example the server's client cap). Fall back to a hard reconnect.
+        console.error('SSE error before handover:', error)
+        es.close()
+        pendingSourceRef.current = null
+        eventSourceRef.current?.close()
+        eventSourceRef.current = null
+        stopDrain()
+        setTopology(null)
+        clearPendingTopology()
+        retryLater()
+        return
+      }
+      if (eventSourceRef.current !== es) return
       console.error('SSE error:', error)
-      setConnected(false)
-      setConnecting(false)
       es.close()
-
-      // Reconnect with exponential backoff
-      const delay = reconnectDelayRef.current
-      reconnectTimeoutRef.current = window.setTimeout(() => {
-        console.log(`SSE reconnecting after ${delay}ms...`)
-        connect()
-      }, delay)
-      // Increase delay for next attempt (exponential backoff with cap)
-      reconnectDelayRef.current = Math.min(delay * 1.5, MAX_RECONNECT_DELAY_MS)
+      stopDrain()
+      // A stream that failed is not one a later parameter change can hand over from.
+      eventSourceRef.current = null
+      if (pendingSourceRef.current) {
+        // A handover is under way: its stream takes over on its first frame,
+        // or retries if it fails too.
+        return
+      }
+      retryLater()
     }
 
     // Handle topology updates with dynamic throttling based on cluster size
-    es.addEventListener('topology', (event) => {
+    listen('topology', (event) => {
       try {
+        reading()
         const data = JSON.parse(event.data) as Topology
+        applyStatus(data)
+        // An older Radar sends the graph to every tab. One that didn't ask
+        // reads only its status, and its arrival as the switch's end.
+        if (!wantsGraph) {
+          finishSwitchWait()
+          return
+        }
         const now = Date.now()
         const timeSinceLastUpdate = now - lastTopologyUpdateRef.current
 
@@ -136,10 +340,9 @@ export function useEventSource(
 
         // If waiting for topology after context switch, update immediately
         if (waitingForTopologyAfterSwitch.current) {
-          waitingForTopologyAfterSwitch.current = false
           lastTopologyUpdateRef.current = now
           setTopology(data)
-          optionsRef.current?.onContextSwitchComplete?.()
+          finishSwitchWait()
           return
         }
 
@@ -171,12 +374,21 @@ export function useEventSource(
       }
     })
 
+    listen('topology_status', (event) => {
+      try {
+        reading()
+        applyStatus(JSON.parse(event.data) as TopologyStatus)
+        finishSwitchWait()
+      } catch (e) {
+        console.error('Failed to parse topology_status:', e)
+      }
+    })
+
     // Handle K8s events
-    es.addEventListener('k8s_event', (event) => {
+    listenWhileDraining('k8s_event', (event) => {
       try {
         const data = JSON.parse(event.data) as K8sEvent
         data.timestamp = Date.now()
-        setEvents((prev) => [data, ...prev].slice(0, MAX_EVENTS))
         optionsRef.current?.onK8sEvent?.(data)
       } catch (e) {
         console.error('Failed to parse event:', e)
@@ -184,12 +396,12 @@ export function useEventSource(
     })
 
     // Handle heartbeat (just log, keeps connection alive)
-    es.addEventListener('heartbeat', () => {
+    listen('heartbeat', () => {
       // Connection is alive
     })
 
     // Handle context switch progress events
-    es.addEventListener('context_switch_progress', (event) => {
+    listen('context_switch_progress', (event) => {
       try {
         const data = JSON.parse(event.data) as { message: string }
         optionsRef.current?.onContextSwitchProgress?.(data.message)
@@ -199,50 +411,68 @@ export function useEventSource(
     })
 
     // Handle context changed event - clear state while new data loads
-    es.addEventListener('context_changed', (event) => {
+    listenWhileDraining('context_changed', (event) => {
       try {
-        const data = JSON.parse(event.data) as { context: string }
+        const data = JSON.parse(event.data) as { context: string; switchId?: string }
         console.log('Context changed to:', data.context)
-        // Clear topology and events - new data will come via topology event
-        setTopology(null)
-        setEvents([])
-        // Mark that we're waiting for new topology data
-        waitingForTopologyAfterSwitch.current = true
-        // Notify caller to invalidate caches (e.g., helm releases, resources)
-        optionsRef.current?.onContextChanged?.(data.context)
+        // A stream opened for new parameters, or one that took over while this
+        // one drains, may already hold the previous cluster's frames, which
+        // would end the switch early.
+        const replacing = pendingSourceRef.current !== null || draining()
+        if (applyContextChange(data.context, data.switchId)) {
+          if (replacing) open(false)
+          else stopDrain()
+        }
       } catch (e) {
         console.error('Failed to parse context_changed event:', e)
       }
     })
 
     // Handle deferred informer sync completion — refetch dashboard data
-    es.addEventListener('deferred_ready', () => {
+    listenWhileDraining('deferred_ready', () => {
       optionsRef.current?.onDeferredReady?.()
     })
 
     // Handle connection state events (for graceful startup)
-    es.addEventListener('connection_state', (event) => {
+    listen('connection_state', (event) => {
       try {
+        // Every stream opens with the current state. After a handover nothing
+        // was missed, which the receiver needs to know so it doesn't refetch
+        // every query as it would after a reconnect.
+        const handover = handedOver && !connectionStateSeen
+        connectionStateSeen = true
         const data = JSON.parse(event.data) as ConnectionState
-        optionsRef.current?.onConnectionStateChange?.(data)
+        lastConnectionStateRef.current = data
+        optionsRef.current?.onConnectionStateChange?.(data, { handover })
+        liveSourceRef.current = es
       } catch (e) {
         console.error('Failed to parse connection_state event:', e)
       }
     })
-  }, [sseNamespaceFilter, viewMode, showPolicyEffect])
+  }, [applyContextChange, applyStatus, finishSwitchWait, clearPendingTopology, stopDrain, cutDrain, finishDrainIfDone])
+
+  // A poll can beat context_changed on the stream. Only a fresh subscription
+  // has a known boundary in that case: queued frames carry no cluster ID.
+  const applyPolledContextChange = useCallback((context: string, switchId?: string) => {
+    if (applyContextChange(context, switchId)) open(false)
+  }, [applyContextChange, open])
 
   // Reconnect function for manual reconnection
   const reconnect = useCallback(() => {
-    connect()
-  }, [connect])
+    open(false)
+  }, [open])
 
-  // Connect on mount and when namespaces/viewMode changes
+  // Connect on mount; close everything on unmount
   useEffect(() => {
-    connect()
+    open(false)
 
     return () => {
+      stopDrain()
+      pendingSourceRef.current?.close()
+      pendingSourceRef.current = null
       if (eventSourceRef.current) {
         eventSourceRef.current.close()
+        eventSourceRef.current = null
       }
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current)
@@ -251,18 +481,26 @@ export function useEventSource(
         clearTimeout(throttleTimeoutRef.current)
       }
     }
-  }, [connect])
+  }, [open, stopDrain])
 
-  // Clear events when namespaces change
+  // New parameters hand the stream over without a gap, unless the namespaces
+  // change: the old stream never carried changes outside its own, so the new
+  // scope's data needs the full refresh a reconnect brings.
+  const openedParamsRef = useRef(streamParams)
   useEffect(() => {
-    setEvents([])
-  }, [namespacesKey])
+    const previous = openedParamsRef.current
+    if (previous === streamParams) return
+    openedParamsRef.current = streamParams
+    const sameScope = new URLSearchParams(previous).get('namespaces') === new URLSearchParams(streamParams).get('namespaces')
+    open(sameScope)
+  }, [streamParams, open])
 
   return {
     topology,
-    events,
+    topologyStatus,
     connected,
     connecting,
     reconnect,
+    applyContextChange: applyPolledContextChange,
   }
 }

@@ -1,11 +1,13 @@
 import { Tooltip } from '../ui/Tooltip'
 import {
   type AppRow,
+  type HostManagedSource,
   type AppWorkloadClass,
   type BatchSignal,
   CHIP,
   CHIP_TONE,
   CLASS_META,
+  SOURCE_META,
   overlayProvenance,
 } from '../../utils/applications'
 import { midTruncate } from '../../utils/format'
@@ -15,7 +17,21 @@ import { ProvenanceTooltip, CategoryTooltip, VersionTooltip } from './AppTooltip
 // surfaces must render the same chip with the same tooltip for the same fact —
 // defining them once is what keeps that true.
 
-export function ProvenanceBadge({ tier, appKey, confidence }: { tier?: number; appKey: string; confidence?: string }) {
+export function ProvenanceBadge({ tier, appKey, confidence, source }: {
+  tier?: number
+  appKey: string
+  confidence?: string
+  /** Overrides tier and confidence with the host-managed source label from SOURCE_META. */
+  source?: HostManagedSource
+}) {
+  if (source) {
+    const { label } = SOURCE_META[source]
+    return (
+      <Tooltip content={`Managed by ${label}.`} delay={150}>
+        <span className={`${CHIP} ${CHIP_TONE.emerald}`}>{label}</span>
+      </Tooltip>
+    )
+  }
   if (!tier) {
     return (
       <Tooltip content="No GitOps, Helm, or app-label grouping signal — shown as the raw workload." delay={150}>
@@ -82,6 +98,12 @@ export function BatchSignalChip({ signal }: { signal: BatchSignal | null }) {
 /** The version display: appVersion when the workloads agree on one upstream
  *  version, the single image tag, or "N versions" (amber only on real skew).
  *  `cell` = table chip styling, `fact` = the detail context strip. */
+// A few short tags read better listed than counted.
+export function versionListLabel(versions: string[]): string {
+  if (versions.length === 1) return versions[0]
+  return versions.length <= 3 && versions.every((v) => v.length <= 16) ? versions.join(' · ') : `${versions.length} versions`
+}
+
 export function VersionInfo({ app, variant }: { app: AppRow; variant: 'cell' | 'fact' }) {
   const versions = Array.from(new Set((app.versions || []).filter(Boolean)))
   const workloads = app.workloads ?? []
@@ -112,7 +134,7 @@ export function VersionInfo({ app, variant }: { app: AppRow; variant: 'cell' | '
       {variant === 'cell' ? (
         <span className={`${CHIP} ${app.versionSkew ? CHIP_TONE.amber : CHIP_TONE.neutral}`}>{versions.length} versions</span>
       ) : (
-        <span className={mono}>{versions.length} versions</span>
+        <span className={mono}>{versionListLabel(versions)}</span>
       )}
     </Tooltip>
   )

@@ -1,4 +1,6 @@
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { useState, useMemo } from 'react'
+import { Loader2 } from 'lucide-react'
 import {
   PrometheusChartsView,
   MetricsSummary as BaseMetricsSummary,
@@ -14,6 +16,8 @@ import {
   type PrometheusTimeRange,
 } from '../../api/client'
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
+import { MetricsNotConnected, OpenObserveUnavailable } from './MetricsNotConnected'
+import { buildSparseRestartAnnotations } from './RestartChart'
 
 // ============================================================================
 // Radar-specific category config (lives here, not in k8s-ui, so consumers
@@ -93,10 +97,12 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
   const { data: status, isLoading: statusLoading } = usePrometheusStatus()
   const connectMutation = usePrometheusConnect()
 
-  const [activeCategory, setActiveCategory] = useState<PrometheusMetricCategory>('cpu')
+  const [selectedCategory, setActiveCategory] = useState<PrometheusMetricCategory>('cpu')
   const [timeRange, setTimeRange] = useState<PrometheusTimeRange>('1h')
 
-  const isConnected = status?.connected === true
+  const isConnected = hasPrometheusCharts(status)
+  const gkeOnly = status?.gkeSystemMetrics && !status.connected
+  const activeCategory = gkeOnly && kind !== 'Node' && selectedCategory === 'filesystem' ? 'cpu' : selectedCategory
   const isSupported = SUPPORTED_KINDS.has(kind)
 
   // Fetch metrics when connected
@@ -104,6 +110,21 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     kind, namespace, name, activeCategory, timeRange,
     isConnected && isSupported,
   )
+
+  // Sparse restart overlays on single-Pod CPU/Memory charts (shared React Query
+  // cache with RestartEventLane; skipped on workloads where chart population
+  // can diverge from current-pod restarts). Keep `enabled` steady across
+  // category tab switches so toggling CPU/Memory/Network never refetches.
+  const isPod = kind === 'Pod'
+  const { data: restartMetrics } = usePrometheusResourceMetrics(
+    kind, namespace, name, 'restarts', timeRange,
+    isConnected && isPod,
+  )
+  const annotations = useMemo(() => {
+    if (!isPod || (activeCategory !== 'cpu' && activeCategory !== 'memory')) return undefined
+    const list = buildSparseRestartAnnotations(restartMetrics)
+    return list.length > 0 ? list : undefined
+  }, [isPod, activeCategory, restartMetrics])
 
   // Reference lines: aggregate request/limit overlaid on CPU and memory charts.
   // Computed unconditionally and placed above early returns to keep hook order
@@ -113,12 +134,28 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     return computeRequestLimitLines(resource, kind, activeCategory)
   }, [resource, kind, activeCategory])
 
+  if (showEmptyState && isSupported && status) {
+    if (metricsSourceUnavailable(status)) return <OpenObserveUnavailable status={status} />
+    if (metricsSourceChecking(status)) {
+      return (
+        <div className="flex items-center justify-center py-12 text-theme-text-tertiary">
+          <Loader2 className="w-5 h-5 animate-spin mr-2" />
+          Checking OpenObserve…
+        </div>
+      )
+    }
+    if (status.openobserve && !isConnected && !status.discovering) {
+      return <MetricsNotConnected status={status} isWorkload={['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)} />
+    }
+  }
+
   return (
     <PrometheusChartsView
       kind={kind}
       showEmptyState={showEmptyState}
       statusLoading={statusLoading}
       isConnected={isConnected}
+      gkeOnly={gkeOnly}
       statusError={status?.error}
       onConnect={() => connectMutation.mutate()}
       connecting={connectMutation.isPending}
@@ -131,6 +168,7 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
       metricsLoading={metricsLoading}
       metricsError={(metricsError as Error) ?? null}
       referenceLines={referenceLines}
+      annotations={annotations}
     />
   )
 }

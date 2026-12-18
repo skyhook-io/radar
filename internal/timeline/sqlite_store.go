@@ -980,6 +980,14 @@ func (s *SQLiteStore) Stats() StoreStats {
 	return stats
 }
 
+// RetentionConfig implements timeline.RetentionConfig without querying SQLite.
+func (s *SQLiteStore) RetentionConfig() (time.Duration, int) {
+	s.cleanupMu.RLock()
+	age := s.retentionAge
+	s.cleanupMu.RUnlock()
+	return age, 0
+}
+
 // Close releases any resources held by the store. Safe to call multiple times.
 func (s *SQLiteStore) Close() error {
 	s.closeOnce.Do(func() {

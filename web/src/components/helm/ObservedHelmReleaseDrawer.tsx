@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { clsx } from 'clsx'
 import { GitBranch, History, Link2, Package, RefreshCw, X } from 'lucide-react'
 import { FactGrid, FactRow, FactValue, FetchResult, type Fact } from '@skyhook-io/k8s-ui'
@@ -12,6 +12,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { formatDate } from './helm-utils'
 import { ObservedHelmDrawerNote } from './ObservedHelmNotice'
 import { OwnedResources } from './OwnedResources'
+import { ReleaseControllerNote, otherController as otherControllerOf } from './releaseController'
 
 type TabId = 'overview' | 'history' | 'resources'
 
@@ -37,6 +38,8 @@ const stampedFact = (value: string | undefined, label: string, whenMissing: stri
 
 interface ObservedHelmReleaseDrawerProps {
   release: SelectedHelmRelease
+  /** Helm's storage went unread because Radar's Secret collection is off, not the caller's access. */
+  notCollected?: boolean
   onClose: () => void
   onNavigateToResource?: NavigateToResource
 }
@@ -46,14 +49,15 @@ interface ObservedHelmReleaseDrawerProps {
  * Helm's storage. It issues no read of Helm's release routes, and what only
  * those routes know stays visibly unknown.
  */
-export function ObservedHelmReleaseDrawer({ release, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
-  const navigate = useNavigate()
+export function ObservedHelmReleaseDrawer({ release, notCollected, onClose, onNavigateToResource }: ObservedHelmReleaseDrawerProps) {
+  const navigate = useWorkspaceNavigate()
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const { data, isLoading, error, refetch: refetchRelease } = useObservedHelmRelease(release.namespace, release.name)
   const [refetch, isRefreshAnimating] = useRefreshAnimation(refetchRelease)
   useEffect(() => setActiveTab('overview'), [release.namespace, release.name])
 
   const flux = data?.managedByFluxHelmRelease
+  const otherController = data ? otherControllerOf(data) : undefined
   const tabs = TABS.filter((tab) => tab.id !== 'history' || data?.fluxHistory?.length)
   const shownTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : 'overview'
 
@@ -106,6 +110,7 @@ export function ObservedHelmReleaseDrawer({ release, onClose, onNavigateToResour
               </button>
             </Tooltip>
           )}
+          {otherController && <ReleaseControllerNote controller={otherController} onNavigateToResource={onNavigateToResource} />}
         </div>
 
         <div className="flex items-center gap-1 px-4 pb-2 overflow-x-auto">
@@ -128,7 +133,7 @@ export function ObservedHelmReleaseDrawer({ release, onClose, onNavigateToResour
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        <ObservedHelmDrawerNote coverage={data?.objectCoverage} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
+        <ObservedHelmDrawerNote coverage={data?.objectCoverage} notCollected={notCollected} refreshFailed={Boolean(data && error && !isStableClientError(error))} />
         {!data || isStableClientError(error) ? (
           <FetchResult loading={isLoading} error={error} notFoundMessage="No release found on the objects you can read" className="h-32" />
         ) : shownTab === 'overview' ? (

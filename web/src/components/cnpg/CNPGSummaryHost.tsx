@@ -22,7 +22,6 @@ import {
   FactSource,
   FactValue,
   PaneLoader,
-  isApiGroup,
   refToSelectedResource,
   type NavigateToRef,
   type ResourceRef,
@@ -40,8 +39,9 @@ import { CNPGMaintenanceBanner } from './actions/CNPGMaintenanceBanner'
 import { CNPG_CONNECT_PARAM, cnpgConnectParamValue } from './actions/CNPGConnectButton'
 import { CNPGOperatorBanner } from './CNPGOperatorBanner'
 import { cnpgClusterFullPath, cnpgDimensionPath, cnpgDimensionTabLabel, cnpgWithinDetail } from './paths'
-import { cnpgScreenPath } from './routes'
+import { cnpgScreenPath, cnpgSummaryGroup } from './routes'
 import { currentPageLabel, issuesPathForSubject } from '../../utils/page-links'
+import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { CNPGRestoreProgress } from './recovery/CNPGRestoreProgress'
 import { restoreBackupDeclared } from './recovery/restoreModel'
 import { useConnection } from '../../context/ConnectionContext'
@@ -81,6 +81,7 @@ function BaseBackupFact({ runtime }: { runtime: CNPGRuntimeResponse | undefined 
 
 function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: SummaryContext) {
   const navigate = useCNPGNavigate()
+  const drawerState = useFromDrawerState()
   const location = useLocation()
   const { connection } = useConnection()
   // The workspace is read for the object's own namespace: an explicitly opened
@@ -108,7 +109,7 @@ function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: 
   const go = (path: string) => {
     const inPlace = context === 'expanded' ? cnpgWithinDetail(location.pathname, location.search, path) : null
     if (inPlace) navigate(inPlace, { replace: true, state: location.state })
-    else navigate(path, { state: { returnLabel: currentPageLabel(), returnCtx: connection.context } })
+    else navigate(path, { state: context === 'drawer' ? drawerState(connection.context || undefined) : { returnLabel: currentPageLabel(), returnCtx: connection.context } })
   }
   return (
     <div>
@@ -148,34 +149,6 @@ function ClusterSummaryHost({ namespace, name, resource, context, onNavigate }: 
         initialProblemsExpanded={context === 'expanded' && new URLSearchParams(location.search).get('problems') === 'all'}
         dimensions={dimensions}
         operationalFacts={<BaseBackupFact runtime={runtime.data} />}
-        actions={
-          context === 'drawer'
-            ? [
-                {
-                  label: 'Open cluster',
-                  primary: true,
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-                {
-                  label: 'Logs',
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined, 'logs'), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-                {
-                  label: 'Backups',
-                  onClick: () =>
-                    navigate(cnpgClusterFullPath(namespace, name, connection.context || undefined, 'backups'), {
-                      state: { returnLabel: currentPageLabel(), returnCtx: connection.context },
-                    }),
-                },
-              ]
-            : undefined
-        }
       />
       {operatorConditions}
     </div>
@@ -268,17 +241,8 @@ function PoolerSummaryHost({ ctx }: { ctx: SummaryContext }) {
   return <CNPGPoolerSummary resource={ctx.resource} workspace={workspace} onNavigate={go} live={live} lead={<RefreshFailedNotice queries={queries} />} />
 }
 
-// The object's own apiVersion decides: Velero also ships a Backup kind.
-function groupOf(ctx: SummaryContext): string | undefined {
-  const apiVersion = ctx.resource?.apiVersion
-  if (typeof apiVersion !== 'string') return ctx.group
-  if (isApiGroup(apiVersion, CNPG_GROUP)) return CNPG_GROUP
-  if (isApiGroup(apiVersion, CNPG_BARMAN_OBJECTSTORE_GROUP)) return CNPG_BARMAN_OBJECTSTORE_GROUP
-  return undefined
-}
-
 function renderSummaryFor(ctx: SummaryContext): ReactNode {
-  const group = groupOf(ctx)
+  const group = cnpgSummaryGroup(ctx.resource?.apiVersion, ctx.group)
   const kind = ctx.resource?.kind
   if (group === CNPG_BARMAN_OBJECTSTORE_GROUP && kind === 'ObjectStore') {
     return <ObjectSummaryHost ctx={ctx} Summary={CNPGObjectStoreSummary} />
@@ -297,6 +261,10 @@ function renderSummaryFor(ctx: SummaryContext): ReactNode {
 export function renderCNPGSummary(ctx: SummaryContext): ReactNode {
   const summary = renderSummaryFor(ctx)
   return summary ? <IssueLinks>{summary}</IssueLinks> : null
+}
+
+export function CNPGSummarySlot(ctx: SummaryContext) {
+  return <>{renderCNPGSummary(ctx)}</>
 }
 
 // "See in Issues →" on every CNPG problem: the Issues page narrowed to the

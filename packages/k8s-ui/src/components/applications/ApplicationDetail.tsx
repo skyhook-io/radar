@@ -1,9 +1,14 @@
+import { orderById } from "../shared/order-by-id";
 import {
+  createContext,
+  Fragment,
+  useContext,
   useMemo,
   useState,
   useCallback,
   useEffect,
   useRef,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import {
@@ -16,6 +21,7 @@ import {
   Coins,
   ExternalLink,
   GitCommit,
+  History,
   Layers,
   Radio,
   RefreshCw,
@@ -27,6 +33,7 @@ import argoCdLogo from "../../assets/gitops/argocd.png";
 import fluxLogo from "../../assets/gitops/flux.svg";
 import { StatusDot, mapHealthToTone } from "../ui/status-tone";
 import { Tooltip } from "../ui/Tooltip";
+import { TruncatedText } from "../ui/TruncatedText";
 import { useAnimatedUnmount } from "../../hooks/useAnimatedUnmount";
 import {
   TRANSITION_MENU,
@@ -58,10 +65,12 @@ import { getKindLabel } from "../../utils/api-resources";
 import {
   type AppRow,
   type AppHistory,
+  type HostManagedSource,
   type AppSourceRef,
   type AppWorkload,
   type AppBatchActivity,
   type AppHealth,
+  type AppHostStatus,
   CHIP,
   CHIP_TONE,
   HEALTH_META,
@@ -90,7 +99,14 @@ import {
 } from "../../utils/applications";
 import { PaneLoader } from "../ui/PaneLoader";
 import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
-import { VersionTooltip, AppIdentityTooltip, RolloutSummaryTooltip } from "./AppTooltips";
+import { DeliveryRecord, gitOpsManagerOfSource, historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
+import type { WorkloadExtraTab } from "../workload/WorkloadView";
+import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
+import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { formatRepoDisplayName } from "../../utils/git-provider-urls";
+import { versionListLabel } from "./AppChips";
+import { commitRepoLabel, envCommitLabel, tagIsCommit, showTagsAsVersion, type AppCodeEnv, type AppCodeWorkloadRef, type GitOpsManager } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -119,16 +135,24 @@ import {
 
 export type SelectedAppWorkload = NeighborhoodSeed;
 
-/** One env instance in the identity switcher — a sibling app row's digest. */
+/** An entry in the application's environment switcher. */
 export interface AppIdentityInstance {
+  /** The host's stable key for this instance. */
   appKey: string;
   name: string;
   env: string;
+  /** Secondary text beside the environment, such as the cluster. Instances sharing an environment show their names instead. */
+  detail?: string;
   health: AppHealth;
+  /** Cluster-reported version (image tag or app version label) used to compare promotion across environments. */
   version?: string;
-  confidence: string;
-  evidence: string;
+  /** Configured version shown when the cluster-reported version is unknown. */
+  configuredVersion?: string;
+  confidence?: string;
+  evidence?: string;
   count?: number;
+  /** Stands for every environment at once (e.g. "All environments"): shown first, never counted as one. */
+  aggregate?: boolean;
 }
 
 /** Workload selection is either fully controlled (key + callback, the host
@@ -148,42 +172,92 @@ type SelectionProps =
   | { selectedWorkloadKey?: undefined; onSelectWorkload?: undefined };
 
 export interface AppWorkloadSelectionOptions {
+  /** A WorkloadView tab ID to open as part of selecting the workload. */
   tab?: string;
+  /** Replace the current history entry when clearing a stale workload link. */
+  replace?: boolean;
 }
 
-type CanonicalApplicationView = "overview" | "topology" | "history";
+/** Built-in application IDs. `history` is displayed as Timeline. Cost has its own selection props. */
+export type ApplicationView = "overview" | "deploys" | "topology" | "history";
 
-export type ApplicationView = CanonicalApplicationView;
+/** A built-in view, or the id of one of the host's `extraViews`. */
+export type ApplicationDetailView = ApplicationView | (string & {});
 
-const DEFAULT_APPLICATION_VIEW: CanonicalApplicationView = "overview";
+/** A host-supplied app tab. Extra tabs follow the built-ins and Cost by default, before `viewOrder` is applied. */
+export interface ApplicationExtraView {
+  /** Empty and reserved IDs are ignored. The first registration of each other ID wins.
+   *  Reserved even when hidden: `overview`, `deploys`, `topology`, `history`, and `cost`. */
+  id: string;
+  label: string;
+  /** The shell renders this content inside a padded scroll container. */
+  render: () => ReactNode;
+}
+
+const DEFAULT_APPLICATION_VIEW: ApplicationView = "overview";
 
 const APPLICATION_VIEWS: Array<{
-  id: CanonicalApplicationView;
+  id: ApplicationView;
   label: string;
 }> = [
   { id: "overview", label: "Overview" },
+  { id: "deploys", label: "Deploys" },
   { id: "topology", label: "Topology" },
-  { id: "history", label: "History" },
+  { id: "history", label: "Timeline" },
 ];
 
-function canonicalApplicationView(
-  view?: ApplicationView,
-): CanonicalApplicationView {
-  return view ?? DEFAULT_APPLICATION_VIEW;
+const ALL_BUILT_IN_VIEWS = APPLICATION_VIEWS.map(({ id }) => id);
+
+function isBuiltInApplicationView(view: ApplicationDetailView): view is ApplicationView {
+  return APPLICATION_VIEWS.some((v) => v.id === view);
 }
 
-type ViewProps =
-  | {
-      selectedView: ApplicationView;
-      onSelectView: (view: ApplicationView) => void;
-    }
-  | { selectedView?: undefined; onSelectView?: undefined };
+/** Tabs to forward to the host's WorkloadView. This carries the application
+ *  Deploys destination for a single-workload app when Deploys is offered. */
+export interface AppWorkloadRenderContext {
+  /** Forward these tabs before distinct host tabs. Contains `deploys` when a
+   *  single-workload app offers Deploys. */
+  extraTabs?: WorkloadExtraTab[];
+  /** Show at the top of the workload's Overview tab: a single-workload app's
+   *  Environments panel, the same one a multi-workload app shows on its Overview. */
+  overviewLead?: ReactNode;
+}
 
-export type ApplicationDetailProps = {
+type BuiltInViewProps = {
+  extraViews?: undefined;
+  /** Pair with onSelectView to control the app view. Omit both for internal selection.
+   *  Select Cost through costViewSelected. A pending selection defers the fallback. */
+  selectedView: ApplicationView;
+  /** Called on a tab click or to repair a stale view with history replacement.
+   * A click selects application scope, so a URL host clears the workload key in the same navigation. */
+  onSelectView: (view: ApplicationView, options?: { replace?: boolean }) => void;
+};
+
+type HostViewProps = {
+  /** Host-supplied app-level views selected by id. Single-workload apps
+   *  open directly on the workload; use WorkloadView `extraTabs` there. */
+  extraViews?: ApplicationExtraView[];
+  /** Pair with onSelectView to control the app view. Omit both for internal selection.
+   *  Select Cost through costViewSelected. A pending selection defers the fallback. */
+  selectedView: ApplicationDetailView;
+  /** Called on a tab click or to repair a stale view with history replacement.
+   * A click selects application scope, so a URL host clears the workload key in the same navigation. */
+  onSelectView: (view: ApplicationDetailView, options?: { replace?: boolean }) => void;
+};
+
+type ViewProps = BuiltInViewProps | HostViewProps |
+  { extraViews?: ApplicationExtraView[]; selectedView?: undefined; onSelectView?: undefined };
+
+type ApplicationDetailBaseProps = {
   app: AppRow;
   onBack: () => void;
-  /** Render the host's WorkloadView for the chosen workload. */
-  renderWorkload: (workload: SelectedAppWorkload) => ReactNode;
+  /** Render the host's WorkloadView for the chosen workload. Forward
+   *  `context.extraTabs` before the host's distinct tabs. A URL host maps an
+   *  active app-level Deploys link to the singleton's `deploys` workload tab. */
+  renderWorkload: (
+    workload: SelectedAppWorkload,
+    context: AppWorkloadRenderContext,
+  ) => ReactNode;
   /** Optional host-rendered app-scope Cost view. When absent, no Cost tab is shown. */
   renderCostView?: (props: {
     app: AppRow;
@@ -194,7 +268,24 @@ export type ApplicationDetailProps = {
     ) => void;
   }) => ReactNode;
   costViewSelected?: boolean;
+  /** Select Cost in application scope. A URL host clears a pending workload key in the same navigation. */
   onSelectCostView?: () => void;
+  /** Allowlist of built-in views, defaulting to all available. Deploys requires renderDeploys
+   *  and this allowlist also controls its single-workload tab. renderCostView controls Cost.
+   *  Once selection settles, an unavailable view falls back to the first visible non-Cost
+   *  tab in display order, or to Cost when it is the only tab. */
+  builtInViews?: ApplicationView[];
+  /** Delay stale URL repairs while views or workload evidence load. While a
+   *  workload link is pending, suppress app-level host content and Deploys content. */
+  selectionLoading?: boolean;
+  /** Show versions on inline pills. Up to four distinct environments use pills, excluding the aggregate entry.
+   *  With more environments, the picker always includes available versions. */
+  showEnvironmentVersions?: boolean;
+  /** Puts the instance in offline mode. Health is unknown unless the host supplies status.
+   *  Live facts and workload scope are hidden. Overview, Topology and Timeline show this notice.
+   *  Deploys and extra views can still render in app scope. A pending workload link takes
+   *  precedence and shows the notice until it can resolve. Omit or pass null or false for live instances. */
+  liveUnavailableNotice?: ReactNode;
   /** Render host-scoped operational issues for the app overview. */
   renderOverviewIssues?: () => ReactNode;
   /** Whether the host-scoped issue surface contains current issues. */
@@ -219,14 +310,23 @@ export type ApplicationDetailProps = {
     workload: SelectedAppWorkload,
     run: TopologyNode,
   ) => void;
-  /** App identity siblings (this instance included, ladder-ordered) — turns the
-   *  context strip's Environment fact into a switcher. Identity grouping is
-   *  classification, not an address: it switches between REAL instances, never
-   *  an aggregate page. */
+  /** Switcher entries including the active instance, in the host's display order.
+   *  An optional aggregate entry appears first and is excluded from grouping evidence. */
   identityInstances?: AppIdentityInstance[] | null;
-  /** Switch to a sibling instance (host swaps ?app= and, when it can match
-   *  the current workload in the target, preserves ?workload= + ?tab=). */
+  /** Called with the host's stable instance key when the user switches entries. */
   onSwitchInstance?: (appKey: string) => void;
+  /** Which code each environment instance runs, keyed by the instances'
+   *  `appKey` (summarizeEnv). With several environments, Overview (or a
+   *  single-workload app's workload Overview) shows each one's code and state,
+   *  and the switcher's tooltips name each commit; with one, the header's Code
+   *  fact replaces Version.
+   *  Omit when the host can't read workload source. */
+  environmentCode?: AppCodeEnv[] | null;
+  /** Set to the host's workload-source read limit when the app's environments
+   *  have more workloads than it. `environmentCode` then carries each
+   *  environment's state without code, and the Environments panel says why
+   *  code isn't compared. */
+  environmentCodeLimit?: number;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -235,10 +335,18 @@ export type ApplicationDetailProps = {
    *  app row keyed the same way. A host that keys instances on something other
    *  than the app key (e.g. the Cloud fleet keys per cluster, while `app.key`
    *  must stay the logical app key for provenance) passes the active instance's
-   *  key here so the switcher marks it. */
+   *  key here so the switcher marks it. Changing the app or active instance
+   *  resets internal selection and remounts the active host view. */
   activeInstanceKey?: string;
+  /** Supplies the content for Deploys (`deploys`) in the app shell and the
+   *  singleton workload tab. Omit to hide it. In the app shell the renderer
+   *  owns its scroll container and can render offline. */
+  renderDeploys?: () => ReactNode;
+  /** Read-only inspection of a workload's retained revisions. */
+  renderWorkloadRevisions?: (workload: AppWorkload) => ReactNode;
   history?: AppHistory;
   historyLoading?: boolean;
+  historySourceError?: boolean;
   historyItems?: ApplicationHistoryItem[];
   historyRuntimeLoading?: boolean;
   historyRuntimeError?: boolean;
@@ -259,8 +367,19 @@ export type ApplicationDetailProps = {
   onHistoryRangeChange?: (range: ApplicationHistoryRange) => void;
   onOpenTimeline?: (timestamp?: string) => void;
   onOpenSource?: (source: AppSourceRef) => void;
-} & SelectionProps &
-  ViewProps;
+  /** Leading element in the header's right-hand cluster, before the health pill. */
+  headerActions?: ReactNode;
+  /** Host-reported health for the header pill, including offline instances.
+   *  For jobs, also hides the duplicate Runtime fact. */
+  status?: AppHostStatus;
+  /** Overrides the provenance badge’s tier and confidence with the host-managed source label from SOURCE_META. */
+  source?: HostManagedSource;
+  /** Show the listed tab IDs first, including `cost`. Unlisted tabs follow in their
+   *  default order (built-ins, Cost, then extraViews in host order). */
+  viewOrder?: string[];
+} & SelectionProps;
+
+export type ApplicationDetailProps = ApplicationDetailBaseProps & ViewProps;
 
 function ContextFact({
   label,
@@ -320,6 +439,12 @@ function compareDefinedVersions(
   return compareVersions(a, b) ?? 0;
 }
 
+const WorkloadRevisionsContext = createContext<ApplicationDetailProps["renderWorkloadRevisions"]>(undefined);
+
+// Give inline callbacks a contextual type for each tab registration shape.
+export function ApplicationDetail(props: ApplicationDetailBaseProps & BuiltInViewProps): ReactElement;
+export function ApplicationDetail(props: ApplicationDetailBaseProps & HostViewProps & { extraViews: ApplicationExtraView[] | undefined }): ReactElement;
+export function ApplicationDetail(props: ApplicationDetailProps): ReactElement;
 export function ApplicationDetail({
   app,
   onBack,
@@ -327,6 +452,11 @@ export function ApplicationDetail({
   renderCostView,
   costViewSelected,
   onSelectCostView,
+  extraViews,
+  builtInViews,
+  selectionLoading = false,
+  showEnvironmentVersions = false,
+  liveUnavailableNotice,
   renderOverviewIssues,
   hasOverviewIssues,
   topology,
@@ -335,11 +465,16 @@ export function ApplicationDetail({
   onNavigateToResource,
   onSelectWorkloadRun,
   identityInstances,
+  environmentCode,
+  environmentCodeLimit,
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
+  renderDeploys,
+  renderWorkloadRevisions,
   history,
   historyLoading,
+  historySourceError,
   historyItems,
   historyRuntimeLoading,
   historyRuntimeError,
@@ -353,11 +488,16 @@ export function ApplicationDetail({
   onHistoryRangeChange,
   onOpenTimeline,
   onOpenSource,
+  headerActions,
+  status,
+  source,
+  viewOrder,
   selectedWorkloadKey,
   onSelectWorkload,
   selectedView,
   onSelectView,
 }: ApplicationDetailProps) {
+  const unavailable = typeof liveUnavailableNotice === "boolean" ? null : liveUnavailableNotice || null;
   // Stable order regardless of API ordering: rail rows and the per-workload
   // color assignment both follow this array, so an order flap between
   // refetches must not reshuffle rows or reassign a workload's hue.
@@ -377,19 +517,26 @@ export function ApplicationDetail({
     () => rolloutSummaryForApps([{ ...app, workloads }]),
     [app, workloads],
   );
-  const overall = applicationDisplayHealth(app);
+  const overall = status?.health ?? (unavailable == null ? applicationDisplayHealth(app) : "unknown");
   const verdictTone = HEALTH_META[overall].pill;
   const verdictLabel =
-    workloadClass === "job" && overall === batchRuntime.health
+    status?.label ??
+    (!status && unavailable == null && workloadClass === "job" && overall === batchRuntime.health
       ? batchRuntime.label
-      : HEALTH_META[overall].label;
+      : HEALTH_META[overall].label);
   const versions = useMemo(
     () => Array.from(new Set((app.versions || []).filter(Boolean))),
     [app.versions],
   );
   const { ready, desired } = servingReadiness(workloads);
-  const restartSignal = restartWarning(workloads);
-  const batchSignal = workloadClass === "job" ? null : batchSignalForApp(app);
+  // The environment on screen: its verified commits fill the Code fact and the
+  // Workloads table's Code column. Version (tags) is shown beside it, not replaced.
+  const viewedCode = unavailable == null
+    ? environmentCode?.find((e) => e.appKey === (activeInstanceKey ?? app.key)) ??
+      (environmentCode?.length === 1 ? environmentCode[0] : undefined)
+    : undefined;
+  const restartSignal = unavailable == null ? restartWarning(workloads) : null;
+  const batchSignal = unavailable != null || workloadClass === "job" ? null : batchSignalForApp(app);
   // Resolve namespace the same way the list does (the workloads' shared
   // namespace) so env/namespace match across list and detail. Multi-namespace
   // apps get the count, never an arbitrary pick.
@@ -400,33 +547,20 @@ export function ApplicationDetail({
   const inferred = app.identity
     ? identityEnvInferred(app.identity)
     : resolvedEnv.inferred;
-  const [internalView, setInternalView] = useState<CanonicalApplicationView>(
+  const [internalView, setInternalView] = useState<ApplicationDetailView>(
     DEFAULT_APPLICATION_VIEW,
   );
   const [internalCostSelected, setInternalCostSelected] = useState(false);
-  const activeView = canonicalApplicationView(selectedView ?? internalView);
-  const costSelected = Boolean(
-    renderCostView && (costViewSelected ?? internalCostSelected),
-  );
-  const setView = useCallback(
-    (view: CanonicalApplicationView) => {
-      setInternalCostSelected(false);
-      if (onSelectView) onSelectView(view);
-      else setInternalView(view);
-    },
-    [onSelectView],
-  );
-  const selectCostView = useCallback(() => {
-    if (!renderCostView) return;
-    if (onSelectCostView) onSelectCostView();
-    else setInternalCostSelected(true);
-  }, [onSelectCostView, renderCostView]);
-  useEffect(() => {
-    if (selectedView === undefined) setInternalView(DEFAULT_APPLICATION_VIEW);
-    setInternalCostSelected(false);
-  }, [app.key, selectedView]);
-
   const [internalSelected, setInternalSelected] = useState<string | null>(null);
+  const instanceKey = activeInstanceKey ?? app.key;
+  const scopeKey = JSON.stringify([app.key, instanceKey]);
+  const [selectionScope, setSelectionScope] = useState(scopeKey);
+  if (scopeKey !== selectionScope) {
+    setSelectionScope(scopeKey);
+    setInternalView(DEFAULT_APPLICATION_VIEW);
+    setInternalCostSelected(false);
+    setInternalSelected(null);
+  }
   const hostSelected =
     selectedWorkloadKey !== undefined ? selectedWorkloadKey : internalSelected;
   const { selected: rawSelected, hostKeyIsStale } = useMemo(
@@ -434,6 +568,66 @@ export function ApplicationDetail({
       resolveAppWorkloadSelection(workloads.map(workloadKey), hostSelected),
     [workloads, hostSelected],
   );
+  const requestedView = selectedView ?? internalView;
+  const offeredViews = ALL_BUILT_IN_VIEWS.filter(
+    (id) => (!builtInViews || builtInViews.includes(id)) && (id !== "deploys" || Boolean(renderDeploys)),
+  );
+  const deploysOffered = offeredViews.includes("deploys");
+  const offeredExtraViews = useMemo(() => {
+    const seen = new Set<string>([...ALL_BUILT_IN_VIEWS, "cost", ""]);
+    return extraViews?.filter(({ id }) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [extraViews]);
+  const visibleViews = orderById(
+    [...offeredViews.map((id) => ({ id })), ...(offeredExtraViews ?? [])],
+    viewOrder,
+  );
+  const requestedViewAvailable = visibleViews.some(({ id }) => id === requestedView);
+  const waitingForWorkload = selectedWorkloadKey != null && (selectionLoading || unavailable != null || hostKeyIsStale);
+  const unresolvedOfflineView = unavailable != null && selectedView !== undefined && !requestedViewAvailable;
+  const renderInstanceDeploys = useCallback(
+    () => waitingForWorkload
+      ? <PaneLoader label="Loading application views…" className="h-full" />
+      : <Fragment key={scopeKey}>{renderDeploys?.()}</Fragment>,
+    [renderDeploys, scopeKey, waitingForWorkload],
+  );
+  const fallbackView = selectionLoading || unresolvedOfflineView ? undefined : visibleViews[0]?.id;
+  const resolvedView = waitingForWorkload ? undefined : requestedViewAvailable ? requestedView : fallbackView;
+  const activeExtraView = offeredExtraViews?.find(({ id }) => id === resolvedView);
+  const activeView = resolvedView && isBuiltInApplicationView(resolvedView)
+    ? resolvedView
+    : undefined;
+  const onlyOfferedCost = visibleViews.length === 0 && !selectionLoading && !unresolvedOfflineView;
+  const costSelected = !waitingForWorkload && Boolean(renderCostView) &&
+    ((costViewSelected ?? internalCostSelected) || onlyOfferedCost);
+  const setView = useCallback(
+    (view: ApplicationDetailView) => {
+      setInternalCostSelected(false);
+      if (extraViews && onSelectView) onSelectView(view);
+      else if (onSelectView && isBuiltInApplicationView(view)) onSelectView(view);
+      else if (!onSelectView) {
+        if (waitingForWorkload) onSelectWorkload?.(null);
+        setInternalView(view);
+      }
+    },
+    [extraViews, onSelectView, onSelectWorkload, waitingForWorkload],
+  );
+  const selectCostView = useCallback(() => {
+    if (!renderCostView) return;
+    if (onSelectCostView) onSelectCostView();
+    else {
+      if (waitingForWorkload) onSelectWorkload?.(null);
+      setInternalCostSelected(true);
+    }
+  }, [onSelectCostView, onSelectWorkload, renderCostView, waitingForWorkload]);
+  useEffect(() => {
+    if (selectedView === undefined) setInternalView(DEFAULT_APPLICATION_VIEW);
+    setInternalCostSelected(false);
+  }, [selectedView]);
+
   const setSelected = useCallback(
     (key: string | null, options?: AppWorkloadSelectionOptions) =>
       onSelectWorkload
@@ -441,18 +635,63 @@ export function ApplicationDetail({
         : setInternalSelected(key),
     [onSelectWorkload],
   );
-  const selectedWorkload = rawSelected
+  const selectedWorkload = unavailable == null && rawSelected
     ? workloads.find((w) => workloadKey(w) === rawSelected)
     : undefined;
   const singleWorkloadScope = workloads.length === 1 && !!selectedWorkload;
+  const envTokens = useMemo(
+    () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
+    [identityInstances],
+  );
+  // The panel offers this only for the viewed environment; other
+  // environments' cells switch with onSwitchInstance.
+  const openEnvWorkload = useCallback(
+    (env: AppCodeEnv, ref: AppCodeWorkloadRef) => {
+      if (env.appKey !== (activeInstanceKey ?? app.key)) return;
+      const target = workloads.find((w) =>
+        w.kind === ref.kind && w.namespace === ref.namespace && w.name === ref.name &&
+        canonicalResourceGroup(w.kind, w.group) === canonicalResourceGroup(ref.kind, ref.group));
+      if (target) setSelected(workloadKey(target), { tab: "overview" });
+    },
+    [activeInstanceKey, app.key, setSelected, workloads],
+  );
+  const environmentsPanel =
+    unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
+      <AppEnvironmentsPanel
+        envs={environmentCode}
+        viewedKey={activeInstanceKey ?? app.key}
+        envTokens={envTokens}
+        onSwitch={onSwitchInstance}
+        onOpenWorkload={openEnvWorkload}
+        notComparedOver={environmentCodeLimit}
+      />
+    ) : null;
+  const workloadContext = useMemo<AppWorkloadRenderContext>(() => {
+    if (!singleWorkloadScope) return {};
+    return {
+      ...(deploysOffered ? { extraTabs: [{
+        id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />,
+        after: "overview", availableWhenDeleted: true, render: renderInstanceDeploys,
+      }] } : {}),
+      ...(environmentsPanel ? { overviewLead: environmentsPanel } : {}),
+    };
+  }, [singleWorkloadScope, deploysOffered, renderInstanceDeploys, environmentsPanel]);
   useEffect(() => {
-    if (selectedWorkloadKey !== undefined && hostKeyIsStale) {
-      onSelectWorkload?.(null);
+    if (selectionLoading || unavailable != null) return;
+    // The two controlled selections can live in one URL. Correct one at a time
+    // so the host can read the updated URL before making the next correction.
+    if (hostKeyIsStale && onSelectWorkload) {
+      onSelectWorkload(null, { replace: true });
+      return;
     }
-  }, [selectedWorkloadKey, hostKeyIsStale, onSelectWorkload]);
+    if (selectedWorkload || costSelected || !resolvedView || resolvedView === requestedView) return;
+    if (extraViews && onSelectView) onSelectView(resolvedView, { replace: true });
+    else if (onSelectView && isBuiltInApplicationView(resolvedView)) onSelectView(resolvedView, { replace: true });
+    else if (!onSelectView) setInternalView(resolvedView);
+  }, [costSelected, extraViews, hostKeyIsStale, onSelectView, onSelectWorkload, requestedView, resolvedView, selectedWorkload, selectedWorkloadKey, unavailable, selectionLoading]);
   useEffect(() => {
     if (selectedWorkloadKey === undefined) setInternalSelected(null);
-  }, [app.key, selectedWorkloadKey]);
+  }, [selectedWorkloadKey]);
 
   // Hover-focus: the workload (or NEUTRAL_OWNER) whose nodes should stay lit
   // while the rest of the graph dims. Driven by the rail and, reciprocally, by
@@ -461,7 +700,7 @@ export function ApplicationDetail({
   const [expandedReplicaSetOwners, setExpandedReplicaSetOwners] = useState<
     Set<string>
   >(new Set());
-  useEffect(() => setExpandedReplicaSetOwners(new Set()), [app.key]);
+  useEffect(() => setExpandedReplicaSetOwners(new Set()), [app.key, instanceKey]);
   const toggleReplicaSets = useCallback((ownerID: string) => {
     setExpandedReplicaSetOwners((current) => {
       const next = new Set(current);
@@ -613,10 +852,8 @@ export function ApplicationDetail({
           <Boxes className="h-4 w-4" aria-hidden />
         </span>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <h1 className="min-w-0 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">
-            {app.name}
-          </h1>
-          {!singleWorkloadScope && (
+          <h1 className="min-w-0 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">{app.name}</h1>
+          {unavailable == null && !singleWorkloadScope && workloads.length > 0 && (
             <>
               <span className="shrink-0 text-theme-text-tertiary">/</span>
               <ApplicationScopeSelector
@@ -628,12 +865,11 @@ export function ApplicationDetail({
             </>
           )}
         </div>
-        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
-          <span
-            className={`inline-flex items-center gap-2 rounded-md px-2.5 py-1 ring-1 ring-inset ${verdictTone}`}
-          >
+        <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+          {headerActions}
+          <span className={`inline-flex items-center gap-2 rounded-md max-w-md min-w-0 px-2.5 py-1 ring-1 ring-inset ${verdictTone}`}>
             <StatusDot tone={mapHealthToTone(overall)} />
-            <span className="text-sm font-semibold">{verdictLabel}</span>
+            <TruncatedText text={verdictLabel} className="text-sm font-semibold" />
           </span>
           {restartSignal && (
             <Tooltip
@@ -650,7 +886,7 @@ export function ApplicationDetail({
           )}
           {/* Amber only on real skew (same image, different tags) — the context
               strip already covers the multi-image "N versions" case neutrally. */}
-          {app.versionSkew && versions.length > 1 && (
+          {unavailable == null && app.versionSkew && versions.length > 1 && (
             <Tooltip
               content={<VersionTooltip workloads={workloads} />}
               delay={150}
@@ -668,6 +904,7 @@ export function ApplicationDetail({
       {/* Context strip */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-theme-border px-4 py-2 sm:px-6">
         <ProvenanceBadge
+          source={source}
           tier={app.tier}
           appKey={app.key}
           confidence={app.confidence}
@@ -694,10 +931,12 @@ export function ApplicationDetail({
               Environment
             </span>
             <EnvSwitcher
-              identityKey={app.identity?.key ?? ""}
               instances={identityInstances}
+              identityKey={app.identity?.key}
               activeKey={activeInstanceKey ?? app.key}
               onSwitch={onSwitchInstance}
+              showVersions={showEnvironmentVersions}
+              code={environmentCode ?? undefined}
             />
           </div>
         ) : env ? (
@@ -725,12 +964,12 @@ export function ApplicationDetail({
             </Tooltip>
           </ContextFact>
         ) : null}
-        {workloadClass === "job" ? (
-          <ContextFact label="Runtime">{batchRuntime.label}</ContextFact>
+        {unavailable == null && (workloadClass === "job" ? (
+          status ? null : <ContextFact label="Runtime">{batchRuntime.label}</ContextFact>
         ) : desired > 0 ? (
           <ContextFact label="Ready"><ReadyBar ready={ready} desired={desired} width="w-16" /></ContextFact>
-        ) : null}
-        {workloadClass !== "job" && rolloutSummary ? (
+        ) : null)}
+        {unavailable == null && workloadClass !== "job" && rolloutSummary ? (
           <ContextFact label="Runtime">
             <Tooltip content={<RolloutSummaryTooltip summary={rolloutSummary} />} delay={150}>
               <span className="inline-flex items-center gap-1.5">
@@ -740,62 +979,79 @@ export function ApplicationDetail({
             </Tooltip>
           </ContextFact>
         ) : null}
-        {(app.appVersion || versions.length > 0) && (
+        {unavailable == null && (app.appVersion || showTagsAsVersion(versions, viewedCode)) && (
           <ContextFact label="Version">
             <VersionInfo app={app} variant="fact" />
+          </ContextFact>
+        )}
+        {viewedCode && viewedCode.status !== "loading" && viewedCode.commits.length > 0 && (
+          <ContextFact label="Code">
+            <AppCodeFact env={viewedCode} />
           </ContextFact>
         )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden bg-theme-base">
         {selectedWorkload ? (
-          renderRuntime(selectedWorkload, renderWorkload)
+          renderRuntime(scopeKey, selectedWorkload, renderWorkload, workloadContext)
         ) : (
-          <ApplicationWorkspace
-            app={app}
-            activeView={activeView}
-            costSelected={costSelected}
-            onViewChange={setView}
-            onCostViewChange={selectCostView}
-            renderCostView={renderCostView}
-            workloads={workloads}
-            ready={ready}
-            desired={desired}
-            versions={versions}
-            topology={appTopology}
-            topologyLoading={topologyLoading}
-            deploymentLayer={deploymentLayer}
-            deploymentSource={app.sourceRef}
-            topologyAvailable={appTopologyAvailable}
-            focusNodeId={appGraphFocusId}
-            focusedOwnerId={focusedOwnerId}
-            colorByWorkload={colorByWorkload}
-            onNodeClick={handleAppNodeClick}
-            onNodeHover={handleNodeHover}
-            onFocusWorkload={setFocusedOwnerId}
-            onSelectWorkload={(workload, options) =>
-              setSelected(workloadKey(workload), options)
-            }
-            onNavigateToResource={onNavigateToResource}
-            history={history}
-            historyLoading={historyLoading}
-            historyItems={historyItems}
-            historyRuntimeLoading={historyRuntimeLoading}
-            historyRuntimeError={historyRuntimeError}
-            historyMode={historyMode}
-            historyRange={historyRange}
-            historyRangeOptions={historyRangeOptions}
-            historyCoverageRecordCount={historyCoverageRecordCount}
-            historyRuntimeLimited={historyRuntimeLimited}
-            historyRingTruncated={historyRingTruncated}
-            historyRetentionNote={historyRetentionNote}
-            onHistoryRangeChange={onHistoryRangeChange}
-            onOpenTimeline={onOpenTimeline}
-            onOpenSource={onOpenSource}
-            onToggleReplicaSets={toggleReplicaSets}
-            renderOverviewIssues={renderOverviewIssues}
-            hasOverviewIssues={hasOverviewIssues}
-          />
+          <WorkloadRevisionsContext.Provider value={renderWorkloadRevisions}>
+            <ApplicationWorkspace
+              environmentsPanel={environmentsPanel}
+              viewedCode={viewedCode}
+              app={app}
+              activeView={activeView}
+              activeExtraView={activeExtraView}
+              instanceKey={instanceKey}
+              viewOrder={viewOrder}
+              extraViews={offeredExtraViews}
+              offeredViews={offeredViews}
+              notice={unavailable ?? (selectionLoading && !resolvedView ? <PaneLoader label="Loading application views…" className="h-full" /> : null)}
+              costSelected={costSelected}
+              onViewChange={setView}
+              onCostViewChange={selectCostView}
+              renderCostView={renderCostView}
+              workloads={workloads}
+              ready={ready}
+              desired={desired}
+              versions={versions}
+              topology={appTopology}
+              topologyLoading={topologyLoading}
+              deploymentLayer={deploymentLayer}
+              deploymentSource={app.sourceRef}
+              topologyAvailable={appTopologyAvailable}
+              focusNodeId={appGraphFocusId}
+              focusedOwnerId={focusedOwnerId}
+              colorByWorkload={colorByWorkload}
+              onNodeClick={handleAppNodeClick}
+              onNodeHover={handleNodeHover}
+              onFocusWorkload={setFocusedOwnerId}
+              onSelectWorkload={(workload, options) =>
+                setSelected(workloadKey(workload), options)
+              }
+              onNavigateToResource={onNavigateToResource}
+              renderDeploys={resolvedView === "deploys" ? renderInstanceDeploys : undefined}
+              history={history}
+              historyLoading={historyLoading}
+              historySourceError={historySourceError}
+              historyItems={historyItems}
+              historyRuntimeLoading={historyRuntimeLoading}
+              historyRuntimeError={historyRuntimeError}
+              historyMode={historyMode}
+              historyRange={historyRange}
+              historyRangeOptions={historyRangeOptions}
+              historyCoverageRecordCount={historyCoverageRecordCount}
+              historyRuntimeLimited={historyRuntimeLimited}
+              historyRingTruncated={historyRingTruncated}
+              historyRetentionNote={historyRetentionNote}
+              onHistoryRangeChange={onHistoryRangeChange}
+              onOpenTimeline={onOpenTimeline}
+              onOpenSource={onOpenSource}
+              onToggleReplicaSets={toggleReplicaSets}
+              renderOverviewIssues={renderOverviewIssues}
+              hasOverviewIssues={hasOverviewIssues}
+            />
+          </WorkloadRevisionsContext.Provider>
         )}
       </div>
     </div>
@@ -803,8 +1059,16 @@ export function ApplicationDetail({
 }
 
 function ApplicationWorkspace({
+  environmentsPanel,
+  viewedCode,
   app,
   activeView,
+  activeExtraView,
+  instanceKey,
+  viewOrder,
+  extraViews,
+  offeredViews,
+  notice,
   costSelected,
   onViewChange,
   onCostViewChange,
@@ -826,8 +1090,10 @@ function ApplicationWorkspace({
   onFocusWorkload,
   onSelectWorkload,
   onNavigateToResource,
+  renderDeploys,
   history,
   historyLoading,
+  historySourceError,
   historyItems,
   historyRuntimeLoading,
   historyRuntimeError,
@@ -846,9 +1112,16 @@ function ApplicationWorkspace({
   hasOverviewIssues,
 }: {
   app: AppRow;
-  activeView: CanonicalApplicationView;
+  activeView?: ApplicationView;
+  activeExtraView?: ApplicationExtraView;
+  /** The instance shown: a host view's state belongs to one instance, never carried to the next. */
+  instanceKey: string;
+  viewOrder?: string[];
+  extraViews?: ApplicationExtraView[];
+  offeredViews: ApplicationView[];
+  notice?: ReactNode;
   costSelected: boolean;
-  onViewChange: (view: CanonicalApplicationView) => void;
+  onViewChange: (view: ApplicationDetailView) => void;
   onCostViewChange: () => void;
   renderCostView?: ApplicationDetailProps["renderCostView"];
   workloads: AppWorkload[];
@@ -876,8 +1149,10 @@ function ApplicationWorkspace({
     name: string;
     group?: string;
   }) => void;
+  renderDeploys?: () => ReactNode;
   history?: AppHistory;
   historyLoading?: boolean;
+  historySourceError?: boolean;
   historyItems?: ApplicationHistoryItem[];
   historyRuntimeLoading?: boolean;
   historyRuntimeError?: boolean;
@@ -899,23 +1174,47 @@ function ApplicationWorkspace({
   onToggleReplicaSets: (ownerID: string) => void;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
+  environmentsPanel?: ReactNode;
+  viewedCode?: AppCodeEnv;
 }) {
+  const showBuiltIn = !costSelected && notice == null;
+  const activeDeploys = costSelected ? undefined : renderDeploys;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ApplicationViewTabs
         activeView={activeView}
+        activeExtraViewId={activeExtraView?.id}
+        extraViews={extraViews}
+        offeredViews={offeredViews}
         costSelected={costSelected}
         costAvailable={Boolean(renderCostView)}
         onChange={onViewChange}
         onCostChange={onCostViewChange}
+        viewOrder={viewOrder}
       />
       {costSelected && renderCostView && (
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+        <div key={JSON.stringify([app.key, instanceKey])} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
           {renderCostView({ app, workloads, onSelectWorkload })}
         </div>
       )}
-      {!costSelected && activeView === "overview" && (
+      {!costSelected && activeExtraView && (
+        <div
+          key={JSON.stringify([app.key, instanceKey, activeExtraView.id])}
+          role="tabpanel"
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+        >
+          {activeExtraView.render()}
+        </div>
+      )}
+      {!costSelected && !activeExtraView && !activeDeploys && notice != null && (
+        <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+          {notice}
+        </div>
+      )}
+      {showBuiltIn && activeView === "overview" && (
         <ApplicationOverview
+          environmentsPanel={environmentsPanel}
+          viewedCode={viewedCode}
           app={app}
           workloads={workloads}
           ready={ready}
@@ -924,13 +1223,14 @@ function ApplicationWorkspace({
           onSelectWorkload={onSelectWorkload}
           onNavigateToResource={onNavigateToResource}
           history={history}
-          onSelectHistory={() => onViewChange("history")}
+          onSelectHistory={offeredViews.includes("history") ? () => onViewChange("history") : undefined}
           onOpenSource={onOpenSource}
           renderOverviewIssues={renderOverviewIssues}
           hasOverviewIssues={hasOverviewIssues}
         />
       )}
-      {!costSelected && activeView === "topology" && (
+      {activeDeploys?.()}
+      {showBuiltIn && activeView === "topology" && (
         <ApplicationTopology
           topology={topology}
           loading={topologyLoading}
@@ -949,10 +1249,11 @@ function ApplicationWorkspace({
           onToggleReplicaSets={onToggleReplicaSets}
         />
       )}
-      {!costSelected && activeView === "history" && (
+      {showBuiltIn && activeView === "history" && (
         <ApplicationHistoryView
           history={history}
           sourceLoading={historyLoading}
+          sourceError={historySourceError}
           items={historyItems}
           runtimeLoading={historyRuntimeLoading}
           runtimeError={historyRuntimeError}
@@ -964,6 +1265,7 @@ function ApplicationWorkspace({
           ringTruncated={historyRingTruncated}
           retentionNote={historyRetentionNote}
           workloads={workloads}
+          gitopsManager={gitOpsManagerOfSource(history?.sourceRef ?? deploymentSource)}
           onSelectWorkload={onSelectWorkload}
           onNavigateToResource={onNavigateToResource}
           onRangeChange={onHistoryRangeChange}
@@ -975,19 +1277,91 @@ function ApplicationWorkspace({
   );
 }
 
+function viewTabClass(active: boolean): string {
+  return clsx(
+    "flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
+    active
+      ? "border-skyhook-500 text-theme-text-primary"
+      : "border-transparent text-theme-text-secondary hover:border-theme-border-light hover:text-theme-text-primary",
+  );
+}
+
 function ApplicationViewTabs({
   activeView,
+  activeExtraViewId,
+  extraViews,
+  offeredViews,
   costSelected,
   costAvailable,
   onChange,
   onCostChange,
+  viewOrder,
 }: {
-  activeView: CanonicalApplicationView;
+  activeView?: ApplicationView;
+  activeExtraViewId?: string;
+  extraViews?: ApplicationExtraView[];
+  offeredViews: ApplicationView[];
   costSelected: boolean;
   costAvailable: boolean;
-  onChange: (view: CanonicalApplicationView) => void;
+  onChange: (view: ApplicationDetailView) => void;
   onCostChange: () => void;
+  viewOrder?: string[];
 }) {
+  const tabs: { id: string; node: ReactNode }[] = [];
+  for (const view of APPLICATION_VIEWS.filter((v) => offeredViews.includes(v.id))) {
+    const active = !costSelected && !activeExtraViewId && view.id === activeView;
+    tabs.push({
+      id: view.id,
+      node: (
+        <button
+          key={view.id}
+          type="button"
+          role="tab"
+          aria-selected={active}
+          onClick={() => onChange(view.id)}
+          className={viewTabClass(active)}
+        >
+          {view.label}
+        </button>
+      ),
+    });
+  }
+  if (costAvailable) {
+    tabs.push({
+      id: "cost",
+      node: (
+        <button
+          key="cost"
+          type="button"
+          role="tab"
+          aria-selected={costSelected}
+          onClick={onCostChange}
+          className={viewTabClass(costSelected)}
+        >
+          <Coins className="h-4 w-4" />
+          Cost
+        </button>
+      ),
+    });
+  }
+  for (const view of extraViews ?? []) {
+    const active = !costSelected && view.id === activeExtraViewId;
+    tabs.push({
+      id: view.id,
+      node: (
+        <button
+          key={view.id}
+          type="button"
+          role="tab"
+          aria-selected={active}
+          onClick={() => onChange(view.id)}
+          className={viewTabClass(active)}
+        >
+          {view.label}
+        </button>
+      ),
+    });
+  }
   return (
     <div
       className="flex shrink-0 items-center border-b border-theme-border px-4 sm:px-6"
@@ -995,47 +1369,12 @@ function ApplicationViewTabs({
       aria-label="Application views"
     >
       <div className="flex min-w-0 gap-1 overflow-x-auto">
-        {APPLICATION_VIEWS.map((view) => {
-          const active = !costSelected && view.id === activeView;
-          return (
-            <button
-              key={view.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onChange(view.id)}
-              className={clsx(
-                "flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
-                active
-                  ? "border-skyhook-500 text-theme-text-primary"
-                  : "border-transparent text-theme-text-secondary hover:border-theme-border-light hover:text-theme-text-primary",
-              )}
-            >
-              {view.label}
-            </button>
-          );
-        })}
-        {costAvailable && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={costSelected}
-            onClick={onCostChange}
-            className={clsx(
-              "flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
-              costSelected
-                ? "border-skyhook-500 text-theme-text-primary"
-                : "border-transparent text-theme-text-secondary hover:border-theme-border-light hover:text-theme-text-primary",
-            )}
-          >
-            <Coins className="h-4 w-4" />
-            Cost
-          </button>
-        )}
+        {orderById(tabs, viewOrder).map((t) => t.node)}
       </div>
     </div>
   );
 }
+
 
 type AppIssueSeverity = "error" | "warning" | "info";
 
@@ -1048,6 +1387,8 @@ type AppIssue = {
 };
 
 function ApplicationOverview({
+  environmentsPanel,
+  viewedCode,
   app,
   workloads,
   ready,
@@ -1074,8 +1415,10 @@ function ApplicationOverview({
     group?: string;
   }) => void;
   history?: AppHistory;
-  onSelectHistory: () => void;
+  onSelectHistory?: () => void;
   onOpenSource?: (source: AppSourceRef) => void;
+  environmentsPanel?: ReactNode;
+  viewedCode?: AppCodeEnv;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
 }) {
@@ -1147,6 +1490,7 @@ function ApplicationOverview({
               onSelectWorkload={onSelectWorkload}
             />
           )}
+          {environmentsPanel}
           <ApplicationLatestHistory
             history={history}
             sourceRef={app.sourceRef}
@@ -1210,17 +1554,15 @@ function ApplicationOverview({
                   value={String(workloads.length)}
                   detail={composition || "No workloads"}
                 />
-                <ApplicationFact
-                  label="Version"
-                  value={
-                    app.appVersion ||
-                    (versions.length === 1
-                      ? versions[0]
-                      : versions.length > 1
-                        ? `${versions.length} versions`
-                        : "Unknown")
-                  }
-                />
+                {(app.appVersion || versions.length === 0 || showTagsAsVersion(versions, viewedCode)) && (
+                  <ApplicationFact
+                    label="Version"
+                    value={
+                      app.appVersion ||
+                      (versions.length === 0 ? "Unknown" : versionListLabel(versions))
+                    }
+                  />
+                )}
               </>
             )}
             {latestChange && (
@@ -1241,6 +1583,7 @@ function ApplicationOverview({
           <ApplicationPanel title="Workloads">
             <WorkloadsMatrix
               workloads={workloads}
+              code={viewedCode}
               onSelectWorkload={onSelectWorkload}
             />
           </ApplicationPanel>
@@ -1879,7 +2222,7 @@ function ApplicationLatestHistory({
   history?: AppHistory;
   sourceRef?: AppSourceRef;
   showIncidentPreview?: boolean;
-  onSelectHistory: () => void;
+  onSelectHistory?: () => void;
   onOpenSource?: (source: AppSourceRef) => void;
 }) {
   const summary = history?.summary;
@@ -1924,13 +2267,13 @@ function ApplicationLatestHistory({
               {sourceLinkLabel(resolvedSource)}
             </button>
           )}
-          <button
+          {onSelectHistory && <button
             type="button"
             onClick={onSelectHistory}
             className="rounded-md px-2.5 py-1.5 text-sm font-medium text-accent-text hover:bg-theme-hover"
           >
-            View history
-          </button>
+            View timeline
+          </button>}
         </div>
       </div>
     </section>
@@ -1945,7 +2288,7 @@ function ApplicationLatestChangeFact({
 }: {
   summary: NonNullable<AppHistory["summary"]>;
   sourceRef?: AppSourceRef;
-  onSelectHistory: () => void;
+  onSelectHistory?: () => void;
   onOpenSource?: (source: AppSourceRef) => void;
 }) {
   return (
@@ -1954,13 +2297,13 @@ function ApplicationLatestChangeFact({
         <div className="text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
           Latest change
         </div>
-        <button
+        {onSelectHistory && <button
           type="button"
           onClick={onSelectHistory}
           className="shrink-0 text-xs font-medium text-accent-text hover:underline"
         >
           History
-        </button>
+        </button>}
       </div>
       <div className="mt-1 truncate text-sm font-semibold text-theme-text-primary">
         {summary.title}
@@ -1985,11 +2328,23 @@ function ApplicationLatestChangeFact({
 
 function WorkloadsMatrix({
   workloads,
+  code,
   onSelectWorkload,
 }: {
   workloads: AppWorkload[];
+  code?: AppCodeEnv;
   onSelectWorkload: (workload: AppWorkload) => void;
 }) {
+  const showCode = !!code && code.commits.length > 0;
+  const rowCode = (w: AppWorkload) =>
+    code?.workloads.find((c) => c.workload.kind === w.kind && (c.workload.group ?? "") === (w.group ?? "") && c.workload.namespace === w.namespace && c.workload.name === w.name);
+  // When every tag is its workload's commit, the Version column would repeat Code.
+  const showVersion = !showCode || workloads.some((w) => {
+    const tag = w.version || w.appVersion;
+    const commits = rowCode(w)?.containers.flatMap((c) => c.commits) ?? [];
+    return !!tag && !tagIsCommit(tag, commits);
+  });
+  const revisions = useContext(WorkloadRevisionsContext);
   if (workloads.length === 0) {
     return <EmptyState variant="inline" headline="No inspectable workloads." />;
   }
@@ -2004,7 +2359,8 @@ function WorkloadsMatrix({
             <th className="w-[12%] px-2 py-2 font-semibold">Class</th>
             <th className="w-[14%] px-2 py-2 font-semibold">Status</th>
             <th className="w-[18%] px-2 py-2 font-semibold">Runtime</th>
-            <th className="w-[16%] px-2 py-2 font-semibold">Version</th>
+            {showVersion && <th className="w-[16%] px-2 py-2 font-semibold">Version</th>}
+            {showCode && <th className="w-[14%] px-2 py-2 font-semibold">Code</th>}
           </tr>
         </thead>
         <tbody>
@@ -2027,6 +2383,7 @@ function WorkloadsMatrix({
                   >
                     {w.name}
                   </button>
+                  {revisions && <div>{revisions(w)}</div>}
                   {reason && (
                     <div className="truncate text-xs text-theme-text-tertiary">
                       {reason}
@@ -2048,9 +2405,16 @@ function WorkloadsMatrix({
                 <td className="px-2 py-2 text-xs text-theme-text-secondary">
                   {workloadRuntimeDetail(w)}
                 </td>
-                <td className="truncate px-2 py-2 font-mono text-xs text-theme-text-secondary">
-                  {w.version || w.appVersion || "-"}
-                </td>
+                {showVersion && (
+                  <td className="truncate px-2 py-2 font-mono text-xs text-theme-text-secondary">
+                    {w.version || w.appVersion || "-"}
+                  </td>
+                )}
+                {showCode && (
+                  <td className="truncate px-2 py-2 text-xs">
+                    <WorkloadCommits workload={rowCode(w)} />
+                  </td>
+                )}
               </tr>
             );
           })}
@@ -2197,6 +2561,7 @@ function ApplicationTopology({
 function ApplicationHistoryView({
   history,
   sourceLoading,
+  sourceError,
   items: suppliedItems,
   runtimeLoading,
   runtimeError,
@@ -2208,14 +2573,18 @@ function ApplicationHistoryView({
   ringTruncated,
   retentionNote,
   workloads,
+  gitopsManager,
   onSelectWorkload,
   onNavigateToResource,
   onRangeChange,
   onOpenTimeline,
   onOpenSource,
 }: {
+  /** The app's GitOps manager (Argo CD or Flux): image edits by any other client are flagged. */
+  gitopsManager?: GitOpsManager;
   history?: AppHistory;
   sourceLoading?: boolean;
+  sourceError?: boolean;
   items?: ApplicationHistoryItem[];
   runtimeLoading?: boolean;
   runtimeError?: boolean;
@@ -2264,7 +2633,7 @@ function ApplicationHistoryView({
     return [...byDate.entries()];
   }, [visibleItems]);
   const loading = sourceLoading || runtimeLoading;
-  const empty = !loading && !runtimeError && items.length === 0;
+  const empty = !loading && !sourceError && !runtimeError && items.length === 0;
   const hasRuntimeItems = items.some((item) => item.category !== "deployment");
 
   return (
@@ -2276,7 +2645,7 @@ function ApplicationHistoryView({
               <div className="flex items-center gap-2">
                 <Clock3 className="h-4 w-4 text-theme-text-secondary" />
                 <h2 className="text-sm font-semibold text-theme-text-primary">
-                  Application history
+                  Application timeline
                 </h2>
                 {loading && items.length > 0 && (
                   <RefreshCw
@@ -2296,14 +2665,14 @@ function ApplicationHistoryView({
                 rangeOptions.length > 1 &&
                 onRangeChange && (
                   <select
-                    aria-label="Application history range"
+                    aria-label="Application timeline range"
                     value={range}
                     onChange={(event) =>
                       onRangeChange(
                         event.target.value as ApplicationHistoryRange,
                       )
                     }
-                    className="h-8 rounded-md border border-theme-border bg-theme-base px-2 text-xs text-theme-text-primary"
+                    className="h-8 rounded-md border border-theme-border bg-theme-well px-2 text-xs text-theme-text-primary"
                   >
                     {rangeOptions.map((option) => (
                       <option key={option.value} value={option.value}>
@@ -2329,7 +2698,7 @@ function ApplicationHistoryView({
             <div
               className="flex flex-wrap gap-1 border-b border-theme-border px-4 py-2"
               role="group"
-              aria-label="Application history categories"
+              aria-label="Application timeline categories"
             >
               {(["all", "deployment", "change", "problem"] as const).map(
                 (value) => {
@@ -2356,13 +2725,14 @@ function ApplicationHistoryView({
             </div>
           )}
 
-          {(runtimeError || (history?.partialSources?.length ?? 0) > 0) && (
+          {(sourceError || runtimeError || (history?.partialSources?.length ?? 0) > 0) && (
             <div
               className={clsx(
                 "border-b border-theme-border bg-theme-elevated px-4 py-2 text-xs",
                 HEALTH_META.degraded.text,
               )}
             >
+              {sourceError && <div>Deployment-source history could not be loaded.</div>}
               {runtimeError && (
                 <div>
                   {hasRuntimeItems
@@ -2382,7 +2752,7 @@ function ApplicationHistoryView({
           {loading && items.length === 0 && (
             <div className="flex items-center gap-2 px-4 py-8 text-sm text-theme-text-tertiary">
               <RefreshCw className="h-4 w-4 animate-spin" />
-              Loading application history...
+              Loading application timeline...
             </div>
           )}
 
@@ -2396,6 +2766,7 @@ function ApplicationHistoryView({
                   <ApplicationHistoryLine
                     key={item.id}
                     item={item}
+                    gitopsManager={gitopsManager}
                     workloads={workloads}
                     onSelectWorkload={onSelectWorkload}
                     onNavigateToResource={onNavigateToResource}
@@ -2410,7 +2781,7 @@ function ApplicationHistoryView({
             <div className="px-4 py-8">
               <EmptyState
                 variant="inline"
-                headline="No application history in this range."
+                headline="No application activity in this range."
                 body="Overview still shows the current application state."
               />
             </div>
@@ -2452,17 +2823,23 @@ function ApplicationHistoryView({
 
 function ApplicationHistoryLine({
   item,
+  gitopsManager,
   workloads,
   onSelectWorkload,
   onNavigateToResource,
   onOpenSource,
 }: {
   item: ApplicationHistoryItem;
+  gitopsManager?: GitOpsManager;
   workloads: AppWorkload[];
   onSelectWorkload: (workload: AppWorkload) => void;
   onNavigateToResource?: (resource: ResourceRef) => void;
   onOpenSource?: (source: AppSourceRef) => void;
 }) {
+  const revisions = useContext(WorkloadRevisionsContext);
+  if (item.delivery && item.sourceRef) {
+    return <DeliveryRecord record={item.delivery} source={item.sourceRef} onOpenSource={onOpenSource} />;
+  }
   const candidates = item.resource
     ? workloads.filter(candidate =>
         candidate.kind.toLowerCase() === item.resource!.kind.toLowerCase() &&
@@ -2537,11 +2914,22 @@ function ApplicationHistoryLine({
             {item.revision}
           </div>
         )}
+        {item.codeChanges?.map((change) => (
+          <div key={change.id} className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            {item.codeChanges!.length > 1 && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
+            <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+            {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+            {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
+            {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
+            {change.approximateTime && <ApproximateTimeMarker />}
+          </div>
+        ))}
         {item.detail && (
           <div className="mt-1 line-clamp-2 text-sm text-theme-text-tertiary">
             {item.detail}
           </div>
         )}
+        {workload && revisions && <div>{revisions(workload)}</div>}
         {item.resource && (
           <button
             type="button"
@@ -2560,7 +2948,7 @@ function ApplicationHistoryLine({
         )}
       </div>
       <div className="text-right text-xs text-theme-text-tertiary">
-        <div>{applicationHistoryTimeLabel(item.timestamp)}</div>
+        <div>{item.codeChanges?.some((c) => c.approximateTime) ? "after " : ""}{applicationHistoryTimeLabel(item.timestamp)}</div>
         {item.initiatedBy && (
           <div className="mt-1 max-w-40 truncate">{item.initiatedBy}</div>
         )}
@@ -2711,28 +3099,8 @@ function issueTone(severity: AppIssueSeverity): string {
   return CHIP_TONE.blue;
 }
 
-function historyStatusTone(status: string): string {
-  const s = status.toLowerCase();
-  if (s.includes("fail") || s.includes("error")) return CHIP_TONE.rose;
-  if (s.includes("running") || s.includes("pending") || s.includes("progress"))
-    return CHIP_TONE.amber;
-  if (s.includes("succeed") || s.includes("deployed") || s.includes("ready"))
-    return CHIP_TONE.emerald;
-  return CHIP_TONE.muted;
-}
-
 function sourceLinkLabel(source: AppSourceRef): string {
   return `View ${sourceObjectLabel(source)}`;
-}
-
-function sourceObjectLabel(source: AppSourceRef): string {
-  if (source.type === "helm") return "Helm release";
-  if (source.tool === "argocd" || source.kind.toLowerCase() === "application")
-    return "Argo CD application";
-  if (source.kind.toLowerCase() === "helmrelease") return "Flux HelmRelease";
-  if (source.kind.toLowerCase() === "kustomization")
-    return "Flux Kustomization";
-  return "GitOps source";
 }
 
 function sourceInventoryLabel(source: AppSourceRef): string {
@@ -2930,7 +3298,7 @@ function ApplicationScopeSelector({
     return selectedWorkload ? (
       <StaticWorkloadScope workload={selectedWorkload} />
     ) : (
-      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+      <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
         <Boxes
           className="h-4 w-4 shrink-0 text-theme-text-secondary"
           aria-hidden
@@ -2980,7 +3348,7 @@ function ApplicationScopeSelector({
           role="listbox"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 w-[min(32rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-raised shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"
@@ -3018,7 +3386,7 @@ function ApplicationScopeSelector({
               </span>
             </div>
             {workloads.length > 8 && (
-              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-base px-2 py-1 ring-1 ring-inset ring-theme-border">
+              <label className="mt-2 flex items-center gap-2 rounded-md bg-theme-well px-2 py-1 ring-1 ring-inset ring-theme-border">
                 <Search
                   className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary"
                   aria-hidden
@@ -3093,7 +3461,7 @@ function TopologyWorkloadLegend({
     : "";
 
   return (
-    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-surface/95 shadow-theme-md backdrop-blur">
+    <div className="absolute left-4 top-4 z-10 w-[min(18.5rem,calc(100%-2rem))] 2xl:w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-lg border border-theme-border bg-theme-raised/95 shadow-theme-md backdrop-blur">
       <div className="flex items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-3 py-2">
         <span className="text-xs font-semibold text-theme-text-primary">
           Workloads
@@ -3205,7 +3573,7 @@ function DeploymentSourceLogo({ source }: { source: AppSourceRef }) {
 
 function StaticWorkloadScope({ workload }: { workload: AppWorkload }) {
   return (
-    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-base px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
+    <span className="inline-flex max-w-[min(48vw,34rem)] items-center gap-2 rounded-md bg-theme-well px-2.5 py-1.5 text-sm ring-1 ring-inset ring-theme-border">
       <WorkloadKindIcon workload={workload} />
       <span className="min-w-0 truncate font-medium text-theme-text-primary">
         {workload.name}
@@ -3354,8 +3722,10 @@ function useDismissablePopover<T extends HTMLElement>(
 }
 
 function renderRuntime(
+  scopeKey: string,
   workload: SelectedAppWorkload | undefined,
-  renderWorkload: (workload: SelectedAppWorkload) => ReactNode,
+  renderWorkload: ApplicationDetailProps["renderWorkload"],
+  context: AppWorkloadRenderContext,
 ): ReactNode {
   if (!workload) {
     return (
@@ -3366,8 +3736,8 @@ function renderRuntime(
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div key={workloadKey(workload)} className="min-h-0 flex-1">
-        {renderWorkload(workload)}
+      <div key={JSON.stringify([scopeKey, workloadKey(workload)])} className="min-h-0 flex-1">
+        {renderWorkload(workload, context)}
       </div>
     </div>
   );
@@ -3391,24 +3761,55 @@ function restartWarning(
   return worst;
 }
 
-// EnvSwitcher — the Environment fact's interactive form when one app runs in
-// several environments. Up to MAX_INLINE_ENVS: inline pills (the at-a-glance
-// ladder). More: a picker popover with the full ladder-ordered list — same
-// affordance at 5 envs or 100. Always ends with the evidence chip
-// (AppIdentityTooltip) and, when a ranked lower env outruns a ranked higher one,
-// the amber lag chip.
-const MAX_INLINE_ENVS = 4;
+// A switcher pill's tooltip: the instance, its version, and why it belongs to
+// this app when the host says.
+function InstanceTooltip({ instance, code }: { instance: AppIdentityInstance; code?: AppCodeEnv }) {
+  const commit = envCommitLabel(code);
+  const repo = code?.commits.length === 1 ? commitRepoLabel(code.commits[0]) : "";
+  return (
+    <span className="block max-w-xs">
+      <span className="block">
+        {instance.name}
+        {instance.version ? ` · ${instance.version}` : instance.configuredVersion ? ` · ${instance.configuredVersion} (configured)` : ""}
+      </span>
+      {commit && commit !== "—" && (
+        <span className="block">
+          Code <span className="font-mono">{commit}</span>
+          {repo && ` · ${repo}`}
+        </span>
+      )}
+      {instance.evidence && (
+        <span className="mt-0.5 block text-theme-text-tertiary">{instance.evidence}</span>
+      )}
+    </span>
+  );
+}
+
+function InstanceVersion({ instance }: { instance: AppIdentityInstance }) {
+  const version = instance.version || instance.configuredVersion;
+  if (!version) return null;
+  return (
+    <span className="text-[10px] text-theme-text-tertiary">
+      <span className="font-mono">{midTruncate(version, 18)}</span>
+      {!instance.version && " (configured)"}
+    </span>
+  );
+}
 
 function EnvSwitcher({
-  identityKey,
   instances,
+  identityKey,
   activeKey,
   onSwitch,
+  showVersions,
+  code,
 }: {
-  identityKey: string;
   instances: AppIdentityInstance[];
+  identityKey?: string;
   activeKey: string;
   onSwitch?: (appKey: string) => void;
+  showVersions: boolean;
+  code?: AppCodeEnv[];
 }) {
   const [open, setOpen] = useState(false);
   const { shouldRender, isOpen } = useAnimatedUnmount(
@@ -3416,10 +3817,11 @@ function EnvSwitcher({
     overlayExitMs("menu"),
   );
   const rootRef = useDismissablePopover<HTMLDivElement>(open, setOpen);
+  const actualEnvironments = useMemo(() => instances.filter((inst) => !inst.aggregate), [instances]);
 
   const envInstances = useMemo(
-    () => collapseIdentityInstances(instances, activeKey),
-    [instances, activeKey],
+    () => collapseIdentityInstances(actualEnvironments, activeKey),
+    [actualEnvironments, activeKey],
   );
   const lag = appGroupLagMessage(envInstances);
   const active =
@@ -3431,45 +3833,40 @@ function EnvSwitcher({
       counts.set(inst.env, (counts.get(inst.env) ?? 0) + 1);
     return counts;
   }, [instances]);
-  const evidenceChip = (
-    <Tooltip
-      content={
-        <AppIdentityTooltip
-          identityKey={identityKey}
-          members={instances.map((i) => ({
-            name: i.name,
-            env: i.env,
-            confidence: i.confidence,
-            evidence: i.evidence,
-          }))}
-        />
-      }
-      delay={150}
-    >
-      <span className="inline-flex cursor-default items-center rounded-sm bg-theme-hover px-1 py-px ring-1 ring-inset ring-theme-border">
+  const instanceLabel = (inst: AppIdentityInstance) =>
+    (envCounts.get(inst.env) ?? 0) > 1 ? inst.name : inst.detail || inst.name;
+  const lagChip = lag && (
+    <span className={`${CHIP} ${CHIP_TONE.amber}`}>{lag}</span>
+  );
+  const codeByKey = useMemo(() => new Map((code ?? []).map((c) => [c.appKey, c])), [code]);
+  const evidenceChip = actualEnvironments.some((inst) => inst.evidence) && (
+    <Tooltip content={<AppIdentityTooltip identityKey={identityKey} members={actualEnvironments.map(
+      ({ name, env, confidence, evidence = "" }) => ({ name, env, confidence, evidence }),
+    )} />} delay={150}>
+      <span role="img" aria-label="Application grouping evidence" className="inline-flex cursor-default items-center rounded-sm bg-theme-hover px-1 py-px ring-1 ring-inset ring-theme-border">
         <Layers className="h-3 w-3 text-theme-text-tertiary" aria-hidden />
       </span>
     </Tooltip>
   );
-  const lagChip = lag && (
-    <span className={`${CHIP} ${CHIP_TONE.amber}`}>{lag}</span>
-  );
 
-  if (envInstances.length <= MAX_INLINE_ENVS) {
+  const orderedInstances = [...instances.filter((inst) => inst.aggregate), ...instances.filter((inst) => !inst.aggregate)];
+  const envCount = envInstances.length;
+  if (envCount <= 4) {
     return (
       <span className="flex flex-wrap items-center gap-1">
-        {instances.map((inst) => {
+        {orderedInstances.map((inst) => {
           const isActive = inst.appKey === activeKey;
           const duplicateEnv = (envCounts.get(inst.env) ?? 0) > 1;
           return (
             <Tooltip
               key={inst.appKey}
-              content={`${inst.name}${inst.version ? ` · ${inst.version}` : ""}`}
+              content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
               delay={150}
             >
               <button
                 type="button"
                 disabled={isActive}
+                aria-current={isActive ? "true" : undefined}
                 onClick={() => !isActive && onSwitch?.(inst.appKey)}
                 className={clsx(
                   "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs ring-1 ring-inset transition-colors",
@@ -3480,9 +3877,10 @@ function EnvSwitcher({
               >
                 <StatusDot tone={mapHealthToTone(inst.health)} />
                 {inst.env}
-                {duplicateEnv ? (
-                  <span className="max-w-24 truncate text-theme-text-tertiary">
-                    {inst.name}
+                {showVersions && <InstanceVersion instance={inst} />}
+                {inst.detail || duplicateEnv ? (
+                  <span className="max-w-32 truncate text-theme-text-tertiary">
+                    {instanceLabel(inst)}
                   </span>
                 ) : null}
               </button>
@@ -3500,14 +3898,13 @@ function EnvSwitcher({
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-haspopup="listbox"
         aria-expanded={open}
         className="inline-flex items-center gap-1.5 rounded-md bg-theme-surface px-2 py-0.5 text-xs ring-1 ring-inset ring-theme-border hover:bg-theme-hover"
       >
         {active && <StatusDot tone={mapHealthToTone(active.health)} />}
         <span className="font-medium">{active?.env ?? "—"}</span>
         <span className="text-theme-text-tertiary">
-          · {envInstances.length} environments
+          · {envCount} environments
         </span>
         <ChevronDown
           className={clsx(
@@ -3521,10 +3918,11 @@ function EnvSwitcher({
       {lagChip}
       {shouldRender && (
         <div
-          role="listbox"
+          role="group"
+          aria-label="Environments"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-surface p-1 shadow-theme-md",
+            "absolute left-0 top-full z-50 mt-1 max-h-80 w-80 origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-raised p-1 shadow-theme-md",
             TRANSITION_MENU,
             isOpen
               ? "opacity-100 translate-y-0 scale-100"
@@ -3533,38 +3931,38 @@ function EnvSwitcher({
           )}
           style={overlayTransitionStyle(isOpen, "menu")}
         >
-          {instances.map((inst) => {
+          {orderedInstances.map((inst) => {
             const isActive = inst.appKey === activeKey;
             return (
-              <button
+              <Tooltip
                 key={inst.appKey}
-                type="button"
-                role="option"
-                aria-selected={isActive}
-                onClick={() => {
-                  setOpen(false);
-                  if (!isActive) onSwitch?.(inst.appKey);
-                }}
-                className={clsx(
-                  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs",
-                  isActive
-                    ? "selection selection-ring"
-                    : "hover:bg-theme-hover",
-                )}
+                content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
+                delay={150}
+                position="right"
+                wrapperClassName="w-full"
               >
-                <StatusDot tone={mapHealthToTone(inst.health)} />
-                <span className="w-20 shrink-0 font-medium text-theme-text-primary">
-                  {inst.env}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-theme-text-secondary">
-                  {inst.name}
-                </span>
-                {inst.version && (
-                  <span className="font-mono text-[10px] text-theme-text-tertiary">
-                    {midTruncate(inst.version, 18)}
+                <button
+                  type="button"
+                  aria-current={isActive ? "true" : undefined}
+                  onClick={() => {
+                    setOpen(false);
+                    if (!isActive) onSwitch?.(inst.appKey);
+                  }}
+                  className={clsx(
+                    "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs",
+                    isActive
+                      ? "selection selection-ring"
+                      : "hover:bg-theme-hover",
+                  )}
+                >
+                  <StatusDot tone={mapHealthToTone(inst.health)} />
+                  <span className={clsx("truncate font-medium text-theme-text-primary", inst.aggregate ? "min-w-0 flex-1" : "w-24 shrink-0")}>
+                    {inst.env}
                   </span>
-                )}
-              </button>
+                  {!inst.aggregate && <span className="min-w-0 flex-1 truncate text-theme-text-secondary">{instanceLabel(inst)}</span>}
+                  <InstanceVersion instance={inst} />
+                </button>
+              </Tooltip>
             );
           })}
         </div>

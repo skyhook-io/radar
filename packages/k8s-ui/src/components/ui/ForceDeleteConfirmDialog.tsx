@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -48,6 +48,16 @@ interface ForceDeleteConfirmDialogProps {
   cascadePreviewFailed?: boolean
   cascadeDetail?: CascadeDetail
   resourceData?: unknown
+  /** The host's word on this deletion, shown first. */
+  notice?: ReactNode
+  /** Replaces the generic consequence line. */
+  details?: string
+  /** Offer Force delete. Default true. */
+  allowForce?: boolean
+  /** Shown, with the Force delete option disabled, when the caller can't force delete. */
+  forceDisabledReason?: string
+  /** The action's name, for the title and the confirm button (default "Delete"). */
+  actionLabel?: string
 }
 
 export function ForceDeleteConfirmDialog({
@@ -64,8 +74,14 @@ export function ForceDeleteConfirmDialog({
   cascadeDetail,
   cascadePreviewFailed,
   resourceData,
+  notice,
+  details,
+  allowForce = true,
+  forceDisabledReason,
+  actionLabel,
 }: ForceDeleteConfirmDialogProps) {
-  const [forceDelete, setForceDelete] = useState(false)
+  const [forceChecked, setForceDelete] = useState(false)
+  const forceDelete = allowForce && !forceDisabledReason && forceChecked
   const orphaning = cascadeDetail?.propagation === 'Orphan' && !forceDelete
   const isNamespace = resourceKind.toLowerCase() === 'namespace'
   const isCRD = ['customresourcedefinition', 'customresourcedefinitions'].includes(resourceKind.toLowerCase())
@@ -84,17 +100,18 @@ export function ForceDeleteConfirmDialog({
       open={open}
       onClose={handleClose}
       onConfirm={handleConfirm}
-      title="Delete Resource"
+      title={actionLabel ?? 'Delete Resource'}
       message={`Are you sure you want to delete "${resourceName}"?`}
-      details={isNamespace ? `This will permanently delete the namespace "${resourceName}" and all resources in it.` : isCRD ? `This deletes the CRD and ALL its instances across the cluster, including those not shown here.` : namespaceName
+      details={details ?? (isNamespace ? `This will permanently delete the namespace "${resourceName}" and all resources in it.` : isCRD ? `This deletes the CRD and ALL its instances across the cluster, including those not shown here.` : namespaceName
         ? `This will permanently delete the ${resourceKind} "${resourceName}" from the "${namespaceName}" namespace.`
-        : `This will permanently delete the cluster-scoped ${resourceKind} "${resourceName}".`}
-      confirmLabel={forceDelete ? 'Force Delete' : 'Delete'}
+        : `This will permanently delete the cluster-scoped ${resourceKind} "${resourceName}".`)}
+      confirmLabel={forceDelete ? 'Force Delete' : actionLabel ?? 'Delete'}
       variant="danger"
       isLoading={isLoading}
       confirmDisabled={cascadeLoading}
     >
       <div className="flex flex-col gap-3 pb-1">
+        {notice}
         {cascadeLoading && (
           <div className="flex items-center gap-2 text-xs text-theme-text-tertiary">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -149,15 +166,16 @@ export function ForceDeleteConfirmDialog({
         {!cascadeLoading && !cascadePreviewFailed && cascadeDetail?.notEnumerated?.map(item => <p key={item} className="text-xs text-theme-text-secondary">Not enumerated: {item}.</p>)}
         <CrossplaneDeleteNotice resources={[resourceData]} force={forceDelete} />
 
-        <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
+        {allowForce && <label className={`flex items-center gap-2 text-sm text-theme-text-secondary${forceDisabledReason ? ' opacity-60' : ''}`} title={forceDisabledReason}>
           <input
             type="checkbox"
             checked={forceDelete}
+            disabled={!!forceDisabledReason}
             onChange={(e) => setForceDelete(e.target.checked)}
-            className="w-4 h-4 rounded border-theme-border bg-theme-base text-red-600 focus:ring-red-500 focus:ring-offset-0"
+            className="w-4 h-4 rounded border-theme-border bg-theme-field text-red-600 focus:ring-red-500 focus:ring-offset-0"
           />
-          <span>Force delete (strips finalizers and bypasses grace period)</span>
-        </label>
+          <span>Force delete (strips finalizers and bypasses grace period){forceDisabledReason && <> — {forceDisabledReason}</>}</span>
+        </label>}
       </div>
     </ConfirmDialog>
   )

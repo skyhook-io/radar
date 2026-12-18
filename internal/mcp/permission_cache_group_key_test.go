@@ -35,7 +35,7 @@ func TestResolveUserPerms_GroupChangeNotServedStaleCeiling(t *testing.T) {
 		t.Cleanup(func() { getPermCache().Invalidate() })
 
 		// alice/[platform-admins]: cluster-admin ceiling (nil = all namespaces).
-		getPermCache().Set("alice", strong, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+		seedTestPermCache("alice", strong, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 
 		// Sanity: the cached identity resolves to its own (cluster-admin) ceiling.
 		if _, p := resolveUserPerms(userCtx("alice", strong)); p == nil || p.AllowedNamespaces != nil {
@@ -58,7 +58,7 @@ func TestResolveUserPerms_GroupChangeNotServedStaleCeiling(t *testing.T) {
 		t.Cleanup(func() { getPermCache().Invalidate() })
 
 		// bob/[viewers]: namespace-restricted ceiling.
-		getPermCache().Set("bob", weak, &pkgauth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
+		seedTestPermCache("bob", weak, &pkgauth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
 
 		// Sanity: the cached identity resolves to its own restricted ceiling.
 		if _, p := resolveUserPerms(userCtx("bob", weak)); p == nil || !equalSlice(p.AllowedNamespaces, []string{"team-a"}) {

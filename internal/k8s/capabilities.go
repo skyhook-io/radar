@@ -2,11 +2,13 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,8 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"golang.org/x/sync/singleflight"
 )
 
 // ResourcePermissions indicates which resource types the user can list/watch
@@ -110,34 +114,72 @@ func (r *PermissionCheckResult) CredentialRejectedNamespaces(resource string, na
 	return out
 }
 
+type OwnerAccessSetup struct {
+	Mode    string            `json:"mode"`
+	Blocked map[string]string `json:"blocked,omitempty"`
+}
+
 // Capabilities represents the features available based on RBAC permissions
 type Capabilities struct {
-	ConfigManagement       string                   `json:"configManagement"`
-	Exec                   bool                     `json:"exec"`           // Can create pods/exec (terminal feature)
-	LocalTerminal          bool                     `json:"localTerminal"`  // Local terminal available (not in-cluster, not disabled)
-	LocalShell             string                   `json:"localShell"`     // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
-	Logs                   bool                     `json:"logs"`           // Can get pods/log (log viewer)
-	PortForward            bool                     `json:"portForward"`    // Can create pods/portforward
-	Secrets                bool                     `json:"secrets"`        // Can list secrets
-	SecretsUpdate          bool                     `json:"secretsUpdate"`  // Can update secrets (inline editing)
-	HelmWrite              bool                     `json:"helmWrite"`      // Helm write ops (detected via secrets/create as sentinel RBAC check)
-	NodeWrite              bool                     `json:"nodeWrite"`      // Can patch nodes (cordon/uncordon/drain)
-	WorkloadWrites         WorkloadWritePermissions `json:"workloadWrites"` // Can patch workload kinds (restart/scale controls)
-	MCPReadOnly            bool                     `json:"mcpReadOnly"`
-	MCPExecTools           bool                     `json:"mcpExecTools"`
-	MCPHelmTools           bool                     `json:"mcpHelmTools"` // Native Helm MCP tool registered; target Kubernetes permissions still required
-	MCPHTTPTools           bool                     `json:"mcpHttpTools"`
-	MCPApplicationEvidence bool                     `json:"mcpApplicationEvidence"`
-	MCPEnabled             bool                     `json:"mcpEnabled"`              // MCP server is running
-	Deployment             DeploymentInfo           `json:"deployment"`              // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
-	Features               FeatureCapabilities      `json:"features"`                // Versioned server features that newer embedded frontends must negotiate
-	AuthEnabled            bool                     `json:"authEnabled,omitempty"`   // Auth is enabled on the server
-	Username               string                   `json:"username,omitempty"`      // Authenticated username (when auth enabled)
-	Resources              *ResourcePermissions     `json:"resources,omitempty"`     // Per-resource-type permissions
-	Visibility             *VisibilitySummary       `json:"visibility,omitempty"`    // Present when resource visibility is limited enough to make diagnostics incomplete
-	Karpenter              IntegrationCapability    `json:"karpenter"`               // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
-	PolicyReports          *PolicyReportStatus      `json:"policyReports,omitempty"` // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
-	CloudConnect           *CloudConnectCapability  `json:"cloudConnect,omitempty"`
+	OwnerAccess            *[]string                             `json:"ownerAccess,omitempty"`
+	OwnerAccessSetup       *OwnerAccessSetup                     `json:"ownerAccessSetup,omitempty"`
+	ConfigManagement       string                                `json:"configManagement"`
+	Exec                   bool                                  `json:"exec"` // Can create pods/exec (terminal feature)
+	PodExecUID             bool                                  `json:"podExecUID,omitempty"`
+	PodDebugImage          string                                `json:"podDebugImage,omitempty"`
+	PodDebug               bool                                  `json:"podDebug,omitempty"` // Scoped to the requested namespace.
+	LocalTerminal          bool                                  `json:"localTerminal"`      // Local terminal available (not in-cluster, not disabled)
+	LocalShell             string                                `json:"localShell"`         // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
+	Logs                   bool                                  `json:"logs"`               // Can get pods/log (log viewer)
+	PortForward            bool                                  `json:"portForward"`        // Can create pods/portforward
+	Secrets                bool                                  `json:"secrets"`            // Can list secrets
+	SecretsUpdate          bool                                  `json:"secretsUpdate"`      // Can update secrets (inline editing)
+	SecretCollection       SecretCollection                      `json:"secretCollection"`   // Whether Radar collects Secrets (--secret-access)
+	HelmWrite              bool                                  `json:"helmWrite"`          // Helm write ops (detected via secrets/create as sentinel RBAC check)
+	NodeWrite              bool                                  `json:"nodeWrite"`          // Can patch nodes (cordon/uncordon/drain)
+	WorkloadWrites         WorkloadWritePermissions              `json:"workloadWrites"`     // Permissions for workload actions
+	MCPReadOnly            bool                                  `json:"mcpReadOnly"`
+	MCPExecTools           bool                                  `json:"mcpExecTools"`
+	MCPHelmTools           bool                                  `json:"mcpHelmTools"` // Native Helm MCP tool registered; target Kubernetes permissions still required
+	MCPHTTPTools           bool                                  `json:"mcpHttpTools"`
+	MCPApplicationEvidence bool                                  `json:"mcpApplicationEvidence"`
+	MCPEnabled             bool                                  `json:"mcpEnabled"`                // MCP server is running
+	Deployment             DeploymentInfo                        `json:"deployment"`                // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
+	Features               FeatureCapabilities                   `json:"features"`                  // Versioned server features that newer embedded frontends must negotiate
+	ReviewedActions        *pkgactions.ReviewedActionsCapability `json:"reviewedActions,omitempty"` // Review-capable D4 action IDs and contract version
+	AuthEnabled            bool                                  `json:"authEnabled,omitempty"`     // Auth is enabled on the server
+	Username               string                                `json:"username,omitempty"`        // Authenticated username (when auth enabled)
+	Resources              *ResourcePermissions                  `json:"resources,omitempty"`       // Per-resource-type permissions
+	Visibility             *VisibilitySummary                    `json:"visibility,omitempty"`      // Present when resource visibility is limited enough to make diagnostics incomplete
+	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
+	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
+	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// Impersonation reports how Radar impersonates users; omitted when it
+	// doesn't impersonate (sign-in off, or user-token mode).
+	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
+	// NodeDebug is whether the node terminal can run: Radar creates its debug
+	// pod in default and execs into it. Constrained impersonation only; absent
+	// otherwise, where the node terminal follows exec.
+	NodeDebug *bool `json:"nodeDebug,omitempty"`
+	// Reasons says why each false capability above is false, keyed by its
+	// JSON name ("exec", "workloadWrites.deployments"). Constrained
+	// impersonation only; a false capability with no entry is the user's own
+	// permission, as before.
+	Reasons map[string]AccessReason `json:"reasons,omitempty"`
+	// Needs names, for each capability the ceiling refused, what the operator
+	// would grant to allow it ("operate in shop"), keyed like Reasons.
+	Needs map[string]CeilingNeed `json:"needs,omitempty"`
+	// GPUAdvisory: always true on current Radar; kept for older Hub clients
+	// that check this flag alongside features.gpuAdvisory.
+	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
+
+	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
+	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
+
+	// ChecksIncomplete: an access check errored, so a false above may be a
+	// failed check rather than a denial. The server re-checks after a short
+	// TTL; the UI should refetch soon.
+	ChecksIncomplete bool `json:"checksIncomplete,omitempty"`
 
 	// HelmWriteUnavailable records a failed or unavailable Helm-write lookup from CheckCapabilities.
 	// It is internal preflight state, not a wire capability.
@@ -164,6 +206,9 @@ type CloudConnectCapability struct {
 	// absence as "render the compiled-in copy", so disabling the fetch is a
 	// server-side decision rather than client policy.
 	APIURL string `json:"apiUrl,omitempty"`
+	// HintsOff hides the in-app Radar Cloud hints (RADAR_CLOUD_HINTS=off)
+	// while the Radar Cloud button stays.
+	HintsOff bool `json:"hintsOff,omitempty"`
 }
 
 // FeatureCapabilities advertises endpoints by meaning rather than by version,
@@ -178,27 +223,78 @@ type FeatureCapabilities struct {
 	HelmSourceIdentity bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
-	HelmInventory         bool `json:"helmInventory"`
-	ResourceReadCoverage  bool `json:"resourceReadCoverage"`
-	SearchCoverage        bool `json:"searchCoverage"`
-	ApplicationEvidence   bool `json:"applicationEvidence"`
-	SearchEventContent    bool `json:"searchEventContent"`
-	YAMLReview            bool `json:"yamlReview"`
-	YAMLSchemas           bool `json:"yamlSchemas"`
-	WorkloadImages        bool `json:"workloadImages"`
-	DeploymentPause       bool `json:"deploymentPause"`
-	ResourceIssues        bool `json:"resourceIssues"`        // GET /api/issues/resource/{kind}/{namespace}/{name}
-	ResourceIssueCoverage bool `json:"resourceIssueCoverage"` // Resource issues with ?coverage=1
-	PodEnvironment        bool `json:"podEnvironment"`        // GET /api/pods/{namespace}/{name}/environment
-	PolicyResource        bool `json:"policyResource"`        // GET /api/policy/resource/{kind}/{namespace}/{name}
-	WorkloadHistory       bool `json:"workloadHistory"`       // GET /api/workloads/{kind}/{namespace}/{name}/history
+	HelmInventory bool `json:"helmInventory"`
+	// With Secret collection off (secretCollection disabled-by-policy), a
+	// signed-in person's Secrets list and Secret page are read live as them.
+	SecretLiveRead       bool `json:"secretLiveRead"`
+	SecretReveal         bool `json:"secretReveal"`
+	DatadogRightsizing   bool `json:"datadogRightsizing"`
+	DatadogAgentPresence bool `json:"datadogAgentPresence"`
+	ResourceReadCoverage bool `json:"resourceReadCoverage"`
+	SearchCoverage       bool `json:"searchCoverage"`
+	ApplicationEvidence  bool `json:"applicationEvidence"`
+	SearchEventContent   bool `json:"searchEventContent"`
+	YAMLReview           bool `json:"yamlReview"`
+	YAMLSchemas          bool `json:"yamlSchemas"`
+	WorkloadImages       bool `json:"workloadImages"`
+	DeploymentPause      bool `json:"deploymentPause"`
+	// GET /api/prometheus/substrate/workerpools/{namespace}/{name} and /api/prometheus/substrate/nodes/{name}.
+	SubstrateHealthMetrics bool `json:"substrateHealthMetrics"`
+	ResourceIssues         bool `json:"resourceIssues"`        // GET /api/issues/resource/{kind}/{namespace}/{name}
+	ResourceIssueCoverage  bool `json:"resourceIssueCoverage"` // Resource issues with ?coverage=1
+	ResourceActiveChaos    bool `json:"resourceActiveChaos"`   // GET /api/issues/resource/{kind}/{namespace}/{name}/chaos
+	// Resource issues with ?correlate=<issueID>: that issue's correlated
+	// changes over a window anchored on when it was first seen; and
+	// GET /api/issues/recent-changes, the one change each listed issue row
+	// names.
+	IssueCorrelation bool `json:"issueCorrelation"`
+	PodDebugAccess   bool `json:"podDebugAccess"`
+	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
+	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
+	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
+	WorkloadSource   bool `json:"workloadSource"`  // GET /api/workloads/{kind}/{ns}/{name}/source
+	// Substrate workspace routes, including /api/substrate/workerpools/{namespace}/{name}.
+	SubstrateWorkspace bool `json:"substrateWorkspace"`
+	RunningCodeHistory bool `json:"runningCodeHistory"`
+	// kagent Agent attribution on Substrate's actors, templates and workers,
+	// the agent and kagent filters of GET /api/substrate/actors, and GET
+	// /api/substrate/kagent/agents/{namespace}/{name}/sessions. An older
+	// Radar ignores the filters and lists every actor.
+	KagentAttribution bool `json:"kagentAttribution"`
+	// GET /api/kagent/workspace, GET /api/substrate/kagent/summary and kagent=sessions on the actors list.
+	KagentWorkspace bool `json:"kagentWorkspace"`
 	// The workspace and its read/action surfaces, excluding protection setup.
-	CNPGWorkspace         bool `json:"cnpgWorkspace"`
-	CNPGProtectionSetup   bool `json:"cnpgProtectionSetup"`
-	ServiceEndpointSlices bool `json:"serviceEndpointSlices"` // GET /api/services/{namespace}/{name}/endpointslices
-	TrafficRecords        bool `json:"trafficRecords"`        // GET /api/traffic/flows/records
-	GitOpsWriteEvidence   bool `json:"gitopsWriteEvidence"`   // POST /api/gitops/write-evidence
-	AgentSigninCheck      bool `json:"agentSigninCheck"`      // GET /api/agents/signin
+	CNPGWorkspace       bool `json:"cnpgWorkspace"`
+	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`
+	CNPGPostureChecks   bool `json:"cnpgPostureChecks"` // Cluster posture Checks in the workspace's audit findings
+	// GET /api/agentsandbox/workspace
+	AgentSandboxWorkspace bool `json:"agentSandboxWorkspace"`
+	// GET /api/velero/workspace and GET /api/velero/schedules/{namespace}/{name}/activity
+	VeleroWorkspace     bool `json:"veleroWorkspace"`
+	VeleroBackupNow     bool `json:"veleroBackupNow"`     // POST /api/velero/schedules/{namespace}/{name}/backup
+	VeleroSchedulePause bool `json:"veleroSchedulePause"` // POST /api/velero/schedules/{namespace}/{name}/{pause|resume}
+	VeleroRunVolumes    bool `json:"veleroRunVolumes"`    // Run volume record and current operations
+	VeleroRunArtifacts  bool `json:"veleroRunArtifacts"`  // POST /api/velero/{backups|restores}/{namespace}/{name}/{contents|log}
+	VeleroRuns          bool `json:"veleroRuns"`          // GET /api/velero/runs/{backups|restores}
+	// POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion
+	VeleroDeleteBackup bool `json:"veleroDeleteBackup"`
+	// DELETE /api/resources/... honours ?uid=&resourceVersion= preconditions
+	ResourceDeletePreconditions bool `json:"resourceDeletePreconditions"`
+	// POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion};
+	// an older Radar ignores the body and restarts unconditionally.
+	WorkloadRestartPreconditions bool `json:"workloadRestartPreconditions"`
+	// POST /api/rollouts/{ns}/{name}/promote accepts {gate} and refuses with
+	// 409 pause_changed once the Rollout waits elsewhere; topology's awaiting
+	// carries the gate. An older Radar ignores the body.
+	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
+	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
+	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
+	GitOpsWriteEvidence      bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
+	OwnerAccessGrantReview   bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
+	CloudClusterAccess       bool `json:"cloudClusterAccess"`       // GET /api/cloud/cluster-access
+	GitOpsActionCapabilities bool `json:"gitopsActionCapabilities"` // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
+	AgentSigninCheck         bool `json:"agentSigninCheck"`         // GET /api/agents/signin
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
 	// the history entry (id 0 included), and .../resume also clears
 	// spec.syncPolicy.automated.enabled: false. An older Radar writes an
@@ -221,32 +317,114 @@ type FeatureCapabilities struct {
 	// GET /api/workloads/rayclusters/{namespace}/{name}/pods?ownerUID=. Radars
 	// from v1.15.0 serve the route without advertising this flag.
 	RayClusterPods bool `json:"rayClusterPods"`
+	ReplicaSetLogs bool `json:"replicaSetLogs"`
 	// Workload Pod info marks native sidecars (containerStatuses[].sidecar);
 	// without this, an absent mark doesn't mean "not a sidecar".
 	PodSidecarMarks bool `json:"podSidecarMarks"`
 	// GET /api/kueue/clusterqueues/{name}/workloads and
 	// /api/kueue/localqueues/{namespace}/{name}/workloads
 	KueueQueueWorkloads bool `json:"kueueQueueWorkloads"`
-	PodFileUpload       bool `json:"podFileUpload"` // POST /api/pods/{namespace}/{name}/files/upload
-	PodFileEdit         bool `json:"podFileEdit"`   // PUT /api/pods/{namespace}/{name}/files/content
+	// GET /api/capacity carries kueueAdmission when Kueue is detected.
+	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
+	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
+	PodFileEdit             bool `json:"podFileEdit"`             // PUT /api/pods/{namespace}/{name}/files/content
+	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
+	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
+	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
+	RuntimeAdvisoryProgress bool `json:"runtimeAdvisoryProgress"` // GET /api/vulnerabilities/java4shell/stream
+	VulnerabilityIntel      bool `json:"vulnerabilityIntel"`      // /api/vulnerabilities carries KEV and EPSS when Radar Cloud provides them, and answers kev=1
+	// GET /api/sealedsecrets/controller
+	SealedSecretsController bool `json:"sealedSecretsController"`
+	// GET /api/traefik/routes
+	TraefikRoutes bool `json:"traefikRoutes"`
+	// POST /api/cronjobs/{namespace}/{name}/trigger accepts {"jobName": ...};
+	// an older Radar ignores the body and names the Job itself.
+	CronJobTriggerJobName bool `json:"cronJobTriggerJobName"`
+	// GET /api/sealedsecrets/cert
+	SealedSecretsCert bool `json:"sealedSecretsCert"`
+	// POST /api/workflows/{namespace}/{name}/stop
+	WorkflowStop bool `json:"workflowStop"`
+	// POST /api/workflowtemplates/{namespace}/{name}/submit
+	WorkflowTemplateSubmit bool `json:"workflowTemplateSubmit"`
+
+	// GET /api/metrics/openobserve/collector.
+	OpenObserveCollectorPresence bool `json:"openobserveCollectorPresence"`
+	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
+	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
+	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
+	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
+	GPUTelemetry bool `json:"gpuTelemetry"`
+	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
+	GPUWorkspace bool `json:"gpuWorkspace"`
+	// GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}/advisory and
+	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
+	// Capabilities.GPUAdvisory is on.
+	GPUAdvisory bool `json:"gpuAdvisory"`
+	// GET /api/gpus/advisories, served only while Capabilities.GPUAdvisory is on.
+	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+
+	// Capabilities' impersonation and reasons, error_code radar_ceiling,
+	// impersonation_identity_unsupported and impersonation_unavailable, and
+	// reasonCode on the dedicated permission checks.
+	ConstrainedImpersonation bool `json:"constrainedImpersonation"`
+	// GET /api/resources/{kind}/{namespace}/{name}/delete-access
+	ResourceDeleteAccess bool `json:"resourceDeleteAccess"`
 }
 
-// WorkloadWritePermissions indicates which workload resources the user can patch.
+// WorkloadWritePermissions records the permissions used by workload actions.
 type WorkloadWritePermissions struct {
 	Deployments  bool `json:"deployments"`
 	DaemonSets   bool `json:"daemonSets"`
 	StatefulSets bool `json:"statefulSets"`
 	Rollouts     bool `json:"rollouts"`
+	Workflows    bool `json:"workflows"` // Argo Workflows: Stop and Terminate patch spec.shutdown
+	// Argo Workflows: create, to submit a WorkflowTemplate.
+	CreateWorkflows bool `json:"createWorkflows"`
+	CronJobs        bool `json:"cronJobs"`   // Suspend and Resume patch spec.suspend
+	CreateJobs      bool `json:"createJobs"` // Trigger creates a Job from the CronJob's template
 }
 
 type WorkloadWriteCapabilityErrors struct {
-	Deployments  bool
-	DaemonSets   bool
-	StatefulSets bool
-	Rollouts     bool
+	Deployments     bool
+	DaemonSets      bool
+	StatefulSets    bool
+	Rollouts        bool
+	Workflows       bool
+	CreateWorkflows bool
+	CronJobs        bool
+	CreateJobs      bool
+}
+
+// workloadWriteChecks lists the workload write permissions in the order their
+// checks are started. Each is checked globally and per namespace, as Radar and as the
+// caller, and merged per namespace by MergeWorkloadWrites.
+var workloadWriteChecks = []struct {
+	key, group, resource, verb string
+	permission                 func(*WorkloadWritePermissions) *bool
+	apiError                   func(*WorkloadWriteCapabilityErrors) *bool
+}{
+	{"workloadWrites.deployments", "apps", "deployments", "patch", func(p *WorkloadWritePermissions) *bool { return &p.Deployments }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Deployments }},
+	{"workloadWrites.daemonSets", "apps", "daemonsets", "patch", func(p *WorkloadWritePermissions) *bool { return &p.DaemonSets }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.DaemonSets }},
+	{"workloadWrites.statefulSets", "apps", "statefulsets", "patch", func(p *WorkloadWritePermissions) *bool { return &p.StatefulSets }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.StatefulSets }},
+	{"workloadWrites.rollouts", "argoproj.io", "rollouts", "patch", func(p *WorkloadWritePermissions) *bool { return &p.Rollouts }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Rollouts }},
+	{"workloadWrites.workflows", "argoproj.io", "workflows", "patch", func(p *WorkloadWritePermissions) *bool { return &p.Workflows }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Workflows }},
+	{"workloadWrites.createWorkflows", "argoproj.io", "workflows", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateWorkflows }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateWorkflows }},
+	{"workloadWrites.cronJobs", "batch", "cronjobs", "patch", func(p *WorkloadWritePermissions) *bool { return &p.CronJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CronJobs }},
+	{"workloadWrites.createJobs", "batch", "jobs", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateJobs }},
+}
+
+// MergeWorkloadWrites folds one namespace's workload write answers into the
+// global ones, field by field, in table order.
+func MergeWorkloadWrites(global *WorkloadWritePermissions, namespaced WorkloadWritePermissions, errs WorkloadWriteCapabilityErrors, merge func(global, namespaced, errored bool) bool) {
+	for _, c := range workloadWriteChecks {
+		*c.permission(global) = merge(*c.permission(global), *c.permission(&namespaced), *c.apiError(&errs))
+	}
 }
 
 type NamespaceCapabilityErrors struct {
+	PodDebug       bool
 	Exec           bool
 	Logs           bool
 	PortForward    bool
@@ -256,12 +434,17 @@ type NamespaceCapabilityErrors struct {
 
 // NamespaceCapabilities holds the effective capabilities for a specific namespace.
 type NamespaceCapabilities struct {
+	PodDebug       bool                      `json:"podDebug"`
 	Exec           bool                      `json:"exec"`
 	Logs           bool                      `json:"logs"`
 	PortForward    bool                      `json:"portForward"`
 	HelmWrite      bool                      `json:"helmWrite"` // Helm writes a release as a Secret in its namespace
 	WorkloadWrites WorkloadWritePermissions  `json:"workloadWrites"`
 	Errors         NamespaceCapabilityErrors `json:"-"`
+	// Reasons and Needs are Capabilities.Reasons and Needs for the
+	// namespace's checks.
+	Reasons map[string]AccessReason `json:"-"`
+	Needs   map[string]CeilingNeed  `json:"-"`
 }
 
 // DeploymentInfo describes how / where this Radar binary is running.
@@ -302,19 +485,75 @@ type DeploymentInfo struct {
 	Mode DeploymentMode `json:"mode"`
 }
 
-var (
-	cachedCapabilities   *Capabilities
-	capabilitiesMu       sync.RWMutex
-	capabilitiesExpiry   time.Time
-	capabilitiesTTL      = 60 * time.Second
-	capabilitiesErrorTTL = 5 * time.Second // Short TTL when API errors caused fail-closed results
+type permissionState struct {
+	readCaches          sync.Map // host permission cache -> cache for reads bound to this connection
+	resourcePermsMu     sync.RWMutex
+	cachedPermResult    *PermissionCheckResult
+	resourcePermsExpiry time.Time
 
-	// Per-namespace capability cache for lazy RBAC re-checks.
-	// When global checks (cluster-wide + effective-namespace) deny
-	// exec/logs/portForward, callers can re-check for a specific namespace.
-	nsCapCache map[string]*nsCapEntry
+	capabilitiesMu     sync.RWMutex
+	cachedCapabilities *Capabilities
+	capabilitiesExpiry time.Time
+
+	// Namespace re-checks can grant exec/logs/portForward where both the
+	// cluster-wide and the effective-namespace checks denied them.
 	nsCapMu    sync.RWMutex
+	nsCapCache map[string]*nsCapEntry
 
+	// SAR verdicts, including Helm writes, depend on both username and groups.
+	userCapabilitiesCache          sync.Map // map[string]*userCapEntry
+	userNamespaceCapabilitiesCache sync.Map // map[string]*userNSCapEntry
+	// Each identity's check costs up to two SubjectAccessReviews per capability.
+	userCapabilitiesFlight singleflight.Group
+}
+
+func (c *Connection) permissions() *permissionState {
+	if c == nil {
+		return &permissionState{}
+	}
+	if s := c.perms.Load(); s != nil {
+		return s
+	}
+	c.perms.CompareAndSwap(nil, &permissionState{})
+	return c.perms.Load()
+}
+
+// PermissionCacheFor returns the permission cache for ctx's bound connection.
+// Each connection has a separate cache per host cache. Without a bound
+// connection or when host is nil, it returns host.
+func PermissionCacheFor(ctx context.Context, host *pkgauth.PermissionCache) *pkgauth.PermissionCache {
+	conn := ConnectionFrom(ctx)
+	if conn == nil || host == nil {
+		return host
+	}
+	caches := &conn.permissions().readCaches
+	if found, ok := caches.Load(host); ok {
+		return found.(*pkgauth.PermissionCache)
+	}
+	// Keyed like the host's, so discovery and reviews on this connection's
+	// cache are accepted for it.
+	generation := strconv.FormatUint(conn.ClientGeneration(), 10)
+	found, _ := caches.LoadOrStore(host, pkgauth.NewPermissionCache().WithConnectionKey(func() string { return generation }))
+	return found.(*pkgauth.PermissionCache)
+}
+
+// ResetPermissions retires in-flight checks along with their cache. Each
+// check keeps the state it took before reading its scope.
+func (c *Connection) ResetPermissions() {
+	if c != nil {
+		c.perms.Store(&permissionState{})
+	}
+}
+
+const (
+	capabilitiesTTL       = 60 * time.Second
+	capabilitiesErrorTTL  = 5 * time.Second // Retry fail-closed API errors sooner.
+	userCapabilitiesTTL   = 60 * time.Second
+	resourcePermsTTL      = 60 * time.Second
+	resourcePermsErrorTTL = 5 * time.Second
+)
+
+var (
 	// ForceDisableHelmWrite disables the Helm write preflight and manage_helm registration.
 	// Signed-in global repository/OCI management and Cloud install/upgrade are unaffected.
 	ForceDisableHelmWrite bool
@@ -323,7 +562,20 @@ var (
 	ForceDisableExec bool
 	// ForceDisableLocalTerminal turns the local terminal off (--disable-local-terminal)
 	ForceDisableLocalTerminal bool
+	// ForceDisableSelfUpgrade turns off upgrading Radar from Radar Cloud
+	// (--disable-self-upgrade): the capability is advertised as unavailable and
+	// the self-upgrade endpoint refuses, whatever Radar's RBAC allows.
+	ForceDisableSelfUpgrade bool
 )
+
+// HelmWriteAvailable reports whether Helm writes can run at all, before any
+// RBAC check. authEnabled says whether callers are signed-in people, whose
+// writes run as them; without it Radar's own identity does the writes, and
+// those can't run with Secret collection off because Helm stores each
+// release as a Secret.
+func HelmWriteAvailable(authEnabled bool) bool {
+	return !ForceDisableHelmWrite && (authEnabled || !ForceDisableSecretCollection)
+}
 
 type nsCapEntry struct {
 	caps   NamespaceCapabilities
@@ -334,30 +586,34 @@ type nsCapEntry struct {
 // Results are cached for 60 seconds normally, or 5 seconds when API errors
 // caused fail-closed results (to allow rapid retry without long UI disruption).
 func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
-	capabilitiesMu.RLock()
-	if cachedCapabilities != nil && time.Now().Before(capabilitiesExpiry) {
-		caps := *cachedCapabilities
-		capabilitiesMu.RUnlock()
+	conn := BoundOrCurrent(ctx)
+	state := conn.permissions()
+	state.capabilitiesMu.RLock()
+	if state.cachedCapabilities != nil && time.Now().Before(state.capabilitiesExpiry) {
+		caps := *state.cachedCapabilities
+		state.capabilitiesMu.RUnlock()
 		return &caps, nil
 	}
-	capabilitiesMu.RUnlock()
+	state.capabilitiesMu.RUnlock()
 
 	// Compute capabilities WITHOUT holding the write lock.
 	// Multiple concurrent callers may race, but redundant checks are harmless.
-	// Critical: holding the lock during network calls blocks
-	// InvalidateCapabilitiesCache() during context switch.
 
-	if GetClient() == nil {
+	if conn.Client() == nil {
 		// Return all false if client not initialized (fail closed)
 		log.Printf("Warning: K8s client not initialized, returning restricted capabilities")
-		return &Capabilities{HelmWriteUnavailable: true}, nil
+		caps := &Capabilities{HelmWriteUnavailable: true}
+		applySecretCollection(caps)
+		return caps, nil
 	}
 
 	// Don't start RBAC checks when disconnected — the exec credential plugin
 	// serializes all API calls per-process, so browser-polled capability checks
 	// would block retry/context-switch connectivity tests.
 	if GetConnectionStatus().State == StateDisconnected {
-		return &Capabilities{HelmWriteUnavailable: true}, nil
+		caps := &Capabilities{HelmWriteUnavailable: true}
+		applySecretCollection(caps)
+		return caps, nil
 	}
 
 	// Use the operation context so RBAC checks are canceled on context switch.
@@ -372,7 +628,11 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	// Check each capability in parallel.
 	// Try cluster-wide first, then namespace-scoped as fallback for namespace-scoped users.
 	// Track API errors to avoid caching transient failures for the full TTL.
-	fallbackNs := capabilityProbeNamespace()
+	server := RunsAsServer()
+	localTerminal := !server && !ForceDisableLocalTerminal
+	// Radar's own identity does the Helm writes these capabilities describe.
+	disableHelmWrite, disableExec := !HelmWriteAvailable(false), ForceDisableExec
+	fallbackNs := conn.capabilityProbeNamespace()
 	var hadErrors atomic.Bool
 
 	type capCheck struct {
@@ -392,10 +652,9 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 		{resource: "secrets", verb: "update", result: &caps.SecretsUpdate, namespaceFallback: true},
 		{resource: "secrets", verb: "create", result: &caps.HelmWrite, namespaceFallback: true},
 		{resource: "nodes", verb: "patch", result: &caps.NodeWrite, namespaceFallback: true},
-		{group: "apps", resource: "deployments", verb: "patch", result: &caps.WorkloadWrites.Deployments},
-		{group: "apps", resource: "daemonsets", verb: "patch", result: &caps.WorkloadWrites.DaemonSets},
-		{group: "apps", resource: "statefulsets", verb: "patch", result: &caps.WorkloadWrites.StatefulSets},
-		{group: "argoproj.io", resource: "rollouts", verb: "patch", result: &caps.WorkloadWrites.Rollouts},
+	}
+	for _, w := range workloadWriteChecks {
+		checks = append(checks, capCheck{group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&caps.WorkloadWrites)})
 	}
 
 	var wg sync.WaitGroup
@@ -404,13 +663,13 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	for _, check := range checks {
 		go func(c capCheck) {
 			defer wg.Done()
-			allowed, apiErr := canI(checkCtx, "", c.group, c.resource, c.verb)
+			allowed, apiErr := conn.canI(checkCtx, "", c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 				return
 			}
 			if fallbackNs != "" && c.namespaceFallback {
-				allowed, nsApiErr := canI(checkCtx, fallbackNs, c.group, c.resource, c.verb)
+				allowed, nsApiErr := conn.canI(checkCtx, fallbackNs, c.group, c.resource, c.verb)
 				if allowed {
 					*c.result = true
 					return
@@ -430,72 +689,92 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	logTiming("   [caps] CheckCapabilities RBAC checks done (%v)", time.Since(capStart))
 
 	// Local terminal is not RBAC-gated — it depends on runtime mode only
-	caps.LocalTerminal = !IsInCluster() && !ForceDisableLocalTerminal
+	caps.LocalTerminal = localTerminal
 
 	// Port-forward binds a local TCP listener on the radar host; like the local
-	// terminal it's meaningless in-cluster (the listener would be on the radar
+	// terminal it's meaningless in a pod (the listener would be on the radar
 	// pod, not the user's machine), so force it off regardless of RBAC. The HTTP
 	// capabilities handler re-applies this after its namespace merge.
-	if IsInCluster() {
+	if server {
 		caps.PortForward = false
 	}
 
-	if ForceDisableHelmWrite {
+	if disableHelmWrite {
 		caps.HelmWrite = false
 	}
-	if ForceDisableExec {
+	if disableExec {
 		caps.Exec = false
 	}
+	applySecretCollection(caps)
 
 	// Cache the result. Use a short TTL if API errors caused fail-closed results,
 	// so transient K8s API failures don't hide UI controls for a full minute.
 	ttl := capabilitiesTTL
-	if hadErrors.Load() {
+	caps.ChecksIncomplete = hadErrors.Load()
+	if caps.ChecksIncomplete {
 		ttl = capabilitiesErrorTTL
 		log.Printf("Warning: capability checks had API errors, using short cache TTL (%v)", ttl)
 	}
-	capabilitiesMu.Lock()
-	cachedCapabilities = caps
-	capabilitiesExpiry = time.Now().Add(ttl)
-	capabilitiesMu.Unlock()
+	state.capabilitiesMu.Lock()
+	state.cachedCapabilities = caps
+	state.capabilitiesExpiry = time.Now().Add(ttl)
+	state.capabilitiesMu.Unlock()
 
 	return caps, nil
 }
 
+// applySecretCollection records the Secret collection setting. With
+// collection off, Radar's own identity gets no Secret capabilities, whatever
+// its RBAC allows.
+func applySecretCollection(caps *Capabilities) {
+	caps.SecretCollection = CurrentSecretCollection()
+	if ForceDisableSecretCollection {
+		caps.Secrets = false
+		caps.SecretsUpdate = false
+	}
+}
+
+// applyPersonSecretCollection is applySecretCollection for a person's own
+// capabilities. With collection off, a signed-in person reads and saves
+// Secrets live as themselves, so their own RBAC decides.
+func applyPersonSecretCollection(caps *Capabilities, username string) {
+	list, update := caps.Secrets, caps.SecretsUpdate
+	applySecretCollection(caps)
+	if LiveSecretReadAvailable(&pkgauth.User{Username: username}) {
+		caps.Secrets, caps.SecretsUpdate = list, update
+	}
+}
+
 // canI checks if the current user/service account can perform an action.
-// Returns (allowed, apiErr) — wraps k8score.CanI with the singleton client.
-func canI(ctx context.Context, namespace, group, resource, verb string) (allowed bool, apiErr bool) {
+// Returns (allowed, apiErr) — wraps k8score.CanI with the probe's client.
+func (conn *Connection) canI(ctx context.Context, namespace, group, resource, verb string) (allowed bool, apiErr bool) {
 	if ctx.Err() != nil {
 		logTiming("   [caps] canI(%s %s) skipped: context canceled", verb, resource)
 		return false, true
 	}
-	return k8score.CanI(ctx, GetClient(), namespace, group, resource, verb)
+	return k8score.CanI(ctx, conn.Client(), namespace, group, resource, verb)
 }
 
 // GetCachedCapabilities returns the cached capabilities without triggering
 // RBAC checks. Returns nil if no cached result is available.
 func GetCachedCapabilities() *Capabilities {
-	capabilitiesMu.RLock()
-	defer capabilitiesMu.RUnlock()
-	if cachedCapabilities == nil {
-		return nil
-	}
-	caps := *cachedCapabilities
-	return &caps
+	return Current().CachedCapabilities()
 }
 
-// InvalidateCapabilitiesCache forces the next CheckCapabilities call to refresh
-func InvalidateCapabilitiesCache() {
-	capabilitiesMu.Lock()
-	cachedCapabilities = nil
-	capabilitiesMu.Unlock()
-
-	// Also clear namespace-scoped cache
-	nsCapMu.Lock()
-	nsCapCache = nil
-	nsCapMu.Unlock()
-
-	InvalidateUserCapabilitiesCache()
+// CachedCapabilities returns c's cached capabilities without triggering RBAC
+// checks, or nil if none are cached.
+func (c *Connection) CachedCapabilities() *Capabilities {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
+	state := c.permissions()
+	state.capabilitiesMu.RLock()
+	defer state.capabilitiesMu.RUnlock()
+	if state.cachedCapabilities == nil {
+		return nil
+	}
+	caps := *state.cachedCapabilities
+	return &caps
 }
 
 // CheckNamespaceCapabilities performs namespace-scoped RBAC checks for
@@ -505,18 +784,20 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 		return nil, nil
 	}
 
+	conn := BoundOrCurrent(ctx)
+	state := conn.permissions()
 	// Check namespace cache
-	nsCapMu.RLock()
-	if nsCapCache != nil {
-		if entry, ok := nsCapCache[namespace]; ok && time.Now().Before(entry.expiry) {
+	state.nsCapMu.RLock()
+	if state.nsCapCache != nil {
+		if entry, ok := state.nsCapCache[namespace]; ok && time.Now().Before(entry.expiry) {
 			result := entry.caps
-			nsCapMu.RUnlock()
+			state.nsCapMu.RUnlock()
 			return &result, nil
 		}
 	}
-	nsCapMu.RUnlock()
+	state.nsCapMu.RUnlock()
 
-	if GetClient() == nil {
+	if conn.Client() == nil {
 		return nil, nil // No override — caller will use global caps
 	}
 
@@ -535,17 +816,19 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 
 	var checks []capCheck
 	if !ForceDisableExec {
-		checks = append(checks, capCheck{resource: "pods/exec", verb: "create", result: &result.Exec, apiError: &result.Errors.Exec})
+		checks = append(checks,
+			capCheck{resource: "pods/exec", verb: "create", result: &result.Exec, apiError: &result.Errors.Exec},
+			capCheck{resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
+		)
 	}
 	checks = append(checks,
 		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
 		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
-		capCheck{group: "apps", resource: "deployments", verb: "patch", result: &result.WorkloadWrites.Deployments, apiError: &result.Errors.WorkloadWrites.Deployments},
-		capCheck{group: "apps", resource: "daemonsets", verb: "patch", result: &result.WorkloadWrites.DaemonSets, apiError: &result.Errors.WorkloadWrites.DaemonSets},
-		capCheck{group: "apps", resource: "statefulsets", verb: "patch", result: &result.WorkloadWrites.StatefulSets, apiError: &result.Errors.WorkloadWrites.StatefulSets},
-		capCheck{group: "argoproj.io", resource: "rollouts", verb: "patch", result: &result.WorkloadWrites.Rollouts, apiError: &result.Errors.WorkloadWrites.Rollouts},
 	)
-	if !ForceDisableHelmWrite {
+	for _, w := range workloadWriteChecks {
+		checks = append(checks, capCheck{group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&result.WorkloadWrites), apiError: w.apiError(&result.Errors.WorkloadWrites)})
+	}
+	if HelmWriteAvailable(false) {
 		checks = append(checks, capCheck{resource: "secrets", verb: "create", result: &result.HelmWrite, apiError: &result.Errors.HelmWrite})
 	}
 
@@ -555,7 +838,7 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 	for _, check := range checks {
 		go func(c capCheck) {
 			defer wg.Done()
-			allowed, apiErr := canI(checkCtx, namespace, c.group, c.resource, c.verb)
+			allowed, apiErr := conn.canI(checkCtx, namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 			}
@@ -574,31 +857,29 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 		ttl = capabilitiesErrorTTL
 		log.Printf("Warning: namespace %s capability checks had API errors, using short cache TTL (%v)", namespace, ttl)
 	}
-	nsCapMu.Lock()
-	if nsCapCache == nil {
-		nsCapCache = make(map[string]*nsCapEntry)
+	state.nsCapMu.Lock()
+	if state.nsCapCache == nil {
+		state.nsCapCache = make(map[string]*nsCapEntry)
 	}
-	nsCapCache[namespace] = &nsCapEntry{
+	state.nsCapCache[namespace] = &nsCapEntry{
 		caps:   *result,
 		expiry: time.Now().Add(ttl),
 	}
-	nsCapMu.Unlock()
+	state.nsCapMu.Unlock()
 
 	return result, nil
 }
 
-// Per-user capabilities caches, keyed by username + groups: the verdicts come
-// from SubjectAccessReviews run with both, and they decide Helm writes.
-var (
-	userCapabilitiesCache          sync.Map // map[string]*userCapEntry
-	userNamespaceCapabilitiesCache sync.Map // map[string]*userNSCapEntry
-	userCapabilitiesTTL            = 60 * time.Second
-)
-
 type userCapEntry struct {
 	caps      *Capabilities
 	expiresAt time.Time
+	// lastGood is the newest complete result while later checks fail, taken
+	// at goodAt; it is served during a re-check, never past lastGoodMaxAge.
+	lastGood *Capabilities
+	goodAt   time.Time
 }
+
+const lastGoodMaxAge = 2 * time.Minute
 
 type userNSCapEntry struct {
 	caps      NamespaceCapabilities
@@ -611,30 +892,61 @@ func userNamespaceCapabilitiesCacheKey(username string, groups []string, namespa
 
 // CheckCapabilitiesForUser runs SubjectAccessReview as the given user
 // to determine what the user can do (exec, logs, delete, helm, etc.)
-// Results are cached per identity (username + groups) with 60s TTL.
+// Results are cached per identity (username + groups) with 60s TTL, or 5s
+// when a check errored (the result then fails closed and says so).
+// Concurrent callers for one identity share a single check; while the
+// re-check after a failed one runs, callers get the last complete result.
 func CheckCapabilitiesForUser(ctx context.Context, username string, groups []string) (*Capabilities, error) {
+	conn := BoundOrCurrent(ctx)
+	state := conn.permissions()
 	identityKey := pkgauth.IdentityCacheKey(username, groups)
-	if entry, ok := userCapabilitiesCache.Load(identityKey); ok {
+	var lastGood *Capabilities
+	if entry, ok := state.userCapabilitiesCache.Load(identityKey); ok {
 		e := entry.(*userCapEntry)
 		if time.Now().Before(e.expiresAt) {
 			caps := *e.caps
 			return &caps, nil
 		}
+		if e.lastGood != nil && time.Since(e.goodAt) < lastGoodMaxAge {
+			lastGood = e.lastGood
+		}
 	}
 
-	k8sClient := GetClient()
-	if k8sClient == nil {
-		return &Capabilities{}, nil
+	fallbackNs := conn.capabilityProbeNamespace()
+	ch := state.userCapabilitiesFlight.DoChan(identityKey, func() (any, error) {
+		return state.checkCapabilitiesForUser(conn, fallbackNs, identityKey, username, groups), nil
+	})
+	var shared *Capabilities
+	if lastGood != nil {
+		select {
+		case r := <-ch:
+			shared = r.Val.(*Capabilities)
+		default:
+			shared = lastGood
+		}
+	} else {
+		shared = (<-ch).Val.(*Capabilities)
 	}
+	caps := *shared
+	return &caps, nil
+}
 
-	if GetConnectionStatus().State == StateDisconnected {
-		return &Capabilities{}, nil
+func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbackNs, identityKey, username string, groups []string) *Capabilities {
+	k8sClient := conn.Client()
+	if k8sClient == nil || GetConnectionStatus().State == StateDisconnected {
+		caps := &Capabilities{}
+		applySecretCollection(caps)
+		return caps
 	}
 
 	checkCtx, cancel := NewOperationContext(10 * time.Second)
 	defer cancel()
 
+	disableHelmWrite, disableExec := ForceDisableHelmWrite, ForceDisableExec
+
 	type capCheck struct {
+		key               string
+		namespace         string
 		group             string
 		resource          string
 		verb              string
@@ -644,56 +956,121 @@ func CheckCapabilitiesForUser(ctx context.Context, username string, groups []str
 
 	caps := &Capabilities{}
 	checks := []capCheck{
-		{resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
-		{resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
-		{resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
-		{resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
-		{resource: "secrets", verb: "update", result: &caps.SecretsUpdate, namespaceFallback: true},
-		{resource: "secrets", verb: "create", result: &caps.HelmWrite, namespaceFallback: true},
-		{resource: "nodes", verb: "patch", result: &caps.NodeWrite, namespaceFallback: true},
-		{group: "apps", resource: "deployments", verb: "patch", result: &caps.WorkloadWrites.Deployments},
-		{group: "apps", resource: "daemonsets", verb: "patch", result: &caps.WorkloadWrites.DaemonSets},
-		{group: "apps", resource: "statefulsets", verb: "patch", result: &caps.WorkloadWrites.StatefulSets},
-		{group: "argoproj.io", resource: "rollouts", verb: "patch", result: &caps.WorkloadWrites.Rollouts},
+		{key: "exec", resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
+		{key: "logs", resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
+		{key: "portForward", resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
+		{key: "secrets", resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
+		{key: "secretsUpdate", resource: "secrets", verb: "update", result: &caps.SecretsUpdate, namespaceFallback: true},
+		{key: "helmWrite", resource: "secrets", verb: "create", result: &caps.HelmWrite, namespaceFallback: true},
+		{key: "nodeWrite", resource: "nodes", verb: "patch", result: &caps.NodeWrite, namespaceFallback: true},
+	}
+	for _, w := range workloadWriteChecks {
+		checks = append(checks, capCheck{key: w.key, group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&caps.WorkloadWrites)})
+	}
+	var nodeDebugPods, nodeDebugExec bool
+	if pkgauth.ConstrainedImpersonation() && !disableExec {
+		caps.NodeDebug = new(bool)
+		checks = append(checks,
+			capCheck{key: "nodeDebug", namespace: nodeDebugNamespace, resource: "pods", verb: "create", result: &nodeDebugPods},
+			capCheck{key: "nodeDebug", namespace: nodeDebugNamespace, resource: "pods/exec", verb: "create", result: &nodeDebugExec},
+		)
 	}
 
+	ttl := userCapabilitiesTTL
+	if block := impersonationBlockReasonFor(conn, username, groups); block != "" {
+		caps.Reasons = make(map[string]AccessReason, len(checks))
+		for _, c := range checks {
+			caps.Reasons[c.key] = block
+		}
+		if block == ReasonImpersonationUnavailable {
+			ttl = capabilitiesErrorTTL
+		}
+		state.userCapabilitiesCache.Store(identityKey, &userCapEntry{caps: caps, expiresAt: time.Now().Add(ttl)})
+		return caps
+	}
+	groups = ImpersonationSystemGroups(username, groups)
+
+	reasons := make([]AccessReason, len(checks))
+	var hadErrors atomic.Bool
 	var wg sync.WaitGroup
 	wg.Add(len(checks))
 
-	for _, check := range checks {
-		go func(c capCheck) {
+	for i, check := range checks {
+		go func(i int, c capCheck) {
 			defer wg.Done()
-			allowed, _ := canIAs(checkCtx, k8sClient, username, groups, "", c.group, c.resource, c.verb)
+			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, c.namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 				return
 			}
 			// Try namespace-scoped fallback
-			if fallbackNs := capabilityProbeNamespace(); fallbackNs != "" && c.namespaceFallback {
-				allowed, _ = canIAs(checkCtx, k8sClient, username, groups, fallbackNs, c.group, c.resource, c.verb)
+			if fallbackNs != "" && c.namespaceFallback {
+				allowed, nsAPIErr, nsReason := decideAs(checkCtx, conn, k8sClient, username, groups, fallbackNs, c.group, c.resource, c.verb)
 				if allowed {
 					*c.result = true
+					return
 				}
+				apiErr = apiErr || nsAPIErr
+				reason = worseReason(reason, nsReason)
 			}
-		}(check)
+			reasons[i] = reason
+			if apiErr {
+				hadErrors.Store(true)
+			}
+		}(i, check)
 	}
 
 	wg.Wait()
-
-	if ForceDisableHelmWrite {
-		caps.HelmWrite = false
+	caps.ChecksIncomplete = hadErrors.Load()
+	if pkgauth.ConstrainedImpersonation() {
+		caps.Reasons = map[string]AccessReason{}
+		for i, c := range checks {
+			if !*c.result && reasons[i] != "" {
+				caps.Reasons[c.key] = reasons[i]
+				if c.key == "nodeDebug" {
+					if reasons[i] == ReasonRadarCeiling {
+						addNeed(&caps.Needs, c.key, need("", CapabilityNodeDebug))
+					}
+					continue
+				}
+				addCeilingNeed(&caps.Needs, c.key, reasons[i], "", c.group, c.resource, c.verb)
+			}
+		}
 	}
-	if ForceDisableExec {
+	if caps.NodeDebug != nil {
+		*caps.NodeDebug = nodeDebugPods && nodeDebugExec
+	}
+
+	if disableHelmWrite {
+		caps.HelmWrite = false
+		disabledByOperator(&caps.Reasons, caps.Needs, "helmWrite")
+	}
+	if disableExec {
 		caps.Exec = false
 	}
+	applyPersonSecretCollection(caps, username)
 
-	// Cache result
-	userCapabilitiesCache.Store(identityKey, &userCapEntry{
-		caps:      caps,
-		expiresAt: time.Now().Add(userCapabilitiesTTL),
-	})
+	if caps.ChecksIncomplete {
+		ttl = capabilitiesErrorTTL
+		log.Printf("Warning: capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(username), ttl)
+	}
+	if impersonationUnchecked(conn) {
+		ttl = capabilitiesErrorTTL
+	}
+	entry := &userCapEntry{caps: caps, expiresAt: time.Now().Add(ttl)}
+	if caps.ChecksIncomplete {
+		if prev, ok := state.userCapabilitiesCache.Load(identityKey); ok {
+			p := prev.(*userCapEntry)
+			if !p.caps.ChecksIncomplete {
+				entry.lastGood, entry.goodAt = p.caps, p.expiresAt.Add(-userCapabilitiesTTL)
+			} else {
+				entry.lastGood, entry.goodAt = p.lastGood, p.goodAt
+			}
+		}
+	}
+	state.userCapabilitiesCache.Store(identityKey, entry)
 
-	return caps, nil
+	return caps
 }
 
 // CheckNamespaceCapabilitiesForUser runs namespace-scoped SubjectAccessReview
@@ -703,8 +1080,10 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 		return nil, nil
 	}
 
+	conn := BoundOrCurrent(ctx)
+	state := conn.permissions()
 	cacheKey := userNamespaceCapabilitiesCacheKey(username, groups, namespace)
-	if entry, ok := userNamespaceCapabilitiesCache.Load(cacheKey); ok {
+	if entry, ok := state.userNamespaceCapabilitiesCache.Load(cacheKey); ok {
 		e := entry.(*userNSCapEntry)
 		if time.Now().Before(e.expiresAt) {
 			result := e.caps
@@ -712,7 +1091,7 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 		}
 	}
 
-	k8sClient := GetClient()
+	k8sClient := conn.Client()
 	if k8sClient == nil {
 		return nil, nil
 	}
@@ -727,6 +1106,7 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 	result := &NamespaceCapabilities{}
 
 	type capCheck struct {
+		key      string
 		group    string
 		resource string
 		verb     string
@@ -736,44 +1116,77 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 
 	var checks []capCheck
 	if !ForceDisableExec {
-		checks = append(checks, capCheck{resource: "pods/exec", verb: "create", result: &result.Exec, apiError: &result.Errors.Exec})
+		checks = append(checks,
+			capCheck{key: "exec", resource: "pods/exec", verb: "create", result: &result.Exec, apiError: &result.Errors.Exec},
+			capCheck{key: "podDebug", resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
+		)
 	}
 	checks = append(checks,
-		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
-		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
-		capCheck{group: "apps", resource: "deployments", verb: "patch", result: &result.WorkloadWrites.Deployments, apiError: &result.Errors.WorkloadWrites.Deployments},
-		capCheck{group: "apps", resource: "daemonsets", verb: "patch", result: &result.WorkloadWrites.DaemonSets, apiError: &result.Errors.WorkloadWrites.DaemonSets},
-		capCheck{group: "apps", resource: "statefulsets", verb: "patch", result: &result.WorkloadWrites.StatefulSets, apiError: &result.Errors.WorkloadWrites.StatefulSets},
-		capCheck{group: "argoproj.io", resource: "rollouts", verb: "patch", result: &result.WorkloadWrites.Rollouts, apiError: &result.Errors.WorkloadWrites.Rollouts},
+		capCheck{key: "logs", resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
+		capCheck{key: "portForward", resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
 	)
+	for _, w := range workloadWriteChecks {
+		checks = append(checks, capCheck{key: w.key, group: w.group, resource: w.resource, verb: w.verb, result: w.permission(&result.WorkloadWrites), apiError: w.apiError(&result.Errors.WorkloadWrites)})
+	}
 	if !ForceDisableHelmWrite {
-		checks = append(checks, capCheck{resource: "secrets", verb: "create", result: &result.HelmWrite, apiError: &result.Errors.HelmWrite})
+		checks = append(checks, capCheck{key: "helmWrite", resource: "secrets", verb: "create", result: &result.HelmWrite, apiError: &result.Errors.HelmWrite})
 	}
 
+	if block := impersonationBlockReasonFor(conn, username, groups); block != "" {
+		result.Reasons = make(map[string]AccessReason, len(checks))
+		for _, c := range checks {
+			result.Reasons[c.key] = block
+		}
+		ttl := userCapabilitiesTTL
+		if block == ReasonImpersonationUnavailable {
+			ttl = capabilitiesErrorTTL
+		}
+		state.userNamespaceCapabilitiesCache.Store(cacheKey, &userNSCapEntry{caps: *result, expiresAt: time.Now().Add(ttl)})
+		return result, nil
+	}
+	groups = ImpersonationSystemGroups(username, groups)
+
+	reasons := make([]AccessReason, len(checks))
 	var hadErrors atomic.Bool
 	var wg sync.WaitGroup
 	wg.Add(len(checks))
-	for _, check := range checks {
-		go func(c capCheck) {
+	for i, check := range checks {
+		go func(i int, c capCheck) {
 			defer wg.Done()
-			allowed, apiErr := canIAs(checkCtx, k8sClient, username, groups, namespace, c.group, c.resource, c.verb)
+			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 			}
+			reasons[i] = reason
 			if apiErr {
 				*c.apiError = true
 				hadErrors.Store(true)
 			}
-		}(check)
+		}(i, check)
 	}
 	wg.Wait()
+	if pkgauth.ConstrainedImpersonation() {
+		result.Reasons = map[string]AccessReason{}
+		for i, c := range checks {
+			if !*c.result && reasons[i] != "" {
+				result.Reasons[c.key] = reasons[i]
+				addCeilingNeed(&result.Needs, c.key, reasons[i], namespace, c.group, c.resource, c.verb)
+			}
+		}
+	}
+	if ForceDisableHelmWrite {
+		disabledByOperator(&result.Reasons, result.Needs, "helmWrite")
+	}
 
 	ttl := userCapabilitiesTTL
 	if hadErrors.Load() {
 		ttl = capabilitiesErrorTTL
 		log.Printf("Warning: namespace %s capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(namespace), SanitizeForLog(username), ttl)
 	}
-	userNamespaceCapabilitiesCache.Store(cacheKey, &userNSCapEntry{
+	if impersonationUnchecked(conn) {
+		ttl = capabilitiesErrorTTL
+	}
+	state.userNamespaceCapabilitiesCache.Store(cacheKey, &userNSCapEntry{
 		caps:      *result,
 		expiresAt: time.Now().Add(ttl),
 	})
@@ -781,15 +1194,82 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 	return result, nil
 }
 
+// decideAs is canIAs plus, in constrained mode, the operator's ceiling: the
+// action is allowed only when both allow it, and the reason says which one
+// didn't. When both refuse, the user's own denial leads: a grant would not
+// let them do it. A user check that failed, or that answered with no
+// decision, leaves the ceiling's refusal.
+func decideAs(ctx context.Context, conn *Connection, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (allowed, apiErr bool, reason AccessReason) {
+	status, apiErr := reviewAs(ctx, client, username, groups, namespace, group, resource, verb)
+	allowed = status.Allowed
+	if !pkgauth.ConstrainedImpersonation() {
+		return allowed, apiErr, ""
+	}
+	base := conn.Config()
+	if base == nil {
+		return false, true, ReasonCheckFailed
+	}
+	baseResource, subresource, _ := strings.Cut(resource, "/")
+	ceiling, err := ceilingAllows(ctx, base, authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authv1.ResourceAttributes{
+		Namespace: namespace, Group: group, Verb: verb, Resource: baseResource, Subresource: subresource,
+	}})
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			log.Printf("Warning: ceiling check failed for %s %s: %v", SanitizeForLog(verb), SanitizeForLog(resource), err)
+		}
+		return false, true, ReasonCheckFailed
+	case !apiErr && ReviewStatusReason(status) == ReasonUserDenied:
+		return false, false, ReasonUserDenied
+	case !ceiling:
+		return false, apiErr, ReasonRadarCeiling
+	case apiErr:
+		return false, true, ReasonCheckFailed
+	case !allowed:
+		return false, false, ReasonUserDenied
+	}
+	return true, false, ""
+}
+
+// worseReason keeps the reason a person can do least about: a failed check
+// beats the ceiling, which beats the user's own permissions.
+func worseReason(a, b AccessReason) AccessReason {
+	rank := map[AccessReason]int{"": 0, ReasonUserDenied: 1, ReasonRadarCeiling: 2, ReasonCheckFailed: 3}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
+func impersonationBlockReasonFor(conn *Connection, username string, groups []string) AccessReason {
+	if !pkgauth.ConstrainedImpersonation() {
+		return ""
+	}
+	if IdentityRefusal(&pkgauth.User{Username: username, Groups: groups}) != "" {
+		return ReasonIdentityUnsupported
+	}
+	if base := conn.Config(); base != nil && impersonationUnavailable(base) {
+		return ReasonImpersonationUnavailable
+	}
+	return ""
+}
+
 // canIAs checks if a specific user can perform an action using SubjectAccessReview.
 // Unlike canI which uses SelfSubjectAccessReview (checks the ServiceAccount),
 // this checks on behalf of a specific user.
 func canIAs(ctx context.Context, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (bool, bool) {
+	status, apiErr := reviewAs(ctx, client, username, groups, namespace, group, resource, verb)
+	return status.Allowed, apiErr
+}
+
+// reviewAs is canIAs with the review's whole status, so a caller can tell a
+// denial from an answer with no decision.
+func reviewAs(ctx context.Context, client *kubernetes.Clientset, username string, groups []string, namespace, group, resource, verb string) (authv1.SubjectAccessReviewStatus, bool) {
 	if ctx.Err() != nil {
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 	if client == nil {
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
 	// Split "pods/exec" as k8score.CanI does: webhook authorizers only
@@ -814,36 +1294,11 @@ func canIAs(ctx context.Context, client *kubernetes.Clientset, username string, 
 		if ctx.Err() == nil {
 			log.Printf("Warning: SubjectAccessReview failed for user=%s %s %s: %v", SanitizeForLog(username), SanitizeForLog(verb), SanitizeForLog(resource), err)
 		}
-		return false, true
+		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
-	return result.Status.Allowed, false
+	return result.Status, false
 }
-
-// InvalidateUserCapabilitiesCache clears all per-user capability caches
-func InvalidateUserCapabilitiesCache() {
-	userCapabilitiesCache.Range(func(key, _ any) bool {
-		userCapabilitiesCache.Delete(key)
-		return true
-	})
-	userNamespaceCapabilitiesCache.Range(func(key, _ any) bool {
-		userNamespaceCapabilitiesCache.Delete(key)
-		return true
-	})
-}
-
-var (
-	cachedPermResult    *PermissionCheckResult
-	resourcePermsMu     sync.RWMutex
-	resourcePermsExpiry time.Time
-	// resourcePermsGen bumps on every invalidation. A probe captures it before
-	// it reads the client and publishes only if it is unchanged - the probe
-	// runs outside the lock, so without this a slow probe against the previous
-	// cluster would overwrite the current one's result with a fresh TTL.
-	resourcePermsGen      uint64
-	resourcePermsTTL      = 60 * time.Second
-	resourcePermsErrorTTL = 5 * time.Second // Short TTL when API errors caused fail-closed results
-)
 
 // resourceProbe describes one typed-resource probe target. The probe issues
 // `list?limit=1` against this resource (cluster-wide first, then namespace-scoped
@@ -1044,11 +1499,8 @@ func resolveProbeGVRs(p resourceProbe) []schema.GroupVersionResource {
 // returns per-kind scope plus a uniform projection. Results are cached for
 // 60s (5s on transient errors or rejected credentials).
 //
-// The second return reports whether the result describes the cluster and scope
-// still in effect. It is false when the clients were swapped or the cache was
-// invalidated while the probe was in flight: the result is returned anyway so a
-// caller torn down alongside the probe stays consistent with the client it
-// captured, but it was not published and must not be presented as current.
+// The second return reports whether the probe's connection is still installed.
+// The caller still gets the result from the connection it probed.
 //
 // Per-kind probe behavior:
 //   - Cluster-wide list?limit=1 first.
@@ -1066,94 +1518,102 @@ func resolveProbeGVRs(p resourceProbe) []schema.GroupVersionResource {
 // SelfSubjectAccessReview is one indirection too many — it can disagree with
 // reality on clusters using webhook authorizers (e.g. GKE IAM).
 func CheckResourcePermissions(ctx context.Context) (*PermissionCheckResult, bool) {
-	probe := probeResourcePermissions(ctx, false)
+	return BoundOrCurrent(ctx).CheckResourcePermissions(ctx)
+}
+
+func (c *Connection) CheckResourcePermissions(ctx context.Context) (*PermissionCheckResult, bool) {
+	probe := c.probeResourcePermissions(ctx, false, c.Dynamic())
 	return probe.result, publishResourcePermissions(probe)
 }
 
-// permissionProbe is a resource-access probe's result before it is published
-// as the process-wide permission result. Startup probes, picks one result and
-// publishes only that, so a discarded probe never becomes what every later
-// reader of GetCachedPermissionResult sees.
+// Startup may discard a retry and publish the first result instead.
 type permissionProbe struct {
-	result    *PermissionCheckResult
-	hadErrors bool
-	// gen is the generation the probe started under; publishing checks it.
-	gen uint64
-	// unpublished is false for a result that is already the cache's, or that
-	// describes nothing to publish (no client).
+	conn        *Connection
+	state       *permissionState
+	result      *PermissionCheckResult
+	hadErrors   bool
 	unpublished bool
 }
 
-// probeResourcePermissions probes without publishing. It serves a fresh cached
-// result unless bypassCache is set.
-func probeResourcePermissions(ctx context.Context, bypassCache bool) permissionProbe {
-	resourcePermsMu.RLock()
-	if !bypassCache && cachedPermResult != nil && time.Now().Before(resourcePermsExpiry) {
-		result := clonePermissionCheckResult(cachedPermResult)
-		resourcePermsMu.RUnlock()
-		return permissionProbe{result: result}
+func (c *Connection) probeResourcePermissions(ctx context.Context, bypassCache bool, dyn dynamic.Interface) permissionProbe {
+	return c.probeResourcePermissionsWith(ctx, bypassCache, dyn, nil)
+}
+
+// probeResourcePermissionsWith uses handedOff, when set, as the manual Secret
+// scan instead of probing every namespace again.
+func (c *Connection) probeResourcePermissionsWith(ctx context.Context, bypassCache bool, dyn dynamic.Interface, handedOff *manualSecretScan) permissionProbe {
+	state := c.permissions()
+	probe := permissionProbe{conn: c, state: state}
+	state.resourcePermsMu.RLock()
+	if !bypassCache && state.cachedPermResult != nil && time.Now().Before(state.resourcePermsExpiry) {
+		probe.result = clonePermissionCheckResult(state.cachedPermResult)
+		state.resourcePermsMu.RUnlock()
+		return probe
 	}
-	// Captured before any probe input is read. The publish check retires this
-	// result if the generation moved since, so a writer that changes an input
-	// must do so BEFORE bumping - bumping first leaves a probe that starts in
-	// between holding the old input under the new generation. The namespace
-	// scope setters follow that order. The --namespace and --namespace-scope
-	// inputs do not bump at all; they are written once at startup, before any
-	// probe exists, and moving them later would need the same treatment.
-	probeGen := resourcePermsGen
-	resourcePermsMu.RUnlock()
+	state.resourcePermsMu.RUnlock()
 
-	// Compute probes WITHOUT holding the write lock — concurrent callers
-	// may race but redundant probes are harmless. Holding the lock during
-	// network calls would block InvalidateResourcePermissionsCache() during
-	// context switch.
-
-	dyn := GetDynamicClient()
-	if GetClient() == nil || dyn == nil {
+	if c.Client() == nil || dyn == nil {
 		log.Printf("Warning: K8s client not initialized, returning no resource permissions")
-		// Current: nothing superseded this, there is simply nothing to probe.
-		return permissionProbe{result: &PermissionCheckResult{Perms: &ResourcePermissions{}, Scopes: map[string]k8score.ResourceScope{}}}
+		probe.result = &PermissionCheckResult{Perms: &ResourcePermissions{}, Scopes: map[string]k8score.ResourceScope{}}
+		return probe
 	}
 
-	forceNamespace := ForceNamespaceScope
-	scopeNamespaces, scopeCandidatesIncomplete := buildScopeCandidates(ctx)
-	if forceNamespace {
-		if target := GetNamespaceScopeTarget(); target != "" {
-			scopeNamespaces = mergeForcedScopeCandidate(target, scopeNamespaces)
+	inputs := c.namespaceListInputs()
+	scopeNamespaces, incomplete := c.buildScopeCandidates(ctx, inputs)
+	if inputs.forceNamespace {
+		if inputs.target != "" {
+			scopeNamespaces = mergeForcedScopeCandidate(inputs.target, scopeNamespaces)
 		} else {
 			log.Printf("Warning: --namespace-scope enabled but no namespace target is configured")
 		}
 	}
 
-	result, hadErrors := probeResourceAccess(ctx, dyn, scopeNamespaces, forceNamespace)
-	result.ScopeCandidatesTruncated = scopeCandidatesIncomplete
-	return permissionProbe{result: result, hadErrors: hadErrors, gen: probeGen, unpublished: true}
+	probe.result, probe.hadErrors = probeResourceAccess(ctx, dyn, scopeNamespaces, inputs.forceNamespace)
+	probe.result.ScopeCandidatesTruncated = incomplete
+	if ManualSecretAccess {
+		var scan manualSecretScan
+		if handedOff != nil {
+			scan = *handedOff
+		} else {
+			forced := scopeNamespaces
+			if inputs.forceNamespace {
+				forced = scopeNamespaces[:min(1, len(scopeNamespaces))]
+			}
+			scan = c.scanManualSecretAccess(ctx, dyn, inputs, scopeNamespaces, forced, nil)
+		}
+		applyManualSecretScan(probe.result, scan)
+		if scan.hadErrors {
+			probe.hadErrors = true
+		}
+	}
+	probe.unpublished = true
+	return probe
 }
 
-// publishResourcePermissions makes a probe's result the process-wide one and
-// reports whether it is current. A probe that started before the cluster or
-// namespace scope last changed describes something no longer current: the
-// caller may still use it, since a caller torn down alongside the probe stays
-// self-consistent with the client it captured, but the cache is left to the
-// probe that ran against the current one.
 func publishResourcePermissions(probe permissionProbe) bool {
+	probe.publish()
+	return probe.conn.permissionStateIsCurrent(probe.state)
+}
+
+func (probe permissionProbe) publish() {
 	if !probe.unpublished {
-		return true
+		return
 	}
-	resourcePermsMu.Lock()
-	defer resourcePermsMu.Unlock()
-	if resourcePermsGen != probe.gen {
-		log.Printf("[perms] discarding probe result: the cluster or scope changed while it was in flight (generation %d→%d)", probe.gen, resourcePermsGen)
-		return false
-	}
-	cachedPermResult = probe.result
 	ttl := resourcePermsTTL
 	if probe.hadErrors {
 		ttl = resourcePermsErrorTTL
 		log.Printf("Warning: resource access probes had API errors, using short cache TTL (%v)", ttl)
 	}
-	resourcePermsExpiry = time.Now().Add(ttl)
-	return true
+	state := probe.state
+	state.resourcePermsMu.Lock()
+	state.cachedPermResult = probe.result
+	state.resourcePermsExpiry = time.Now().Add(ttl)
+	state.resourcePermsMu.Unlock()
+}
+
+func (c *Connection) permissionStateIsCurrent(state *permissionState) bool {
+	// A scope change swaps the state, so a probe that read the old scope is superseded.
+	return c == Current() && c.perms.Load() == state
 }
 
 // MaxScopeCandidates was promoted to a package variable in deadlines.go
@@ -1167,17 +1627,10 @@ func publishResourcePermissions(probe permissionProbe) bool {
 // set: either namespace enumeration was non-authoritative or the safety cap
 // omitted candidates. Empty and incomplete is materially different from an
 // authoritative empty set — dynamic-resource denial must remain partial.
-func buildScopeCandidates(ctx context.Context) ([]string, bool) {
-	// GetEffectiveNamespace would return only one (kubeconfig context wins
-	// over --namespace). Reach into both globals so when an operator sets
-	// `--namespace` distinct from the context, both surface as candidates.
-	clientMu.RLock()
-	ctxNs := contextNamespace
-	flagNamespaces := fallbackNamespaceCandidatesLocked()
-	clientMu.RUnlock()
-
-	accessible, authoritative := GetAccessibleNamespaces(ctx)
-	out, dropped := mergeScopeCandidateLists(ctxNs, flagNamespaces, accessible, authoritative)
+func (c *Connection) buildScopeCandidates(ctx context.Context, inputs namespaceListInputs) ([]string, bool) {
+	accessible, source := c.accessibleNamespaces(ctx, inputs)
+	authoritative := source.Complete()
+	out, dropped := mergeScopeCandidateLists(c.contextNamespace, inputs.candidates, accessible, authoritative)
 	if dropped > 0 {
 		// Capped: kinds the user can list only in a dropped namespace stay
 		// marked denied. This must log on the non-authoritative path too —
@@ -1305,6 +1758,13 @@ func pickPrimaryNs(scopeNamespaces []string, scopes map[string]k8score.ResourceS
 func probeResourceAccess(ctx context.Context, dyn dynamic.Interface, scopeNamespaces []string, forceNamespace bool) (*PermissionCheckResult, bool) {
 	perms := &ResourcePermissions{}
 	probes := resourceProbeTargets(perms)
+	if ForceDisableSecretCollection || ManualSecretAccess {
+		// Leaving Secrets out of the scope map, rather than recording them as
+		// denied, is what makes reads report the kind as not collected instead
+		// of Radar being forbidden. Under manual, probeManualSecretAccess
+		// probes them separately, in every namespace.
+		probes = slices.DeleteFunc(probes, func(p resourceProbe) bool { return p.key == k8score.Secrets })
+	}
 
 	type probeOutcome struct {
 		scope            k8score.ResourceScope
@@ -1558,29 +2018,290 @@ func probeResourceAccess(ctx context.Context, dyn dynamic.Interface, scopeNamesp
 	}, hadErrors.Load()
 }
 
+// manualSecretProbeConcurrency bounds the per-namespace Secret probes under
+// --secret-access=manual, which can run once per namespace on a large cluster.
+const manualSecretProbeConcurrency = 16
+
+// The manual Secret scan's own budget: listing namespaces, then one request
+// per namespace. At the client's 50 requests a second, 1,000 namespaces take
+// about 20 seconds; the budget allows three times that.
+var (
+	manualSecretScanBase         = 30 * time.Second
+	manualSecretScanPerNamespace = 60 * time.Millisecond
+)
+
+// errPermissionProbeBudget is the cause set when the startup probe budget runs
+// out. It fits the general probes; the manual Secret scan outlives it.
+var errPermissionProbeBudget = errors.New("resource access probe budget exhausted")
+
+// manualSecretScanContext gives the manual Secret scan a deadline sized for n
+// namespaces. It still ends when ctx is cancelled, or hits a deadline other
+// than the startup probe budget.
+func manualSecretScanContext(ctx context.Context, n int) (context.Context, context.CancelFunc) {
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualSecretScanBase+time.Duration(n)*manualSecretScanPerNamespace)
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), errPermissionProbeBudget) {
+			cancel()
+		}
+	})
+	return scanCtx, func() { stop(); cancel() }
+}
+
+// manualSecretScan is one probe of the namespaces Radar may list Secrets in
+// under --secret-access=manual. granted and denied keep the order of
+// namespaces. failed lists the namespaces whose probe got no answer; granted
+// includes them, as startup collects a kind optimistically on a transient
+// error. hadErrors marks a scan that did not get an answer for every
+// namespace. perNamespace is set when the scan probed namespace by namespace,
+// after a refused cluster-wide list or under --namespace-scope. onlyNamespaces
+// is set when it probed only namespaces, not every namespace Radar can see.
+type manualSecretScan struct {
+	namespaces      []string
+	scope           k8score.ResourceScope
+	granted, denied []string
+	failed          []string
+	nsErrors        map[string]error
+	probeErr        error
+	hadErrors       bool
+	perNamespace    bool
+	onlyNamespaces  bool
+}
+
+// settle applies the scan's definite answers to current, the namespaces Radar
+// collects Secrets in now. A namespace that answered is added or removed; one
+// whose probe failed, or that the scan didn't reach, keeps its state, so a
+// confirmed revocation takes effect even when other probes failed, and a
+// failed probe never adds a grant. ok is false when the scan answered nothing
+// definite.
+func (s manualSecretScan) settle(current []string) (manualSecretScan, bool) {
+	if s.scope.Enabled && s.scope.Namespace == "" {
+		return s, !s.hadErrors
+	}
+	if !s.perNamespace {
+		return s, false
+	}
+	if !s.hadErrors && !s.onlyNamespaces {
+		return s, true
+	}
+	answered := func(ns string) bool { return slices.Contains(s.granted, ns) && !slices.Contains(s.failed, ns) }
+	var next []string
+	for _, ns := range current {
+		if ns != allSecretNamespaces && !slices.Contains(s.denied, ns) && !answered(ns) {
+			next = append(next, ns)
+		}
+	}
+	for _, ns := range s.granted {
+		if answered(ns) {
+			next = append(next, ns)
+		}
+	}
+	slices.Sort(next)
+	settled := s
+	settled.granted = next
+	settled.scope = k8score.ResourceScope{}
+	if len(next) > 0 {
+		settled.scope = k8score.ResourceScope{Enabled: true, Namespace: next[0]}
+	}
+	return settled, true
+}
+
+// collected is the scan's granted set in the form collectedSecretNamespaces
+// reports a cache's.
+func (s manualSecretScan) collected() []string {
+	switch {
+	case !s.scope.Enabled:
+		return []string{}
+	case s.scope.Namespace == "":
+		return []string{allSecretNamespaces}
+	}
+	return s.granted
+}
+
+// scanManualSecretAccess probes Secrets in every namespace Radar can see,
+// past the scope-candidate cap: an admin's grant in any namespace must be
+// found. fallback is probed when the namespace list is incomplete, and the
+// scan then counts as having errors. forced is the namespace probed under
+// --namespace-scope. first is probed before the rest.
+func (c *Connection) scanManualSecretAccess(ctx context.Context, dyn dynamic.Interface, inputs namespaceListInputs, fallback, forced, first []string) manualSecretScan {
+	namespaces := forced
+	listIncomplete := false
+	if !inputs.forceNamespace {
+		listCtx, cancel := manualSecretScanContext(ctx, 0)
+		accessible, source := c.accessibleNamespaces(listCtx, inputs)
+		cancel()
+		namespaces = fallback
+		if source.Complete() {
+			namespaces = accessible
+		} else {
+			listIncomplete = true
+		}
+	}
+	scanCtx, cancel := manualSecretScanContext(ctx, len(namespaces))
+	defer cancel()
+	scan := probeSecretNamespacesFirst(scanCtx, dyn, namespaces, inputs.forceNamespace, first)
+	if listIncomplete && !(scan.scope.Enabled && scan.scope.Namespace == "") {
+		// Only cluster-wide access is a full answer without the namespace list.
+		scan.hadErrors = true
+	}
+	return scan
+}
+
+// applyManualSecretScan records a manual Secret scan in result.
+func applyManualSecretScan(result *PermissionCheckResult, scan manualSecretScan) {
+	scope := scan.scope
+	result.Scopes[k8score.Secrets] = scope
+	result.Perms.Secrets = scope.Enabled
+	if scope.Enabled && scope.Namespace != "" {
+		result.NamespaceScoped = true
+	}
+	setOrDelete := func(m map[string][]string, v []string) {
+		if len(v) > 0 {
+			m[k8score.Secrets] = v
+		} else {
+			delete(m, k8score.Secrets)
+		}
+	}
+	if result.ScopeNamespaces == nil {
+		result.ScopeNamespaces = map[string][]string{}
+	}
+	if result.DeniedNamespaces == nil {
+		result.DeniedNamespaces = map[string][]string{}
+	}
+	if len(scan.granted) > 1 {
+		setOrDelete(result.ScopeNamespaces, scan.granted)
+	} else {
+		setOrDelete(result.ScopeNamespaces, nil)
+	}
+	setOrDelete(result.DeniedNamespaces, scan.denied)
+	if result.NamespaceProbeErrors == nil {
+		result.NamespaceProbeErrors = map[string]map[string]error{}
+	}
+	if len(scan.nsErrors) > 0 {
+		result.NamespaceProbeErrors[k8score.Secrets] = scan.nsErrors
+	} else {
+		delete(result.NamespaceProbeErrors, k8score.Secrets)
+	}
+	if result.ProbeErrors == nil {
+		result.ProbeErrors = map[string]error{}
+	}
+	if !scope.Enabled && scan.probeErr != nil {
+		result.ProbeErrors[k8score.Secrets] = scan.probeErr
+	} else {
+		delete(result.ProbeErrors, k8score.Secrets)
+	}
+	if scope.Enabled && scope.Namespace != "" {
+		log.Printf("RBAC: Secrets collected in %d of %d namespaces (rbac.secretAccess: manual)", len(scan.granted), len(scan.namespaces))
+	} else if !scope.Enabled {
+		log.Printf("RBAC: Secrets granted in none of %d namespaces (rbac.secretAccess: manual)", len(scan.namespaces))
+	}
+}
+
+// probeSecretNamespaces lists Secrets cluster-wide, then, when that is
+// forbidden, in each of namespaces.
+func probeSecretNamespaces(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool) manualSecretScan {
+	return probeSecretNamespacesFirst(ctx, dyn, namespaces, forceNamespace, nil)
+}
+
+// probeSecretNamespacesFirst is probeSecretNamespaces probing the namespaces
+// in first before the others, so they get an answer when the scan runs out
+// of time. The scan keeps the order of namespaces.
+func probeSecretNamespacesFirst(ctx context.Context, dyn dynamic.Interface, namespaces []string, forceNamespace bool, first []string) manualSecretScan {
+	scan := manualSecretScan{namespaces: namespaces, perNamespace: true}
+	p := resourceProbe{key: k8score.Secrets, gvr: secretsGVR}
+	if !forceNamespace {
+		allowed, forbidden, transient := probeKindAccess(ctx, dyn, p, "")
+		switch {
+		case apierrors.IsUnauthorized(transient):
+			scan.probeErr, scan.hadErrors, scan.perNamespace = transient, true, false
+			return scan
+		case allowed:
+			scan.scope, scan.hadErrors, scan.perNamespace = k8score.ResourceScope{Enabled: true}, transient != nil, false
+			return scan
+		case !forbidden:
+			scan.hadErrors, scan.perNamespace = transient != nil, false
+			return scan
+		}
+	}
+	type outcome struct {
+		allowed, denied bool
+		err             error
+	}
+	outcomes := make([]outcome, len(namespaces))
+	order := make([]int, 0, len(namespaces))
+	for i, ns := range namespaces {
+		if slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
+	for i, ns := range namespaces {
+		if !slices.Contains(first, ns) {
+			order = append(order, i)
+		}
+	}
+	sem := make(chan struct{}, manualSecretProbeConcurrency)
+	var wg sync.WaitGroup
+	for _, i := range order {
+		ns := namespaces[i]
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			if ctx.Err() != nil {
+				outcomes[i].err = ctx.Err()
+				return
+			}
+			allowed, forbidden, transient := probeKindAccess(ctx, dyn, p, ns)
+			outcomes[i] = outcome{allowed: allowed, denied: !allowed && forbidden && transient == nil, err: transient}
+		}()
+	}
+	wg.Wait()
+	for i, ns := range namespaces {
+		o := outcomes[i]
+		switch {
+		case o.allowed:
+			scan.granted = append(scan.granted, ns)
+		case o.denied:
+			scan.denied = append(scan.denied, ns)
+		}
+		if o.err != nil {
+			scan.hadErrors = true
+			scan.failed = append(scan.failed, ns)
+			if apierrors.IsUnauthorized(o.err) {
+				if scan.nsErrors == nil {
+					scan.nsErrors = map[string]error{}
+				}
+				scan.nsErrors[ns] = o.err
+				scan.probeErr = o.err
+			}
+		}
+	}
+	if len(scan.granted) > 0 {
+		scan.scope = k8score.ResourceScope{Enabled: true, Namespace: scan.granted[0]}
+	}
+	return scan
+}
+
 // GetCachedPermissionResult returns the cached permission check result, if
 // available. Returns a deep copy so callers can mutate Perms or Scopes
 // without corrupting the cache (mirrors the cache-hit path in
 // CheckResourcePermissions).
 func GetCachedPermissionResult() *PermissionCheckResult {
-	resourcePermsMu.RLock()
-	defer resourcePermsMu.RUnlock()
-	return clonePermissionCheckResult(cachedPermResult)
+	return Current().cachedPermissionResult()
 }
 
-// InvalidateResourcePermissionsCache forces the next CheckResourcePermissions call to refresh
-func InvalidateResourcePermissionsCache() {
-	resourcePermsMu.Lock()
-	defer resourcePermsMu.Unlock()
-	invalidateResourcePermissionsCacheLocked()
+// CachedPermissionResult is GetCachedPermissionResult for this connection.
+func (c *Connection) CachedPermissionResult() *PermissionCheckResult {
+	return c.cachedPermissionResult()
 }
 
-// invalidateResourcePermissionsCacheLocked drops the cached result and retires
-// every probe already in flight. Callers must hold resourcePermsMu for writing.
-func invalidateResourcePermissionsCacheLocked() {
-	cachedPermResult = nil
-	resourcePermsExpiry = time.Time{}
-	resourcePermsGen++
+func (c *Connection) cachedPermissionResult() *PermissionCheckResult {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
+	state := c.permissions()
+	state.resourcePermsMu.RLock()
+	defer state.resourcePermsMu.RUnlock()
+	return clonePermissionCheckResult(state.cachedPermResult)
 }
 
 func clonePermissionCheckResult(result *PermissionCheckResult) *PermissionCheckResult {
@@ -1616,4 +2337,73 @@ func clonePermissionCheckResult(result *PermissionCheckResult) *PermissionCheckR
 		ScopeCandidatesTruncated: result.ScopeCandidatesTruncated,
 		DeniedNamespaces:         deniedCopy,
 	}
+}
+
+// MergeCapabilityReasons replaces the cluster-wide reasons and needs with the
+// namespace's, as the namespace's values replace the cluster-wide values: a
+// capability that ends up true has no reason, and one that ends up false
+// takes the namespace's reason, or none when the namespace gave none.
+func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
+	flags := map[string]bool{"exec": caps.Exec, "podDebug": caps.PodDebug, "logs": caps.Logs, "portForward": caps.PortForward, "helmWrite": caps.HelmWrite}
+	for _, w := range workloadWriteChecks {
+		flags[w.key] = *w.permission(&caps.WorkloadWrites)
+	}
+	// caps is a copy of a cached result, and the maps are shared with it.
+	reasons, needs := maps.Clone(caps.Reasons), maps.Clone(caps.Needs)
+	for key, allowed := range flags {
+		delete(reasons, key)
+		delete(needs, key)
+		if allowed {
+			continue
+		}
+		if reason, ok := ns.Reasons[key]; ok {
+			if reasons == nil {
+				reasons = map[string]AccessReason{}
+			}
+			reasons[key] = reason
+		}
+		if need, ok := ns.Needs[key]; ok {
+			if needs == nil {
+				needs = map[string]CeilingNeed{}
+			}
+			needs[key] = need
+		}
+	}
+	caps.Reasons, caps.Needs = reasons, needs
+}
+
+// disabledByOperator records that an operator switch, not permissions or the
+// ceiling, turned a capability off, so no grant is named for it.
+func disabledByOperator(reasons *map[string]AccessReason, needs map[string]CeilingNeed, key string) {
+	if *reasons == nil {
+		*reasons = map[string]AccessReason{}
+	}
+	(*reasons)[key] = ReasonRadarDisabled
+	delete(needs, key)
+}
+
+// addCeilingNeed records what would let the ceiling allow a capability it
+// refused.
+func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReason, namespace, group, resource, verb string) {
+	if reason != ReasonRadarCeiling {
+		return
+	}
+	baseResource, subresource, _ := strings.Cut(resource, "/")
+	need, ok := CeilingNeedFor(authv1.ResourceAttributes{Namespace: namespace, Group: group, Resource: baseResource, Subresource: subresource, Verb: verb})
+	// Without a namespace, a namespaced capability has nowhere to be granted.
+	if !ok || (namespace == "" && !slices.Contains(need.Capabilities, string(CapabilityNodes))) {
+		return
+	}
+	addNeed(needs, key, need)
+}
+
+// nodeDebugNamespace is where k8score.CreateNodeDebugPod creates node debug
+// pods, and where the chart binds node-debug.
+const nodeDebugNamespace = "default"
+
+func addNeed(needs *map[string]CeilingNeed, key string, need CeilingNeed) {
+	if *needs == nil {
+		*needs = map[string]CeilingNeed{}
+	}
+	(*needs)[key] = need
 }

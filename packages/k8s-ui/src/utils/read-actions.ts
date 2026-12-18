@@ -20,11 +20,13 @@ export const READ_ACTIONS: Record<string, ReadAction> = {
   kind_sync_pending: 'retry',
   kind_sync_timed_out: 'wait',
   kind_unknown: 'change_request',
+  legacy_group_only: 'none',
   list_too_large: 'change_request',
   namespace_not_found: 'change_request',
   namespace_required: 'change_request',
   object_not_found: 'none',
   outside_namespace_pin: 'radar_config',
+  radar_ceiling: 'radar_config',
   radar_credentials_rejected: 'radar_config',
   radar_forbidden: 'radar_config',
   radar_kind_not_collected: 'radar_config',
@@ -68,6 +70,8 @@ export function gapReasonText(reason: string): string {
     case 'radar_forbidden':
     case 'radar_credentials_rejected':
       return 'Radar may not list it'
+    case 'radar_ceiling':
+      return "it isn't enabled for Radar on this cluster"
     case 'kind_not_watchable':
       return "its API can't be watched"
     case 'user_permission_check_failed':
@@ -78,6 +82,8 @@ export function gapReasonText(reason: string): string {
       return "Radar's API discovery doesn't list its kind or version"
     case 'object_not_found':
       return "Radar doesn't have it yet"
+    case 'legacy_group_only':
+      return 'it exists only in an older API group, which newer versions of its controller may not read'
     case 'cluster_connecting':
       return 'Radar is still connecting'
     case 'cluster_disconnected':

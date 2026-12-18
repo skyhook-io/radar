@@ -90,7 +90,7 @@ func (s *Server) handleEvaluateNetworkPolicies(w http.ResponseWriter, r *http.Re
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource cache not ready")
 		return
@@ -365,7 +365,7 @@ type ciliumFindings struct {
 // that carry rules for dir. Radar does not evaluate their rules; they are
 // listed so the reader knows they are in play.
 func (s *Server) ciliumPolicies(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod, ns *corev1.Namespace, dir netpol.Direction) ciliumFindings {
-	discovery := k8s.GetResourceDiscovery()
+	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
 	if discovery == nil {
 		return ciliumFindings{state: ciliumUnknown, why: "Radar has not finished discovering this cluster's APIs, so it is not known whether Cilium policies are in play"}
 	}

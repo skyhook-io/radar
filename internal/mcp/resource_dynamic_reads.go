@@ -23,17 +23,31 @@ import (
 // what the caller may read of target (nil: every namespace); gaps carries what
 // the caller's own access already withheld. Each namespace is a separate read
 // unit: one that fails is a gap, and the list fails only when none succeeds.
-func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, contextMode string) (*mcp.CallToolResult, any, error) {
-	r, err := readDynamicList(ctx, cache, kind, group, target, namespaces, gaps, clusterScoped, true)
+func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, opts listOptions) (*mcp.CallToolResult, any, error) {
+	selectorQuery := ""
+	if opts.selector != nil {
+		selectorQuery = opts.selector.String()
+	}
+	r, err := readDynamicList(ctx, cache, kind, group, target, namespaces, gaps, clusterScoped, true, selectorQuery)
 	if err != nil {
 		return nil, nil, err
 	}
-	allItems := make([]any, 0, len(r.items))
-	for _, item := range r.items {
-		allItems = append(allItems, aicontext.MinifyUnstructured(item, aicontext.LevelSummary))
+	items := r.items
+	if opts.selector != nil {
+		items = filterUnstructuredBySelector(items, opts.selector)
+	}
+	allItems := make([]any, 0, len(items))
+	for _, item := range items {
+		row := aicontext.MinifyUnstructured(item, aicontext.LevelSummary)
+		if opts.includeLabels {
+			if s, ok := row.(*aicontext.ResourceSummary); ok {
+				aicontext.AttachLabels(s, item)
+			}
+		}
+		allItems = append(allItems, row)
 	}
 
-	if !contextNone(contextMode) {
+	if !contextNone(opts.contextMode) {
 		// Cluster-scoped CRDs emit issues at namespace="" — passing a
 		// namespace-restricted slice would silently zero issueCount on
 		// every row. Caller has already gated cluster-scoped reads via
@@ -46,13 +60,13 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 			return newResourceSummaryContextBuilder(ctx, idxNamespaces)
 		})
 		defer cancel()
-		summarycontext.AttachToUnstructuredList(allItems, r.items, builder)
+		summarycontext.AttachToUnstructuredList(allItems, items, builder)
 	}
 
 	if !r.current() {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped))
+	return listResult(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped), opts.selectorText)
 }
 
 // dynamicList is what a read of a dynamic kind reached: its rows (when they
@@ -74,11 +88,12 @@ func (r dynamicList) coverage(ctx context.Context, clusterScoped bool) resourcea
 // readDynamicList reads a dynamic kind for listDynamicResources. Without rows
 // it reads the cached objects in place, for callers that want only what the
 // read covered.
-func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, rows bool) (dynamicList, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
+func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, rows bool, labelSelector string) (dynamicList, error) {
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	current := func() bool {
-		return cache == k8s.GetResourceCache() && dynamicCache == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery()
+		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && discovery == conn.Discovery()
 	}
 	if !current() {
 		return dynamicList{}, errConnectionChanged()
@@ -86,7 +101,8 @@ func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group 
 	if clusterScoped {
 		namespaces = nil
 	}
-	gvr, found := discoveredGVR(kind, group)
+	gvr, found := discoveredGVR(conn, kind, group)
+	directGVR, hasDirectGVR := dynamicReadGVR(conn, kind, group)
 	// No namespaces means an unrestricted caller and no --namespace-scope pin
 	// (the pin and explicit requests always arrive as namespaces): the
 	// readable scope is whatever the collector covers.
@@ -96,23 +112,29 @@ func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group 
 			if !current() {
 				return nil, errConnectionChanged()
 			}
-			if found && dynamicCache != nil {
-				if k8s.ShouldBypassDynamicInformer(gvr) {
-					return dynamicCache.ListDirect(ctx, gvr, ns)
+			if dynamicCache != nil {
+				if hasDirectGVR && k8s.ShouldBypassDynamicInformer(directGVR) {
+					if labelSelector != "" {
+						items, _, err := dynamicCache.ListDirectSelected(ctx, directGVR, ns, labelSelector, 0)
+						return items, err
+					}
+					return dynamicCache.ListDirect(ctx, directGVR, ns)
 				}
-				if !rows {
-					return dynamicCache.ListReadOnlyContext(ctx, gvr, ns)
+				if found {
+					if !rows {
+						return dynamicCache.ListReadOnlyContext(ctx, gvr, ns)
+					}
+					return dynamicCache.ListContext(ctx, gvr, ns)
 				}
-				return dynamicCache.ListContext(ctx, gvr, ns)
 			}
 			return cache.ListDynamicWithGroup(ctx, kind, ns, group)
 		}
 	}
-	collector := dynamicCollectorTarget(kind, group, "list")
+	collector := dynamicCollectorTarget(conn, kind, group, "list")
 
 	var rawItems []*unstructured.Unstructured
 	listed := false
-	if directGVR, ok := dynamicReadGVR(kind, group); unrestrictedAll && ok && k8s.ShouldBypassDynamicInformer(directGVR) {
+	if unrestrictedAll && hasDirectGVR && k8s.ShouldBypassDynamicInformer(directGVR) {
 		// A direct kind has no informer to establish its coverage. When the
 		// collector is refused cluster-wide, it reads the namespaces custom
 		// resource informers fall back to, which narrows the read.

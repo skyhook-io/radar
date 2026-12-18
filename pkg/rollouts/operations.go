@@ -2,8 +2,14 @@ package rollouts
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/workloadrestart"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -11,11 +17,37 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
+// Operation pairs a progressive-delivery Rollout verb with its executor.
+type Operation struct {
+	Verb string
+	Run  func(ctx context.Context, client dynamic.Interface, namespace, name string) (OperationResult, error)
+}
+
+var operations = []Operation{
+	{Verb: "abort", Run: Abort},
+	{Verb: "retry", Run: Retry},
+	{Verb: "promote", Run: Promote},
+	{Verb: "promote-full", Run: PromoteFull},
+	{Verb: "skip-step", Run: SkipCurrentStep},
+}
+
+// Operations returns the progressive-delivery Rollout operations in canonical order.
+func Operations() []Operation {
+	return slices.Clone(operations)
+}
+
+// LookupOperation returns the progressive-delivery Rollout operation for verb.
+func LookupOperation(verb string) (Operation, bool) {
+	for _, op := range operations {
+		if op.Verb == verb {
+			return op, true
+		}
+	}
+	return Operation{}, false
+}
+
 // Patch payloads, verbatim from kubectl-argo-rollouts.
 const (
-	abortPatch = `{"status":{"abort":true}}`
-	retryPatch = `{"status":{"abort":false}}`
-
 	unpausePatch = `{"spec":{"paused":false}}`
 
 	clearPauseConditionsPatch                   = `{"status":{"pauseConditions":null}}`
@@ -24,6 +56,29 @@ const (
 
 	promoteFullPatch = `{"status":{"promoteFull":true}}`
 )
+
+// BuildAbortStatusMergePatch builds the JSON merge patch setting only
+// status.abort and an optional metadata.resourceVersion precondition.
+// Kubernetes CRD /status discards request metadata.uid and enforces only
+// metadata.resourceVersion, so callers bind target UID before and after
+// dispatch. Empty resourceVersion emits an unconditional status patch; blank
+// whitespace is rejected.
+func BuildAbortStatusMergePatch(abort bool, resourceVersion string) ([]byte, error) {
+	if resourceVersion != "" && strings.TrimSpace(resourceVersion) == "" {
+		return nil, fmt.Errorf("rollouts: abort status merge patch resourceVersion must not be blank")
+	}
+	patch := map[string]any{
+		"status": map[string]any{
+			AbortField: abort,
+		},
+	}
+	if resourceVersion != "" {
+		patch["metadata"] = map[string]any{
+			"resourceVersion": resourceVersion,
+		}
+	}
+	return json.Marshal(patch)
+}
 
 func result(operation, namespace, name, message string) OperationResult {
 	return OperationResult{Message: message, Operation: operation, Namespace: namespace, Name: name}
@@ -43,7 +98,11 @@ func Abort(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	if _, err := patchStatusThenSpec(ctx, client, namespace, name, []byte(abortPatch), nil); err != nil {
+	patch, err := BuildAbortStatusMergePatch(true, "")
+	if err != nil {
+		return OperationResult{}, fmt.Errorf("failed to build Rollout abort patch: %w", err)
+	}
+	if _, err := patchStatusThenSpec(ctx, client, namespace, name, patch, nil); err != nil {
 		return OperationResult{}, err
 	}
 	return result("abort", namespace, name,
@@ -55,7 +114,11 @@ func Retry(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	if _, err := patchStatusThenSpec(ctx, client, namespace, name, []byte(retryPatch), nil); err != nil {
+	patch, err := BuildAbortStatusMergePatch(false, "")
+	if err != nil {
+		return OperationResult{}, fmt.Errorf("failed to build Rollout retry patch: %w", err)
+	}
+	if _, err := patchStatusThenSpec(ctx, client, namespace, name, patch, nil); err != nil {
 		return OperationResult{}, err
 	}
 	return result("retry", namespace, name,
@@ -69,7 +132,28 @@ func Promote(ctx context.Context, client dynamic.Interface, namespace, name stri
 	if err != nil {
 		return OperationResult{}, err
 	}
+	return promote(ctx, client, namespace, name, ro, "")
+}
 
+// PromoteAt is Promote for the pause a person confirmed from a snapshot: gate
+// is that pause (health.ArgoPromotionGate). It promotes only while the Rollout
+// still waits there, and the status patch carries the resourceVersion it
+// checked, so a Rollout that moves between the check and the write gets a
+// conflict instead of a later pause lifted or a step skipped. A Rollout that
+// waits for a person is never spec-paused, so the status patch is the only
+// write.
+func PromoteAt(ctx context.Context, client dynamic.Interface, namespace, name, gate string) (OperationResult, error) {
+	ro, err := get(ctx, client, namespace, name)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	if current := health.ArgoPromotionGate(ro); current == "" || current != gate {
+		return OperationResult{}, fmt.Errorf("Rollout %s/%s: %w", namespace, name, ErrPauseChanged)
+	}
+	return promote(ctx, client, namespace, name, ro, ro.GetResourceVersion())
+}
+
+func promote(ctx context.Context, client dynamic.Interface, namespace, name string, ro *unstructured.Unstructured, resourceVersion string) (OperationResult, error) {
 	var statusPatch []byte
 	var stepIndex *int64
 	next := nextStepIndex(ro)
@@ -85,6 +169,12 @@ func Promote(ctx context.Context, client dynamic.Interface, namespace, name stri
 		// analysis or experiment the step index is what has to move.
 		stepIndex = &next
 		statusPatch = []byte(fmt.Sprintf(clearPauseConditionsPatchWithStep, next))
+	}
+	if statusPatch != nil && resourceVersion != "" {
+		var err error
+		if statusPatch, err = withResourceVersion(statusPatch, resourceVersion); err != nil {
+			return OperationResult{}, err
+		}
 	}
 
 	specPatch := unpauseSpecPatch(ro)
@@ -373,17 +463,77 @@ func nextStepIndex(ro *unstructured.Unstructured) int64 {
 // Restart recreates the Rollout's pods in place via spec.restartAt, without
 // creating a new revision or re-running the canary steps.
 func Restart(ctx context.Context, client dynamic.Interface, namespace, name string) (OperationResult, error) {
-	if _, err := get(ctx, client, namespace, name); err != nil {
+	restart, err := RestartWithResult(ctx, client, namespace, name)
+	if err != nil {
 		return OperationResult{}, err
 	}
-
-	restartAt := time.Now().UTC().Format(time.RFC3339)
-	patch := fmt.Sprintf(`{"spec":{%q:%q}}`, RestartAtField, restartAt)
-	if _, err := client.Resource(GVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
-		return OperationResult{}, fmt.Errorf("failed to restart Rollout: %w", err)
-	}
 	return result("restart", namespace, name,
-		fmt.Sprintf("Rollout %s/%s restarting pods (restartAt %s)", namespace, name, restartAt)), nil
+		fmt.Sprintf("Rollout %s/%s restarting pods (restartAt %s)", namespace, name, restart.RestartedAt)), nil
+}
+
+// BuildRestartMergePatch builds the JSON merge patch setting only spec.restartAt
+// (and optional metadata uid/resourceVersion preconditions). It leaves pod
+// template annotations untouched so Argo Rollouts restarts pods in place without
+// launching a new canary revision.
+func BuildRestartMergePatch(uid, resourceVersion, restartAt string) ([]byte, error) {
+	patch := map[string]any{
+		"spec": map[string]any{
+			RestartAtField: restartAt,
+		},
+	}
+	if uid != "" || resourceVersion != "" {
+		meta := map[string]any{}
+		if uid != "" {
+			meta["uid"] = uid
+		}
+		if resourceVersion != "" {
+			meta["resourceVersion"] = resourceVersion
+		}
+		patch["metadata"] = meta
+	}
+	return json.Marshal(patch)
+}
+
+// RestartWithResult performs an unconditional Rollout restart and reports the stored cutoff.
+func RestartWithResult(ctx context.Context, client dynamic.Interface, namespace, name string) (workloadrestart.Result, error) {
+	ro, err := get(ctx, client, namespace, name)
+	if err != nil {
+		return workloadrestart.Result{}, err
+	}
+	restartAt := time.Now().UTC().Format(time.RFC3339)
+	patch, err := BuildRestartMergePatch("", "", restartAt)
+	if err != nil {
+		return workloadrestart.Result{}, fmt.Errorf("failed to build Rollout restart patch: %w", err)
+	}
+	updated, err := client.Resource(GVR).Namespace(namespace).Patch(
+		ctx, name, types.MergePatchType, patch, metav1.PatchOptions{},
+	)
+	if err != nil {
+		return workloadrestart.Result{}, fmt.Errorf("failed to restart Rollout: %w", err)
+	}
+	return workloadrestart.PatchResult(ro, updated, restartAt, "spec", RestartAtField), nil
+}
+
+// RestartReviewed only sets spec.restartAt on the reviewed, non-terminating Rollout.
+func RestartReviewed(ctx context.Context, client dynamic.Interface, namespace, name string, review workloadrestart.Preconditions) (workloadrestart.Result, error) {
+	return restartReviewed(ctx, client, namespace, name, review, time.Now())
+}
+
+func restartReviewed(ctx context.Context, client dynamic.Interface, namespace, name string, review workloadrestart.Preconditions, at time.Time) (workloadrestart.Result, error) {
+	validate := func(ro *unstructured.Unstructured) error {
+		return assertNotTerminating(ro, namespace, name)
+	}
+	return workloadrestart.Apply(ctx, client.Resource(GVR).Namespace(namespace), name, review, validate,
+		at, time.RFC3339, "spec", RestartAtField)
+}
+
+// withResourceVersion makes a merge patch conditional: the API server applies
+// it only to the object version it names and answers 409 Conflict otherwise.
+func withResourceVersion(patch []byte, resourceVersion string) ([]byte, error) {
+	var body map[string]any
+	if err := json.Unmarshal(patch, &body); err != nil {
+		return nil, fmt.Errorf("invalid Rollout patch: %w", err)
+	}
+	body["metadata"] = map[string]any{"resourceVersion": resourceVersion}
+	return json.Marshal(body)
 }

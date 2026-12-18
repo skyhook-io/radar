@@ -30,15 +30,15 @@ func TestImageRoutesPodAuthorization(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	previousClient := k8s.SetTestClient(nil)
 	t.Cleanup(func() { k8s.SetTestClient(previousClient) })
-	s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache()}
+	s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	s.authConfig.Defaults()
 	router := chi.NewRouter()
 	s.setupAppRoutes(router)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("list", "", "pods", "team", true)
 	perms.SetCanI("get", "", "pods", "team", false)
-	s.permCache.Set("denied", nil, perms)
-	s.permCache.Set("check-error", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("denied", nil, perms)
+	s.seedUserPerms("check-error", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 
 	for _, route := range []string{"metadata", "inspect", "file"} {
 		for _, tc := range []struct {
@@ -102,13 +102,13 @@ func TestImageRoutesPullSecretPermissions(t *testing.T) {
 			reviews := fakeSARServer(t, func(a authv1.ResourceAttributes) bool {
 				return tc.secretGet && a.Resource == "secrets" && a.Name == "allowed-secret"
 			})
-			s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache()}
+			s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 			s.authConfig.Defaults()
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 			perms.SetCanI("get", "", "pods", "team", true)
 			perms.SetCanI("get", "", "secrets", "team", true)
 			perms.SetCanI("create", "", "pods/exec", "team", tc.exec)
-			s.permCache.Set("alice", nil, perms)
+			s.seedUserPerms("alice", nil, perms)
 			router := chi.NewRouter()
 			s.setupAppRoutes(router)
 			transport := &imageRouteRegistryTransport{}
@@ -183,11 +183,11 @@ func TestImageRoutesAnonymousSkipsSecretReviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviews := fakeSARServer(t, func(authv1.ResourceAttributes) bool { return false })
-	s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache()}
+	s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	s.authConfig.Defaults()
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", "", "pods", "team", true)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 	router := chi.NewRouter()
 	s.setupAppRoutes(router)
 	manifest, err := empty.Image.RawManifest()
@@ -236,12 +236,12 @@ func TestImageRoutesNonAuthoritativeSecretChecksNotCached(t *testing.T) {
 			}
 			previousClient := k8s.SetTestClient(client)
 			t.Cleanup(func() { k8s.SetTestClient(previousClient) })
-			s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache()}
+			s := &Server{authConfig: auth.Config{Mode: "proxy"}, permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 			s.authConfig.Defaults()
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 			perms.SetCanI("get", "", "pods", "team", true)
 			perms.SetCanI("create", "", "pods/exec", "team", false)
-			s.permCache.Set("alice", nil, perms)
+			s.seedUserPerms("alice", nil, perms)
 			router := chi.NewRouter()
 			s.setupAppRoutes(router)
 			previousTransport := images.SetTestRegistryTransport(&imageRouteRegistryTransport{})

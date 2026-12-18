@@ -82,7 +82,7 @@ func detectNetworkPolicyDenyAllIngress(cache *ResourceCache, namespace string, p
 	}
 	sort.Strings(namespaces)
 
-	otherPolicies := newOtherPolicyView()
+	otherPolicies := newOtherPolicyView(cache.connection())
 	window := sync.OnceValue(func() isolationWindow { return networkPolicyWatchWindow(cache) })
 	var out []Detection
 	for _, ns := range namespaces {
@@ -145,7 +145,7 @@ type otherPolicyView struct {
 	// Per-scan memos: many Services share a namespace, and the dynamic cache
 	// copies every object it lists.
 	lists    map[string]listResult
-	matchers map[calicoMatcherKey]*topology.CalicoPolicyMatcher
+	matchers map[calicoMatcherKey]*netpol.CalicoPolicyMatcher
 }
 
 type listResult struct {
@@ -158,13 +158,13 @@ type calicoMatcherKey struct {
 	namespaceLabels bool
 }
 
-func newOtherPolicyView() *otherPolicyView {
-	discovery := GetResourceDiscovery()
+func newOtherPolicyView(conn *Connection) *otherPolicyView {
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil
 	}
 	view := &otherPolicyView{discovery: discovery}
-	if dynamicCache := GetDynamicResourceCache(); dynamicCache != nil {
+	if dynamicCache := conn.DynamicResourceCache(); dynamicCache != nil {
 		view.lister = dynamicCache
 	}
 	return view
@@ -326,12 +326,12 @@ func (v *otherPolicyView) calicoMaySelect(policy *unstructured.Unstructured, pod
 	if !ok {
 		matcher = compileCalicoMayMatcher(policy, namespaceLabels != nil)
 		if v.matchers == nil {
-			v.matchers = map[calicoMatcherKey]*topology.CalicoPolicyMatcher{}
+			v.matchers = map[calicoMatcherKey]*netpol.CalicoPolicyMatcher{}
 		}
 		v.matchers[key] = matcher
 	}
 	for _, pod := range pods {
-		matched, valid := matcher.Matches(topology.CalicoEndpointLabels(pod.Namespace, pod.Labels, pod.Spec.ServiceAccountName), namespaceLabels, pod.Spec.ServiceAccountName, nil)
+		matched, valid := matcher.Matches(netpol.CalicoEndpointLabels(pod.Namespace, pod.Labels, pod.Spec.ServiceAccountName), namespaceLabels, pod.Spec.ServiceAccountName, nil)
 		if matched || !valid {
 			return true
 		}
@@ -339,7 +339,7 @@ func (v *otherPolicyView) calicoMaySelect(policy *unstructured.Unstructured, pod
 	return false
 }
 
-func compileCalicoMayMatcher(policy *unstructured.Unstructured, namespaceLabelsKnown bool) *topology.CalicoPolicyMatcher {
+func compileCalicoMayMatcher(policy *unstructured.Unstructured, namespaceLabelsKnown bool) *netpol.CalicoPolicyMatcher {
 	if sel, _, _ := unstructured.NestedString(policy.Object, "spec", "serviceAccountSelector"); !calicoSelectsAll(sel) {
 		policy = policy.DeepCopy()
 		unstructured.RemoveNestedField(policy.Object, "spec", "serviceAccountSelector")
@@ -348,7 +348,7 @@ func compileCalicoMayMatcher(policy *unstructured.Unstructured, namespaceLabelsK
 		policy = policy.DeepCopy()
 		unstructured.RemoveNestedField(policy.Object, "spec", "namespaceSelector")
 	}
-	return topology.CompileCalicoPolicyMatcher(policy)
+	return netpol.CompileCalicoPolicyMatcher(policy)
 }
 
 // calicoCovers applies Calico's types defaulting: without explicit types a

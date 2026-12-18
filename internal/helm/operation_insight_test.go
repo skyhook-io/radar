@@ -64,6 +64,13 @@ func TestBuildOperationInsightSuppressesFluxOwnedReleases(t *testing.T) {
 	}
 }
 
+func TestBuildOperationInsightSuppressesFluxWithHiddenController(t *testing.T) {
+	detail := &HelmReleaseDetail{ManagedByFlux: true, LastOperation: &HelmOperation{Kind: helmhistory.KindUpgradeFailed, Status: helmhistory.StatusFailed, Revision: 2}}
+	if got := buildOperationInsight(detail); got != nil {
+		t.Fatalf("insight=%#v, want nil for Flux-owned release", got)
+	}
+}
+
 func TestBuildOperationInsightWorkloadBeatsServiceSymptom(t *testing.T) {
 	detail := &HelmReleaseDetail{
 		LastOperation: &HelmOperation{
@@ -342,5 +349,16 @@ func TestBuildOperationInsightUninstallHasNoSuggestedCompare(t *testing.T) {
 	}
 	if got := buildOperationInsight(detail); got != nil {
 		t.Fatalf("insight = %#v, want nil without actionable resources or comparison", got)
+	}
+}
+
+func TestBuildOperationInsightSuppressesK3sOwnedReleases(t *testing.T) {
+	detail := &HelmReleaseDetail{
+		Controller:    &ReleaseController{Tool: "k3s", Kind: "HelmChart", Group: "helm.cattle.io", Namespace: "kube-system", Name: "traefik"},
+		LastOperation: &HelmOperation{Kind: helmhistory.KindUpgradeFailed, Status: helmhistory.StatusFailed, Revision: 2},
+		History:       []HelmRevision{{Revision: 2, Status: "failed"}, {Revision: 1, Status: "deployed"}},
+	}
+	if got := buildOperationInsight(detail); got != nil {
+		t.Fatalf("insight = %+v, want none: the HelmChart reinstalls this release", got)
 	}
 }

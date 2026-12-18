@@ -7,8 +7,11 @@ import { ShieldCheck, Settings } from 'lucide-react'
 import { AuditSettingsDialog } from './AuditSettingsDialog'
 import { Tooltip } from '../ui/Tooltip'
 import { useConnection } from '../../context/ConnectionContext'
+import { useIsFeatureDisabled } from '../../context/NavCustomization'
+import { FeatureUnavailableState } from '../ui/FeatureUnavailableState'
 import { ChecksViewTabs } from './ChecksViewTabs'
 import { UpgradeReadinessView } from './UpgradeReadinessView'
+import { VulnerabilitiesView } from './VulnerabilitiesView'
 
 interface AuditViewProps {
   namespaces: string[]
@@ -23,8 +26,20 @@ interface AuditViewProps {
 // them.
 export function AuditView({ namespaces, onNavigateToResource }: AuditViewProps) {
   const { pathname } = useLocation()
+  const checksDisabled = useIsFeatureDisabled('checks')
+  if (checksDisabled) {
+    const label = pathname.startsWith('/checks/upgrade')
+      ? 'Upgrade impact'
+      : pathname.startsWith('/checks/vulnerabilities')
+        ? 'Vulnerabilities'
+        : 'Checks'
+    return <FeatureUnavailableState feature={label} />
+  }
   if (pathname.startsWith('/checks/upgrade')) {
     return <UpgradeReadinessView namespaces={namespaces} onNavigateToResource={onNavigateToResource} />
+  }
+  if (pathname.startsWith('/checks/vulnerabilities')) {
+    return <VulnerabilitiesView namespaces={namespaces} onNavigateToResource={onNavigateToResource} />
   }
   return <BestPracticesView namespaces={namespaces} onNavigateToResource={onNavigateToResource} />
 }
@@ -97,6 +112,7 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
       <ChecksViewTabs />
 
       <PageHeader
+        page="checks"
         icon={ShieldCheck}
         title="Best practices"
         description="Security, reliability, and efficiency best practices (NSA/CISA, CIS, Polaris, Kubescape), grouped into a remediation queue."
@@ -112,7 +128,7 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
               <button onClick={() => setShowSettings(true)} className="text-xs text-theme-text-tertiary hover:text-theme-text-secondary transition-colors">{ignoredCount} {ignoredCount === 1 ? 'namespace' : 'namespaces'} hidden</button>
             )}
             {annotationIgnored > 0 && (
-              <Tooltip content={`Resources that opted out of a check with the ${data.ignoreChecksAnnotation} annotation`}>
+              <Tooltip content={`${data.namespaceIgnoreChecks ? 'Resources or namespaces' : 'Resources'} that opted out of a check with the ${data.ignoreChecksAnnotation} annotation`}>
                 <span className="text-xs text-theme-text-tertiary">{annotationIgnored} {annotationIgnored === 1 ? 'finding' : 'findings'} hidden by annotation</span>
               </Tooltip>
             )}
@@ -138,6 +154,7 @@ function BestPracticesView({ namespaces, onNavigateToResource }: AuditViewProps)
         onHideCheck={canEdit ? hideCheck : undefined}
         onHideCategory={canEdit ? hideCategory : undefined}
         ignoreChecksAnnotation={data.ignoreChecksAnnotation}
+        namespaceIgnoreChecks={data.namespaceIgnoreChecks}
       />
 
       {showSettings && <AuditSettingsDialog namespaces={namespaces} onClose={() => setShowSettings(false)} />}

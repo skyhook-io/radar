@@ -10,7 +10,7 @@ This package is source-only — it ships TypeScript + TSX files under `src/`. Co
 npm install @skyhook-io/radar-app
 ```
 
-Peer deps: `react >=19`, `react-dom >=19`, `react-router-dom >=7`, `@tanstack/react-query >=5`, `@skyhook-io/k8s-ui >=1.18.2`, plus `clsx`, `tailwind-merge`, `lucide-react`, `@xyflow/react`, `elkjs`.
+Peer deps: `react >=19`, `react-dom >=19`, `react-router-dom >=7`, `@tanstack/react-query >=5`, `@skyhook-io/k8s-ui >=1.25.0`, plus `clsx`, `tailwind-merge`, `lucide-react`, `@xyflow/react`, `elkjs`.
 
 ## Use
 
@@ -41,7 +41,16 @@ When `navSlots.embedded` is true, Radar sizes itself to the host container (`hei
 
 Embedded mode renders only the active view. Radar Hub owns the sidebar, top bar, cluster selector, and navigation. `onClusterLoadStateChange` supplies the loading status for Hub's top bar.
 
+Pass `navSlots.disabledFeatures` (`Array<'cost' | 'capacity' | 'checks' | 'traffic'>`) to turn off features for the current user in embedded mode:
+
+- Home omits the matching cards, rows, and links (`cost`: Cost card; `capacity`: Capacity card; `checks`: Audit card, Vulnerabilities row, and Upgrade impact link; `traffic`: Live Traffic card).
+- When `'cost'` is disabled, Applications omits its Cost tab, while a workload's `cost` tab keeps its tab id (`?tab=cost`), is labelled `"Rightsizing"`, and renders only the rightsizing panel without OpenCost figures.
+- In-app routes for a disabled feature (`/cost`, `/capacity*`, `/checks*`, `/audit`, `/traffic`) render a `"Not available"` empty state instead of fetching (`/cost/rightsizing` remains available).
+- `disabledFeatures` can change at any time; the app hides the features on the next render without a remount. Search and raw resource reads are not affected by `disabledFeatures`.
+
 The package can be newer than the Radar it talks to. Features that need a newer Radar show an inline "needs Radar vX or newer" note instead of an error. Radar decides this from the `features` block of `/api/capabilities`, or from the Radar's version when it predates a flag. Pass `radarVersion` so Radar can skip those calls before `/api/version-check` answers. Pass `onRequestRadarUpgrade` to run your own upgrade flow from the note's "Upgrade Radar" button. Without it, the note links to the upgrade instructions.
+
+Investigation Findings show whether an issue-linked investigation's original issue is still detected only when you pass `originalIssueRecovery`. Set it when your backend serves `GET {apiBase}/diagnose/runs/{id}/original-issue`. Without it, Findings makes no such request and does not hold back Apply on it.
 
 ## Tailwind
 
@@ -66,6 +75,17 @@ Host apps can override Radar's runtime behavior without passing props:
 - `setCredentialsMode(mode)` — fetch credentials mode (`same-origin` | `include` | `omit`).
 
 Call these before mounting `<RadarApp>`.
+
+## Fleet rightsizing
+
+An embedded host may return its cluster-scoped fleet URL from
+`navSlots.fleetTakeoverHref('rightsizing', search)`. The search string comes from
+the nested router so the host can carry the current namespace selection. The
+Cost tab link and direct `/cost/rightsizing` bookmarks honor the takeover.
+Standalone Radar keeps its local scan. Set `navSlots.rightsizingProviderStatus` when the host advertises `fleet_rightsizing`, so embedded Metrics and Cost can tell a missing provider response from a Hub version that predates provider selection. `RightsizingScanResponse`,
+`RightsizingScanWorkload`, and `PrometheusRightsizing` are exported types for
+the existing scan and workload reads. A scan starts with an explicit POST;
+GET retrieves a retained scan and returns JSON null before the first scan.
 
 ## Resource list responses
 

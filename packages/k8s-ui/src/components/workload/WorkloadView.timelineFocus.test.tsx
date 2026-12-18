@@ -33,23 +33,76 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(events: TimelineEvent[], options: { truncated?: boolean; loadOlder?: () => void; loadingOlder?: boolean; error?: Error; target?: { id: string } } = {}) {
-  await act(async () => root.render(<StrictMode><WorkloadView
+async function render(events: TimelineEvent[], options: { truncated?: boolean; loadOlder?: () => void; loadingOlder?: boolean; error?: Error; target?: { id: string }; flush?: boolean } = {}) {
+  const view = (<WorkloadView
     kind="cronjobs" namespace="demo" name="nightly" resource={resource} onBack={() => {}}
     expanded activeTab="timeline" allEvents={events} historyScoped timelineFocusEvent={options.target ?? focus}
     historyTruncated={options.truncated} onLoadOlderHistory={options.loadOlder}
     loadingOlderHistory={options.loadingOlder} olderHistoryError={options.error}
-  /></StrictMode>))
+  />)
+  await act(async () => { root.render(<StrictMode>{view}</StrictMode>) })
+  if (options.flush) {
+    const flushFrame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()) })
+    await act(flushFrame)
+    await act(flushFrame)
+  }
 }
 
 it('scrolls to the exact report even among warnings with the same reason', async () => {
-  await render([row('newest', 1), row('target', 5), row('oldest', 10)])
-  const target = container.querySelector('[data-event-id="target"]')
-  expect(target).not.toBeNull()
-  expect(target?.textContent).toContain('report target')
-  expect(target?.querySelector('.ring-2')).not.toBeNull()
-  expect(scroll).toHaveBeenCalled()
-  expect(container.textContent).not.toContain('not available')
+  // jsdom has no layout: give the list a 250px viewport of 100px rows and fire
+  // ResizeObserver so Virtuoso runs its real DOM scrollTo path (4.18.20+
+  // VirtuosoMockContext bypasses element.scrollTo).
+  vi.stubGlobal('ResizeObserver', class {
+    private readonly cb: ResizeObserverCallback
+    private readonly mutations = new Map<Element, MutationObserver>()
+    constructor(cb: ResizeObserverCallback) { this.cb = cb }
+    observe(target: Element) {
+      this.unobserve(target)
+      const fire = () => this.cb([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+      fire()
+      const mo = new MutationObserver(fire)
+      mo.observe(target, { childList: true })
+      this.mutations.set(target, mo)
+    }
+    unobserve(target: Element) {
+      this.mutations.get(target)?.disconnect()
+      this.mutations.delete(target)
+    }
+    disconnect() {
+      this.mutations.forEach((mo) => mo.disconnect())
+      this.mutations.clear()
+    }
+  })
+  const sizes = [
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.isConnected ? document.body : null
+    }),
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(250),
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-index') ? 100 : 250
+    }),
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1000),
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const height = this.hasAttribute('data-index') ? 100 : 250
+      return { top: 0, bottom: height, height } as DOMRect
+    }),
+  ]
+  const scrollTo = vi.fn(function (this: HTMLElement, options: ScrollToOptions) { this.scrollTop = options.top ?? this.scrollTop })
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: scrollTo })
+  try {
+    await render([row('newest', 1), row('target', 5), row('oldest', 10)], { flush: true })
+    const target = container.querySelector('[data-event-id="target"]')
+    expect(target).not.toBeNull()
+    expect(target?.textContent).toContain('report target')
+    expect(target?.querySelector('.ring-2')).not.toBeNull()
+    // Rows: the date header, the two other warnings folded into one aggregate,
+    // then the report at index 2, centered: 2 * 100 + 50 - 250 / 2.
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 125 }))
+    expect(container.textContent).not.toContain('not available')
+  } finally {
+    sizes.forEach((spy) => spy.mockRestore())
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo')
+  }
 })
 
 it('loads older pages until the report appears, without duplicate requests in Strict Mode', async () => {

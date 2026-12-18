@@ -67,7 +67,7 @@ func main() {
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
-	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost and Argo CD discovery); port-forwards you start still work")
+	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
 	timelineStorage := flag.String("timeline-storage", fileCfg.TimelineStorageOr("memory"), "Timeline storage backend: memory, sqlite, or postgres")
 	timelineDBPath := flag.String("timeline-db", fileCfg.TimelineDBPath, "Path to timeline database file (default: ~/.radar/timeline.db)")
@@ -86,6 +86,10 @@ func main() {
 	if *showVersion {
 		fmt.Printf("radar-desktop %s\n", version)
 		os.Exit(0)
+	}
+
+	if handOffToRunningInstance() {
+		return
 	}
 
 	mcpMode, err := mcpFlags.Resolve()
@@ -247,6 +251,9 @@ func main() {
 
 	app.SetGlobals(cfg)
 	versionpkg.SetDesktop(true)
+	// Someone is at the window to click Retry, so stop re-running a failing
+	// sign-in plugin (which may open a browser tab each time) after a few tries.
+	k8s.SetAutomaticRetryLimit(3)
 	// Installs the in-app updater can't replace (AppImage, .deb/.rpm, a folder
 	// Radar can't write to) get no updater (below) and no cleanup of an .old
 	// file Radar didn't make; the UI says how to update instead.
@@ -259,11 +266,14 @@ func main() {
 	}
 
 	// The CLI's --max-scope-candidates, applied the same way the CLI applies it.
+	k8s.EnableReachabilityChecks()
 	k8s.ConfigureDeadlines(k8s.DeadlineOptions{MaxScopeCandidates: fileCfg.MaxScopeCandidates})
 
 	// Initialize K8s client — if this fails (e.g., no kubeconfig found, or more
 	// namespaces than Radar checks), still start the UI so the user sees the
 	// error instead of a silent exit.
+	app.LoadCustomRelations()
+
 	k8sInitErr := app.InitializeK8s(cfg)
 	k8sInitErr = withNamespaceCountCheck(k8sInitErr, cfg.Namespaces)
 	if k8sInitErr != nil {
@@ -283,6 +293,7 @@ func main() {
 
 	// Create server and attach desktop updater
 	srv := app.CreateServer(cfg)
+	app.WatchCustomRelations(srv)
 	if updateMode == updater.ModeInPlace {
 		srv.SetUpdater(updater.New())
 	}
@@ -323,16 +334,30 @@ func main() {
 	// hidden window there is only recoverable by killing the process.
 	hideOnClose := goruntime.GOOS == "darwin"
 
+	desktopApp.setMenu(createMenu(desktopApp, version, goruntime.GOOS))
+	// The page drives the frameless window's title bar through the Wails
+	// runtime, so it must be allowed to talk to it (titlebar.go).
+	bindingsOrigins := ""
+	if customTitleBar {
+		bindingsOrigins = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort()))
+	}
+
+	disableTextSubstitutions()
+
+	// Pick a roomy default window on large displays (1920x1150) while clamping
+	// cleanly to smaller laptop/high-DPI screens before Wails creates the window.
+	winW, winH, minW, minH, startState := initialWindowBounds(primaryScreenBounds())
+
 	// Run Wails application
 	err = wails.Run(&options.App{
 		Title:            windowTitle,
-		Width:            1440,
-		Height:           900,
-		MinWidth:         800,
-		MinHeight:        600,
+		Width:            winW,
+		Height:           winH,
+		MinWidth:         minW,
+		MinHeight:        minH,
 		MaxWidth:         7680,
 		MaxHeight:        4320,
-		WindowStartState: options.Maximised,
+		WindowStartState: startState,
 
 		// Closing the window leaves the server running. Quit is explicit
 		// (Cmd+Q / File → Quit).
@@ -344,7 +369,9 @@ func main() {
 			Handler: NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces),
 		},
 
-		Menu: createMenu(desktopApp, version, goruntime.GOOS),
+		Menu:                   desktopApp.menu,
+		Frameless:              customTitleBar,
+		BindingsAllowedOrigins: bindingsOrigins,
 
 		BackgroundColour: options.NewRGBA(10, 10, 15, 255),
 
@@ -361,7 +388,7 @@ func main() {
 			TitleBar: mac.TitleBarDefault(),
 			About: &mac.AboutInfo{
 				Title:   "Radar",
-				Message: "Kubernetes Visibility Tool\nBuilt by Skyhook\n\nVersion: " + version + "\n\nhttps://github.com/skyhook-io/radar",
+				Message: aboutText(version),
 			},
 		},
 

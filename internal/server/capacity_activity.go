@@ -13,6 +13,7 @@ import (
 	"time"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
+	"github.com/skyhook-io/radar/internal/k8s"
 	internaltimeline "github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
@@ -51,11 +52,11 @@ func (s *Server) handleCapacityActivity(w http.ResponseWriter, r *http.Request) 
 	// authorization to a cluster the response never describes. Activity builds
 	// its own result rather than using the shared loader, but it takes the
 	// same snapshot and the same gate.
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
-	result := capacityLoadResult{identity: identity}
+	result := capacityLoadResult{ctx: r.Context(), identity: identity}
 	request, err := parseCapacityActivityRequest(r.URL.Query(), identity.activeClusterContext)
 	if err != nil {
 		s.writeCapacityPageError(w, err)
@@ -68,7 +69,7 @@ func (s *Server) handleCapacityActivity(w http.ResponseWriter, r *http.Request) 
 	response := capacityapi.NewActivityResponse(now)
 	response.ResponseMeta = newCapacityResponseMeta(now, identity)
 	response.Observation.StartedAt = now
-	capability := s.karpenterCapability(r)
+	capability := s.karpenterCapability(r, k8s.BoundOrCurrent(r.Context()))
 	response.State = capability.State
 	if capability.State == capacityapi.IntegrationDenied {
 		s.writeError(w, http.StatusForbidden, capacityNodePoolDenialMessage(capability.ReasonCode))

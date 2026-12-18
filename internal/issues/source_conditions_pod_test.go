@@ -72,7 +72,7 @@ func TestCompletedPodConditionsThroughCacheProvider(t *testing.T) {
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Version: "v1", Kind: "Pod", Name: "pods", Namespaced: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
 		t.Fatal(err)
 	}
-	provider := NewCacheProvider()
+	provider := NewCacheProviderFor(k8s.Current())
 	assertNoCompletedIssue := func() {
 		t.Helper()
 		failedPodReported, failedJobReported := false, false
@@ -163,7 +163,7 @@ func TestReadinessGateFailureDoesNotRequireADynamicWatch(t *testing.T) {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(pod)); err != nil {
 		t.Fatal(err)
 	}
-	provider := NewCacheProvider()
+	provider := NewCacheProviderFor(k8s.Current())
 	found := false
 	for _, i := range Compose(provider, Filters{Namespaces: []string{"test"}}) {
 		if i.Source == SourceProblem && i.Name == pod.Name {

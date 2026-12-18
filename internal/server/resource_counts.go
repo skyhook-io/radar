@@ -41,11 +41,14 @@ const (
 )
 
 var featuredKubernetesAPIs = map[string]struct{}{
-	"scheduling.k8s.io/Workload":                {},
-	"scheduling.k8s.io/PodGroup":                {},
-	"scheduling.k8s.io/CompositePodGroup":       {},
-	"certificates.k8s.io/PodCertificateRequest": {},
-	"certificates.k8s.io/ClusterTrustBundle":    {},
+	"admissionregistration.k8s.io/MutatingAdmissionPolicy":        {},
+	"admissionregistration.k8s.io/MutatingAdmissionPolicyBinding": {},
+	"scheduling.k8s.io/Workload":                                  {},
+	"scheduling.k8s.io/PodGroup":                                  {},
+	"scheduling.k8s.io/CompositePodGroup":                         {},
+	"certificates.k8s.io/CertificateSigningRequest":               {},
+	"certificates.k8s.io/PodCertificateRequest":                   {},
+	"certificates.k8s.io/ClusterTrustBundle":                      {},
 }
 
 // CustomResourceDefinition is built in, but Radar watches it through the same
@@ -66,16 +69,17 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 	// connect. Kinds whose informer has not synced report as unavailable —
 	// a zero from an empty store would read as "the cluster has none" and
 	// would unlatch the large-list guard on exactly the clusters it protects.
-	if !s.requireConnectedOrSyncing(w) {
+	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
 
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
 	// countTarget is a kind's target: the request's, with the gaps exact kind
 	// authorization left in it.
 	requestTarget := s.requestListTarget(r, started)
-	if readCache() != started {
+	if readCache(conn) != started {
 		s.writeCollectionFailure(w, "resource counts", errReadHandlesChanged)
 		return
 	}
@@ -95,7 +99,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		return requestTarget.withGaps(kindGaps)
 	}
 
-	cache, syncing := k8s.SnapshotCaches()
+	cache, syncing := conn.SnapshotCaches()
 	if cache == nil {
 		cache = syncing
 	}
@@ -108,8 +112,8 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	counts := make(map[string]int)
 	countCoverage := make(map[string]resourceapi.Coverage)
 	var forbidden []string
@@ -189,7 +193,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		authz, failure := s.preflightResourceList(r, normalizeKind(kl.Kind()), "", namespaces)
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kl.Kind(), "")
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kl.Kind(), "")
 		if failure != nil {
 			if failure = noAccessFailure(failure, countTarget(authz.gaps, clusterScoped), accessCheckFailed); failure.code == readreason.UserPermissionCheckFailed {
 				markUnavailable(kl.CountKey())
@@ -449,12 +453,12 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	countEndpointSlices()
 
-	connectedCache, syncingCache := k8s.SnapshotCaches()
+	connectedCache, syncingCache := conn.SnapshotCaches()
 	switch {
-	case (cache != connectedCache && cache != syncingCache) || (dynamicCache != nil && (dynamicCache != k8s.GetDynamicResourceCache() || dynamicCache.IsStopped())) || (discovery != nil && discovery != k8s.GetResourceDiscovery()):
+	case (cache != connectedCache && cache != syncingCache) || (dynamicCache != nil && (dynamicCache != conn.DynamicResourceCache() || dynamicCache.IsStopped())):
 		s.writeCollectionFailure(w, "resource counts", errReadHandlesChanged)
 		return
-	case dynamicCache != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery():
+	case dynamicCache != conn.DynamicResourceCache() || discovery != conn.Discovery():
 		// Radar finished starting its CRD cache or discovery during the count.
 		s.writeCollectionFailure(w, "resource counts", k8s.ErrDynamicNotReady)
 		return

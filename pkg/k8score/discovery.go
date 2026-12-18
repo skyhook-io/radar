@@ -1,17 +1,35 @@
 package k8score
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
+)
+
+const discoveryMissRefreshInterval = 30 * time.Second
+
+var (
+	// ErrUnsupportedAPIVersion indicates the requested kind exists in the
+	// requested API group, but the cluster does not serve the requested version.
+	ErrUnsupportedAPIVersion = errors.New("unsupported apiVersion")
+	// ErrUnknownResourceKind indicates the requested kind was not found in
+	// discovery for the requested API group.
+	ErrUnknownResourceKind = errors.New("unknown resource kind")
+	// ErrDiscoveryIncomplete indicates API discovery did not cover the
+	// requested group (partial discovery failure or failed refresh), so Radar
+	// cannot verify whether the requested apiVersion is served.
+	ErrDiscoveryIncomplete = errors.New("API discovery incomplete")
 )
 
 // APIResource represents a discovered API resource type.
@@ -23,6 +41,7 @@ type APIResource struct {
 	Namespaced bool     `json:"namespaced"`
 	IsCRD      bool     `json:"isCrd"`
 	Verbs      []string `json:"verbs"`
+	ShortNames []string `json:"shortNames,omitempty"`
 }
 
 // DiscoveryStats holds read-only stats about API discovery state.
@@ -35,23 +54,33 @@ type DiscoveryStats struct {
 // ResourceDiscovery manages discovery and caching of API resources.
 // It is safe for concurrent use.
 type ResourceDiscovery struct {
-	client      discovery.DiscoveryInterface
-	resources   []APIResource
-	resourceMap map[string]APIResource // keyed by lowercase kind
-	gvrMap      map[string]schema.GroupVersionResource
-	lastRefresh time.Time
-	partial     bool
-	failedGroup map[string]bool
+	client           discovery.DiscoveryInterface
+	resources        []APIResource
+	resourceMap      map[string]APIResource // keyed by lowercase kind
+	gvrMap           map[string]schema.GroupVersionResource
+	groupResourceMap map[groupResourceKey]APIResource
+	lastRefresh      time.Time
+	partial          bool
+	failedGroup      map[string]bool
 	// refreshFailed: the last refresh failed without usable resource data, so
 	// the ones held, if any, are from an earlier refresh.
 	refreshFailed bool
 	cacheTTL      time.Duration
 	refreshMu     sync.Mutex
+	missRefreshAt time.Time
 	mu            sync.RWMutex
 
 	// complete records that the discovery request that set resources returned
 	// no error; see DiscoveryCatalog.
-	complete bool
+	complete   bool
+	generation uint64
+
+	refreshListenersMu sync.Mutex
+	refreshListeners   map[chan struct{}]struct{}
+}
+
+type groupResourceKey struct {
+	group, kindOrName string
 }
 
 // DiscoveryOption is a functional option for NewResourceDiscovery.
@@ -198,6 +227,7 @@ func (d *ResourceDiscovery) Refresh() error {
 }
 
 func (d *ResourceDiscovery) refresh() error {
+	defer d.notifyRefresh()
 	if d == nil || d.client == nil {
 		return fmt.Errorf("discovery not initialized")
 	}
@@ -261,17 +291,20 @@ func (d *ResourceDiscovery) refresh() error {
 				Namespaced: apiRes.Namespaced,
 				IsCRD:      isCRD,
 				Verbs:      apiRes.Verbs,
+				ShortNames: apiRes.ShortNames,
 			}
 
-			d.addResourceLocked(resource)
+			d.upsertResourceLocked(resource)
 		}
 	}
+	d.rebuildGroupResourceMapLocked()
 
 	d.lastRefresh = time.Now()
 	d.partial = partial
 	d.failedGroup = failedGroups
 	d.refreshFailed = false
 	d.complete = err == nil
+	d.generation++
 	log.Printf("Discovered %d API resources (%d unique kinds)", len(d.resources), len(d.resourceMap)/2)
 
 	return nil
@@ -336,9 +369,38 @@ func (d *ResourceDiscovery) GroupHadPartialDiscovery(group string) bool {
 	return d.failedGroup[group]
 }
 
+// AllKindsConfirmedAbsent reports whether every kind in targets is absent from
+// a single lock-consistent discovery snapshot whose coverage is complete for
+// every target's API group. It never triggers a refresh and returns false
+// whenever discovery is unavailable, the last refresh failed, any target is
+// served, or discovery coverage for any target's group is incomplete.
+func (d *ResourceDiscovery) AllKindsConfirmedAbsent(targets ...schema.GroupKind) bool {
+	if d == nil || len(targets) == 0 {
+		return false
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.refreshFailed {
+		return false
+	}
+	unknownGroupFailure := !d.complete && len(d.failedGroup) == 0
+	for _, target := range targets {
+		for _, res := range d.resources {
+			if res.Group == target.Group && strings.EqualFold(res.Kind, target.Kind) {
+				return false
+			}
+		}
+		if unknownGroupFailure || d.failedGroup[target.Group] {
+			return false
+		}
+	}
+	return true
+}
+
 // AddAPIResource registers a resource that was proven accessible without
 // server discovery returning it, such as under restricted discovery RBAC.
 func (d *ResourceDiscovery) AddAPIResource(resource APIResource) {
+	defer d.notifyRefresh()
 	if d == nil {
 		return
 	}
@@ -348,6 +410,12 @@ func (d *ResourceDiscovery) AddAPIResource(resource APIResource) {
 }
 
 func (d *ResourceDiscovery) addResourceLocked(resource APIResource) {
+	d.upsertResourceLocked(resource)
+	d.rebuildGroupResourceMapLocked()
+	d.generation++
+}
+
+func (d *ResourceDiscovery) upsertResourceLocked(resource APIResource) {
 	for i, existing := range d.resources {
 		if existing.Group == resource.Group && existing.Version == resource.Version && existing.Name == resource.Name {
 			d.resources[i] = resource
@@ -357,6 +425,20 @@ func (d *ResourceDiscovery) addResourceLocked(resource APIResource) {
 	}
 	d.resources = append(d.resources, resource)
 	d.indexResourceLocked(resource)
+}
+
+func (d *ResourceDiscovery) rebuildGroupResourceMapLocked() {
+	d.groupResourceMap = make(map[groupResourceKey]APIResource, 2*len(d.resources))
+	for _, resource := range d.resources {
+		for _, alias := range []string{resource.Kind, resource.Name} {
+			key := groupResourceKey{group: resource.Group, kindOrName: strings.ToLower(alias)}
+			// Kind and plural aliases compete by version alone; equal-ranked
+			// candidates keep their order in the final resource slice.
+			if existing, ok := d.groupResourceMap[key]; !ok || IsMoreStableVersion(resource.Version, existing.Version) {
+				d.groupResourceMap[key] = resource
+			}
+		}
+	}
 }
 
 func (d *ResourceDiscovery) indexResourceLocked(resource APIResource) {
@@ -552,20 +634,8 @@ func (d *ResourceDiscovery) GetGVRWithGroup(kindOrName string, group string) (sc
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	kindLower := strings.ToLower(kindOrName)
-	var best *APIResource
-	for i := range d.resources {
-		res := &d.resources[i]
-		if (strings.ToLower(res.Kind) == kindLower || strings.ToLower(res.Name) == kindLower) && res.Group == group {
-			// Multiple served versions can coexist (e.g. Gateway v1beta1 + v1).
-			// Informers are registered against the most stable version, so a
-			// first-match return would hand back a version no informer watches.
-			if best == nil || IsMoreStableVersion(res.Version, best.Version) {
-				best = res
-			}
-		}
-	}
-	if best == nil {
+	best, ok := d.groupResourceMap[groupResourceKey{group: group, kindOrName: strings.ToLower(kindOrName)}]
+	if !ok {
 		return schema.GroupVersionResource{}, false
 	}
 	return schema.GroupVersionResource{
@@ -609,24 +679,157 @@ func (d *ResourceDiscovery) GetResourceWithGroup(kindOrName, group string) (APIR
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	// Server discovery lists a group's versions in an order that varies from
-	// process to process, so returning the first match would hand callers a
-	// deprecated version at random, and the GVR they build from it would name
-	// a version no informer is registered against.
-	kindLower := strings.ToLower(kindOrName)
-	var best *APIResource
-	for i := range d.resources {
-		res := &d.resources[i]
-		if (strings.ToLower(res.Kind) == kindLower || strings.ToLower(res.Name) == kindLower) && res.Group == group {
-			if best == nil || IsMoreStableVersion(res.Version, best.Version) {
-				best = res
+	resource, ok := d.groupResourceMap[groupResourceKey{group: group, kindOrName: strings.ToLower(kindOrName)}]
+	return resource, ok
+}
+
+func (d *ResourceDiscovery) getResourceWithGroupVersionLocked(kindOrName, group, version string) (APIResource, bool) {
+	var aliasMatch APIResource
+	var hasAlias bool
+	for _, res := range d.resources {
+		if res.Group != group || res.Version != version {
+			continue
+		}
+		if res.Kind == kindOrName {
+			return res, true
+		}
+		if !hasAlias && (strings.EqualFold(res.Kind, kindOrName) || strings.EqualFold(res.Name, kindOrName)) {
+			aliasMatch = res
+			hasAlias = true
+		}
+	}
+	return aliasMatch, hasAlias
+}
+
+// GetGVRWithGroupVersion returns the GroupVersionResource for a kind or plural
+// name at an exact API group and version. Unlike GetGVRWithGroup, an empty
+// group matches only the core ("") API group and never falls back to another
+// group.
+func (d *ResourceDiscovery) GetGVRWithGroupVersion(kindOrName, group, version string) (schema.GroupVersionResource, bool) {
+	if d == nil || kindOrName == "" || version == "" {
+		return schema.GroupVersionResource{}, false
+	}
+
+	d.mu.RLock()
+	res, ok := d.getResourceWithGroupVersionLocked(kindOrName, group, version)
+	d.mu.RUnlock()
+	if !ok {
+		return schema.GroupVersionResource{}, false
+	}
+	return schema.GroupVersionResource{
+		Group:    res.Group,
+		Version:  res.Version,
+		Resource: res.Name,
+	}, true
+}
+
+func (d *ResourceDiscovery) servedVersionsForGroupLocked(kindOrName, group string) []string {
+	var versions []string
+	for _, res := range d.resources {
+		if res.Group == group &&
+			(strings.EqualFold(res.Kind, kindOrName) || strings.EqualFold(res.Name, kindOrName)) {
+			if !slices.Contains(versions, res.Version) {
+				versions = append(versions, res.Version)
 			}
 		}
 	}
-	if best == nil {
-		return APIResource{}, false
+	slices.SortFunc(versions, func(a, b string) int {
+		if a == b {
+			return 0
+		}
+		if IsMoreStableVersion(a, b) {
+			return -1
+		}
+		if IsMoreStableVersion(b, a) {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return versions
+}
+
+// refreshOnMiss triggers at most one discovery refresh per
+// discoveryMissRefreshInterval when an exact lookup misses the cached snapshot.
+func (d *ResourceDiscovery) refreshOnMiss(kindOrName, group, version string) {
+	if d == nil || d.client == nil {
+		return
 	}
-	return *best, true
+	d.refreshMu.Lock()
+	defer d.refreshMu.Unlock()
+
+	d.mu.RLock()
+	_, ok := d.getResourceWithGroupVersionLocked(kindOrName, group, version)
+	d.mu.RUnlock()
+	if ok || time.Since(d.missRefreshAt) < discoveryMissRefreshInterval {
+		return
+	}
+	if err := d.refresh(); err != nil {
+		log.Printf("Warning: discovery refresh after lookup miss failed: %v", err)
+	}
+	d.missRefreshAt = time.Now()
+}
+
+// ResolveResourceForAPIVersion resolves a kind or plural name against an
+// explicit apiVersion (e.g., "v1", "gateway.networking.k8s.io/v1beta1").
+// An apiVersion without a slash explicitly targets the core ("") API group.
+//
+// On a cache miss, triggers a rate-limited discovery refresh before concluding
+// a version is unserved. When discovery did not cover the requested group
+// (partial failure or failed refresh), returns ErrDiscoveryIncomplete rather
+// than falsely claiming the version is unserved.
+func (d *ResourceDiscovery) ResolveResourceForAPIVersion(kindOrName, apiVersion string) (APIResource, error) {
+	if d == nil {
+		return APIResource{}, fmt.Errorf("resource discovery not initialized")
+	}
+	group, version, err := resourceid.ParseAPIVersion(apiVersion)
+	if err != nil {
+		return APIResource{}, err
+	}
+	if kindOrName == "" {
+		return APIResource{}, fmt.Errorf("%w: %s (apiVersion: %s)", ErrUnknownResourceKind, kindOrName, apiVersion)
+	}
+
+	d.mu.RLock()
+	res, ok := d.getResourceWithGroupVersionLocked(kindOrName, group, version)
+	d.mu.RUnlock()
+	if ok {
+		return res, nil
+	}
+
+	d.refreshOnMiss(kindOrName, group, version)
+
+	d.mu.RLock()
+	res, ok = d.getResourceWithGroupVersionLocked(kindOrName, group, version)
+	var served []string
+	var incomplete bool
+	if !ok {
+		incomplete = d.refreshFailed || d.failedGroup[group] || (d.client != nil && !d.complete && len(d.failedGroup) == 0)
+		if !incomplete {
+			served = d.servedVersionsForGroupLocked(kindOrName, group)
+		}
+	}
+	d.mu.RUnlock()
+
+	if ok {
+		return res, nil
+	}
+	if incomplete {
+		return APIResource{}, fmt.Errorf("%w: cannot verify apiVersion %s for %s", ErrDiscoveryIncomplete, apiVersion, kindOrName)
+	}
+	if len(served) > 0 {
+		servedAPIVersions := make([]string, len(served))
+		for i, v := range served {
+			servedAPIVersions[i] = resourceid.APIVersion(group, v)
+		}
+		return APIResource{}, fmt.Errorf(
+			"%w: %s is not served for %s (served versions: %s)",
+			ErrUnsupportedAPIVersion,
+			apiVersion,
+			kindOrName,
+			strings.Join(servedAPIVersions, ", "),
+		)
+	}
+	return APIResource{}, fmt.Errorf("%w: %s (apiVersion: %s)", ErrUnknownResourceKind, kindOrName, apiVersion)
 }
 
 // IsKnownResource checks if a kind or plural name is a known resource.

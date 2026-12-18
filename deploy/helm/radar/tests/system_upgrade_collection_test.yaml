@@ -1,0 +1,27 @@
+suite: system-upgrade-controller collection is explicitly opt-in
+templates:
+  - clusterrole.yaml
+  - validate.yaml
+tests:
+  - it: does not expand default collection permissions
+    templates:
+      - clusterrole.yaml
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["upgrade.cattle.io"]
+            resources: ["plans"]
+            verbs: ["get", "list", "watch"]
+  - it: grants only native read collection when explicitly enabled
+    templates:
+      - clusterrole.yaml
+    set:
+      rbac.crdGroups.systemUpgrade: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["upgrade.cattle.io"]
+            resources: ["plans"]
+            verbs: ["get", "list", "watch"]

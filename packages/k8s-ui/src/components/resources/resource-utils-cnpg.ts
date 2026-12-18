@@ -1,7 +1,8 @@
 // CloudNativePG CRD utility functions
 
-import type { StatusBadge } from './resource-utils'
-import { healthColors, formatAge, formatDuration } from './resource-utils'
+import type { StatusBadge } from './resource-primitives'
+import { healthColors, formatAge, formatDuration } from './resource-primitives'
+export { isApiGroup } from './resource-primitives'
 import { cnpgBackupDeclaration, cnpgBarmanPlugin } from '../../utils/cnpg-backup'
 export { CNPG_BARMAN_PLUGIN_NAME } from '../../utils/cnpg-backup'
 
@@ -16,21 +17,6 @@ export const CNPG_GROUP = 'postgresql.cnpg.io'
 export function getCNPGPostgresMajor(cluster: any): number | undefined {
   const major = cluster?.status?.pgDataImageInfo?.majorVersion ?? cluster?.spec?.imageCatalogRef?.major
   return typeof major === 'number' && Number.isInteger(major) && major > 0 ? major : undefined
-}
-
-/**
- * Exact API-group match for a resource's `apiVersion` ("group/version").
- *
- * Used for the `clusters` and `backups` plurals, where several operators ship
- * the same kind and a wrong guess fabricates a status. A substring test is not
- * a group guard — `extension.postgresql.cnpg.io/v1` contains `postgresql.cnpg.io`
- * — and these are exactly the plurals where that would misfire.
- */
-export function isApiGroup(apiVersion: unknown, group: string): boolean {
-  if (typeof apiVersion !== 'string') return false
-  const slash = apiVersion.lastIndexOf('/')
-  // A core-group resource ("v1") has no slash and belongs to no CRD group.
-  return slash > 0 && apiVersion.slice(0, slash) === group
 }
 
 // Phase strings are full English sentences copied verbatim from CNPG's

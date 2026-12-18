@@ -9,13 +9,23 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // errBlockedAddress marks a registry request refused by the network guard.
 var errBlockedAddress = errors.New("registry address not allowed")
+
+// errBlockedPrivateHost marks a private-IP refusal on a non-named host
+// (such as a self-hosted registry's separate token or blob server) when
+// anyPrivate is false. Wrapping errBlockedAddress keeps isBlocked/isRefused
+// behavior identical for existing callers while letting SourceReader retry
+// with authorized credentials under anyPrivate.
+var errBlockedPrivateHost = fmt.Errorf("%w: private redirect host", errBlockedAddress)
 
 // errCredentialsOverHTTP is the guard refusing to send credentials in clear.
 var errCredentialsOverHTTP = fmt.Errorf("%w: registry credentials require HTTPS", errBlockedAddress)
@@ -76,6 +86,11 @@ type guardedTransport struct {
 	// credentials: the node, too, follows a registry's redirect to an HTTP
 	// download URL, and the client sends no credentials there.
 	tlsForCredentials bool
+	// tlsToNamed refuses plain HTTP to the named registry itself. The client
+	// probes some registries (private IPs, localhost, .local) over HTTP too,
+	// and takes the token realm from whichever answer wins: an unencrypted
+	// answer would let anyone on the path send the credentials elsewhere.
+	tlsToNamed bool
 	// uncapped lifts the response size cap, for layer downloads: a layer
 	// can be gigabytes. go-containerregistry still bounds manifest and token
 	// bodies and checks each blob's size and digest.
@@ -84,6 +99,16 @@ type guardedTransport struct {
 	// named registry: self-hosted registries often serve tokens or blobs
 	// from a second internal host.
 	anyPrivate bool
+	// privateAfterNamed allows private addresses for other hosts only once
+	// this transport has actually connected to the named registry on a private
+	// address. Deciding from the dialed address, not a separate DNS lookup,
+	// keeps a rebinding name from opening private space to a public registry.
+	privateAfterNamed  bool
+	namedDialedPrivate atomic.Bool
+	// namedDialedPublic sticks once any connection to the named registry
+	// lands on a public address, or its name answers with one: a registry
+	// that is reachable in public never opens private space.
+	namedDialedPublic atomic.Bool
 	// pinnedOnly refuses proxied requests Radar can't pin to a checked
 	// address, outside a cluster too: with auth on, the caller is not the
 	// proxy's owner.
@@ -105,7 +130,11 @@ type guardedTransport struct {
 // to the registry it named (maybe on a private address) must never carry
 // another lookup's request, even after that name resolves elsewhere.
 func (g *guardedTransport) forLookup() *guardedTransport {
-	return newGuardedTransportWith(g.inCluster, g.proxy, g.resolver)
+	out := newGuardedTransportWith(g.inCluster, g.proxy, g.resolver)
+	if g.pinned.TLSClientConfig != nil {
+		out.pinned.TLSClientConfig = g.pinned.TLSClientConfig.Clone()
+	}
+	return out
 }
 
 func (g *guardedTransport) closeIdle() {
@@ -155,6 +184,9 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if port == "" {
 		port = map[string]string{"https": "443", "http": "80"}[req.URL.Scheme]
 	}
+	if req.URL.Scheme != "https" && g.tlsToNamed && isNamed(ctx, host, port) {
+		return nil, errCredentialsOverHTTP
+	}
 	proxyURL, err := g.proxy(req)
 	if err != nil {
 		proxyURL = nil
@@ -173,10 +205,21 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, lookupErr
 	}
 	named := isNamed(ctx, host, port)
+	blockedOnlyPrivate := true
+	sawDisallowed := false
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
-			return nil, fmt.Errorf("%w: %s", errBlockedAddress, host)
+			sawDisallowed = true
+			if g.privateEverywhere() || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+				blockedOnlyPrivate = false
+			}
 		}
+	}
+	if sawDisallowed {
+		if blockedOnlyPrivate {
+			return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
+		}
+		return nil, fmt.Errorf("%w: %s", errBlockedAddress, host)
 	}
 	if proxyURL == nil {
 		return g.send(g.pinned, req)
@@ -197,12 +240,55 @@ func mayCarryCredentials(req *http.Request) bool {
 }
 
 func (g *guardedTransport) send(rt *http.Transport, req *http.Request) (*http.Response, error) {
-	resp, err := rt.RoundTrip(req)
+	resp, err := publicECRManifestRoundTrip(rt, req)
 	if err != nil || resp.Body == nil || g.uncapped {
 		return resp, err
 	}
 	resp.Body = &cappedBody{ReadCloser: resp.Body, left: maxRegistryResponseBytes}
 	return resp, nil
+}
+
+const (
+	publicECRManifestInterval = time.Second
+	// Small margin above publicECRManifestInterval so scheduling jitter between
+	// reserving a send slot and entering RoundTrip never shrinks spacing below 1s.
+	publicECRManifestReserveStep = publicECRManifestInterval + 5*time.Millisecond
+)
+
+type publicECRManifestPacerKey struct{}
+
+type publicECRManifestPacer struct {
+	mu   sync.Mutex
+	next time.Time
+}
+
+// An image index and its selected platform manifest can trigger the ECR
+// Public pull limit within a single lookup.
+func publicECRManifestRoundTrip(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	pacer, _ := ctx.Value(publicECRManifestPacerKey{}).(*publicECRManifestPacer)
+	if pacer == nil || req.URL.Hostname() != PublicECRRegistry || !strings.Contains(req.URL.Path, "/manifests/") {
+		return rt.RoundTrip(req)
+	}
+	pacer.mu.Lock()
+	at := time.Now()
+	if pacer.next.After(at) {
+		at = pacer.next
+	}
+	pacer.next = at.Add(publicECRManifestReserveStep)
+	pacer.mu.Unlock()
+
+	for delay := time.Until(at); delay > 0; delay = time.Until(at) {
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+			timer.Stop()
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+	}
+	return rt.RoundTrip(req)
 }
 
 // dialContext connects to the first allowed address of addr, directly or
@@ -221,8 +307,14 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 	named := isNamed(ctx, host, port)
 	proxyURL, _ := ctx.Value(proxyRouteKey{}).(*url.URL)
 	lastErr := fmt.Errorf("%w: %s", errBlockedAddress, host)
+	blockedOnlyPrivate := true
+	sawDisallowed := false
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
+			sawDisallowed = true
+			if g.privateEverywhere() || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+				blockedOnlyPrivate = false
+			}
 			continue
 		}
 		target := net.JoinHostPort(ip.String(), port)
@@ -233,9 +325,16 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 			conn, err = g.dialer.DialContext(ctx, network, target)
 		}
 		if err == nil {
+			if named {
+				g.noteNamedDial(ips)
+			}
 			return conn, nil
 		}
 		lastErr = err
+		blockedOnlyPrivate = false
+	}
+	if sawDisallowed && blockedOnlyPrivate {
+		return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
 	}
 	return nil, lastErr
 }
@@ -306,8 +405,55 @@ func (g *guardedTransport) lookup(ctx context.Context, host string) ([]net.IP, e
 	return ips, nil
 }
 
+var alwaysBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS EC2 IPv6 IMDS
+	netip.MustParsePrefix("fd20:ce::254/128"),   // Google Cloud IPv6 metadata server
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud IMDS
+	netip.MustParsePrefix("0.0.0.0/8"),          // RFC 1122 "this network"
+	netip.MustParsePrefix("64:ff9b::/96"),       // RFC 6052 well-known NAT64
+	netip.MustParsePrefix("64:ff9b:1::/48"),     // RFC 8215 local-use NAT64
+}
+
+func alwaysBlockedIP(ip net.IP) bool {
+	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range alwaysBlockedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteNamedDial records how the named registry resolved when a connection to
+// it succeeded: private only if every answer is private or CGNAT space.
+func (g *guardedTransport) noteNamedDial(ips []net.IP) {
+	for _, ip := range ips {
+		if !ip.IsPrivate() && !isSharedAddressSpace(ip) {
+			g.namedDialedPublic.Store(true)
+			return
+		}
+	}
+	g.namedDialedPrivate.Store(true)
+}
+
+// privateEverywhere reports whether private addresses are allowed for every
+// host, not only the named registry.
+func (g *guardedTransport) privateEverywhere() bool {
+	return g.anyPrivate || g.privateAfterNamed && g.namedDialedPrivate.Load() && !g.namedDialedPublic.Load()
+}
+
 func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {
-	if g.anyPrivate && ip != nil && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
+	if alwaysBlockedIP(ip) {
+		return false
+	}
+	if g.privateEverywhere() && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
 		return true
 	}
 	return registryIPAllowed(ip, g.inCluster, named)
@@ -315,9 +461,10 @@ func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {
 
 // registryIPAllowed is the address policy; see guardedTransport.
 func registryIPAllowed(ip net.IP, inCluster, namedRegistry bool) bool {
-	switch {
-	case ip == nil, ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsUnspecified(), ip.IsMulticast():
+	if alwaysBlockedIP(ip) {
 		return false
+	}
+	switch {
 	case ip.IsLoopback():
 		return !inCluster && namedRegistry
 	case ip.IsPrivate(), isSharedAddressSpace(ip):

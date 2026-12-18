@@ -23,10 +23,15 @@ import (
 	evidence "github.com/skyhook-io/radar/pkg/runtimeevidence"
 )
 
+var (
+	applicationEvidencePermissionBudget      = 2 * time.Second
+	applicationEvidenceRetryPermissionBudget = 5 * time.Second
+)
+
 type applicationEvidenceAPI struct {
 	operationContext func() context.Context
-	snapshot         func() (*rest.Config, string)
-	currentContext   func() string
+	snapshot         func(context.Context) (*rest.Config, string)
+	currentContext   func(context.Context) string
 	resolve          func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet
 	collect          func(context.Context, kubernetes.Interface, *rest.Config, evidence.Adapter, collector.Target) collector.Result
 }
@@ -34,10 +39,18 @@ type applicationEvidenceAPI struct {
 func newApplicationEvidenceAPI() *applicationEvidenceAPI {
 	return &applicationEvidenceAPI{
 		operationContext: k8s.OperationContext,
-		snapshot:         k8s.GetConfigSnapshot,
-		currentContext:   k8s.ActiveClusterContext,
-		resolve:          collector.ResolveCandidates,
-		collect:          collector.SharedCollector().CollectTarget,
+		snapshot: func(ctx context.Context) (*rest.Config, string) {
+			conn := k8s.BoundOrCurrent(ctx)
+			return conn.ConfigCopy(), k8s.TimelineClusterContext(conn.ContextName())
+		},
+		currentContext: func(ctx context.Context) string {
+			if !k8s.StillBound(ctx) {
+				return ""
+			}
+			return k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName())
+		},
+		resolve: collector.ResolveCandidates,
+		collect: collector.SharedCollector().CollectTarget,
 	}
 }
 
@@ -62,7 +75,7 @@ func (s *Server) applicationEvidenceEnabled(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
 	return err == nil && ip != nil && ip.IsLoopback() && requestHostIsLoopback(r) &&
-		deploymentMode() == k8s.DeploymentModeLocal && !s.authConfig.Enabled() &&
+		deploymentMode() == k8s.DeploymentModeLocal && !k8s.RunsAsServer() && !s.authConfig.Enabled() &&
 		!s.cloudConnectCfg.CloudTunnelConfigured && !cloud.IsAuthenticatedTunnelRequest(r.Context()) &&
 		auth.UserFromContext(r.Context()) == nil
 }
@@ -97,7 +110,8 @@ func (s *Server) handleApplicationEvidenceCandidates(w http.ResponseWriter, r *h
 	defer cancelCollection()
 	stop := context.AfterFunc(operation, cancelCollection)
 	defer stop()
-	config, capturedContext := api.snapshot()
+	conn := k8s.BoundOrCurrent(r.Context())
+	config, capturedContext := api.snapshot(r.Context())
 	if config == nil || capturedContext == "" {
 		s.writeError(w, http.StatusServiceUnavailable, "Kubernetes connection unavailable")
 		return
@@ -112,7 +126,7 @@ func (s *Server) handleApplicationEvidenceCandidates(w http.ResponseWriter, r *h
 	if builtin, ok := resourceid.BuiltinForName(kind); ok && (group == "" || group == builtin.Group) {
 		kind, group = builtin.Kind, builtin.Group
 		subjectResolved = true
-	} else if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+	} else if discovery := conn.Discovery(); discovery != nil {
 		if resource, ok := discovery.GetResourceWithGroup(kind, group); ok {
 			resolution := resourceid.ResolveCurrent(resourceid.OptionalGroupReference(group, resource.Kind, q.Get("namespace"), q.Get("name")), discovery)
 			if resolution.OK() && !resolution.Uncertain {
@@ -124,12 +138,12 @@ func (s *Server) handleApplicationEvidenceCandidates(w http.ResponseWriter, r *h
 	response.CoverageLimited = !subjectResolved
 	if subjectResolved {
 		response.CandidateSet = api.resolve(collectionCtx, trace.Deps{
-			Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), AllowedNamespaces: namespaces,
+			Cache: conn.ResourceCache(), Dynamic: conn.DynamicResourceCache(), Discovery: conn.Discovery(), AllowedNamespaces: namespaces,
 		}, collector.Subject{Group: group, Kind: kind, Namespace: q.Get("namespace"), Name: q.Get("name")})
 	}
-	permissionBudget := 2 * time.Second
+	permissionBudget := applicationEvidencePermissionBudget
 	if q.Get("retryPermissions") == "true" {
-		permissionBudget = 5 * time.Second
+		permissionBudget = applicationEvidenceRetryPermissionBudget
 	}
 	ctx, cancel := context.WithTimeout(collectionCtx, permissionBudget)
 	defer cancel()
@@ -156,7 +170,7 @@ func (s *Server) handleApplicationEvidenceCandidates(w http.ResponseWriter, r *h
 		}
 	}
 	response.Candidates = allowed
-	if operation.Err() != nil || api.currentContext() != capturedContext {
+	if operation.Err() != nil || api.currentContext(r.Context()) != capturedContext {
 		s.writeError(w, http.StatusConflict, "cluster context changed; reopen the resource")
 		return
 	}
@@ -210,8 +224,8 @@ func (s *Server) handleCollectApplicationEvidence(w http.ResponseWriter, r *http
 	defer cancelCollection()
 	stop := context.AfterFunc(operation, cancelCollection)
 	defer stop()
-	config, capturedContext := api.snapshot()
-	if operation.Err() != nil || capturedContext != input.Context || api.currentContext() != input.Context {
+	config, capturedContext := api.snapshot(r.Context())
+	if operation.Err() != nil || capturedContext != input.Context || api.currentContext(r.Context()) != input.Context {
 		s.writeError(w, http.StatusConflict, "cluster context changed; reopen the resource before collecting evidence")
 		return
 	}
@@ -225,7 +239,7 @@ func (s *Server) handleCollectApplicationEvidence(w http.ResponseWriter, r *http
 		return
 	}
 	result := api.collect(collectionCtx, client, config, input.Application, collector.Target{Namespace: input.Namespace, Pod: input.Pod, UID: input.UID})
-	if operation.Err() != nil || api.currentContext() != capturedContext {
+	if operation.Err() != nil || api.currentContext(r.Context()) != capturedContext {
 		s.writeError(w, http.StatusConflict, "cluster context changed; collected evidence was discarded")
 		return
 	}
