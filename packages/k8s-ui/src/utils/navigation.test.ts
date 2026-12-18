@@ -427,3 +427,34 @@ describe('pluralToKind on absent input', () => {
     expect(pluralToKind('')).toBe('')
   })
 })
+
+describe('Chaos Mesh irregular plurals before discovery loads', () => {
+  test.each([
+    ['PodChaos', 'podchaos'],
+    ['NetworkChaos', 'networkchaos'],
+    ['StressChaos', 'stresschaos'],
+    ['DNSChaos', 'dnschaos'],
+    ['HTTPChaos', 'httpchaos'],
+    ['IOChaos', 'iochaos'],
+    ['TimeChaos', 'timechaos'],
+    ['Schedule', 'schedules'],
+  ])('maps %s in chaos-mesh.org to %s', (kind, plural) => {
+    expect(kindToPluralWithGroup(kind, 'chaos-mesh.org')).toBe(plural)
+    if (kind !== 'Schedule') {
+      expect(knownKindForPluralWithGroup(plural, 'chaos-mesh.org')).toBe(kind)
+    }
+    expect(
+      refToSelectedResource({
+        kind,
+        group: 'chaos-mesh.org',
+        namespace: 'chaos-ops',
+        name: 'exp-1',
+      }),
+    ).toEqual({
+      kind: plural,
+      group: 'chaos-mesh.org',
+      namespace: 'chaos-ops',
+      name: 'exp-1',
+    })
+  })
+})

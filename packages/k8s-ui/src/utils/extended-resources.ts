@@ -322,7 +322,7 @@ export function nodeHasDcgmGpuSignals(node: any): boolean {
     key.startsWith('nvidia.com/gpu.') || key.startsWith('nvidia.com/mig.') || key.startsWith('hami.io/'))
 }
 
-const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {
+export const BUILTIN_WORKLOAD_GROUPS: Record<string, string> = {
   Pod: '', Deployment: 'apps', StatefulSet: 'apps', DaemonSet: 'apps', ReplicaSet: 'apps', Job: 'batch', CronJob: 'batch',
 }
 

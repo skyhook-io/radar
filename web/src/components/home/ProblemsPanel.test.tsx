@@ -96,6 +96,16 @@ describe('Home Active Issues row', () => {
     expect(visible(render({ issues: many(8) }))).toBe(8)
     expect(visible(render({ issues: many(9) }))).toBe(0)
   })
+
+  it('windows long lists above 24 issues with set-size semantics and a bottom spacer', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...issue, id: `i${i}`, name: `pg-${i}` }))
+    const html = render({ issues: many })
+    expect((html.match(/role="listitem"/g) ?? []).length).toBe(24)
+    expect(html).toContain('aria-setsize="30"')
+    expect(html).toContain('aria-posinset="1"')
+    expect(html).toContain('height:288px')
+    expect(html).toContain('overflow-anchor:none')
+  })
 })
 
 describe('Home Active Issues warning events line', () => {

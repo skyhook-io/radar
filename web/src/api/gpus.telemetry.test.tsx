@@ -214,10 +214,13 @@ const firedAdvisory = {
 const advisoryRequests = (m: { requests: string[] }) => m.requests.filter((p) => p.endsWith('/advisory'))
 
 it.each([
-  ['the operator left the advisory off', { features: { gpuTelemetry: true, gpuAdvisory: true } }],
-  ['the Radar does not advertise the advisory route', { gpuAdvisory: true, features: { gpuTelemetry: true } }],
+  ['a v1.24.0 Radar with the advisory gated off', { features: { gpuTelemetry: true, gpuAdvisory: true } }],
+  ['a Radar that does not advertise the advisory route', { gpuAdvisory: true, features: { gpuTelemetry: true } }],
 ])('no advisory request when %s', async (_name, caps) => {
-  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), { caps, advisory: () => json(firedAdvisory) })
+  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
+    caps,
+    advisory: () => json(firedAdvisory),
+  })
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('trainer-0'))
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -228,33 +231,20 @@ it.each([
   }
 })
 
-const mixedAdvisory = {
-  ...firedAdvisory,
-  devices: [...firedAdvisory.devices, { node: 'n1', gpu: '1', sharing: 'exclusive', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computeMetricFamily: 'gr_engine_util_ratio', fire: false, reason: 'activity_above_threshold' }],
-}
-
-it.each([
-  ['on (or an older Radar that only knows on)', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, false],
-  ['validation', { gpuAdvisory: true, gpuAdvisoryValidation: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, true],
-])('in %s mode, why other GPUs did not fire is shown: %s', async (_mode, caps, reasons) => {
-  const telemetry = { ...quietTelemetry, devices: [...quietTelemetry.devices, { ...quietTelemetry.devices[0], gpu: '1', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computePercent: 60 }] }
-  const m = await mount('supported', gpuDeployment, () => json(telemetry), { caps, advisory: () => json(mixedAdvisory) })
-  try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
-    expect(m.host.textContent?.includes('No advisory:')).toBe(reasons)
-  } finally {
-    m.unmount()
+it('reads and shows firing GPUs when the Radar advertises the advisory route', async () => {
+  const mixedAdvisory = {
+    ...firedAdvisory,
+    devices: [...firedAdvisory.devices, { node: 'n1', gpu: '1', sharing: 'exclusive', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computeMetricFamily: 'gr_engine_util_ratio', fire: false, reason: 'activity_above_threshold' }],
   }
-})
-
-it('reads and shows the advisory once the operator turns it on', async () => {
-  const m = await mount('supported', gpuDeployment, () => json(quietTelemetry), {
+  const telemetry = { ...quietTelemetry, devices: [...quietTelemetry.devices, { ...quietTelemetry.devices[0], gpu: '1', pod: { namespace: 'ml', name: 'trainer-1', uid: 'u1' }, computePercent: 60 }] }
+  const m = await mount('supported', gpuDeployment, () => json(telemetry), {
     caps: { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } },
-    advisory: () => json(firedAdvisory),
+    advisory: () => json(mixedAdvisory),
   })
   try {
     await vi.waitFor(() => expect(m.host.textContent).toContain('Compute-quiet: GPU compute under 5% for 24h'))
     expect(advisoryRequests(m)).toEqual(['/c/review/api/prometheus/gpu/workloads/Deployment/ml/trainer/advisory'])
+    expect(m.host.textContent).not.toContain('No advisory:')
   } finally {
     m.unmount()
   }
@@ -287,8 +277,8 @@ function NodeAdvisoryProbe() {
 
 it.each([
   ['an older Radar without the route', { gpuAdvisory: true, features: { gpuTelemetry: true } }, []],
-  ['the operator left it off', { features: { gpuTelemetry: true, gpuAdvisory: true } }, []],
-  ['the operator turned it on', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, ['/c/review/api/prometheus/gpu/nodes/n1/advisory']],
+  ['a v1.24.0 Radar with the advisory gated off', { features: { gpuTelemetry: true, gpuAdvisory: true } }, []],
+  ['a Radar advertising the route', { gpuAdvisory: true, features: { gpuTelemetry: true, gpuAdvisory: true } }, ['/c/review/api/prometheus/gpu/nodes/n1/advisory']],
 ])('node advisory requests when %s', async (_name, caps, want) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/review/api')

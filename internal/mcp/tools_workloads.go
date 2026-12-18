@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 	"sync"
@@ -69,9 +71,45 @@ type getWorkloadLogsInput struct {
 	Name      string `json:"name" jsonschema:"workload name"`
 	Container string `json:"container,omitempty" jsonschema:"specific container name, defaults to all containers"`
 	TailLines int    `json:"tail_lines,omitempty" jsonschema:"lines per pod (default 100)"`
-	Grep      string `json:"grep,omitempty" jsonschema:"optional regex; when set, only matching timestamp-prefixed lines are returned, like kubectl logs --timestamps | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
+	Grep      string `json:"grep,omitempty" jsonschema:"optional Go RE2 regex (no lookahead/lookbehind like (?!...)); when set, only matching timestamp-prefixed lines are returned, like kubectl logs --timestamps | grep PATTERN; when omitted, lines are auto-filtered for diagnostic relevance"`
 	Since     string `json:"since,omitempty" jsonschema:"only return logs newer than this duration (e.g. 30s, 10m, 1h), like kubectl logs --since"`
 	Previous  bool   `json:"previous,omitempty" jsonschema:"return logs from the previous terminated container instance (e.g. for CrashLoopBackOff diagnosis), like kubectl logs -p"`
+}
+
+// validateLogGrep checks that a non-blank grep expression compiles as Go RE2
+// and appends an actionable recovery hint when the caller used Perl regex
+// syntax RE2 does not support (such as lookarounds or backreferences).
+func validateLogGrep(pattern string) error {
+	if strings.TrimSpace(pattern) == "" {
+		return nil
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return formatLogGrepError(err)
+	}
+	return nil
+}
+
+func formatLogGrepError(err error) error {
+	var syntaxErr *syntax.Error
+	if errors.As(err, &syntaxErr) && isUnsupportedRE2PerlSyntax(syntaxErr) {
+		return fmt.Errorf("invalid grep regex: %w — grep uses Go RE2 syntax (no Perl-only extensions such as lookarounds (?!...) or backreferences); match a broader RE2 pattern (e.g. a|b or . with since=) and filter client-side, or omit grep for diagnostic auto-filtering", err)
+	}
+	return fmt.Errorf("invalid grep regex: %w", err)
+}
+
+func isUnsupportedRE2PerlSyntax(err *syntax.Error) bool {
+	switch err.Code {
+	case syntax.ErrInvalidPerlOp:
+		return true
+	case syntax.ErrInvalidNamedCapture:
+		// Go parses (?<name>...) as a named capture, so Perl lookbehinds
+		// (?<=...) and (?<!...) report ErrInvalidNamedCapture instead of ErrInvalidPerlOp.
+		return strings.HasPrefix(err.Expr, "(?<=") || strings.HasPrefix(err.Expr, "(?<!")
+	case syntax.ErrInvalidEscape:
+		return len(err.Expr) >= 2 && err.Expr[0] == '\\' && ((err.Expr[1] >= '1' && err.Expr[1] <= '9') || err.Expr[1] == 'k')
+	default:
+		return false
+	}
 }
 
 // parseLogsSince converts a relative duration string like "30s"/"10m"/"1h"
@@ -349,6 +387,10 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, errNotConnected()
 	}
 
+	if err := validateLogGrep(input.Grep); err != nil {
+		return nil, nil, err
+	}
+
 	// The workload's own pods, by controller ownership: a label selector also
 	// matches a bare debug pod or, during a Rollout workloadRef migration,
 	// the referenced Deployment's pods, and their logs would then read as
@@ -371,11 +413,6 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	tailLines := int64(100)
 	if input.TailLines > 0 {
 		tailLines = int64(input.TailLines)
-	}
-	if strings.TrimSpace(input.Grep) != "" {
-		if _, err := regexp.Compile(input.Grep); err != nil {
-			return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
-		}
 	}
 	sinceSeconds, err := parseLogsSince(input.Since)
 	if err != nil {
@@ -407,10 +444,8 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 	// Heuristic mirrors handleGetPodLogs.
 	for _, e := range allLogs {
 		if int64(e.RawLines) >= tailLines {
-			narrowHint = fmt.Sprintf(
-				"at least one pod's log stream tailed to %d lines (cap reached) — narrow with since= (e.g. 10m), grep= regex, container=, or raise tail_lines",
-				tailLines,
-			)
+			hasContainer := strings.TrimSpace(input.Container) != "" || !logEntriesHaveMultipleContainers(allLogs)
+			narrowHint = logStreamTailNarrowHint(true, tailLines, sinceSeconds != nil, strings.TrimSpace(input.Grep) != "", hasContainer)
 			break
 		}
 	}
@@ -694,6 +729,38 @@ type podLogEntry struct {
 	previousLogNotFound bool
 }
 
+// MarshalJSON omits the zero-value logs stub on error rows (encoding/json
+// ignores omitempty on non-pointer structs) while preserving logs on all
+// successful reads, including empty ones.
+func (e podLogEntry) MarshalJSON() ([]byte, error) {
+	type alias podLogEntry
+	wire := struct {
+		alias
+		Logs *aicontext.FilteredLogs `json:"logs,omitempty"`
+	}{
+		alias: alias(e),
+	}
+	if e.Error == "" {
+		logs := e.Logs
+		wire.Logs = &logs
+	}
+	return json.Marshal(wire)
+}
+
+// logEntriesHaveMultipleContainers reports whether allLogs spans more than one
+// container name, so narrowHint only suggests container= when it can narrow.
+func logEntriesHaveMultipleContainers(entries []podLogEntry) bool {
+	var first string
+	for _, e := range entries {
+		if first == "" {
+			first = e.Container
+		} else if e.Container != first {
+			return true
+		}
+	}
+	return false
+}
+
 // expectedPreviousLogAbsence reports when captured Kubernetes status proves
 // this container had no prior instance. A missing status is unknown, while a
 // zero restart count with no last termination covers both an apiserver
@@ -779,7 +846,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 				// pre-validation doesn't silently lose log lines.
 				filtered, filterErr := aicontext.FilterLogsByPattern(string(data), grep)
 				if filterErr != nil {
-					entry.Error = fmt.Sprintf("filter error: %v", filterErr)
+					entry.Error = formatLogGrepError(filterErr).Error()
 				} else {
 					entry.Logs = filtered
 				}

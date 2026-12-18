@@ -191,3 +191,18 @@ describe('toComparableYaml', () => {
     expect(toComparableYaml(a)).toBe(toComparableYaml(b))
   })
 })
+
+it('keeps only Secret keys when values are withheld, even with raw metadata', () => {
+  const secret = {
+    apiVersion: 'v1', kind: 'Secret',
+    metadata: { annotations: { 'kubectl.kubernetes.io/last-applied-configuration': 'embedded-value', keep: 'note' } },
+    data: { example: 'dmFsdWU=', empty: '' },
+  }
+  const yaml = toComparableYaml(secret, { omitSecretValues: true, rawMetadata: true })
+  expect(yaml).toContain('example: <hidden>')
+  expect(yaml).toContain('empty: <hidden>')
+  expect(yaml).toContain('keep: note')
+  expect(yaml).not.toContain('embedded-value')
+  expect(yaml).not.toContain('dmFsdWU=')
+  expect(secret.data.example).toBe('dmFsdWU=')
+})

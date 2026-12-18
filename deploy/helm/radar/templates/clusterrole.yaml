@@ -350,6 +350,22 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.chaosMesh }}
+  # Chaos Mesh fault-injection CRDs surfaced as diagnostic context on affected
+  # workloads. Scoped to the experiment kinds Radar inspects (excludes workflows,
+  # cloud-provider chaos, and remoteclusters).
+  - apiGroups: ["chaos-mesh.org"]
+    resources:
+      - podchaos
+      - networkchaos
+      - stresschaos
+      - dnschaos
+      - httpchaos
+      - iochaos
+      - timechaos
+      - schedules
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.cilium }}
   - apiGroups: ["cilium.io"]
     resources: ["*"]

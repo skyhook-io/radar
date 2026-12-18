@@ -33,6 +33,7 @@ import type {
   CapacityOverviewResponse,
   CapacityPoolDetailResponse,
   CapacityPoolListResponse,
+  ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
   SetWorkloadImagesResult,
@@ -973,6 +974,9 @@ export interface IssuesResponse {
   // reasons this version doesn't know. Absent when every source was checked,
   // and from older Radars.
   unchecked_sources?: UncheckedSource[];
+  cluster_context?: {
+    active_chaos?: ClusterChaosContext;
+  };
 }
 
 export interface UncheckedSource {
@@ -1148,6 +1152,8 @@ export interface SubjectIssuesResponse {
   visibility?: { state?: string; impact?: string };
   /** Checks about this resource Radar couldn't make for the caller. */
   unchecked_sources?: UncheckedSource[];
+  /** Active or recent Chaos Mesh experiments targeting this resource. */
+  active_chaos?: ClusterChaosContext;
 }
 
 export interface NodeCertificateReport {
@@ -1161,6 +1167,45 @@ export interface NodeCertificateReport {
   not_before?: string;
   history_incomplete?: boolean;
   validity_unknown?: boolean;
+}
+
+export interface ResourceActiveChaosResponse {
+  active_chaos?: ClusterChaosContext;
+}
+
+/**
+ * Lightweight per-resource Chaos Mesh lookup for ordinary resource drawers so
+ * installing Chaos Mesh never alters useResourceIssues's refresh/polling path.
+ */
+export function useResourceActiveChaos(
+  target: { kind: string; group?: string; namespace: string; name: string } | null,
+  enabled: boolean,
+) {
+  const capabilities = useCapabilities();
+  const { support, gatedKey, guard } = useRadarFeature('resourceActiveChaos');
+  const pathNs = target?.namespace ? encodeURIComponent(target.namespace) : "_";
+  const params = new URLSearchParams();
+  if (target?.group) params.set("group", target.group);
+  const qs = params.toString();
+  return useQuery<ResourceActiveChaosResponse>({
+    queryKey: ["issues", "resource-chaos", target?.kind ?? "", target?.group ?? "", target?.namespace ?? "", target?.name ?? "", support, ...gatedKey],
+    queryFn: () =>
+      guard(() =>
+        fetchJSON<ResourceActiveChaosResponse>(
+          `/issues/resource/${encodeURIComponent(target!.kind)}/${pathNs}/${encodeURIComponent(target!.name)}/chaos${qs ? `?${qs}` : ""}`,
+        ),
+      ),
+    retry: shouldRetryRadarQuery,
+    staleTime: 30000,
+    refetchInterval: (q) => (q.state.error instanceof RadarFeatureUnsupportedError ? false : 60000),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: (q) => !(q.state.error instanceof RadarFeatureUnsupportedError),
+    enabled:
+      enabled &&
+      support === "supported" &&
+      !capabilities.isPending &&
+      Boolean(target?.kind && target?.namespace && target?.name),
+  });
 }
 
 export function useSubjectIssues(

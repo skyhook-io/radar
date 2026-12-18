@@ -195,3 +195,81 @@ it('uses compact drawer geometry and subtle severity wash when collapsed, and ke
   expect(regular).toContain('bg-theme-surface')
   expect(regular).not.toContain('bg-red-50/45')
 })
+
+describe('Chaos Mesh operator surfaces', () => {
+  const chaosIssue: Issue = {
+    ...issue,
+    kind: 'Deployment',
+    group: 'apps',
+    namespace: 'shop',
+    name: 'checkout',
+    reason: 'OOMKilled',
+    cause: 'Container exceeded its memory limit.',
+    action: 'Increase memory limit.',
+    diagnostic_context: {
+      role: 'candidate',
+      facts: [
+        {
+          type: 'active_chaos_experiment',
+          confidence: 'medium',
+          message: 'Active Chaos Mesh StressChaos chaos-ops/mem-burn (memory (2 workers, 256MB), injected into checkout-pod-1).',
+          refs: [{ group: 'chaos-mesh.org', kind: 'StressChaos', namespace: 'chaos-ops', name: 'mem-burn' }],
+        },
+        {
+          type: 'pod_template_divergence',
+          message: 'Memory limit is 64Mi; template specifies 128Mi.',
+        },
+      ],
+    },
+  }
+
+  it('surfaces a Chaos active chip when collapsed and promotes chaos warning above Next step when expanded', () => {
+    const collapsed = renderToString(<IssueRow issue={chaosIssue} open={false} onToggle={() => {}} />)
+    expect(collapsed).toContain('Chaos active')
+
+    const expanded = renderToString(
+      <IssueRow
+        issue={chaosIssue}
+        open
+        onToggle={() => {}}
+        resourceHref={ref => `/resources/${ref.kind}/${ref.namespace}/${ref.name}`}
+      />,
+    )
+    expect(expanded).toContain('Active chaos experiment')
+    expect(expanded).toContain('StressChaos chaos-ops/mem-burn')
+    expect(expanded).toContain('/resources/StressChaos/chaos-ops/mem-burn')
+    expect(expanded.indexOf('Active chaos experiment')).toBeLessThan(expanded.indexOf('Next step'))
+    // Must not duplicate active_chaos_experiment inside the lower Context list, while preserving other facts.
+    expect(expanded.match(/StressChaos chaos-ops\/mem-burn/g)).toHaveLength(1)
+    expect(expanded).toContain('Pod/template differences')
+  })
+
+  it('renders drawer ActiveChaosNotice even when a resource has zero operational issues', () => {
+    const html = renderToString(
+      <ResourceIssuesSection
+        issues={[]}
+        activeChaos={{
+          experiments: [
+            {
+              ref: { group: 'chaos-mesh.org', kind: 'NetworkChaos', namespace: 'chaos-ops', name: 'api-latency' },
+              state: 'injecting',
+              action: 'delay (500ms)',
+              mode: 'all',
+              namespaces: ['shop'],
+              selector: 'labels=app=checkout',
+              injected_pods: 2,
+            },
+          ],
+        }}
+        onResourceClick={() => {}}
+      />,
+    )
+    expect(html).toContain('data-active-chaos-notice="drawer"')
+    expect(html).toContain('Active Chaos Mesh fault injection')
+    expect(html).toContain('chaos-ops/api-latency')
+    expect(html).toContain('delay (500ms)')
+    expect(html).toContain('mode all')
+    expect(html).toContain('2 pods injected')
+    expect(html).not.toContain('Operational issues')
+  })
+})

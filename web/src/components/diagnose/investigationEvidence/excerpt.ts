@@ -5,6 +5,7 @@ import type {
 } from "../../../api/diagnose";
 import { namedInventoryRows } from "./bodies/inventory";
 import { stripAnsi } from "@skyhook-io/k8s-ui";
+import type { DiagnosisChaosExperiment } from "../diagnoseEvidenceTypes";
 import type {
   InvestigationEvidenceObservation,
   InvestigationPostureFinding,
@@ -30,6 +31,7 @@ export type StoryExcerpt =
   | { kind: "rows"; entries: ReturnType<typeof namedInventoryRows> }
   | { kind: "ranking"; rows: InvestigationRankingRow[] }
   | { kind: "posture"; findings: InvestigationPostureFinding[] }
+  | { kind: "chaos"; experiments: DiagnosisChaosExperiment[]; omitted?: number }
   | { kind: "chart"; size: "full" | "short"; folded: boolean };
 
 export interface StoryExcerptItem {
@@ -84,6 +86,7 @@ export function storyExcerpt(
         options.scopeNamespace,
         data.namespacesRead,
         data.namespacesReadOmitted,
+        data.labelSelector,
       );
       return entries.length > 0 ? { kind: "rows", entries } : undefined;
     }
@@ -98,6 +101,26 @@ export function storyExcerpt(
         .filter((finding) => finding.target || named(finding))
         .slice(0, 3);
       return findings.length > 0 ? { kind: "posture", findings } : undefined;
+    }
+    case "chaos": {
+      const matched = data.chaos.experiments.filter(
+        (exp) =>
+          named(exp.ref) ||
+          (exp.scheduled_by ? named(exp.scheduled_by) : false),
+      );
+      const pool = matched.length > 0 ? matched : data.chaos.experiments;
+      const experiments = pool.slice(0, 3);
+      const omitted =
+        pool.length -
+        experiments.length +
+        (matched.length === 0 ? (data.chaos.omitted ?? 0) : 0);
+      return experiments.length > 0
+        ? {
+            kind: "chaos",
+            experiments,
+            ...(omitted > 0 ? { omitted } : {}),
+          }
+        : undefined;
     }
     default:
       return undefined;
