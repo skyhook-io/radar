@@ -113,7 +113,7 @@ var gitlabTokenPattern = func() secretPattern {
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
 var azureAccountKeyPattern = secretPattern{
-	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
+	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|(?-i:\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m))((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
 	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
 }
@@ -137,10 +137,10 @@ var azureAccountKeyPattern = secretPattern{
 // so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
-		`(?:^|[^\w\\]|\w\b|\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
-		`|(?:^|[^a-z0-9_.\-\\]|\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:--?)?token=` +
-		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
-		`)(\[REDACTED\][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+		`(?:^|[^\w\\]|\w\b|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
+		`|(?:^|[^a-z0-9_.\-\\]|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:--?)?token=` +
+		`|(?:[?&]|(?-i:\\u0026))(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
+		`)((?-i:\[REDACTED\])[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	// Every name ends in one of these.
 	foldLiterals: []string{"key=", "secret=", "token=", "sig=", "signature="},
 	keyValue:     true,
@@ -152,8 +152,9 @@ var keyValueSecretPattern = secretPattern{
 // (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa, /etc/tls/,
 // ~deploy/.ssh/id_rsa, /etc/letsencrypt/live/$DOMAIN/privkey.pem).
 // isSourceName tells a path from a key with slashes in it: a path is in
-// lower case, or rooted and holds a '.', '_' or '-'; base64 mixes cases
-// and holds none of those.
+// lower case, rooted and holding a '.', '_' or '-', or ends in a file
+// extension (certs/Client.key); base64 mixes cases and holds no '.', '_'
+// or '-'.
 var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~[a-z0-9_.-]*)/+)?(?:[\p{L}\p{M}\p{N}._+@$-]+/+)+[\p{L}\p{M}\p{N}._+@$-]*|(?:\.{0,2}|~[a-z0-9_.-]*)?/+[\p{L}\p{M}\p{N}._+@$-]+/*)$`)
 
 func isSourceName(v string) bool {
@@ -163,8 +164,11 @@ func isSourceName(v string) bool {
 	// An env var name, or a path: one in lower case (base64 mixes in upper
 	// case), or a rooted one holding a character base64 never does.
 	return !strings.Contains(v, "/") || strings.ToLower(v) == v ||
-		strings.ContainsAny(v[:1], "./~") && strings.ContainsAny(v, "._-")
+		strings.ContainsAny(v[:1], "./~") && strings.ContainsAny(v, "._-") ||
+		fileExtensionPattern.MatchString(v)
 }
+
+var fileExtensionPattern = regexp.MustCompile(`/[^/]*[^/.]\.[a-z0-9]{1,5}$`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 

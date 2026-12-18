@@ -277,6 +277,15 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		`{"msg":"C:\\x\\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`: `{"msg":"C:\\x\\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x"}`,
 		// Bearer keeps a key name before a [REDACTED].
 		"Header was Bearer token=[REDACTED] on retry": "Header was Bearer token=[REDACTED] on retry",
+		// Escapes and the marker are case-sensitive: \N is no line break.
+		`C:\Ntoken=abcd1234efgh`:                          `C:\Ntoken=abcd1234efgh`,
+		`C:\NAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==`: `C:\NAccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==`,
+		`{"msg":"foo\U0026sig=abcd1234efgh"}`:             `{"msg":"foo\U0026sig=abcd1234efgh"}`,
+		`C:\Napi_key=abcd1234efgh`:                        `C:\Napi_key=abcd1234efgh`,
+		"status: api_key=[redacted].":                     "status: api_key=[redacted].",
+		// A relative path with a file extension names a file.
+		"kubectl create secret generic app --from-file=private_key=certs/Client.key": "kubectl create secret generic app --from-file=private_key=certs/Client.key",
+		"api_key=Ab1/Cd2Ef3Gh4": "api_key=[REDACTED]",
 		// Never from inside a JSON escape.
 		`{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`: `{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
 		`{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`:             `{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
