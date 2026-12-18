@@ -31,6 +31,7 @@ export const READ_ACTIONS: Record<string, ReadAction> = {
   radar_kind_not_collected: 'radar_config',
   radar_namespace_not_collected: 'radar_config',
   read_error: 'retry',
+  response_truncated: 'change_request',
   user_forbidden: 'user_access',
   user_namespace_not_visible: 'change_request',
   user_no_namespace_access: 'user_access',
@@ -87,6 +88,8 @@ export function gapReasonText(reason: string): string {
       return 'Radar lost its connection'
     case 'connection_changed':
       return "Radar's connection changed meanwhile"
+    case 'response_truncated':
+      return 'the response size limit omitted results'
     default:
       return 'the read failed'
   }

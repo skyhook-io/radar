@@ -86,6 +86,8 @@ const (
 	LegacyGroupOnly Code = "legacy_group_only"
 	// ListTooLarge: the list is over the request's size budget.
 	ListTooLarge Code = "list_too_large"
+	// ResponseTruncated: the response byte limit forced Radar to omit results.
+	ResponseTruncated Code = "response_truncated"
 	// FilterEvalFailed: a search filter could not be evaluated on objects
 	// Radar did read, so whether they match is unknown.
 	FilterEvalFailed Code = "filter_eval_failed"
@@ -153,6 +155,7 @@ var actions = map[Code]Action{
 	ObjectNotFound:             ActionNone,
 	LegacyGroupOnly:            ActionNone,
 	ListTooLarge:               ActionChangeRequest,
+	ResponseTruncated:          ActionChangeRequest,
 	FilterEvalFailed:           ActionChangeRequest,
 	FindingsScanIncomplete:     ActionChangeRequest,
 	ClusterConnecting:          ActionRetry,
@@ -204,7 +207,7 @@ func AffectsWholeCluster(c Code) bool {
 // object_not_found is an
 // answer, not a failure.
 var precedence = []Code{
-	NamespaceRequired, KindUnknown, KindNotWatchable, KindNotSearchable, ListTooLarge,
+	NamespaceRequired, KindUnknown, KindNotWatchable, KindNotSearchable, ListTooLarge, ResponseTruncated,
 	ClusterDisconnected, ClusterConnecting, ConnectionChanged,
 	KindSyncPending, UserPermissionCheckFailed,
 	UserForbidden, UserNoNamespaceAccess, UserNamespaceNotVisible, NamespaceNotFound,

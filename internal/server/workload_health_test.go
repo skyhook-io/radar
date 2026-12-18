@@ -41,6 +41,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -620,7 +621,7 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 		t.Fatalf("unwatched dynamic informer must emit disabled with nil Exists, got %+v", m)
 	}
 
-	// Real byte cap: packBoundedWorkloadHealthResponse enforces exact byte bound with terminal ListTooLarge.
+	// Real byte cap: packing enforces the exact byte bound without pagination.
 	eval := &workloadHealthEvaluator{s: srv, r: httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil), conn: k8s.Current(), cache: k8s.GetResourceCache(), coverageGaps: map[readreason.Code]bool{}, completedReadNS: map[string]bool{}}
 	bigResp := workloadHealthResponse{
 		ObservedAt: "2026-12-08T18:00:00Z",
@@ -891,13 +892,21 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 		fmt.Fprintf(&hugeManifest, "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  namespace: edge\n", name)
 	}
 	var siblingManifest strings.Builder
-	for i := range 2 {
-		name := fmt.Sprintf("sib-%02d", i)
-		objs = append(objs, &appsv1.Deployment{
+	for _, name := range []string{"a-sib-healthy", "z-sib-failing"} {
+		dep := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "edge", Name: name, UID: types.UID("u-s-" + name), Generation: 1},
 			Spec:       appsv1.DeploymentSpec{Replicas: int32Ptr(1)},
 			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
-		})
+		}
+		if name == "z-sib-failing" {
+			dep.Status = appsv1.DeploymentStatus{
+				ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1,
+				Conditions: []appsv1.DeploymentCondition{{
+					Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+				}},
+			}
+		}
+		objs = append(objs, dep)
 		fmt.Fprintf(&siblingManifest, "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  namespace: edge\n", name)
 	}
 
@@ -905,12 +914,14 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 	setupWorkloadHealthDynamicCRDs(t, true)
 	k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "spoke-1"})
 
-	var hugeList, sibList corev1.SecretList
+	var hugeList, sibList, retainedList corev1.SecretList
 	_ = json.Unmarshal([]byte(makeHelmReleaseSecretJSON(t, "edge", "huge-rel", 3, hugeManifest.String())), &hugeList)
 	_ = json.Unmarshal([]byte(makeHelmReleaseSecretJSON(t, "edge", "sib-rel", 3, siblingManifest.String())), &sibList)
+	const retainedManifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: a-sib-healthy\n  namespace: edge\n"
+	_ = json.Unmarshal([]byte(makeHelmReleaseSecretJSON(t, "edge", "retained-rel", 3, retainedManifest)), &retainedList)
 	combinedBytes, _ := json.Marshal(corev1.SecretList{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "SecretList"},
-		Items:    append(hugeList.Items, sibList.Items...),
+		Items:    append(append(hugeList.Items, sibList.Items...), retainedList.Items...),
 	})
 	combinedJSON := string(combinedBytes)
 	useInstrumentedHelmAndSARTransport(t, func(r *http.Request) (*http.Response, error) {
@@ -954,13 +965,79 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 	for _, m := range got.Members {
 		if strings.HasPrefix(m.Ref.Name, "huge-") {
 			hugeCount++
-		} else if strings.HasPrefix(m.Ref.Name, "sib-") {
+		} else {
 			sibCount++
 		}
 	}
 	if hugeCount != maxWorkloadHealthExpandedPerRelease || sibCount != 2 {
 		t.Fatalf("expanded counts huge=%d sib=%d, want %d and 2", hugeCount, sibCount, maxWorkloadHealthExpandedPerRelease)
 	}
+	if last := got.Members[len(got.Members)-1]; last.Ref.Name != "z-sib-failing" || last.Level != health.FleetUnhealthy {
+		t.Fatalf("last member = %+v, want the failing sibling deployment", last)
+	}
+
+	t.Run("byte cap marks claims that lose members", func(t *testing.T) {
+		reqBody.HelmReleases = append(reqBody.HelmReleases, workloadHealthHelmReq{
+			ClaimID: "c-sib", StorageNamespace: "edge", ReleaseName: "retained-rel", OwnerBinding: "bound",
+		})
+		// Distinct claims on the same release grow the wire payload without growing the live read.
+		for i := range 16 {
+			claimID := fmt.Sprintf("%02d-%s", i, strings.Repeat("x", maxWorkloadHealthClaimIDLength-3))
+			reqBody.HelmReleases = append(reqBody.HelmReleases, workloadHealthHelmReq{
+				ClaimID: claimID, StorageNamespace: "edge", ReleaseName: "huge-rel", OwnerBinding: "bound",
+			})
+		}
+		for _, name := range []string{"a-sib-healthy", "z-sib-failing"} {
+			reqBody.Items = append(reqBody.Items, workloadHealthItemReq{
+				ClaimID: "direct-group", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", name)},
+				OwnerBinding: "bound",
+			})
+		}
+		w := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "", "", "same-origin")
+		if w.Code != http.StatusOK || w.Body.Len() > maxWorkloadHealthResponseBytes {
+			t.Fatalf("byte-capped response: status=%d bytes=%d", w.Code, w.Body.Len())
+		}
+		var capped workloadHealthResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &capped); err != nil {
+			t.Fatal(err)
+		}
+		if err := capped.Coverage.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for _, code := range []readreason.Code{readreason.ListTooLarge, readreason.ResponseTruncated} {
+			if !slices.ContainsFunc(capped.Coverage.Gaps, func(g resourceapi.Gap) bool { return g.Code == code }) {
+				t.Errorf("batch coverage gaps = %+v, missing %s", capped.Coverage.Gaps, code)
+			}
+		}
+		if len(capped.HelmReleases) != len(reqBody.HelmReleases) {
+			t.Fatalf("retained %d Helm results, want %d", len(capped.HelmReleases), len(reqBody.HelmReleases))
+		}
+		for _, hr := range capped.HelmReleases {
+			if hr.ReleaseName == "retained-rel" {
+				if hr.Coverage.Status != "complete" || len(hr.Coverage.IncompleteReasons) != 0 {
+					t.Errorf("retained release coverage = %+v, want complete", hr.Coverage)
+				}
+				continue
+			}
+			want := []string{string(readreason.ResponseTruncated)}
+			if hr.ReleaseName == "huge-rel" {
+				want = []string{"release_budget_exceeded", string(readreason.ResponseTruncated)}
+			}
+			if hr.Coverage.Status != "partial" || !slices.Equal(hr.Coverage.IncompleteReasons, want) {
+				t.Errorf("%s coverage = %+v, want partial with %v", hr.ReleaseName, hr.Coverage, want)
+			}
+		}
+		for _, m := range capped.Members {
+			if m.Ref.Name == "z-sib-failing" {
+				t.Fatal("byte cap retained the failing member")
+			}
+		}
+		if !slices.ContainsFunc(capped.Members, func(m health.RollupMember) bool {
+			return m.Ref.Name == "a-sib-healthy" && m.Level == health.FleetHealthy
+		}) || !slices.Equal(capped.TruncatedDirectClaims, []string{"direct-group"}) {
+			t.Fatalf("expected a retained healthy sibling and a partial direct claim, truncated direct claims: %v", capped.TruncatedDirectClaims)
+		}
+	})
 }
 
 func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsContradiction(t *testing.T) {

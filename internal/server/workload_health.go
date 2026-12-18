@@ -105,6 +105,9 @@ type workloadHealthHelmResult struct {
 	InventorySource  string                     `json:"inventorySource"`
 	ReleaseRevision  int                        `json:"releaseRevision,omitempty"`
 	Coverage         workloadHealthHelmCoverage `json:"coverage"`
+
+	// Several releases can share a claim ID, so packing tracks their members separately.
+	members []*health.RollupMember
 }
 
 type workloadHealthResponse struct {
@@ -114,7 +117,8 @@ type workloadHealthResponse struct {
 	DeniedClaims []workloadHealthDeniedClaim `json:"deniedClaims"`
 	HelmReleases []workloadHealthHelmResult  `json:"helmReleases"`
 
-	Coverage *resourceapi.Coverage `json:"coverage"`
+	TruncatedDirectClaims []string              `json:"truncatedDirectClaims,omitempty"`
+	Coverage              *resourceapi.Coverage `json:"coverage"`
 }
 
 // handleWorkloadsHealth serves POST /api/workloads/health.
@@ -669,7 +673,8 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 		} else {
 			claim = health.RollupMemberClaim{ClaimID: r.claimID, Source: "helm", Attribution: r.helmAttr}
 		}
-		if !e.recordMemberClaim(r.ref, r.kindClass, obs, claim) {
+		member := e.recordMemberClaim(r.ref, r.kindClass, obs, claim)
+		if member == nil {
 			e.batchBudgetHit = true
 			if r.helmResultIdx >= 0 {
 				helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "batch_budget_exceeded")
@@ -678,6 +683,8 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 		}
 		if r.helmResultIdx >= 0 {
 			perReleaseCount[r.helmResultIdx]++
+			hr := &helmPending[r.helmResultIdx]
+			hr.members = append(hr.members, member)
 		}
 	}
 	e.helmResults = append(e.helmResults, helmPending...)
@@ -945,7 +952,7 @@ func partialHelmResult(hr normalizedWorkloadHealthHelm, source string, reasons .
 
 func (e *workloadHealthEvaluator) recordMemberClaim(
 	ref health.RollupMemberRef, kindClass health.KindClass, obs capturedObservation, claim health.RollupMemberClaim,
-) bool {
+) *health.RollupMember {
 	uid := obs.lookup.uid
 	if obs.lookup.exists != nil && !*obs.lookup.exists {
 		uid = ""
@@ -954,14 +961,14 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 	if existing := e.members[key]; existing != nil {
 		for _, c := range existing.Claims {
 			if c.ClaimID == claim.ClaimID && c.Source == claim.Source {
-				return true
+				return existing
 			}
 		}
 		existing.Claims = append(existing.Claims, claim)
-		return true
+		return existing
 	}
 	if e.expandedMembers >= maxWorkloadHealthExpandedMembers {
-		return false
+		return nil
 	}
 	e.expandedMembers++
 
@@ -973,7 +980,7 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 		m.Level, m.Reason, m.PodName, m.RolloutPhase = obs.grade.Level, obs.grade.Reason, obs.grade.PodName, obs.grade.RolloutPhase
 	}
 	e.members[key] = m
-	return true
+	return m
 }
 
 func (e *workloadHealthEvaluator) sortedMembers() []health.RollupMember {
@@ -1102,11 +1109,29 @@ func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workl
 	if err != nil || len(raw)+1 <= maxBytes {
 		return raw, err
 	}
-	eval.batchBudgetHit = true
+	eval.coverageGaps[readreason.ResponseTruncated] = true
 	resp.Coverage = eval.buildCoverage()
 
+	truncatedDirect := make(map[string]bool)
 	for len(resp.Members) > 0 {
-		resp.Members = resp.Members[:len(resp.Members)/2]
+		keep := len(resp.Members) / 2
+		omitted := make(map[health.RollupMemberRef]bool, len(resp.Members)-keep)
+		for _, member := range resp.Members[keep:] {
+			omitted[member.Ref] = true
+			for _, claim := range member.Claims {
+				if claim.Source == "direct" {
+					truncatedDirect[claim.ClaimID] = true
+				}
+			}
+		}
+		resp.Members = resp.Members[:keep]
+		resp.TruncatedDirectClaims = sortedSetKeys(truncatedDirect)
+		for i := range resp.HelmReleases {
+			hr := &resp.HelmReleases[i]
+			if slices.ContainsFunc(hr.members, func(member *health.RollupMember) bool { return omitted[member.Ref] }) {
+				hr.Coverage = addHelmPartialReason(hr.Coverage, string(readreason.ResponseTruncated))
+			}
+		}
 		cand, mErr := json.Marshal(resp)
 		if mErr != nil {
 			return nil, mErr
@@ -1118,7 +1143,12 @@ func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workl
 	resp.Members = []health.RollupMember{}
 	resp.DeniedClaims = []workloadHealthDeniedClaim{}
 	resp.HelmReleases = []workloadHealthHelmResult{}
-	return json.Marshal(resp)
+	resp.TruncatedDirectClaims = nil
+	raw, err = json.Marshal(resp)
+	if err == nil && len(raw)+1 > maxBytes {
+		return nil, errors.New("workload health coverage exceeds the response size limit")
+	}
+	return raw, err
 }
 
 func objectUID(obj apiruntime.Object) string {
