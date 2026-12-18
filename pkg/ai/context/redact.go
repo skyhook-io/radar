@@ -23,6 +23,8 @@ type secretPattern struct {
 	// value, when set, must match the whole value or the match is left
 	// as it is.
 	value *regexp.Regexp
+	// allow: a value one of these matches stays.
+	allow []*regexp.Regexp
 }
 
 func newSecretPattern(expr string, literals ...string) secretPattern {
@@ -61,13 +63,13 @@ var highConfidenceSecretPatterns = []secretPattern{
 	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                // GitHub user-to-server tokens
 	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                // GitHub refresh tokens
 	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"), // GitHub fine-grained PATs
-	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-"), // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
-	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(AIza[0-9A-Za-z_-]{35})`, "AIza"),                                                                     // Google API keys
-	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."),                                                   // SendGrid API keys
-	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(npm_[A-Za-z0-9]{36})`, "npm_"),                                                                       // npm access tokens
+	gitlabTokenPattern, // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(AIza[0-9A-Za-z_-]{35})`, "AIza"),                   // Google API keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
+	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(npm_[A-Za-z0-9]{36})`, "npm_"),                     // npm access tokens
 	azureAccountKeyPattern, // Azure connection-string keys
 	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                                                                           // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                                                                // Bearer tokens
+	newFoldSecretPattern(`(?i)bearer\s+(?:\[REDACTED\][A-Za-z0-9\-._~+/]*=*|[A-Za-z0-9\-._~+/]{20,}=*)`, "bearer"),                                                          // Bearer tokens
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                 // Slack tokens
 	newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                      // Slack app-level tokens
 	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                         // Slack incoming webhooks
@@ -92,6 +94,17 @@ var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|
 // (AccountKey=…;, SharedAccessKey=…;). The value runs to the next
 // delimiter and must be base64 as a whole, so the front of a file path
 // (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
+// GitLab tokens, with the routing suffix of routable ones
+// (glpat-….01.0j0abc). Lower case and digits in three or more
+// '-'-separated parts, perhaps with DNS labels after, are a Kubernetes name
+// (glrt-runner-manager-production.default.svc.cluster.local); a random
+// 20-character token is that by about 1 in 170,000, a longer one less.
+var gitlabTokenPattern = func() secretPattern {
+	p := newSecretPattern(`(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-")
+	p.allow = []*regexp.Regexp{regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+){2,}(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$`)}
+	return p
+}()
+
 var azureAccountKeyPattern = secretPattern{
 	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
 	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
@@ -117,8 +130,8 @@ var azureAccountKeyPattern = secretPattern{
 // so a name may follow either.
 var keyValueSecretPattern = secretPattern{
 	re: regexp.MustCompile(`(?i)(` +
-		`(?:^|[^\w\\]|\w\b|\\u0026|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
-		`|(?:^|[^a-z0-9_.\-\\]|\\u0026|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:--?)?token=` +
+		`(?:^|[^\w\\]|\w\b|\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
+		`|(?:^|[^a-z0-9_.\-\\]|\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m)(?:--?)?token=` +
 		`|(?:[?&]|\\u0026)(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
 		`)(\[REDACTED\][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
 	foldLiterals: []string{"secret", "token", "key", "sig"},
@@ -302,6 +315,11 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 						return match
 					}
 					end = loc[2*n] + len(v)
+				}
+				for _, a := range p.allow {
+					if a.MatchString(v) {
+						return match
+					}
 				}
 				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
 					p.keyValue && (isSourceName(v) || isTemplate(v) || statusWords[strings.ToLower(v)]) {

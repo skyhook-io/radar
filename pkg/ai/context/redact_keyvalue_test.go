@@ -256,6 +256,17 @@ func TestRedactKnownSecretsAzureAlphabet(t *testing.T) {
 		"AccountKey=QmFzZTY0VGVzdEtleVdpdGhCeXRlcw==(primary)":                        "AccountKey=[REDACTED](primary)",
 		"SECRET_KEY=django-insecure-k3$w9!x@p2#q8&z":                                  "SECRET_KEY=[REDACTED]&z",
 		"api_key=Ab1/Cd2$Ef3/Gh4":                                                     "api_key=[REDACTED]",
+		// Bearer takes the rest of a credential another rule redacted the start of.
+		"Authorization: Bearer shpat_" + "0123456789abcdef0123456789abcdef.Q7neR3pL8xB2": "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer sk-Ab1xZq9Kp3Wm7Rt5Ab1xZq.Q7neR3pL8xB2":                   "Authorization: Bearer [REDACTED]",
+		"Authorization: Bearer [REDACTED]":                                               "Authorization: Bearer [REDACTED]",
+		// Named credentials inside JSON-encoded < and >.
+		`{"msg":"\u003ctoken=Q7neR3pL8xB2\u003e"}`:   `{"msg":"\u003ctoken=[REDACTED]\u003e"}`,
+		`{"msg":"\u003eapi_key=Q7neR3pL8xB2 retry"}`: `{"msg":"\u003eapi_key=[REDACTED] retry"}`,
+		// A Kubernetes service name of a GitLab token's shape is a name.
+		"GET http://glrt-runner-manager-production.default.svc.cluster.local/healthz": "GET http://glrt-runner-manager-production.default.svc.cluster.local/healthz",
+		"Pod glpat-sync-worker-7f8b9c6d-xk2p started":                                 "Pod glpat-sync-worker-7f8b9c6d-xk2p started",
+		"glpat-" + "Ab1xZq9Kp3Wm7Rt5Ab1x.01.0j0abc1":                                  "[REDACTED]",
 		// Never from inside a JSON escape.
 		`{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`: `{"msg":"line1\npm_Ab1xZq9Kp3Wm7Rt5Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
 		`{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`:             `{"msg":"line1\rk_live_Ab1xZq9Kp3Wm7Rt5Ab1x","ok":true}`,
