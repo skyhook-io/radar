@@ -1,7 +1,5 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react'
-import { assetUrl } from '@skyhook-io/k8s-ui'
 import type { ELK, ElkNode } from 'elkjs/lib/elk.bundled.js'
-import elkWorkerAlgorithm from 'elkjs/lib/elk-worker.min.js?url'
 import type { ArchDomain, ArchEdge, ArchNode } from '../architectureTypes'
 import {
   DOMAIN_PAD_BOTTOM,
@@ -16,18 +14,21 @@ import {
 } from './constants'
 import type { DomainBoxGeometry } from './semanticZoom'
 
-let elkPromise: Promise<ELK> | null = null
 let bundledElkPromise: Promise<ELK> | null = null
-let elkUsingWorker = false
+let layoutWorker: Worker | null = null
+let workerIdleTimer: ReturnType<typeof setTimeout> | null = null
 let workerDisabled = false
+let nextRequestId = 0
+const pendingWorkerRequests = new Map<
+  number,
+  { resolve: (result: ElkNode) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+>()
 const WORKER_LAYOUT_TIMEOUT_MS = 20_000
+const WORKER_IDLE_TIMEOUT_MS = 30_000
 
 function loadBundledElk(): Promise<ELK> {
   bundledElkPromise ??= import('elkjs/lib/elk.bundled.js')
-    .then(({ default: ELKImpl }) => {
-      elkUsingWorker = false
-      return new ELKImpl()
-    })
+    .then(({ default: ELKImpl }) => new ELKImpl({ algorithms: ['layered'] }))
     .catch((err) => {
       bundledElkPromise = null
       throw err
@@ -35,62 +36,105 @@ function loadBundledElk(): Promise<ELK> {
   return bundledElkPromise
 }
 
-function loadElk(): Promise<ELK> {
-  elkPromise ??= (async () => {
-    // Run ELK off the main thread in a dedicated Web Worker in browsers so large
-    // cluster layouts never freeze pan/zoom or typing. Falls back cleanly to the
-    // bundled engine in Vitest/SSR or environments that block Workers.
-    if (!workerDisabled && typeof Worker !== 'undefined') {
-      try {
-        const { default: ELKApi } = await import('elkjs/lib/elk-api.js')
-        const workerUrl = assetUrl(elkWorkerAlgorithm)
-        const instance = new ELKApi({ workerUrl }) as unknown as ELK
-        elkUsingWorker = true
-        return instance
-      } catch {
-        workerDisabled = true
+function destroyLayoutWorker(): void {
+  if (workerIdleTimer !== null) {
+    clearTimeout(workerIdleTimer)
+    workerIdleTimer = null
+  }
+  if (layoutWorker) {
+    const worker = layoutWorker
+    layoutWorker = null
+    worker.onmessage = null
+    worker.onerror = null
+    worker.onmessageerror = null
+    worker.terminate()
+  }
+}
+
+function failWorkerRequests(reason: string): void {
+  workerDisabled = true
+  destroyLayoutWorker()
+  const pending = Array.from(pendingWorkerRequests.values())
+  pendingWorkerRequests.clear()
+  for (const entry of pending) {
+    clearTimeout(entry.timer)
+    entry.reject(new Error(reason))
+  }
+}
+
+function scheduleWorkerIdleTeardown(): void {
+  if (workerIdleTimer !== null) clearTimeout(workerIdleTimer)
+  if (!layoutWorker || pendingWorkerRequests.size > 0) return
+  workerIdleTimer = setTimeout(() => {
+    workerIdleTimer = null
+    if (pendingWorkerRequests.size === 0) destroyLayoutWorker()
+  }, WORKER_IDLE_TIMEOUT_MS)
+}
+
+function getLayoutWorker(): Worker | null {
+  if (workerDisabled || typeof Worker === 'undefined') return null
+  if (layoutWorker) return layoutWorker
+  try {
+    const worker = new Worker(new URL('./archLayout.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (e: MessageEvent<{ requestId: number; result?: ElkNode; error?: string }>) => {
+      if (layoutWorker !== worker) return
+      const { requestId, result, error } = e.data ?? {}
+      const entry = pendingWorkerRequests.get(requestId)
+      if (!entry) return
+      pendingWorkerRequests.delete(requestId)
+      clearTimeout(entry.timer)
+      if (error || !result) {
+        entry.reject(new Error(error || 'ELK worker returned an empty layout'))
+      } else {
+        entry.resolve(result)
       }
+      if (pendingWorkerRequests.size === 0) scheduleWorkerIdleTeardown()
     }
-    return loadBundledElk()
-  })().catch((err) => {
-    elkPromise = null
-    throw err
-  })
-  return elkPromise
+    worker.onerror = () => {
+      if (layoutWorker !== worker) return
+      failWorkerRequests('ELK worker failed to load')
+    }
+    worker.onmessageerror = () => {
+      if (layoutWorker !== worker) return
+      failWorkerRequests('ELK worker message error')
+    }
+    layoutWorker = worker
+    return worker
+  } catch {
+    workerDisabled = true
+    return null
+  }
 }
 
 async function runElkLayout(graph: ElkNode): Promise<ElkNode> {
-  const elk = await loadElk()
-  // Capture per-call worker mode BEFORE awaiting so all concurrent Promise.all
-  // domain layouts fail over cleanly together instead of only the first caller.
-  const usedWorker = elkUsingWorker && !workerDisabled
-  try {
-    if (!usedWorker) {
-      return await elk.layout(graph)
+  const worker = getLayoutWorker()
+  if (worker) {
+    if (workerIdleTimer !== null) {
+      clearTimeout(workerIdleTimer)
+      workerIdleTimer = null
     }
-    // Guard against silent worker boot/script failure where elk-api leaves promises pending.
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      return await Promise.race([
-        elk.layout(graph),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('ELK worker layout timed out')), WORKER_LAYOUT_TIMEOUT_MS)
-        }),
-      ])
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
+      return await new Promise<ElkNode>((resolve, reject) => {
+        const requestId = ++nextRequestId
+        const timer = setTimeout(() => {
+          if (pendingWorkerRequests.delete(requestId)) {
+            failWorkerRequests('ELK worker layout timed out')
+            reject(new Error('ELK worker layout timed out'))
+          }
+        }, WORKER_LAYOUT_TIMEOUT_MS)
+        pendingWorkerRequests.set(requestId, { resolve, reject, timer })
+        worker.postMessage({ requestId, graph })
+      })
+    } catch {
+      // If the worker failed to boot or timed out (e.g. non-Vite bundler or strict CSP),
+      // transparently retry on the shared bundled main-thread engine.
+      if (!workerDisabled) {
+        failWorkerRequests('ELK worker layout failed')
+      }
     }
-  } catch (err) {
-    // If the Worker failed to boot or timed out (e.g. strict CSP or offline chunk error),
-    // transparently retry on the shared bundled main-thread engine for every concurrent caller.
-    if (usedWorker) {
-      workerDisabled = true
-      elkPromise = loadBundledElk()
-      const fallback = await elkPromise
-      return fallback.layout(graph)
-    }
-    throw err
   }
+  const fallback = await loadBundledElk()
+  return fallback.layout(graph)
 }
 
 async function layoutSingleGraph(
