@@ -137,6 +137,7 @@ type workspaceBuilder struct {
 
 	kueueAwaitingCount            int64
 	hasUnresolvedKueueDRAAwaiting bool
+	hasUnresolvedKueueDRA         bool
 
 	requestedByNodeKey              map[nodeKeyPair]int64
 	podsByNodeKey                   map[nodeKeyPair]int64
@@ -494,15 +495,18 @@ func (b *workspaceBuilder) ingestResourceClaims() {
 // and terse awaiting count linking to Capacity).
 func (b *workspaceBuilder) ingestKueueWorkloads() {
 	for _, wl := range b.in.KueueWorkloads {
-		requestsGPU, awaiting, unresolvedDRAAwaiting := kueueWorkloadGPUState(wl)
+		requestsGPU, awaiting, unresolvedDRA := kueueWorkloadGPUState(wl)
 		if requestsGPU {
 			b.hasGPU = true
 			b.addSource(DiscoveryKueueWorkloads)
 			if awaiting {
 				b.kueueAwaitingCount++
 			}
-		} else if unresolvedDRAAwaiting {
-			b.hasUnresolvedKueueDRAAwaiting = true
+		} else if unresolvedDRA {
+			b.hasUnresolvedKueueDRA = true
+			if awaiting {
+				b.hasUnresolvedKueueDRAAwaiting = true
+			}
 		}
 	}
 }
@@ -765,7 +769,8 @@ func (b *workspaceBuilder) finalizeDiscoveryAndPhysicalInventory() {
 		return b.model.DiscoverySources[i] < b.model.DiscoverySources[j]
 	})
 	b.model.Discovered = b.hasGPU
-	unresolvedDRADemand := b.hasUnresolvedKueueDRAAwaiting ||
+	b.model.HasUnresolvedKueueDRADemand = b.hasUnresolvedKueueDRAAwaiting
+	unresolvedDRADemand := b.hasUnresolvedKueueDRA ||
 		len(b.model.UnresolvedDRAPodNamespaces) > 0 ||
 		len(b.model.UnresolvedBoundDRAPodNamespaces) > 0
 	b.model.Presence = presenceFromCoverage(

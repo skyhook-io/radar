@@ -192,7 +192,7 @@ func (h Routes) handleClusterGPUTelemetrySummary(w http.ResponseWriter, r *http.
 		return
 	}
 	q := r.URL.Query()
-	if strings.TrimSpace(q.Get("range")) != "" || strings.TrimSpace(q.Get("start")) != "" || strings.TrimSpace(q.Get("end")) != "" {
+	if q.Has("range") || q.Has("start") || q.Has("end") {
 		status, body := gpuTelemetryError(http.StatusBadRequest, "cluster GPU telemetry summary is instant-only and does not accept range, start, or end parameters")
 		writeGPUTelemetry(w, status, body)
 		return

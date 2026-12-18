@@ -2502,6 +2502,18 @@ func gpuDeviceMeasurementUnit(d GPUDeviceTelemetry) GPUMeasurementUnit {
 	return GPUMeasurementUnitPhysicalGPU
 }
 
+func gpuSummaryPhysicalIdentity(d GPUDeviceTelemetry) string {
+	switch {
+	case d.UUID != "":
+		return d.UUID
+	case d.GPU != "":
+		return "gpu:" + d.GPU
+	case d.Device != "":
+		return "device:" + d.Device
+	}
+	return ""
+}
+
 // SummarizeClusterGPUTelemetry projects an instant cluster GPUTelemetryResponse
 // into a bounded O(buckets) GPUClusterSummaryResponse keyed by
 // (product, sharing, migProfile, measurementUnit, computeMetricFamily).
@@ -2522,14 +2534,26 @@ func SummarizeClusterGPUTelemetry(resp GPUTelemetryResponse) GPUClusterSummaryRe
 		n := *resp.ObservedPhysicalDeviceCount
 		out.ObservedPhysicalDeviceCount = &n
 	}
-	out.TotalDevices = len(resp.Devices)
+	// A MIG-partitioned card's parent row can retain a metric its slices lack;
+	// exclude parent rows when any MIG slice/compute-instance exists for the same card.
+	partitioned := map[string]bool{}
+	for _, d := range resp.Devices {
+		if id := gpuSummaryPhysicalIdentity(d); id != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
+			partitioned[d.Node+"\x00"+id] = true
+		}
+	}
 	byKey := make(map[gpuSummaryBucketKey]*GPUTelemetryBucket)
 	for _, d := range resp.Devices {
+		unit := gpuDeviceMeasurementUnit(d)
+		if unit == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+gpuSummaryPhysicalIdentity(d)] {
+			continue
+		}
+		out.TotalDevices++
 		key := gpuSummaryBucketKey{
 			product:             accelerators.HumanizeProductName(d.ModelName),
 			sharing:             d.Sharing,
 			migProfile:          strings.TrimSpace(d.MIGProfile),
-			measurementUnit:     gpuDeviceMeasurementUnit(d),
+			measurementUnit:     unit,
 			computeMetricFamily: d.ComputeMetricFamily,
 		}
 		b, ok := byKey[key]

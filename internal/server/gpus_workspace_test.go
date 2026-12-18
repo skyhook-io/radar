@@ -2851,3 +2851,22 @@ func TestGPUsWorkloadsKueueWorkloadFollowsCallerListAccess(t *testing.T) {
 		t.Errorf("caller who can't list Workloads must not learn one exists, got kueueWorkload = %q", got)
 	}
 }
+
+func TestHasClusterUnresolvedDRADemandRespectsPartialKueueCoverage(t *testing.T) {
+	withUnresolved := &gpuClusterSnapshot{
+		kueueWorkloadsState: gpus.SourcePartial,
+		model: gpus.WorkspaceModel{
+			HasUnresolvedKueueDRADemand: true,
+		},
+	}
+	if !withUnresolved.hasClusterUnresolvedDRADemand() {
+		t.Error("partial Kueue coverage with observed unresolved DRA workload must report unresolvedDemand=true")
+	}
+	withoutUnresolved := &gpuClusterSnapshot{
+		kueueWorkloadsState: gpus.SourcePartial,
+		model:               gpus.WorkspaceModel{},
+	}
+	if withoutUnresolved.hasClusterUnresolvedDRADemand() {
+		t.Error("partial Kueue coverage without observed unresolved DRA demand must report unresolvedDemand=false")
+	}
+}

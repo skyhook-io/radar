@@ -2870,5 +2870,68 @@ func TestComputePresence(t *testing.T) {
 		if got := BuildWorkspace(in).Presence; got != GPUPresenceCheckedEmpty {
 			t.Errorf("allocated non-GPU DRA claim BuildWorkspace().Presence = %q, want checked_empty", got)
 		}
+
+		// An admitted (not awaiting) Kueue Workload with an unresolved DRA DeviceClass
+		// request and no Pods/claims yet must stay unchecked without inflating waiting count.
+		admittedDRAWL := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta1",
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": "admitted-dra", "namespace": "ml"},
+			"spec": map[string]any{
+				"podSets": []any{
+					map[string]any{
+						"name":  "main",
+						"count": int64(1),
+						"template": map[string]any{
+							"spec": map[string]any{
+								"containers": []any{
+									map[string]any{
+										"name": "worker",
+										"resources": map[string]any{
+											"requests": map[string]any{"deviceclass.resource.kubernetes.io/gpu-h100": "1"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			"status": map[string]any{
+				"conditions": []any{
+					map[string]any{"type": "Admitted", "status": "True"},
+				},
+			},
+		}}
+		in = checkedEmptyInput()
+		in.KueueWorkloads = []*unstructured.Unstructured{admittedDRAWL}
+		in.KueueWorkloadsState = SourceFull
+		if got := ComputePresence(in); got != GPUPresenceUnchecked {
+			t.Errorf("admitted DRA-only Kueue workload presence = %q, want unchecked", got)
+		}
+		model := BuildWorkspace(in)
+		if model.Presence != GPUPresenceUnchecked || model.HasUnresolvedKueueDRADemand {
+			t.Errorf("admitted DRA-only Kueue BuildWorkspace = (presence=%q, unresolved=%v), want (unchecked, false)", model.Presence, model.HasUnresolvedKueueDRADemand)
+		}
+		if model.Waiting.KueueAwaitingWorkloads != nil && model.Waiting.KueueAwaitingWorkloads.Value != nil && *model.Waiting.KueueAwaitingWorkloads.Value != 0 {
+			t.Errorf("admitted workload must not inflate KueueAwaitingWorkloads: %+v", model.Waiting.KueueAwaitingWorkloads)
+		}
+
+		// Once PodsReady=True is reached (running job), Kueue itself no longer forces
+		// unchecked — Pods/ResourceClaims own resolution directly.
+		runningDRAWL := admittedDRAWL.DeepCopy()
+		runningDRAWL.Object["status"] = map[string]any{
+			"conditions": []any{
+				map[string]any{"type": "Admitted", "status": "True"},
+				map[string]any{"type": "PodsReady", "status": "True"},
+			},
+		}
+		in.KueueWorkloads = []*unstructured.Unstructured{runningDRAWL}
+		if got := ComputePresence(in); got != GPUPresenceCheckedEmpty {
+			t.Errorf("running PodsReady DRA Kueue workload without unresolved Pods presence = %q, want checked_empty", got)
+		}
+		if got := BuildWorkspace(in); got.Presence != GPUPresenceCheckedEmpty || got.HasUnresolvedKueueDRADemand {
+			t.Errorf("running PodsReady DRA Kueue BuildWorkspace = (presence=%q, unresolved=%v), want (checked_empty, false)", got.Presence, got.HasUnresolvedKueueDRADemand)
+		}
 	})
 }

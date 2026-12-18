@@ -284,6 +284,10 @@ type WorkspaceModel struct {
 	// lacks status.allocation (excluding positively allocated non-GPU claims),
 	// so bound holder rankings report lowerBound instead of claiming exactness.
 	UnresolvedBoundDRAPodNamespaces map[string]bool
+	// HasUnresolvedKueueDRADemand is true when any readable active (non-finished)
+	// Kueue Workload carries an unresolved DRA DeviceClass key or PodSet
+	// resourceClaims reference whose GPU backing cannot yet be proven or excluded.
+	HasUnresolvedKueueDRADemand bool
 }
 
 // PodGPURequestUnit is the unit-honest classification of one non-DRA GPU
@@ -407,7 +411,7 @@ func hasUnresolvedDRADemand(in WorkspaceInput) bool {
 		}
 	}
 	for _, wl := range in.KueueWorkloads {
-		if _, _, unresolvedDRAAwaiting := kueueWorkloadGPUState(wl); unresolvedDRAAwaiting {
+		if _, _, unresolvedDRA := kueueWorkloadGPUState(wl); unresolvedDRA {
 			return true
 		}
 	}

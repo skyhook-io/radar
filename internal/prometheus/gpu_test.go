@@ -3168,21 +3168,36 @@ func TestGPU_ClusterSummary(t *testing.T) {
 			Fresh:               true,
 		})
 		// MIG compute instance (MIGComputeInstanceID != "") -> measurementUnit="mig_compute_instance".
-		devices = append(devices, GPUDeviceTelemetry{
-			Node:                 "a100-ci",
-			GPU:                  "0",
-			UUID:                 "GPU-CI",
-			ModelName:            "NVIDIA-A100-SXM4-80GB",
-			MIGInstanceID:        "1",
-			MIGComputeInstanceID: "0",
-			MIGProfile:           "1g.10gb",
-			Sharing:              accelerators.SharingMIG,
-			ReadingScope:         GPUReadingScopePod,
-			Provenance:           GPUProvenanceUIDVerified,
-			ComputePercent:       floatPtr(50.0),
-			ComputeMetricFamily:  GPUMetricGREngineUtilRatio,
-			Fresh:                true,
-		})
+		// Plus a partitioned parent row for the same card (no MIG labels) that must be excluded from physical_gpu buckets.
+		devices = append(devices,
+			GPUDeviceTelemetry{
+				Node:                "a100-ci",
+				GPU:                 "0",
+				UUID:                "GPU-CI",
+				ModelName:           "NVIDIA-A100-SXM4-80GB",
+				Sharing:             accelerators.SharingExclusive,
+				ReadingScope:        GPUReadingScopeDevice,
+				Provenance:          GPUProvenanceDeviceOnly,
+				ComputePercent:      floatPtr(99.0),
+				ComputeMetricFamily: GPUMetricGREngineUtilRatio,
+				Fresh:               true,
+			},
+			GPUDeviceTelemetry{
+				Node:                 "a100-ci",
+				GPU:                  "0",
+				UUID:                 "GPU-CI",
+				ModelName:            "NVIDIA-A100-SXM4-80GB",
+				MIGInstanceID:        "1",
+				MIGComputeInstanceID: "0",
+				MIGProfile:           "1g.10gb",
+				Sharing:              accelerators.SharingMIG,
+				ReadingScope:         GPUReadingScopePod,
+				Provenance:           GPUProvenanceUIDVerified,
+				ComputePercent:       floatPtr(50.0),
+				ComputeMetricFamily:  GPUMetricGREngineUtilRatio,
+				Fresh:                true,
+			},
+		)
 		// Physical H100s with TWO distinct computeMetricFamilies + one stale + one unpaired FBUsed-only.
 		devices = append(devices,
 			GPUDeviceTelemetry{
@@ -3459,6 +3474,9 @@ func TestGPU_ClusterSummary(t *testing.T) {
 			"/prometheus/gpu/cluster-summary?range=1h",
 			"/prometheus/gpu/cluster-summary?start=1700000000",
 			"/prometheus/gpu/cluster-summary?end=1700003600",
+			"/prometheus/gpu/cluster-summary?range=",
+			"/prometheus/gpu/cluster-summary?start=%20",
+			"/prometheus/gpu/cluster-summary?end=",
 		} {
 			rec := getMetrics(t, h, badPath)
 			if rec.Code != http.StatusBadRequest {

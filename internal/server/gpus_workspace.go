@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/gpus"
@@ -702,7 +703,7 @@ func (s *Server) readOptionalGPUKind(
 		return nil, gpus.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
 	}
 	if _, ok := discovery.GetGVRWithGroup(kind.Kind, kind.Group); !ok {
-		if discovery.LastRefreshFailed() || discovery.GroupHadPartialDiscovery(kind.Group) {
+		if !discovery.AllKindsConfirmedAbsent(schema.GroupKind{Group: kind.Group, Kind: kind.Kind}) {
 			return nil, gpus.SourceSyncing, integration.KindCoverage{State: integration.KindCoverageSyncing}
 		}
 		return nil, gpus.SourceNotInstalled, integration.KindCoverage{State: integration.KindCoverageNotInstalled}
@@ -1145,10 +1146,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 }
 
 func (snap *gpuClusterSnapshot) hasClusterUnresolvedDRADemand() bool {
-	kueueUnresolvedDRA := snap.kueueWorkloadsState == gpus.SourceFull &&
-		snap.model.Waiting.KueueAwaitingWorkloads != nil &&
-		snap.model.Waiting.KueueAwaitingWorkloads.Certainty == accelerators.CertaintyLowerBound
-	return kueueUnresolvedDRA ||
+	return snap.model.HasUnresolvedKueueDRADemand ||
 		len(snap.model.UnresolvedDRAPodNamespaces) > 0 ||
 		len(snap.model.UnresolvedBoundDRAPodNamespaces) > 0
 }
