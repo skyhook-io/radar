@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -534,5 +535,70 @@ func TestBuildTraefikRoutesRefusedBackendCountedWithoutTraefikPods(t *testing.T)
 	rows, _, _ := buildTraefikRoutes(in)
 	if b := rows[0].Services[0]; b.ReadyPods == nil || *b.ReadyPods != 1 {
 		t.Errorf("a refusal the caller can't see must not hide the count: %+v", b)
+	}
+}
+
+func TestBuildTraefikRoutesGatewayRouteHost(t *testing.T) {
+	f := tFixture{}
+	httpRoute := func(ns, name string, hostnames ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+			"metadata": map[string]any{"namespace": ns, "name": name},
+			"spec":     map[string]any{"hostnames": hostnames},
+		}}
+	}
+	in := f.input(tRoute("shop", "web", nil, nil,
+		tRule("Host(`shop.example.com`)", nil),
+		tRule("Host(`api.example.com`) && PathPrefix(`/v1`)", nil),
+		tRule("HostRegexp(`^.+\\.example\\.com$`)", nil),
+		tRule("Host(`other.test`)", nil),
+	))
+	in.GatewayRoutes = []*unstructured.Unstructured{
+		httpRoute("shop", "web-gw", "SHOP.example.com"),
+		httpRoute("edge", "wild", "*.example.com"),
+		httpRoute("edge", "no-hosts"),
+	}
+	rows, _, _ := buildTraefikRoutes(in)
+	got := map[int][]string{}
+	for _, r := range rows {
+		for _, g := range r.GatewayRoutes {
+			got[r.Rule] = append(got[r.Rule], g.Kind+" "+g.Namespace+"/"+g.Name+" "+g.Hostname)
+		}
+		if hasProblem(r, "gateway_route_host") != (len(r.GatewayRoutes) > 0) {
+			t.Errorf("rule %d: problem and list disagree: %+v", r.Rule, r)
+		}
+	}
+	want := map[int][]string{
+		0: {"HTTPRoute edge/wild *.example.com", "HTTPRoute shop/web-gw shop.example.com"},
+		1: {"HTTPRoute edge/wild *.example.com"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("gateway routes = %v, want %v", got, want)
+	}
+}
+
+func TestMarkGatewayRouteHostsWildcards(t *testing.T) {
+	route := func(name string, hostnames ...any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"kind": "HTTPRoute", "metadata": map[string]any{"namespace": "edge", "name": name}, "spec": map[string]any{"hostnames": hostnames}}}
+	}
+	routes := []*unstructured.Unstructured{route("wild", "*.example.com"), route("apex", "example.com"), route("other", "*.bad-example.com")}
+	for _, tc := range []struct {
+		match string
+		want  []string
+	}{
+		{"Host(`a.b.example.com`)", []string{"wild *.example.com"}},
+		{"Host(`example.com`)", []string{"apex example.com"}},
+		{"Host(`badexample.com`)", nil},
+		{"Host(`shop.example.com.`)", []string{"wild *.example.com"}},
+	} {
+		rows := []traefikRouteRow{{Match: tc.match}}
+		markGatewayRouteHosts(rows, routes)
+		var got []string
+		for _, g := range rows[0].GatewayRoutes {
+			got = append(got, g.Name+" "+g.Hostname)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.match, got, tc.want)
+		}
 	}
 }

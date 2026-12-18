@@ -20,6 +20,7 @@ import {
   SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-secrets-store'
 import { useRBACSubject } from '../../../api/rbac'
+import { usePodVPARecommendation } from '../../../api/podVPA'
 import { usePolicyResource } from '../../../api/policy'
 import { useNetworkAttachmentLookups } from '../../../api/networkAttachments'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
@@ -170,6 +171,7 @@ export function PodRenderer({
   // is itself a useful signal (operators often don't realize "default" still
   // has whatever permissions the namespace's defaults grant).
   const saName = data.spec?.serviceAccountName || 'default'
+  const vpaRecommendation = usePodVPARecommendation(relationships)
   const { data: rbacData, isLoading: rbacLoading, error: rbacError } = useRBACSubject(
     'ServiceAccount', namespace ?? '', saName, !!namespace,
   )
@@ -254,6 +256,7 @@ export function PodRenderer({
         container,
         variable,
       })}
+      vpaRecommendation={vpaRecommendation}
       rbacData={rbacData ?? null}
       rbacLoading={rbacLoading}
       rbacError={rbacError as Error | null}
