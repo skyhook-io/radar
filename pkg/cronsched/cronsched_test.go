@@ -81,6 +81,35 @@ func TestMinInterval_MultiDayOfMonth(t *testing.T) {
 	}
 }
 
+func TestMinInterval_StartStepAndFullRangeFields(t *testing.T) {
+	day := 24 * time.Hour
+	cases := []struct {
+		schedule string
+		want     time.Duration
+	}{
+		// start/step syntax spans [start, hi] with step rather than a single value.
+		{"0 0 1 2/4 *", 4 * 31 * day}, // Feb, Jun, Oct -> 4-month max gap (not yearly)
+		{"0 0 1/15 * *", 16 * day},    // 1st, 16th, 31st -> 16-day max gap (not 31d)
+		// Full-range month/dom fields impose no constraint and fall through.
+		{"0 0 * */1 *", day},
+		{"0 0 * 1-12 *", day},
+		{"0 0 */1 * *", day},
+		{"0 0 1-31 * *", day},
+		{"0 0 1 1-12 *", 31 * day},
+		{"0 0 * 1-12 1", 7 * day},
+	}
+	for _, c := range cases {
+		got, ok := MinInterval(c.schedule)
+		if !ok {
+			t.Errorf("%q: ok=false, want true", c.schedule)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%q: interval=%s, want %s", c.schedule, got, c.want)
+		}
+	}
+}
+
 func TestStaleThreshold(t *testing.T) {
 	day := 24 * time.Hour
 	cases := []struct {

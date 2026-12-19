@@ -44,28 +44,35 @@ func MinInterval(schedule string) (time.Duration, bool) {
 		return 0, false
 	}
 	hour, dom, month, dow := fields[1], fields[2], fields[3], fields[4]
-	switch {
-	case month != "*":
-		// Constrained months → cadence is the largest gap between firing months
+	if month != "*" {
+		// Constrained months -> cadence is the largest gap between firing months
 		// (yearly if a single month, quarterly for */4, etc.), not a flat month.
-		if gap, ok := maxMonthGapDays(month); ok {
-			return gap, true
+		// Full-range expressions like "*/1" or "1-12" cover every month and fall through.
+		months, ok := cronFieldValues(month, 1, 12)
+		if !ok {
+			return 28 * day, true
 		}
-		return 28 * day, true
-	case dom != "*":
-		// Specific day(s)-of-month → take the real largest gap, not a flat
-		// month. "1,15" fires twice monthly; calling that a 28-day cadence gave
-		// it a 42-day staleness grace, so it could miss two consecutive runs
-		// and still read healthy for six weeks.
-		if gap, ok := maxDomGapDays(dom); ok {
-			return gap, true
+		if len(months) < 12 {
+			return monthGapDays(months), true
 		}
-		return 28 * day, true
+	}
+	if dom != "*" {
+		// Specific day(s)-of-month -> take the real largest gap, not a flat
+		// month. Full-range expressions like "*/1" or "1-31" fire every day and fall through.
+		days, ok := cronFieldValues(dom, 1, 31)
+		if !ok {
+			return 28 * day, true
+		}
+		if len(days) < 31 {
+			return domGapDays(days), true
+		}
+	}
+	switch {
 	case dow != "*":
-		// Specific day(s)-of-week → weekly is the conservative lower bound.
+		// Specific day(s)-of-week -> weekly is the conservative lower bound.
 		return 7 * day, true
 	case hour != "*" && !strings.HasPrefix(hour, "*/"):
-		// Specific hour(s) each day → daily.
+		// Specific hour(s) each day -> daily.
 		return day, true
 	default:
 		// Intra-day cadence (every minute / */n minutes or hours).
@@ -73,23 +80,17 @@ func MinInterval(schedule string) (time.Duration, bool) {
 	}
 }
 
-// maxDomGapDays returns the longest stretch (in days) a day-of-month field can
-// go between firings. Unlike months, days-of-month are not uniform units: the
-// wrap from the last firing day of one month to the first of the next depends
-// on month length, and a day past 29 is skipped entirely in short months.
+// domGapDays returns the longest stretch (in days) a constrained day-of-month
+// set can go between firings. Unlike months, days-of-month are not uniform
+// units: the wrap from the last firing day of one month to the first of the
+// next depends on month length, and a day past 29 is skipped entirely in short
+// months.
 //
 // Both are resolved upward so the estimate stays an upper bound — a staleness
 // threshold must never trip on a healthy rare-cadence job:
 //   - the wrap gap uses a 31-day month,
 //   - any day above 29 is treated as possibly skipping a whole month.
-//
-// ok=false when the field can't be parsed, so the caller falls back rather than
-// trusting a partial set.
-func maxDomGapDays(field string) (time.Duration, bool) {
-	days, ok := cronFieldValues(field, 1, 31)
-	if !ok || len(days) == 0 {
-		return 0, false
-	}
+func domGapDays(days []int) time.Duration {
 	// Only days that exist in EVERY month can be relied on to fire. The 29th
 	// through 31st are skipped in short months, so a schedule firing solely on
 	// those can pass a whole month without running.
@@ -100,7 +101,7 @@ func maxDomGapDays(field string) (time.Duration, bool) {
 		}
 	}
 	if len(reliable) == 0 {
-		return 62 * day, true // e.g. the 31st: Jan 31 → Mar 31
+		return 62 * day // e.g. the 31st: Jan 31 -> Mar 31
 	}
 	// Wrap from the last reliable day to the first of the following month,
 	// measured against the LONGEST month. A 31-day month only adds firings if
@@ -115,22 +116,17 @@ func maxDomGapDays(field string) (time.Duration, bool) {
 			maxGap = g
 		}
 	}
-	return time.Duration(maxGap) * day, true
+	return time.Duration(maxGap) * day
 }
 
-// maxMonthGapDays returns the longest stretch (in days) the schedule can go
-// between firing months, given a constrained month field. A single month fires
-// once a year; */4 fires every four months; a list takes the widest gap between
-// consecutive entries (wrapping past December). Months are valued at 31 days so
-// the estimate stays an upper bound — staleness should never trip on a healthy
-// rare-cadence job. ok=false when the field can't be parsed.
-func maxMonthGapDays(field string) (time.Duration, bool) {
-	months, ok := cronFieldValues(field, 1, 12)
-	if !ok || len(months) == 0 {
-		return 0, false
-	}
+// monthGapDays returns the longest stretch (in days) the schedule can go
+// between firing months, given a non-empty constrained month set. A single
+// month fires once a year; */4 fires every four months; a list takes the widest
+// gap between consecutive entries (wrapping past December). Months are valued
+// at 31 days so the estimate stays an upper bound.
+func monthGapDays(months []int) time.Duration {
 	if len(months) == 1 {
-		return 365 * day, true
+		return 365 * day
 	}
 	maxGap := months[0] + 12 - months[len(months)-1] // wrap from last to first next year
 	for i := 1; i < len(months); i++ {
@@ -138,7 +134,7 @@ func maxMonthGapDays(field string) (time.Duration, bool) {
 			maxGap = g
 		}
 	}
-	return time.Duration(maxGap) * 31 * day, true
+	return time.Duration(maxGap) * 31 * day
 }
 
 // cronFieldValues expands a single cron field (lists, ranges, steps, and *) into
@@ -148,12 +144,14 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 	set := make(map[int]bool)
 	for _, part := range strings.Split(field, ",") {
 		step := 1
+		hasStep := false
 		if i := strings.Index(part, "/"); i >= 0 {
 			st, err := strconv.Atoi(part[i+1:])
 			if err != nil || st <= 0 {
 				return nil, false
 			}
 			step = st
+			hasStep = true
 			part = part[:i]
 		}
 		start, end := lo, hi
@@ -174,6 +172,9 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 				return nil, false
 			}
 			start, end = v, v
+			if hasStep {
+				end = hi
+			}
 		}
 		if start < lo || end > hi || start > end {
 			return nil, false
