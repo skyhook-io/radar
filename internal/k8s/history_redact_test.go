@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestDiffsAreStoredWithoutSecrets(t *testing.T) {
@@ -42,6 +44,18 @@ func TestPodSpecDiffsAreStoredWithoutSecrets(t *testing.T) {
 	raw, _ := json.Marshal([]any{changes, oldCommand, oldArgs, duplicates})
 	got := string(raw)
 	if strings.Contains(got, "hunter") || !strings.Contains(got, "db-3") || !strings.Contains(got, `["app","--password"]`) || !strings.Contains(got, `"802"`) || len(duplicates) != 1 {
+		t.Error(got)
+	}
+}
+
+func TestResourceChangesKeepTheirValues(t *testing.T) {
+	deployment := func(cpu string) *appsv1.Deployment {
+		d := &appsv1.Deployment{}
+		d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "app", Image: "app:1", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"cpu": resource.MustParse(cpu)}}}}
+		return d
+	}
+	raw, _ := json.Marshal(ComputeDiff("Deployment", deployment("100m"), deployment("500m")))
+	if got := string(raw); !strings.Contains(got, "100m") || !strings.Contains(got, "500m") || strings.Contains(got, "[REDACTED]") {
 		t.Error(got)
 	}
 }

@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,6 +20,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 

@@ -242,6 +242,7 @@ func buildDiff(changes []FieldChange, summaryParts []string) *DiffInfo {
 
 	// The timeline keeps these, and a status message can quote a secret.
 	for i := range changes {
+		changes[i].Path = aicontext.RedactKnownSecrets(changes[i].Path)
 		changes[i].OldValue = redactChange(changes[i].OldValue)
 		changes[i].NewValue = redactChange(changes[i].NewValue)
 	}
@@ -257,7 +258,15 @@ func redactChange(value any) any {
 	switch value.(type) {
 	case string, []string, map[string]string, map[string]any, []any:
 		clean, err := redact.Object(value)
-		if err != nil {
+		if err == nil {
+			return clean
+		}
+		// A map can hold a Kubernetes type, such as the list of resources.
+		raw, err := json.Marshal(value)
+		if err != nil || json.Unmarshal(raw, &value) != nil {
+			return aicontext.HiddenValue
+		}
+		if clean, err = redact.Object(value); err != nil {
 			return aicontext.HiddenValue
 		}
 		return clean
@@ -3666,13 +3675,15 @@ func diffPodTemplateConfig(oldSpec, newSpec corev1.PodSpec) ([]FieldChange, []st
 				summary = append(summary, fmt.Sprintf("%s(%s) changed", probeName, name))
 			}
 		}
-		oldCommand, oldArgs := commandDisplayValues(oldC.Container)
-		newCommand, newArgs := commandDisplayValues(newC.Container)
 		if !equalStringSlices(oldC.Command, newC.Command) {
+			oldCommand, _ := commandDisplayValues(oldC.Container)
+			newCommand, _ := commandDisplayValues(newC.Container)
 			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "command"), OldValue: oldCommand, NewValue: newCommand})
 			summary = append(summary, fmt.Sprintf("command(%s) changed", name))
 		}
 		if !equalStringSlices(oldC.Args, newC.Args) {
+			_, oldArgs := commandDisplayValues(oldC.Container)
+			_, newArgs := commandDisplayValues(newC.Container)
 			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "args"), OldValue: oldArgs, NewValue: newArgs})
 			summary = append(summary, fmt.Sprintf("args(%s) changed", name))
 		}

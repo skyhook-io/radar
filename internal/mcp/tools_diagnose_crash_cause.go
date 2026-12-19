@@ -7,10 +7,9 @@ import (
 	"strings"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	corev1 "k8s.io/api/core/v1"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/health"
 )
 

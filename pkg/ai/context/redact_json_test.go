@@ -1,6 +1,7 @@
 package context
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,41 @@ func TestRedactToolArgs(t *testing.T) {
 	} {
 		if got := string(RedactToolArgs([]byte(in))); got != want {
 			t.Errorf("%s\n%s", in, got)
+		}
+	}
+}
+
+func TestRedactToolArgsOfASecret(t *testing.T) {
+	for _, patch := range []string{`{"data":{"foo":"aHVudGVyMg=="},"stringData":{"bar":"hunter2"},"type":"Opaque"}`, `[{"op":"add","path":"/data/foo","value":"aHVudGVyMg=="},{"op":"add","path":"/type","value":"Opaque"}]`} {
+		raw, _ := json.Marshal(map[string]any{"kind": "Secret", "name": "db", "patch": patch})
+		if got := string(RedactToolArgs(raw)); strings.Contains(got, "hunter2") || strings.Contains(got, "aHVud") || !strings.Contains(got, "Opaque") || !strings.Contains(got, "foo") {
+			t.Error(got)
+		}
+	}
+	const large = `{"kind":"App","patch":"[{\"op\":\"add\",\"path\":\"/spec/id\",\"value\":9007199254740993}]"}`
+	if got := string(RedactToolArgs([]byte(large))); got != large {
+		t.Error(got)
+	}
+}
+
+// Logs for agents can have the timestamp of Kubernetes before every line.
+func TestLogsWithTimestampsHaveNoSecrets(t *testing.T) {
+	for _, log := range []string{
+		"env:\n- name: DB_PASSWORD\n  value: hunter2xyz\nready",
+		"password:\n  hunter2xyz\nready",
+		"kind: Secret\ndata:\n  foo: aHVudGVyMnh5eg==\nready",
+		"\x1b[36mpassword=\x1b[0mhunter2xyz\nready",
+	} {
+		for _, timestamp := range []string{"", "2026-01-01T00:00:00.123456789Z "} {
+			raw := timestamp + strings.ReplaceAll(log, "\n", "\n"+timestamp) + "\n"
+			got, err := FilterLogsByPattern(raw, ".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := strings.Join(got.Lines, "\n")
+			if strings.Contains(all, "hunter2") || strings.Contains(all, "aHVud") || !strings.HasSuffix(all, timestamp+"ready") {
+				t.Errorf("%q", all)
+			}
 		}
 	}
 }

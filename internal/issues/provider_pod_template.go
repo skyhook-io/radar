@@ -11,7 +11,7 @@ import (
 	"time"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
@@ -19,8 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-
-	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 type podTemplateSources struct {

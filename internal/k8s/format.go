@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 

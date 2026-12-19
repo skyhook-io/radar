@@ -374,7 +374,7 @@ func pickExecPod(pods []*corev1.Pod) *corev1.Pod {
 // cutContext is how much cappedBuffer keeps beyond its limit on both sides of
 // what it omits. A secret that the omission cuts in two cannot be told for one,
 // so the context is there to recognize it and is then omitted too. It is longer
-// than a private key.
+// than a private key of 4096 bits.
 const cutContext = 8 * 1024
 
 // Keep draining after the cap so output retention cannot interrupt the command.
@@ -451,22 +451,20 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = strings.ToValidUTF8(head, "�")
 		tail = strings.ToValidUTF8(tail, "�")
 	}
-	if omitted || b.total > b.limit || len(head) > b.limit {
-		head = aicontext.RedactKnownSecrets(head)
-		if omitted {
-			tail = aicontext.RedactKnownSecrets(tail)
-			head = head[:max(0, len(head)-cutContext)]
-			tail = tail[min(cutContext, len(tail)):]
-		} else {
-			tail = head
-		}
+	head = aicontext.RedactKnownSecrets(head)
+	if omitted {
+		tail = aicontext.RedactKnownSecrets(tail)
+		head = head[:max(0, len(head)-cutContext)]
+		tail = tail[min(cutContext, len(tail)):]
+	} else {
+		tail = head
+	}
+	if omitted || len(head) > b.limit {
 		const marker = "\n[... output omitted ...]\n"
 		headLimit := (b.limit - len(marker)) / 2
 		tailLimit := b.limit - len(marker) - headLimit
-		if omitted || len(head) > b.limit {
-			head = trimRune(head[:min(headLimit, len(head))]) + marker + skipRune(tail[max(0, len(tail)-tailLimit):])
-			result[stream+"Truncated"] = true
-		}
+		head = trimRune(head[:min(headLimit, len(head))]) + marker + skipRune(tail[max(0, len(tail)-tailLimit):])
+		result[stream+"Truncated"] = true
 	}
 	result[stream] = head
 	result[stream+"Bytes"] = b.total

@@ -15,10 +15,10 @@ func TestRedactor(t *testing.T) {
 		{"password", []string{"DB_PASSWORD=hunter2 ready"}, []string{"DB_PASSWORD=[REDACTED] ready"}},
 		{"ordinary lines", []string{`{"level":"info","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}`, ""}, []string{`{"level":"info","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}`, ""}},
 		{"private key", []string{"key:", begin, body, body, end, "started"}, []string{"key:", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "started"}},
-		{"a logger before each line", []string{"INFO " + begin, "INFO " + body, "INFO " + end, "INFO started"}, []string{"INFO [REDACTED]", "[REDACTED]", "[REDACTED]", "INFO started"}},
+		{"a logger before each line", []string{"INFO " + begin, "INFO " + body, "INFO " + end, "INFO started"}, []string{"INFO [REDACTED]", "INFO [REDACTED]", "INFO [REDACTED]", "INFO started"}},
 		{"two keys", []string{begin, body, end + begin, body, end, "started"}, []string{"[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "started"}},
 		{"a message about a header", []string{"expected -----BEGIN PRIVATE KEY", "", "OK"}, []string{"expected -----BEGIN PRIVATE KEY", "", "OK"}},
-		{"a record for each line", []string{`{"msg":"` + begin + `"}`, `{"msg":"` + body + `"}`, `{"msg":"` + end + `"}`, `{"msg":"started"}`}, []string{`{"msg":"` + begin + `"}`, "[REDACTED]", "[REDACTED]", `{"msg":"started"}`}},
+		{"a record for each line", []string{`{"msg":"` + begin + `"}`, `{"msg":"` + body + `"}`, `{"msg":"` + end + `"}`, `{"msg":"started"}`}, []string{`{"msg":"` + begin + `"}`, `{"msg":"[REDACTED]"}`, `{"msg":"[REDACTED]"}`, `{"msg":"started"}`}},
 		{"a hash after a key that was cut", []string{begin, "failed commit=0123456789abcdef0123456789abcdef01234567"}, []string{"[REDACTED]", "failed commit=0123456789abcdef0123456789abcdef01234567"}},
 		{"a key that was cut", []string{begin, body, "GET /health 200", "started"}, []string{"[REDACTED]", "[REDACTED]", "GET /health 200", "started"}},
 	} {
@@ -52,7 +52,7 @@ func TestShowSecrets(t *testing.T) {
 func TestKeyWithoutAnEndDoesNotHideTheLog(t *testing.T) {
 	var r Redactor
 	r.Line("-----BEGIN PRIVATE KEY-----")
-	for range maxKeyLines {
+	for range 250 {
 		r.Line("OK")
 	}
 	if got := r.Line("OK"); got != "OK" {
@@ -85,7 +85,7 @@ func TestKeysInWhatALoggerWrites(t *testing.T) {
 		var r Redactor
 		for i, line := range key {
 			got := r.Line(wrap[0] + line + wrap[1])
-			if i > 0 && !strings.Contains(got, "[REDACTED]") {
+			if i > 0 && line != "" && !strings.Contains(got, "[REDACTED]") {
 				t.Errorf("%s: %q", name, got)
 			}
 		}

@@ -6,13 +6,12 @@ import (
 	"strings"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	internaltimeline "github.com/skyhook-io/radar/internal/timeline"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"

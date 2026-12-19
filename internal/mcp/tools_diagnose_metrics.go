@@ -12,13 +12,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/internal/prometheus"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 

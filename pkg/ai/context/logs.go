@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/skyhook-io/redact"
 )
 
 // FilteredLogs contains selected, bounded log lines. Secrets are hidden before
@@ -55,7 +57,7 @@ func FilterLogs(rawLogs string) FilteredLogs {
 	}
 
 	totalLines := countLogLines(rawLogs)
-	allLines := splitLogLines(RedactSecrets(rawLogs))
+	allLines := splitLogLines(redactLog(rawLogs))
 
 	// Match error/warning patterns
 	var matched []string
@@ -127,7 +129,7 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 		return FilteredLogs{}, err
 	}
 	totalLines := countLogLines(rawLogs)
-	allLines := splitLogLines(RedactSecrets(rawLogs))
+	allLines := splitLogLines(redactLog(rawLogs))
 	matched := make([]string, 0)
 	for _, line := range allLines {
 		if re.MatchString(line) {
@@ -135,6 +137,30 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 		}
 	}
 	return formatMatchedLogs(totalLines, matched), nil
+}
+
+// redactLog is RedactSecrets for a log, whose lines may each start with the
+// timestamp that Kubernetes adds. What the lines say belongs together without it.
+func redactLog(raw string) string {
+	if first, _, _ := strings.Cut(raw, "\n"); !rfc3339LogPrefix.MatchString(first) {
+		return RedactSecrets(raw)
+	}
+	var lines redact.Lines
+	var out strings.Builder
+	out.Grow(len(raw))
+	for line := range strings.Lines(raw) {
+		text := strings.TrimSuffix(line, "\n")
+		timestamp := ""
+		if m := rfc3339LogPrefix.FindStringSubmatchIndex(text); m != nil {
+			timestamp, text = text[:m[4]], text[m[4]:]
+		}
+		out.WriteString(timestamp)
+		out.WriteString(redactBase64Secrets(lines.Next(text), nil))
+		if strings.HasSuffix(line, "\n") {
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
 }
 
 func splitLogLines(rawLogs string) []string {

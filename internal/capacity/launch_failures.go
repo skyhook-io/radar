@@ -7,7 +7,6 @@ import (
 	"time"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 )

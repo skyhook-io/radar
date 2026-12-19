@@ -184,7 +184,7 @@ func TestCutOutputKeepsLongLines(t *testing.T) {
 }
 
 func TestEveryWithheldMarkIsRefused(t *testing.T) {
-	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
+	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
 		if refuseHiddenValues("yaml", "a: b\nc: "+mark) == nil {
 			t.Errorf("%s was accepted", mark)
 		}
@@ -224,5 +224,16 @@ func TestCutMessagesHaveNoHalfSecrets(t *testing.T) {
 				t.Fatalf("%s at %d: %q", name, pad, got)
 			}
 		}
+	}
+}
+
+func TestRedactionDoesNotExceedTheOutputLimit(t *testing.T) {
+	const limit = 4096
+	b := &cappedBuffer{limit: limit}
+	_, _ = b.Write([]byte(strings.Repeat("pwd=a1b2c3 ", (limit-5)/11)))
+	result := map[string]any{}
+	addTruncation(result, "stdout", b)
+	if got := result["stdout"].(string); len(aicontext.RedactKnownSecrets(got)) > limit || result["stdoutTruncated"] != true || !strings.Contains(got, "[REDACTED]") {
+		t.Errorf("%d bytes, truncated %v: %.80s", len(got), result["stdoutTruncated"], got)
 	}
 }

@@ -1224,7 +1224,7 @@ export function LogCore({
       {hasHiddenValues && (
         <div role="status" className={`flex shrink-0 border-b px-3 py-1 text-xs ${palette.border} ${palette.textSecondary}`}>
           <Tooltip
-            content="The app's own log still has them. To see them here, start Radar with --show-secrets-in-logs, or set showSecretsInLogs in ~/.radar/config.json or the Helm chart. An app can also write [REDACTED] itself."
+            content="The app's own log still has them. Whoever runs Radar can show them here with --show-secrets-in-logs, or showSecretsInLogs in ~/.radar/config.json or the Helm chart. An app can also write [REDACTED] itself."
             delay={TIP_DELAY}
             position="bottom"
           >

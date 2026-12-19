@@ -12,9 +12,8 @@ import (
 	"sync"
 	"time"
 
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-
 	"github.com/skyhook-io/radar/internal/auth"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 

@@ -130,30 +130,59 @@ func writeJSON(out *bytes.Buffer, v any) error {
 }
 
 // RedactToolArgs is RedactJSON for the arguments of a tool call, which may hold
-// a JSON Patch. There the name of a value is the end of its path.
+// a patch. There the name of a value is the end of its path, and the kind of the
+// object is an argument.
 func RedactToolArgs(raw []byte) []byte {
 	var args map[string]any
-	var ops []map[string]any
-	if json.Unmarshal(raw, &args) == nil {
-		if patch, ok := args["patch"].(string); ok && json.Unmarshal([]byte(patch), &ops) == nil {
-			for _, op := range ops {
-				path, _ := op["path"].(string)
-				value, ok := op["value"]
-				if !ok {
-					continue
-				}
-				name := path[strings.LastIndexByte(path, '/')+1:]
-				field := map[string]any{name: value}
-				RedactObject(field)
-				op["value"] = field[name]
+	if decodeJSON(raw, &args) != nil {
+		return RedactJSON(raw)
+	}
+	text, _ := args["patch"].(string)
+	var patch any
+	if text == "" || decodeJSON([]byte(text), &patch) != nil {
+		return RedactJSON(raw)
+	}
+	kind, _ := args["kind"].(string)
+	secret := strings.EqualFold(kind, "secret") || strings.EqualFold(kind, "secrets")
+	switch patch := patch.(type) {
+	case map[string]any:
+		if secret {
+			redactAllStringsAt(patch, "data")
+			redactAllStringsAt(patch, "stringData")
+		}
+	case []any:
+		for _, item := range patch {
+			op, _ := item.(map[string]any)
+			value, ok := op["value"]
+			if !ok {
+				continue
 			}
-			if clean, err := json.Marshal(ops); err == nil {
-				args["patch"] = string(clean)
-				if out, err := json.Marshal(args); err == nil {
-					raw = out
-				}
+			path, _ := op["path"].(string)
+			if secret && (strings.HasPrefix(path, "/data") || strings.HasPrefix(path, "/stringData")) {
+				op["value"] = HiddenValue
+				continue
 			}
+			name := path[strings.LastIndexByte(path, '/')+1:]
+			field := map[string]any{name: value}
+			RedactObject(field)
+			op["value"] = field[name]
 		}
 	}
-	return RedactJSON(raw)
+	clean, err := json.Marshal(patch)
+	if err != nil {
+		return RedactJSON(raw)
+	}
+	args["patch"] = string(clean)
+	out, err := json.Marshal(args)
+	if err != nil {
+		return RedactJSON(raw)
+	}
+	return RedactJSON(out)
+}
+
+// decodeJSON is json.Unmarshal that keeps large numbers as they are.
+func decodeJSON(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(v)
 }

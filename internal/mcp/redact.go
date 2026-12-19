@@ -71,9 +71,9 @@ func refuseHiddenValues(param, written string) error {
 		return nil
 	}
 	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. "+
-		"Patch only the fields you change, with patch_resource", param, mark)
+		"Patch only the fields you change, with patch_resource. If the object itself is meant to have this text, ask the user to apply it", param, mark)
 }
 
 // withheldMark matches what Radar puts in the place of a value that it does not
 // show an agent: secrets, the values of a k3s HelmChart and long ConfigMap values.
-var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[truncated by radar`)
+var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[truncated by radar|\(value hidden\)`)

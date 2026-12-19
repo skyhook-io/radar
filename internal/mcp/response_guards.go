@@ -2,9 +2,10 @@ package mcp
 
 import (
 	"fmt"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"sort"
 	"strings"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 // Large ConfigMaps (init scripts, bundled JSON configs) can dominate a

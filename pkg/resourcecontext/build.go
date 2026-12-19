@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/skyhook-io/redact"
-
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -35,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 	"github.com/skyhook-io/radar/pkg/topology"
+	"github.com/skyhook-io/redact"
 )
 
 // Options carries everything Build needs to compute a ResourceContext.
