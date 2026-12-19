@@ -19,16 +19,17 @@ const (
 	linkTimeout     = 10 * time.Second
 	presenceTimeout = 5 * time.Second
 
-	// A cluster found sending is trusted for longer, so a collector that stops
-	// doesn't soon hide the logs from before it did.
-	sendingTTL    = time.Hour
-	notSendingTTL = 10 * time.Minute
-	unknownTTL    = time.Minute
+	// How long an answer serves a link it shows, one it hides, and one it
+	// couldn't decide. A yes lasts longer, so a collector that stops doesn't
+	// soon hide the logs from before it did.
+	showTTL    = time.Hour
+	hideTTL    = 10 * time.Minute
+	unknownTTL = time.Minute
 )
 
 // WorkloadLinks are addresses in OpenObserve's own web app. An empty one means
-// OpenObserve has no such stream, nothing in it to filter by, or nothing recent
-// in it from this cluster.
+// OpenObserve has no such stream, nothing in it to filter by, no recent logs
+// from this cluster, or no recent traces from this workload.
 type WorkloadLinks struct {
 	Logs   string `json:"logs,omitempty"`
 	Traces string `json:"traces,omitempty"`
@@ -61,7 +62,7 @@ func Links(ctx context.Context, cfg config.OpenObserveConfig, uid string, match 
 			return
 		}
 		built, ok := oo.WorkloadLink(conn.BaseURL, conn.Org, signal, fields, cluster, w)
-		if ok && mayHaveData(ctx, t, presenceKey{conn.BaseURL, conn.Org, conn.User, signal, cluster}, fields) {
+		if ok && mayHaveData(ctx, t, presenceKey{conn.BaseURL, conn.Org, conn.User, signal, cluster}, fields, w) {
 			*link = built
 		}
 	}
@@ -81,9 +82,27 @@ type presenceKey struct {
 	cluster            oo.LinkCluster
 }
 
+// presenceEntry is what one search of one cluster found.
 type presenceEntry struct {
-	show    bool
-	expires time.Time
+	at      time.Time
+	failed  bool
+	logs    bool
+	tracing oo.TracingWorkloads
+}
+
+// show reports whether to link w, and whether the entry is recent enough to say.
+func (e presenceEntry) show(signal oo.LinkSignal, w oo.LinkWorkload) (show, fresh bool) {
+	show, ttl := e.logs, hideTTL
+	if signal == oo.LinkTraces {
+		show = e.tracing.Include(w)
+	}
+	switch {
+	case e.failed:
+		show, ttl = true, unknownTTL
+	case show:
+		ttl = showTTL
+	}
+	return show, time.Since(e.at) < ttl
 }
 
 var presence = struct {
@@ -92,42 +111,47 @@ var presence = struct {
 	flight  singleflight.Group
 }{entries: map[presenceKey]presenceEntry{}}
 
-func knownPresence(key presenceKey) (show, ok bool) {
+func knownPresence(key presenceKey) presenceEntry {
 	presence.mu.Lock()
 	defer presence.mu.Unlock()
-	e, ok := presence.entries[key]
-	return e.show, ok && time.Now().Before(e.expires)
+	return presence.entries[key]
 }
 
-// mayHaveData reports whether a link is worth showing: false only when
-// OpenObserve answered that the cluster sends nothing. The answer is kept per
-// cluster, so opening workloads doesn't search again. A search that fails, as
-// for an account that may read metrics but not logs, says nothing about the
-// data, and the person opening the link signs in as themselves.
-func mayHaveData(ctx context.Context, t *prom.HTTPTransport, key presenceKey, fields []string) bool {
-	if show, ok := knownPresence(key); ok {
+// mayHaveData reports whether w's link is worth showing: false only when
+// OpenObserve answered that the cluster sends no logs, or w no traces. One
+// search answers for the whole cluster and is kept, so opening workloads
+// doesn't search again. A search that fails, as for an account that may read
+// metrics but not logs, says nothing about the data, and the person opening the
+// link signs in as themselves.
+func mayHaveData(ctx context.Context, t *prom.HTTPTransport, key presenceKey, fields []string, w oo.LinkWorkload) bool {
+	if show, fresh := knownPresence(key).show(key.signal, w); fresh {
 		return show
 	}
-	show, _, _ := presence.flight.Do(fmt.Sprintf("%q", key), func() (any, error) {
-		if show, ok := knownPresence(key); ok {
-			return show, nil
+	found, _, _ := presence.flight.Do(fmt.Sprintf("%q", key), func() (any, error) {
+		e := knownPresence(key)
+		if _, fresh := e.show(key.signal, w); fresh {
+			return e, nil
 		}
 		// Others may be waiting on this search, so it outlives its request.
 		searchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), presenceTimeout)
 		defer cancel()
-		sends, err := oo.ClusterSends(searchCtx, t, key.signal, fields, key.cluster)
-		ttl := notSendingTTL
-		switch {
-		case err != nil:
-			log.Printf("[openobserve] Couldn't check whether this cluster sends %s: %s", key.signal, prom.RedactURLs(err.Error()))
-			sends, ttl = true, unknownTTL
-		case sends:
-			ttl = sendingTTL
+		e = presenceEntry{}
+		var err error
+		if key.signal == oo.LinkTraces {
+			e.tracing, err = oo.ListTracingWorkloads(searchCtx, t, fields, key.cluster)
+		} else {
+			e.logs, err = oo.ClusterSendsLogs(searchCtx, t, fields, key.cluster)
 		}
+		if err != nil {
+			e.failed = true
+			log.Printf("[openobserve] Couldn't check whether this cluster sends %s: %s", key.signal, prom.RedactURLs(err.Error()))
+		}
+		e.at = time.Now()
 		presence.mu.Lock()
-		presence.entries[key] = presenceEntry{show: sends, expires: time.Now().Add(ttl)}
+		presence.entries[key] = e
 		presence.mu.Unlock()
-		return sends, nil
+		return e, nil
 	})
-	return show.(bool)
+	show, _ := found.(presenceEntry).show(key.signal, w)
+	return show
 }

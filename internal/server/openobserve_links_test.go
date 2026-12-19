@@ -25,13 +25,14 @@ func getOOLinks(s *Server, path string) (*httptest.ResponseRecorder, openobserve
 
 const (
 	ooSends   = `{"hits":[{"_timestamp":1}],"is_partial":false}`
+	ooTracing = `{"hits":[{"service_k8s_namespace_name":"shop","service_k8s_deployment_name":"cart"}],"is_partial":false}`
 	ooSilent  = `{"hits":[],"is_partial":false}`
 	ooPartial = `{"hits":[],"is_partial":true}`
 	ooRefused = ""
 )
 
 // streams maps a stream type to its schema; a missing type is a missing stream.
-// searches maps one to its search answer, ooSends when missing.
+// searches maps one to its search answer; a missing one finds data for shop/cart.
 func startOOStreams(t *testing.T, streams, searches map[string]string) (string, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -44,7 +45,7 @@ func startOOStreams(t *testing.T, streams, searches map[string]string) (string, 
 		body, ok := streams[signal]
 		if r.Method == http.MethodPost && r.URL.Path == "/api/default/_search" {
 			if body, ok = searches[signal]; !ok {
-				body, ok = ooSends, true
+				body, ok = map[string]string{"logs": ooSends, "traces": ooTracing}[signal], true
 			}
 		}
 		switch {
@@ -113,14 +114,14 @@ func TestOpenObserveLinks(t *testing.T) {
 	}
 }
 
-func TestOpenObserveLinksSearchOncePerCluster(t *testing.T) {
+func TestOpenObserveLinksTracesPerWorkload(t *testing.T) {
 	s := setupOpenObserveTest(t)
-	base, seen := startOOStreams(t, map[string]string{"logs": ooLogSchema, "traces": ooTraceSchema}, map[string]string{"traces": ooSilent})
+	base, seen := startOOStreams(t, map[string]string{"logs": ooLogSchema, "traces": ooTraceSchema}, nil)
 	saveOOMatch(t, base, ooSetupUID)
 	var wg sync.WaitGroup
 	for _, name := range []string{"cart", "checkout", "cart", "orders"} {
 		wg.Go(func() {
-			if _, links := getOOLinks(s, "/x?kind=deployments&namespace=shop&name="+name); links.Logs == "" || links.Traces != "" {
+			if _, links := getOOLinks(s, "/x?kind=deployments&namespace=shop&name="+name); links.Logs == "" || (links.Traces != "") != (name == "cart") {
 				t.Errorf("%s: %+v", name, links)
 			}
 		})

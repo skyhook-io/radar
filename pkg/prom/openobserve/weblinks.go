@@ -160,11 +160,11 @@ func linkFilter(signal LinkSignal, fields []string, cluster LinkCluster, w LinkW
 	if !ok || namespace == "" {
 		return "", false
 	}
-	workload, ok := workloadTerm(stream, w)
+	workload, ok := stream.workloadMatch(w)
 	if !ok {
 		return "", false
 	}
-	return strings.Join([]string{equals(namespace, w.Namespace), workload, clusterTerm}, " AND "), true
+	return strings.Join([]string{equals(namespace, w.Namespace), workload.sql(), clusterTerm}, " AND "), true
 }
 
 func clusterFilter(stream streamFields, cluster LinkCluster) (string, bool) {
@@ -193,21 +193,40 @@ func clusterFilter(stream streamFields, cluster LinkCluster) (string, bool) {
 	return equals(name, cluster.Name) + " AND (" + strings.Join(terms, " OR ") + ")", true
 }
 
-func workloadTerm(stream streamFields, w LinkWorkload) (string, bool) {
-	pod := stream.pick("k8s_pod_name", "pod_name")
+// workloadMatch tells one workload's rows apart within its namespace: field is
+// name, or matches pattern when that is set.
+type workloadMatch struct{ field, name, pattern string }
+
+func (m workloadMatch) sql() string {
+	if m.pattern != "" {
+		return "re_match(" + m.field + ", " + quote(m.pattern) + ")"
+	}
+	return equals(m.field, m.name)
+}
+
+func (m workloadMatch) matches(row map[string]string) bool {
+	if m.pattern != "" {
+		ok, err := regexp.MatchString(m.pattern, row[m.field])
+		return ok && err == nil
+	}
+	return row[m.field] == m.name
+}
+
+func (f streamFields) workloadMatch(w LinkWorkload) (workloadMatch, bool) {
+	pod := f.pick("k8s_pod_name", "pod_name")
 	if w.Kind == "pods" {
-		return equals(pod, w.Name), pod != ""
+		return workloadMatch{field: pod, name: w.Name}, pod != ""
 	}
 	suffix, ok := podSuffixes[w.Kind]
 	if !ok {
-		return "", false
+		return workloadMatch{}, false
 	}
 	// The collector names only the Deployment on container logs. Logs an app
 	// sends itself can add the other fields to the same stream, so finding one
 	// there doesn't mean container logs have it.
-	if stream.signal == LinkTraces || w.Kind == "deployments" {
-		if f := stream.pick(nameFields[w.Kind]); f != "" {
-			return equals(f, w.Name), true
+	if f.signal == LinkTraces || w.Kind == "deployments" {
+		if field := f.pick(nameFields[w.Kind]); field != "" {
+			return workloadMatch{field: field, name: w.Name}, true
 		}
 	}
 	longest := len(w.Name) + 1
@@ -215,9 +234,9 @@ func workloadTerm(stream streamFields, w LinkWorkload) (string, bool) {
 		longest += 11
 	}
 	if pod == "" || (w.Kind != "statefulsets" && longest > maxGeneratedBase) {
-		return "", false
+		return workloadMatch{}, false
 	}
-	return "re_match(" + pod + ", " + quote("^"+regexp.QuoteMeta(w.Name)+suffix+"$") + ")", true
+	return workloadMatch{field: pod, pattern: "^" + regexp.QuoteMeta(w.Name) + suffix + "$"}, true
 }
 
 func equals(field, value string) string { return field + "=" + quote(value) }

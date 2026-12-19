@@ -75,9 +75,11 @@ export interface WorkloadLogsViewerProps {
   allowAllContainers?: boolean
   /** Rendered only when the loaded source list is empty. */
   emptySourceState?: ReactNode
+  /** Shown under the message when there are no Pods. */
+  emptySourceAction?: ReactNode
 }
 
-export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, disableSourceControlsWithoutSource = false }: WorkloadLogsViewerProps) {
+export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, emptySourceAction, disableSourceControlsWithoutSource = false }: WorkloadLogsViewerProps) {
   const initialSelection = (names: string[]) => {
     const wanted = names.filter((n) => initialPods?.includes(n))
     return new Set(wanted.length > 0 ? wanted : names)
@@ -521,7 +523,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       showPodName={showPodName}
       showContainerName={showContainerName}
       containerLabelWidth={containerWidth}
-      emptyMessage={pods.length === 0 && emptySourceState ? emptySourceState : emptyMessage || (pods.length === 0 ? 'No pods found' : 'No logs available')}
+      emptyMessage={pods.length === 0 ? <>{emptySourceState || emptyMessage || 'No pods found'}{emptySourceAction}</> : emptyMessage || 'No logs available'}
       emptyCommand={emptyCommand}
       errorMessage={entries.length === 0 ? fetchError || streamError : null}
       forceDark={forceDark}
