@@ -367,6 +367,9 @@ type FeatureCapabilities struct {
 	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
 	// Devices and Workloads tabs.
 	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
+	// GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}: curated
+	// vLLM & SGLang serving telemetry on the Workload Metrics tab.
+	ServingMetrics bool `json:"servingMetrics"`
 
 	// Capabilities' impersonation and reasons, error_code radar_ceiling,
 	// impersonation_identity_unsupported and impersonation_unavailable, and
