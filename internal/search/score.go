@@ -64,7 +64,7 @@ type cleanContent struct {
 	// next to them is, so each value there is clean on its own. Broad searches,
 	// such as for Running, match there.
 	builtIn bool
-	fields []ContentField
+	fields  []ContentField
 }
 
 // shown returns the i-th content value without secrets. Only a match in it
