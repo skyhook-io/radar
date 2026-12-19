@@ -90,6 +90,22 @@ func TestPlanChildEnvWithoutAppRunRecord(t *testing.T) {
 	}
 }
 
+func TestPlanChildEnvRestoresImageUnsetVar(t *testing.T) {
+	changes := planChildEnv(lookupFrom(map[string]string{
+		"RADAR_APPIMAGE_KEYS":                        "GDK_BACKEND GDK_CORE_DEVICE_EVENTS",
+		"RADAR_APPIMAGE_ORIG_GDK_CORE_DEVICE_EVENTS": "1",
+		"GDK_BACKEND":                                "x11",
+	}))
+	got := map[string]EnvChange{}
+	for _, c := range changes {
+		got[c.Key] = c
+	}
+	want := EnvChange{Key: "GDK_CORE_DEVICE_EVENTS", Child: "1", ChildSet: true, Image: "", ImageSet: false}
+	if got["GDK_CORE_DEVICE_EVENTS"] != want {
+		t.Errorf("GDK_CORE_DEVICE_EVENTS = %+v, want %+v", got["GDK_CORE_DEVICE_EVENTS"], want)
+	}
+}
+
 func TestWebviewLookup(t *testing.T) {
 	t.Cleanup(func() { RecordWebviewEnv(nil) })
 	RecordWebviewEnv([]EnvChange{{Key: "GDK_BACKEND", Image: "x11", ImageSet: true}})
