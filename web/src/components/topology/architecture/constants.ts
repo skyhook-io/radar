@@ -94,18 +94,55 @@ export function statusDotClass(status: string): string {
 
 export function formatEdgeLabel(e: ArchEdge): string | undefined {
   const parts: string[] = []
-  if (e.protocol) parts.push(e.protocol)
   if (e.kind === 'observed' && e.observed) {
-    if (e.observed.requestRate && e.observed.requestRate > 0) {
-      parts.push(`${e.observed.requestRate.toFixed(1)}/s`)
-    } else if (e.observed.connections && e.observed.connections > 0) {
-      parts.push(`${e.observed.connections} conn`)
+    const rate = e.observed.requestRate ?? 0
+    const conns = e.observed.connections ?? 0
+    const errRate = e.observed.errorRate ?? 0
+    const lat = e.observed.latencyP95Ms ?? 0
+    if (rate > 0) {
+      parts.push(rate >= 10 ? `${Math.round(rate)} rps` : `${rate.toFixed(1)} rps`)
+    } else if (conns > 0) {
+      parts.push(`${conns} conn`)
+    } else if (e.protocol) {
+      parts.push(e.protocol)
     }
+    if (rate > 0 && errRate > 0) {
+      parts.push(`${((errRate / rate) * 100).toFixed(1)}% err`)
+    }
+    if (lat > 0) {
+      parts.push(`max p95 ${Math.round(lat)}ms`)
+    }
+  } else if (e.protocol) {
+    parts.push(e.protocol)
   }
   if (e.contracted && e.via && e.via.length > 0) {
     parts.push(`via ${e.via[0]}`)
   }
   return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+export function observedEdgeColor(e: ArchEdge): string {
+  const health = e.observed?.health
+  const lat = e.observed?.latencyP95Ms ?? 0
+  if (health === 'error') return 'var(--color-error, #EF4444)'
+  if (health === 'warning' || lat >= 250) return 'var(--color-warning, #F59E0B)'
+  return 'var(--accent)'
+}
+
+export function observedEdgeWidth(e: ArchEdge, maxRate: number, maxConns: number): number {
+  const rate = e.observed?.requestRate ?? 0
+  const conns = e.observed?.connections ?? 0
+  const norm = maxRate > 0 ? rate / maxRate : maxConns > 0 ? conns / maxConns : 0.25
+  return Number((2 + norm * 2.2).toFixed(1))
+}
+
+export function isHotObservedEdge(e: ArchEdge): boolean {
+  if (e.kind !== 'observed' || !e.observed) return false
+  return (
+    e.observed.health === 'error' ||
+    e.observed.health === 'warning' ||
+    (e.observed.latencyP95Ms ?? 0) >= 250
+  )
 }
 
 export function mapExportStatus(status: string): 'healthy' | 'degraded' | 'unhealthy' | 'unknown' {

@@ -47,6 +47,7 @@ export interface ArchFlowNodeData extends Record<string, unknown> {
   highlighted: boolean
   selected: boolean
   lensDeco?: ArchLensNodeDecoration
+  quietLinesActive?: boolean
 }
 
 function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
@@ -88,24 +89,74 @@ function LensPillBadge({ pill }: { pill: NonNullable<ArchLensNodeDecoration['pil
   )
 }
 
+function ArchExtraBadge({
+  badge,
+  defaultTone,
+  clusterCallerCount,
+  quietLinesActive = false,
+}: {
+  badge: string
+  defaultTone: 'accent2' | 'accent3' | 'note'
+  clusterCallerCount?: number
+  quietLinesActive?: boolean
+}) {
+  if (badge === 'shared' || badge.startsWith('shared ·')) {
+    const inScopeMatch = /^shared · (\d+) /.exec(badge)
+    const inScope = inScopeMatch ? Number(inScopeMatch[1]) : undefined
+    const scopeNote =
+      inScope !== undefined && clusterCallerCount && clusterCallerCount > inScope
+        ? ` (${inScope} in this view, ${clusterCallerCount} in full scope)`
+        : ''
+    const linesNote = quietLinesActive
+      ? 'inbound lines stay hidden until you hover or select this card or a caller (or turn on Shared lines).'
+      : 'inbound lines are currently shown.'
+    return (
+      <Tooltip
+        content={`High fan-in shared service${scopeNote} — ${linesNote}`}
+        position="top"
+      >
+        <span className="inline-flex">
+          <Badge tone="accent1" size="sm">
+            {badge}
+          </Badge>
+        </span>
+      </Tooltip>
+    )
+  }
+  return (
+    <Badge tone={defaultTone} size="sm">
+      {badge}
+    </Badge>
+  )
+}
+
 function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
-  const { arch, dimmed, highlighted, selected, lensDeco } = data
+  const { arch, dimmed, highlighted, selected, lensDeco, quietLinesActive } = data
   const replicas =
     arch.desiredReplicas && arch.desiredReplicas > 0
       ? `${arch.readyReplicas ?? 0}/${arch.desiredReplicas}`
       : null
   const extraBadges = (arch.badges ?? [])
     .filter((b) => b !== arch.kind && b !== 'Gateway')
+    .sort((a, b) => {
+      const aShared = a === 'shared' || a.startsWith('shared ·') ? 0 : 1
+      const bShared = b === 'shared' || b.startsWith('shared ·') ? 0 : 1
+      return aShared - bShared
+    })
     .slice(0, 2)
   const lensPill = lensDeco?.pill
 
+  // Preserve severe analytical rings (error/warning) even while highlighted as a neighbor
+  const hasSevereLensRing = lensDeco?.ring === 'error' || lensDeco?.ring === 'warning'
   const stateRing = selected
     ? 'ring-2 ring-skyhook-500/40 shadow-theme-md'
-    : highlighted
-      ? 'ring-1 ring-skyhook-400/60 shadow-theme-md'
-      : lensDeco?.ring
-        ? lensRingClass(lensDeco.ring)
-        : 'shadow-theme-sm hover:shadow-theme-md'
+    : hasSevereLensRing
+      ? lensRingClass(lensDeco?.ring)
+      : highlighted
+        ? 'ring-1 ring-skyhook-400/60 shadow-theme-md'
+        : lensDeco?.ring
+          ? lensRingClass(lensDeco.ring)
+          : 'shadow-theme-sm hover:shadow-theme-md'
 
   // 1. PUBLIC ENTRY (Ingress / HTTPRoute / Gateway / LoadBalancer) -> Indigo pill capsule, outgoing-only
   if (arch.layer === 'entry') {
@@ -238,9 +289,13 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
                 </Badge>
               )}
               {extraBadges.map((b) => (
-                <Badge key={b} tone="accent3" size="sm">
-                  {b}
-                </Badge>
+                <ArchExtraBadge
+                  key={b}
+                  badge={b}
+                  defaultTone="accent3"
+                  clusterCallerCount={arch.callerCount}
+                  quietLinesActive={quietLinesActive}
+                />
               ))}
             </div>
           )}
@@ -296,11 +351,17 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
                 {replicas}
               </Badge>
             )}
-            {!lensPill &&
-              extraBadges.slice(0, 2).map((b) => (
-                <Badge key={b} tone="note" size="sm">
-                  {b}
-                </Badge>
+            {extraBadges
+              .filter((b) => !lensPill || b === 'shared' || b.startsWith('shared ·'))
+              .slice(0, 2)
+              .map((b) => (
+                <ArchExtraBadge
+                  key={b}
+                  badge={b}
+                  defaultTone="note"
+                  clusterCallerCount={arch.callerCount}
+                  quietLinesActive={quietLinesActive}
+                />
               ))}
           </div>
         )}
@@ -350,11 +411,17 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
                 {replicas}
               </Badge>
             )}
-            {!lensPill &&
-              extraBadges.slice(0, 2).map((b) => (
-                <Badge key={b} tone="note" size="sm">
-                  {b}
-                </Badge>
+            {extraBadges
+              .filter((b) => !lensPill || b === 'shared' || b.startsWith('shared ·'))
+              .slice(0, 2)
+              .map((b) => (
+                <ArchExtraBadge
+                  key={b}
+                  badge={b}
+                  defaultTone="note"
+                  clusterCallerCount={arch.callerCount}
+                  quietLinesActive={quietLinesActive}
+                />
               ))}
           </div>
         )}
@@ -414,9 +481,13 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
             </Badge>
           )}
           {extraBadges.map((b) => (
-            <Badge key={b} tone="note" size="sm">
-              {b}
-            </Badge>
+            <ArchExtraBadge
+              key={b}
+              badge={b}
+              defaultTone="note"
+              clusterCallerCount={arch.callerCount}
+              quietLinesActive={quietLinesActive}
+            />
           ))}
         </div>
       )}
@@ -440,6 +511,8 @@ export interface DomainContainerData extends Record<string, unknown> {
   budgetCapped?: boolean
   hasInbound?: boolean
   hasOutbound?: boolean
+  dimmed?: boolean
+  highlighted?: boolean
   lensRollup?: DomainLensRollup
   onFocusDomain: (id: string) => void
   onZoomToDomain?: (id: string) => void
@@ -473,6 +546,8 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
     budgetCapped = false,
     hasInbound = false,
     hasOutbound = false,
+    dimmed = false,
+    highlighted = false,
     lensRollup,
     onFocusDomain,
     onZoomToDomain,
@@ -569,12 +644,14 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
               : 'bg-theme-surface hover:bg-theme-raised',
           lensRollup?.ring
             ? clsx('border-theme-border', lensRingClass(lensRollup.ring))
-            : isInfraGroup
-              ? 'border-slate-400/75 dark:border-theme-border-light hover:border-slate-500'
-              : isPureDataGroup
-                ? 'border-emerald-500/55 dark:border-emerald-400/45 hover:border-emerald-500'
-                : 'border-theme-border-light hover:border-accent',
-          lensRollup?.dimmed && 'opacity-30',
+            : highlighted
+              ? 'border-skyhook-500 ring-2 ring-skyhook-400/50'
+              : isInfraGroup
+                ? 'border-slate-400/75 dark:border-theme-border-light hover:border-slate-500'
+                : isPureDataGroup
+                  ? 'border-emerald-500/55 dark:border-emerald-400/45 hover:border-emerald-500'
+                  : 'border-theme-border-light hover:border-accent',
+          (dimmed || lensRollup?.dimmed) && 'opacity-30',
         )}
       >
         <Handle

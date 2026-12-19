@@ -195,8 +195,8 @@ func matchObservedDataPort(port int, protocol string) (string, bool) {
 // detectSharedBackbones identifies high fan-in shared infrastructure/business
 // dependencies (e.g. auth-service, kafka, feature-flags, shared-redis) that
 // are called by many distinct business workloads. Marking them lets community
-// detection split subsystems cleanly AND lets the UI render them as a Shared
-// Backbones rail instead of 40 crossing wires.
+// detection split subsystems cleanly AND lets the UI keep their high fan-in
+// inbound wires quiet until hovered, selected, or toggled on.
 func detectSharedBackbones(nodesByID map[string]*Node, edgesMap map[string]*edgeAcc) {
 	// Count business workloads per namespace and cluster-wide.
 	nsBizCount := map[string]int{}
@@ -559,7 +559,8 @@ func detectTrafficCommunities(
 	}
 
 	// Attach non-backbone excluded hubs & singletons:
-	// - SharedBackbone nodes intentionally leave DomainID empty (they render in the Shared Backbones rail).
+	// - SharedBackbone nodes intentionally leave DomainID empty when a single namespace is
+	//   auto-split so they stay shared across the split sub-domains rather than forced into one.
 	// - Non-backbone excluded hubs (e.g. api-gateway) attach to their strongest neighbor community,
 	//   or stay in residual if evenly split.
 	var residual []string
@@ -577,7 +578,7 @@ func detectTrafficCommunities(
 	for id := range excluded {
 		n := nodesByID[id]
 		if n != nil && n.SharedBackbone {
-			n.DomainID = "" // lives in Shared Backbones rail
+			n.DomainID = "" // shared across auto-split sub-domains
 			continue
 		}
 		// Keep non-backbone bridge hub in residual/gateway group

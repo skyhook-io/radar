@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { clsx } from 'clsx'
 import {
   Activity,
@@ -61,6 +61,7 @@ export function ArchInspectorPanel({
   onCloseEdge,
   onOpenResourceDrawer,
   onViewInResources,
+  onSelectPeerNode,
   onFoldBackInfraNode,
   onSetEgoFocalId,
 }: {
@@ -80,10 +81,27 @@ export function ArchInspectorPanel({
   onCloseEdge: () => void
   onOpenResourceDrawer: (kind: string, namespace: string | undefined, name: string, group?: string) => void
   onViewInResources?: (target: { kind: string; namespace?: string; name: string; group?: string }) => void
+  onSelectPeerNode?: (node: ArchNode) => void
   onFoldBackInfraNode?: (nodeId: string) => void
   onSetEgoFocalId: (nodeId: string) => void
 }) {
+  const headingRef = useRef<HTMLDivElement>(null)
+  const pendingFocusHeadingRef = useRef(false)
+
+  useEffect(() => {
+    if (pendingFocusHeadingRef.current && selectedNode) {
+      pendingFocusHeadingRef.current = false
+      headingRef.current?.focus()
+    }
+  }, [selectedNode?.id])
+
   if (!selectedNode && !selectedEdge) return null
+
+  const handleSelectPeer = (peer: ArchNode) => {
+    if (!onSelectPeerNode) return
+    pendingFocusHeadingRef.current = true
+    onSelectPeerNode(peer)
+  }
 
   return (
     <div className="shrink-0 z-20 w-80 max-w-[40vw] border-l border-theme-border bg-theme-surface flex flex-col overflow-hidden pb-14">
@@ -93,7 +111,11 @@ export function ArchInspectorPanel({
             <div className="flex items-start gap-2 min-w-0">
               <NodeIcon layer={selectedNode.layer} tech={selectedNode.tech} />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-theme-text-primary break-words">
+                <div
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="text-xs font-semibold text-theme-text-primary break-words focus:outline-none"
+                >
                   {selectedNode.name}
                 </div>
                 <div className="text-[11px] text-theme-text-tertiary">
@@ -375,10 +397,27 @@ export function ArchInspectorPanel({
                     </div>
                     {selectedConnections.inbound.map(({ edge, peer }) => {
                       const km = edgeKindDisplay(edge.kind)
+                      const clickable = Boolean(peer && onSelectPeerNode)
                       return (
                         <div
                           key={edge.id}
-                          className="rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5"
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          onClick={clickable ? () => handleSelectPeer(peer!) : undefined}
+                          onKeyDown={
+                            clickable
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    handleSelectPeer(peer!)
+                                  }
+                                }
+                              : undefined
+                          }
+                          className={clsx(
+                            'rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5 transition-colors',
+                            clickable && 'cursor-pointer hover:bg-theme-hover focus:outline-none focus:ring-1 focus:ring-skyhook-500/50',
+                          )}
                         >
                           <div className="flex items-center justify-between gap-2 min-w-0">
                             <TruncatedText
@@ -409,10 +448,27 @@ export function ArchInspectorPanel({
                     </div>
                     {selectedConnections.outbound.map(({ edge, peer }) => {
                       const km = edgeKindDisplay(edge.kind)
+                      const clickable = Boolean(peer && onSelectPeerNode)
                       return (
                         <div
                           key={edge.id}
-                          className="rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5"
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          onClick={clickable ? () => handleSelectPeer(peer!) : undefined}
+                          onKeyDown={
+                            clickable
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    handleSelectPeer(peer!)
+                                  }
+                                }
+                              : undefined
+                          }
+                          className={clsx(
+                            'rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5 transition-colors',
+                            clickable && 'cursor-pointer hover:bg-theme-hover focus:outline-none focus:ring-1 focus:ring-skyhook-500/50',
+                          )}
                         >
                           <div className="flex items-center justify-between gap-2 min-w-0">
                             <TruncatedText
@@ -444,10 +500,27 @@ export function ArchInspectorPanel({
                     {selectedConnections.undirected.map(({ edge, peer }) => {
                       const km = edgeKindDisplay(edge.kind)
                       const peerFallback = edge.source === selectedNode.id ? edge.target : edge.source
+                      const clickable = Boolean(peer && onSelectPeerNode)
                       return (
                         <div
                           key={edge.id}
-                          className="rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5"
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          onClick={clickable ? () => handleSelectPeer(peer!) : undefined}
+                          onKeyDown={
+                            clickable
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    handleSelectPeer(peer!)
+                                  }
+                                }
+                              : undefined
+                          }
+                          className={clsx(
+                            'rounded-lg bg-theme-well px-2.5 py-1.5 space-y-0.5 transition-colors',
+                            clickable && 'cursor-pointer hover:bg-theme-hover focus:outline-none focus:ring-1 focus:ring-skyhook-500/50',
+                          )}
                         >
                           <div className="flex items-center justify-between gap-2 min-w-0">
                             <TruncatedText
@@ -599,13 +672,9 @@ export function ArchInspectorPanel({
                   </div>
                 ) : null}
               </div>
-            ) : activeLens === 'traffic' ? (
+            ) : graph?.trafficActive ? (
               <div className="rounded-lg bg-theme-well border border-theme-border p-2.5 text-[11px] text-theme-text-tertiary">
-                {graph?.coverage?.trafficStatus === 'not_connected'
-                  ? 'No live traffic source is connected (known from cluster config or inference).'
-                  : graph?.coverage?.trafficStatus === 'error'
-                    ? 'Live traffic query failed — retry to inspect flow metrics for this link.'
-                    : 'Not observed in this live traffic window (known from cluster config or inference).'}
+                Not observed in this live traffic window (known from cluster config or inference).
               </div>
             ) : null}
             {selectedEdge.via && selectedEdge.via.length > 0 && (
@@ -792,6 +861,10 @@ export function ArchBottomOverlays({
             <div className="flex items-center gap-2">
               <span className="w-6 border-t-2 border-dashed border-theme-text-tertiary shrink-0" />
               <span>Dashed line — detected from app config</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge tone="accent1" size="sm">shared</Badge>
+              <span>High fan-in hub — inbound lines stay quiet until hovered, selected, or shown in Lines</span>
             </div>
             <div className="text-[10px] text-theme-text-tertiary pt-1">
               Tip: Side-scroll or drag to pan. Click a card to inspect its details and links.
