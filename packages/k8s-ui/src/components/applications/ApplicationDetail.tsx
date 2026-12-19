@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Clock3,
   Coins,
+  Cpu,
   ExternalLink,
   GitCommit,
   History,
@@ -96,6 +97,8 @@ import {
   compareVersions,
   appSourceLabel,
   overlayProvenance,
+  summarizeAppAccelerators,
+  formatAppAcceleratorLabel,
 } from "../../utils/applications";
 import { PaneLoader } from "../ui/PaneLoader";
 import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
@@ -639,6 +642,11 @@ export function ApplicationDetail({
     ? workloads.find((w) => workloadKey(w) === rawSelected)
     : undefined;
   const singleWorkloadScope = workloads.length === 1 && !!selectedWorkload;
+  const appAccelerators = useMemo(
+    () => (singleWorkloadScope ? [] : summarizeAppAccelerators(workloads)),
+    [singleWorkloadScope, workloads],
+  );
+  const allAppAcceleratorsGpu = appAccelerators.length > 0 && appAccelerators.every((a) => a.isGpu);
   const envTokens = useMemo(
     () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
     [identityInstances],
@@ -987,6 +995,33 @@ export function ApplicationDetail({
         {viewedCode && viewedCode.status !== "loading" && viewedCode.commits.length > 0 && (
           <ContextFact label="Code">
             <AppCodeFact env={viewedCode} />
+          </ContextFact>
+        )}
+        {unavailable == null && appAccelerators.length > 0 && (
+          <ContextFact label={allAppAcceleratorsGpu ? "GPUs" : "Accelerators"}>
+            <Tooltip
+              content={
+                <div className="space-y-1 text-left">
+                  <div className="font-medium">Kubernetes accelerator requests (not live utilization)</div>
+                  {appAccelerators.map((a) => (
+                    <div key={a.resourceKey} className="font-mono text-[11px]">
+                      {a.resourceKey}: {formatAppAcceleratorLabel(a)}
+                    </div>
+                  ))}
+                  {appAccelerators.some((a) => a.lowerBound && (a.requested ?? 0) > 0) && (
+                    <div className="text-[11px] opacity-80">
+                      ≥ indicates lower bound: some workloads&apos; Pods could not be read.
+                    </div>
+                  )}
+                </div>
+              }
+              delay={150}
+            >
+              <span className="inline-flex items-center gap-1.5 text-theme-text-primary">
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-theme-text-tertiary" aria-hidden />
+                <span>{appAccelerators.map((a) => formatAppAcceleratorLabel(a)).join(" · ")}</span>
+              </span>
+            </Tooltip>
           </ContextFact>
         )}
       </div>
@@ -1407,7 +1442,10 @@ function ApplicationOverview({
   ready: number;
   desired: number;
   versions: string[];
-  onSelectWorkload: (workload: AppWorkload) => void;
+  onSelectWorkload: (
+    workload: AppWorkload,
+    options?: AppWorkloadSelectionOptions,
+  ) => void;
   onNavigateToResource?: (resource: {
     kind: string;
     namespace: string;
@@ -2326,6 +2364,16 @@ function ApplicationLatestChangeFact({
   );
 }
 
+const WORKLOAD_METRICS_KINDS = new Set([
+  "Deployment",
+  "StatefulSet",
+  "DaemonSet",
+  "ReplicaSet",
+  "Job",
+  "CronJob",
+  "Pod",
+]);
+
 function WorkloadsMatrix({
   workloads,
   code,
@@ -2333,7 +2381,10 @@ function WorkloadsMatrix({
 }: {
   workloads: AppWorkload[];
   code?: AppCodeEnv;
-  onSelectWorkload: (workload: AppWorkload) => void;
+  onSelectWorkload: (
+    workload: AppWorkload,
+    options?: AppWorkloadSelectionOptions,
+  ) => void;
 }) {
   const showCode = !!code && code.commits.length > 0;
   const rowCode = (w: AppWorkload) =>
@@ -2383,6 +2434,49 @@ function WorkloadsMatrix({
                   >
                     {w.name}
                   </button>
+                  {w.accelerators && w.accelerators.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      {w.accelerators.map((acc) => {
+                        const label = formatAppAcceleratorLabel(acc);
+                        const hasMetricsTab = WORKLOAD_METRICS_KINDS.has(w.kind);
+                        return (
+                          <Tooltip
+                            key={acc.resourceKey}
+                            content={
+                              <div className="space-y-0.5 text-left">
+                                <div className="font-mono text-[11px]">{acc.resourceKey}</div>
+                                <div className="text-[11px] opacity-80">
+                                  {acc.requested !== undefined
+                                    ? "Sum across current non-terminal Pods (Kubernetes requests, not live utilization)"
+                                    : "Declared in current workload template (live Pod requests not observed)"}
+                                </div>
+                                {acc.requested !== undefined && acc.templatePerPod !== undefined && (
+                                  <div className="text-[11px] opacity-80">
+                                    Current template: {acc.templatePerPod.toLocaleString()}/pod
+                                  </div>
+                                )}
+                                <div className="text-[11px] opacity-70">
+                                  {hasMetricsTab ? "Click to open workload metrics" : "Click to open workload"}
+                                </div>
+                              </div>
+                            }
+                            delay={150}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectWorkload(w, hasMetricsTab ? { tab: "metrics" } : undefined)
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary transition-colors hover:border-theme-border-light hover:text-theme-text-primary"
+                            >
+                              <Cpu className="h-3 w-3 shrink-0 text-theme-text-tertiary" aria-hidden />
+                              <span>{label}</span>
+                            </button>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  )}
                   {revisions && <div>{revisions(w)}</div>}
                   {reason && (
                     <div className="truncate text-xs text-theme-text-tertiary">
