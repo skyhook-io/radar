@@ -68,7 +68,6 @@ import {
   kindToPlural,
   kindToPluralWithGroup,
   apiVersionToGroup,
-  withCrossViewParams,
   pluralToKind,
   relatedResourcePath,
   buildWorkloadPath,

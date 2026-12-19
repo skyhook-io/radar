@@ -137,7 +137,7 @@ it('disables Sveltos Pause with Checking permissions… while the first check is
 
   await openMenu()
   expect(action().getAttribute('aria-disabled')).toBe('true')
-  expect(host.textContent).toContain('Checking permissions…')
+  expect(document.body.textContent).toContain('Checking permissions…')
 
   // Clicking Pause before the deferred denial resolves must not trigger the action.
   await act(async () => action().click())
@@ -156,7 +156,7 @@ it('disables Sveltos Pause with Checking permissions… while the first check is
     await vi.advanceTimersByTimeAsync(1)
   })
   expect(action().getAttribute('aria-disabled')).toBe('true')
-  expect(host.textContent).not.toContain('Checking permissions…')
+  expect(document.body.textContent).not.toContain('Checking permissions…')
   await act(async () => action().click())
   expect(pause).not.toHaveBeenCalled()
 })

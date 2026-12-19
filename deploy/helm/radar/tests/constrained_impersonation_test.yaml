@@ -600,7 +600,7 @@ tests:
           pattern: "^metallb\\.io$"
       - documentIndex: 5
         matchRegex:
-          path: rules[-6].apiGroups[0]
+          path: rules[-8].apiGroups[0]
           pattern: "^api\\.kagent\\.dev$"
       - documentIndex: 7
         notMatchRegex:
@@ -636,7 +636,9 @@ tests:
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
       - documentIndex: 8
@@ -647,7 +649,9 @@ tests:
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
       - documentIndex: 9
