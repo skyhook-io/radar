@@ -40,9 +40,11 @@ func SetUserTokenServer(s *UserTokenServer) { userTokenServer.Store(s) }
 func UserTokenServerSet() bool { return userTokenServer.Load() != nil }
 
 // ErrUserTokenServerPinsContext refuses a switch to another context while a
-// user-token server is set: that server fronts the cluster Radar started on,
-// so people's calls would reach that cluster while Radar shows another.
-var ErrUserTokenServerPinsContext = errors.New("Radar can't switch to another cluster: it sends people's calls to the user-token server set at startup (--auth-k8s-user-token-server), which serves only the cluster Radar started on. Run a separate Radar for each cluster")
+// user-token server is set (--auth-k8s-user-token-server, Helm
+// auth.userTokenServer.url): that server fronts the cluster Radar started on,
+// so people's calls would reach that cluster while Radar shows another. The
+// message shows in the UI, so it names neither the flag nor the chart value.
+var ErrUserTokenServerPinsContext = errors.New("Radar can't switch to another cluster here. It sends people's calls through a proxy that serves only the cluster Radar started on. Run a separate Radar for each cluster")
 
 // ParseUserTokenServer validates the user-token server settings. All empty
 // means none is set. A blank value, a non-https URL, or a CA file without a
@@ -84,7 +86,10 @@ func ParseUserTokenServer(rawURL, caFile, serverName string) (*UserTokenServer, 
 
 // userTokenCA is the CA file for the user-token server. Radar reads it again
 // when the file changes, so a rotated CA (a renewed ConfigMap or Secret
-// mounted into the pod) applies to the next call without a restart.
+// mounted into the pod) applies to the next call without a restart. The
+// kubelet updates a mounted ConfigMap or Secret with a delay, usually a minute
+// or two. An inline caBundle in the chart is a different case: the chart
+// restarts Radar when it changes (checksum annotation on the pod).
 type userTokenCA struct {
 	path string
 

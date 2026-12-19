@@ -425,10 +425,9 @@ Radar reads the mounted file again when the kubelet updates it, so a renewed
 CA needs no restart.
 
 The proxy must pass requests on as the person, forwarding the token or
-impersonating them, with no access rules of its own: Radar filters what it
-shows from its cache by the API server's RBAC. If the proxy is down or its certificate doesn't check out,
-the call fails; Radar never retries it on the API server. Needs a Radar release
-after 1.24.1. Details: [API servers that accept the token only through a
+impersonating them, with no access rules of its own. If the proxy is down or
+its certificate doesn't check out, the call fails; Radar never retries it on
+the API server. Needs a Radar release after 1.24.1. Details: [API servers that accept the token only through a
 proxy](../../../docs/authentication.md#user-token-mode).
 
 ### Radar Cloud background services (`radar:system`)
