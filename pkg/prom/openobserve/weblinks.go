@@ -195,19 +195,21 @@ func clusterFilter(stream streamFields, cluster LinkCluster) (string, bool) {
 
 // workloadMatch tells one workload's rows apart within its namespace: field is
 // name, or matches pattern when that is set.
-type workloadMatch struct{ field, name, pattern string }
+type workloadMatch struct {
+	field, name string
+	pattern     *regexp.Regexp
+}
 
 func (m workloadMatch) sql() string {
-	if m.pattern != "" {
-		return "re_match(" + m.field + ", " + quote(m.pattern) + ")"
+	if m.pattern != nil {
+		return "re_match(" + m.field + ", " + quote(m.pattern.String()) + ")"
 	}
 	return equals(m.field, m.name)
 }
 
 func (m workloadMatch) matches(row map[string]string) bool {
-	if m.pattern != "" {
-		ok, err := regexp.MatchString(m.pattern, row[m.field])
-		return ok && err == nil
+	if m.pattern != nil {
+		return m.pattern.MatchString(row[m.field])
 	}
 	return row[m.field] == m.name
 }
@@ -236,7 +238,7 @@ func (f streamFields) workloadMatch(w LinkWorkload) (workloadMatch, bool) {
 	if pod == "" || (w.Kind != "statefulsets" && longest > maxGeneratedBase) {
 		return workloadMatch{}, false
 	}
-	return workloadMatch{field: pod, pattern: "^" + regexp.QuoteMeta(w.Name) + suffix + "$"}, true
+	return workloadMatch{field: pod, pattern: regexp.MustCompile("^" + regexp.QuoteMeta(w.Name) + suffix + "$")}, true
 }
 
 func equals(field, value string) string { return field + "=" + quote(value) }

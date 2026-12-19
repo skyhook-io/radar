@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sync"
 	"time"
 
@@ -148,6 +149,7 @@ func mayHaveData(ctx context.Context, t *prom.HTTPTransport, key presenceKey, fi
 		}
 		e.at = time.Now()
 		presence.mu.Lock()
+		maps.DeleteFunc(presence.entries, func(_ presenceKey, old presenceEntry) bool { return time.Since(old.at) >= showTTL })
 		presence.entries[key] = e
 		presence.mu.Unlock()
 		return e, nil

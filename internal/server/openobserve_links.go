@@ -14,8 +14,10 @@ import (
 
 // handleOpenObserveLinks answers with one workload's addresses in OpenObserve's
 // web app. Gated like the setup view: only local Radar holds the connection,
-// and a shared listener may read this since it carries no token and no
-// telemetry; whoever opens a link signs in to OpenObserve as themselves.
+// and a shared listener may read this. It carries no token, and a link's
+// presence tells only that the cluster sends logs or the workload traces, less
+// than the metrics Radar shows there from the same connection. Whoever opens a
+// link signs in to OpenObserve as themselves.
 func (s *Server) handleOpenObserveLinks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOpenObserveLocal(w) {
 		return

@@ -1046,8 +1046,8 @@ also missing when the cluster sent no logs in the last 15 minutes, and the
 traces link when the workload sent no traces in the last hour. To check, Radar
 searches each stream once for the whole cluster, reading one timestamp from the
 logs and the names of the workloads and Pods that sent traces. It keeps the
-answer for up to an hour, and searches again after 10 minutes when the link you
-need is missing. If the search fails, the link stays. On a cluster matched by
+answer for up to an hour, and searches again after 10 minutes when the answer
+hides the link. If the search fails, the link stays. On a cluster matched by
 name, the logs and traces must carry the name under the same label, and rows
 that carry another cluster's ID are left out.
 
