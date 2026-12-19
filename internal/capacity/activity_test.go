@@ -931,5 +931,75 @@ func TestTerminationLifecycleFoldsAndClosesOnDeletion(t *testing.T) {
 		if len(single) != 1 || single[0].Episode.DurationSeconds == nil || *single[0].Episode.DurationSeconds != 120 {
 			t.Fatalf("single-occurrence DurationSeconds = %#v, want 120s", single)
 		}
+
+		// Timestamp tie between a repeated event and a single-occurrence event
+		// must preserve uncertainty (omit DurationSeconds), regardless of order.
+		tied := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "vol-once", Seq: 1, Timestamp: now, Count: 1,
+				Source: timeline.SourceK8sEvent, Kind: "Node", APIVersion: "v1",
+				Name: "node-e", UID: "node-uid-e", EventType: timeline.EventTypeNormal, Reason: "AwaitingVolumeDetachment",
+				Labels: nodeLabels,
+			},
+			{
+				ID: "drain-rep", Seq: 2, Timestamp: now, Count: 8,
+				Source: timeline.SourceK8sEvent, Kind: "Node", APIVersion: "v1",
+				Name: "node-e", UID: "node-uid-e", EventType: timeline.EventTypeWarning, Reason: "FailedDraining",
+				Labels: nodeLabels,
+			},
+			{
+				ID: "del-e", Seq: 3, Timestamp: now.Add(20 * time.Second),
+				Source: timeline.SourceInformer, Kind: "Node", APIVersion: "v1",
+				Name: "node-e", UID: "node-uid-e", EventType: timeline.EventTypeDelete,
+				Labels: nodeLabels,
+			},
+		})
+		if len(tied) != 1 || tied[0].Episode.DurationSeconds != nil {
+			t.Fatalf("tied repeated DurationSeconds = %#v, want nil", tied)
+		}
+	})
+
+	t.Run("equal-timestamp reopen preserves sequence order for PrimaryReasonCode", func(t *testing.T) {
+		records := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "fail-1", Seq: 1, Timestamp: now,
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-tie", UID: "uid-tie", EventType: timeline.EventTypeWarning, Reason: "FailedTermination",
+			},
+			{
+				ID: "vol-1", Seq: 2, Timestamp: now,
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-tie", UID: "uid-tie", EventType: timeline.EventTypeNormal, Reason: "AwaitingVolumeDetachment",
+			},
+		})
+		if len(records) != 1 {
+			t.Fatalf("records = %d, want 1", len(records))
+		}
+		if records[0].Episode.State != capacityapi.ActivityOpen || records[0].Episode.PrimaryReasonCode != "awaiting_volume_detachment" {
+			t.Fatalf("state/reason = %q/%q, want open/awaiting_volume_detachment", records[0].Episode.State, records[0].Episode.PrimaryReasonCode)
+		}
+	})
+
+	t.Run("cross-version name reuse marks UID-less termination evidence ambiguous", func(t *testing.T) {
+		records := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "v1beta1-del", Seq: 1, Timestamp: now,
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1beta1",
+				Name: "claim-reused", UID: "uid-old", EventType: timeline.EventTypeDelete,
+			},
+			{
+				ID: "v1-del", Seq: 2, Timestamp: now.Add(time.Hour),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-reused", UID: "uid-new", EventType: timeline.EventTypeDelete,
+			},
+			{
+				ID: "uidless-grace", Seq: 3, Timestamp: now.Add(-10 * time.Second),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-reused", EventType: timeline.EventTypeNormal, Reason: "TerminationGracePeriodExpiring",
+			},
+		})
+		if len(records) != 3 {
+			t.Fatalf("cross-version reused records = %d, want 3 separate episodes: %#v", len(records), records)
+		}
 	})
 }

@@ -136,8 +136,11 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
 			record.startedFromRepeatedEvent = repeated
-		} else if startedAt.Equal(record.Episode.StartedAt) && !repeated {
-			record.startedFromRepeatedEvent = false
+		} else if startedAt.Equal(record.Episode.StartedAt) && repeated {
+			// A repeated K8s Event carries LastTimestamp rather than FirstTimestamp,
+			// so if any repeated event ties for the earliest timestamp the true start
+			// is earlier and unknown.
+			record.startedFromRepeatedEvent = true
 		}
 		if state == capacityapi.ActivityCompleted || state == capacityapi.ActivityFailed {
 			// Failed→completed stays allowed — recovery IS the provisioning
@@ -156,7 +159,6 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 			}
 		} else if activityType == capacityapi.ActivityTermination &&
 			state == capacityapi.ActivityOpen &&
-			classification.relationship == capacityapi.EvidenceDirect &&
 			record.Episode.State == capacityapi.ActivityFailed {
 			// A later direct open termination signal (e.g. AwaitingVolumeDetachment
 			// or TerminationGracePeriodExpiring after FailedTermination) means the
@@ -236,12 +238,11 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 
 	result := make([]ActivityRecord, 0, len(records))
 	for _, record := range records {
-		sort.Slice(record.Episode.Evidence, func(i, j int) bool {
-			left, right := record.Episode.Evidence[i], record.Episode.Evidence[j]
-			if !left.At.Equal(right.At) {
-				return left.At.Before(right.At)
-			}
-			return left.ReasonCode < right.ReasonCode
+		// Preserve input (Timestamp, Seq, ID) order on equal timestamps so
+		// PrimaryReasonCode reflects the final sequence state (e.g. an open
+		// signal that reopened a failure within the same second).
+		sort.SliceStable(record.Episode.Evidence, func(i, j int) bool {
+			return record.Episode.Evidence[i].At.Before(record.Episode.Evidence[j].At)
 		})
 		if record.terminalAt != nil {
 			endedAt := *record.terminalAt
@@ -712,7 +713,8 @@ func terminationCorrelationKey(event timeline.TimelineEvent, uid string) string 
 }
 
 func activityResourceKey(event timeline.TimelineEvent) string {
-	return event.APIVersion + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
+	group := schema.FromAPIVersionAndKind(event.APIVersion, event.Kind).Group
+	return group + "\x00" + event.Kind + "\x00" + activitySubjectNamespace(event) + "\x00" + event.Name
 }
 
 func activitySubjectNamespace(event timeline.TimelineEvent) string {
