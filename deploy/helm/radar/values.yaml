@@ -393,13 +393,13 @@ networkPolicy:
   enabled: false
   # Who may connect, as NetworkPolicy "from" entries (podSelector,
   # namespaceSelector, ipBlock). Empty means nothing can connect.
-  # Example, an ingress controller's pods in the ingress-nginx namespace:
+  # Example, the auth proxy's pods (oauth2-proxy in its own namespace):
   #   - namespaceSelector:
   #       matchLabels:
-  #         kubernetes.io/metadata.name: ingress-nginx
+  #         kubernetes.io/metadata.name: oauth2-proxy
   #     podSelector:
   #       matchLabels:
-  #         app.kubernetes.io/name: ingress-nginx
+  #         app.kubernetes.io/name: oauth2-proxy
   from: []
 
 httpRoute:

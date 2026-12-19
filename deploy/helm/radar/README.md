@@ -136,13 +136,13 @@ controller then still forwards every route defined on it, including routes
 other people create to reach Radar, so it must strip the user and groups
 headers on every route, not only on Radar's.
 
-The policy limits connections to Radar only; Radar's own calls out (the API
-server, Prometheus, Radar Cloud) are unaffected. It needs a network plugin that
-enforces NetworkPolicy, such as Calico or Cilium. Without one, Kubernetes
-accepts the policy and nothing is blocked. NetworkPolicies add up: another
-policy that selects Radar's pods can let more clients in, so check for those
-too. `kubectl port-forward` keeps working, since it doesn't go through the pod
-network; it needs `pods/portforward` permission on Radar's namespace.
+The policy needs a network plugin that enforces NetworkPolicy, such as Calico
+or Cilium. Without one, Kubernetes accepts it and nothing is blocked.
+
+Another NetworkPolicy that selects Radar's pods can let more clients in, so
+check for those too. The policy limits connections to Radar only, not
+Radar's own calls out. `kubectl port-forward` keeps working for anyone with
+`pods/portforward` on Radar's namespace.
 
 ### Connecting to Radar Cloud
 
