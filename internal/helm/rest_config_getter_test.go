@@ -1,6 +1,8 @@
 package helm
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -163,5 +165,29 @@ func TestActionConfigUsesCallerToken(t *testing.T) {
 	}
 	if cfg.BearerToken != "alice-token" {
 		t.Fatalf("getter = %T with token %q, want the user's token on the resolved config", got, cfg.BearerToken)
+	}
+}
+
+// The proxy Radar connects through (a saved per-context proxy) must reach
+// Helm's config, for Radar's identity and for an impersonated user.
+func TestActionConfigKeepsConnectionProxy(t *testing.T) {
+	proxy, _ := url.Parse("socks5://127.0.0.1:1080")
+	client := NewStandaloneClient(&rest.Config{Host: "https://10.0.0.1:6443", Proxy: http.ProxyURL(proxy)})
+	for _, user := range []*pkgauth.User{nil, {Username: "alice"}} {
+		action, err := client.getActionConfigForUser("default", user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := action.RESTClientGetter.ToRESTConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Proxy == nil {
+			t.Fatalf("user %v: Helm's config has no proxy; it would connect directly", user)
+		}
+		req, _ := http.NewRequest(http.MethodGet, "https://10.0.0.1:6443/version", nil)
+		if u, _ := cfg.Proxy(req); u == nil || u.String() != proxy.String() {
+			t.Fatalf("user %v: Helm proxy = %v, want %v", user, u, proxy)
+		}
 	}
 }
