@@ -251,11 +251,20 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	// Capture the cached pod UID when opening the stream so EOF does not attribute
 	// restart history from a recreated pod of the same name to this stream.
 	var initialPodUID types.UID
+	connectedPayload := map[string]any{
+		"pod":       podName,
+		"namespace": namespace,
+		"container": container,
+	}
 	if pod := cachedPod(ctx, namespace, podName); pod != nil {
 		initialPodUID = pod.UID
 		// If no container specified, get the first one
 		if container == "" && len(pod.Spec.Containers) > 0 {
 			container = pod.Spec.Containers[0].Name
+			connectedPayload["container"] = container
+		}
+		if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+			connectedPayload["hasPreviousRun"] = true
 		}
 	}
 
@@ -264,11 +273,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	// blocking apiserver call that can stall (and a buffering OIDC/ALB proxy in
 	// front of Radar holds back unflushed bytes); flushing first means the
 	// browser EventSource opens immediately instead of pending with 0 bytes.
-	sendSSEEvent(w, flusher, "connected", map[string]any{
-		"pod":       podName,
-		"namespace": namespace,
-		"container": container,
-	})
+	sendSSEEvent(w, flusher, "connected", connectedPayload)
 
 	// A container that has not started has no logs yet, but often will soon
 	// (ContainerCreating, an image still pulling). The stream waits for it and
@@ -391,8 +396,10 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
 					endPayload := map[string]any{"reason": "stream ended"}
-					if pod := cachedPod(ctx, namespace, podName); pod != nil && (initialPodUID == "" || pod.UID == initialPodUID) {
-						if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+					if pod := cachedPod(ctx, namespace, podName); pod != nil {
+						if initialPodUID != "" && pod.UID != initialPodUID {
+							endPayload["podReplaced"] = true
+						} else if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
 							endPayload["hasPreviousRun"] = true
 						}
 					}

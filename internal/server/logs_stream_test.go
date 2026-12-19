@@ -326,5 +326,8 @@ func TestPodLogsStream_EndEventIncludesHasPreviousRunWhenRestarted(t *testing.T)
 		if strings.Contains(got, `"hasPreviousRun":true`) {
 			t.Fatalf("must not emit hasPreviousRun from a replaced pod UID: %s", got)
 		}
+		if !strings.Contains(got, `"podReplaced":true`) {
+			t.Fatalf("expected podReplaced:true on end event when pod UID changed, got: %s", got)
+		}
 	})
 }

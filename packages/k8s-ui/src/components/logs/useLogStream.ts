@@ -16,6 +16,8 @@ export interface LogStreamHandlers {
   onNotice?: (data: unknown) => void
   /** Called when the server ends the stream cleanly */
   onEnd?: (data: unknown) => void
+  /** Called when the stream reports an error (not on normal close after `end`) */
+  onError?: (errorCode: string | null) => void
 }
 
 function errorCodeOf(event: Event): string | null {
@@ -149,8 +151,10 @@ export function useLogStream() {
       // The browser fires 'error' on the normal close that follows a clean
       // 'end'; that's not a failure, so don't log it or surface it.
       if (endedRef.current) return
+      const code = errorCodeOf(event)
       setStreamError(handleSSEError(event, errorContext, () => {}))
-      setStreamErrorCode(errorCodeOf(event))
+      setStreamErrorCode(code)
+      handlers.onError?.(code)
     })
 
     eventSourceRef.current = es
