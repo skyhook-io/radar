@@ -53,7 +53,9 @@ func TestDrainCompletionPreservesUncertainty(t *testing.T) {
 	}{
 		{"empty", DrainResult{}, DrainComplete},
 		{"started", DrainResult{EvictedPods: []string{"shop/web"}}, DrainStarted},
+		{"started with terminating only", DrainResult{TerminatingPods: []string{"shop/web"}}, DrainStarted},
 		{"departed", DrainResult{EvictedPods: []string{"shop/web"}, WaitedForDeletion: true}, DrainComplete},
+		{"terminating departed", DrainResult{TerminatingPods: []string{"shop/web"}, WaitedForDeletion: true}, DrainComplete},
 		{"observed remaining", DrainResult{PendingPods: []string{"shop/web"}}, DrainIncomplete},
 		{"unconfirmed", DrainResult{UnconfirmedPods: []string{"shop/web"}, VerificationError: "list forbidden"}, DrainUnconfirmed},
 		{"known failure and unconfirmed sibling", DrainResult{Errors: []string{"shop/db: eviction refused"}, UnconfirmedPods: []string{"shop/web"}, VerificationError: "list forbidden"}, DrainIncomplete},

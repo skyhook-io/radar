@@ -846,7 +846,7 @@ describe('Node action copy and refresh', () => {
     expect(actionSuccessCopy('core/Node/uncordon')).toMatchObject({ applied: 'Node uncordoned', noop: 'Node already schedulable' })
     expect(actionSuccessCopy('core/Node/drain')).toMatchObject({
       applied: 'Node drained',
-      accepted: { title: 'Evictions accepted', detail: "Deletion not yet confirmed. Check the node's pods." },
+      accepted: { title: 'Drain accepted', detail: "Pod deletion not yet confirmed. Check the node's pods." },
     })
   })
 

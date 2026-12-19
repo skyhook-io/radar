@@ -57,10 +57,13 @@ type DrainOptions struct {
 
 // DrainResult reports what happened during a drain operation.
 type DrainResult struct {
-	EvictedPods []string               `json:"evictedPods"`
-	SkippedPods []PodDrainDecision     `json:"skippedPods,omitempty"` // pods left alone and why
-	Errors      []string               `json:"errors,omitempty"`
-	Outcome     DrainCompletionOutcome `json:"outcome"`
+	EvictedPods []string `json:"evictedPods"`
+	// TerminatingPods were already terminating when the drain ran, so they were waited on
+	// without sending a redundant eviction (unless GracePeriodSeconds shortened their grace).
+	TerminatingPods []string               `json:"terminatingPods,omitempty"`
+	SkippedPods     []PodDrainDecision     `json:"skippedPods,omitempty"` // pods left alone and why
+	Errors          []string               `json:"errors,omitempty"`
+	Outcome         DrainCompletionOutcome `json:"outcome"`
 	// WaitedForDeletion is true when the drain waited for the evicted pods to actually be
 	// deleted. When false, EvictedPods lists pods whose eviction was merely accepted and
 	// which may still be terminating.
@@ -166,6 +169,20 @@ func drainTimeout(opts DrainOptions) time.Duration {
 	}
 }
 
+// terminatingPodNeedsEviction reports whether a pod needs an eviction request sent.
+// Non-terminating pods always do; already-terminating pods only need an eviction when
+// the caller explicitly supplies a shorter GracePeriodSeconds than the pod's remaining
+// deletionGracePeriodSeconds.
+func terminatingPodNeedsEviction(pod corev1.Pod, opts DrainOptions) bool {
+	if pod.DeletionTimestamp == nil {
+		return true
+	}
+	if opts.GracePeriodSeconds == nil {
+		return false
+	}
+	return pod.DeletionGracePeriodSeconds == nil || *opts.GracePeriodSeconds < *pod.DeletionGracePeriodSeconds
+}
+
 // DrainNode cordons the node and evicts all eligible pods.
 func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string, opts DrainOptions) (*DrainResult, error) {
 	opts.Timeout = drainTimeout(opts)
@@ -188,12 +205,25 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 
 	// Decide per pod with the same classifier the drain plan uses. PDBs are not
 	// pre-checked here: the Eviction API is authoritative and evictPod retries on 429.
+	// Already-terminating pods are leaving on their own, so we wait for them without
+	// sending redundant eviction calls unless the caller explicitly requests a shorter
+	// grace period than the pod's remaining deletionGracePeriodSeconds.
 	result := &DrainResult{}
 	var toEvict []corev1.Pod
+	var terminating []drainedPod
 	for _, pod := range podList.Items {
 		decision := ClassifyPodForDrain(pod, opts, nil)
 		if decision.Outcome == DrainOutcomeSkip {
 			result.SkippedPods = append(result.SkippedPods, decision)
+			continue
+		}
+		if !terminatingPodNeedsEviction(pod, opts) {
+			terminating = append(terminating, drainedPod{
+				namespace: pod.Namespace,
+				name:      pod.Name,
+				uid:       pod.UID,
+				deleting:  true,
+			})
 			continue
 		}
 		toEvict = append(toEvict, pod)
@@ -212,7 +242,9 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		}
 	}
 
-	if len(toEvict) == 0 {
+	result.TerminatingPods = pendingPodNames(terminating)
+
+	if len(toEvict) == 0 && len(terminating) == 0 {
 		result.Outcome = result.CompletionOutcome()
 		return result, nil
 	}
@@ -220,14 +252,18 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	drainCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	evicted := evictPods(drainCtx, client, toEvict, opts.GracePeriodSeconds, result)
+	var evicted []drainedPod
+	if len(toEvict) > 0 {
+		evicted = evictPods(drainCtx, client, toEvict, opts.GracePeriodSeconds, result)
+	}
 
 	// An accepted eviction is not a departed pod: the kubelet still runs it through its
 	// termination grace period. Without this wait a caller that reboots on "drained"
 	// SIGKILLs pods mid-shutdown, the exact thing draining is meant to avoid.
-	if opts.WaitForDeletion && len(evicted) > 0 {
+	toWait := append(evicted, terminating...)
+	if opts.WaitForDeletion && len(toWait) > 0 {
 		result.WaitedForDeletion = true
-		remaining, verificationErr := waitForPodsGone(ctx, drainCtx, client, nodeName, evicted)
+		remaining, verificationErr := waitForPodsGone(ctx, drainCtx, client, nodeName, toWait)
 		if verificationErr != nil {
 			result.UnconfirmedPods = pendingPodNames(remaining)
 			result.VerificationError = verificationErr.Error()

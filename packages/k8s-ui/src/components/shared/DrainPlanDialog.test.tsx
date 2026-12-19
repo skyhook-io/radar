@@ -115,6 +115,19 @@ describe('DrainPlanContent', () => {
     expect(html).toContain('bare reason')
   })
 
+  it('shows already-terminating pods separately from evictions and excludes them from emptyDir risk', () => {
+    const p = plan(
+      [pod('web-old', 'evict', { terminating: true, emptyDir: true, reason: 'already terminating; the drain waits for it to leave without sending a new eviction' })],
+      { deleteEmptyDirData: true },
+    )
+    expect(emptyDirPodsAtRisk(p)).toEqual([])
+    const html = render({ plan: p, options: emptyDirOn })
+    expect(html).toContain('0 pods to evict, 1 already terminating')
+    expect(html).toContain('>terminating<')
+    expect(html).not.toContain('>evict<')
+    expect(html).toContain('No pod that would be evicted uses emptyDir right now.')
+  })
+
   it('offers a refresh only when the host can recompute the plan', () => {
     const p = plan([pod('web', 'evict')])
     expect(render({ plan: p, onRefreshPlan: noop })).toContain('Recompute the plan')
