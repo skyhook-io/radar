@@ -1637,7 +1637,7 @@ export function WorkloadView({
         ) : (
           <>
             <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={canScaleWorkload ? () => handleTabChange('overview') : undefined} />
-            {expanded && <WorkloadServingMetrics kind={kind} namespace={ns} name={n} />}
+            {expanded && <WorkloadServingMetrics kind={kind} namespace={ns} name={n} resource={resource} />}
             <MetricsTabContent
               kind={kind}
               namespace={ns}
@@ -2689,7 +2689,7 @@ function DrawerMetricsContent({
         </div>
       )}
       <div className="px-4 pt-3 empty:hidden">
-        <WorkloadServingMetrics kind={kind} namespace={namespace} name={name} range={chartRange} />
+        <WorkloadServingMetrics kind={kind} namespace={namespace} name={name} range={chartRange} resource={resource} />
       </div>
       <PrometheusCharts
         kind={kind}

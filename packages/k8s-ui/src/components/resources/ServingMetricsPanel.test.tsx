@@ -142,23 +142,23 @@ describe('ServingMetricsPanel', () => {
     expect(html).not.toContain('0ms')
   })
 
-  it('renders withheld scope unconditionally and surfaces initial load error', () => {
+  it('stays silent on error and withheld scope for ordinary non-accelerator workloads, and surfaces them when showDiagnosticStates is enabled', () => {
+    const withheldData = {
+      status: 'scope_unprovable' as const,
+      engine: 'none' as const,
+      target: { kind: 'Deployment', namespace: 'ml', name: 'custom-mirror' },
+      clusterScope: { state: 'several_clusters' as const, note: 'Multiple clusters share Prometheus.' },
+    }
+    expect(renderToStaticMarkup(<ServingMetricsPanel input={{ data: withheldData }} />)).toBe('')
+    expect(renderToStaticMarkup(<ServingMetricsPanel input={{ error: 'Prometheus query timed out.' }} />)).toBe('')
+
     const withheldHtml = renderToStaticMarkup(
-      <ServingMetricsPanel
-        input={{
-          data: {
-            status: 'scope_unprovable',
-            engine: 'none',
-            target: { kind: 'Deployment', namespace: 'ml', name: 'custom-mirror' },
-            clusterScope: { state: 'several_clusters', note: 'Multiple clusters share Prometheus.' },
-          },
-        }}
-      />,
+      <ServingMetricsPanel input={{ data: withheldData, showDiagnosticStates: true }} />,
     )
     expect(withheldHtml).toContain('Serving metrics withheld for this cluster')
 
     const errHtml = renderToStaticMarkup(
-      <ServingMetricsPanel input={{ error: 'Prometheus query timed out.' }} />,
+      <ServingMetricsPanel input={{ error: 'Prometheus query timed out.', showDiagnosticStates: true }} />,
     )
     expect(errHtml).toContain('Serving metrics unavailable')
     expect(errHtml).toContain('Prometheus query timed out.')

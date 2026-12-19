@@ -11,6 +11,12 @@ export interface ServingMetricsInput {
   data?: ServingMetricsResponse
   error?: string
   refreshNotice?: ReactNode
+  /**
+   * Whether pre-detection diagnostic states (`error` and `scope_unprovable`)
+   * should be shown. Keep false for ordinary CPU workloads so non-serving
+   * deployments stay silent when Prometheus errors or lacks cluster scope.
+   */
+  showDiagnosticStates?: boolean
 }
 
 export interface LatestSample {
@@ -136,10 +142,10 @@ function PanelCard({
 }
 
 export function ServingMetricsPanel({ input }: { input: ServingMetricsInput }) {
-  const { data, error, refreshNotice } = input
+  const { data, error, refreshNotice, showDiagnosticStates = false } = input
 
   if (!data) {
-    if (!error) return null
+    if (!error || !showDiagnosticStates) return null
     return (
       <section aria-label="LLM serving metrics" className="mb-4 space-y-2">
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">
@@ -154,6 +160,7 @@ export function ServingMetricsPanel({ input }: { input: ServingMetricsInput }) {
   }
 
   if (data.status === 'scope_unprovable') {
+    if (!showDiagnosticStates) return null
     return (
       <section aria-label="LLM serving metrics" className="mb-4 space-y-2">
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-theme-text-tertiary">
