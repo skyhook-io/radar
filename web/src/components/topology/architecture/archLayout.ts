@@ -10,7 +10,10 @@ import {
   NODE_H,
   NODE_W,
   formatEdgeLabel,
+  isHotObservedEdge,
   nodeWidth,
+  observedEdgeColor,
+  observedEdgeWidth,
 } from './constants'
 import type { DomainBoxGeometry } from './semanticZoom'
 
@@ -236,12 +239,17 @@ export async function computeGroupedLayout(
   domains: ArchDomain[],
   focusedDomainId: string | null,
   onFocusDomain: (id: string) => void,
+  quietEdgeIds?: Set<string>,
 ): Promise<{
   rfNodes: Node[]
   rfEdges: Edge[]
   domainGeometries: DomainBoxGeometry[]
   nodeToDomainId: Map<string, string>
 }> {
+  const layoutEdges =
+    quietEdgeIds && quietEdgeIds.size > 0
+      ? visibleEdges.filter((e) => !quietEdgeIds.has(e.id))
+      : visibleEdges
   const byId = new Map(visibleNodes.map((n) => [n.id, n]))
   // Only use domain container boxes when multiple domains exist AND they aren't mostly
   // 1-node scraps (e.g. a cross-domain Ego neighborhood touching 20 namespaces).
@@ -256,7 +264,7 @@ export async function computeGroupedLayout(
   const nodeToDomainId = new Map<string, string>()
 
   if (!useDomainBoxes) {
-    const pos = await layoutSingleGraph(visibleNodes, visibleEdges)
+    const pos = await layoutSingleGraph(visibleNodes, layoutEdges)
     for (const n of visibleNodes) {
       const p = pos.get(n.id) ?? { x: 0, y: 0 }
       rfNodes.push({
@@ -283,7 +291,7 @@ export async function computeGroupedLayout(
     }
 
     const internalEdgesByDomain = new Map<string, ArchEdge[]>()
-    for (const e of visibleEdges) {
+    for (const e of layoutEdges) {
       const sDom = nodeToDomainId.get(e.source)
       if (sDom && sDom === nodeToDomainId.get(e.target)) {
         let list = internalEdgesByDomain.get(sDom)
@@ -343,7 +351,9 @@ export async function computeGroupedLayout(
     const extras = visibleNodes.filter((n) => !assignedIds.has(n.id))
     const extraIdSet = new Set(extras.map((n) => n.id))
 
-    // Count directed macro edges between domains (and domain -> extras).
+    // Count directed macro edges between domains (and domain -> extras) using ALL visible
+    // edges — including quiet shared-service edges — so shared hub domains and data stores
+    // stay ranked to the RIGHT of their callers instead of drifting left or into the standalone grid.
     const domPairWeight = new Map<string, number>()
     const domOutboundCount = new Map<string, number>()
     const domInboundCount = new Map<string, number>()
@@ -523,7 +533,7 @@ export async function computeGroupedLayout(
         let sum = 0
         let cnt = 0
         if (item.kind === 'extra') {
-          for (const e of visibleEdges) {
+          for (const e of layoutEdges) {
             if (e.target === item.node.id && absYByNodeId.has(e.source)) {
               sum += absYByNodeId.get(e.source)!
               cnt++
@@ -531,7 +541,7 @@ export async function computeGroupedLayout(
           }
         } else {
           const memberSet = new Set(item.box.nodes.map((n) => n.id))
-          for (const e of visibleEdges) {
+          for (const e of layoutEdges) {
             if (memberSet.has(e.target) && !memberSet.has(e.source) && absYByNodeId.has(e.source)) {
               sum += absYByNodeId.get(e.source)!
               cnt++
@@ -636,23 +646,28 @@ export async function computeGroupedLayout(
     }
   }
 
-  const showAllEdgeLabels = visibleEdges.length <= 10
+  let maxObsRate = 0
+  let maxObsConns = 0
+  for (const e of visibleEdges) {
+    if (e.kind === 'observed' && e.observed) {
+      if ((e.observed.requestRate ?? 0) > maxObsRate) maxObsRate = e.observed.requestRate!
+      if ((e.observed.connections ?? 0) > maxObsConns) maxObsConns = e.observed.connections!
+    }
+  }
+
+  const showAllEdgeLabels = layoutEdges.length <= 10
   const rfEdges: Edge[] = visibleEdges.map((e) => {
+    const isQuiet = Boolean(quietEdgeIds?.has(e.id))
     const isObserved = e.kind === 'observed'
     const isInferred = e.kind === 'inferred'
     const isCrossDomain =
       useDomainBoxes && domOfNode.get(e.source) !== domOfNode.get(e.target)
-    const health = e.observed?.health
-    const stroke =
-      isObserved && health === 'error'
-        ? 'var(--color-error)'
-        : isObserved && health === 'warning'
-          ? 'var(--color-warning)'
-          : isObserved
-            ? 'var(--accent)'
-            : isInferred
-              ? 'var(--text-tertiary)'
-              : 'var(--brand-500)'
+    const isHotObs = isHotObservedEdge(e)
+    const stroke = isObserved
+      ? observedEdgeColor(e)
+      : isInferred
+        ? 'var(--text-tertiary)'
+        : 'var(--brand-500)'
     const computedLabel = formatEdgeLabel(e)
 
     return {
@@ -663,11 +678,11 @@ export async function computeGroupedLayout(
       // Keep observed traffic SOLID (animated in ReactFlow forces a dashed stroke
       // which blurs the visual distinction from dashed inferred static edges).
       animated: false,
-      label: showAllEdgeLabels && !isCrossDomain ? computedLabel : undefined,
+      label: ((showAllEdgeLabels && !isCrossDomain && !isQuiet) || isHotObs) ? computedLabel : undefined,
       labelStyle: {
         fontSize: 10,
-        fontWeight: 500,
-        fill: 'var(--text-secondary)',
+        fontWeight: isHotObs ? 600 : 500,
+        fill: isHotObs ? stroke : 'var(--text-secondary)',
       },
       labelBgStyle: {
         fill: 'var(--bg-raised)',
@@ -687,11 +702,15 @@ export async function computeGroupedLayout(
           },
       style: {
         stroke,
-        strokeWidth: isObserved ? 2.2 : e.contracted ? 1.8 : 1.5,
+        strokeWidth: isObserved
+          ? observedEdgeWidth(e, maxObsRate, maxObsConns)
+          : e.contracted
+            ? 1.8
+            : 1.5,
         strokeDasharray: isInferred || e.contracted ? '5 4' : undefined,
-        opacity: isCrossDomain ? (isObserved ? 0.65 : 0.42) : isObserved ? 0.95 : 0.82,
+        opacity: isHotObs ? 0.98 : isCrossDomain ? (isObserved ? 0.72 : 0.42) : isObserved ? 0.95 : 0.82,
       },
-      data: { archEdge: e, fullLabel: computedLabel },
+      data: { archEdge: e, fullLabel: computedLabel, quiet: isQuiet, hotObserved: isHotObs },
     }
   })
 

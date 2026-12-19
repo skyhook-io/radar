@@ -2,7 +2,7 @@ import type { Edge } from '@xyflow/react'
 import { MarkerType } from '@xyflow/react'
 import type { ArchLensNodeDecoration, ArchLensOverlay } from '../architectureModel'
 import type { ArchDomain, ArchEdge } from '../architectureTypes'
-import { formatEdgeLabel } from './constants'
+import { formatEdgeLabel, isHotObservedEdge } from './constants'
 
 export interface DomainBoxGeometry {
   domainId: string
@@ -169,8 +169,7 @@ export function computeDomainLensRollup(
 
   for (const nid of domain.nodeIds) {
     const deco = lensOverlay.nodes.get(nid)
-    // In lenses like Traffic, active nodes have no nodeDeco entry (only inactive nodes
-    // are dimmed), so an absent entry means the member IS active!
+    // When an overlay only marks dimmed entries for inactive nodes, an absent entry means active.
     if (!deco) {
       anyActive = true
       continue
@@ -241,6 +240,7 @@ export function projectSemanticEdges(
   nodeToDomainId: Map<string, string>,
   expandedDomainIds: Set<string>,
   useSemanticZoom: boolean,
+  quietEdgeIds?: Set<string>,
 ): Edge[] {
   if (!useSemanticZoom) return baseRfEdges
 
@@ -256,6 +256,8 @@ export function projectSemanticEdges(
     protocols: Set<string>
     health: 'error' | 'warning' | 'ok' | undefined
     allDirectionUnknown: boolean
+    allQuiet: boolean
+    anyHotObserved: boolean
     requestRateSum: number
     edges: ArchEdge[]
   }
@@ -295,6 +297,8 @@ export function projectSemanticEdges(
         protocols: new Set<string>(),
         health: undefined,
         allDirectionUnknown: true,
+        allQuiet: Boolean(quietEdgeIds && quietEdgeIds.size > 0),
+        anyHotObserved: false,
         requestRateSum: 0,
         edges: [],
       }
@@ -302,18 +306,24 @@ export function projectSemanticEdges(
     }
     bucket.count++
     bucket.edges.push(ae)
+    if (!quietEdgeIds?.has(ae.id)) bucket.allQuiet = false
+    if (isHotObservedEdge(ae)) bucket.anyHotObserved = true
     if (ae.kind === 'observed') bucket.observedCount++
     if (ae.kind === 'config') bucket.configCount++
     if (ae.protocol) bucket.protocols.add(ae.protocol)
     if (!ae.directionUnknown) bucket.allDirectionUnknown = false
     if (ae.observed?.requestRate) bucket.requestRateSum += ae.observed.requestRate
     const h = ae.observed?.health
+    const highLatency = (ae.observed?.latencyP95Ms ?? 0) >= 250
     if (h === 'error') bucket.health = 'error'
-    else if (h === 'warning' && bucket.health !== 'error') bucket.health = 'warning'
+    else if ((h === 'warning' || highLatency) && bucket.health !== 'error') bucket.health = 'warning'
     else if (h === 'ok' && !bucket.health) bucket.health = 'ok'
   }
 
-  const totalAgg = aggBuckets.size
+  let visibleAggCount = 0
+  for (const bucket of aggBuckets.values()) {
+    if (!bucket.allQuiet || bucket.anyHotObserved) visibleAggCount++
+  }
   const aggEdges: Edge[] = []
 
   for (const bucket of aggBuckets.values()) {
@@ -342,7 +352,7 @@ export function projectSemanticEdges(
     }
 
     const bothCollapsed = bucket.source.startsWith('box:') && bucket.target.startsWith('box:')
-    const showLabel = totalAgg <= 18 && bothCollapsed
+    const showLabel = (visibleAggCount <= 18 && bothCollapsed && !bucket.allQuiet) || bucket.anyHotObserved
 
     aggEdges.push({
       id: `agg:${bucket.source}=>${bucket.target}`,
@@ -380,6 +390,9 @@ export function projectSemanticEdges(
         archEdge: bucket.count === 1 ? bucket.edges[0] : undefined,
         fullLabel: label,
         aggregatedCount: bucket.count,
+        quiet: bucket.allQuiet,
+        hotObserved: bucket.anyHotObserved,
+        constituentEdgeIds: bucket.edges.map((e) => e.id),
       },
     })
   }

@@ -32,8 +32,11 @@ export function infraDomainIdForGroup(groupKey: string): string {
 interface DerivedArchView {
   visibleNodes: ArchNode[]
   visibleEdges: ArchEdge[]
-  backboneNodes: ArchNode[]
   backboneCallers: Map<string, Set<string>>
+  /** Shared backbones with >= 3 inbound business-workload callers in the active visible scope. */
+  activeBackboneIds: Set<string>
+  /** High-fan-in edges into active shared backbones, kept out of ELK layout and hidden until hovered/selected. */
+  quietEdgeIds: Set<string>
   /** Platform (infrastructure) nodes in scope. */
   platformNodes: ArchNode[]
   /** Platform nodes not currently rendered in the active view (folded or outside focused domain). */
@@ -63,6 +66,86 @@ const STATUS_SEVERITY: Record<ArchNode['status'], number> = {
 
 function worstStatus(a: ArchNode['status'], b: ArchNode['status']): ArchNode['status'] {
   return (STATUS_SEVERITY[b] ?? 0) > (STATUS_SEVERITY[a] ?? 0) ? b : a
+}
+
+/**
+ * Computes active shared-service quiet edges and scope-accurate `shared · N callers` badges
+ * for a displayed node/edge set (runs both on derived views and post-ego subgraphs).
+ * Mirrors backend `detectSharedBackbones` (counts distinct non-entry/non-platform sources
+ * targeting each shared backbone, including undirected observed edges).
+ */
+export function computeBackboneQuietState(
+  nodes: ArchNode[],
+  edges: ArchEdge[],
+): {
+  nodes: ArchNode[]
+  backboneCallers: Map<string, Set<string>>
+  activeBackboneIds: Set<string>
+  quietEdgeIds: Set<string>
+} {
+  const backboneNodes = nodes.filter((n) => n.sharedBackbone)
+  if (backboneNodes.length === 0) {
+    return {
+      nodes,
+      backboneCallers: new Map(),
+      activeBackboneIds: new Set(),
+      quietEdgeIds: new Set(),
+    }
+  }
+  const backboneIdSet = new Set(backboneNodes.map((n) => n.id))
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const backboneCallers = new Map<string, Set<string>>()
+  const hasDirectedCaller = new Set<string>()
+  for (const e of edges) {
+    if (backboneIdSet.has(e.target)) {
+      const src = byId.get(e.source)
+      if (!src || src.layer === 'entry' || src.layer === 'platform') continue
+      const set = backboneCallers.get(e.target) ?? new Set<string>()
+      set.add(e.source)
+      backboneCallers.set(e.target, set)
+      if (!e.directionUnknown) hasDirectedCaller.add(e.target)
+    }
+  }
+  const activeBackboneIds = new Set<string>()
+  for (const b of backboneNodes) {
+    if ((backboneCallers.get(b.id)?.size ?? 0) >= 3) {
+      activeBackboneIds.add(b.id)
+    }
+  }
+  const quietEdgeIds = new Set<string>()
+  if (activeBackboneIds.size > 0) {
+    for (const e of edges) {
+      if (!activeBackboneIds.has(e.target)) continue
+      const src = byId.get(e.source)
+      if (!src || src.layer === 'entry' || src.layer === 'platform') continue
+      quietEdgeIds.add(e.id)
+    }
+  }
+
+  const annotatedNodes = nodes.map((n) => {
+    if (!n.sharedBackbone || !n.badges?.some((b) => b === 'shared' || b.startsWith('shared ·'))) return n
+    const inScope = backboneCallers.get(n.id)?.size ?? 0
+    // Distinguish confirmed callers from undirected peers (e.g. Beyla without direction).
+    const noun = hasDirectedCaller.has(n.id)
+      ? inScope === 1
+        ? 'caller'
+        : 'callers'
+      : inScope === 1
+        ? 'peer'
+        : 'peers'
+    const updatedBadge = inScope > 0 ? `shared · ${inScope} ${noun}` : 'shared'
+    return {
+      ...n,
+      badges: n.badges.map((b) => (b === 'shared' || b.startsWith('shared ·') ? updatedBadge : b)),
+    }
+  })
+
+  return {
+    nodes: annotatedNodes,
+    backboneCallers,
+    activeBackboneIds,
+    quietEdgeIds,
+  }
 }
 
 /**
@@ -212,7 +295,15 @@ export function deriveArchView(
     for (const e of candidateEdges) {
       if (inDomain.has(e.source)) {
         const t = byId.get(e.target)
-        if (t && !isNodeSuppressed(t) && (t.layer === 'external' || t.layer === 'entry' || t.layer === 'data' || t.layer === 'platform')) {
+        if (
+          t &&
+          !isNodeSuppressed(t) &&
+          (t.layer === 'external' ||
+            t.layer === 'entry' ||
+            t.layer === 'data' ||
+            t.layer === 'platform' ||
+            t.sharedBackbone)
+        ) {
           expanded.add(t.id)
         }
       }
@@ -335,28 +426,15 @@ export function deriveArchView(
       return b.nodeIds.length - a.nodeIds.length || a.name.localeCompare(b.name)
     })
 
-  // Track shared backbones and their callers across visible edges before optional rail extraction
-  const backboneNodes = visibleNodes.filter((n) => n.sharedBackbone)
-  const backboneIdSet = new Set(backboneNodes.map((n) => n.id))
-  const backboneCallers = new Map<string, Set<string>>()
-  for (const e of visibleEdges) {
-    if (backboneIdSet.has(e.target)) {
-      const set = backboneCallers.get(e.target) ?? new Set<string>()
-      set.add(e.source)
-      backboneCallers.set(e.target, set)
-    }
-    if (backboneIdSet.has(e.source)) {
-      const set = backboneCallers.get(e.source) ?? new Set<string>()
-      set.add(e.target)
-      backboneCallers.set(e.source, set)
-    }
-  }
+  const quietState = computeBackboneQuietState(visibleNodes, visibleEdges)
+  visibleNodes = quietState.nodes
 
   return {
     visibleNodes,
     visibleEdges,
-    backboneNodes,
-    backboneCallers,
+    backboneCallers: quietState.backboneCallers,
+    activeBackboneIds: quietState.activeBackboneIds,
+    quietEdgeIds: quietState.quietEdgeIds,
     platformNodes,
     hiddenPlatformNodes,
     visiblePlatformIds,
@@ -454,11 +532,17 @@ export interface ArchLensNodeDecoration {
   }
 }
 
-interface ArchLensEdgeDecoration {
+export interface ArchLensEdgeDecoration {
   dimmed?: boolean
   stroke?: string
   strokeWidth?: number
   label?: string
+  /** Explicit severity for reducing aggregated edge bundles and deciding whether quiet edges auto-surface. */
+  severity?: 'error' | 'warning'
+}
+
+export function isSevereLensEdgeDeco(deco?: ArchLensEdgeDecoration): boolean {
+  return Boolean(deco && !deco.dimmed && (deco.severity === 'error' || deco.severity === 'warning'))
 }
 
 export interface ArchLensOverlay {
@@ -495,8 +579,6 @@ interface ComputeLensOptions {
   hiddenEdgeKinds?: Partial<Record<ArchEdgeKind, boolean>>
   /** Number of unhealthy/degraded workloads currently folded away in Infrastructure. */
   hiddenInfraFaultCount?: number
-  /** Number of unhealthy/degraded workloads currently extracted into the Shared Services rail. */
-  hiddenRailFaultCount?: number
   /** Number of unhealthy/degraded workloads currently hidden by Hide standalone. */
   hiddenStandaloneFaultCount?: number
 }
@@ -719,6 +801,7 @@ export function computeLensOverlay(
         edgeDeco.set(e.id, {
           stroke: isDirectToFault ? STROKE_ERROR : STROKE_WARNING,
           strokeWidth: isDirectToFault ? 2.6 : 2.1,
+          severity: isDirectToFault ? 'error' : 'warning',
         })
       } else if (hasFocus) {
         edgeDeco.set(e.id, { dimmed: true })
@@ -752,9 +835,6 @@ export function computeLensOverlay(
     }
     if (opts.hiddenInfraFaultCount && opts.hiddenInfraFaultCount > 0) {
       summaryParts.push(`+${opts.hiddenInfraFaultCount} unhealthy/degraded in hidden Infrastructure`)
-    }
-    if (opts.hiddenRailFaultCount && opts.hiddenRailFaultCount > 0) {
-      summaryParts.push(`+${opts.hiddenRailFaultCount} in Shared services rail`)
     }
     if (opts.hiddenStandaloneFaultCount && opts.hiddenStandaloneFaultCount > 0) {
       summaryParts.push(`+${opts.hiddenStandaloneFaultCount} in hidden standalone`)
@@ -960,7 +1040,7 @@ export function computeLensOverlay(
       if (directEntryEdgeIds.has(e.id)) {
         edgeDeco.set(e.id, { stroke: 'var(--accent)', strokeWidth: 2.5 })
       } else if (rejectedEntryEdgeIds.has(e.id)) {
-        edgeDeco.set(e.id, { stroke: STROKE_WARNING, strokeWidth: 1.8, label: 'Route rejected' })
+        edgeDeco.set(e.id, { stroke: STROKE_WARNING, strokeWidth: 1.8, label: 'Route rejected', severity: 'warning' })
       } else if (downstreamEdgeIds.has(e.id)) {
         edgeDeco.set(e.id, { stroke: 'var(--accent)', strokeWidth: 1.8 })
       } else if (entryIds.size > 0) {
@@ -1016,109 +1096,5 @@ export function computeLensOverlay(
     }
   }
 
-  // 'traffic' lens (Golden Signals / distinct availability states)
-  if (opts.hiddenEdgeKinds?.observed) {
-    return {
-      lens,
-      nodes: nodeDeco,
-      edges: edgeDeco,
-      summaryParts: ['Observed traffic lines are hidden by line filter'],
-      caveat: 'Enable Live lines in the toolbar to view RPS, error rate, and max p95 latency.',
-    }
-  }
-
-  const observedEdges = edges.filter((e) => e.kind === 'observed')
-  const activeNodeIds = new Set<string>()
-  let maxRate = 0
-  let maxConns = 0
-  let errorEdges = 0
-  let slowEdges = 0
-
-  for (const e of observedEdges) {
-    activeNodeIds.add(e.source)
-    activeNodeIds.add(e.target)
-    if ((e.observed?.requestRate ?? 0) > maxRate) maxRate = e.observed!.requestRate!
-    if ((e.observed?.connections ?? 0) > maxConns) maxConns = e.observed!.connections!
-    if (e.observed?.health === 'error' || e.observed?.health === 'warning') errorEdges++
-    if ((e.observed?.latencyP95Ms ?? 0) >= 250) slowEdges++
-  }
-
-  for (const e of edges) {
-    if (e.kind !== 'observed') {
-      if (observedEdges.length > 0) {
-        edgeDeco.set(e.id, { dimmed: true })
-      }
-      continue
-    }
-    const rate = e.observed?.requestRate ?? 0
-    const conns = e.observed?.connections ?? 0
-    const lat = e.observed?.latencyP95Ms ?? 0
-    const norm = maxRate > 0 ? rate / maxRate : maxConns > 0 ? conns / maxConns : 0.3
-    const strokeWidth = Number((2 + norm * 2.5).toFixed(1))
-    const health = e.observed?.health
-    const stroke =
-      health === 'error'
-        ? STROKE_ERROR
-        : health === 'warning' || lat >= 250
-          ? STROKE_WARNING
-          : 'var(--accent)'
-
-    const parts: string[] = []
-    if (rate > 0) {
-      parts.push(rate >= 10 ? `${Math.round(rate)} rps` : `${rate.toFixed(1)} rps`)
-    } else if (conns > 0) {
-      parts.push(`${conns} conns`)
-    }
-    if (rate > 0 && (e.observed?.errorRate ?? 0) > 0) {
-      const pct = ((e.observed!.errorRate! / rate) * 100).toFixed(1)
-      parts.push(`${pct}% err`)
-    }
-    if (lat > 0) {
-      parts.push(`max p95 ${Math.round(lat)}ms`)
-    }
-    edgeDeco.set(e.id, {
-      stroke,
-      strokeWidth,
-      label: parts.length > 0 ? parts.join(' · ') : undefined,
-    })
-  }
-
-  if (observedEdges.length > 0) {
-    for (const n of nodes) {
-      if (!activeNodeIds.has(n.id)) {
-        nodeDeco.set(n.id, { dimmed: true })
-      }
-    }
-  }
-
-  const unobsCount = edges.length - observedEdges.length
-  const trafficStatus = coverage?.trafficStatus
-  let summaryParts: string[]
-  let caveat: string | undefined
-
-  if (observedEdges.length > 0) {
-    summaryParts = [
-      `${observedEdges.length} live link${observedEdges.length === 1 ? '' : 's'}`,
-      ...(errorEdges > 0 ? [`${errorEdges} with errors`] : []),
-      ...(slowEdges > 0 ? [`${slowEdges} high latency (≥250ms)`] : []),
-      ...(unobsCount > 0 ? [`${unobsCount} not observed in this window`] : []),
-    ]
-    if (trafficStatus === 'truncated') {
-      caveat = 'Live traffic sample was capped — some low-volume links may be omitted.'
-    }
-  } else if (trafficStatus === 'error') {
-    summaryParts = ['Live traffic query failed']
-    caveat = 'Could not query the live traffic collector right now. Retry or check Live Traffic.'
-  } else if (trafficStatus === 'not_connected') {
-    summaryParts = ['No live traffic source connected']
-    caveat = 'Connect Hubble, Istio, Beyla, Caretta, or Calico in Live Traffic to overlay RPS, errors, and latency.'
-  } else if (opts.scopeFiltered && (trafficStatus === 'active' || trafficStatus === 'truncated')) {
-    summaryParts = ['No live flows in the displayed slice']
-    caveat = 'Live traffic is active elsewhere in this scope — expand the diagram or switch groups to inspect it.'
-  } else {
-    summaryParts = ['No live flows observed in this window']
-    caveat = 'Traffic collection is active, but no flows matched this scope during the current window.'
-  }
-
-  return { lens, nodes: nodeDeco, edges: edgeDeco, summaryParts, caveat }
+  return null
 }

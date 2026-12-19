@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { computeLensOverlay, deriveArchView, extractEgoSubgraph } from './architectureModel'
+import {
+  EMPTY_INFRA_VISIBILITY,
+  computeBackboneQuietState,
+  computeLensOverlay,
+  deriveArchView,
+  extractEgoSubgraph,
+} from './architectureModel'
+import { formatEdgeLabel, isHotObservedEdge, observedEdgeColor, observedEdgeWidth } from './architecture/constants'
 import type { ArchGraph } from './architectureTypes'
 
 const sampleGraph: ArchGraph = {
@@ -225,24 +232,19 @@ describe('deriveArchView', () => {
     const restrictedPolicy = computeLensOverlay('policy', nodesNoSignals, edges, { ...fullCov, podsComplete: false, networkPoliciesComplete: false }, { nowMs })!
     expect(restrictedPolicy.caveat).toContain('Pod visibility is restricted')
 
-    // Line filter awareness in Traffic and Policy lenses.
-    const hiddenTraffic = computeLensOverlay('traffic', nodes, edges, fullCov, { nowMs, hiddenEdgeKinds: { observed: true } })!
-    expect(hiddenTraffic.summaryParts[0]).toContain('hidden by line filter')
+    // Line filter awareness in Policy lens.
     const hiddenPolicy = computeLensOverlay('policy', nodes, edges, fullCov, { nowMs, hiddenEdgeKinds: { config: true } })!
     expect(hiddenPolicy.summaryParts[0]).toContain('hidden by line filter')
 
-    // Traffic: observed edge carries RPS + error % + max p95 label; non-observed edges are dimmed.
-    const traffic = computeLensOverlay('traffic', nodes, edges, fullCov, { nowMs })!
-    expect(traffic.edges.get('e2')?.label).toContain('20 rps')
-    expect(traffic.edges.get('e2')?.label).toContain('10.0% err')
-    expect(traffic.edges.get('e2')?.label).toContain('max p95 320ms')
-    expect(traffic.edges.get('e1')?.dimmed).toBe(true)
-
-    // Traffic empty states distinguish disconnected, error, and quiet window.
-    const noObsEdges = edges.filter((e) => e.kind !== 'observed')
-    expect(computeLensOverlay('traffic', nodes, noObsEdges, { ...fullCov, trafficStatus: 'not_connected' }, { nowMs })!.summaryParts[0]).toContain('No live traffic source connected')
-    expect(computeLensOverlay('traffic', nodes, noObsEdges, { ...fullCov, trafficStatus: 'error' }, { nowMs })!.summaryParts[0]).toContain('Live traffic query failed')
-    expect(computeLensOverlay('traffic', nodes, noObsEdges, { ...fullCov, trafficStatus: 'none' }, { nowMs })!.summaryParts[0]).toContain('No live flows observed')
+    // Live traffic overlays automatically on observed edges (golden-signal labels, volume width, hot error color).
+    const obsEdge = edges.find((e) => e.id === 'e2')!
+    const label = formatEdgeLabel(obsEdge)
+    expect(label).toContain('20 rps')
+    expect(label).toContain('10.0% err')
+    expect(label).toContain('max p95 320ms')
+    expect(isHotObservedEdge(obsEdge)).toBe(true)
+    expect(observedEdgeColor(obsEdge)).toContain('color-error')
+    expect(observedEdgeWidth(obsEdge, 20, 0)).toBeGreaterThan(3)
   })
 
   it('assigns revealed infrastructure into first-class namespace-grouped infra domains', () => {
@@ -574,7 +576,7 @@ describe('deriveArchView', () => {
     expect(focused.visibleEdges.some((e) => e.id === 'e-broker-api')).toBe(true)
   })
 
-  it('surfaces hidden infra, rail, and standalone faults in Health & Changes summary', () => {
+  it('surfaces hidden infra and standalone faults in Health & Changes summary', () => {
     const overlay = computeLensOverlay(
       'health',
       sampleGraph.nodes.filter((n) => n.layer !== 'platform'),
@@ -589,14 +591,130 @@ describe('deriveArchView', () => {
       },
       {
         hiddenInfraFaultCount: 1,
-        hiddenRailFaultCount: 2,
         hiddenStandaloneFaultCount: 3,
       },
     )
     expect(overlay).not.toBeNull()
     const summary = overlay!.summaryParts.join(' | ')
     expect(summary).toContain('+1 unhealthy/degraded in hidden Infrastructure')
-    expect(summary).toContain('+2 in Shared services rail')
     expect(summary).toContain('+3 in hidden standalone')
+  })
+
+  it('tracks true inbound backbone callers, marks fan-in edges quiet, and preserves Health/Traffic accuracy for shared hubs', () => {
+    const sharedGraph: ArchGraph = {
+      ...sampleGraph,
+      trafficActive: true,
+      trafficSource: 'hubble',
+      nodes: [
+        { id: 'entry-auth', name: 'auth.acme.dev', namespace: 'core', kind: 'Ingress', layer: 'entry', status: 'healthy', reason: 'Ingress' },
+        { id: 'svc-a', name: 'orders', namespace: 'core', kind: 'Deployment', layer: 'service', status: 'healthy', reason: 'Service' },
+        { id: 'svc-b', name: 'billing', namespace: 'core', kind: 'Deployment', layer: 'service', status: 'healthy', reason: 'Service' },
+        { id: 'svc-c', name: 'checkout', namespace: 'core', kind: 'Deployment', layer: 'service', status: 'healthy', reason: 'Service' },
+        {
+          id: 'auth',
+          name: 'auth-service',
+          namespace: 'core',
+          kind: 'Deployment',
+          layer: 'service',
+          sharedBackbone: true,
+          callerCount: 9,
+          badges: ['shared · 9 callers'],
+          status: 'unhealthy',
+          reason: 'Service',
+          signals: { unhealthyPods: 2 },
+        },
+        { id: 'pg', name: 'postgres', namespace: 'data', kind: 'StatefulSet', layer: 'data', status: 'healthy', reason: 'DB' },
+      ],
+      edges: [
+        { id: 'e-entry-auth', source: 'entry-auth', target: 'auth', kind: 'config', protocol: 'HTTP' },
+        { id: 'e-a-auth', source: 'svc-a', target: 'auth', kind: 'observed', protocol: 'HTTP', observed: { requestRate: 12, errorRate: 2, health: 'error' } },
+        { id: 'e-b-auth', source: 'svc-b', target: 'auth', kind: 'observed', protocol: 'HTTP', observed: { requestRate: 8, errorRate: 0, health: 'ok' } },
+        { id: 'e-c-auth', source: 'svc-c', target: 'auth', kind: 'inferred', protocol: 'HTTP' },
+        { id: 'e-auth-pg', source: 'auth', target: 'pg', kind: 'inferred', protocol: 'PostgreSQL' },
+      ],
+      domains: [],
+    }
+
+    const derived = deriveArchView(sharedGraph, {
+      infraVisibility: EMPTY_INFRA_VISIBILITY,
+      focusedDomainId: null,
+      enabledEdgeKinds: { observed: true, config: true, inferred: true },
+    })
+
+    // Inbound business-workload callers exclude Ingress entry-auth and outbound dependency pg
+    // (matching backend detectSharedBackbones: svc-a + svc-b + svc-c = 3),
+    // and the rendered shared badge reflects the in-scope count (3) while preserving full-scope callerCount (9).
+    const callers = derived.backboneCallers.get('auth')
+    expect(callers?.size).toBe(3)
+    expect(callers?.has('entry-auth')).toBe(false)
+    expect(callers?.has('pg')).toBe(false)
+    expect(derived.activeBackboneIds.has('auth')).toBe(true)
+    const authNode = derived.visibleNodes.find((n) => n.id === 'auth')!
+    expect(authNode.badges).toContain('shared · 3 callers')
+    expect(authNode.callerCount).toBe(9)
+
+    // Workload fan-in edges into auth are quiet; public entry route and outbound DB edge stay normal.
+    expect(derived.quietEdgeIds.has('e-a-auth')).toBe(true)
+    expect(derived.quietEdgeIds.has('e-b-auth')).toBe(true)
+    expect(derived.quietEdgeIds.has('e-c-auth')).toBe(true)
+    expect(derived.quietEdgeIds.has('e-entry-auth')).toBe(false)
+    expect(derived.quietEdgeIds.has('e-auth-pg')).toBe(false)
+
+    // Health & Changes traces impact upstream from unhealthy shared hub across observed & config edges.
+    const health = computeLensOverlay('health', derived.visibleNodes, derived.visibleEdges, {
+      servicesComplete: true,
+      workloadsComplete: true,
+      trafficStatus: 'active',
+      signalsIncluded: true,
+      podsComplete: true,
+      changesAvailable: true,
+    })!
+    expect(health.nodes.get('auth')?.ring).toBe('error')
+    expect(health.nodes.get('entry-auth')?.pill?.label).toBe('Impacted route')
+    expect(health.nodes.get('svc-a')?.pill?.label).toBe('Upstream caller')
+    expect(health.edges.get('e-a-auth')?.dimmed).toBeUndefined()
+    expect(health.edges.get('e-a-auth')?.severity).toBe('error')
+
+    // Hot observed error edge into shared hub surfaces golden-signal metrics automatically,
+    // while healthy low-error traffic (e.g. 1 err/s at 1000 rps with health='ok') stays quiet.
+    const hotEdge = derived.visibleEdges.find((e) => e.id === 'e-a-auth')!
+    expect(isHotObservedEdge(hotEdge)).toBe(true)
+    expect(formatEdgeLabel(hotEdge)).toContain('12 rps')
+    expect(
+      isHotObservedEdge({
+        id: 'e-low-err',
+        source: 'svc-a',
+        target: 'auth',
+        kind: 'observed',
+        protocol: 'HTTP',
+        observed: { requestRate: 1000, errorRate: 1, latencyP95Ms: 40, health: 'ok' },
+      }),
+    ).toBe(false)
+
+    // Undirected edges (e.g. Beyla) targeting a shared hub count toward its fan-in (labeled
+    // "peers" rather than "callers" when direction is unknown), while outbound undirected
+    // edges from the shared hub to its own DB are never quieted.
+    const undirectedQuiet = computeBackboneQuietState(
+      sharedGraph.nodes,
+      [
+        { id: 'u1', source: 'svc-a', target: 'auth', kind: 'observed', directionUnknown: true },
+        { id: 'u2', source: 'svc-b', target: 'auth', kind: 'observed', directionUnknown: true },
+        { id: 'u3', source: 'svc-c', target: 'auth', kind: 'observed', directionUnknown: true },
+        { id: 'u-out', source: 'auth', target: 'pg', kind: 'observed', directionUnknown: true },
+      ],
+    )
+    expect(undirectedQuiet.activeBackboneIds.has('auth')).toBe(true)
+    expect(undirectedQuiet.quietEdgeIds.has('u1')).toBe(true)
+    expect(undirectedQuiet.quietEdgeIds.has('u-out')).toBe(false)
+    expect(undirectedQuiet.nodes.find((n) => n.id === 'auth')?.badges).toContain('shared · 3 peers')
+
+    // Recomputing quiet state after narrowing to a 1-hop ego subgraph around svc-a drops auth below
+    // the >=3 fan-in threshold, un-quieting its single visible inbound edge and syncing the badge to 1 caller.
+    const ego = extractEgoSubgraph(derived.visibleNodes, derived.visibleEdges, 'svc-a', 1)
+    const egoQuiet = computeBackboneQuietState(ego.nodes, ego.edges)
+    expect(egoQuiet.activeBackboneIds.has('auth')).toBe(false)
+    expect(egoQuiet.quietEdgeIds.has('e-a-auth')).toBe(false)
+    const egoAuth = egoQuiet.nodes.find((n) => n.id === 'auth')!
+    expect(egoAuth.badges).toContain('shared · 1 caller')
   })
 })

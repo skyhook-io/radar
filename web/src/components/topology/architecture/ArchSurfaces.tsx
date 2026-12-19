@@ -15,11 +15,18 @@ import {
 import { clsx } from 'clsx'
 import { Maximize2, Pause, Play, ZoomIn } from 'lucide-react'
 import { GraphExportButton, HorizontalWheelPan, PaneLoader, Tooltip } from '@skyhook-io/k8s-ui'
-import type { ArchLensOverlay } from '../architectureModel'
+import {
+  isSevereLensEdgeDeco,
+  type ArchLensEdgeDecoration,
+  type ArchLensOverlay,
+} from '../architectureModel'
 import type { ArchDomain, ArchEdge, ArchNode } from '../architectureTypes'
 import {
   MACRO_LOD_ZOOM,
   formatEdgeLabel,
+  isHotObservedEdge,
+  observedEdgeColor,
+  observedEdgeWidth,
 } from './constants'
 import {
   NODE_TYPES,
@@ -50,9 +57,11 @@ export function ArchitectureGraphSurface({
   focusedDomainId,
   onFocusDomain,
   selectedNodeId,
+  selectedEdgeId,
   onSelectNode,
   onSelectEdge,
-  externalHighlightedIds,
+  quietEdgeIds,
+  showSharedLines = false,
   lensOverlay,
   focusTarget,
   onFocusTargetConsumed,
@@ -66,9 +75,11 @@ export function ArchitectureGraphSurface({
   focusedDomainId: string | null
   onFocusDomain: (id: string) => void
   selectedNodeId: string | null
+  selectedEdgeId?: string | null
   onSelectNode: (node: ArchNode | null) => void
   onSelectEdge: (edge: ArchEdge | null) => void
-  externalHighlightedIds?: Set<string> | null
+  quietEdgeIds?: Set<string>
+  showSharedLines?: boolean
   lensOverlay?: ArchLensOverlay | null
   focusTarget?: { id?: string; domainId?: string; fitAll?: boolean; nonce: number } | null
   onFocusTargetConsumed?: (nonce: number) => void
@@ -86,7 +97,6 @@ export function ArchitectureGraphSurface({
   const [autoZoomEnabled, setAutoZoomEnabled] = useState(true)
   const [expandedDomainIds, setExpandedDomainIds] = useState<Set<string>>(() => new Set())
   const [budgetCappedIds, setBudgetCappedIds] = useState<Set<string>>(() => new Set())
-  const [zoomHudPct, setZoomHudPct] = useState<number>(100)
   const [domainGeoBase, setDomainGeoBase] = useState<DomainBoxGeometry[]>([])
   const [nodeToDomainId, setNodeToDomainId] = useState<Map<string, string>>(() => new Map())
 
@@ -117,6 +127,7 @@ export function ArchitectureGraphSurface({
   const isMacroZoom = useStore((s) => s.transform[2] < MACRO_LOD_ZOOM)
   const layoutRunRef = useRef(0)
   const lastLayoutKeyRef = useRef<string>('')
+  const prevObsMaxRef = useRef<{ rate: number; conns: number }>({ rate: 0, conns: 0 })
   const lastFitScopeRef = useRef<string>('')
   const onFocusDomainRef = useRef(onFocusDomain)
   onFocusDomainRef.current = onFocusDomain
@@ -155,9 +166,6 @@ export function ArchitectureGraphSurface({
       lastInvZoomRef.current = invStr
       containerRef.current?.style.setProperty('--arch-inv-zoom', invStr)
     }
-
-    const quantizedPct = Math.max(5, Math.round(vp.zoom * 20) * 5)
-    setZoomHudPct((prev) => (prev === quantizedPct ? prev : quantizedPct))
 
     const geos = liveDomainGeoRef.current
     if (geos.length <= 1) return
@@ -210,14 +218,18 @@ export function ArchitectureGraphSurface({
   zoomToDomainRef.current = zoomToDomain
   const stableZoomToDomain = useCallback((id: string) => zoomToDomainRef.current(id), [])
 
-  // Structural fingerprint: only re-run ELK when nodes/edges/domains actually change,
-  // not on parent re-renders, hover, selection, or RPS ticks.
+  // Structural fingerprint: only re-run ELK when nodes/edges/domains or quiet-edge
+  // membership actually change, not on parent re-renders, hover, selection, RPS ticks,
+  // or toggling Show shared lines (which reveals quiet edges in place with zero reflow).
   const layoutKey = useMemo(() => {
     const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
-    const eKey = visibleEdges.map((e) => `${e.id}:${e.kind}`).sort().join(',')
+    const eKey = visibleEdges
+      .map((e) => `${e.id}:${e.kind}${quietEdgeIds?.has(e.id) ? ':q' : ''}`)
+      .sort()
+      .join(',')
     const dKey = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
     return `${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
-  }, [visibleNodes, visibleEdges, domains, focusedDomainId])
+  }, [visibleNodes, visibleEdges, domains, focusedDomainId, quietEdgeIds])
 
   // Compute ELK layout whenever graph structure changes
   useEffect(() => {
@@ -243,35 +255,67 @@ export function ArchitectureGraphSurface({
         }),
       )
       const edgeById = new Map(visibleEdges.map((e) => [e.id, e]))
-      const showAllLabels = visibleEdges.length <= 10
+      let maxObsRate = 0
+      let maxObsConns = 0
+      for (const e of visibleEdges) {
+        if (e.kind === 'observed' && e.observed) {
+          if ((e.observed.requestRate ?? 0) > maxObsRate) maxObsRate = e.observed.requestRate!
+          if ((e.observed.connections ?? 0) > maxObsConns) maxObsConns = e.observed.connections!
+        }
+      }
+      const obsScaleChanged =
+        prevObsMaxRef.current.rate !== maxObsRate || prevObsMaxRef.current.conns !== maxObsConns
+      prevObsMaxRef.current = { rate: maxObsRate, conns: maxObsConns }
+      const layoutEdgeCount = quietEdgeIds && quietEdgeIds.size > 0
+        ? visibleEdges.reduce((acc, e) => acc + (quietEdgeIds.has(e.id) ? 0 : 1), 0)
+        : visibleEdges.length
+      const showAllLabels = layoutEdgeCount <= 10
       setEdges((prev) =>
         prev.flatMap((rfEdge) => {
           const fresh = edgeById.get(rfEdge.id)
           if (!fresh) return []
-          const curData = rfEdge.data as { archEdge?: ArchEdge; fullLabel?: string } | undefined
-          if (curData?.archEdge === fresh) return [rfEdge]
-          const computedLabel = formatEdgeLabel(fresh)
+          const isQuiet = Boolean(quietEdgeIds?.has(fresh.id))
+          const isHotObs = isHotObservedEdge(fresh)
           const isObs = fresh.kind === 'observed'
+          const curData = rfEdge.data as { archEdge?: ArchEdge; fullLabel?: string; quiet?: boolean; hotObserved?: boolean } | undefined
+          if (
+            curData?.archEdge === fresh &&
+            curData?.quiet === isQuiet &&
+            curData?.hotObserved === isHotObs &&
+            !(isObs && obsScaleChanged)
+          ) {
+            return [rfEdge]
+          }
+          const computedLabel = formatEdgeLabel(fresh)
           const isInf = fresh.kind === 'inferred'
-          const health = fresh.observed?.health
-          const stroke =
-            isObs && health === 'error'
-              ? 'var(--color-error, #EF4444)'
-              : isObs && health === 'warning'
-                ? 'var(--color-warning, #F59E0B)'
-                : isObs
-                  ? 'var(--accent)'
-                  : isInf
-                    ? 'var(--text-tertiary)'
-                    : 'var(--brand-500)'
+          const isCrossDomain = rfEdge.type === 'default'
+          const stroke = isObs
+            ? observedEdgeColor(fresh)
+            : isInf
+              ? 'var(--text-tertiary)'
+              : 'var(--brand-500)'
           return [{
             ...rfEdge,
-            label: showAllLabels && rfEdge.type !== 'default' ? computedLabel : undefined,
+            label: ((showAllLabels && !isCrossDomain && !isQuiet) || isHotObs) ? computedLabel : undefined,
+            labelStyle: {
+              fontSize: 10,
+              fontWeight: isHotObs ? 600 : 500,
+              fill: isHotObs ? stroke : 'var(--text-secondary)',
+            },
             markerEnd: fresh.directionUnknown
               ? undefined
               : { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
-            style: { ...rfEdge.style, stroke },
-            data: { archEdge: fresh, fullLabel: computedLabel },
+            style: {
+              ...rfEdge.style,
+              stroke,
+              strokeWidth: isObs
+                ? observedEdgeWidth(fresh, maxObsRate, maxObsConns)
+                : fresh.contracted
+                  ? 1.8
+                  : 1.5,
+              opacity: isHotObs ? 0.98 : isCrossDomain ? (isObs ? 0.72 : 0.42) : isObs ? 0.95 : 0.82,
+            },
+            data: { archEdge: fresh, fullLabel: computedLabel, quiet: isQuiet, hotObserved: isHotObs },
           }]
         }),
       )
@@ -282,7 +326,7 @@ export function ArchitectureGraphSurface({
     if (lastLayoutKeyRef.current === '') setLayingOut(true)
     setLayoutError(null)
 
-    computeGroupedLayout(visibleNodes, visibleEdges, domains, focusedDomainId, stableFocusDomain)
+    computeGroupedLayout(visibleNodes, visibleEdges, domains, focusedDomainId, stableFocusDomain, quietEdgeIds)
       .then(({ rfNodes, rfEdges, domainGeometries, nodeToDomainId: n2d }) => {
         if (cancelled || runId !== layoutRunRef.current) return
         lastLayoutKeyRef.current = layoutKey
@@ -326,11 +370,12 @@ export function ArchitectureGraphSurface({
   }, [autoZoomEnabled, evaluateViewport, getViewport])
 
   const projectedEdges = useMemo(
-    () => projectSemanticEdges(edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom),
-    [edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom],
+    () => projectSemanticEdges(edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom, quietEdgeIds),
+    [edges, visibleEdges, nodeToDomainId, expandedDomainIds, useSemanticZoom, quietEdgeIds],
   )
 
-  // Highlight connected neighborhood on hover, selection, or backbone rail hover.
+  // Highlight connected neighborhood on hover or selection (across both individual cards
+  // and collapsed semantic-zoom groups, including quiet shared-service edges).
   // If the selected node belongs to a collapsed semantic-zoom district, map focus
   // onto its district box so the macro view still highlights its cross-district links.
   const rawFocusId = hoveredId ?? selectedNodeId
@@ -341,24 +386,14 @@ export function ArchitectureGraphSurface({
     return rawFocusId
   }, [rawFocusId, useSemanticZoom, nodeToDomainId, expandedDomainIds])
   const neighborhood = useMemo(() => {
-    if (externalHighlightedIds && externalHighlightedIds.size > 0) {
-      return externalHighlightedIds
-    }
     if (!activeFocusId) return null
     const set = new Set<string>([activeFocusId])
-    if (activeFocusId.startsWith('box:')) {
-      for (const e of projectedEdges) {
-        if (e.source === activeFocusId) set.add(e.target)
-        if (e.target === activeFocusId) set.add(e.source)
-      }
-      return set
-    }
-    for (const e of visibleEdges) {
+    for (const e of projectedEdges) {
       if (e.source === activeFocusId) set.add(e.target)
       if (e.target === activeFocusId) set.add(e.source)
     }
     return set
-  }, [activeFocusId, visibleEdges, projectedEdges, externalHighlightedIds])
+  }, [activeFocusId, projectedEdges])
 
   // Precompute collapsed district lens rollups independently of hover/selection so
   // mouseenter/mouseleave never recomputes rollups or clones unchanged domainBox nodes.
@@ -375,18 +410,48 @@ export function ArchitectureGraphSurface({
     return map
   }, [nodes, useSemanticZoom, expandedDomainIds, lensOverlay])
 
-  // Track which collapsed domain boxes actually have incoming/outgoing cross-domain edges
-  // so standalone groups don't render stray connector dots on their sides.
+  // Track which collapsed domain boxes actually have visible incoming/outgoing cross-domain
+  // edges. Kept independent of activeFocusId so hover never invalidates projectedNodes
+  // or clones DomainContainerNode objects.
   const domainEdgeHandles = useMemo(() => {
     const inbound = new Set<string>()
     const outbound = new Set<string>()
     if (!useSemanticZoom) return { inbound, outbound }
     for (const e of projectedEdges) {
+      const meta = e.data as
+        | { quiet?: boolean; hotObserved?: boolean; constituentEdgeIds?: string[] }
+        | undefined
+      const quietHidden =
+        !showSharedLines &&
+        Boolean(meta?.quiet) &&
+        !meta?.hotObserved &&
+        !(selectedEdgeId && (e.id === selectedEdgeId || meta?.constituentEdgeIds?.includes(selectedEdgeId))) &&
+        !(lensOverlay && (() => {
+          const direct = lensOverlay.edges.get(e.id)
+          if (isSevereLensEdgeDeco(direct)) return true
+          return Boolean(
+            meta?.constituentEdgeIds?.some((cid) => isSevereLensEdgeDeco(lensOverlay.edges.get(cid))),
+          )
+        })())
+      if (quietHidden) continue
       if (e.target.startsWith('box:')) inbound.add(e.target)
       if (e.source.startsWith('box:')) outbound.add(e.source)
     }
     return { inbound, outbound }
-  }, [projectedEdges, useSemanticZoom])
+  }, [projectedEdges, useSemanticZoom, showSharedLines, selectedEdgeId, lensOverlay])
+
+  // Targets whose inbound quiet lines are currently hidden (drives accurate shared-badge tooltip).
+  const quietTargetIds = useMemo(() => {
+    const set = new Set<string>()
+    if (showSharedLines || !quietEdgeIds || quietEdgeIds.size === 0) return set
+    for (const e of visibleEdges) {
+      if (!quietEdgeIds.has(e.id)) continue
+      if (isHotObservedEdge(e)) continue
+      if (isSevereLensEdgeDeco(lensOverlay?.edges.get(e.id))) continue
+      set.add(e.target)
+    }
+    return set
+  }, [showSharedLines, quietEdgeIds, visibleEdges, lensOverlay])
 
   // Semantic-zoom node projection: collapsed domains mount ZERO child DOM nodes and
   // render their crisp zoom-compensated District Card with rolled-up Lens badges.
@@ -424,6 +489,14 @@ export function ArchitectureGraphSurface({
           continue
         }
       }
+      if (n.type === 'archComponent') {
+        const d = n.data as ArchFlowNodeData
+        const quietLinesActive = quietTargetIds.has(n.id)
+        if (Boolean(d.quietLinesActive) !== quietLinesActive) {
+          out.push({ ...n, data: { ...d, quietLinesActive } })
+          continue
+        }
+      }
       out.push(n)
     }
     return out
@@ -434,6 +507,7 @@ export function ArchitectureGraphSurface({
     budgetCappedIds,
     domainLensRollups,
     domainEdgeHandles,
+    quietTargetIds,
     stableZoomToDomain,
   ])
 
@@ -443,6 +517,20 @@ export function ArchitectureGraphSurface({
     }
     let changed = false
     const out = projectedNodes.map((n) => {
+      if (n.type === 'domainBox') {
+        const d = n.data as DomainContainerData
+        if (!d.collapsed) return n
+        const dimmed = neighborhood ? !neighborhood.has(n.id) : false
+        const highlighted = !!neighborhood && neighborhood.has(n.id) && n.id !== activeFocusId
+        if (Boolean(d.dimmed) === dimmed && Boolean(d.highlighted) === highlighted) {
+          return n
+        }
+        changed = true
+        return {
+          ...n,
+          data: { ...d, dimmed, highlighted },
+        }
+      }
       if (n.type !== 'archComponent') return n
       const d = n.data as ArchFlowNodeData
       const lensDeco = lensOverlay?.nodes.get(n.id)
@@ -467,22 +555,116 @@ export function ArchitectureGraphSurface({
   }, [projectedNodes, neighborhood, activeFocusId, selectedNodeId, lensOverlay])
 
   const styledEdges = useMemo(() => {
+    const edgeMeta = (e: Edge) =>
+      e.data as
+        | { quiet?: boolean; hotObserved?: boolean; fullLabel?: string; constituentEdgeIds?: string[] }
+        | undefined
+    const isEdgeQuiet = (e: Edge) => !showSharedLines && Boolean(edgeMeta(e)?.quiet)
+    const isEdgeSelected = (e: Edge) => {
+      if (!selectedEdgeId) return false
+      if (e.id === selectedEdgeId) return true
+      return Boolean(edgeMeta(e)?.constituentEdgeIds?.includes(selectedEdgeId))
+    }
+    const decoRank = (d: ArchLensEdgeDecoration) => {
+      if (d.severity === 'error') return 4
+      if (d.severity === 'warning') return 3
+      return 2
+    }
+    const edgeLensDeco = (e: Edge): ArchLensEdgeDecoration | undefined => {
+      if (!lensOverlay) return undefined
+      const direct = lensOverlay.edges.get(e.id)
+      if (direct) return direct
+      const constituent = edgeMeta(e)?.constituentEdgeIds
+      if (!constituent || constituent.length === 0) return undefined
+      // Reduce constituent edge decorations by severity (error > warning > highlighted > dimmed)
+      // and avoid applying a single constituent's specific label (e.g. "Route rejected") to a mixed bundle.
+      let best: ArchLensEdgeDecoration | undefined
+      let bestRank = 0
+      let nonDimmedCount = 0
+      let allShareBestLabel = true
+      let anyDimmed = false
+      for (const cid of constituent) {
+        const d = lensOverlay.edges.get(cid)
+        if (d && !d.dimmed) {
+          nonDimmedCount++
+          const rank = decoRank(d)
+          if (!best || rank > bestRank || (rank === bestRank && (d.strokeWidth ?? 0) > (best.strokeWidth ?? 0))) {
+            best = d
+            bestRank = rank
+          }
+        } else if (d?.dimmed) {
+          anyDimmed = true
+        }
+      }
+      if (!best) return anyDimmed ? { dimmed: true } : undefined
+      if (best.label && constituent.length > 1) {
+        if (nonDimmedCount !== constituent.length) {
+          allShareBestLabel = false
+        } else {
+          for (const cid of constituent) {
+            if (lensOverlay.edges.get(cid)?.label !== best.label) {
+              allShareBestLabel = false
+              break
+            }
+          }
+        }
+      }
+      return allShareBestLabel ? best : { ...best, label: undefined }
+    }
+    // Preserve live traffic error/warning stroke colors under non-severe lens decorations
+    // (e.g. Entry & Policy's accent stroke must not overwrite an observed error or >=250ms warning).
+    const resolveEdgeStroke = (
+      e: Edge,
+      meta: { hotObserved?: boolean } | undefined,
+      deco: ArchLensEdgeDecoration | undefined,
+    ): string | undefined => {
+      const base = e.style?.stroke as string | undefined
+      if (!deco?.stroke) return base
+      if (meta?.hotObserved && !isSevereLensEdgeDeco(deco)) return base
+      return deco.stroke
+    }
+
     if (!activeFocusId) {
       if (!lensOverlay) {
-        if (!isMacroZoom) return projectedEdges
-        return projectedEdges.map((e) =>
-          e.label && !e.id.startsWith('agg:') ? { ...e, label: undefined } : e,
-        )
+        return projectedEdges.map((e) => {
+          const meta = edgeMeta(e)
+          const isSelected = isEdgeSelected(e)
+          const hidden = isEdgeQuiet(e) && !meta?.hotObserved && !isSelected
+          const label = isSelected
+            ? (meta?.fullLabel ?? e.label)
+            : isMacroZoom && e.label && !e.id.startsWith('agg:')
+              ? undefined
+              : e.label
+          if (Boolean(e.hidden) === hidden && e.label === label && !isSelected) return e
+          return {
+            ...e,
+            hidden,
+            label,
+            ...(isSelected
+              ? { style: { ...e.style, opacity: 1, strokeWidth: Math.max(Number(e.style?.strokeWidth ?? 2.4), 2.4) } }
+              : {}),
+          }
+        })
       }
       return projectedEdges.map((e) => {
-        const deco = lensOverlay.edges.get(e.id)
-        if (!deco) {
-          return isMacroZoom && e.label && !e.id.startsWith('agg:') ? { ...e, label: undefined } : e
+        const meta = edgeMeta(e)
+        const deco = edgeLensDeco(e)
+        const isSelected = isEdgeSelected(e)
+        const severeLens = isSevereLensEdgeDeco(deco)
+        const lensSurfaces = Boolean(severeLens || meta?.hotObserved || isSelected)
+        if (isEdgeQuiet(e) && !lensSurfaces) {
+          return e.hidden ? e : { ...e, hidden: true }
         }
-        const stroke = deco.stroke ?? (e.style?.stroke as string | undefined)
+        if (!deco && !isSelected) {
+          const label = isMacroZoom && e.label && !e.id.startsWith('agg:') ? undefined : e.label
+          if (!e.hidden && e.label === label) return e
+          return { ...e, hidden: false, label }
+        }
+        const stroke = resolveEdgeStroke(e, meta, deco)
         return {
           ...e,
-          label: isMacroZoom ? undefined : (deco.label ?? e.label),
+          hidden: false,
+          label: isSelected ? (deco?.label ?? meta?.fullLabel ?? e.label) : isMacroZoom ? undefined : (deco?.label ?? e.label),
           markerEnd:
             e.markerEnd && typeof e.markerEnd === 'object' && stroke
               ? { ...e.markerEnd, color: stroke }
@@ -490,19 +672,26 @@ export function ArchitectureGraphSurface({
           style: {
             ...e.style,
             ...(stroke ? { stroke } : {}),
-            ...(deco.strokeWidth ? { strokeWidth: deco.strokeWidth } : {}),
-            opacity: deco.dimmed ? 0.16 : 1,
+            ...(deco?.strokeWidth ? { strokeWidth: deco.strokeWidth } : {}),
+            opacity: isSelected ? 1 : deco?.dimmed ? 0.16 : 1,
           },
         }
       })
     }
     return projectedEdges.map((e) => {
-      const touches = e.source === activeFocusId || e.target === activeFocusId
-      const fullLabel = (e.data as { fullLabel?: string } | undefined)?.fullLabel
-      const deco = lensOverlay?.edges.get(e.id)
-      const stroke = touches ? (deco?.stroke ?? (e.style?.stroke as string | undefined)) : (e.style?.stroke as string | undefined)
+      const meta = edgeMeta(e)
+      const deco = edgeLensDeco(e)
+      const isSelected = isEdgeSelected(e)
+      const touches = e.source === activeFocusId || e.target === activeFocusId || isSelected
+      const severeLens = isSevereLensEdgeDeco(deco)
+      if (isEdgeQuiet(e) && !touches && !meta?.hotObserved && !severeLens) {
+        return e.hidden ? e : { ...e, hidden: true }
+      }
+      const fullLabel = meta?.fullLabel
+      const stroke = touches ? resolveEdgeStroke(e, meta, deco) : (e.style?.stroke as string | undefined)
       return {
         ...e,
+        hidden: false,
         label: touches ? (deco?.label ?? fullLabel) : undefined,
         markerEnd:
           touches && e.markerEnd && typeof e.markerEnd === 'object' && stroke
@@ -516,7 +705,7 @@ export function ArchitectureGraphSurface({
         },
       }
     })
-  }, [projectedEdges, activeFocusId, isMacroZoom, lensOverlay])
+  }, [projectedEdges, activeFocusId, selectedEdgeId, isMacroZoom, lensOverlay, showSharedLines])
 
   // Pan & zoom smoothly to a node, domain, or full map chosen via Search or Visibility drawer —
   // waits until the matching layoutKey has committed so fitAll/fitBounds never run against
@@ -575,9 +764,6 @@ export function ArchitectureGraphSurface({
     })
   }, [focusTarget, committedLayoutKey, layoutKey, nodes, fitView, fitBounds, evaluateViewport, getViewport, onFocusTargetConsumed])
 
-  const expandedCount = useSemanticZoom ? expandedDomainIds.size : 0
-  const totalDomainBoxes = liveDomainGeometries.length
-
   return (
     <div ref={containerRef} className={clsx('relative flex-1 w-full h-full', isMacroZoom && 'arch-macro-lod')}>
       {layingOut && (
@@ -601,58 +787,6 @@ export function ArchitectureGraphSurface({
               Retry layout
             </button>
           </div>
-        </div>
-      )}
-      {useSemanticZoom && !layingOut && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full border border-theme-border bg-theme-surface/95 backdrop-blur shadow-theme-md text-[11px]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-theme-text-primary tabular-nums">
-            <ZoomIn className="w-3.5 h-3.5 text-skyhook-500 shrink-0" />
-            {!autoZoomEnabled
-              ? `All expanded · ${zoomHudPct}%`
-              : expandedCount === 0
-                ? `Cluster map · ${zoomHudPct}%`
-                : expandedCount === totalDomainBoxes
-                  ? `Detail view · ${zoomHudPct}%`
-                  : `Exploring · ${zoomHudPct}% · ${expandedCount}/${totalDomainBoxes} groups`}
-          </span>
-          {autoZoomEnabled && expandedCount === 0 && (
-            <span className="text-theme-text-tertiary hidden sm:inline">
-              Scroll or click a group to zoom in
-            </span>
-          )}
-          {expandedCount > 0 && (
-            <Tooltip content="Zoom out to fit the whole cluster map" position="top">
-              <button
-                type="button"
-                onClick={() => fitView({ padding: 0.12, duration: 380, maxZoom: 1.15 })}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-theme-border bg-theme-well hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-              >
-                <Maximize2 className="w-3 h-3" />
-                Fit map
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip
-            content={
-              autoZoomEnabled
-                ? 'Switch to static mode with all groups expanded'
-                : 'Re-enable Google Maps style auto-expand on zoom'
-            }
-            position="top"
-          >
-            <button
-              type="button"
-              onClick={() => setAutoZoomEnabled((v) => !v)}
-              className={clsx(
-                'px-2 py-0.5 rounded-full border transition-colors font-medium',
-                autoZoomEnabled
-                  ? 'border-skyhook-500/45 bg-skyhook-500/12 text-accent-text hover:bg-skyhook-500/20'
-                  : 'border-theme-border bg-theme-well text-theme-text-secondary hover:bg-theme-hover',
-              )}
-            >
-              {autoZoomEnabled ? 'Auto-zoom: On' : 'Auto-zoom: Off'}
-            </button>
-          </Tooltip>
         </div>
       )}
       <ReactFlow
@@ -679,8 +813,10 @@ export function ArchitectureGraphSurface({
           onSelectNode((node.data as ArchFlowNodeData).arch)
         }}
         onEdgeClick={(_, edge) => {
-          onSelectNode(null)
           const ae = (edge.data as { archEdge?: ArchEdge } | undefined)?.archEdge ?? null
+          // Multi-link aggregated bundles have no single-edge inspector; avoid wiping an open inspector.
+          if (!ae && edge.id.startsWith('agg:')) return
+          onSelectNode(null)
           onSelectEdge(ae)
         }}
         onPaneClick={() => {
@@ -697,8 +833,42 @@ export function ArchitectureGraphSurface({
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
+          showFitView={false}
           className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&_button]:!bg-theme-surface [&_button]:!border-theme-border [&_button]:!text-theme-text-secondary [&_button:hover]:!bg-theme-hover"
         >
+          <Tooltip content="Fit map to view" position="left">
+            <button
+              type="button"
+              aria-label="Fit map to view"
+              className="react-flow__controls-button"
+              onClick={() => fitView({ padding: 0.12, duration: 380, maxZoom: 1.15 })}
+            >
+              <Maximize2 className="w-3 h-3 !fill-none" />
+            </button>
+          </Tooltip>
+          {useSemanticZoom && (
+            <Tooltip
+              content={
+                autoZoomEnabled
+                  ? 'Expand groups on zoom: On — click to expand all groups statically'
+                  : 'Expand groups on zoom: Off — click to expand groups automatically on zoom'
+              }
+              position="left"
+            >
+              <button
+                type="button"
+                aria-label="Toggle expand groups on zoom"
+                aria-pressed={autoZoomEnabled}
+                className={clsx(
+                  'react-flow__controls-button',
+                  autoZoomEnabled && '!text-skyhook-500',
+                )}
+                onClick={() => setAutoZoomEnabled((v) => !v)}
+              >
+                <ZoomIn className="w-3 h-3 !fill-none" />
+              </button>
+            </Tooltip>
+          )}
           <GraphExportButton
             defaultFilename="architecture"
             title="Export architecture"
@@ -711,7 +881,7 @@ export function ArchitectureGraphSurface({
               className={clsx('react-flow__controls-button', paused && '!text-amber-500')}
               onClick={onTogglePause}
             >
-              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              {paused ? <Play className="w-3 h-3 !fill-none" /> : <Pause className="w-3 h-3 !fill-none" />}
             </button>
           </Tooltip>
         </Controls>

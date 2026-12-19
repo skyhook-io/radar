@@ -189,26 +189,72 @@ describe('semanticZoom', () => {
       nodeIds: ['active-svc', 'idle-svc'],
       counts: { entry: 0, service: 2, worker: 0, data: 0, external: 0, platform: 0 },
     }
-    // Traffic lens only populates dimmed entries for idle nodes; active nodes are absent from overlay.nodes.
-    const trafficOverlay: ArchLensOverlay = {
-      lens: 'traffic',
+    const overlay: ArchLensOverlay = {
+      lens: 'health',
       nodes: new Map([['idle-svc', { dimmed: true }]]),
       edges: new Map(),
-      summaryParts: ['1 live link'],
+      summaryParts: ['1 active'],
     }
-    const rollup = computeDomainLensRollup(domain, trafficOverlay)
+    const rollup = computeDomainLensRollup(domain, overlay)
     expect(rollup?.dimmed).toBe(false)
 
     // When ALL nodes in the domain are explicitly dimmed, the collapsed domain IS dimmed.
     const allDimmedOverlay: ArchLensOverlay = {
-      lens: 'traffic',
+      lens: 'health',
       nodes: new Map([
         ['active-svc', { dimmed: true }],
         ['idle-svc', { dimmed: true }],
       ]),
       edges: new Map(),
-      summaryParts: ['0 live links'],
+      summaryParts: ['0 active'],
     }
     expect(computeDomainLensRollup(domain, allDimmedOverlay)?.dimmed).toBe(true)
+  })
+
+  it('marks aggregated edges as quiet only when every constituent edge is quiet, and propagates hotObserved', () => {
+    const edges: ArchEdge[] = [
+      { id: 'e-q1', source: 'a1', target: 'b1', kind: 'inferred', protocol: 'HTTP' },
+      { id: 'e-q2', source: 'a2', target: 'b1', kind: 'observed', protocol: 'HTTP', observed: { requestRate: 10, errorRate: 2, health: 'error' } },
+      { id: 'e-normal', source: 'a1', target: 'c1', kind: 'inferred', protocol: 'Redis' },
+      { id: 'e-q3', source: 'a2', target: 'c1', kind: 'inferred', protocol: 'HTTP' },
+    ]
+    const baseRf: Edge[] = edges.map((e) => ({ id: e.id, source: e.source, target: e.target }))
+    const nodeToDom = new Map([
+      ['a1', 'dom:a'],
+      ['a2', 'dom:a'],
+      ['b1', 'dom:b'],
+      ['c1', 'dom:c'],
+    ])
+    const quiet = new Set(['e-q1', 'e-q2', 'e-q3'])
+    const projected = projectSemanticEdges(baseRf, edges, nodeToDom, new Set(), true, quiet)
+    const ab = projected.find((e) => e.id === 'agg:box:dom:a=>box:dom:b')
+    const ac = projected.find((e) => e.id === 'agg:box:dom:a=>box:dom:c')
+    expect((ab?.data as { quiet?: boolean })?.quiet).toBe(true)
+    expect((ab?.data as { hotObserved?: boolean })?.hotObserved).toBe(true)
+    expect((ab?.data as { constituentEdgeIds?: string[] })?.constituentEdgeIds).toEqual(['e-q1', 'e-q2'])
+    expect((ac?.data as { quiet?: boolean })?.quiet).toBe(false)
+    expect((ac?.data as { hotObserved?: boolean })?.hotObserved).toBe(false)
+  })
+
+  it('preserves amber warning stroke on collapsed aggregated edges when a constituent observed edge has high p95 latency', () => {
+    const edges: ArchEdge[] = [
+      {
+        id: 'e-slow',
+        source: 'a1',
+        target: 'b1',
+        kind: 'observed',
+        protocol: 'HTTP',
+        observed: { requestRate: 14, errorRate: 0, latencyP95Ms: 320, health: 'ok' },
+      },
+    ]
+    const baseRf: Edge[] = [{ id: 'e-slow', source: 'a1', target: 'b1' }]
+    const nodeToDom = new Map([
+      ['a1', 'dom:a'],
+      ['b1', 'dom:b'],
+    ])
+    const projected = projectSemanticEdges(baseRf, edges, nodeToDom, new Set(), true)
+    const ab = projected.find((e) => e.id === 'agg:box:dom:a=>box:dom:b')
+    expect(ab?.style?.stroke).toBe('var(--color-warning, #F59E0B)')
+    expect((ab?.data as { hotObserved?: boolean })?.hotObserved).toBe(true)
   })
 })

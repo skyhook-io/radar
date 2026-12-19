@@ -18,7 +18,7 @@ export interface ArchProvenance {
   image?: string
 }
 
-export type ArchLens = 'structure' | 'health' | 'policy' | 'traffic'
+export type ArchLens = 'structure' | 'health' | 'policy'
 
 export interface ArchExternalHint {
   provider: string
