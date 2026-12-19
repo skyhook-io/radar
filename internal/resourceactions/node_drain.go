@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"k8s.io/client-go/kubernetes"
@@ -74,6 +75,16 @@ func registerNodeDrainAction(e *Engine) error {
 		}
 		if uid == "" {
 			return nil, ErrActionNotApplicable(targetDesc+" has no metadata.uid", nil)
+		}
+		now := call.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if health.NodeLifecycle(node, now).Removing {
+			return nil, ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
+		}
+		if health.NVSentinelDrainOwned(node.Annotations, node.Labels) {
+			return nil, ErrActionNotApplicable(targetDesc+" is quarantined by NVSentinel; its node-drainer evacuates it", nil)
 		}
 		plan, err := k8score.PlanNodeDrain(ctx, call.TypedClient, node.Name, nodeDrainOptions(p))
 		if err != nil {

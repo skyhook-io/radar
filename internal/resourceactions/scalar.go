@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -47,8 +51,8 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
-		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true},
-		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false},
+		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true, checkTarget: rejectRemovingNode},
+		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false, checkTarget: rejectRemovingNode},
 		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 		{id: pkgactions.ActionKueueWorkloadResume, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: true, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 	}
@@ -98,6 +102,17 @@ func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc str
 		if m, ok := c.(map[string]any); ok && m["type"] == "Finished" && m["status"] == "True" {
 			return ErrActionNotApplicable(targetDesc+" has finished", nil)
 		}
+	}
+	return nil
+}
+
+func rejectRemovingNode(live *unstructured.Unstructured, targetDesc string) error {
+	var node corev1.Node
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &node); err != nil {
+		return nil
+	}
+	if health.NodeLifecycle(&node, time.Now()).Removing {
+		return ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
 	}
 	return nil
 }

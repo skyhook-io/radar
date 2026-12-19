@@ -15,9 +15,11 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -299,7 +301,7 @@ func TestNodeDrainDoesNotBindTerminatingPods(t *testing.T) {
 		}
 	})
 
-	t.Run("one that arrives after the cordon", func(t *testing.T) {
+	t.Run("one that arrives after the cordon is waited on without sending eviction", func(t *testing.T) {
 		client, evicted := newDrainTestClient(t)
 		prev, err := previewDrain(t, client, `{"force":true}`)
 		if err != nil {
@@ -309,11 +311,154 @@ func TestNodeDrainDoesNotBindTerminatingPods(t *testing.T) {
 			_ = client.Tracker().Add(terminatingDrainTestPod("shop", "web-old"))
 			return false, nil, nil
 		})
+		// Simulate the kubelet finishing web-old's termination during the wait poll.
+		listCount := 0
+		client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			listCount++
+			if listCount >= 3 {
+				_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-old")
+			}
+			return false, nil, nil
+		})
 		resp, status, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
-		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) != 4 {
-			t.Fatalf("execute = %d %+v %v evicted=%v, want applied with web-old evicted too", status, resp, actErr, *evicted)
+		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) != 3 {
+			t.Fatalf("execute = %d %+v %v evicted=%v, want applied with 3 evictions (not redundant eviction for terminating web-old)", status, resp, actErr, *evicted)
 		}
 	})
+}
+
+func TestNodeDrainRefusesRemovingAndNVSentinelQuarantinedNodes(t *testing.T) {
+	now := metav1.Now()
+	t.Run("removing nodes refused on preview and execute", func(t *testing.T) {
+		cases := map[string]func(*corev1.Node){
+			"deleted":            func(n *corev1.Node) { n.DeletionTimestamp = &now; n.Finalizers = []string{"x"} },
+			"karpenter":          func(n *corev1.Node) { n.Spec.Taints = []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}} },
+			"cluster autoscaler": func(n *corev1.Node) { n.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler", Value: "1700000000", Effect: corev1.TaintEffectNoSchedule}} },
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				client, evicted := newDrainTestClient(t)
+				prev, err := previewDrain(t, client, `{}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				node, _ := client.CoreV1().Nodes().Get(context.Background(), "worker-1", metav1.GetOptions{})
+				mutate(node)
+				_ = client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), node, "")
+
+				if _, pErr := previewDrain(t, client, `{}`); pErr == nil || pErr.Code != pkgactions.ErrCodeActionNotApplicable {
+					t.Fatalf("preview = %+v, want action_not_applicable", pErr)
+				}
+				if _, _, eErr := executeDrain(t, client, `{}`, &prev.FromPreview); eErr == nil || eErr.Code != pkgactions.ErrCodeActionNotApplicable {
+					t.Fatalf("execute = %+v, want action_not_applicable", eErr)
+				}
+				if len(*evicted) != 0 {
+					t.Fatalf("evicted = %v, want nothing evicted", *evicted)
+				}
+			})
+		}
+	})
+
+	t.Run("nvsentinel drain ownership refused, dry-run and terminal drain states allowed", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			annotations map[string]string
+			labels      map[string]string
+			wantRefused bool
+		}{
+			{name: "active quarantine", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, wantRefused: true},
+			{name: "draining", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "draining"}, wantRefused: true},
+			{name: "dry-run", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`, "quarantineHealthEventDryRun": "True"}, wantRefused: false},
+			{name: "empty quarantine", annotations: map[string]string{"quarantineHealthEvent": "[]"}, wantRefused: false},
+			{name: "drain-failed allows manual drain", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-failed"}, wantRefused: false},
+			{name: "drain-stopped allows manual drain", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-stopped"}, wantRefused: false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client, evicted := newDrainTestClient(t)
+				prev, err := previewDrain(t, client, `{"force":true}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				node, _ := client.CoreV1().Nodes().Get(context.Background(), "worker-1", metav1.GetOptions{})
+				node.Annotations = tc.annotations
+				node.Labels = tc.labels
+				_ = client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), node, "")
+
+				_, pErr := previewDrain(t, client, `{"force":true}`)
+				_, _, eErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+				if tc.wantRefused {
+					if pErr == nil || pErr.Code != pkgactions.ErrCodeActionNotApplicable {
+						t.Fatalf("preview = %+v, want action_not_applicable", pErr)
+					}
+					if eErr == nil || eErr.Code != pkgactions.ErrCodeActionNotApplicable {
+						t.Fatalf("execute = %+v, want action_not_applicable", eErr)
+					}
+					if len(*evicted) != 0 {
+						t.Fatalf("evicted = %v, want none", *evicted)
+					}
+				} else {
+					if pErr != nil {
+						t.Fatalf("preview = %+v, want allowed", pErr)
+					}
+					if eErr != nil {
+						t.Fatalf("execute = %+v, want allowed", eErr)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestNodeCordonUncordonRemovalAndQuarantineGuards(t *testing.T) {
+	eng := DefaultEngine()
+	scheme := runtime.NewScheme()
+	makeNodeObj := func(unsched bool, taints []any, annotations map[string]any) *unstructured.Unstructured {
+		spec := map[string]any{"unschedulable": unsched}
+		if taints != nil {
+			spec["taints"] = taints
+		}
+		meta := map[string]any{"name": "worker-1", "uid": "node-uid-1", "resourceVersion": "41"}
+		if annotations != nil {
+			meta["annotations"] = annotations
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Node",
+			"metadata":   meta,
+			"spec":       spec,
+		}}
+	}
+
+	for _, actionID := range []ActionID{pkgactions.ActionNodeCordon, pkgactions.ActionNodeUncordon} {
+		def, ok := eng.Lookup(actionID)
+		if !ok {
+			t.Fatalf("missing %s", actionID)
+		}
+		for name, taint := range map[string]map[string]any{
+			"karpenter":          {"key": "karpenter.sh/disrupted", "effect": "NoSchedule"},
+			"cluster autoscaler": {"key": "ToBeDeletedByClusterAutoscaler", "value": "1700000000", "effect": "NoSchedule"},
+		} {
+			t.Run(string(actionID)+" refuses "+name, func(t *testing.T) {
+				dyn := dynamicfake.NewSimpleDynamicClient(scheme, makeNodeObj(actionID == pkgactions.ActionNodeUncordon, []any{taint}, nil))
+				_, err := eng.Preview(context.Background(), def, ActionCall{Client: dyn}, pkgactions.PreviewRequest{
+					Target: pkgactions.TargetRef{Name: "worker-1"},
+				})
+				if err == nil || err.Code != pkgactions.ErrCodeActionNotApplicable {
+					t.Fatalf("preview = %+v, want action_not_applicable", err)
+				}
+			})
+		}
+	}
+
+	// Uncordon remains allowed on an NVSentinel-quarantined node (only Drain is blocked).
+	uncordonDef, _ := eng.Lookup(pkgactions.ActionNodeUncordon)
+	dyn := dynamicfake.NewSimpleDynamicClient(scheme, makeNodeObj(true, nil, map[string]any{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}))
+	if _, err := eng.Preview(context.Background(), uncordonDef, ActionCall{Client: dyn}, pkgactions.PreviewRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"},
+	}); err != nil {
+		t.Fatalf("uncordon preview on quarantined node = %+v, want allowed", err)
+	}
 }
 
 func TestNodeDrainToleratesChurnOfExpectedSkips(t *testing.T) {

@@ -457,19 +457,61 @@ func TestDrainNodeEvictsOnlyApprovedPods(t *testing.T) {
 		}
 	})
 
-	t.Run("approved and terminating pods are evicted, missing ones ignored", func(t *testing.T) {
+	t.Run("approved pods are evicted, terminating pods are waited on without eviction, missing ones ignored", func(t *testing.T) {
 		terminating := drainTestPod("web-old")
 		terminating.UID = "uid-web-old"
 		terminating.DeletionTimestamp = &metav1.Time{}
 		client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &web, &terminating)
-		acceptEvictions(client, nil)
+		evictedNames := []string{}
+		client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if a.GetSubresource() != "eviction" {
+				return false, nil, nil
+			}
+			ev := a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+			evictedNames = append(evictedNames, ev.Namespace+"/"+ev.Name)
+			_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), ev.Namespace, ev.Name)
+			return true, nil, nil
+		})
 		res, err := DrainNode(context.Background(), client, "worker-1",
 			DrainOptions{IgnoreDaemonSets: true, Timeout: time.Second, ApprovedPodUIDs: []types.UID{"uid-web-1", "uid-gone"}})
 		if err != nil {
 			t.Fatalf("DrainNode: %v", err)
 		}
-		if len(res.UnapprovedPods) != 0 || len(res.EvictedPods) != 2 {
-			t.Fatalf("result = %+v, want shop/web-1 and the terminating shop/web-old evicted", res)
+		if len(res.UnapprovedPods) != 0 || len(res.EvictedPods) != 1 || res.EvictedPods[0] != "shop/web-1" || len(evictedNames) != 1 || evictedNames[0] != "shop/web-1" {
+			t.Fatalf("result=%+v evictedNames=%v, want only shop/web-1 evicted (not terminating shop/web-old)", res, evictedNames)
+		}
+	})
+
+	t.Run("WaitForDeletion still waits on already-terminating pods without sending eviction", func(t *testing.T) {
+		origPoll := drainWaitPollInterval
+		drainWaitPollInterval = 10 * time.Millisecond
+		defer func() { drainWaitPollInterval = origPoll }()
+
+		terminating := drainTestPod("web-old")
+		terminating.UID = "uid-web-old"
+		now := metav1.Now()
+		terminating.DeletionTimestamp = &now
+		client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}}, &terminating)
+		evictions := 0
+		acceptEvictions(client, func() { evictions++ })
+
+		res, err := DrainNode(context.Background(), client, "worker-1", DrainOptions{
+			IgnoreDaemonSets: true,
+			WaitForDeletion:  true,
+			Timeout:          60 * time.Millisecond,
+			ApprovedPodUIDs:  []types.UID{},
+		})
+		if err != nil {
+			t.Fatalf("DrainNode: %v", err)
+		}
+		if evictions != 0 || len(res.EvictedPods) != 0 {
+			t.Fatalf("evictions=%d evicted=%v, want zero eviction calls for already-terminating pod", evictions, res.EvictedPods)
+		}
+		if res.Outcome != DrainIncomplete || !res.WaitedForDeletion || len(res.PendingPods) != 1 || res.PendingPods[0] != "shop/web-old" {
+			t.Fatalf("result=%+v, want DrainIncomplete waiting on shop/web-old", res)
+		}
+		if len(res.PendingPodRefs) != 1 || !res.PendingPodRefs[0].Deleting || res.PendingPodRefs[0].UID != "uid-web-old" {
+			t.Fatalf("PendingPodRefs=%+v, want Deleting=true for uid-web-old", res.PendingPodRefs)
 		}
 	})
 }

@@ -188,12 +188,24 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 
 	// Decide per pod with the same classifier the drain plan uses. PDBs are not
 	// pre-checked here: the Eviction API is authoritative and evictPod retries on 429.
+	// Already-terminating pods are leaving on their own, so we wait for them without
+	// sending redundant eviction calls.
 	result := &DrainResult{}
 	var toEvict []corev1.Pod
+	var terminating []drainedPod
 	for _, pod := range podList.Items {
 		decision := ClassifyPodForDrain(pod, opts, nil)
 		if decision.Outcome == DrainOutcomeSkip {
 			result.SkippedPods = append(result.SkippedPods, decision)
+			continue
+		}
+		if pod.DeletionTimestamp != nil {
+			terminating = append(terminating, drainedPod{
+				namespace: pod.Namespace,
+				name:      pod.Name,
+				uid:       pod.UID,
+				deleting:  true,
+			})
 			continue
 		}
 		toEvict = append(toEvict, pod)
@@ -202,7 +214,7 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 
 	if opts.ApprovedPodUIDs != nil {
 		for _, pod := range toEvict {
-			if pod.DeletionTimestamp == nil && !slices.Contains(opts.ApprovedPodUIDs, pod.UID) {
+			if !slices.Contains(opts.ApprovedPodUIDs, pod.UID) {
 				result.UnapprovedPods = append(result.UnapprovedPods, pod.Namespace+"/"+pod.Name)
 			}
 		}
@@ -212,7 +224,7 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		}
 	}
 
-	if len(toEvict) == 0 {
+	if len(toEvict) == 0 && len(terminating) == 0 {
 		result.Outcome = result.CompletionOutcome()
 		return result, nil
 	}
@@ -220,14 +232,18 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	drainCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	evicted := evictPods(drainCtx, client, toEvict, opts.GracePeriodSeconds, result)
+	var evicted []drainedPod
+	if len(toEvict) > 0 {
+		evicted = evictPods(drainCtx, client, toEvict, opts.GracePeriodSeconds, result)
+	}
 
 	// An accepted eviction is not a departed pod: the kubelet still runs it through its
 	// termination grace period. Without this wait a caller that reboots on "drained"
 	// SIGKILLs pods mid-shutdown, the exact thing draining is meant to avoid.
-	if opts.WaitForDeletion && len(evicted) > 0 {
+	toWait := append(evicted, terminating...)
+	if opts.WaitForDeletion && len(toWait) > 0 {
 		result.WaitedForDeletion = true
-		remaining, verificationErr := waitForPodsGone(ctx, drainCtx, client, nodeName, evicted)
+		remaining, verificationErr := waitForPodsGone(ctx, drainCtx, client, nodeName, toWait)
 		if verificationErr != nil {
 			result.UnconfirmedPods = pendingPodNames(remaining)
 			result.VerificationError = verificationErr.Error()

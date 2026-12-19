@@ -74,3 +74,32 @@ func TestNodeFaultsEveryRow(t *testing.T) {
 		}
 	}
 }
+
+func TestNVSentinelQuarantineAndDrainOwnership(t *testing.T) {
+	cases := []struct {
+		name           string
+		annotations    map[string]string
+		labels         map[string]string
+		wantQuarantine bool
+		wantDrainOwned bool
+	}{
+		{name: "none"},
+		{name: "empty value", annotations: map[string]string{"quarantineHealthEvent": "  "}},
+		{name: "empty list", annotations: map[string]string{"quarantineHealthEvent": "[]"}},
+		{name: "dry run", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`, "quarantineHealthEventDryRun": "True"}},
+		{name: "active quarantine", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, wantQuarantine: true, wantDrainOwned: true},
+		{name: "active draining", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "draining"}, wantQuarantine: true, wantDrainOwned: true},
+		{name: "drain-failed releases drain ownership", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-failed"}, wantQuarantine: true, wantDrainOwned: false},
+		{name: "drain-stopped releases drain ownership", annotations: map[string]string{"quarantineHealthEvent": `{"checkName":"GpuMemWatch"}`}, labels: map[string]string{"dgxc.nvidia.com/nvsentinel-state": "drain-stopped"}, wantQuarantine: true, wantDrainOwned: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NVSentinelQuarantineActive(tc.annotations); got != tc.wantQuarantine {
+				t.Errorf("NVSentinelQuarantineActive = %v, want %v", got, tc.wantQuarantine)
+			}
+			if got := NVSentinelDrainOwned(tc.annotations, tc.labels); got != tc.wantDrainOwned {
+				t.Errorf("NVSentinelDrainOwned = %v, want %v", got, tc.wantDrainOwned)
+			}
+		})
+	}
+}

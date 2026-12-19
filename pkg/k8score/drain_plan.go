@@ -92,7 +92,7 @@ func ClassifyPodForDrain(pod corev1.Pod, opts DrainOptions, pdbs []policyv1.PodD
 	if bypassesPDB(pod) {
 		d.Outcome = DrainOutcomeEvict
 		if pod.DeletionTimestamp != nil {
-			d.Reason = "already terminating; the eviction is admitted regardless of PodDisruptionBudgets"
+			d.Reason = "already terminating; the drain waits for it to leave without sending a new eviction"
 		} else {
 			d.Reason = "still pending; the eviction is admitted regardless of PodDisruptionBudgets"
 		}
