@@ -97,7 +97,6 @@ export function ArchitectureGraphSurface({
   const [autoZoomEnabled, setAutoZoomEnabled] = useState(true)
   const [expandedDomainIds, setExpandedDomainIds] = useState<Set<string>>(() => new Set())
   const [budgetCappedIds, setBudgetCappedIds] = useState<Set<string>>(() => new Set())
-  const [zoomHudPct, setZoomHudPct] = useState<number>(100)
   const [domainGeoBase, setDomainGeoBase] = useState<DomainBoxGeometry[]>([])
   const [nodeToDomainId, setNodeToDomainId] = useState<Map<string, string>>(() => new Map())
 
@@ -167,9 +166,6 @@ export function ArchitectureGraphSurface({
       lastInvZoomRef.current = invStr
       containerRef.current?.style.setProperty('--arch-inv-zoom', invStr)
     }
-
-    const quantizedPct = Math.max(5, Math.round(vp.zoom * 20) * 5)
-    setZoomHudPct((prev) => (prev === quantizedPct ? prev : quantizedPct))
 
     const geos = liveDomainGeoRef.current
     if (geos.length <= 1) return
@@ -768,9 +764,6 @@ export function ArchitectureGraphSurface({
     })
   }, [focusTarget, committedLayoutKey, layoutKey, nodes, fitView, fitBounds, evaluateViewport, getViewport, onFocusTargetConsumed])
 
-  const expandedCount = useSemanticZoom ? expandedDomainIds.size : 0
-  const totalDomainBoxes = liveDomainGeometries.length
-
   return (
     <div ref={containerRef} className={clsx('relative flex-1 w-full h-full', isMacroZoom && 'arch-macro-lod')}>
       {layingOut && (
@@ -794,58 +787,6 @@ export function ArchitectureGraphSurface({
               Retry layout
             </button>
           </div>
-        </div>
-      )}
-      {useSemanticZoom && !layingOut && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full border border-theme-border bg-theme-surface/95 backdrop-blur shadow-theme-md text-[11px]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-theme-text-primary tabular-nums">
-            <ZoomIn className="w-3.5 h-3.5 text-skyhook-500 shrink-0" />
-            {!autoZoomEnabled
-              ? `All expanded · ${zoomHudPct}%`
-              : expandedCount === 0
-                ? `Cluster map · ${zoomHudPct}%`
-                : expandedCount === totalDomainBoxes
-                  ? `Detail view · ${zoomHudPct}%`
-                  : `Exploring · ${zoomHudPct}% · ${expandedCount}/${totalDomainBoxes} groups`}
-          </span>
-          {autoZoomEnabled && expandedCount === 0 && (
-            <span className="text-theme-text-tertiary hidden sm:inline">
-              Scroll or click a group to zoom in
-            </span>
-          )}
-          {expandedCount > 0 && (
-            <Tooltip content="Zoom out to fit the whole cluster map" position="top">
-              <button
-                type="button"
-                onClick={() => fitView({ padding: 0.12, duration: 380, maxZoom: 1.15 })}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-theme-border bg-theme-well hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-              >
-                <Maximize2 className="w-3 h-3" />
-                Fit map
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip
-            content={
-              autoZoomEnabled
-                ? 'Switch to static mode with all groups expanded'
-                : 'Re-enable Google Maps style auto-expand on zoom'
-            }
-            position="top"
-          >
-            <button
-              type="button"
-              onClick={() => setAutoZoomEnabled((v) => !v)}
-              className={clsx(
-                'px-2 py-0.5 rounded-full border transition-colors font-medium',
-                autoZoomEnabled
-                  ? 'border-skyhook-500/45 bg-skyhook-500/12 text-accent-text hover:bg-skyhook-500/20'
-                  : 'border-theme-border bg-theme-well text-theme-text-secondary hover:bg-theme-hover',
-              )}
-            >
-              {autoZoomEnabled ? 'Auto-zoom: On' : 'Auto-zoom: Off'}
-            </button>
-          </Tooltip>
         </div>
       )}
       <ReactFlow
@@ -892,8 +833,42 @@ export function ArchitectureGraphSurface({
         <Background gap={22} size={1} color="var(--border-default)" />
         <Controls
           position="bottom-right"
+          showFitView={false}
           className="!mb-14 !mr-2 !bg-theme-surface !border-theme-border !shadow-theme-sm [&_button]:!bg-theme-surface [&_button]:!border-theme-border [&_button]:!text-theme-text-secondary [&_button:hover]:!bg-theme-hover"
         >
+          <Tooltip content="Fit map to view" position="left">
+            <button
+              type="button"
+              aria-label="Fit map to view"
+              className="react-flow__controls-button"
+              onClick={() => fitView({ padding: 0.12, duration: 380, maxZoom: 1.15 })}
+            >
+              <Maximize2 className="w-3 h-3 !fill-none" />
+            </button>
+          </Tooltip>
+          {useSemanticZoom && (
+            <Tooltip
+              content={
+                autoZoomEnabled
+                  ? 'Expand groups on zoom: On — click to expand all groups statically'
+                  : 'Expand groups on zoom: Off — click to expand groups automatically on zoom'
+              }
+              position="left"
+            >
+              <button
+                type="button"
+                aria-label="Toggle expand groups on zoom"
+                aria-pressed={autoZoomEnabled}
+                className={clsx(
+                  'react-flow__controls-button',
+                  autoZoomEnabled && '!text-skyhook-500',
+                )}
+                onClick={() => setAutoZoomEnabled((v) => !v)}
+              >
+                <ZoomIn className="w-3 h-3 !fill-none" />
+              </button>
+            </Tooltip>
+          )}
           <GraphExportButton
             defaultFilename="architecture"
             title="Export architecture"
@@ -906,7 +881,7 @@ export function ArchitectureGraphSurface({
               className={clsx('react-flow__controls-button', paused && '!text-amber-500')}
               onClick={onTogglePause}
             >
-              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              {paused ? <Play className="w-3 h-3 !fill-none" /> : <Pause className="w-3 h-3 !fill-none" />}
             </button>
           </Tooltip>
         </Controls>

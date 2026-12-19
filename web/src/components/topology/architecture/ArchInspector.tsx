@@ -23,6 +23,8 @@ import {
   TruncatedText,
   toneTextClass,
 } from '@skyhook-io/k8s-ui'
+import { COMMUNITY_SLACK_URL } from '../../community'
+import { openExternal } from '../../../utils/navigation'
 import { formatRelativeAge } from '../architectureModel'
 import type {
   ArchEdge,
@@ -718,6 +720,9 @@ export function ArchBottomOverlays({
   focusedDomainName,
   hideStandalone,
   standaloneCount,
+  nodeCount,
+  edgeCount,
+  collapsedCount,
   platformNodes,
   visiblePlatformIds,
   revealedPlatformIds,
@@ -737,6 +742,9 @@ export function ArchBottomOverlays({
   focusedDomainName?: string | null
   hideStandalone: boolean
   standaloneCount: number
+  nodeCount?: number
+  edgeCount?: number
+  collapsedCount?: number
   platformNodes: ArchNode[]
   visiblePlatformIds: Set<string>
   revealedPlatformIds: Set<string>
@@ -869,6 +877,37 @@ export function ArchBottomOverlays({
             </div>
             <div className="text-[10px] text-theme-text-tertiary pt-1">
               Tip: Side-scroll or drag to pan. Click a card to inspect its details and links.
+            </div>
+            {nodeCount !== undefined && edgeCount !== undefined && (
+              <div className="pt-2 border-t border-theme-border text-[10px] text-theme-text-tertiary tabular-nums">
+                {nodeCount} components · {edgeCount} connections
+                {collapsedCount ? ` (${collapsedCount} workloads/routes collapsed)` : ''}
+              </div>
+            )}
+            <div className="pt-2 border-t border-theme-border flex items-center justify-between gap-2 text-[10px]">
+              <Badge tone="accent1" size="sm">Beta</Badge>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => openExternal(COMMUNITY_SLACK_URL)}
+                  className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
+                >
+                  Feedback on Slack
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openExternal(
+                      'https://github.com/skyhook-io/radar/issues/new?labels=enhancement&title=%5BArchitecture%5D+',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary hover:underline"
+                >
+                  GitHub issue
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>

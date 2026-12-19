@@ -7,15 +7,13 @@ import { clsx } from 'clsx'
 import {
   AlertTriangle,
   ArrowLeft,
-  Blocks,
   Boxes,
+  Check,
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   Layers,
   LayoutGrid,
   Network,
-  RefreshCw,
 } from 'lucide-react'
 import {
   Badge,
@@ -37,8 +35,6 @@ import {
   isRadarFeatureUnsupported,
   shouldRetryRadarQuery,
 } from '../../api/radarFeatures'
-import { COMMUNITY_SLACK_URL } from '../community'
-import { openExternal } from '../../utils/navigation'
 import {
   EMPTY_INFRA_VISIBILITY,
   computeBackboneQuietState,
@@ -178,6 +174,9 @@ export function ArchitectureCanvas({
   const [showLinesMenu, setShowLinesMenu] = useState(false)
   const linesMenuRef = useRef<HTMLDivElement>(null)
   const linesTriggerRef = useRef<HTMLButtonElement>(null)
+  const [showViewMenu, setShowViewMenu] = useState(false)
+  const viewMenuRef = useRef<HTMLDivElement>(null)
+  const viewTriggerRef = useRef<HTMLButtonElement>(null)
   const [egoFocalId, setEgoFocalId] = useState<string | null>(null)
   const [egoHops, setEgoHops] = useState<number>(1)
   const [forceExpandAll, setForceExpandAll] = useState(false)
@@ -201,6 +200,7 @@ export function ArchitectureCanvas({
 
   const {
     data: baseGraphRaw,
+    dataUpdatedAt: baseUpdatedAt,
     isLoading: baseLoading,
     isFetching: baseFetching,
     error: baseError,
@@ -280,6 +280,7 @@ export function ArchitectureCanvas({
 
   const {
     data: signalsGraphRaw,
+    dataUpdatedAt: signalsUpdatedAt,
     isFetching: signalsFetching,
     error: signalsError,
     refetch: refetchSignals,
@@ -443,21 +444,31 @@ export function ArchitectureCanvas({
       setShowPlatformDrawer(false)
       setShowSharedLines(false)
       setShowLinesMenu(false)
+      setShowViewMenu(false)
     }
   }, [nsKey, clusterKey, setSearchParams])
 
-  // Close compact Lines popover on click-outside or Escape
+  // Close compact toolbar popovers on click-outside (capture phase for React Flow canvas) or Escape
   useEffect(() => {
-    if (!showLinesMenu) return
+    if (!showLinesMenu && !showViewMenu) return
     const onDown = (e: MouseEvent) => {
-      if (linesMenuRef.current && !linesMenuRef.current.contains(e.target as Node)) {
+      if (showLinesMenu && linesMenuRef.current && !linesMenuRef.current.contains(e.target as Node)) {
         setShowLinesMenu(false)
+      }
+      if (showViewMenu && viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) {
+        setShowViewMenu(false)
       }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowLinesMenu(false)
-        linesTriggerRef.current?.focus()
+        if (showLinesMenu) {
+          setShowLinesMenu(false)
+          linesTriggerRef.current?.focus()
+        }
+        if (showViewMenu) {
+          setShowViewMenu(false)
+          viewTriggerRef.current?.focus()
+        }
       }
     }
     // Use capture phase so clicks on the React Flow / d3-zoom canvas (which stop
@@ -468,7 +479,7 @@ export function ArchitectureCanvas({
       document.removeEventListener('mousedown', onDown, true)
       window.removeEventListener('keydown', onKey)
     }
-  }, [showLinesMenu])
+  }, [showLinesMenu, showViewMenu])
 
   // Reset ego & selection when switching focused domain (unless triggered by `/` search
   // or panel focus, which explicitly sets target selection + ego focal for the destination).
@@ -1148,236 +1159,136 @@ export function ArchitectureCanvas({
       ref={setPaneContainer}
       className="relative flex flex-1 flex-col w-full h-full min-w-0 min-h-0 bg-theme-base overflow-hidden"
     >
-      {/* Top toolbar — container-queried so lenses stay promoted and Lines compresses first on smaller screens */}
-      <div className="@container/archbar z-30 flex items-center justify-between gap-1.5 @[1280px]/archbar:gap-2.5 px-3 @[1280px]/archbar:px-4 py-2 border-b border-theme-border bg-theme-surface/95 backdrop-blur flex-wrap">
-        <div className="flex items-center gap-1.5 @[1280px]/archbar:gap-2.5 flex-wrap min-w-0">
-          {/* Zone 1: Identity / Breadcrumb + passive status metadata (plain text, never pill-styled) */}
-          <div className="flex items-center gap-2 min-w-0">
-            {focusedDomain ? (
+      {/* Top toolbar — single clean row at 1280px+ matching Resources left/right spatial parity */}
+      <div className="@container/archbar z-30 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-theme-border bg-theme-surface/95 backdrop-blur flex-wrap">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {/* Zone 1: Local Find (same left position as Resources TopologySearch) */}
+          {derived && searchVisibleNodes.length > 0 && (
+            <TopologySearch
+              nodes={searchVisibleNodes}
+              allNodes={searchAllNodes}
+              viewModeLabel="Architecture"
+              onNodeSelect={handleSearchSelect}
+              overlayContainer={paneContainer}
+            />
+          )}
+
+          {/* Zone 2: Isolated-group breadcrumb OR compact Diagram/Groups presentation dropdown */}
+          {focusedDomain ? (
+            <div className="flex items-center gap-1.5 text-xs min-w-0">
               <Tooltip content="Return to all groups (or press browser Back)" position="bottom">
                 <button
                   type="button"
                   onClick={() => setFocusedDomainId(null)}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors"
+                  className="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors whitespace-nowrap"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   All Groups
                 </button>
               </Tooltip>
-            ) : (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="flex items-center text-skyhook-500 shrink-0" aria-hidden="true">
-                  <Blocks className="w-4 h-4" />
-                </span>
-                <Tooltip
-                  position="bottom"
-                  delay={150}
-                  className="!p-3 !max-w-[300px]"
-                  content={
-                    <div className="space-y-2 text-left leading-relaxed">
-                      <div className="font-semibold text-theme-text-primary">
-                        Architecture view (Beta)
-                      </div>
-                      <p className="text-[11px] text-theme-text-secondary">
-                        Built from cluster routes, Services, app config, and live traffic when available.
-                        Heuristics can miss links or misclassify custom workloads on some clusters — share
-                        feedback if something looks off.
-                      </p>
-                      <div className="pt-1.5 border-t border-theme-border flex items-center gap-3 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => openExternal(COMMUNITY_SLACK_URL)}
-                          className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
-                        >
-                          Share feedback on Slack
-                          <ExternalLink className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openExternal(
-                              'https://github.com/skyhook-io/radar/issues/new?labels=enhancement&title=%5BArchitecture%5D+',
-                            )
-                          }
-                          className="inline-flex items-center gap-1 text-theme-text-secondary hover:text-theme-text-primary hover:underline"
-                        >
-                          GitHub issue
-                          <ExternalLink className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  }
-                >
-                  <span tabIndex={0} className="cursor-help select-none">
-                    <Badge tone="accent1" size="sm">Beta</Badge>
-                  </span>
-                </Tooltip>
-              </div>
-            )}
-
-            {focusedDomain && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary" />
-                <span className="font-semibold text-theme-text-primary">{focusedDomain.name}</span>
-                {domainSourceLabel(focusedDomain.source) && (
-                  <Badge tone="structural" size="sm">
-                    {domainSourceLabel(focusedDomain.source)}
-                  </Badge>
-                )}
-              </div>
-            )}
-
-            {derived && (
-              <div className="flex items-center gap-1.5 text-[11px] text-theme-text-tertiary pl-0.5">
-                <Tooltip
-                  content={
-                    graph?.stats.collapsedCount
-                      ? `${derived.visibleNodes.length} components, ${derived.visibleEdges.length} connections (${graph.stats.collapsedCount} workloads/routes collapsed)`
-                      : `${derived.visibleNodes.length} components · ${derived.visibleEdges.length} connections`
-                  }
-                  position="bottom"
-                >
-                  <span className="hidden @[1240px]/archbar:inline tabular-nums whitespace-nowrap">
-                    {derived.visibleNodes.length} nodes · {derived.visibleEdges.length} links
-                  </span>
-                </Tooltip>
-                {graph && (() => {
-                  const cov = graph.coverage
-                  const hasPartial = Boolean(cov?.partialReasons && cov.partialReasons.length > 0)
-                  const tStatus = cov?.trafficStatus
-                  const notConn = tStatus === 'not_connected'
-                  const trafficErr = tStatus === 'error'
-                  // Backend emits trafficStatus: 'none' with trafficSource set when a collector
-                  // is connected and returns 0 flows in the current scope/window (collectors.go).
-                  const trafficConnectedQuiet =
-                    !graph.trafficActive &&
-                    (tStatus === 'active' || (tStatus === 'none' && Boolean(graph.trafficSource)))
-                  const truncated = tStatus === 'truncated'
-                  const canConnectTraffic =
-                    !graph.trafficActive && !trafficConnectedQuiet && !trafficErr && Boolean(onNavigateToTraffic)
-                  const label = graph.trafficActive
-                    ? truncated
-                      ? `Live (${graph.trafficSource}, sampled)`
-                      : `Live (${graph.trafficSource})`
-                    : trafficErr
-                      ? 'Traffic error'
-                      : trafficConnectedQuiet
-                        ? `Live (${graph.trafficSource}, quiet)`
-                        : hasPartial
-                          ? 'Partial'
-                          : 'Config only'
-                  const tipText = hasPartial
-                    ? `${cov!.partialReasons!.join(' · ')}`
-                    : graph.trafficActive
-                      ? truncated
-                        ? `Showing sampled live traffic from ${graph.trafficSource} (partial window) combined with routes and inferred links.`
-                        : `Showing live network traffic from ${graph.trafficSource} overlaid automatically on routes and inferred links.`
-                      : trafficErr
-                        ? 'Live traffic query failed — showing routes and inferred links until traffic recovers.'
-                        : trafficConnectedQuiet
-                          ? `${graph.trafficSource ?? 'Live traffic'} is connected, with 0 observed flows in this scope/window. Showing routes and inferred links.`
-                          : notConn
-                            ? graph.trafficSource
-                              ? canConnectTraffic
-                                ? `${graph.trafficSource} is detected but not connected — click to open Live Traffic and overlay RPS, error rate, and latency.`
-                                : `${graph.trafficSource} is detected but not connected — open Live Traffic to overlay RPS, error rate, and latency.`
-                              : canConnectTraffic
-                                ? 'No live traffic source connected — click to open Live Traffic and overlay RPS, error rate, and latency.'
-                                : 'No live traffic source connected — showing routes and inferred app config.'
-                            : canConnectTraffic
-                              ? 'Mapped from Ingress/Gateway routes, Services, and inferred app config. Click to connect Hubble, Istio, Beyla, or Caretta and overlay live traffic automatically.'
-                              : 'Mapped from Ingress/Gateway routes, Services, and inferred app config. Connect Hubble, Istio, Beyla, or Caretta to overlay live traffic automatically.'
-                  const dotClass =
-                    hasPartial || trafficErr
-                      ? 'bg-amber-500'
-                      : graph.trafficActive || trafficConnectedQuiet
-                        ? 'bg-emerald-500'
-                        : 'bg-skyhook-500'
-                  return (
-                    <>
-                      <span className="hidden @[1240px]/archbar:inline">·</span>
-                      <Tooltip content={tipText} position="bottom" delay={120}>
-                        {canConnectTraffic ? (
-                          <button
-                            type="button"
-                            onClick={onNavigateToTraffic}
-                            aria-label={`${label} — connect Live Traffic`}
-                            className="inline-flex items-center gap-1.5 text-theme-text-secondary hover:text-accent-text whitespace-nowrap transition-colors"
-                          >
-                            <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', dotClass)} />
-                            <span className="hidden @[1240px]/archbar:inline">{label}</span>
-                          </button>
-                        ) : (
-                          <span
-                            tabIndex={0}
-                            aria-label={label}
-                            className="inline-flex items-center gap-1.5 text-theme-text-secondary whitespace-nowrap cursor-help"
-                          >
-                            <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', dotClass)} />
-                            <span className="hidden @[1240px]/archbar:inline">{label}</span>
-                          </span>
-                        )}
-                      </Tooltip>
-                    </>
-                  )
-                })()}
-              </div>
-            )}
-          </div>
-
-          {/* Zone 2: View Switcher (segmented control, clearly separated from metadata) */}
-          {derived && !focusedDomain && derived.domains.length > 1 && (
-            <>
-              <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
-              <div
-                className="flex items-center gap-0.5 p-0.5 rounded-lg bg-theme-well border border-theme-border"
-                role="tablist"
-                aria-label="Architecture view level"
+              <ChevronRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" />
+              <span className="font-semibold text-theme-text-primary truncate max-w-[180px]">
+                {focusedDomain.name}
+              </span>
+              {domainSourceLabel(focusedDomain.source) && (
+                <Badge tone="structural" size="sm">
+                  {domainSourceLabel(focusedDomain.source)}
+                </Badge>
+              )}
+            </div>
+          ) : derived && derived.domains.length > 1 ? (
+            <div ref={viewMenuRef} className="relative shrink-0">
+              <Tooltip
+                content="Switch between interactive Diagram and searchable Groups grid"
+                position="bottom"
+                disabled={showViewMenu}
+                preserveWrapperWhenDisabled
               >
-                <Tooltip content="Browse all application groups as searchable summary cards" position="bottom">
+                <button
+                  ref={viewTriggerRef}
+                  type="button"
+                  onClick={() => {
+                    setShowLinesMenu(false)
+                    setShowViewMenu((v) => !v)
+                  }}
+                  aria-expanded={showViewMenu}
+                  aria-haspopup="menu"
+                  className={clsx(
+                    'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap',
+                    showViewMenu
+                      ? 'border-skyhook-500/60 bg-skyhook-600/10 text-accent-text'
+                      : 'border-theme-border bg-theme-surface text-theme-text-primary hover:bg-theme-hover',
+                  )}
+                >
+                  {displayMode === 'groups' ? (
+                    <LayoutGrid className="w-3.5 h-3.5 text-theme-text-secondary" />
+                  ) : (
+                    <Network className="w-3.5 h-3.5 text-theme-text-secondary" />
+                  )}
+                  <span>
+                    {displayMode === 'groups' ? `Groups (${derived.domains.length})` : 'Diagram'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+              </Tooltip>
+              {showViewMenu && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1.5 z-40 min-w-[200px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1 space-y-0.5"
+                >
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={displayMode === 'groups'}
-                    onClick={() => setDisplayModeOverride('groups')}
+                    role="menuitemradio"
+                    aria-checked={displayMode === 'diagram'}
+                    onClick={() => {
+                      setDisplayModeOverride('diagram')
+                      setShowViewMenu(false)
+                    }}
                     className={clsx(
-                      'flex items-center gap-1.5 px-2 @[1240px]/archbar:px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap',
-                      displayMode === 'groups'
-                        ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
-                        : 'text-theme-text-secondary hover:text-theme-text-primary',
-                    )}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Groups ({derived.domains.length})
-                  </button>
-                </Tooltip>
-                <Tooltip content="See all services, databases, entries, and connections together" position="bottom">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={displayMode === 'diagram'}
-                    onClick={() => setDisplayModeOverride('diagram')}
-                    className={clsx(
-                      'flex items-center gap-1.5 px-2 @[1240px]/archbar:px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap',
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
                       displayMode === 'diagram'
-                        ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
-                        : 'text-theme-text-secondary hover:text-theme-text-primary',
+                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                        : 'text-theme-text-primary hover:bg-theme-hover',
                     )}
                   >
-                    <Network className="w-3.5 h-3.5" />
-                    Diagram
+                    <span className="flex items-center gap-2">
+                      <Network className="w-3.5 h-3.5" />
+                      <span>Diagram</span>
+                    </span>
+                    {displayMode === 'diagram' && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
-                </Tooltip>
-              </div>
-            </>
-          )}
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={displayMode === 'groups'}
+                    onClick={() => {
+                      setDisplayModeOverride('groups')
+                      setShowViewMenu(false)
+                    }}
+                    className={clsx(
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
+                      displayMode === 'groups'
+                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                        : 'text-theme-text-primary hover:bg-theme-hover',
+                    )}
+                  >
+                    <span className="flex items-center gap-2">
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>Groups ({derived.domains.length})</span>
+                    </span>
+                    {displayMode === 'groups' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null}
 
-          {/* Zone 2b: Base map + two optional mutually-exclusive overlays (Diagram mode only; live traffic overlays automatically across all modes) */}
+          {/* Zone 3: Investigative lens text tabs (understated underline so Architecture|Resources stays the sole blue pill) */}
           {derived && displayMode === 'diagram' && (
             <>
               <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
               <div
-                className="hidden @[1040px]/archbar:flex items-center gap-0.5 p-0.5 rounded-lg bg-theme-well border border-theme-border shrink-0"
+                className="hidden @[960px]/archbar:flex items-center gap-1 shrink-0"
                 role="group"
                 aria-label="Architecture overlay lens"
               >
@@ -1399,10 +1310,10 @@ export function ArchitectureCanvas({
                         aria-pressed={selected}
                         onClick={() => setActiveLens(tab.value)}
                         className={clsx(
-                          'px-2 @[1240px]/archbar:px-2.5 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap',
+                          'px-2 py-1.5 text-xs border-b-2 transition-colors whitespace-nowrap -mb-[1px]',
                           selected
-                            ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm font-semibold'
-                            : 'text-theme-text-secondary hover:text-theme-text-primary',
+                            ? 'border-skyhook-500 text-theme-text-primary font-semibold'
+                            : 'border-transparent text-theme-text-secondary hover:text-theme-text-primary hover:border-theme-border-light',
                         )}
                       >
                         {tab.short}
@@ -1411,7 +1322,7 @@ export function ArchitectureCanvas({
                   )
                 })}
               </div>
-              <div className="@[1040px]/archbar:hidden shrink-0">
+              <div className="@[960px]/archbar:hidden shrink-0">
                 <SelectMenu
                   ariaLabel="Architecture overlay lens"
                   value={activeLens}
@@ -1427,7 +1338,7 @@ export function ArchitectureCanvas({
             </>
           )}
 
-          {/* Zone 3: Line Filters & Quiet Shared Lines (compresses into compact Lines popover before Lenses on medium screens) */}
+          {/* Zone 4: Lines filter & shared-service lines popover (consistent at all widths) */}
           {(() => {
             if (!derived || displayMode !== 'diagram') return null
             const presentKinds = (['observed', 'config', 'inferred'] as ArchEdgeKind[]).filter(
@@ -1448,164 +1359,198 @@ export function ArchitectureCanvas({
             const anyKindDisabled = presentKinds.some((k) => !enabledEdgeKinds[k])
             if (presentKinds.length < 2 && !anyKindDisabled && !showSharedControl) return null
 
-            const renderLineButtons = (vertical: boolean) => (
-              <>
-                {presentKinds.map((kind) => {
-                  const meta = edgeKindDisplay(kind)
-                  const count = derived.edgeCounts[kind]
-                  const active = enabledEdgeKinds[kind]
-                  return (
-                    <Tooltip
-                      key={kind}
-                      content={`${active ? 'Hide' : 'Show'} ${meta.label.toLowerCase()} — ${meta.tip}`}
-                      position={vertical ? 'right' : 'bottom'}
-                      wrapperClassName={vertical ? 'block w-full' : undefined}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          setEnabledEdgeKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))
-                        }
-                        className={clsx(
-                          'px-2 py-1 rounded-md text-[11px] transition-colors flex items-center gap-1.5 whitespace-nowrap',
-                          vertical && 'w-full justify-between px-2.5 py-1.5',
-                          active
-                            ? 'text-theme-text-primary hover:bg-theme-hover font-medium'
-                            : 'text-theme-text-disabled hover:text-theme-text-secondary hover:bg-theme-hover/50 line-through',
-                        )}
-                      >
-                        <span className="flex items-center gap-1.5">
-                          <span
-                            className={clsx(
-                              'w-3.5 border-t-2 shrink-0',
-                              kind === 'observed'
-                                ? 'border-skyhook-500'
-                                : kind === 'config'
-                                  ? 'border-skyhook-500/80'
-                                  : 'border-dashed border-theme-text-tertiary',
-                              !active && 'opacity-35',
-                            )}
-                          />
-                          <span>{meta.short}</span>
-                        </span>
-                        <span className="text-[10px] text-theme-text-tertiary">{count}</span>
-                      </button>
-                    </Tooltip>
-                  )
-                })}
-                {showSharedControl && (
-                  <Tooltip
-                    content={
-                      showSharedLines
-                        ? 'Hide quiet inbound lines to high fan-in shared services (hover/click still reveals them)'
-                        : `Show ${hiddenQuietEdgeCount} quiet inbound lines to shared services (hover/click already reveals them)`
-                    }
-                    position={vertical ? 'right' : 'bottom'}
-                    wrapperClassName={vertical ? 'block w-full' : undefined}
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={showSharedLines}
-                      onClick={() => setShowSharedLines((v) => !v)}
-                      className={clsx(
-                        'px-2 py-1 rounded-md text-[11px] transition-colors flex items-center gap-1.5 whitespace-nowrap',
-                        vertical && 'w-full justify-between px-2.5 py-1.5 border-t border-theme-border-subtle mt-1 pt-2 rounded-none',
-                        showSharedLines
-                          ? 'bg-skyhook-600/12 text-accent-text font-medium'
-                          : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
-                      )}
-                    >
-                      <span>Shared</span>
-                      <span className="text-[10px] text-theme-text-tertiary">
-                        {showSharedLines
-                          ? `${graphView.quietEdgeIds.size} shown`
-                          : `${hiddenQuietEdgeCount} quiet`}
-                      </span>
-                    </button>
-                  </Tooltip>
-                )}
-              </>
-            )
-
             return (
-              <>
-                <div className="h-4 w-px bg-theme-border shrink-0" aria-hidden="true" />
-                <div className="hidden @[1440px]/archbar:flex items-center gap-1 shrink-0">
-                  {renderLineButtons(false)}
-                </div>
-                <div ref={linesMenuRef} className="@[1440px]/archbar:hidden relative shrink-0">
-                  <Tooltip
-                    content={
-                      hiddenQuietEdgeCount > 0 && !showSharedLines
-                        ? `Filter line types — ${hiddenQuietEdgeCount} quiet shared-service ${hiddenQuietEdgeCount === 1 ? 'line' : 'lines'} hidden (hover/click reveals)`
-                        : 'Filter line types and shared-service lines'
-                    }
-                    position="bottom"
-                    disabled={showLinesMenu}
-                    preserveWrapperWhenDisabled
+              <div ref={linesMenuRef} className="relative shrink-0">
+                <Tooltip
+                  content={
+                    hiddenQuietEdgeCount > 0 && !showSharedLines
+                      ? `Filter line types (${hiddenQuietEdgeCount} shared-service ${hiddenQuietEdgeCount === 1 ? 'line' : 'lines'} quiet until hovered/selected)`
+                      : 'Filter line types and shared-service lines'
+                  }
+                  position="bottom"
+                  disabled={showLinesMenu}
+                  preserveWrapperWhenDisabled
+                >
+                  <button
+                    ref={linesTriggerRef}
+                    type="button"
+                    onClick={() => {
+                      setShowViewMenu(false)
+                      setShowLinesMenu((v) => !v)
+                    }}
+                    aria-expanded={showLinesMenu}
+                    aria-haspopup="true"
+                    className={clsx(
+                      'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors whitespace-nowrap',
+                      showLinesMenu || anyKindDisabled || showSharedLines
+                        ? 'border-skyhook-500/60 bg-skyhook-600/10 text-accent-text font-medium'
+                        : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
+                    )}
                   >
-                    <button
-                      ref={linesTriggerRef}
-                      type="button"
-                      onClick={() => setShowLinesMenu((v) => !v)}
-                      aria-expanded={showLinesMenu}
-                      aria-haspopup="true"
-                      className={clsx(
-                        'flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition-colors whitespace-nowrap',
-                        showLinesMenu || anyKindDisabled || showSharedLines
-                          ? 'border-skyhook-500/60 bg-skyhook-600/10 text-accent-text font-medium'
-                          : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
-                      )}
-                    >
-                      <span>Lines</span>
-                      {hiddenQuietEdgeCount > 0 && !showSharedLines && (
-                        <>
-                          <span className="hidden @[1180px]/archbar:inline text-theme-text-tertiary">
-                            · {hiddenQuietEdgeCount} quiet
-                          </span>
-                          <span className="@[1180px]/archbar:hidden text-[10px] text-theme-text-tertiary tabular-nums">
-                            ({hiddenQuietEdgeCount})
-                          </span>
-                        </>
-                      )}
-                      {(anyKindDisabled || showSharedLines) && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-skyhook-500 shrink-0" />
-                      )}
-                      <ChevronDown className="w-3 h-3 opacity-70" />
-                    </button>
-                  </Tooltip>
-                  {showLinesMenu && (
-                    <div className="absolute left-0 top-full mt-1.5 z-40 min-w-[180px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1.5 space-y-0.5">
-                      {renderLineButtons(true)}
-                    </div>
-                  )}
-                </div>
-              </>
+                    <span>Lines</span>
+                    {(anyKindDisabled || showSharedLines) && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-skyhook-500 shrink-0" />
+                    )}
+                    <ChevronDown className="w-3 h-3 opacity-70" />
+                  </button>
+                </Tooltip>
+                {showLinesMenu && (
+                  <div className="absolute left-0 top-full mt-1.5 z-40 min-w-[230px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1.5 space-y-0.5">
+                    {presentKinds.map((kind) => {
+                      const meta = edgeKindDisplay(kind)
+                      const count = derived.edgeCounts[kind]
+                      const active = enabledEdgeKinds[kind]
+                      return (
+                        <Tooltip
+                          key={kind}
+                          content={`${active ? 'Hide' : 'Show'} ${meta.label.toLowerCase()} — ${meta.tip}`}
+                          position="right"
+                          wrapperClassName="block w-full"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              setEnabledEdgeKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))
+                            }
+                            className={clsx(
+                              'w-full px-2.5 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 whitespace-nowrap',
+                              active
+                                ? 'text-theme-text-primary hover:bg-theme-hover font-medium'
+                                : 'text-theme-text-disabled hover:text-theme-text-secondary hover:bg-theme-hover/50 line-through',
+                            )}
+                          >
+                            <span className="flex items-center gap-2">
+                              <span
+                                className={clsx(
+                                  'w-3.5 border-t-2 shrink-0',
+                                  kind === 'observed'
+                                    ? 'border-skyhook-500'
+                                    : kind === 'config'
+                                      ? 'border-skyhook-500/80'
+                                      : 'border-dashed border-theme-text-tertiary',
+                                  !active && 'opacity-35',
+                                )}
+                              />
+                              <span>{meta.short}</span>
+                            </span>
+                            <span className="text-[11px] text-theme-text-tertiary tabular-nums">{count}</span>
+                          </button>
+                        </Tooltip>
+                      )
+                    })}
+                    {showSharedControl && (
+                      <div className="border-t border-theme-border-subtle mt-1.5 pt-2 px-2 pb-1 space-y-1.5">
+                        <div className="text-[11px] font-medium text-theme-text-primary">
+                          Shared-service lines
+                        </div>
+                        <p className="text-[11px] leading-snug text-theme-text-tertiary">
+                          {showSharedLines
+                            ? `Showing all ${graphView.quietEdgeIds.size} high fan-in lines into shared services.`
+                            : `${hiddenQuietEdgeCount} ${hiddenQuietEdgeCount === 1 ? 'line is' : 'lines are'} quiet to reduce clutter. Hover or select a card to reveal.`}
+                        </p>
+                        <button
+                          type="button"
+                          aria-pressed={showSharedLines}
+                          onClick={() => setShowSharedLines((v) => !v)}
+                          className={clsx(
+                            'w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors text-center',
+                            showSharedLines
+                              ? 'border-skyhook-500/50 bg-skyhook-600/12 text-accent-text hover:bg-skyhook-600/20'
+                              : 'border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover',
+                          )}
+                        >
+                          {showSharedLines ? 'Hide shared-service lines' : 'Always show shared-service lines'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )
           })()}
         </div>
 
-        <div className="flex items-center gap-2">
-          {derived && searchVisibleNodes.length > 0 && (
-            <TopologySearch
-              nodes={searchVisibleNodes}
-              allNodes={searchAllNodes}
-              viewModeLabel="Architecture"
-              onNodeSelect={handleSearchSelect}
-              overlayContainer={paneContainer}
-            />
-          )}
-          <Tooltip content="Refresh architecture diagram" position="bottom">
-            <button
-              type="button"
-              onClick={handleManualRefresh}
-              disabled={isFetching}
-              className="p-1.5 rounded-lg border border-theme-border bg-theme-surface text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={clsx('w-3.5 h-3.5', isFetching && 'animate-spin')} />
-            </button>
-          </Tooltip>
+        {/* Right cluster: Evidence source + compact Freshness/Refresh + Primary Topology mode switch */}
+        <div className="flex items-center gap-2 shrink-0">
+          {graph && (() => {
+            const cov = graph.coverage
+            const hasPartial = Boolean(cov?.partialReasons && cov.partialReasons.length > 0)
+            const tStatus = cov?.trafficStatus
+            const notConn = tStatus === 'not_connected'
+            const trafficErr = tStatus === 'error'
+            // Backend emits trafficStatus: 'none' with trafficSource set when a collector
+            // is connected and returns 0 flows in the current scope/window (collectors.go).
+            const trafficConnectedQuiet =
+              !graph.trafficActive &&
+              (tStatus === 'active' || (tStatus === 'none' && Boolean(graph.trafficSource)))
+            const truncated = tStatus === 'truncated'
+            const canConnectTraffic =
+              !graph.trafficActive && !trafficConnectedQuiet && !trafficErr && Boolean(onNavigateToTraffic)
+            const label = graph.trafficActive
+              ? truncated
+                ? `Live (${graph.trafficSource}, sampled)`
+                : `Live (${graph.trafficSource})`
+              : trafficErr
+                ? 'Traffic error'
+                : trafficConnectedQuiet
+                  ? `Live (${graph.trafficSource}, quiet)`
+                  : hasPartial
+                    ? 'Partial'
+                    : 'Config only'
+            const tipText = hasPartial
+              ? `${cov!.partialReasons!.join(' · ')}`
+              : graph.trafficActive
+                ? truncated
+                  ? `Showing sampled live traffic from ${graph.trafficSource} (partial window) combined with routes and inferred links.`
+                  : `Showing live network traffic from ${graph.trafficSource} overlaid automatically on routes and inferred links.`
+                : trafficErr
+                  ? 'Live traffic query failed — showing routes and inferred links until traffic recovers.'
+                  : trafficConnectedQuiet
+                    ? `${graph.trafficSource ?? 'Live traffic'} is connected, with 0 observed flows in this scope/window. Showing routes and inferred links.`
+                    : notConn
+                      ? graph.trafficSource
+                        ? canConnectTraffic
+                          ? `${graph.trafficSource} is detected but not connected — click to open Live Traffic and overlay RPS, error rate, and latency.`
+                          : `${graph.trafficSource} is detected but not connected — open Live Traffic to overlay RPS, error rate, and latency.`
+                        : canConnectTraffic
+                          ? 'No live traffic source connected — click to open Live Traffic and overlay RPS, error rate, and latency.'
+                          : 'No live traffic source connected — showing routes and inferred app config.'
+                      : canConnectTraffic
+                        ? 'Mapped from Ingress/Gateway routes, Services, and inferred app config. Click to connect Hubble, Istio, Beyla, or Caretta and overlay live traffic automatically.'
+                        : 'Mapped from Ingress/Gateway routes, Services, and inferred app config. Connect Hubble, Istio, Beyla, or Caretta to overlay live traffic automatically.'
+            const statusDotClass =
+              hasPartial || trafficErr
+                ? 'bg-amber-500'
+                : graph.trafficActive || trafficConnectedQuiet
+                  ? 'bg-emerald-500'
+                  : null
+            return (
+              <Tooltip content={tipText} position="bottom" delay={120}>
+                {canConnectTraffic ? (
+                  <button
+                    type="button"
+                    onClick={onNavigateToTraffic}
+                    aria-label={`${label} — connect Live Traffic`}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-theme-text-secondary hover:text-accent-text hover:bg-theme-hover whitespace-nowrap transition-colors"
+                  >
+                    {statusDotClass && <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass)} />}
+                    <span>{label}</span>
+                  </button>
+                ) : (
+                  <span
+                    tabIndex={0}
+                    aria-label={label}
+                    className="inline-flex items-center gap-1.5 px-1.5 py-1 text-xs text-theme-text-secondary whitespace-nowrap cursor-help"
+                  >
+                    {statusDotClass && <span className={clsx('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass)} />}
+                    <span>{label}</span>
+                  </span>
+                )}
+              </Tooltip>
+            )
+          })()}
+
           <TopologyControls
             viewMode={topologyMode}
             onViewModeChange={onTopologyModeChange}
@@ -1617,8 +1562,13 @@ export function ArchitectureCanvas({
             leadingSlot={
               <FreshnessControl
                 mode="auto"
+                compact
+                dataUpdatedAt={wantsSignals ? (signalsUpdatedAt || baseUpdatedAt) : baseUpdatedAt}
+                isFetching={isFetching}
+                onRefresh={handleManualRefresh}
                 paused={topologyPaused}
                 connectionState={connectionState}
+                refreshFailed={Boolean(error && graph && !isRadarFeatureUnsupported(error, 'architecture'))}
               />
             }
           />
@@ -1627,31 +1577,22 @@ export function ArchitectureCanvas({
 
       {/* Active Lens Summary Strip (only shown when a non-default lens is active) */}
       {derived && displayMode === 'diagram' && lensOverlay && (
-        <div className="z-10 flex items-center justify-between gap-3 px-4 py-1.5 border-b border-theme-border bg-theme-well/80 text-xs flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap min-w-0">
-            <Badge tone="accent1" size="sm">
-              {activeLens === 'health' ? 'Health & Changes' : 'Entry & Policy'}
-            </Badge>
-            <span className="text-[11px] font-medium text-theme-text-primary">
-              {lensOverlay.summaryParts.join(' · ')}
+        <div className="z-10 flex items-center gap-2 px-4 py-1.5 border-b border-theme-border bg-theme-well/80 text-xs flex-wrap">
+          <Badge tone="accent1" size="sm">
+            {activeLens === 'health' ? 'Health & Changes' : 'Entry & Policy'}
+          </Badge>
+          <span className="text-[11px] font-medium text-theme-text-primary">
+            {lensOverlay.summaryParts.join(' · ')}
+          </span>
+          {lensOverlay.caveat && (
+            <span className={clsx('inline-flex items-center gap-1 text-[11px]', toneTextClass('degraded'))}>
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              {lensOverlay.caveat}
             </span>
-            {lensOverlay.caveat && (
-              <span className={clsx('inline-flex items-center gap-1 text-[11px]', toneTextClass('degraded'))}>
-                <AlertTriangle className="w-3 h-3 shrink-0" />
-                {lensOverlay.caveat}
-              </span>
-            )}
-            {wantsSignals && signalsFetching && graph?.coverage?.signalsIncluded && (
-              <span className="text-[10px] text-theme-text-tertiary">Refreshing signals…</span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveLens('structure')}
-            className="text-[11px] text-theme-text-secondary hover:text-theme-text-primary underline underline-offset-2 shrink-0"
-          >
-            Back to Structure
-          </button>
+          )}
+          {wantsSignals && signalsFetching && graph?.coverage?.signalsIncluded && (
+            <span className="text-[10px] text-theme-text-tertiary">Refreshing signals…</span>
+          )}
         </div>
       )}
 
@@ -1733,22 +1674,6 @@ export function ArchitectureCanvas({
             </strong>
             {' '}— no application workloads in this scope.
           </span>
-        </div>
-      )}
-
-      {/* Stale-data notice when a background refresh fails (keeps the last good graph visible!) */}
-      {error && graph && !isRadarFeatureUnsupported(error, 'architecture') && (
-        <div className="z-10 flex items-center justify-between gap-2 px-4 py-1.5 border-b border-amber-500/30 bg-amber-500/10 text-xs">
-          <span className="text-theme-text-primary">
-            Refresh failed ({error instanceof Error ? error.message : 'unknown error'}) — showing last loaded architecture.
-          </span>
-          <button
-            type="button"
-            onClick={handleManualRefresh}
-            className="text-[11px] font-medium text-accent-text hover:underline shrink-0"
-          >
-            Retry
-          </button>
         </div>
       )}
 
@@ -2014,6 +1939,9 @@ export function ArchitectureCanvas({
             focusedDomainName={focusedDomain?.name ?? null}
             hideStandalone={hideStandalone}
             standaloneCount={derived.standaloneCount}
+            nodeCount={derived.visibleNodes.length}
+            edgeCount={derived.visibleEdges.length}
+            collapsedCount={graph?.stats.collapsedCount}
             platformNodes={derived.platformNodes}
             visiblePlatformIds={derived.visiblePlatformIds}
             revealedPlatformIds={derived.revealedPlatformIds}
