@@ -82,7 +82,8 @@ type ServingTarget struct {
 // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}.
 //
 // Queries match the workload's current Pods by namespace and Pod name
-// (capped at 500 Pods). Pods is nil when Pod membership was not checked
+// (capped at servingMaxScopePods = 100 Pods and further bounded by
+// prom.MaxWorkloadQueryBytes). Pods is nil when Pod membership was not checked
 // (for example on 403 access_denied or prometheus_unavailable) and 0 when
 // the workload currently controls zero Pods.
 type ServingMetricsResponse struct {
