@@ -294,10 +294,43 @@ func TestNodeDrainDoesNotBindTerminatingPods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !strings.Contains(prev.Summary, "evict 3 pods, wait for 1 pod already terminating") {
+			t.Fatalf("summary = %q, want separate evicted and already-terminating counts", prev.Summary)
+		}
 		_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-old")
 		resp, status, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
 		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) != 3 {
 			t.Fatalf("execute = %d %+v %v evicted=%v, want applied", status, resp, actErr, *evicted)
+		}
+	})
+
+	t.Run("cordoned node with only an already-terminating pod is not a noop", func(t *testing.T) {
+		client := fake.NewSimpleClientset(
+			&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker-1", UID: "node-uid-1", ResourceVersion: "41"},
+				Spec:       corev1.NodeSpec{Unschedulable: true},
+			},
+			terminatingDrainTestPod("shop", "web-old"),
+		)
+		prev, err := previewDrain(t, client, `{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prev.Summary, "evict 0 pods, wait for 1 pod already terminating") {
+			t.Fatalf("summary = %q, want 0 evicted and 1 already terminating", prev.Summary)
+		}
+		// Simulate the pod departing during the wait.
+		listCount := 0
+		client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			listCount++
+			if listCount >= 3 {
+				_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "shop", "web-old")
+			}
+			return false, nil, nil
+		})
+		resp, status, actErr := executeDrain(t, client, `{}`, &prev.FromPreview)
+		if actErr != nil || status != 200 || resp.Outcome != pkgactions.OutcomeApplied {
+			t.Fatalf("execute = %d %+v %v, want applied (not noop)", status, resp, actErr)
 		}
 	})
 
@@ -331,9 +364,13 @@ func TestNodeDrainRefusesRemovingAndNVSentinelQuarantinedNodes(t *testing.T) {
 	now := metav1.Now()
 	t.Run("removing nodes refused on preview and execute", func(t *testing.T) {
 		cases := map[string]func(*corev1.Node){
-			"deleted":            func(n *corev1.Node) { n.DeletionTimestamp = &now; n.Finalizers = []string{"x"} },
-			"karpenter":          func(n *corev1.Node) { n.Spec.Taints = []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}} },
-			"cluster autoscaler": func(n *corev1.Node) { n.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler", Value: "1700000000", Effect: corev1.TaintEffectNoSchedule}} },
+			"deleted": func(n *corev1.Node) { n.DeletionTimestamp = &now; n.Finalizers = []string{"x"} },
+			"karpenter": func(n *corev1.Node) {
+				n.Spec.Taints = []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}}
+			},
+			"cluster autoscaler": func(n *corev1.Node) {
+				n.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler", Value: "1700000000", Effect: corev1.TaintEffectNoSchedule}}
+			},
 		}
 		for name, mutate := range cases {
 			t.Run(name, func(t *testing.T) {
@@ -408,6 +445,46 @@ func TestNodeDrainRefusesRemovingAndNVSentinelQuarantinedNodes(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("dispatch re-checks removal and nvsentinel on cordoned node before evicting", func(t *testing.T) {
+		cases := map[string]func(*corev1.Node){
+			"removal taint raced between prepare and patch": func(n *corev1.Node) {
+				n.Spec.Taints = append(n.Spec.Taints, corev1.Taint{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule})
+			},
+			"nvsentinel quarantine raced between prepare and patch": func(n *corev1.Node) {
+				if n.Annotations == nil {
+					n.Annotations = map[string]string{}
+				}
+				n.Annotations["quarantineHealthEvent"] = `{"checkName":"GpuMemWatch"}`
+			},
+		}
+		for name, mutate := range cases {
+			t.Run(name, func(t *testing.T) {
+				client, evicted := newDrainTestClient(t)
+				prev, err := previewDrain(t, client, `{"force":true}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+					obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("nodes"), "", "worker-1")
+					if err != nil {
+						return true, nil, err
+					}
+					node := obj.(*corev1.Node).DeepCopy()
+					node.Spec.Unschedulable = true
+					mutate(node)
+					return true, node, nil
+				})
+				_, _, actErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+				if actErr == nil || actErr.Code != pkgactions.ErrCodeDispatchUnknown || actErr.Dispatch != pkgactions.DispatchUnknown {
+					t.Fatalf("execute = %+v, want dispatch_unknown", actErr)
+				}
+				if len(*evicted) != 0 {
+					t.Fatalf("evicted = %v, want nothing evicted", *evicted)
+				}
+			})
+		}
+	})
 }
 
 func TestNodeCordonUncordonRemovalAndQuarantineGuards(t *testing.T) {
@@ -458,6 +535,21 @@ func TestNodeCordonUncordonRemovalAndQuarantineGuards(t *testing.T) {
 		Target: pkgactions.TargetRef{Name: "worker-1"},
 	}); err != nil {
 		t.Fatalf("uncordon preview on quarantined node = %+v, want allowed", err)
+	}
+
+	// Malformed Node fails closed rather than silently bypassing the removal check.
+	malformed := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Node",
+		"metadata":   map[string]any{"name": "worker-1", "uid": "node-uid-1", "resourceVersion": "41"},
+		"spec":       map[string]any{"unschedulable": false, "taints": "not-a-list"},
+	}}
+	cordonDef, _ := eng.Lookup(pkgactions.ActionNodeCordon)
+	dynMalformed := dynamicfake.NewSimpleDynamicClient(scheme, malformed)
+	if _, err := eng.Preview(context.Background(), cordonDef, ActionCall{Client: dynMalformed}, pkgactions.PreviewRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"},
+	}); err == nil || err.Code != pkgactions.ErrCodeActionNotApplicable {
+		t.Fatalf("malformed node preview = %+v, want action_not_applicable", err)
 	}
 }
 
@@ -642,6 +734,7 @@ func TestNodeDrainEvictionNamespaces(t *testing.T) {
 		*drainTestPod("shop", "bare", "", nil),
 		*drainTestPod("data", "db-0", "StatefulSet", nil),
 		*drainTestPod("kube-system", "agent-x", "DaemonSet", nil),
+		*terminatingDrainTestPod("leaving", "web-old"),
 		*succeeded,
 	}
 	if got := NodeDrainEvictionNamespaces(pods); !reflect.DeepEqual(got, []string{"data", "shop"}) {

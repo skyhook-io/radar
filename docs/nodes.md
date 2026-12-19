@@ -30,9 +30,9 @@ Radar reads a closed list of node conditions written by GPU and node health moni
 
 NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
 
-Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel holds an active quarantine on the node, by cordon, taint or both, since its node-drainer owns the evacuation; a dry-run quarantine evacuates nothing, so the pointer stays); see [Issue pointers](resource-actions.md#issue-pointers).
+Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel's node-drainer owns evacuation: an active quarantine whose `dgxc.nvidia.com/nvsentinel-state` label is not `drain-failed` or `drain-stopped`; a dry-run quarantine or terminal `drain-failed`/`drain-stopped` state keeps the pointer); see [Issue pointers](resource-actions.md#issue-pointers).
 
-The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above but not the suggestion rules: Drain is disabled while NVSentinel holds an active quarantine and every entry is disabled on a node being removed, but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
+The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above enforced both in the UI and server-side by the reviewed actions: Drain is disabled and refused while NVSentinel owns evacuation (`drain-failed` and `drain-stopped` allow manual drain), and every entry is disabled and refused on a node being removed, but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
 
 Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
@@ -86,9 +86,12 @@ It is not an eviction history or progress measure. DaemonSet/static/completed po
 
 ## Drain completion
 
-Drain waits by default until the Pods whose evictions were accepted are deleted.
-An accepted eviction alone is not completion. DaemonSet, static and completed
-Pods excluded by the operation do not prevent completion.
+Drain waits by default until the Pods whose evictions were accepted—and any
+eligible Pods already terminating when the drain ran—are deleted. Already-
+terminating Pods are waited on without sending redundant eviction calls (unless
+a legacy caller explicitly supplies a shorter `gracePeriodSeconds`). An accepted
+eviction alone is not completion. DaemonSet, static and completed Pods excluded
+by the operation do not prevent completion.
 
 A deadline can leave Pods pending deletion. If Radar cannot verify deletion,
 it reports unconfirmed Pods and a verification error instead of claiming the

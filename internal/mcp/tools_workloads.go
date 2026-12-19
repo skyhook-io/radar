@@ -937,7 +937,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			return nil, nil, fmt.Errorf("drain failed: %w", err)
 		}
 		status, msg := describeNodeDrain(input.Name, result)
-		return toJSONResult(map[string]any{
+		resp := map[string]any{
 			"status":            status,
 			"message":           msg,
 			"evictedPods":       result.EvictedPods,
@@ -948,7 +948,11 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"unconfirmedPods":   result.UnconfirmedPods,
 			"verificationError": result.VerificationError,
 			"errors":            result.Errors,
-		})
+		}
+		if len(result.TerminatingPods) > 0 {
+			resp["terminatingPods"] = result.TerminatingPods
+		}
+		return toJSONResult(resp)
 
 	default:
 		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
@@ -984,7 +988,11 @@ func describeNodeDrain(name string, result *k8s.DrainResult) (status, message st
 		details = append(details, fmt.Sprintf("Failed evictions: %d (see errors)", len(result.Errors)))
 	}
 	if len(result.PendingPods) > 0 {
-		details = append(details, fmt.Sprintf("Evicted pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		if len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0 {
+			details = append(details, fmt.Sprintf("Terminating pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		} else {
+			details = append(details, fmt.Sprintf("Evicted pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		}
 	}
 	if blocking > 0 {
 		details = append(details, fmt.Sprintf("Skipped pods requiring attention: %d (see skippedPods for reasons)", blocking))
@@ -1005,11 +1013,35 @@ func describeNodeDrain(name string, result *k8s.DrainResult) (status, message st
 	case k8score.DrainUnconfirmed:
 		status, message = "partial", "Could not confirm drain completion on node "+name
 	case k8score.DrainStarted:
-		message = fmt.Sprintf("Evictions started on node %s: %d accepted; pod deletion has not been confirmed", name, len(result.EvictedPods))
+		switch {
+		case len(result.EvictedPods) > 0 && len(result.TerminatingPods) > 0:
+			message = fmt.Sprintf("Evictions started on node %s: %d accepted and %d already terminating; pod deletion has not been confirmed", name, len(result.EvictedPods), len(result.TerminatingPods))
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.TerminatingPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain started on node %s: %d already-terminating %s still leaving; pod deletion has not been confirmed", name, len(result.TerminatingPods), podLabel)
+		default:
+			message = fmt.Sprintf("Evictions started on node %s: %d accepted; pod deletion has not been confirmed", name, len(result.EvictedPods))
+		}
 	default:
-		if len(result.EvictedPods) == 0 {
+		switch {
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) == 0:
 			message = "Drain complete on node " + name + ": nothing to evict"
-		} else {
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.TerminatingPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain complete on node %s: %d already-terminating %s confirmed gone", name, len(result.TerminatingPods), podLabel)
+		case len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.EvictedPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain complete on node %s: %d %s evicted and %d already-terminating confirmed gone", name, len(result.EvictedPods), podLabel, len(result.TerminatingPods))
+		default:
 			podLabel := "pods"
 			if len(result.EvictedPods) == 1 {
 				podLabel = "pod"

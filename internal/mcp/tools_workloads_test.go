@@ -182,6 +182,26 @@ func TestDescribeNodeDrain(t *testing.T) {
 			wantStatus:  "ok",
 			wantContain: []string{"1 accepted; pod deletion has not been confirmed"},
 		},
+		{
+			name:        "not waiting with already-terminating pods only is started",
+			result:      k8s.DrainResult{TerminatingPods: []string{"shop/web-old"}},
+			wantStatus:  "ok",
+			wantContain: []string{"Drain started on node worker-1: 1 already-terminating pod still leaving; pod deletion has not been confirmed"},
+			wantAbsent:  []string{"Drain complete", "nothing to evict"},
+		},
+		{
+			name:        "waited for already-terminating pods only is complete",
+			result:      k8s.DrainResult{TerminatingPods: []string{"shop/web-old"}, WaitedForDeletion: true},
+			wantStatus:  "ok",
+			wantContain: []string{"Drain complete on node worker-1: 1 already-terminating pod confirmed gone"},
+			wantAbsent:  []string{"nothing to evict"},
+		},
+		{
+			name:        "pending already-terminating pods are partial",
+			result:      k8s.DrainResult{TerminatingPods: []string{"shop/web-old"}, PendingPods: []string{"shop/web-old"}, WaitedForDeletion: true},
+			wantStatus:  "partial",
+			wantContain: []string{"Terminating pods still on the node: 1"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

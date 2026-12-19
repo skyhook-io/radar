@@ -31,7 +31,7 @@ type scalarActionSpec struct {
 	boolTarget  bool
 	// omittedBool is what an absent boolean field means; Kueue defaults spec.active to true.
 	omittedBool bool
-	checkTarget func(live *unstructured.Unstructured, targetDesc string) error
+	checkTarget func(live *unstructured.Unstructured, targetDesc string, now time.Time) error
 }
 
 type preparedScalarState struct {
@@ -58,9 +58,9 @@ func registerScalarActions(e *Engine) error {
 	}
 
 	for _, fk := range gitops.FluxKinds() {
-		var check func(live *unstructured.Unstructured, targetDesc string) error
+		var check func(live *unstructured.Unstructured, targetDesc string, now time.Time) error
 		if fk.GVR.Group == "source.toolkit.fluxcd.io" && fk.Kind == "HelmRepository" {
-			check = func(live *unstructured.Unstructured, targetDesc string) error {
+			check = func(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
 				return rejectOCIHelmRepository(live, targetDesc, "spec.suspend is ignored by Flux")
 			}
 		}
@@ -96,7 +96,7 @@ func registerScalarActions(e *Engine) error {
 
 var kueueWorkloadActivePath = []string{"spec", "active"}
 
-func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string) error {
+func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
 	conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
 	for _, c := range conditions {
 		if m, ok := c.(map[string]any); ok && m["type"] == "Finished" && m["status"] == "True" {
@@ -106,12 +106,12 @@ func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc str
 	return nil
 }
 
-func rejectRemovingNode(live *unstructured.Unstructured, targetDesc string) error {
+func rejectRemovingNode(live *unstructured.Unstructured, targetDesc string, now time.Time) error {
 	var node corev1.Node
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &node); err != nil {
-		return nil
+		return ErrActionNotApplicable(targetDesc+" could not be read as a Node", err)
 	}
-	if health.NodeLifecycle(&node, time.Now()).Removing {
+	if health.NodeLifecycle(&node, now).Removing {
 		return ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
 	}
 	return nil
@@ -172,7 +172,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
 		if sp.checkTarget != nil {
-			if err := sp.checkTarget(live, targetDesc); err != nil {
+			now := call.Now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if err := sp.checkTarget(live, targetDesc, now); err != nil {
 				return nil, err
 			}
 		}
