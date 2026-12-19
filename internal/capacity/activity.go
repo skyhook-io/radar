@@ -23,8 +23,9 @@ type ActivityRecord struct {
 	Episode capacityapi.ActivityEpisode
 	MaxSeq  int64
 
-	terminalAt         *time.Time
-	terminalReasonCode string
+	terminalAt               *time.Time
+	terminalReasonCode       string
+	startedFromRepeatedEvent bool
 }
 
 type activityClassification struct {
@@ -110,24 +111,33 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		activityType := classification.activityType
 		state := classification.state
 		uid := event.UID
+		resourceKey := activityResourceKey(event)
 		if uid == "" {
-			uid = uidByResource[activityResourceKey(event)]
+			uid = uidByResource[resourceKey]
 		}
-		correlationKey := activityCorrelationKey(event, uid, activityType, state)
+		ambiguous := uid == "" && ambiguousUID[resourceKey]
+		correlationKey := activityCorrelationKey(event, uid, classification, ambiguous)
 		record := records[correlationKey]
 		startedAt := activityEventStart(event, activityType, state)
+		repeated := isRepeatedK8sEvent(event)
 		if record == nil {
 			episode := capacityapi.NewActivityEpisode()
 			episode.ID = stableActivityID(correlationKey)
 			episode.Type = activityType
 			episode.State = state
 			episode.StartedAt = startedAt
-			record = &ActivityRecord{Episode: episode}
+			record = &ActivityRecord{
+				Episode:                  episode,
+				startedFromRepeatedEvent: repeated,
+			}
 			records[correlationKey] = record
 		}
 		attachActivitySubjects(&record.Episode, event, uid)
 		if startedAt.Before(record.Episode.StartedAt) {
 			record.Episode.StartedAt = startedAt
+			record.startedFromRepeatedEvent = repeated
+		} else if startedAt.Equal(record.Episode.StartedAt) && !repeated {
+			record.startedFromRepeatedEvent = false
 		}
 		if state == capacityapi.ActivityCompleted || state == capacityapi.ActivityFailed {
 			// Failed→completed stays allowed — recovery IS the provisioning
@@ -144,6 +154,19 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 				record.terminalAt = &terminalAt
 				record.terminalReasonCode = classification.reasonCode
 			}
+		} else if activityType == capacityapi.ActivityTermination &&
+			state == capacityapi.ActivityOpen &&
+			classification.relationship == capacityapi.EvidenceDirect &&
+			record.Episode.State == capacityapi.ActivityFailed {
+			// A later direct open termination signal (e.g. AwaitingVolumeDetachment
+			// or TerminationGracePeriodExpiring after FailedTermination) means the
+			// subject is still actively terminating; reopen from failed while
+			// preserving the earlier failure in Evidence. Completed terminations
+			// are never reopened.
+			record.Episode.State = state
+			record.Episode.Type = activityType
+			record.terminalAt = nil
+			record.terminalReasonCode = ""
 		} else if activityStateRank(state) > activityStateRank(record.Episode.State) {
 			record.Episode.State = state
 			record.Episode.Type = activityType
@@ -223,11 +246,16 @@ func BuildActivityRecords(events []timeline.TimelineEvent) []ActivityRecord {
 		if record.terminalAt != nil {
 			endedAt := *record.terminalAt
 			record.Episode.EndedAt = &endedAt
-			duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
-			if duration < 0 {
-				duration = 0
+			// Repeated Kubernetes Events carry LastTimestamp rather than FirstTimestamp,
+			// so a termination episode whose earliest evidence is a repeated Event cannot
+			// report an accurate total drain/termination duration.
+			if !(record.Episode.Type == capacityapi.ActivityTermination && record.startedFromRepeatedEvent) {
+				duration := endedAt.Sub(record.Episode.StartedAt).Seconds()
+				if duration < 0 {
+					duration = 0
+				}
+				record.Episode.DurationSeconds = &duration
 			}
-			record.Episode.DurationSeconds = &duration
 		}
 		if record.terminalReasonCode != "" {
 			record.Episode.PrimaryReasonCode = record.terminalReasonCode
@@ -489,7 +517,10 @@ var karpenterEventClassifications = func() map[string]activityClassification {
 		"InstanceTerminating":         directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_terminating"),
 		"InstanceUnhealthy":           directActivity(capacityapi.ActivityInterruption, capacityapi.ActivityObserved, "instance_unhealthy"),
 
-		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "draining_failed"),
+		// Karpenter emits FailedDraining continuously on a Node while pods are
+		// still draining — it reflects active drain progress rather than a
+		// terminal failure.
+		"FailedDraining":                 directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "draining_failed"),
 		"FailedTermination":              directActivity(capacityapi.ActivityTermination, capacityapi.ActivityFailed, "termination_failed"),
 		"TerminationGracePeriodExpiring": directActivity(capacityapi.ActivityTermination, capacityapi.ActivityOpen, "grace_period_expiring"),
 		// An open termination wait — the node cannot finish terminating until its
@@ -621,11 +652,24 @@ func activityResourceIdentity(event timeline.TimelineEvent, uid string) capacity
 	}
 }
 
-func activityCorrelationKey(event timeline.TimelineEvent, uid string, activityType capacityapi.ActivityType, state capacityapi.ActivityState) string {
+func isRepeatedK8sEvent(event timeline.TimelineEvent) bool {
+	return event.Source == timeline.SourceK8sEvent && event.Count > 1
+}
+
+func activityCorrelationKey(event timeline.TimelineEvent, uid string, classification activityClassification, ambiguous bool) string {
+	activityType := classification.activityType
+	state := classification.state
 	if !activityAttemptScoped(activityType, state) {
 		return provisionCorrelationKey(event, uid)
 	}
-	if activityType == capacityapi.ActivityTermination && event.Kind != karpenter.NodePoolKind {
+	// Only fold direct termination lifecycle evidence with an unambiguous subject
+	// identity; inferred substring matches and UID-less events on reused names
+	// stay attempt-scoped so they cannot pollute a real deletion's start time or
+	// merge across incarnations.
+	if activityType == capacityapi.ActivityTermination &&
+		event.Kind != karpenter.NodePoolKind &&
+		classification.relationship == capacityapi.EvidenceDirect &&
+		!ambiguous {
 		return terminationCorrelationKey(event, uid)
 	}
 	identity := uid
