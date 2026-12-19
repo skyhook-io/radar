@@ -539,11 +539,16 @@ func cloneShallowMap(m map[string]any) map[string]any {
 	return out
 }
 
-// normalizeSpecValue drops nil, empty maps, and empty slices recursively and
+// normalizeSpecValue drops nil, false, "", empty maps, and empty slices recursively and
 // normalizes whole-number floats and integer widths to int64 so API-server
 // unstructured maps and JSON-decoded fixtures compare identically.
 func normalizeSpecValue(v any) (any, bool) {
 	if v == nil {
+		return nil, false
+	}
+	// Sveltos copies the spec through Go structs with omitempty, so false or ""
+	// set explicitly on the profile is absent from the copy.
+	if v == false || v == "" {
 		return nil, false
 	}
 	switch x := v.(type) {

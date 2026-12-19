@@ -111,7 +111,7 @@ export function SveltosProfileDetail({
           permissionCheckUnavailable,
         }
       : undefined,
-    loadRawYaml: enabled => {
+    useRawYaml: enabled => {
       const rawResource = useResource<Record<string, unknown>>(kind, namespace, name, SVELTOS_CONFIG_GROUP, { enabled })
       return {
         data: rawResource.data,

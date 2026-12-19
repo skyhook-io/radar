@@ -250,7 +250,7 @@ export function SveltosClusterDetailView({
   const targetPanelBase = useId()
 
   const appliedState = host.useClusterApplied(tab === 'Applied' && Boolean(detail))
-  const rawYaml = host.loadRawYaml(tab === 'YAML' && Boolean(detail))
+  const rawYaml = host.useRawYaml(tab === 'YAML' && Boolean(detail))
 
   const unread = useMemo(() => {
     if (!detail) return []

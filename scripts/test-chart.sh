@@ -766,8 +766,8 @@ check_advice "constrained impersonation turned on through the variable" "" RADAR
 # The variable leaves Radar offering owners Argo CD writes only, so the roles
 # for the other integrations serve nothing.
 check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
-  "" "" '^ClusterRole/radar-owner-access-(cnpg|velero) '
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|sveltos|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"
@@ -1144,7 +1144,9 @@ while IFS= read -r group; do
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
     UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | sort -u)
-    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$UNION") | tr -d '\t' | tr '\n' ',')
+    # A credential kind Radar's role doesn't read may still be listed: it keeps
+    # its protection when an operator grants the read separately.
+    DIFF=$({ comm -23 <(echo "$ROLE_KINDS") <(echo "$UNION"); comm -13 <(echo "$ROLE_KINDS") <(echo "$EDIT_KINDS"); } | tr '\n' ',')
     [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
   fi
 done <<< "$CREDENTIAL_GROUPS"

@@ -1,7 +1,7 @@
 import type { SveltosDetailRouteTarget } from '@skyhook-io/k8s-ui'
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -240,7 +240,8 @@ describe('resolveGitOpsDetailRoute host navigation seam', () => {
 
     let navApi: ReturnType<typeof useGitOpsDetailNav> | undefined
     function Harness() {
-      navApi = useGitOpsDetailNav()
+      const nav = useGitOpsDetailNav()
+      useEffect(() => { navApi = nav })
       return <LocationProbe />
     }
 

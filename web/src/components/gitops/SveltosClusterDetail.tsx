@@ -46,7 +46,7 @@ export function SveltosClusterDetail({
     onOpenResource,
     resolveDetailLink: detailLink,
     onNavigateDetail: navigateToDetail,
-    loadRawYaml: enabled => {
+    useRawYaml: enabled => {
       const rawResource = useResource<Record<string, unknown>>(
         capi ? 'clusters' : 'sveltosclusters',
         namespace,

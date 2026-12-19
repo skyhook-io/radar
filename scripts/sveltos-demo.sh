@@ -46,7 +46,7 @@ spoke_cluster() { echo "${PREFIX}-$1"; }
 kmgmt() { kubectl --context "kind-${MGMT}" "$@"; }
 
 require() {
-  for bin in kind kubectl docker flux; do
+  for bin in kind kubectl docker flux shasum; do
     command -v "$bin" >/dev/null || fail "$bin not found on PATH"
   done
 }
@@ -125,7 +125,7 @@ publish_profiles() {
   flux push artifact "oci://localhost:${REGISTRY_PORT}/sveltos-fixtures:demo" \
     --path="${FIXTURES_DIR}/profiles" --source="local/radar-sveltos-demo" --revision="$rev" >/dev/null
   ok "pushed $rev"
-  kmgmt apply -f "${FIXTURES_DIR}/bootstrap/flux-source.yaml" >/dev/null
+  sed "s#radar-sveltos-registry#${REGISTRY}#" "${FIXTURES_DIR}/bootstrap/flux-source.yaml" | kmgmt apply -f - >/dev/null
   flux reconcile source oci sveltos-fixtures --context "kind-${MGMT}" -n flux-system >/dev/null 2>&1 || true
   flux reconcile kustomization platform-addons --context "kind-${MGMT}" -n flux-system >/dev/null 2>&1 \
     || warn "Flux Kustomization platform-addons did not report Ready yet; run 'status'"

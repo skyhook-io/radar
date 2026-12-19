@@ -59,7 +59,7 @@ export function defaultGitOpsDetailPath(
 ): string | null {
   const kindLower = target.kind.toLowerCase()
   const namespace = target.namespace ?? ''
-  let path: string | null = null
+  let path: string | null
 
   if (
     target.group === SVELTOS_CONFIG_GROUP ||

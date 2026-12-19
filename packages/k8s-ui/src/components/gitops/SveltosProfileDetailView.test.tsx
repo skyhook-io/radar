@@ -107,7 +107,7 @@ function makeHost(overrides: Partial<SveltosProfileDetailHost> = {}): SveltosPro
     onNavigateDetail: vi.fn(),
     onOpenResource: vi.fn(),
     onOpenOwner: vi.fn(),
-    loadRawYaml: vi.fn(() => ({ data: { kind: 'ClusterProfile', metadata: { name: 'podinfo' }, spec: { syncMode: 'Continuous' } } })),
+    useRawYaml: vi.fn(() => ({ data: { kind: 'ClusterProfile', metadata: { name: 'podinfo' }, spec: { syncMode: 'Continuous' } } })),
     useTargetEvidence: vi.fn(() => ({})),
     usePlanOverview: vi.fn(() => ({})),
     useProfileCandidates: vi.fn(() => ({ candidates: [spokeB], total: 1, support: 'supported' as const })),
@@ -196,7 +196,7 @@ describe('SveltosProfileDetailView', () => {
     const onSelectTarget = vi.fn()
     const onStateFilterChange = vi.fn()
     const evidenceCalls: Array<{ name: string; isOpen: boolean; enabled: boolean }> = []
-    const loadRawYaml = vi.fn((enabled: boolean) => ({
+    const useRawYaml = vi.fn((enabled: boolean) => ({
       data: enabled ? { kind: 'ClusterProfile', metadata: { name: 'podinfo' }, spec: { syncMode: 'Continuous' } } : undefined,
     }))
     const profileHost = makeHost({
@@ -210,7 +210,7 @@ describe('SveltosProfileDetailView', () => {
         renderDetails: () => <span data-testid={`meta-details-${ref.name}`}>Hub match verified</span>,
         renderWorkloadHealth: () => <div data-testid={`meta-health-${ref.name}`}>Workload health: Degraded</div>,
       }),
-      loadRawYaml,
+      useRawYaml,
       useTargetEvidence: (_profile, target, opts) => {
         evidenceCalls.push({ name: target.name, isOpen: opts.isOpen, enabled: opts.enabled })
         return {
@@ -286,12 +286,12 @@ describe('SveltosProfileDetailView', () => {
       })
 
       // Raw YAML is lazy: disabled on Clusters tab, enabled once YAML tab is opened.
-      expect(loadRawYaml).toHaveBeenLastCalledWith(false)
+      expect(useRawYaml).toHaveBeenLastCalledWith(false)
       const yamlTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('YAML'))!
       await act(async () => {
         yamlTab.click()
       })
-      expect(loadRawYaml).toHaveBeenLastCalledWith(true)
+      expect(useRawYaml).toHaveBeenLastCalledWith(true)
       expect(host.querySelector('.ph-no-capture [data-testid="code-viewer"]')?.textContent).toContain('ClusterProfile')
     } finally {
       await act(async () => {

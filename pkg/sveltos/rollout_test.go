@@ -3,6 +3,7 @@ package sveltos
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -775,4 +776,25 @@ func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
 			t.Fatalf("hidden matches changed percentage plan: small=%+v large=%+v", planSmall, planLarge)
 		}
 	})
+}
+
+func TestNormalizeSpecIgnoresZeroValuesSveltosOmits(t *testing.T) {
+	summaryCopy := map[string]any{"syncMode": "Continuous", "helmCharts": []any{map[string]any{"chartName": "podinfo"}}}
+	for name, tc := range map[string]struct {
+		profile map[string]any
+		same    bool
+	}{
+		"explicit false and empty string": {map[string]any{"syncMode": "Continuous", "continueOnConflict": false,
+			"helmCharts": []any{map[string]any{"chartName": "podinfo", "chartVersion": ""}}}, true},
+		"changed to true": {map[string]any{"syncMode": "Continuous", "continueOnConflict": true,
+			"helmCharts": []any{map[string]any{"chartName": "podinfo"}}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _ := normalizeSpecForProfile(tc.profile, "")
+			want, _ := normalizeSpecForProfile(summaryCopy, "")
+			if reflect.DeepEqual(got, want) != tc.same {
+				t.Errorf("normalized specs equal = %v, want %v", !tc.same, tc.same)
+			}
+		})
+	}
 }

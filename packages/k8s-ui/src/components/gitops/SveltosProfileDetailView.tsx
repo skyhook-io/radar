@@ -360,7 +360,7 @@ export function SveltosProfileDetailView({
     ? (userTab === 'Plan' && !isDryRun ? 'Clusters' : userTab)
     : (isDryRun ? 'Plan' : 'Clusters')
 
-  const rawYaml = host.loadRawYaml((activeTab === 'YAML' || (activeTab === 'Config' && specYamlOpen)) && Boolean(detail))
+  const rawYaml = host.useRawYaml((activeTab === 'YAML' || (activeTab === 'Config' && specYamlOpen)) && Boolean(detail))
 
   const totalTargetCount = detail?.delivery?.counts.total ?? 0
   const planOverviewEnabled = Boolean(detail && activeTab === 'Plan' && isDryRun && totalTargetCount > 0)

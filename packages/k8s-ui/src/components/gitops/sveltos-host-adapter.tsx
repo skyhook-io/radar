@@ -120,7 +120,7 @@ export interface SveltosDetailHost {
   /** Programmatically navigates to a GitOps detail route (e.g. dependency link inside diagnostics). */
   onNavigateDetail?: (target: SveltosDetailRouteTarget) => void
   /** Hook loading raw object YAML lazily when YAML tab or Config spec disclosure is opened. */
-  loadRawYaml: (enabled: boolean) => SveltosHostYamlState
+  useRawYaml: (enabled: boolean) => SveltosHostYamlState
   /** Hook loading per-target evidence lazily when a target or profile row is expanded. */
   useTargetEvidence: (
     profile: { kind: string; namespace: string; name: string },

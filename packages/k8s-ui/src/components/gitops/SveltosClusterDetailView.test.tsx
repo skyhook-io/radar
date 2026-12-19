@@ -79,7 +79,7 @@ function makeHost(overrides: Partial<SveltosClusterDetailHost> = {}): SveltosClu
       onClick: vi.fn((e) => e.preventDefault()),
     })),
     onOpenResource: vi.fn(),
-    loadRawYaml: vi.fn((enabled) => ({
+    useRawYaml: vi.fn((enabled) => ({
       data: enabled ? { kind: 'SveltosCluster', metadata: { namespace: 'fleet', name: 'prod-eks' } } : undefined,
     })),
     useTargetEvidence: vi.fn(() => ({})),
@@ -180,12 +180,12 @@ describe('SveltosClusterDetailView', () => {
       expect(host.querySelector('a[href="/c/spoke-1/helm/edge/podinfo"]')).not.toBeNull()
       expect(host.querySelector('a[href="/gitops/detail/mgmt-us/Profile/fleet/empty-prof?target=fleet/prod-eks"]')).not.toBeNull()
 
-      // Switch to YAML tab and verify lazy loadRawYaml.
+      // Switch to YAML tab and verify lazy useRawYaml.
       const yamlTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('YAML'))!
       await act(async () => {
         yamlTab.click()
       })
-      expect(detailHost.loadRawYaml).toHaveBeenLastCalledWith(true)
+      expect(detailHost.useRawYaml).toHaveBeenLastCalledWith(true)
       expect(host.querySelector('.ph-no-capture [data-testid="code-viewer"]')?.textContent).toContain('SveltosCluster')
     } finally {
       await act(async () => {
