@@ -54,7 +54,6 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 // Middleware basicAuth user) before they go to an LLM.
 func redactUnstructuredSecrets(obj map[string]any) {
 	redactCredentialFields(obj)
-	stripK3sHelmValues(obj)
 	if spec, ok := obj["spec"]; ok {
 		RedactInlineSecrets(spec)
 	}

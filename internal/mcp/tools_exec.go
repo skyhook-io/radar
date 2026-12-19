@@ -435,6 +435,29 @@ func skipRune(tail string) string {
 	return tail[start:]
 }
 
+// redactStart redacts text without its last n bytes. They are there to tell
+// whether a secret starts before them: what they change is left out.
+func redactStart(text string, n int) string {
+	whole := aicontext.RedactKnownSecrets(text)
+	start := aicontext.RedactKnownSecrets(text[:max(0, len(text)-n)])
+	i := 0
+	for i < min(len(whole), len(start)) && whole[i] == start[i] {
+		i++
+	}
+	return start[:i]
+}
+
+// redactEnd is redactStart for text without its first n bytes.
+func redactEnd(text string, n int) string {
+	whole := aicontext.RedactKnownSecrets(text)
+	end := aicontext.RedactKnownSecrets(text[min(n, len(text)):])
+	i := 0
+	for i < min(len(whole), len(end)) && whole[len(whole)-1-i] == end[len(end)-1-i] {
+		i++
+	}
+	return end[len(end)-i:]
+}
+
 func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -451,12 +474,11 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = strings.ToValidUTF8(head, "�")
 		tail = strings.ToValidUTF8(tail, "�")
 	}
-	head = aicontext.RedactKnownSecrets(head)
 	if omitted {
-		tail = aicontext.RedactKnownSecrets(tail)
-		head = head[:max(0, len(head)-cutContext)]
-		tail = tail[min(cutContext, len(tail)):]
+		head = redactStart(head, cutContext)
+		tail = redactEnd(tail, cutContext)
 	} else {
+		head = aicontext.RedactKnownSecrets(head)
 		tail = head
 	}
 	if omitted || len(head) > b.limit {

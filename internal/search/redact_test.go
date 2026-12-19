@@ -98,3 +98,26 @@ func TestSecretsInAStatusAreNotFound(t *testing.T) {
 		t.Errorf("%v %+v", ok, snippets)
 	}
 }
+
+func TestSearchOfCustomResourcesWithCredentials(t *testing.T) {
+	plan := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "upgrade.cattle.io/v1", "kind": "Plan", "metadata": map[string]any{"name": "p"}, "spec": map[string]any{
+		"upgrade": map[string]any{"envs": []any{map[string]any{"name": "FOO", "value": ""}}, "image": "rancher/k3s-upgrade"}, "version": "v1.30.0"}}}
+	chart := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart", "metadata": map[string]any{"name": "c", "annotations": map[string]any{
+		"kubectl.kubernetes.io/last-applied-configuration": `{"spec":{"valuesContent":"customKey: opensesame"}}`}}, "spec": map[string]any{"valuesContent": "customKey: opensesame", "chart": "traefik"}}}
+	found := func(u *unstructured.Unstructured, group, word string) bool {
+		c := identityFromUnstructured(u, u.GetKind(), group)
+		addUnstructuredContent(&c, u, nil)
+		_, _, _, ok := match(Parse(word), c)
+		return ok
+	}
+	if !found(plan, "upgrade.cattle.io", "v1.30.0") || !found(chart, "helm.cattle.io", "traefik") {
+		t.Error("an object is not found by what is shown of it")
+	}
+	if found(chart, "helm.cattle.io", "opensesame") {
+		t.Error("found by a hidden value")
+	}
+	act, _ := unstructuredActivation(chart, "HelmChart", "helm.cattle.io", nil)
+	if raw, _ := json.Marshal(act); strings.Contains(string(raw), "opensesame") {
+		t.Errorf("%s", raw)
+	}
+}

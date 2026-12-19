@@ -9,11 +9,17 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/skyhook-io/radar/internal/search"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
-// searchTerms are the words of a search that matched, which the caller sent.
-var searchTerms = []string{"hits.matched.token", "hits.snippets.token"}
+// cleanFields are the fields of a tool's result that redactResults leaves as
+// they are. A Helm diff is made of redacted manifests: in the diff, the lines of
+// two versions are mixed, and a removed data: would hide the fields after it.
+var cleanFields = map[string][]string{
+	"search":           search.TermFields,
+	"get_helm_release": {"diff.diff"},
+}
 
 // redactResults hides the secrets in everything a tool or a resource returns,
 // so that a tool cannot forget to. A model and its provider see what comes out
@@ -31,8 +37,8 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 			return result, err
 		}
 		var keep []string
-		if call, ok := req.(*mcpsdk.CallToolRequest); ok && call.Params != nil && call.Params.Name == "search" {
-			keep = searchTerms
+		if call, ok := req.(*mcpsdk.CallToolRequest); ok && call.Params != nil {
+			keep = cleanFields[call.Params.Name]
 		}
 		switch r := result.(type) {
 		case *mcpsdk.CallToolResult:
@@ -67,6 +73,9 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 // here: the mark of a hidden value would replace the value itself.
 func refuseHiddenValues(param, written string) error {
 	mark := withheldMark.FindString(written)
+	if mark == "" && setMark.MatchString(written) {
+		mark = "(set)"
+	}
 	if mark == "" {
 		return nil
 	}
@@ -77,3 +86,7 @@ func refuseHiddenValues(param, written string) error {
 // withheldMark matches what Radar puts in the place of a value that it does not
 // show an agent: secrets, the values of a k3s HelmChart and long ConfigMap values.
 var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[truncated by radar|\(value hidden\)`)
+
+// setMark matches (set) as a whole value. It stands for a value in the changes
+// of get_changes, and is too ordinary to refuse inside a text.
+var setMark = regexp.MustCompile(`(?m)[:\[,]\s*\\?["']?\(set\)\\?["']?\s*(?:[,}\]]|$)`)

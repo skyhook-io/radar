@@ -92,3 +92,20 @@ func TestLogsWithTimestampsHaveNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestNamesOfSecretKeysStay(t *testing.T) {
+	external := map[string]any{"kind": "ExternalSecret", "spec": map[string]any{"data": []any{map[string]any{"secretKey": "database-url", "remoteRef": map[string]any{"key": "prod/db"}}}}}
+	kagent := map[string]any{"kind": "ModelConfig", "spec": map[string]any{"apiKeySecret": "openai", "apiKeySecretKey": "api-key"}}
+	for _, obj := range []map[string]any{external, kagent} {
+		RedactInlineSecrets(obj)
+		raw, _ := json.Marshal(obj)
+		if got := string(RedactJSON(raw)); strings.Contains(got, "REDACTED") {
+			t.Error(got)
+		}
+	}
+	inline := map[string]any{"secretKey": "hunter2"}
+	RedactInlineSecrets(inline)
+	if inline["secretKey"] != HiddenValue {
+		t.Error(inline)
+	}
+}

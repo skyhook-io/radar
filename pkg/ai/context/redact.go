@@ -236,7 +236,9 @@ func redactNode(node any, keySensitive bool) any {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
-			v[k] = redactNode(val, keySensitive || isSensitiveKey(k) && !isFieldSchema(val))
+			_, reference := v["remoteRef"].(map[string]any)
+			reference = reference && k == "secretKey" // the name of a key, in an ExternalSecret
+			v[k] = redactNode(val, keySensitive || isSensitiveKey(k) && !reference && !isFieldSchema(val))
 		}
 		return v
 	case []any:
@@ -267,8 +269,8 @@ func RedactField(name, value string) string {
 	return HiddenValue
 }
 
-// RedactObject hides the secrets in node, a decoded JSON document, in place.
-// The fields stay, so that a path leads to the same field as before.
+// RedactObject hides the secrets in node, a decoded JSON document, in place. A
+// path leads to the same field as before, or to none.
 func RedactObject(node any) {
 	if obj, ok := node.(map[string]any); ok {
 		redactCredentialFields(obj)
@@ -308,10 +310,7 @@ func redactCredentialFields(obj map[string]any) {
 		kind, _ := obj["kind"].(string)
 		RedactKagentLiterals(obj, kind)
 	case "helm.cattle.io":
-		if spec, ok := obj["spec"].(map[string]any); ok {
-			RedactHelmValues(spec["values"])
-			RedactHelmValues(spec["set"])
-		}
+		stripK3sHelmValues(obj)
 	}
 }
 

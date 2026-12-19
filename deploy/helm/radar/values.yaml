@@ -945,8 +945,8 @@ tolerations: []
 affinity: {}
 
 # Show logs as they are. By default Radar hides the passwords, keys and tokens
-# it recognizes in the logs people read. What AI agents read through Radar is
-# redacted either way.
+# it recognizes in the logs people read. What AI agents read through Radar,
+# Helm hook evidence and reports made for sharing are redacted either way.
 showSecretsInLogs: false
 
 # Turn off pod exec through Radar on this cluster for everyone, Owners included:

@@ -184,7 +184,7 @@ func TestCutOutputKeepsLongLines(t *testing.T) {
 }
 
 func TestEveryWithheldMarkIsRefused(t *testing.T) {
-	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
+	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", `{"note":"(set)"}`, "note: (set)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
 		if refuseHiddenValues("yaml", "a: b\nc: "+mark) == nil {
 			t.Errorf("%s was accepted", mark)
 		}
@@ -235,5 +235,25 @@ func TestRedactionDoesNotExceedTheOutputLimit(t *testing.T) {
 	addTruncation(result, "stdout", b)
 	if got := result["stdout"].(string); len(aicontext.RedactKnownSecrets(got)) > limit || result["stdoutTruncated"] != true || !strings.Contains(got, "[REDACTED]") {
 		t.Errorf("%d bytes, truncated %v: %.80s", len(got), result["stdoutTruncated"], got)
+	}
+}
+
+func TestOmittedOutputKeepsWhatIsNextToAKey(t *testing.T) {
+	const limit = 64 * 1024
+	line := strings.Repeat("MIIEpAIBAAKCAQEA7bq2VfRz", 2) + "ab+/\n"
+	key := "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat(line, 60) + "-----END RSA PRIVATE " + "KEY-----\n"
+	url := "postgres://app:hunter2@db/shop "
+	for shift := range 60 {
+		b := &cappedBuffer{limit: limit}
+		_, _ = b.Write([]byte("started\n" + strings.Repeat(key, 9) + strings.Repeat("x", shift) + strings.Repeat(url, 4000) + "\n" + strings.Repeat(key, 9) + strings.Repeat("crash: cannot open /data\n", 250)))
+		result := map[string]any{}
+		addTruncation(result, "stdout", b)
+		got := result["stdout"].(string)
+		if strings.Contains(got, "hunter") || strings.Contains(got, "MIIE") || strings.Contains(got, "7bq2") {
+			t.Fatalf("shift %d shows a part of a secret", shift)
+		}
+		if !strings.HasPrefix(got, "started\n[REDACTED]") || strings.Count(got, "crash: cannot open /data\n") != 250 {
+			t.Fatalf("shift %d lost output: %d bytes, %d lines", shift, len(got), strings.Count(got, "crash:"))
+		}
 	}
 }

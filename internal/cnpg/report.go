@@ -528,11 +528,8 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 	lines := 0
 	redactor := podlogs.Redactor{Always: true}
 	for scanner.Scan() {
-		timestamp, content := podlogs.ParseLine(scanner.Text())
-		if timestamp != "" {
-			timestamp += " "
-		}
-		out.WriteString(cnpgReportLogLine(timestamp+redactor.Line(content), opts.QueryText))
+		// The query goes first: it is found by the fields of the record.
+		out.WriteString(redactor.Text(cnpgReportLogLine(scanner.Text(), opts.QueryText)))
 		out.WriteByte('\n')
 		lines++
 	}

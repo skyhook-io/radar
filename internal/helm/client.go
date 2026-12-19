@@ -990,21 +990,24 @@ func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revis
 	return &NotesDiff{Revision1: revision1, Revision2: revision2, Diff: computeDiff(notes[0], notes[1], revision1, revision2)}, nil
 }
 
-// computeRedactedManifestDiff diffs two manifests with every Secret's data and
-// stringData values replaced by [REDACTED], so key additions and removals
-// still show. RedactSecrets then runs over the diff as a second layer, for
-// credentials that sit outside a Secret.
+// computeRedactedManifestDiff diffs two manifests whose secrets are hidden
+// first: in a diff, the name above a value that changed stands before the old
+// value only. It says so when nothing but hidden values differs.
 func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) string {
-	diff := computeDiff(redactSecretManifests(manifest1), redactSecretManifests(manifest2), rev1, rev2)
-	return aicontext.RedactSecrets(diff)
+	clean1, clean2 := redactSecretManifests(manifest1), redactSecretManifests(manifest2)
+	diff := computeDiff(clean1, clean2, rev1, rev2)
+	if clean1 == clean2 && manifest1 != manifest2 {
+		diff += "# Only values that Radar hides differ.\n"
+	}
+	return diff
 }
 
 // manifestSeparator matches the document separators releaseutil.SplitManifests
 // splits on.
 var manifestSeparator = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 
-// redactSecretManifests rewrites the documents of a rendered manifest that can
-// carry Secret values and leaves every other document byte-for-byte untouched.
+// redactSecretManifests hides the secrets in the documents of a rendered
+// manifest and leaves every document without any byte-for-byte untouched.
 func redactSecretManifests(manifest string) string {
 	seps := manifestSeparator.FindAllStringIndex(manifest, -1)
 	var out strings.Builder
@@ -1031,8 +1034,18 @@ func redactSecretDocument(doc string) string {
 		return "# [REDACTED: unparseable manifest document]"
 	}
 	if !redactSecretObject(obj, "") {
-		return doc
+		// Redacted as text, a document keeps its layout. The object tells
+		// whether that found everything.
+		text := aicontext.RedactSecrets(doc)
+		if err := yaml.Unmarshal([]byte(text), &obj); err == nil {
+			before, _ := yaml.Marshal(obj)
+			aicontext.RedactObject(obj)
+			if after, err := yaml.Marshal(obj); err == nil && bytes.Equal(before, after) {
+				return text
+			}
+		}
 	}
+	aicontext.RedactObject(obj)
 	b, err := yaml.Marshal(obj)
 	if err != nil {
 		return "# [REDACTED: unparseable manifest document]"

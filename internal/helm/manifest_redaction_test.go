@@ -221,3 +221,34 @@ items:
 		})
 	}
 }
+
+func TestManifestDiffHidesChangedValues(t *testing.T) {
+	manifest := func(env, arg, image string) string {
+		return "---\n# Source: app/templates/app.yaml\nkind: Deployment\napiVersion: apps/v1\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: app:" + image +
+			"\n          args:\n            - --db-password\n            - " + arg + "\n          env:\n            - name: DB_PASSWORD\n              value: " + env + "\n"
+	}
+	old := manifest("hunter2-old", "an-old-pass", "1")
+	diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "a-new-pass", "2"), 1, 2)
+	for _, secret := range []string{"hunter2", "an-old-pass", "a-new-pass"} {
+		if strings.Contains(diff, secret) {
+			t.Errorf("%s in\n%s", secret, diff)
+		}
+	}
+	if !strings.Contains(diff, "image: app:1") || !strings.Contains(diff, "image: app:2") {
+		t.Errorf("the image change is missing:\n%s", diff)
+	}
+	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "Only values that Radar hides differ") {
+		t.Errorf("a changed password looks like no change:\n%s", diff)
+	}
+	if plain := "kind: ConfigMap\ndata:\n    b: \"1\" # why\n    a: x\n"; redactSecretManifests(plain) != plain {
+		t.Error("a manifest without secrets was changed")
+	}
+}
+
+func TestManifestDiffKeepsWhatIsNextToASecret(t *testing.T) {
+	old := "---\n# Source: s.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app\n  labels:\n    version: \"1\"\ndata:\n"
+	diff := computeRedactedManifestDiff(old, "---\n# Source: s.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app\n  labels:\n    version: \"2\"\ndata:\n  token: aHVudGVyMg==\n", 1, 2)
+	if strings.Contains(diff, "aHVud") || !strings.Contains(diff, "token: '[REDACTED]'") || !strings.Contains(diff, "name: app") || !strings.Contains(diff, "version: \"2\"") {
+		t.Error(diff)
+	}
+}

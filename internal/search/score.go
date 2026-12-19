@@ -64,7 +64,14 @@ type cleanContent struct {
 	// next to them is, so each value there is clean on its own. Broad searches,
 	// such as for Running, match there.
 	builtIn bool
-	fields  []ContentField
+	values  map[string]string // by path
+}
+
+// appliedConfig are the annotations with a copy of the whole object. Its fields
+// are searched themselves, where it is known which of them are hidden.
+var appliedConfig = map[string]bool{
+	"kubectl.kubernetes.io/last-applied-configuration": true,
+	"objectset.rio.cattle.io/applied":                  true,
 }
 
 // shown returns the i-th content value without secrets. Only a match in it
@@ -76,13 +83,16 @@ func (c candidate) shown(i int) string {
 	if path := c.Content[i].Path; c.clean.builtIn && strings.HasPrefix(path, "status.") {
 		return aicontext.RedactField(path[strings.LastIndexByte(path, '.')+1:], c.Content[i].Value)
 	}
-	if c.clean.fields == nil {
-		c.clean.fields = c.clean.read()
+	if c.clean.values == nil {
+		c.clean.values = map[string]string{}
+		for _, field := range c.clean.read() {
+			c.clean.values[field.Path] = field.Value
+		}
 	}
-	if i >= len(c.clean.fields) || c.clean.fields[i].Path != c.Content[i].Path {
-		return aicontext.HiddenValue
+	if value, ok := c.clean.values[c.Content[i].Path]; ok {
+		return value
 	}
-	return c.clean.fields[i].Value
+	return aicontext.HiddenValue
 }
 
 // showsToken reports whether shown has low in it, other than in the mark of a
@@ -96,7 +106,7 @@ func showsToken(shown, low string) bool {
 // the candidate or when at least one free token didn't land anywhere.
 func match(q Query, c candidate) (int, []MatchedField, []MatchSnippet, bool) {
 	if c.clean != nil {
-		defer func() { c.clean.fields = nil }() // a hit outlives this
+		defer func() { c.clean.values = nil }() // a hit outlives this
 	}
 	// Hard filters first — cheaper to reject early.
 	if !matchesModifiers(q, c) {
@@ -212,6 +222,9 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 		}
 	}
 	for k, v := range c.Annotations {
+		if appliedConfig[k] {
+			continue
+		}
 		if strings.Contains(strings.ToLower(v), low) && showsToken(aicontext.RedactField(k, v), low) {
 			consider(scoreAnnoSubstr, "annotation:"+k)
 		}
@@ -304,6 +317,9 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		}
 	}
 	for k, v := range c.Annotations {
+		if appliedConfig[k] {
+			continue
+		}
 		if indexIP(v, tok, v6) >= 0 && indexIP(aicontext.RedactField(k, v), tok, v6) >= 0 {
 			consider(scoreAnnoSubstr, "annotation:"+k, nil)
 		}

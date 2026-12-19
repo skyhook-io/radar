@@ -5577,14 +5577,31 @@ const jsonResponseRetainedCap = 16 << 20
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
 
 // writeRedactedJSON hides the secrets in data, as MCP does in every result.
-func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any) {
-	raw, err := json.Marshal(normalizeNilSlice(data))
-	if err != nil {
-		log.Printf("Failed to encode JSON response: %v", err)
-		s.writeError(w, http.StatusInternalServerError, "failed to encode the response")
+// keep is that of aicontext.RedactJSON.
+func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...string) {
+	// One item of a list at a time, as a copy of a whole list can be large.
+	items, isList := data.([]any)
+	if !isList {
+		items = []any{normalizeNilSlice(data)}
+	}
+	var out bytes.Buffer
+	for i, item := range items {
+		raw, err := json.Marshal(item)
+		if err != nil {
+			log.Printf("Failed to encode JSON response: %v", err)
+			s.writeError(w, http.StatusInternalServerError, "failed to encode the response")
+			return
+		}
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(aicontext.RedactJSON(raw, keep...))
+	}
+	if isList {
+		s.writeJSON(w, json.RawMessage("["+out.String()+"]"))
 		return
 	}
-	s.writeJSON(w, json.RawMessage(aicontext.RedactJSON(raw)))
+	s.writeJSON(w, json.RawMessage(out.Bytes()))
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {

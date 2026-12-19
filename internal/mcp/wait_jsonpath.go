@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"strings"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/jsonpath"
 )
 
@@ -45,7 +47,11 @@ func parseWaitJSONPath(input string) (*waitJSONPath, error) {
 
 func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, observed string, missing bool, err error) {
 	status, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status")
-	results, e := j.parser.FindResults(map[string]any{"status": status})
+	// The whole status tells what a secret is. A condition that could see one
+	// could be used to guess it.
+	clean := map[string]any{"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "status": runtime.DeepCopyJSONValue(status)}
+	aicontext.RedactObject(clean)
+	results, e := j.parser.FindResults(map[string]any{"status": clean["status"]})
 	if e != nil {
 		return false, "", false, fmt.Errorf("jsonpath could not be evaluated against .status: invalid operation at path expression")
 	}
@@ -71,7 +77,7 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 		return false, "", false, fmt.Errorf("jsonpath could not be evaluated against .status: expected exactly one scalar result")
 	}
 	value := fmt.Sprint(v.Interface())
-	return j.exists || value == j.value, truncateCrashLogLine(j.path+"="+value, 120), false, nil
+	return j.exists || value == j.value && value != aicontext.HiddenValue, truncateCrashLogLine(j.path+"="+value, 120), false, nil
 }
 
 // Ported from kubectl v0.37.1 pkg/cmd/wait/wait.go (Apache-2.0).

@@ -80,3 +80,22 @@ func TestOtherLogsHideSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactedListsKeepTheirItems(t *testing.T) {
+	for _, tc := range []struct {
+		data any
+		want string
+	}{
+		{[]any{map[string]string{"password": "hunter2"}, map[string]string{"name": "b"}}, `[{"password":"[REDACTED]"},{"name":"b"}]`},
+		{[]any{}, `[]`},
+		{[]any(nil), `[]`},
+		{[]string(nil), `[]`},
+		{map[string]any{"hits": []any{map[string]any{"token": "x"}}}, `{"hits":[{"token":"x"}]}`},
+	} {
+		rec := httptest.NewRecorder()
+		(&Server{}).writeRedactedJSON(rec, tc.data, "hits.token")
+		if got := strings.TrimSpace(rec.Body.String()); got != tc.want {
+			t.Errorf("got %s, want %s", got, tc.want)
+		}
+	}
+}
