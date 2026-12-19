@@ -209,7 +209,7 @@ func TestStartupAIStatusExplainsWhyItIsOff(t *testing.T) {
 		},
 		{
 			name:    "no CLI found asks for an install, not the override",
-			summary: startupLogSummary{mcpEnabled: true},
+			summary: startupLogSummary{mcpEnabled: true, listenAddress: DefaultListenAddress},
 			want:    "disabled (no agent CLI found). Install Claude Code, Codex, Cursor, or OpenCode",
 		},
 		{
@@ -226,6 +226,7 @@ func TestStartupAIStatusExplainsWhyItIsOff(t *testing.T) {
 			name: "a broken override is named instead of blamed on a missing CLI",
 			summary: startupLogSummary{
 				mcpEnabled:    true,
+				listenAddress: DefaultListenAddress,
 				aiCLIOverride: "/opt/typo/claude",
 			},
 			want: "can't run RADAR_AI_CLI_BIN=/opt/typo/claude",
@@ -242,6 +243,11 @@ func TestStartupAIStatusExplainsWhyItIsOff(t *testing.T) {
 			name:    "a shared installation does not tell anyone to install a CLI",
 			summary: startupLogSummary{mcpEnabled: true, configManagement: "operator"},
 			want:    "not available in a shared installation",
+		},
+		{
+			name:    "a shared listener names the flag instead of asking for an install",
+			summary: startupLogSummary{mcpEnabled: true, listenAddress: AllInterfacesAddress},
+			want:    "--listen-address",
 		},
 	}
 	for _, c := range cases {

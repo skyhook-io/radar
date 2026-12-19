@@ -25,7 +25,7 @@ func TestReadOnlyMCPStartsAIEngine(t *testing.T) {
 	}
 	t.Setenv("RADAR_AI_CLI_BIN", bin)
 	stub := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	s := &Server{mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub, aiInvestigationRefs: investigationrefs.NewRegistry()}
+	s := &Server{listenAddress: DefaultListenAddress, mcpReadOnlyHandler: stub, mcpInvestigationHandler: stub, aiInvestigationRefs: investigationrefs.NewRegistry()}
 	t.Cleanup(func() {
 		if runs := s.aiRunManager(); runs != nil {
 			runs.Shutdown()
@@ -35,7 +35,7 @@ func TestReadOnlyMCPStartsAIEngine(t *testing.T) {
 		t.Fatal("read-only MCP did not start AI engine")
 	}
 	response := httptest.NewRecorder()
-	s.handleListAgents(response, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	s.handleListAgents(response, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents", nil))
 	var result struct {
 		Agents []struct {
 			Apply        bool `json:"apply"`
@@ -59,7 +59,7 @@ func TestReadOnlyMCPStartsAIEngine(t *testing.T) {
 func listAgentsEnabled(t *testing.T, s *Server) bool {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents", nil))
 	var resp struct {
 		Enabled bool `json:"enabled"`
 	}
@@ -79,6 +79,7 @@ func TestListAgentsTurnsInvestigationsOnForACLIInstalledLater(t *testing.T) {
 
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	s := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "none"},
 		mcpHandler:              mcp,
 		mcpInvestigationHandler: mcp,
@@ -128,6 +129,7 @@ func TestRefreshAIEngineLeavesUnsupportedDeploymentsOff(t *testing.T) {
 
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	s := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "proxy"},
 		mcpHandler:              mcp,
 		mcpInvestigationHandler: mcp,
@@ -147,6 +149,7 @@ func TestListAgentsReportsOffOnceTheLastCLIIsRemoved(t *testing.T) {
 	t.Setenv("RADAR_AI_CLI_BIN", "")
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	s := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "none"},
 		mcpHandler:              mcp,
 		mcpInvestigationHandler: mcp,
@@ -203,6 +206,7 @@ func diagnoseTestServer(t *testing.T) *Server {
 
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	s := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "none"},
 		mcpHandler:              mcp,
 		mcpInvestigationHandler: mcp,
@@ -224,7 +228,7 @@ func TestDiagnoseStartRefusesAnAgentThatIsNotInstalled(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/diagnose/runs",
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs",
 		strings.NewReader(`{"kind":"Pod","namespace":"prod","name":"api-0","agent":"codex"}`))
 	s.handleDiagnoseStart(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Codex isn't installed") {
@@ -248,7 +252,7 @@ func TestDiagnoseStartValidatesTheOpening(t *testing.T) {
 		"too long":           {`{"question":"` + strings.Repeat("x", 2001) + `"}`, "question is too long"},
 	} {
 		rec := httptest.NewRecorder()
-		s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "/api/diagnose/runs", strings.NewReader(tc.body)))
+		s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs", strings.NewReader(tc.body)))
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
 			t.Errorf("%s: %d %s, want 400 %q", name, rec.Code, rec.Body.String(), tc.want)
 		}
@@ -261,7 +265,7 @@ func TestDiagnoseStartBoundsTheBody(t *testing.T) {
 	s := diagnoseTestServer(t)
 	rec := httptest.NewRecorder()
 	body := `{"question":"` + strings.Repeat("x", diagnoseStartBodyLimit) + `"}`
-	s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "/api/diagnose/runs", strings.NewReader(body)))
+	s.handleDiagnoseStart(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs", strings.NewReader(body)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized start = %d %s, want 413", rec.Code, rec.Body.String())
 	}
@@ -270,7 +274,7 @@ func TestDiagnoseStartBoundsTheBody(t *testing.T) {
 func agentSignin(t *testing.T, s *Server, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s.handleAgentSignin(rec, httptest.NewRequest(http.MethodGet, "/api/agents/signin?"+query, nil))
+	s.handleAgentSignin(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents/signin?"+query, nil))
 	return rec
 }
 
@@ -289,6 +293,7 @@ func TestAgentSigninFollowsTheInvestigationGate(t *testing.T) {
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 
 	off := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "proxy"},
 		mcpInvestigationHandler: mcp,
 		aiInvestigationRefs:     investigationrefs.NewRegistry(),
@@ -302,6 +307,7 @@ func TestAgentSigninFollowsTheInvestigationGate(t *testing.T) {
 	}
 
 	on := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "none"},
 		mcpInvestigationHandler: mcp,
 		aiInvestigationRefs:     investigationrefs.NewRegistry(),
