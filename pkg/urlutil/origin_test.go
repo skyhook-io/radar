@@ -15,7 +15,12 @@ func TestNormalizeOrigin(t *testing.T) {
 		{"https://example.com:8443", "https://example.com:8443", true},
 		{"https://[::1]:9090", "https://::1:9090", true},
 		{"https://example.com:99999", "", false},
+		{"https://example.com:0", "", false},
+		{"http://example.com:0000", "", false},
 		{"https://example.com:http", "", false},
+		{"//example.com", "", false},
+		{"https://:443", "", false},
+		{"https://[]:443", "", false},
 		{"/relative/path", "", false},
 		{"", "", false},
 	}
