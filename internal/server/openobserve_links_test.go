@@ -23,8 +23,16 @@ func getOOLinks(s *Server, path string) (*httptest.ResponseRecorder, openobserve
 	return w, links
 }
 
-// streams maps a stream type to its answer; a missing type is a missing stream.
-func startOOStreams(t *testing.T, streams map[string]string) (string, func() []string) {
+const (
+	ooSends   = `{"hits":[{"_timestamp":1}],"is_partial":false}`
+	ooSilent  = `{"hits":[],"is_partial":false}`
+	ooPartial = `{"hits":[],"is_partial":true}`
+	ooRefused = ""
+)
+
+// streams maps a stream type to its schema; a missing type is a missing stream.
+// searches maps one to its search answer, ooSends when missing.
+func startOOStreams(t *testing.T, streams, searches map[string]string) (string, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var seen []string
@@ -32,7 +40,13 @@ func startOOStreams(t *testing.T, streams map[string]string) (string, func() []s
 		mu.Lock()
 		seen = append(seen, r.URL.String())
 		mu.Unlock()
-		body, ok := streams[r.URL.Query().Get("type")]
+		signal := r.URL.Query().Get("type")
+		body, ok := streams[signal]
+		if r.Method == http.MethodPost && r.URL.Path == "/api/default/_search" {
+			if body, ok = searches[signal]; !ok {
+				body, ok = ooSends, true
+			}
+		}
 		switch {
 		case !ok:
 			w.WriteHeader(http.StatusNotFound)
@@ -59,22 +73,28 @@ const (
 )
 
 func TestOpenObserveLinks(t *testing.T) {
+	both := map[string]string{"logs": ooLogSchema, "traces": ooTraceSchema}
 	for _, tc := range []struct {
 		name         string
 		streams      map[string]string
+		searches     map[string]string
 		uid          string
 		code         int
 		logs, traces bool
 	}{
-		{name: "both", streams: map[string]string{"logs": ooLogSchema, "traces": ooTraceSchema}, uid: ooSetupUID, code: 200, logs: true, traces: true},
+		{name: "both", streams: both, uid: ooSetupUID, code: 200, logs: true, traces: true},
 		{name: "no traces stream", streams: map[string]string{"logs": ooLogSchema}, uid: ooSetupUID, code: 200, logs: true},
 		{name: "traces unreadable", streams: map[string]string{"logs": ooLogSchema, "traces": ""}, uid: ooSetupUID, code: 200, logs: true},
 		{name: "nothing readable", streams: map[string]string{"logs": "", "traces": ""}, uid: ooSetupUID, code: 503},
+		{name: "cluster sends no logs", streams: both, searches: map[string]string{"logs": ooSilent}, uid: ooSetupUID, code: 200, traces: true},
+		{name: "cluster sends neither", streams: both, searches: map[string]string{"logs": ooSilent, "traces": ooSilent}, uid: ooSetupUID, code: 200},
+		{name: "search refused", streams: both, searches: map[string]string{"logs": ooRefused}, uid: ooSetupUID, code: 200, logs: true, traces: true},
+		{name: "search cut short", streams: both, searches: map[string]string{"logs": ooPartial}, uid: ooSetupUID, code: 200, logs: true, traces: true},
 		{name: "another cluster's match", streams: map[string]string{"logs": ooLogSchema}, uid: "other-uid", code: 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := setupOpenObserveTest(t)
-			base, seen := startOOStreams(t, tc.streams)
+			base, seen := startOOStreams(t, tc.streams, tc.searches)
 			saveOOMatch(t, base, tc.uid)
 			w, links := getOOLinks(s, ooLinksPath)
 			if w.Code != tc.code || (links.Logs != "") != tc.logs || (links.Traces != "") != tc.traces {
@@ -90,6 +110,30 @@ func TestOpenObserveLinks(t *testing.T) {
 				t.Errorf("asked OpenObserve for an unmatched cluster: %v", seen())
 			}
 		})
+	}
+}
+
+func TestOpenObserveLinksSearchOncePerCluster(t *testing.T) {
+	s := setupOpenObserveTest(t)
+	base, seen := startOOStreams(t, map[string]string{"logs": ooLogSchema, "traces": ooTraceSchema}, map[string]string{"traces": ooSilent})
+	saveOOMatch(t, base, ooSetupUID)
+	var wg sync.WaitGroup
+	for _, name := range []string{"cart", "checkout", "cart", "orders"} {
+		wg.Go(func() {
+			if _, links := getOOLinks(s, "/x?kind=deployments&namespace=shop&name="+name); links.Logs == "" || links.Traces != "" {
+				t.Errorf("%s: %+v", name, links)
+			}
+		})
+	}
+	wg.Wait()
+	searches := 0
+	for _, u := range seen() {
+		if strings.Contains(u, "/_search") {
+			searches++
+		}
+	}
+	if searches != 2 {
+		t.Errorf("%d searches, want one for logs and one for traces: %v", searches, seen())
 	}
 }
 

@@ -120,39 +120,57 @@ func WorkloadLink(baseURL, org string, signal LinkSignal, fields []string, clust
 	return u.String(), true
 }
 
-func linkFilter(signal LinkSignal, fields []string, cluster LinkCluster, w LinkWorkload) (string, bool) {
-	// Spans carry resource attributes under a service_ prefix.
-	pick := func(names ...string) string {
-		for _, n := range names {
-			if signal == LinkTraces && slices.Contains(fields, "service_"+n) {
-				return "service_" + n
-			}
-			if slices.Contains(fields, n) {
-				return n
-			}
-		}
-		return ""
+// streamFields are the fields of one signal's stream.
+type streamFields struct {
+	signal LinkSignal
+	names  []string
+}
+
+// all returns every field that holds name, resource attributes first: spans
+// carry those under a service_ prefix, and their own attributes without one.
+func (f streamFields) all(name string) []string {
+	var found []string
+	if f.signal == LinkTraces && slices.Contains(f.names, "service_"+name) {
+		found = append(found, "service_"+name)
 	}
+	if slices.Contains(f.names, name) {
+		found = append(found, name)
+	}
+	return found
+}
+
+// pick returns the field for the first of names the stream has, or "".
+func (f streamFields) pick(names ...string) string {
+	for _, n := range names {
+		if found := f.all(n); len(found) > 0 {
+			return found[0]
+		}
+	}
+	return ""
+}
+
+func linkFilter(signal LinkSignal, fields []string, cluster LinkCluster, w LinkWorkload) (string, bool) {
+	stream := streamFields{signal, fields}
 	if w.Namespace == "" || w.Name == "" || cluster.UID == "" {
 		return "", false
 	}
 
-	namespace := pick("k8s_namespace_name", "namespace")
-	clusterTerm, ok := clusterFilter(pick, cluster)
+	namespace := stream.pick("k8s_namespace_name", "namespace")
+	clusterTerm, ok := clusterFilter(stream, cluster)
 	if !ok || namespace == "" {
 		return "", false
 	}
-	workload, ok := workloadTerm(signal, pick, w)
+	workload, ok := workloadTerm(stream, w)
 	if !ok {
 		return "", false
 	}
 	return strings.Join([]string{equals(namespace, w.Namespace), workload, clusterTerm}, " AND "), true
 }
 
-func clusterFilter(pick func(...string) string, cluster LinkCluster) (string, bool) {
+func clusterFilter(stream streamFields, cluster LinkCluster) (string, bool) {
 	var terms, missing []string
 	for _, l := range []string{IDLabel, collectorUIDLabel} {
-		if f := pick(l); f != "" {
+		for _, f := range stream.all(l) {
 			terms = append(terms, equals(f, cluster.UID))
 			missing = append(missing, f+" IS NULL")
 		}
@@ -163,7 +181,7 @@ func clusterFilter(pick func(...string) string, cluster LinkCluster) (string, bo
 		}
 		return "(" + strings.Join(terms, " OR ") + ")", true
 	}
-	name := pick(cluster.Label)
+	name := stream.pick(cluster.Label)
 	if name == "" {
 		return "", false
 	}
@@ -175,8 +193,8 @@ func clusterFilter(pick func(...string) string, cluster LinkCluster) (string, bo
 	return equals(name, cluster.Name) + " AND (" + strings.Join(terms, " OR ") + ")", true
 }
 
-func workloadTerm(signal LinkSignal, pick func(...string) string, w LinkWorkload) (string, bool) {
-	pod := pick("k8s_pod_name", "pod_name")
+func workloadTerm(stream streamFields, w LinkWorkload) (string, bool) {
+	pod := stream.pick("k8s_pod_name", "pod_name")
 	if w.Kind == "pods" {
 		return equals(pod, w.Name), pod != ""
 	}
@@ -187,8 +205,8 @@ func workloadTerm(signal LinkSignal, pick func(...string) string, w LinkWorkload
 	// The collector names only the Deployment on container logs. Logs an app
 	// sends itself can add the other fields to the same stream, so finding one
 	// there doesn't mean container logs have it.
-	if signal == LinkTraces || w.Kind == "deployments" {
-		if f := pick(nameFields[w.Kind]); f != "" {
+	if stream.signal == LinkTraces || w.Kind == "deployments" {
+		if f := stream.pick(nameFields[w.Kind]); f != "" {
 			return equals(f, w.Name), true
 		}
 	}

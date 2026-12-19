@@ -26,14 +26,15 @@ describe('useOpenObserveLinks', () => {
 
   async function mount(features: object, initial: object | undefined) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    const server = { source: initial, base: 'https://oo.example', linksStatus: 200 }
+    const server = { source: initial, discovering: false, base: 'https://oo.example', linksStatus: 200 }
     const asked: string[] = []
+    const loading: boolean[] = []
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input)
       asked.push(url)
       const links = url.includes('/openobserve/links')
       const body = url.includes('/capabilities') ? { features }
-        : url.includes('/prometheus/status') ? { available: true, connected: true, source: server.source }
+        : url.includes('/prometheus/status') ? { available: true, connected: true, discovering: server.discovering, source: server.source }
         : links ? { logs: `${server.base}/web/logs?x=1` }
         : {}
       return new Response(JSON.stringify(body), { status: links ? server.linksStatus : 200, headers: { 'Content-Type': 'application/json' } })
@@ -42,7 +43,8 @@ describe('useOpenObserveLinks', () => {
     const container = document.createElement('div')
     const root = createRoot(container)
     function Probe() {
-      const links = useOpenObserveLinks({ kind: 'deployments', apiVersion: 'apps/v1', namespace: 'shop', name: 'cart' })
+      const { links, isLoading } = useOpenObserveLinks({ kind: 'deployments', namespace: 'shop', name: 'cart' })
+      loading.push(isLoading)
       return <>{links && JSON.stringify(links)}</>
     }
     const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 5)) }) }
@@ -51,6 +53,7 @@ describe('useOpenObserveLinks', () => {
     return {
       server,
       text: () => container.textContent,
+      loading,
       askedLinks: () => asked.some((u) => u.includes('/openobserve/links')),
       settingsSaved: async () => { await act(async () => invalidateIntegrationQueries(client, ['metrics'])); await settle() },
       unmount: () => act(() => root.unmount()),
@@ -60,6 +63,8 @@ describe('useOpenObserveLinks', () => {
   it('returns the links OpenObserve has', async () => {
     const view = await mount({ openobserveLinks: true }, local)
     expect(view.text()).toBe('{"logs":"https://oo.example/web/logs?x=1"}')
+    // No gap between the steps: the host would drop a requested Logs tab in it.
+    expect(view.loading.lastIndexOf(true)).toBe(view.loading.indexOf(false) - 1)
     view.unmount()
   })
 
@@ -80,6 +85,22 @@ describe('useOpenObserveLinks', () => {
     view.unmount()
   })
 
+  it('is still loading while Radar looks for its metrics source', async () => {
+    const view = await mount({ openobserveLinks: true }, undefined)
+    expect(view.loading.at(-1)).toBe(false)
+    view.server.discovering = true
+    await view.settingsSaved()
+    expect(view.loading.at(-1)).toBe(true)
+    view.server.source = { kind: 'openobserve', via: 'local', pending: true }
+    view.server.discovering = false
+    await view.settingsSaved()
+    expect(view.loading.at(-1)).toBe(true)
+    view.server.source = local
+    await view.settingsSaved()
+    expect([view.text(), view.loading.at(-1)]).toEqual(['{"logs":"https://oo.example/web/logs?x=1"}', false])
+    view.unmount()
+  })
+
   it.each([
     ['an older Radar', {}, local],
     ['Prometheus as the source', { openobserveLinks: true }, { kind: 'prometheus' }],
@@ -87,7 +108,7 @@ describe('useOpenObserveLinks', () => {
     ['a cluster that is not matched', { openobserveLinks: true }, { ...local, matchedBy: undefined }],
   ])('asks for nothing with %s', async (_, features, source) => {
     const view = await mount(features, source)
-    expect([view.text(), view.askedLinks()]).toEqual(['', false])
+    expect([view.text(), view.askedLinks(), view.loading.at(-1)]).toEqual(['', false, false])
     view.unmount()
   })
 })

@@ -382,6 +382,8 @@ type WorkloadViewBaseProps = {
   externalLinks?: ExternalResourceLink[]
   /** The host's Logs tab can reach logs kept outside the cluster, so it stays when no Pods are left. */
   hasStoredLogs?: boolean
+  /** `hasStoredLogs` isn't known yet, so a requested Logs tab isn't given up. */
+  storedLogsLoading?: boolean
 
   // ── Render props for platform-specific content ───────────────────────────
   /** Render the logs tab content */
@@ -660,6 +662,7 @@ export function WorkloadView({
   onOpenLiveTraffic,
   externalLinks,
   hasStoredLogs,
+  storedLogsLoading,
 }: WorkloadViewProps) {
   // The live object preserves exact CRD capitalization (RayJob, TFJob); the URL
   // plural remains the API resource name used by fetches and mutations.
@@ -1095,7 +1098,7 @@ export function WorkloadView({
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)
   const costTabVisible = Boolean(showCostTab && renderCostTab)
   const podEvidenceLoading = resourceLoading || workloadPodsLoading || eventsLoading
-  const logsFallbackReady = !renderLogsTab || (!logsTabVisible && !podEvidenceLoading)
+  const logsFallbackReady = !renderLogsTab || (!logsTabVisible && !podEvidenceLoading && !storedLogsLoading)
   const requestedTab: TabType = activeTab
   const summaryContext = {
     kind, apiKind, namespace, name, group, resource, onNavigate: onNavigateToResource,

@@ -446,6 +446,21 @@ it('keeps the Logs tab of a Deployment with no Pods when its logs are stored els
   act(() => root.unmount())
 })
 
+it.each([[true, 'Logs', 0], [false, 'Overview', 1]])('waits for stored logs before giving up a requested Logs tab (found: %s)', (found, tab, tabChanges) => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onTabChange = vi.fn()
+  const deployment = { kind: 'Deployment', apiVersion: 'apps/v1', metadata: { name: 'web', namespace: 'shop' }, spec: { replicas: 0 } }
+  const render = (stored: { storedLogsLoading?: boolean; hasStoredLogs?: boolean }) => act(() => root.render(
+    <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} onBack={() => {}} activeTab="logs" onTabChange={onTabChange} renderLogsTab={() => <div>Logs viewer</div>} {...stored} />))
+  render({ storedLogsLoading: true })
+  expect(onTabChange).not.toHaveBeenCalled()
+  render({ hasStoredLogs: found })
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(tab)
+  expect(onTabChange).toHaveBeenCalledTimes(tabChanges)
+  act(() => root.unmount())
+})
+
 it('opens a requested Pod Logs tab when the Pod loads and keeps it after deletion', () => {
   const host = document.createElement('div')
   const root = createRoot(host)

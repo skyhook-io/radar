@@ -49,6 +49,8 @@ func TestWorkloadLinkFilters(t *testing.T) {
 		{"cluster name when nothing sends an ID", LinkLogs, []string{"k8s_cluster", "k8s_namespace_name", "k8s_pod_name"}, byName, "pods", ns + "k8s_pod_name='cart' AND k8s_cluster='dev'"},
 		{"statefulset logs", LinkLogs, collectorLogFields, byID, "statefulsets", ns + "re_match(k8s_pod_name, '^cart-[0-9]+$')" + logCluster},
 		{"statefulset logs when apps add the field", LinkLogs, append([]string{"k8s_statefulset_name"}, collectorLogFields...), byID, "statefulsets", ns + "re_match(k8s_pod_name, '^cart-[0-9]+$')" + logCluster},
+		{"traces with the ID in two places", LinkTraces, append([]string{"k8s_cluster_uid"}, collectorTraceFields...), byName, "deployments",
+			spanNS + "service_k8s_deployment_name='cart' AND k8s_cluster='dev' AND (service_k8s_cluster_uid='" + linkUID + "' OR k8s_cluster_uid='" + linkUID + "' OR (service_k8s_cluster_uid IS NULL AND k8s_cluster_uid IS NULL))"},
 		{"statefulset traces", LinkTraces, collectorTraceFields, byID, "statefulsets", spanNS + "service_k8s_statefulset_name='cart'" + traceCluster},
 		{"traces by a cluster name on the span", LinkTraces, collectorTraceFields, byName, "deployments", spanNS + "service_k8s_deployment_name='cart' AND k8s_cluster='dev' AND (service_k8s_cluster_uid='" + linkUID + "' OR (service_k8s_cluster_uid IS NULL))"},
 		{"either cluster ID field", LinkLogs, append([]string{IDLabel}, collectorLogFields...), byID, "pods", ns + "k8s_pod_name='cart' AND (radar_cluster_uid='" + linkUID + "' OR k8s_cluster_uid='" + linkUID + "')"},

@@ -138,8 +138,8 @@ import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
-import { useOpenObserveLinks } from './useOpenObserveLinks'
-import { StoredLogsBar } from './StoredLogsBar'
+import { hasOpenObserveLinks, useOpenObserveLinks } from './useOpenObserveLinks'
+import { WithStoredLogs } from '../logs/WithStoredLogs'
 import {
   supportsWorkloadSource,
   toWorkloadSourceState,
@@ -1499,7 +1499,7 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
-  const openObserveLinks = useOpenObserveLinks({ kind: apiKind, apiVersion: resource?.apiVersion, namespace, name })
+  const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
     <SecretRevealProvider value={revealSecret}>
@@ -1594,6 +1594,7 @@ export function WorkloadView({
         {...detailSlots}
         externalLinks={openObserveLinks?.traces ? [{ label: 'OpenObserve traces', href: openObserveLinks.traces, description: 'Traces from the last hour, in OpenObserve' }] : undefined}
         hasStoredLogs={!!openObserveLinks?.logs}
+        storedLogsLoading={openObserveLinksLoading}
         breadcrumb={rest.breadcrumb ?? detailSlots.breadcrumb}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
@@ -1940,14 +1941,7 @@ const SCHEDULED_LOG_KINDS = new Set([
 ])
 
 function LogsTabContent({ storedLogsHref, ...props }: LogSourceProps & { storedLogsHref?: string }) {
-  // The wrapper stays when there is no link: adding it once the link arrives
-  // would remount the viewer and restart its stream.
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      {storedLogsHref && <StoredLogsBar href={storedLogsHref} />}
-      <div className="min-h-0 flex-1 overflow-auto"><LogSource {...props} /></div>
-    </div>
-  )
+  return <WithStoredLogs href={storedLogsHref}><LogSource {...props} /></WithStoredLogs>
 }
 
 interface LogSourceProps {

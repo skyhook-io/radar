@@ -1,6 +1,7 @@
 package openobserve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,9 +63,9 @@ const (
 	legacyUnscopableTTL = 2 * time.Minute
 	// A metric without a stream can't leak today, but another cluster may
 	// start writing it without the label at any time.
-	legacyNoStreamTTL = 30 * time.Second
-	legacyCacheMax    = 2048
-	maxSchemaBytes    = 4 << 20
+	legacyNoStreamTTL   = 30 * time.Second
+	legacyCacheMax      = 2048
+	maxOrgResponseBytes = 4 << 20
 	// schemaFetchTimeout bounds a shared schema lookup, which runs detached
 	// from the caller that started it.
 	schemaFetchTimeout = 10 * time.Second
@@ -269,15 +270,34 @@ func NewSchemaFetcher(t *prom.HTTPTransport) SchemaFetcher {
 // StreamFields reads the field names of one stream of the given type (metrics,
 // logs or traces) through t, which NewSchemaFetcher describes.
 func StreamFields(ctx context.Context, t *prom.HTTPTransport, streamType, stream string) ([]string, error) {
-	root := strings.TrimSuffix(strings.TrimRight(t.BaseURL+t.BasePath, "/"), "/prometheus")
-	u := root + "/streams/" + url.PathEscape(stream) + "/schema?type=" + url.QueryEscape(streamType)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	body, err := orgRequest(ctx, t, http.MethodGet, "/streams/"+url.PathEscape(stream)+"/schema?type="+url.QueryEscape(streamType), nil)
+	var httpErr *prom.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		if isStreamNotFound(httpErr.Body) {
+			return nil, ErrStreamNotFound
+		}
+		return nil, &schemaUnreachableError{http: httpErr}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("openobserve: build schema request: %w", err)
+		return nil, fmt.Errorf("openobserve: read schema: %w", err)
+	}
+	return parseSchemaFields(body)
+}
+
+// orgRequest calls path under <base>/api/<org>, outside the Prometheus API t is
+// rooted at, with t's client and headers. jsonBody may be nil.
+func orgRequest(ctx context.Context, t *prom.HTTPTransport, method, path string, jsonBody []byte) ([]byte, error) {
+	u := strings.TrimSuffix(strings.TrimRight(t.BaseURL+t.BasePath, "/"), "/prometheus") + path
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(jsonBody))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	for k, v := range t.Headers {
 		req.Header.Set(k, v)
+	}
+	if jsonBody != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	client := t.HTTPClient
 	if client == nil {
@@ -285,26 +305,20 @@ func StreamFields(ctx context.Context, t *prom.HTTPTransport, streamType, stream
 	}
 	resp, err := prom.SameOriginRedirectClient(client).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("openobserve: schema request: %w", err)
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSchemaBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOrgResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: err})
+		return nil, &prom.ResponseError{StatusCode: resp.StatusCode, Err: err}
 	}
-	if len(body) > maxSchemaBytes {
-		return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: prom.ErrResponseTooLarge})
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		if isStreamNotFound(body) {
-			return nil, ErrStreamNotFound
-		}
-		return nil, &schemaUnreachableError{http: &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}}
+	if len(body) > maxOrgResponseBytes {
+		return nil, &prom.ResponseError{StatusCode: resp.StatusCode, Err: prom.ErrResponseTooLarge}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}
 	}
-	return parseSchemaFields(body)
+	return body, nil
 }
 
 // isStreamNotFound reports whether a 404 body is OpenObserve's own answer for
