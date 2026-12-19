@@ -22,6 +22,7 @@ func TestClassifyAddressScope(t *testing.T) {
 		{"CGNAT upper bound", []string{"100.127.255.255"}, ScopePrivate},
 		{"just outside CGNAT is public", []string{"100.128.0.1"}, ScopePublic},
 		{"link-local", []string{"169.254.1.1"}, ScopePrivate},
+		{"ipv6 link-local with zone", []string{"fe80::1%eth0"}, ScopePrivate},
 		{"ipv6 ULA", []string{"fd00::1"}, ScopePrivate},
 		{"ipv6 global", []string{"2606:2800:220:1:248:1893:25c8:1946"}, ScopePublic},
 		// Split-horizon DNS resolves the same name both ways; neither claim is

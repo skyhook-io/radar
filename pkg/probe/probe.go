@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
@@ -62,26 +63,33 @@ var dialControl = denyInternalControl
 // 10.0.0.0/8 stay allowed - those are normal cluster networking); loopback and
 // link-local are never a legitimate target. Applied to TCP/TLS/HTTP; the
 // apiserver-proxy path doesn't dial directly so it's unaffected.
+var (
+	// Alibaba Cloud IMDS (CGNAT range) and AWS IPv6 IMDS ULA.
+	alibabaIMDSAddr = netip.MustParseAddr("100.100.100.100")
+	awsIPv6IMDSAddr = netip.MustParseAddr("fd00:ec2::254")
+)
+
 func denyInternalControl(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		host = address
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return nil
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("refusing to probe unparseable address %q (SSRF guard)", address)
 	}
+	addr = addr.Unmap().WithZone("")
 	// IsUnspecified catches 0.0.0.0 / ::, which on Linux a connect() routes to
 	// 127.0.0.1 / ::1 - so an unspecified address reaches localhost just like a
 	// loopback dial (some Gateway controllers report 0.0.0.0 in status.addresses).
-	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return fmt.Errorf("refusing to probe internal address %s (SSRF guard)", ip)
+	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return fmt.Errorf("refusing to probe internal address %s (SSRF guard)", addr)
 	}
 	// Cloud metadata endpoints that are NOT link-local (so the check above misses
 	// them): Alibaba's IMDS at 100.100.100.100 (CGNAT range) and the IPv6 IMDS ULA
 	// fd00:ec2::254. Deny explicitly so a probe target can't be pointed at them.
-	if ip.Equal(net.ParseIP("100.100.100.100")) || ip.Equal(net.ParseIP("fd00:ec2::254")) {
-		return fmt.Errorf("refusing to probe cloud-metadata address %s (SSRF guard)", ip)
+	if addr == alibabaIMDSAddr || addr == awsIPv6IMDSAddr {
+		return fmt.Errorf("refusing to probe cloud-metadata address %s (SSRF guard)", addr)
 	}
 	return nil
 }
@@ -330,11 +338,12 @@ const (
 func classifyAddressScope(addrs []string) string {
 	var public, private int
 	for _, a := range addrs {
-		ip := net.ParseIP(a)
-		if ip == nil {
+		addr, err := netip.ParseAddr(a)
+		if err != nil {
 			continue
 		}
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || isCGNAT(ip) {
+		addr = addr.Unmap().WithZone("")
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || isCGNAT(addr) {
 			private++
 			continue
 		}
@@ -351,12 +360,15 @@ func classifyAddressScope(addrs []string) string {
 	return ""
 }
 
-// isCGNAT reports 100.64.0.0/10 - carrier-grade NAT. net.IP.IsPrivate covers
+// isCGNAT reports 100.64.0.0/10 - carrier-grade NAT. netip.Addr.IsPrivate covers
 // RFC1918 and ULA but not this, and it is common enough in managed clusters
 // (and in Tailscale-style overlays) that treating it as public would be wrong.
-func isCGNAT(ip net.IP) bool {
-	v4 := ip.To4()
-	return v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
+func isCGNAT(addr netip.Addr) bool {
+	if !addr.Is4() {
+		return false
+	}
+	b := addr.As4()
+	return b[0] == 100 && b[1] >= 64 && b[1] <= 127
 }
 
 // classifyDNSError turns a resolver error into the operator's mental model - the
