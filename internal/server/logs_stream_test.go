@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // TestPodLogsStream_FlushesConnectedBeforeFollow asserts the pod-log SSE
@@ -237,5 +238,43 @@ func TestLogFollowReadsRetirementDirectly(t *testing.T) {
 	close(done)
 	if !f.endIfRetired(rec, rec) || !strings.Contains(rec.Body.String(), `"reason":"connection_closed"`) {
 		t.Fatalf("retirement not reported: %s", rec.Body.String())
+	}
+}
+
+func TestPodLogsStream_EndEventIncludesHasPreviousRunWhenRestarted(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		podName        string
+		restarts       int32
+		wantHasPrevRun bool
+	}{
+		{name: "restarted container", podName: "restarted-web", restarts: 2, wantHasPrevRun: true},
+		{name: "fresh container", podName: "fresh-web", restarts: 0, wantHasPrevRun: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: tc.podName},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+				Status: corev1.PodStatus{
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name:         "app",
+						RestartCount: tc.restarts,
+					}},
+				},
+			}
+			seedCNPGPods(t, pod)
+			client := logAPIServer(t, http.StatusOK, "", "")
+			prev := k8s.SetTestClient(client)
+			t.Cleanup(func() { k8s.SetTestClient(prev) })
+
+			got := readSSEFor(t, "/api/pods/rad909/"+tc.podName+"/logs/stream?container=app", 5*time.Second)
+			if !strings.Contains(got, "event: end") {
+				t.Fatalf("expected end event, got: %s", got)
+			}
+			hasFlag := strings.Contains(got, `"hasPreviousRun":true`)
+			if hasFlag != tc.wantHasPrevRun {
+				t.Fatalf("hasPreviousRun=%v, want %v (body=%s)", hasFlag, tc.wantHasPrevRun, got)
+			}
+		})
 	}
 }

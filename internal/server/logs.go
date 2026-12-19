@@ -381,7 +381,11 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				}
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
-					sendSSEEvent(w, flusher, "end", map[string]string{"reason": "stream ended"})
+					endPayload := map[string]any{"reason": "stream ended"}
+					if hadEarlier, _ := podlogs.EarlierRun(cachedPod(ctx, namespace, podName), container); hadEarlier {
+						endPayload["hasPreviousRun"] = true
+					}
+					sendSSEEvent(w, flusher, "end", endPayload)
 					return
 				}
 				// Check if context was cancelled
