@@ -899,6 +899,18 @@ export function getInitContainerNames(pod: any): string[] {
   return (pod?.spec?.initContainers || []).map((c: any) => c.name).filter(Boolean)
 }
 
+/** Containers whose Pod status records an earlier run (restartCount > 0 or lastState.terminated). */
+export function getRestartedContainerNames(pod: any): string[] {
+  const statuses = [
+    ...(pod?.status?.initContainerStatuses || []),
+    ...(pod?.status?.containerStatuses || []),
+  ]
+  return statuses
+    .filter((s: any) => (s?.restartCount ?? 0) > 0 || Boolean(s?.lastState?.terminated))
+    .map((s: any) => s.name)
+    .filter(Boolean)
+}
+
 /** The containers that can have logs: init containers (in run order), then the regular ones. */
 export function getLogContainerNames(pod: any): string[] {
   return [...(pod?.spec?.initContainers || []), ...(pod?.spec?.containers || [])]
