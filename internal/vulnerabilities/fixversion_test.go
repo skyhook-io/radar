@@ -106,3 +106,37 @@ func TestSortVersionsUsesTheEcosystemsOrder(t *testing.T) {
 		t.Fatalf("an unknown ecosystem keeps the given order, got %v", got)
 	}
 }
+
+func TestFixedBy_EmptyAndEpochBoundaries(t *testing.T) {
+	if fixed, ok := fixedBy(compareSemver, "1.0.0", nil); fixed || ok {
+		t.Errorf("fixedBy(nil) = (%v, %v), want (false, false)", fixed, ok)
+	}
+	if fixed, ok := fixedBy(compareSemver, "1.0.0", []string{}); fixed || ok {
+		t.Errorf("fixedBy(empty) = (%v, %v), want (false, false)", fixed, ok)
+	}
+
+	// Candidate 2:1.2.5 is on epoch 2 below 2:2.0.0; stripping epochs would
+	// falsely treat it as on 1:1.2.0's branch.
+	if fixed, ok := fixedBy(compareDeb, "2:1.2.5", []string{"1:1.2.0", "2:2.0.0"}); fixed || !ok {
+		t.Errorf("fixedBy(2:1.2.5, [1:1.2.0, 2:2.0.0]) = (%v, %v), want (false, true)", fixed, ok)
+	}
+	if fixed, ok := fixedBy(compareDeb, "1:1.2.5", []string{"1.2.0", "1:2.0.0"}); fixed || !ok {
+		t.Errorf("fixedBy(1:1.2.5, [1.2.0, 1:2.0.0]) = (%v, %v), want (false, true)", fixed, ok)
+	}
+	// Candidate 1:1.3.0 is on epoch 1 above 1:1.2.0; epoch separates the two
+	// branches so it stays fixed.
+	if fixed, ok := fixedBy(compareDeb, "1:1.3.0", []string{"1:1.2.0", "2:1.2.5"}); !fixed || !ok {
+		t.Errorf("fixedBy(1:1.3.0, [1:1.2.0, 2:1.2.5]) = (%v, %v), want (true, true)", fixed, ok)
+	}
+
+	// End-to-end upgradeFor across Debian epochs: must advance to 2:2.0.0
+	// rather than stopping at 2:1.2.5 (which still misses the epoch-2 fix).
+	p := &imagePackage{pkg: "openssl", eco: "deb", installed: "1:1.0.0"}
+	for _, f := range []string{"1:1.2.0, 2:2.0.0", "2:1.2.5"} {
+		target, _ := fixTarget(p.eco, p.installed, f)
+		p.findings = append(p.findings, Finding{FixedVersion: f, FixTarget: target})
+	}
+	if got, listed := upgradeFor(p); got != "2:2.0.0" {
+		t.Errorf("upgradeFor(deb epochs) = %q (listed %v), want %q", got, listed, "2:2.0.0")
+	}
+}
