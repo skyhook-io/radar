@@ -85,11 +85,11 @@ func redactSveltosClusterReport(obj map[string]any) {
 	}
 }
 
-// RedactSveltosClusterReportWith withholds Secret and Helm-values unified diffs
+// redactSveltosClusterReportWith withholds Secret and Helm-values unified diffs
 // and passes every remaining report message through redact (when non-nil) so
 // credentials echoed in diffs or apply errors are scrubbed even for callers
 // with direct clusterreports access.
-func RedactSveltosClusterReportWith(obj map[string]any, redact func(string) string) {
+func redactSveltosClusterReportWith(obj map[string]any, redact func(string) string) {
 	if !isSveltosClusterReportMap(obj) {
 		return
 	}
@@ -195,7 +195,7 @@ func RedactSveltosClusterReportWithCopy(u *unstructured.Unstructured, redact fun
 		return u
 	}
 	cp := u.DeepCopy()
-	RedactSveltosClusterReportWith(cp.Object, redact)
+	redactSveltosClusterReportWith(cp.Object, redact)
 	return cp
 }
 

@@ -271,7 +271,7 @@ users:
 				t.Fatalf("registrations = %+v, want a destination", overview.Registrations.Items)
 			}
 			got := *overview.Registrations.Items[0].Destination
-			if got.IdentitySource != tc.source || got.UnresolvedReason != tc.reason || len(client.Actions()) != tc.gets {
+			if got.IdentitySource != tc.source || string(got.UnresolvedReason) != tc.reason || len(client.Actions()) != tc.gets {
 				t.Fatalf("destination = %+v; Kubernetes operations = %v", got, client.Actions())
 			}
 			if tc.source != "" && (got.Server != "https://gateway.example:6443" || !strings.HasPrefix(got.PathHash, "sha256:") || len(got.PathHash) != 71) {

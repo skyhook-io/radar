@@ -171,7 +171,7 @@ export interface SveltosDestinationIdentity {
   pathHash?: string
   caFingerprints?: string[]
   identitySource?: string
-  unresolvedReason?: string
+  unresolvedReason?: 'pull_mode' | 'no_endpoint' | 'invalid_url' | 'secret_unreadable' | 'ambiguous_key'
 }
 
 export interface SveltosTargetSummary {

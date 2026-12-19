@@ -906,7 +906,7 @@ func resolveSveltosDestination(
 ) sveltos.DestinationIdentity {
 	var dest sveltos.DestinationIdentity
 	if target.PullMode {
-		dest.UnresolvedReason = "pull_mode"
+		dest.UnresolvedReason = sveltos.DestinationPullMode
 		return dest
 	}
 
@@ -921,22 +921,22 @@ func resolveSveltosDestination(
 		}
 	} else {
 		if readSecret == nil || k8s.OwnSecretReadBlocked(nil) {
-			dest.UnresolvedReason = "secret_unreadable"
+			dest.UnresolvedReason = sveltos.DestinationSecretUnreadable
 			return dest
 		}
 		secret, err := readSecret(ctx, key.Namespace, target.SecretName)
 		if apierrors.IsNotFound(err) {
-			dest.UnresolvedReason = "no_endpoint"
+			dest.UnresolvedReason = sveltos.DestinationNoEndpoint
 			return dest
 		}
 		if err != nil {
-			dest.UnresolvedReason = "secret_unreadable"
+			dest.UnresolvedReason = sveltos.DestinationSecretUnreadable
 			return dest
 		}
 		secretKey := target.SecretKey
 		if secretKey == "" {
 			if len(secret.Data) > 1 {
-				dest.UnresolvedReason = "ambiguous_key"
+				dest.UnresolvedReason = sveltos.DestinationAmbiguousKey
 				return dest
 			}
 			for name := range secret.Data {
@@ -952,12 +952,12 @@ func resolveSveltosDestination(
 		}
 	}
 	if server == "" {
-		dest.UnresolvedReason = "no_endpoint"
+		dest.UnresolvedReason = sveltos.DestinationNoEndpoint
 		return dest
 	}
 	sanitized, ok := sanitizeDestinationServer(server)
 	if !ok {
-		dest.UnresolvedReason = "invalid_url"
+		dest.UnresolvedReason = sveltos.DestinationInvalidURL
 		return dest
 	}
 	u, _ := url.Parse(server)

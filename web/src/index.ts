@@ -113,7 +113,5 @@ export type { ResourceCoverage, ResourceReadCoverage, ResourceListResponse } fro
 export type { SearchCoverageEntry } from './components/ui/searchCoverageNote';
 export {
   SveltosProfilePause,
-  type SveltosProfilePauseData,
-  type SveltosProfilePauseProps,
   type SveltosPauseOutcome,
 } from './components/gitops/SveltosProfilePause';

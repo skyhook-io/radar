@@ -394,13 +394,36 @@ type EffectiveFeature struct {
 	LastAttemptTime     string
 }
 
+// DestinationUnresolvedReason says why a registration's API server endpoint
+// is unknown. Radar Hub reads these values.
+type DestinationUnresolvedReason string
+
+const (
+	// DestinationPullMode: the managed cluster connects out, so its
+	// registration has no endpoint.
+	DestinationPullMode DestinationUnresolvedReason = "pull_mode"
+	// DestinationNoEndpoint: the kubeconfig Secret is missing, or names no
+	// API server.
+	DestinationNoEndpoint DestinationUnresolvedReason = "no_endpoint"
+	// DestinationInvalidURL: the registered API server URL can't be parsed or
+	// carries credentials.
+	DestinationInvalidURL DestinationUnresolvedReason = "invalid_url"
+	// DestinationSecretUnreadable: Radar couldn't read the kubeconfig Secret,
+	// so the endpoint may exist.
+	DestinationSecretUnreadable DestinationUnresolvedReason = "secret_unreadable"
+	// DestinationAmbiguousKey: the Secret has several keys and the
+	// registration names none, so the endpoint may exist.
+	DestinationAmbiguousKey DestinationUnresolvedReason = "ambiguous_key"
+)
+
 // DestinationIdentity carries sanitized cluster endpoint and CA fingerprints.
 type DestinationIdentity struct {
-	Server           string   `json:"server,omitempty"`
-	PathHash         string   `json:"pathHash,omitempty"`
-	CAFingerprints   []string `json:"caFingerprints,omitempty"`
-	IdentitySource   string   `json:"identitySource,omitempty"`
-	UnresolvedReason string   `json:"unresolvedReason,omitempty"`
+	Server         string   `json:"server,omitempty"`
+	PathHash       string   `json:"pathHash,omitempty"`
+	CAFingerprints []string `json:"caFingerprints,omitempty"`
+	IdentitySource string   `json:"identitySource,omitempty"`
+	// UnresolvedReason is set only when Server is empty.
+	UnresolvedReason DestinationUnresolvedReason `json:"unresolvedReason,omitempty"`
 }
 
 // TargetSummary describes delivery for one target, including observed cleanup.
