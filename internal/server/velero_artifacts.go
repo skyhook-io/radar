@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -372,6 +373,7 @@ func decodeVeleroLog(reader io.Reader, levels map[string]bool, query string, aut
 	}
 	buf := bufio.NewReaderSize(reader, maxVeleroLogLineBytes+2)
 	number := 0
+	var redactor podlogs.Redactor
 	for {
 		line, err := buf.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) || len(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})) > maxVeleroLogLineBytes {
@@ -393,7 +395,7 @@ func decodeVeleroLog(reader io.Reader, levels map[string]bool, query string, aut
 		if len(line) > 0 {
 			out.DecodedBytes += int64(len(line))
 			number++
-			text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+			text := redactor.Line(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r"))
 			level := veleroLogLevel(text)
 			out.Counts[level]++
 			for _, sel := range selections {

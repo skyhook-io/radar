@@ -720,6 +720,7 @@ func streamPodLogs(ctx context.Context, client kubernetes.Interface, namespace, 
 	}
 
 	reader := bufio.NewReader(stream)
+	var redactor podlogs.Redactor
 	for {
 		select {
 		case <-ctx.Done():
@@ -741,7 +742,7 @@ func streamPodLogs(ctx context.Context, client kubernetes.Interface, namespace, 
 					Pod:       podName,
 					Container: containerName,
 					Timestamp: ts,
-					Content:   content,
+					Content:   redactor.Line(content),
 					Follow:    follow,
 				}:
 				case <-ctx.Done():

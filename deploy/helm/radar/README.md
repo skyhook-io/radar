@@ -590,6 +590,7 @@ refuses to render.
 | `argocd.url` | Explicit `argocd-server` URL; blank auto-discovers in-cluster | `""` |
 | `argocd.insecureTls` | Skip TLS verification for a self-signed `argocd-server` | `false` |
 | `auth.impersonation.mode` | `legacy` or `constrained`: whether Kubernetes holds Radar to a ceiling when it acts as a signed-in person. See [Constrained impersonation](#constrained-impersonation) for `grants` | `legacy` |
+| `showSecretsInLogs` | Show logs as they are, without hiding the passwords, keys and tokens Radar recognizes in them. What AI agents read is redacted either way | `false` |
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |

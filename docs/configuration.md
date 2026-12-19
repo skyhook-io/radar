@@ -27,6 +27,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--timeline-db` | `~/.radar/timeline.db` | Path to SQLite database (when using sqlite storage) |
 | `--timeline-max-size` | `1Gi` | Maximum SQLite DB + WAL size before pruning oldest events (e.g. `800Mi`, `8Gi`; `0` disables) |
 | `--history-limit` | `10000` | Maximum events to retain in timeline (memory only) |
+| `--show-secrets-in-logs` | `false` | Show logs as they are. By default Radar hides the passwords, keys and tokens it recognizes in them, in the viewer and in downloads. What AI agents read is redacted either way |
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-self-upgrade` | `false` | Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Radar Cloud offers no one-click upgrade; upgrade with Helm. Set by the chart's `disableSelfUpgrade` |

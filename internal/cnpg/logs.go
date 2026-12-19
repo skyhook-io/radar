@@ -275,6 +275,7 @@ func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, n
 		onOpen()
 	}
 	reader := bufio.NewReader(stream)
+	var redactor podlogs.Redactor
 	for {
 		line, err := reader.ReadString('\n')
 		if line = strings.TrimSuffix(line, "\n"); line != "" && (err == nil || err == io.EOF) {
@@ -285,7 +286,7 @@ func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, n
 			}
 			ts, content := podlogs.ParseLine(line)
 			select {
-			case logCh <- podlogs.Entry{Pod: podName, Container: opts.Container, Timestamp: ts, Content: content, SourceLabel: sourceLabel, Previous: opts.Previous, Follow: follow}:
+			case logCh <- podlogs.Entry{Pod: podName, Container: opts.Container, Timestamp: ts, Content: redactor.Line(content), SourceLabel: sourceLabel, Previous: opts.Previous, Follow: follow}:
 			case <-ctx.Done():
 				return false, nil
 			}

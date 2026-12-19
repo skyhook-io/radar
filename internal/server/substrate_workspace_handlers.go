@@ -25,6 +25,7 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	integration "github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
@@ -2087,6 +2088,7 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 	ring = make([]model.LogLine, 0, tail)
 	skipping := false
 	next := 0
+	var redactor podlogs.Redactor
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -2096,7 +2098,7 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 		if len(chunk) > 0 && !skipping {
 			scanned++
 			stamp, line, _ := model.SplitKubeletTimestamp(strings.TrimRight(string(chunk), "\r\n"))
-			got, selected, isEvidence := model.FilterLineWithEvidence(line, filter, stamp)
+			got, selected, isEvidence := model.FilterLineWithEvidence(redactor.Line(line), filter, stamp)
 			if selected {
 				matched++
 				if len(ring) == tail {

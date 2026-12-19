@@ -344,6 +344,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 	// Stream logs line by line
 	reader := bufio.NewReader(stream)
+	var redactor podlogs.Redactor
 	for {
 		select {
 		case <-ctx.Done():
@@ -371,7 +372,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 				sendSSEEvent(w, flusher, "log", map[string]string{
 					"timestamp": timestamp,
-					"content":   content,
+					"content":   redactor.Line(content),
 					"container": container,
 				})
 			}
@@ -442,7 +443,7 @@ func (s *Server) fetchContainerLogs(ctx context.Context, client kubernetes.Inter
 		return "", k8score.ErrLogsUnavailable
 	}
 
-	return string(content), nil
+	return new(podlogs.Redactor).Text(string(content)), nil
 }
 
 // sendSSEEvent sends an SSE event

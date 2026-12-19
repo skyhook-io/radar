@@ -66,6 +66,7 @@ func main() {
 	debugEvents := flag.Bool("debug-events", false, "Enable verbose event debugging")
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
+	showSecretsInLogs := flag.Bool("show-secrets-in-logs", false, "Show logs as they are. By default Radar hides the passwords, keys and tokens it recognizes in them. What AI agents read is redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
@@ -213,6 +214,7 @@ func main() {
 		DebugEvents:               *debugEvents,
 		FakeInCluster:             *fakeInCluster,
 		DisableHelmWrite:          *disableHelmWrite,
+		ShowSecretsInLogs:         *showSecretsInLogs,
 		DisableExec:               *disableExec,
 		DisableAutoPortForward:    *disableAutoPortForward,
 		PodShellDefault:           *podShellDefault,

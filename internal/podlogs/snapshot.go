@@ -246,12 +246,13 @@ func fetchPodContainerLogs(ctx context.Context, client kubernetes.Interface, nam
 		}
 	}
 	entries := []Entry{}
+	var redactor Redactor
 	for _, line := range strings.Split(string(content), "\n") {
 		if line == "" {
 			continue
 		}
 		ts, text := ParseLine(line)
-		entries = append(entries, Entry{Pod: podName, Container: containerName, Timestamp: ts, Content: text, Previous: previous})
+		entries = append(entries, Entry{Pod: podName, Container: containerName, Timestamp: ts, Content: redactor.Line(text), Previous: previous})
 	}
 	return entries, clipped, nil
 }
