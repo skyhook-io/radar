@@ -10,15 +10,18 @@ import (
 // Host case and effective HTTP(S) ports do not distinguish origins.
 func NormalizeOrigin(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", false
 	}
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
 	port := u.Port()
 	if port != "" {
 		number, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
+		if err != nil || number == 0 {
 			return "", false
 		}
 		port = strconv.FormatUint(number, 10)
