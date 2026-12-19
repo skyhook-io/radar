@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/skyhook-io/redact"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -597,6 +599,9 @@ func int64Pointer(value any) *int64 {
 
 func truncateMessage(message string, maxBytes int) string {
 	message = strings.TrimSpace(message)
+	if len(message) > maxBytes {
+		message = redact.Text(message) // half a secret is not known for one
+	}
 	if len(message) <= maxBytes {
 		return message
 	}

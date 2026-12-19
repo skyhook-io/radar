@@ -1,13 +1,16 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/substrate"
 )
 
 func TestLogRoutesHideSecrets(t *testing.T) {
@@ -36,6 +39,44 @@ func TestLogRoutesHideSecrets(t *testing.T) {
 	} {
 		if body := read(path); strings.Contains(body, "hunter2") || !strings.Contains(body, "DB_PASSWORD=[REDACTED] port=5432") {
 			t.Errorf("%s: %s", path, body)
+		}
+	}
+}
+
+func TestCNPGLogsHideSecrets(t *testing.T) {
+	seedCNPGLogCluster(t, "pgredact")
+	previous := k8s.SetTestClient(logAPIServer(t, http.StatusOK, "text/plain", "2026-01-02T03:04:05Z ready DB_PASSWORD=hunter2 port=5432\n"))
+	defer k8s.SetTestClient(previous)
+	for _, body := range []string{
+		func() string { _, _, body := getCNPGLogs(t, "/api/cnpg/clusters/pgredact/pg-orders/logs"); return body }(),
+		readSSEFor(t, "/api/cnpg/clusters/pgredact/pg-orders/logs/stream", 2*time.Second),
+	} {
+		if strings.Contains(body, "hunter2") || !strings.Contains(body, "DB_PASSWORD=[REDACTED] port=5432") {
+			t.Error(body)
+		}
+	}
+}
+
+// The logs that are not read through a Pod's log route.
+func TestOtherLogsHideSecrets(t *testing.T) {
+	velero, err := decodeVeleroLog(strings.NewReader("time=\"2026-01-02T03:04:05Z\" level=error msg=\"cannot reach postgres://app:hunter2@db/shop\"\n"), map[string]bool{"error": true}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := substrate.NewLogFilter(substrate.Ref{Atespace: "research", Name: "lit"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, _, _, _, err := filterSubstrateLog(strings.NewReader(`2026-01-02T03:04:05Z {"message":"cannot reach postgres://app:hunter2@db/shop","labels":{"ate.atespace":"research","ate.actor.name":"lit","ate.actor.container.name":"agent"}}`+"\n"), filter, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	(&Server{}).writeRedactedJSON(rec, map[string]any{"env": []any{map[string]string{"name": "DB_PASSWORD", "value": "hunter2"}}, "note": "cannot reach postgres://app:hunter2@db/shop"})
+	for name, got := range map[string]any{"velero": velero, "substrate": actor, "AI route": rec.Body.String()} {
+		raw, _ := json.Marshal(got)
+		if strings.Contains(string(raw), "hunter2") || !strings.Contains(string(raw), "cannot reach postgres://app:[REDACTED]@db/shop") {
+			t.Errorf("%s: %s", name, raw)
 		}
 	}
 }

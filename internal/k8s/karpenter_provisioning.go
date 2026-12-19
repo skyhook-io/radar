@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -642,6 +644,7 @@ func compactSingleLine(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return compact
 	}
+	compact = aicontext.BeforeCut(compact, maxRunes)
 	runes := []rune(compact)
 	if len(runes) <= maxRunes {
 		return compact

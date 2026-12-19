@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -66,9 +66,14 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 // refuseHiddenValues keeps an agent from writing back an object that it read
 // here: the mark of a hidden value would replace the value itself.
 func refuseHiddenValues(param, written string) error {
-	if !strings.Contains(written, aicontext.HiddenValue) {
+	mark := withheldMark.FindString(written)
+	if mark == "" {
 		return nil
 	}
-	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you; writing it would destroy that value. "+
-		"Patch only the fields you change, with patch_resource", param, aicontext.HiddenValue)
+	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. "+
+		"Patch only the fields you change, with patch_resource", param, mark)
 }
+
+// withheldMark matches what Radar puts in the place of a value that it does not
+// show an agent: secrets, the values of a k3s HelmChart and long ConfigMap values.
+var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[truncated by radar`)

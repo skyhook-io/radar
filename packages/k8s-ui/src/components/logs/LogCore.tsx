@@ -131,6 +131,9 @@ const STRUCTURED_MODE_DESCRIPTIONS: Record<StructuredMode, string> = {
   raw: 'Original log line, unparsed',
 }
 
+/** What Radar's server puts in the place of a secret in a log. */
+const HIDDEN_VALUE = '[REDACTED]'
+
 const EMPTY_STATE_CLASS = 'flex-1 flex flex-col items-center justify-center gap-2 px-4 text-center'
 
 const isLocalFormat = (format: TimestampFormat) => format === 'time-local' || format === 'iso-local'
@@ -341,6 +344,7 @@ export function LogCore({
   }, [entries, association])
 
   const hasStructuredEntries = useMemo(() => entries.some(e => e.isJson || e.isLogfmt), [entries])
+  const hasHiddenValues = useMemo(() => entries.some(e => e.content.includes(HIDDEN_VALUE)), [entries])
 
   const recordIdOf = useCallback(
     (e: LogEntry) => association.headIdById.get(e.id) ?? e.id,
@@ -1214,6 +1218,20 @@ export function LogCore({
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {hasHiddenValues && (
+        <div role="status" className={`flex shrink-0 border-b px-3 py-1 text-xs ${palette.border} ${palette.textSecondary}`}>
+          <Tooltip
+            content="The app's own log still has them. To see them here, start Radar with --show-secrets-in-logs, or set showSecretsInLogs in ~/.radar/config.json or the Helm chart. An app can also write [REDACTED] itself."
+            delay={TIP_DELAY}
+            position="bottom"
+          >
+            <span tabIndex={0} className="cursor-help underline decoration-dotted underline-offset-2">
+              Radar shows {HIDDEN_VALUE} in place of passwords, keys and tokens
+            </span>
+          </Tooltip>
         </div>
       )}
 

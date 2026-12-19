@@ -1,6 +1,7 @@
 package podlogs
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/skyhook-io/redact"
@@ -22,7 +23,16 @@ type Redactor struct {
 	inKey  bool
 	// keyLines is how many lines the key has had so far.
 	keyLines int
+	// before and after are how long the parts of the key's first line are that
+	// the logger put around it.
+	before, after int
+	// block is a line such as "password:" whose value comes on the next lines,
+	// with the ones that came so far.
+	block string
 }
+
+// maxBlockLines ends a block, as every line is read together with those above.
+const maxBlockLines = 20
 
 // maxKeyLines is more than any private key has: one of 16384 bits has about 200.
 // It ends a key whose last line never came.
@@ -40,15 +50,46 @@ func (r *Redactor) Line(content string) string {
 			r.keyLines = 0
 			return hiddenLine
 		}
-		if r.keyLines <= maxKeyLines && isKeyBody(content) {
+		inside := content[min(r.before, len(content)):]
+		inside = strings.TrimSuffix(inside[:max(0, len(inside)-r.after)], `\n`)
+		if r.keyLines <= maxKeyLines && (isKeyBody(content) || isKeyBody(inside)) {
 			return hiddenLine
 		}
 		// The key was cut short: this line is something else.
 		r.inKey = false
 	}
 	r.inKey, r.keyLines = startsKey(content), 0
+	if r.inKey {
+		r.before = strings.LastIndex(content, "-----BEGIN ")
+		_, rest, _ := strings.Cut(content[r.before+len("-----BEGIN "):], "-----")
+		r.after = len(strings.TrimPrefix(rest, `\n`))
+	}
+	return r.inBlock(content)
+}
+
+// inBlock redacts a line together with the lines above it that say what it is,
+// as in a YAML document that was logged.
+func (r *Redactor) inBlock(content string) string {
+	above := r.block
+	indented := strings.HasPrefix(content, " ") || strings.HasPrefix(content, "\t")
+	switch end := strings.TrimRight(content, " "); {
+	case strings.HasSuffix(end, ":") || blockScalar.MatchString(end):
+		r.block = content
+	case above != "" && indented && strings.Count(above, "\n") < maxBlockLines:
+		r.block = above + "\n" + content
+		clean := redact.Text(r.block)
+		if strings.Count(clean, "\n") < strings.Count(r.block, "\n") {
+			return hiddenLine // it became one with the line above
+		}
+		return clean[strings.LastIndexByte(clean, '\n')+1:]
+	default:
+		r.block = ""
+	}
 	return redact.Text(content)
 }
+
+// blockScalar matches the end of a YAML line such as "password: |-".
+var blockScalar = regexp.MustCompile(`: *[|>][-+0-9]*$`)
 
 // startsKey reports whether a private key starts in line and goes on after it.
 func startsKey(line string) bool {
@@ -89,7 +130,7 @@ const minKeyRun = 40
 // AES-128-CBC,…", or the empty line after those.
 func isKeyBody(line string) bool {
 	line = strings.TrimSpace(line)
-	for _, header := range []string{"Proc-Type:", "DEK-Info:", "Version:", "Comment:"} {
+	for _, header := range []string{"Proc-Type:", "DEK-Info:", "Version:", "Comment:", "Hash:", "Charset:", "MessageID:"} {
 		if strings.HasPrefix(line, header) {
 			return true
 		}

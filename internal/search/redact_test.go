@@ -1,12 +1,14 @@
 package search
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -60,5 +62,39 @@ func BenchmarkFilterActivation(b *testing.B) {
 		if _, err := objectActivation(pod, "Pod"); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestCredentialsOfCustomResourcesAreNotFound(t *testing.T) {
+	fake := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "generators.external-secrets.io/v1alpha1", "kind": "Fake", "metadata": map[string]any{"name": "dev"},
+		"spec": map[string]any{"data": map[string]any{"connection": "opensesame-value"}, "controller": "dev-controller"},
+	}}
+	c := identityFromUnstructured(fake, "Fake", "generators.external-secrets.io")
+	addUnstructuredContent(&c, fake, nil)
+	found := false
+	for i, field := range c.Content {
+		shown := c.shown(i)
+		if strings.Contains(shown, "opensesame") {
+			t.Errorf("%s: %s", field.Path, shown)
+		}
+		found = found || shown == "dev-controller"
+	}
+	if !found {
+		t.Error("the other fields are not found")
+	}
+	raw, _ := json.Marshal(sanitizedActivation(fake.DeepCopy().Object, "Fake"))
+	if strings.Contains(string(raw), "opensesame") {
+		t.Errorf("filter: %s", raw)
+	}
+}
+
+func TestSecretsInAStatusAreNotFound(t *testing.T) {
+	c, _ := fromObject(&corev1.Pod{Status: corev1.PodStatus{Phase: "Failed", Message: "cannot reach postgres://app:hunter2@db/shop"}}, "Pod")
+	if _, _, _, ok := match(Parse("hunter2"), c); ok {
+		t.Error("a password was found")
+	}
+	if _, _, snippets, ok := match(Parse("reach"), c); !ok || len(snippets) != 1 || !strings.Contains(snippets[0].Snippet, "postgres://app:[REDACTED]@db") {
+		t.Errorf("%v %+v", ok, snippets)
 	}
 }

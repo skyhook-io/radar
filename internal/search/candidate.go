@@ -33,7 +33,7 @@ func fromObject(obj runtime.Object, kind string) (candidate, bool) {
 	c.Images = imagesForTyped(obj)
 	c.IPs = ipsForTyped(obj)
 	c.Content = contentForTyped(obj, kind, false)
-	c.clean = &cleanContent{read: func() []ContentField { return contentForTyped(obj, kind, true) }}
+	c.clean = &cleanContent{builtIn: true, read: func() []ContentField { return contentForTyped(obj, kind, true) }}
 	return c, true
 }
 

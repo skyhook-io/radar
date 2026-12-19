@@ -17,6 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+	authv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	_ "k8s.io/client-go/plugin/pkg/client/auth" // Register all auth provider plugins (OIDC, GCP, Azure, etc.)
+	"k8s.io/klog/v2"
+
 	"github.com/skyhook-io/radar/internal/app"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
@@ -33,12 +40,6 @@ import (
 	"github.com/skyhook-io/radar/internal/vulnintel"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/prom"
-	"golang.org/x/net/http/httpguts"
-	authv1 "k8s.io/api/authorization/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	_ "k8s.io/client-go/plugin/pkg/client/auth" // Register all auth provider plugins (OIDC, GCP, Azure, etc.)
-	"k8s.io/klog/v2"
 )
 
 var (
@@ -114,7 +115,7 @@ func main() {
 	debugEvents := flag.Bool("debug-events", false, "Enable verbose event debugging (logs all event drops)")
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing (shows kubectl copy buttons instead of port-forward)")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
-	showSecretsInLogs := flag.Bool("show-secrets-in-logs", false, "Show logs as they are. By default Radar hides the passwords, keys and tokens it recognizes in them. What AI agents read is redacted either way")
+	showSecretsInLogs := flag.Bool("show-secrets-in-logs", fileCfg.ShowSecretsInLogs, "Show logs as they are. By default Radar hides the passwords, keys and tokens it recognizes in them. What AI agents read is redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")

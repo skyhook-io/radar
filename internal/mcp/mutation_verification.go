@@ -142,6 +142,8 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 			}
 			if clean, ok := getJSONPointerValue(obj, path); ok {
 				entry[side] = previewValue(path, clean)
+			} else {
+				entry[side] = aicontext.HiddenValue
 			}
 		}
 	}

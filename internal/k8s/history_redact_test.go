@@ -1,9 +1,13 @@
 package k8s
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 func TestDiffsAreStoredWithoutSecrets(t *testing.T) {
@@ -22,5 +26,22 @@ func TestConfigDiffsAreStoredWithoutSecrets(t *testing.T) {
 	got := fmt.Sprint(changes)
 	if !ok || len(changes) != 3 || strings.Contains(got, "hunter") || !strings.Contains(got, "db-a db-b") {
 		t.Error(ok, got)
+	}
+}
+
+func TestPodSpecDiffsAreStoredWithoutSecrets(t *testing.T) {
+	spec := func(password string) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "app", Command: []string{"app", "--password"}, Args: []string{password, "--port", "80" + password[len(password)-1:]},
+			Env: []corev1.EnvVar{{Name: "DB_PW", Value: password}, {Name: "ENCRYPTION_KEY", Value: password}, {Name: "DB_HOST", Value: "db-" + password[len(password)-1:]}, {Name: "DB_PW", Value: password}},
+		}}}
+	}
+	changes := diffContainerEnv("spec", spec("hunter2").Containers[0].Env, spec("hunter3").Containers[0].Env)
+	oldCommand, oldArgs := commandDisplayValues(spec("hunter2").Containers[0])
+	duplicates := findDuplicateEnvVarChecks([]envServiceWorkload{{spec: spec("hunter2")}}, time.Now())
+	raw, _ := json.Marshal([]any{changes, oldCommand, oldArgs, duplicates})
+	got := string(raw)
+	if strings.Contains(got, "hunter") || !strings.Contains(got, "db-3") || !strings.Contains(got, `["app","--password"]`) || !strings.Contains(got, `"802"`) || len(duplicates) != 1 {
+		t.Error(got)
 	}
 }

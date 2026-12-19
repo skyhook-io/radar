@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/pkg/health"
@@ -250,6 +252,7 @@ func isOmittedLogSentinel(line string) bool {
 }
 
 func truncateCrashLogLine(line string, maxRunes int) string {
+	line = aicontext.BeforeCut(line, maxRunes)
 	runes := []rune(line)
 	if len(runes) <= maxRunes {
 		return line

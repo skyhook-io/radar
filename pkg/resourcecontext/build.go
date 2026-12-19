@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/redact"
+
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -1404,6 +1406,9 @@ func stringField(m map[string]interface{}, key string) string {
 func truncateRunes(s string, limit int) string {
 	if limit <= 0 || len(s) == 0 {
 		return ""
+	}
+	if len(s) > limit {
+		s = redact.Text(s) // half a secret is not known for one
 	}
 	runes := []rune(s)
 	if len(runes) <= limit {

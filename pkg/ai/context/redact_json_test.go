@@ -37,3 +37,22 @@ func TestLogsAreRedactedBeforeTheyAreFiltered(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactJSONOfADeepDocument(t *testing.T) {
+	deep := `{"kind":"Secret","apiVersion":"v1","data":{"a":"aHVudGVyMg=="},"x":` + strings.Repeat("[", 5000) + strings.Repeat("]", 5000) + `}`
+	if got := string(RedactJSON([]byte(deep))); strings.Contains(got, "aHVudGVyMg") || !strings.HasPrefix(got, "{") {
+		t.Errorf("%.200s", got)
+	}
+}
+
+func TestRedactToolArgs(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"kind":"App","patch":"[{\"op\":\"replace\",\"path\":\"/spec/password\",\"value\":\"hunter2\"},{\"op\":\"replace\",\"path\":\"/spec/replicas\",\"value\":3}]"}`: `{"kind":"App","patch":"[{\"op\":\"replace\",\"path\":\"/spec/password\",\"value\":\"[REDACTED]\"},{\"op\":\"replace\",\"path\":\"/spec/replicas\",\"value\":3}]"}`,
+		`{"kind":"Pod","ns":"shop"}`: `{"kind":"Pod","ns":"shop"}`,
+		`not json`:                   `not json`,
+	} {
+		if got := string(RedactToolArgs([]byte(in))); got != want {
+			t.Errorf("%s\n%s", in, got)
+		}
+	}
+}

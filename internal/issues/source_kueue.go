@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -637,6 +639,7 @@ func (d *kueueDetector) provisioningFacts(w *unstructured.Unstructured) []issues
 func truncateKueueText(s string) string {
 	const max = 256
 	s = strings.TrimSpace(s)
+	s = aicontext.BeforeCut(s, max)
 	if len(s) <= max {
 		return s
 	}

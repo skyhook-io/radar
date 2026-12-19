@@ -59,7 +59,11 @@ type ContentField struct {
 // object is needed to tell what a secret is, and few objects match a search, so
 // it is read at the first match.
 type cleanContent struct {
-	read   func() []ContentField
+	read func() []ContentField
+	// builtIn is for the kinds whose status has no names that tell what a value
+	// next to them is, so each value there is clean on its own. Broad searches,
+	// such as for Running, match there.
+	builtIn bool
 	fields []ContentField
 }
 
@@ -68,6 +72,9 @@ type cleanContent struct {
 func (c candidate) shown(i int) string {
 	if c.clean == nil {
 		return aicontext.RedactKnownSecrets(c.Content[i].Value)
+	}
+	if path := c.Content[i].Path; c.clean.builtIn && strings.HasPrefix(path, "status.") {
+		return aicontext.RedactField(path[strings.LastIndexByte(path, '.')+1:], c.Content[i].Value)
 	}
 	if c.clean.fields == nil {
 		c.clean.fields = c.clean.read()
@@ -297,7 +304,7 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		}
 	}
 	for k, v := range c.Annotations {
-		if indexIP(v, tok, v6) >= 0 {
+		if indexIP(v, tok, v6) >= 0 && indexIP(aicontext.RedactField(k, v), tok, v6) >= 0 {
 			consider(scoreAnnoSubstr, "annotation:"+k, nil)
 		}
 	}

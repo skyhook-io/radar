@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 // Tools that know nothing about secrets return one in every way there is.
@@ -160,6 +162,66 @@ func TestCutOutputHasNoHalfSecrets(t *testing.T) {
 			got := aicontext.RedactKnownSecrets(cut)
 			if strings.Contains(got, "hunter") || !strings.HasSuffix(got, "last line\n") || len(cut) > limit {
 				t.Fatalf("%s, %d bytes: %q", name, limit, got)
+			}
+		}
+	}
+}
+
+func TestCutOutputKeepsLongLines(t *testing.T) {
+	const limit = 4096
+	for name, out := range map[string]string{
+		"short line, then one long line": "start\n" + strings.Repeat("{},", 40000) + "\n200\n",
+		"one line without spaces":        strings.Repeat("ab", 60000),
+	} {
+		b := &cappedBuffer{limit: limit}
+		_, _ = b.Write([]byte(out))
+		result := map[string]any{}
+		addTruncation(result, "stdout", b)
+		if got := len(result["stdout"].(string)); got > limit || got < limit-10 {
+			t.Errorf("%s: %d of %d bytes are left", name, got, limit)
+		}
+	}
+}
+
+func TestEveryWithheldMarkIsRefused(t *testing.T) {
+	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
+		if refuseHiddenValues("yaml", "a: b\nc: "+mark) == nil {
+			t.Errorf("%s was accepted", mark)
+		}
+	}
+	for _, ok := range []string{"args: [--omit]", "data: {a: '[1,2]'}", "items: [omitted-field]", "# the rest is omitted"} {
+		if err := refuseHiddenValues("yaml", ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}
+
+func TestPreviewHidesCredentialsOfCustomResources(t *testing.T) {
+	server := func(value string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kagent.dev/v1alpha3", "kind": "RemoteMCPServer", "spec": map[string]any{
+			"url": "https://mcp.example.com", "headersFrom": []any{map[string]any{"name": "X-Custom", "value": value}}}}}
+	}
+	for _, group := range []string{"api.kagent.dev/v1alpha3"} {
+		before, after := server("opensesame-1"), server("opensesame-2")
+		before.SetAPIVersion(group)
+		after.SetAPIVersion(group)
+		got, _ := json.Marshal(beforeAfterPreviewDiff(before, after))
+		if strings.Contains(string(got), "opensesame") || !strings.Contains(string(got), "headersFrom") {
+			t.Errorf("%s", got)
+		}
+	}
+}
+
+func TestCutMessagesHaveNoHalfSecrets(t *testing.T) {
+	for pad := range 320 {
+		message := strings.Repeat("x", pad) + " postgres://app:hunter2-swordfish@db.shop.svc/shop refused the connection" + strings.Repeat(" y", 200)
+		for name, got := range map[string]string{
+			"crash log line": truncateCrashLogLine(message, 300),
+			"ellipsis":       truncateWithEllipsis(message, 160),
+			"probe":          k8s.Truncate(message, 300),
+		} {
+			if strings.Contains(got, "hunter") {
+				t.Fatalf("%s at %d: %q", name, pad, got)
 			}
 		}
 	}

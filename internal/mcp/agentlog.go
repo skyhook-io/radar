@@ -141,7 +141,7 @@ func logToolCall[In any](
 				loggedInput = deletion
 			}
 			args, _ := json.Marshal(loggedInput)
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, aicontext.RedactJSON(args))
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, aicontext.RedactToolArgs(args))
 		}
 
 		start := time.Now()

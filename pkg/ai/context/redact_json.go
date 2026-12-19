@@ -31,8 +31,8 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 		return []byte(redact.Text(string(raw)))
 	}
 	clean, err := redact.Object(doc)
-	if err != nil { // too deep
-		return redactDocumentText(raw)
+	if err != nil {
+		return []byte(uncheckedDocument)
 	}
 	if reflect.DeepEqual(clean, doc) {
 		return raw
@@ -41,8 +41,11 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 	dec.UseNumber()
 	var out bytes.Buffer
 	changed, err := writeInOrder(&out, dec, clean, "", keep)
-	if err != nil {
-		return redactDocumentText(raw)
+	if err != nil { // only the order of the fields is lost
+		if out, err := json.Marshal(clean); err == nil {
+			return out
+		}
+		return []byte(uncheckedDocument)
 	}
 	if !changed {
 		return raw
@@ -50,14 +53,9 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 	return out.Bytes()
 }
 
-// redactDocumentText is for a document that cannot be read as an object. It
-// stays a valid document.
-func redactDocumentText(raw []byte) []byte {
-	if text := []byte(redact.Text(string(raw))); json.Valid(text) {
-		return text
-	}
-	return []byte(`"` + HiddenValue + `"`)
-}
+// uncheckedDocument stands for a document that is nested too deeply to tell what
+// its fields are.
+const uncheckedDocument = `{"error":"Radar withheld this result: it is nested too deeply to check it for secrets"}`
 
 // writeInOrder writes clean, the redacted copy of the next value of dec, with
 // its fields in the order they have in dec, and reports whether they differ.
@@ -129,4 +127,33 @@ func writeJSON(out *bytes.Buffer, v any) error {
 	b, err := json.Marshal(v)
 	out.Write(b)
 	return err
+}
+
+// RedactToolArgs is RedactJSON for the arguments of a tool call, which may hold
+// a JSON Patch. There the name of a value is the end of its path.
+func RedactToolArgs(raw []byte) []byte {
+	var args map[string]any
+	var ops []map[string]any
+	if json.Unmarshal(raw, &args) == nil {
+		if patch, ok := args["patch"].(string); ok && json.Unmarshal([]byte(patch), &ops) == nil {
+			for _, op := range ops {
+				path, _ := op["path"].(string)
+				value, ok := op["value"]
+				if !ok {
+					continue
+				}
+				name := path[strings.LastIndexByte(path, '/')+1:]
+				field := map[string]any{name: value}
+				RedactObject(field)
+				op["value"] = field[name]
+			}
+			if clean, err := json.Marshal(ops); err == nil {
+				args["patch"] = string(clean)
+				if out, err := json.Marshal(args); err == nil {
+					raw = out
+				}
+			}
+		}
+	}
+	return RedactJSON(raw)
 }

@@ -111,11 +111,17 @@ func (z *reportZip) add(path string, data []byte) error {
 }
 
 func (b *cnpgReportBuilder) record(item CNPGReportItem) {
+	item.Reason = aicontext.RedactKnownSecrets(item.Reason)
 	b.index.Contents = append(b.index.Contents, item)
 }
 
 func (b *cnpgReportBuilder) write(item CNPGReportItem, file string, v any, count int) {
-	data, err := yaml.Marshal(v)
+	data, err := json.Marshal(v)
+	if err == nil {
+		// People share reports. What the cleaners above do not know is hidden
+		// here, such as a password in an annotation or a status message.
+		data, err = yaml.JSONToYAML(aicontext.RedactJSON(data))
+	}
 	if err != nil {
 		item.ReadSource = integration.ReadSource{State: cnpgReadError, Reason: err.Error()}
 		b.record(item)
@@ -221,12 +227,12 @@ func (b *cnpgReportBuilder) build(opts ReportOptions) {
 		if unowned > 0 {
 			item.Note = fmt.Sprintf("%d Pod(s) labelled %s=%s are not owned by this Cluster or its Jobs and were left out", unowned, clusterLabel, name)
 		}
-		b.write(item, "manifests/cluster-pods.yaml", cnpgReportCleanList(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: keptPods}), len(keptPods))
+		b.write(item, "manifests/cluster-pods.yaml", corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: keptPods}, len(keptPods))
 	} else {
 		b.record(CNPGReportItem{Item: "Pods", ReadSource: podCov})
 	}
 	if jobCov.State == cnpgReadOK {
-		b.write(CNPGReportItem{Item: "Jobs"}, "manifests/cluster-jobs.yaml", cnpgReportCleanList(batchv1.JobList{TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "JobList"}, Items: keptJobs}), len(keptJobs))
+		b.write(CNPGReportItem{Item: "Jobs"}, "manifests/cluster-jobs.yaml", batchv1.JobList{TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "JobList"}, Items: keptJobs}, len(keptJobs))
 	} else {
 		b.record(CNPGReportItem{Item: "Jobs", ReadSource: jobCov})
 	}
@@ -425,12 +431,14 @@ func (b *cnpgReportBuilder) readJSON(item, file string, value any, err error) {
 		b.record(CNPGReportItem{Item: item, ReadSource: integration.ReadSource{State: state, Reason: fmt.Sprintf("HTTP %d %s", status, err)}})
 		return
 	}
-	body, err := json.MarshalIndent(value, "", "  ")
+	body, err := json.Marshal(value)
 	if err != nil {
 		b.record(CNPGReportItem{Item: item, ReadSource: integration.ReadSource{State: cnpgReadError, Reason: err.Error()}})
 		return
 	}
-	b.writeBytes(CNPGReportItem{Item: item}, file, body, nil)
+	var out bytes.Buffer
+	_ = json.Indent(&out, aicontext.RedactJSON(body), "", "  ")
+	b.writeBytes(CNPGReportItem{Item: item}, file, out.Bytes(), nil)
 }
 
 type cnpgReportOperatorConfig struct {
@@ -640,18 +648,7 @@ func cnpgReportCleanObject(obj *unstructured.Unstructured) *unstructured.Unstruc
 	clean := obj.DeepCopy()
 	cnpgReportCleanMetadata(clean)
 	cnpgReportRedactManifest(clean.Object)
-	aicontext.RedactObject(clean.Object)
 	return clean
-}
-
-// cnpgReportCleanList hides what is left in the Pods or Jobs of a report, such
-// as a flag's value in the next argument, an annotation or a status message.
-func cnpgReportCleanList(list any) any {
-	raw, err := json.Marshal(list)
-	if err != nil {
-		return cnpgReportQueryRedacted
-	}
-	return json.RawMessage(aicontext.RedactJSON(raw))
 }
 
 func cnpgReportCleanMetadata(obj metav1.Object) {

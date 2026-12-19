@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/redact"
 )
 
@@ -267,7 +268,11 @@ func RedactField(name, value string) string {
 }
 
 // RedactObject hides the secrets in node, a decoded JSON document, in place.
+// The fields stay, so that a path leads to the same field as before.
 func RedactObject(node any) {
+	if obj, ok := node.(map[string]any); ok {
+		redactCredentialFields(obj)
+	}
 	out, err := redact.Object(node)
 	switch v := node.(type) {
 	case map[string]any:
@@ -289,4 +294,33 @@ func RedactObject(node any) {
 			}
 		}
 	}
+}
+
+// redactCredentialFields hides the fields of custom resources that hold
+// credentials though nothing in their name or value tells: the spec.data of an
+// External Secrets Fake, the header values of a kagent RemoteMCPServer.
+func redactCredentialFields(obj map[string]any) {
+	redactUpgradePlanEnvs(obj)
+	redactCredentialCRDs(obj)
+	apiVersion, _ := obj["apiVersion"].(string)
+	switch resourceid.GroupFromAPIVersion(apiVersion) {
+	case kagentGroup:
+		kind, _ := obj["kind"].(string)
+		RedactKagentLiterals(obj, kind)
+	case "helm.cattle.io":
+		if spec, ok := obj["spec"].(map[string]any); ok {
+			RedactHelmValues(spec["values"])
+			RedactHelmValues(spec["set"])
+		}
+	}
+}
+
+// BeforeCut returns the text that a cut to limit bytes or characters should
+// start from. What is left of a secret that was cut in two is not known for
+// one, such as postgres://app:hunter2 without the @db after it.
+func BeforeCut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return RedactKnownSecrets(text)
 }

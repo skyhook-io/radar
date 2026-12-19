@@ -1736,6 +1736,7 @@ func sensitiveConfigKeyQualifier(part string) bool {
 }
 
 func truncateConfigScalar(value string, max int) string {
+	value = aicontext.BeforeCut(value, max)
 	if len(value) <= max {
 		return value
 	}
@@ -3665,12 +3666,14 @@ func diffPodTemplateConfig(oldSpec, newSpec corev1.PodSpec) ([]FieldChange, []st
 				summary = append(summary, fmt.Sprintf("%s(%s) changed", probeName, name))
 			}
 		}
+		oldCommand, oldArgs := commandDisplayValues(oldC.Container)
+		newCommand, newArgs := commandDisplayValues(newC.Container)
 		if !equalStringSlices(oldC.Command, newC.Command) {
-			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "command"), OldValue: commandArgDisplayValues(oldC.Command), NewValue: commandArgDisplayValues(newC.Command)})
+			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "command"), OldValue: oldCommand, NewValue: newCommand})
 			summary = append(summary, fmt.Sprintf("command(%s) changed", name))
 		}
 		if !equalStringSlices(oldC.Args, newC.Args) {
-			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "args"), OldValue: commandArgDisplayValues(oldC.Args), NewValue: commandArgDisplayValues(newC.Args)})
+			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "args"), OldValue: oldArgs, NewValue: newArgs})
 			summary = append(summary, fmt.Sprintf("args(%s) changed", name))
 		}
 		if oldMounts, newMounts := volumeMountRefs(oldC.VolumeMounts), volumeMountRefs(newC.VolumeMounts); !equalStringSlices(oldMounts, newMounts) {
@@ -3933,7 +3936,7 @@ func envVarDisplayValue(env corev1.EnvVar) string {
 	if envNameLooksSecret(env.Name) {
 		return "[REDACTED]"
 	}
-	return truncateConfigScalar(aicontext.RedactSecrets(env.Value), 200)
+	return truncateConfigScalar(aicontext.RedactSecrets(aicontext.RedactField(env.Name, env.Value)), 200)
 }
 
 func envValueFromDisplay(from *corev1.EnvVarSource) string {
@@ -4076,6 +4079,16 @@ func valueOrNil(v string, ok bool) any {
 
 func envNameLooksSecret(name string) bool {
 	return aicontext.IsSensitiveEnvName(name)
+}
+
+// commandDisplayValues returns the command and the args of a container as they
+// are shown. They are one command line: the last word of the command can be the
+// flag whose value is the first of the args.
+func commandDisplayValues(c corev1.Container) (command, args []string) {
+	line := slices.Concat(c.Command, c.Args)
+	shown := commandArgDisplayValues(line)
+	n := len(c.Command)
+	return shown[:n:n], shown[n:]
 }
 
 func commandArgDisplayValues(values []string) []string {

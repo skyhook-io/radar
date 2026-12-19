@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/skyhook-io/radar/pkg/issuesapi"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
@@ -18,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 type podTemplateSources struct {
@@ -202,7 +205,7 @@ func selfReportedMutations(pod *corev1.Pod, template *corev1.PodTemplateSpec, di
 		if _, copied := template.Annotations[annotation.key]; copied {
 			continue
 		}
-		if len(value) > 200 {
+		if value = aicontext.RedactField(annotation.key, value); len(value) > 200 {
 			value = value[:200] + "…"
 		}
 		out = append(out, fmt.Sprintf("The Pod's %s annotation, absent from the template, reads %q.", annotation.key, value))

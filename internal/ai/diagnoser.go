@@ -1087,7 +1087,7 @@ func toolArgsText(raw json.RawMessage) string {
 	if s == "" || s == "null" || s == "{}" {
 		return ""
 	}
-	args, _ := capPayload(string(aicontext.RedactJSON([]byte(s))))
+	args, _ := capPayload(string(aicontext.RedactToolArgs([]byte(s))))
 	return args
 }
 

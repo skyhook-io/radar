@@ -59,3 +59,38 @@ func TestKeyWithoutAnEndDoesNotHideTheLog(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestValuesOnTheNextLineAreHidden(t *testing.T) {
+	for name, log := range map[string][2]string{
+		"value below its name": {"config:\n  password:\n    hunter2\n  host: db\nready", "config:\n  password:\n    [REDACTED]\n  host: db\nready"},
+		"lists":                {"steps:\n  - build\n  - test\nready", "steps:\n  - build\n  - test\nready"},
+		"not indented":         {"Reset password:\nhunter went home", "Reset password:\nhunter went home"},
+		"stack trace":          {"Caused by: token:\n\tat com.example.Token.read(Token.java:42)\nready", "Caused by: token:\n\tat com.example.Token.read(Token.java:42)\nready"},
+	} {
+		var r Redactor
+		if got := r.Text(log[0]); got != log[1] {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	var r Redactor
+	if got := r.Text("password: |\n  hunter2\n  hunter3\nhost: db"); strings.Contains(got, "hunter") || !strings.HasSuffix(got, "\nhost: db") {
+		t.Errorf("block: %q", got)
+	}
+}
+
+func TestKeysInWhatALoggerWrites(t *testing.T) {
+	const body = "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfnygWyF8PbnGy0AHB7Mhg3l1Q8abcdABCDe"
+	key := []string{"-----BEGIN RSA PRIVATE KEY-----", "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,9F8E7D6C5B4A3210FEDCBA9876543210", "", body, body, "k3J9x8M2vQ==", "-----END RSA PRIVATE KEY-----"}
+	for name, wrap := range map[string][2]string{"plain": {"", ""}, "prefix": {"INFO ", ""}, "JSON": {`{"msg":"`, `"}`}, "JSON with line ends": {`{"msg":"`, `\n"}`}} {
+		var r Redactor
+		for i, line := range key {
+			got := r.Line(wrap[0] + line + wrap[1])
+			if i > 0 && !strings.Contains(got, "[REDACTED]") {
+				t.Errorf("%s: %q", name, got)
+			}
+		}
+		if got := r.Line("INFO ready to serve"); got != "INFO ready to serve" {
+			t.Errorf("%s: %q after the key", name, got)
+		}
+	}
+}

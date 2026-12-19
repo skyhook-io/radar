@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/skyhook-io/redact"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -187,6 +189,9 @@ func conditionForExecution(conditions map[string]resourcecontext.ConditionSummar
 
 func truncateMessage(message string) string {
 	message = strings.TrimSpace(message)
+	if len(message) > maxStateMessageBytes {
+		message = redact.Text(message) // half a secret is not known for one
+	}
 	if len(message) <= maxStateMessageBytes {
 		return message
 	}
