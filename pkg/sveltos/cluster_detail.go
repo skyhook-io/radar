@@ -56,29 +56,11 @@ type evaluatedProfile struct {
 }
 
 type clusterProfileEntry struct {
-	profile   *unstructured.Unstructured
-	delivery  Delivery
-	target    TargetDelivery
-	apiVer    string
-	targetRef Ref
-}
+	profile  *unstructured.Unstructured
+	delivery Delivery
+	target   TargetDelivery
 
-// buildClusterRows constructs sorted RegistrationRow rows with per-cluster
-// delivery rollups across readable SveltosCluster registrations and
-// profile-referenced targets (both SveltosCluster and CAPI Cluster).
-func buildClusterRows(in clusterRowsInput) []RegistrationRow {
-	regs := indexRegistrations(in.SveltosClusters, in.CAPIClusters)
-	targetAllowed := in.TargetNamespaceAllowed
-	if targetAllowed == nil && in.DisplayNamespaceAllowed == nil {
-		targetAllowed = in.RegistrationNamespaceAllowed
-	}
-	evaluated := evaluateProfiles(
-		in.ClusterProfiles, in.Profiles, in.Summaries, in.Reports,
-		in.SummariesRead, regs, targetAllowed, in.DisplayNamespaceAllowed,
-		in.RolloutSveltosClustersRead, in.RolloutCAPIClustersRead,
-		in.Redact,
-	)
-	return buildRegistrationRows(in, evaluated, true, nil)
+	targetRef Ref
 }
 
 func evaluateProfiles(
@@ -214,7 +196,7 @@ func RegistrationDestinationTarget(reg *unstructured.Unstructured) DestinationTa
 	}
 }
 
-func buildRegistrationRows(in clusterRowsInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationRow {
+func buildRegistrationRows(in OverviewInput, evaluated []evaluatedProfile, withRollups bool, resolve func(map[TargetKey]DestinationTarget) map[TargetKey]DestinationIdentity) []RegistrationRow {
 	byKey := make(map[TargetKey]RegistrationRow)
 	var targets map[TargetKey]DestinationTarget
 	if resolve != nil && in.IncludeDestinations && !in.DestinationsDisabled {
@@ -289,10 +271,10 @@ func buildRegistrationRows(in clusterRowsInput, evaluated []evaluatedProfile, wi
 				}
 				apiVersion := rawAPIVersions[key]
 				byTarget[key] = append(byTarget[key], clusterProfileEntry{
-					profile:   ep.profile,
-					delivery:  ep.delivery,
-					target:    td,
-					apiVer:    apiVersion,
+					profile:  ep.profile,
+					delivery: ep.delivery,
+					target:   td,
+
 					targetRef: ref,
 				})
 				existing, exists := byKey[key]
@@ -451,22 +433,8 @@ func applyClusterRollup(
 }
 
 func compareRegistrationOverview(a, b RegistrationRow) int {
-	rank := func(r RegistrationRow) int {
-		if r.Disconnected {
-			return 0
-		}
-		if r.Delivery != nil {
-			switch r.Delivery.Urgency {
-			case DeliveryUrgencyCritical:
-				return 1
-			case DeliveryUrgencyWarning:
-				return 2
-			}
-		}
-		return 3
-	}
 	return cmp.Or(
-		cmp.Compare(rank(a), rank(b)),
+		cmp.Compare(registrationSortRank(a), registrationSortRank(b)),
 		cmp.Compare(a.Ref.Name, b.Ref.Name),
 		cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
 		cmp.Compare(a.Ref.Kind, b.Ref.Kind),
@@ -589,12 +557,7 @@ func BuildClusterDetail(in ClusterDetailInput) (ClusterDetail, error) {
 	if in.IncludeApplied && in.Configuration == nil && !in.ConfigurationRead.coversNamespace(reg.Ref.Namespace) {
 		partial = true
 	}
-	for _, cov := range coverage {
-		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
-			partial = true
-			break
-		}
-	}
+	partial = partial || hasCoverageGap(coverage)
 
 	var allApplied []AppliedEvidence
 

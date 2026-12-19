@@ -1784,7 +1784,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
 	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
 	caps.Features = advertisedFeatures()
-	caps.SveltosInstalled = sveltosInstalled(conn.Discovery())
+	caps.SveltosInstalled = SveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         s.resourceActionEngine().ActionIDs(),

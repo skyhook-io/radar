@@ -1262,7 +1262,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if !skipContext {
 		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, rawObj), issueSummary, nil, input.Relationship)
 		if resourceCtx != nil {
-			sveltosCtx, sveltosChanged := buildMCPSveltosContext(ctx, conn, started, startedDynamic, rawObj, nil)
+			sveltosCtx, sveltosChanged := buildMCPSveltosContext(ctx, conn, started, startedDynamic, rawObj)
 			if sveltosChanged {
 				return nil, nil, errConnectionChanged()
 			}

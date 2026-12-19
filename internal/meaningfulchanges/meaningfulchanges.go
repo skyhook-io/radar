@@ -285,7 +285,7 @@ type Query struct {
 }
 
 // Viewer gates the Pod and workload names a row carries beyond its own
-// object, and field-level visibility for Sveltos ClusterReport message diffs.
+// object.
 // Nil fields mean auth is off.
 type Viewer struct {
 	// CanReadPods gates Pod-derived names, stale-env evidence, and

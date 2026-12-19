@@ -102,16 +102,6 @@ func (p *SveltosReportProjector) Project(ctx context.Context, u *unstructured.Un
 	return projected
 }
 
-// ProjectWithDetail projects u to the caller's authorized view and returns its
-// PlanDetailLevel ("" for non-ClusterReport objects).
-func (p *SveltosReportProjector) ProjectWithDetail(ctx context.Context, u *unstructured.Unstructured) (*unstructured.Unstructured, sveltos.PlanDetailLevel) {
-	projected, opts, decision := p.ProjectWithPlanOptions(ctx, u)
-	if !k8score.IsSveltosClusterReport(u) || !decision.Allowed() {
-		return projected, ""
-	}
-	return projected, opts.Detail
-}
-
 // ProjectWithPlanOptions evaluates EvaluateClusterReportAccess for u's
 // namespace, projects u according to its tier and D1 rules, and returns the
 // matching ReadPlanOptions for deriving ReportDrawerFacts. Non-ClusterReport

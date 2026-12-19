@@ -1,3 +1,4 @@
+import { GitOpsPermissionsDisclosure } from './GitOpsPermissionsDisclosure'
 import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import { ArrowDownUp, Clock3, GitBranch, GitCommit, Loader2, Pause, Play, RefreshCw, Settings, Trash2, XCircle, Zap } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
@@ -337,8 +338,6 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   // nothing to open, so the header must not announce expanded.
   const helmValuesShown = !!helmValuesOpen && !!helmValuesContent
   const helmValuesDisclosure = useDisclosure(helmValuesShown)
-  const [permissionsOpen, setPermissionsOpen] = useState(false)
-  const permissionsDisclosure = useDisclosure(permissionsOpen)
   const rolePermissions = Object.values(props.actionPermissions || {}).filter(permission => !permission.unsupported)
   const allActionsRestricted = rolePermissions.length > 0 && rolePermissions.every(permission => permission.allowed === false)
   const deniedPermissions = uniqueGitOpsPermissions(rolePermissions.filter(permission => permission.allowed === false).flatMap(permission => permission.denied ?? []))
@@ -357,8 +356,6 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
       .filter(([action]) => !props.actionPermissions?.[action]?.unsupported)
       .map(([, reason]) => reason)
       .filter((reason): reason is string => !!reason))]
-  const deniedGrants = [...new Set(deniedPermissions
-    .map(denial => `${denial.verb} ${denial.resource}${denial.group ? `.${denial.group}` : ''}${denial.name ? ` named ${denial.name}` : ''} in ${denial.namespace}`))]
 
   // Document title side effect — opt-in so hub-web can take ownership of
   // its own title format.
@@ -605,26 +602,11 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
       {resumeBlockedReason && <p className="max-w-md text-[11px] text-theme-text-tertiary">{resumeBlockedReason}</p>}
       {resumeUpgrade && <RadarUpgradeNote requirement={resumeUpgrade} className="max-w-md" />}
       {denialReasons.length > 0 && (
-        <div className="flex flex-col items-end text-[11px] text-theme-text-tertiary">
-          <button type="button" {...permissionsDisclosure.buttonProps} onClick={() => setPermissionsOpen(value => !value)} className="inline-flex items-center gap-1 rounded px-1 hover:text-theme-text-secondary">
-            {allActionsRestricted ? 'Read-only' : 'Some actions restricted'} · <span className="underline decoration-dotted underline-offset-2">Why?</span>
-            <CollapseChevron open={permissionsOpen} />
-          </button>
-          <Collapse open={permissionsOpen} id={permissionsDisclosure.panelId}>
-            <div className="mt-1 w-[min(36rem,calc(100vw-2rem))] space-y-2 rounded border border-theme-border bg-theme-surface p-3 text-left text-xs text-theme-text-secondary">
-              {denialReasons.map(reason => <p key={reason}>{reason}</p>)}
-              <p>An admin can grant the Kubernetes identity access with a RoleBinding{deniedGrants.length > 0 ? ' allowing:' : '.'}</p>
-              {deniedGrants.length > 0 && <ul className="list-disc space-y-1 pl-4">
-                {deniedGrants.slice(0, 4).map(grant => <li key={grant}>{grant.split(' ').map((word, index) => <span key={index}><span className="inline-block max-w-full [overflow-wrap:anywhere]">{word}</span>{' '}</span>)}</li>)}
-                {deniedGrants.length > 4 && <li>And {deniedGrants.length - 4} more denied permission{deniedGrants.length === 5 ? '' : 's'}.</li>}
-              </ul>}
-              {deniedPermissions.some(denial => denial.name) && <p>Use <code>resourceNames</code> to limit access to the listed objects.</p>}
-              <div className="flex flex-wrap gap-3">
-                <a className="text-accent-text hover:underline" href="https://github.com/skyhook-io/radar/blob/main/docs/gitops.md#action-permissions" target="_blank" rel="noopener noreferrer">Action permissions</a>
-              </div>
-            </div>
-          </Collapse>
-        </div>
+        <GitOpsPermissionsDisclosure
+          reasons={denialReasons}
+          permissions={deniedPermissions}
+          label={allActionsRestricted ? 'Read-only' : 'Some actions restricted'}
+        />
       )}
       {props.permissionCheckUnavailable && (
         <p className="text-[11px] text-theme-text-tertiary">Couldn't check your permissions. You can still try.</p>

@@ -211,9 +211,18 @@ describe('SveltosTargetEvidence', () => {
         ], total: 2 },
         targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
       },
+      {
+        groupingBasis: 'action_outline',
+        state: 'reported',
+        summary: '1 conflict · 2 creates',
+        entries: { items: [{ source: 'resources', action: 'Conflict', ref: { group: '', kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }], total: 1 },
+        targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
+      },
     ]
     const html = renderToStaticMarkup(<SveltosPlanOverview groups={groups} unavailableCount={0} />)
     expect(html).toContain('1 update · 1 delete reported on 2 clusters')
+    expect(html).toContain('1 conflict · 2 creates reported on 2 clusters')
+    expect(html).toContain('platform-guardrails/guardrails')
     expect(html).toContain('Grouped by action outline')
     expect(html).not.toContain('Same reported plan')
     expect(html).not.toContain('Diffs withheld')

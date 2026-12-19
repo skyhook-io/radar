@@ -41,7 +41,7 @@ func TestOverviewInstallationDiscoveryOnWire(t *testing.T) {
 }
 
 func TestBuildOverviewLiveEKS(t *testing.T) {
-	cps, ps, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeAKey := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 
@@ -55,7 +55,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 		ClusterProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
 		ProfilesRead:        fleetRead,
 		SummariesRead:       fleetRead,
-		SveltosClustersRead: fleetRead,
+
 		IncludeProfiles:     true,
 		IncludeDestinations: true,
 		Destinations:        map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example", IdentitySource: "kubeconfigSecret"}},
@@ -270,7 +270,7 @@ func TestBuildOverviewCAPIRefVersionTieBreakBothOrders(t *testing.T) {
 }
 
 func TestBuildOverviewScopedRegistrationsFitBudget(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	many := slices.Clone(clusters)
@@ -303,7 +303,7 @@ func TestBuildOverviewScopedRegistrationsFitBudget(t *testing.T) {
 }
 
 func TestBuildProfileDetailPaginationPinningAndWriteGuard(t *testing.T) {
-	cps, _, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, _, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	podinfo := findByName(t, cps, "podinfo")
 	podinfo.SetAnnotations(map[string]string{
@@ -1048,7 +1048,7 @@ func TestBuildProfileDetailCleanupTruncationSignal(t *testing.T) {
 }
 
 func TestDescribeObject(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 
 	// ClusterProfile
 	pFacts := DescribeObject(findByName(t, cps, "podinfo-monitoring"))
@@ -1583,13 +1583,13 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 	}}
 
 	baseInput := OverviewInput{
-		Context:              "eks-mgmt",
-		Installed:            new(true),
-		ClusterProfiles:      []*unstructured.Unstructured{capiProf},
-		SveltosClusters:      scClusters,
-		ClusterProfilesRead:  ScopeRead{Complete: true, ClusterComplete: true},
-		SummariesRead:        ScopeRead{Complete: true},
-		SveltosClustersRead:  ScopeRead{Complete: true},
+		Context:             "eks-mgmt",
+		Installed:           new(true),
+		ClusterProfiles:     []*unstructured.Unstructured{capiProf},
+		SveltosClusters:     scClusters,
+		ClusterProfilesRead: ScopeRead{Complete: true, ClusterComplete: true},
+		SummariesRead:       ScopeRead{Complete: true},
+
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ByteBudget:           DefaultByteBudget,

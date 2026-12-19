@@ -53,7 +53,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				Items: []TargetDetail{},
 			},
 			Cleanup:         newPage([]TargetSummary{}),
-			RemovalPreviews: InlinePage[TargetDetail]{Items: []TargetDetail{}},
+			RemovalPreviews: Page[TargetDetail]{Items: []TargetDetail{}},
 			Coverage:        coverage,
 		}
 		detail.Partial = hasSecondaryReadGap(nil, in.SummariesRead, coverage)
@@ -62,7 +62,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 
 	if in.ExplainCandidatesOnly {
 		needle := strings.ToLower(strings.TrimSpace(in.Query))
-		candidates, total, _ := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
+		candidates, total := selectExplainCandidates(in.Profile, in.SveltosClusters, in.CAPIClusters, combineNamespaceFilters(in.TargetNamespaceAllowed, in.DisplayNamespaceAllowed), needle, limit)
 		pauseState, reconciliationLabel := profilePauseState(in.Profile)
 		paused := isPaused(in.Profile)
 		detail := ProfileDetail{
@@ -249,7 +249,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	var explainCandidatesTotal int
 
 	if in.IncludeExplainCandidates {
-		explainCandidates, explainCandidatesTotal, _ = selectExplainCandidates(
+		explainCandidates, explainCandidatesTotal = selectExplainCandidates(
 			in.Profile,
 			in.SveltosClusters,
 			in.CAPIClusters,
@@ -311,7 +311,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		key := normalizeTargetKey(ref.Key())
 		if dryRun {
 			if rep := targetReport(key, ref, td.Summary); rep != nil {
-				plan := ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary))
+				plan := ReadPlanWithOptions(in.Profile, rep, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary))
 				var trunc bool
 				plan, remainingDiffBudget, trunc = boundPlan(plan, remainingDiffBudget, planRedact)
 				if trunc {
@@ -319,7 +319,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 				}
 				td.Detail.Plan = &plan
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
-				plan := ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary))
+				plan := ReadPlanWithOptions(in.Profile, nil, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary))
 				td.Detail.Plan = &plan
 			} else {
 				td.Detail.Plan = &Plan{
@@ -355,7 +355,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 					td.Detail.Reason = "Recorded inventory predates the current cluster registration; awaiting reconciliation"
 				}
 			} else if !historical && grp != nil && td.Detail.LastApplied == "" {
-				td.Detail.LastApplied = latestAppliedGroupTimestamp(*grp)
+				td.Detail.LastApplied = latestAppliedTimestamp(grp.Resources.Items, grp.Charts.Items)
 			}
 			td.Detail.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
 				Profile:            in.Profile,
@@ -424,12 +424,12 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 			if rep := targetReport(key, ref, td.Summary); rep != nil {
 				planItems = append(planItems, targetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithOptions(in.Profile, rep, &ref, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary)),
+					Plan:   ReadPlanWithOptions(in.Profile, rep, td.Summary, planOptionsFor(rep.GetNamespace(), rep, td.Summary)),
 				})
 			} else if in.ReportsRead.coversNamespace(ref.Namespace) {
 				planItems = append(planItems, targetPlan{
 					Target: ref,
-					Plan:   ReadPlanWithOptions(in.Profile, nil, &ref, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary)),
+					Plan:   ReadPlanWithOptions(in.Profile, nil, td.Summary, planOptionsFor(ref.Namespace, nil, td.Summary)),
 				})
 			} else {
 				planUnavailableCount++
@@ -488,7 +488,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 	}
 
 	profileUID := string(in.Profile.GetUID())
-	filterHash := shortDigestHex(in.FilterHash, needle, string(in.StateFilter))
+	filterHash := CursorFilterDigest(in.FilterHash, needle, string(in.StateFilter))
 
 	start := 0
 	pageReset := false
@@ -633,7 +633,7 @@ func BuildProfileDetail(in ProfileDetailInput) (ProfileDetail, error) {
 		SelectedTarget: selectedTarget,
 		Cleanup:        Page[TargetSummary]{Items: nonNilSlice(cleanupWindow), Total: len(d.Cleanup)},
 
-		RemovalPreviews: InlinePage[TargetDetail]{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
+		RemovalPreviews: Page[TargetDetail]{Items: nonNilSlice(removalWindow), Total: len(removalPreviews)},
 
 		PlanUnavailableCount: planUnavailableCount,
 
@@ -777,10 +777,8 @@ func capStringSlice(in []string, limit, maxBytes int) ([]string, bool) {
 }
 
 func hasSecondaryReadGap(profile *unstructured.Unstructured, summariesRead ScopeRead, coverage map[string]*resourceapi.Coverage) bool {
-	for _, cov := range coverage {
-		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
-			return true
-		}
+	if hasCoverageGap(coverage) {
+		return true
 	}
 	if profile == nil {
 		return false
@@ -824,7 +822,7 @@ func selectExplainCandidates(
 	targetAllowed func(ns string) bool,
 	needle string,
 	limit int,
-) ([]Ref, int, bool) {
+) ([]Ref, int) {
 	recordedSet := make(map[TargetKey]bool)
 	if profile != nil {
 		for _, ref := range extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")) {
@@ -874,7 +872,7 @@ func selectExplainCandidates(
 	scan(sveltosClusters, ClusterGroup, "SveltosCluster")
 	scan(capiClusters, CAPIGroup, "Cluster")
 	slices.SortFunc(top, compareClusterRefOrder)
-	return []Ref(top), total, total > len(top)
+	return []Ref(top), total
 }
 
 func targetDetailSeekKey(t TargetDetail) string {

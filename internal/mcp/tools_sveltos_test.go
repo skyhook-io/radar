@@ -127,7 +127,7 @@ func TestEnrichSveltosClusterListCountCap(t *testing.T) {
 	}
 	_, suffix, changed := enrichSveltosClusterList(
 		context.Background(), conn, started, startedDyn,
-		sveltos.ClusterGroup, "sveltosclusters", raw, minified, readTarget{},
+		sveltos.ClusterGroup, raw, minified, readTarget{},
 	)
 	if changed {
 		t.Fatal("unexpected connection change")

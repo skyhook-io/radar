@@ -492,7 +492,7 @@ it('lists populated Applied profiles first with kind badges, folds empty profile
   }
 })
 
-it('fetches applied objects lazily on the Applied tab, links only Local objects, and shows upgrade note when sveltosEvidence is unsupported', async () => {
+it('fetches applied objects lazily on the Applied tab, links only Local objects, and shows upgrade note when Sveltos is unsupported', async () => {
   const page = await renderCluster({
     appliedOverride: {
       applied: { items: [
@@ -731,47 +731,5 @@ it('shows read-error state in expanded managed-cluster profile rows when evidenc
     await failingPage.contains('Applied objects unavailable:')
   } finally {
     await failingPage.cleanup()
-  }
-})
-
-it('shows per-target cleanup policy only when observed on the ClusterSummary and never on DryRun rows', async () => {
-  const page = await renderCluster({
-    detailOverride: {
-      profiles: { items: [
-        {
-          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'withdraw-app' },
-          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
-          stopMatchingBehavior: 'WithdrawPolicies',
-        },
-        {
-          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'leave-app' },
-          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
-          stopMatchingBehavior: 'LeavePolicies',
-        },
-        {
-          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'unknown-policy-app' },
-          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'cleanup', cleaning: true },
-        },
-        {
-          profile: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'dryrun-app' },
-          delivery: { ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }, state: 'dryRun', cleaning: false },
-          stopMatchingBehavior: 'WithdrawPolicies',
-        },
-      ], total: 4 },
-    },
-  })
-  try {
-    await page.contains('withdraw-app')
-    const rowFor = (name: string) =>
-      [...page.host.querySelectorAll('li')].find((li) => li.textContent?.includes(name))!
-
-    expect(rowFor('withdraw-app').textContent).toContain('Removing what this profile deployed')
-    expect(rowFor('leave-app').textContent).toContain('Leaving deployed objects in place (LeavePolicies)')
-    expect(rowFor('unknown-policy-app').textContent).not.toContain('Removing what this profile deployed')
-    expect(rowFor('unknown-policy-app').textContent).not.toContain('Leaving deployed objects in place')
-    expect(rowFor('dryrun-app').textContent).not.toContain('Removing what this profile deployed')
-    expect(rowFor('dryrun-app').textContent).not.toContain('Leaving deployed objects in place')
-  } finally {
-    await page.cleanup()
   }
 })

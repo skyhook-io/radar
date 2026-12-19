@@ -140,7 +140,6 @@ type DeliveryRollup struct {
 // scopedRolloutContext explains out-of-scope rollout state when a profile row is
 // scoped to selectedTargets. Every name and count is strictly caller-authorized.
 type scopedRolloutContext struct {
-	RolloutHalted   bool
 	RolloutHaltedBy []Ref
 	WaitingTargets  int
 	TotalTargets    int
@@ -442,7 +441,7 @@ func buildScopedProfileContext(
 	}
 
 	return &scopedRolloutContext{
-		RolloutHalted:   fullRolloutHalted && len(haltedVisible) > 0,
+
 		RolloutHaltedBy: haltedVisible,
 		WaitingTargets:  waitingVisible,
 		TotalTargets:    totalVisible,
@@ -575,18 +574,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 		if !p.isRegistration && p.summariesRead.Covers != nil && !p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) {
 			p.partial = true
 		}
-		elig := td.Detail.HealthEligibility
-		if elig == "" {
-			elig = targetHealthEligibility(healthEligibilityInput{
-				ProfileDryRun:    p.dryRun || td.Detail.State == StateDryRun || td.Detail.State == StateWouldConflict,
-				Summary:          td.Summary,
-				SummariesCovered: p.summariesRead.coversNamespace(td.Detail.Ref.Namespace) || (p.summariesRead.Covers == nil && td.Summary != nil),
-				Cleaning:         td.Detail.Cleaning || td.Detail.State == StateCleanup,
-				Historical:       td.Detail.Historical || td.Detail.StaleRegistration,
-				DryRunRemoval:    td.Detail.Unmatched,
-			})
-		}
-		switch elig {
+		switch td.Detail.HealthEligibility {
 		case HealthEligibilityEligible:
 			counts.HealthEligible++
 		case HealthEligibilityUnknown:
@@ -658,9 +646,6 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 			badgeLabel = targetStateLabel(StateBlocked)
 		case p.rolloutHalted:
 			state = worstState
-			if state == "" {
-				state = StateWaiting
-			}
 			badgeLabel = "Rollout halted"
 		default:
 			state = worstState
@@ -670,7 +655,7 @@ func computeDeliveryRollup(p rollupParams) DeliveryRollup {
 			badgeLabel = "Drifted"
 		}
 
-	case counts.Progressing > 0 || counts.Blocked > 0 || counts.Waiting > 0 || hasNotStarted:
+	case counts.Progressing > 0 || counts.Waiting > 0 || hasNotStarted:
 		bucket = DeliveryBucketProgressing
 		urgency = DeliveryUrgencyProgressing
 		badgeSeverity = BadgeSeverityInfo

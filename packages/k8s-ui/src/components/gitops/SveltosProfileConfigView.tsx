@@ -12,7 +12,7 @@ import {
   sveltosStopMatchingBehaviorLabel,
   sveltosSyncModeLabel,
   sveltosClusterKey,
-  sveltosPauseLabel,
+  sveltosPageTruncated,
   type SveltosProfileDetail,
 } from './sveltos-display'
 
@@ -22,7 +22,6 @@ export type SveltosProfileConfigData = Pick<
   | 'namespace'
   | 'syncMode'
   | 'modeNote'
-  | 'pauseState'
   | 'reconciliationLabel'
   | 'maxUpdate'
   | 'tier'
@@ -57,7 +56,7 @@ export function SveltosProfileConfigView({
   const [rawOpen, setRawOpen] = useState(false)
   const rawDisclosure = useDisclosure(rawOpen)
 
-  const { specSummary, syncMode, modeNote, pauseState, reconciliationLabel, maxUpdate, tier, dependsOn, envelopeTruncated } = profile
+  const { specSummary, syncMode, modeNote, reconciliationLabel, maxUpdate, tier, dependsOn, envelopeTruncated } = profile
   const cut = new Set(envelopeTruncated ?? [])
   const selector = specSummary.clusterSelector
   const matchLabels = selector?.matchLabels?.items ?? []
@@ -72,21 +71,21 @@ export function SveltosProfileConfigView({
     (selector?.matchExpressions?.total ?? 0) > matchExpressionsCount
 
   const clusterRefs = specSummary.clusterRefs?.items ?? []
-  const refsShortened = cut.has('specSummary.clusterRefs?.items') || (specSummary.clusterRefs?.total ?? 0) > clusterRefs.length
+  const refsShortened = sveltosPageTruncated(specSummary.clusterRefs)
   const setRefs = specSummary.setRefs?.items ?? []
-  const setsShortened = cut.has('specSummary.setRefs?.items') || (specSummary.setRefs?.total ?? 0) > setRefs.length
+  const setsShortened = sveltosPageTruncated(specSummary.setRefs)
 
   const helmCharts = specSummary.helmCharts?.items ?? []
-  const helmShortened = cut.has('specSummary.helmCharts?.items') || (specSummary.helmCharts?.total ?? 0) > helmCharts.length
+  const helmShortened = sveltosPageTruncated(specSummary.helmCharts)
   const policyRefs = specSummary.policyRefs?.items ?? []
-  const policyShortened = cut.has('specSummary.policyRefs?.items') || (specSummary.policyRefs?.total ?? 0) > policyRefs.length
+  const policyShortened = sveltosPageTruncated(specSummary.policyRefs)
   const kustomizeRefs = specSummary.kustomizationRefs?.items ?? []
-  const kustomizeShortened = cut.has('specSummary.kustomizationRefs?.items') || (specSummary.kustomizationRefs?.total ?? 0) > kustomizeRefs.length
+  const kustomizeShortened = sveltosPageTruncated(specSummary.kustomizationRefs)
   const hasPayload = helmCharts.length > 0 || policyRefs.length > 0 || kustomizeRefs.length > 0 || helmShortened || policyShortened || kustomizeShortened
 
   const deps = dependsOn ?? []
   const depsShortened = cut.has('dependsOn')
-  const pauseLabel = sveltosPauseLabel(pauseState, reconciliationLabel)
+  const pauseLabel = reconciliationLabel
   const setKind = profile.kind === 'ClusterProfile' ? 'ClusterSet' : 'Set'
 
   const toggleRaw = () => {

@@ -13,7 +13,7 @@ import { switchInProgress } from './api/contextSwitch'
 import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
-import { type IssueTimelineEventTarget, gitOpsDetailTargetForResource, isSveltosDetailRouteTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, sveltosDrawerTargetForResource, isSveltosDetailRouteTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
@@ -960,8 +960,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       kind: resource.kind,
       metadata: { namespace: resource.namespace ?? '', name: resource.name },
     }
-    const gitOpsTarget = gitOpsDetailTargetForResource(gitOpsResource)
-    if (gitOpsTarget && isSveltosDetailRouteTarget(gitOpsTarget) && navCustomization.resolveGitOpsDetailRoute) {
+    const gitOpsTarget = sveltosDrawerTargetForResource(gitOpsResource)
+    if (gitOpsTarget && navCustomization.resolveGitOpsDetailRoute) {
       goHost(navCustomization.resolveGitOpsDetailRoute(gitOpsTarget))
       return
     }

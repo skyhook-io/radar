@@ -3,8 +3,6 @@ package sveltos
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,51 +10,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-type eksWhyFixture struct {
-	Profiles           []map[string]any `json:"profiles"`
-	NamespacedProfiles []map[string]any `json:"namespacedProfiles"`
-	Summaries          []map[string]any `json:"summaries"`
-	Clusters           []map[string]any `json:"clusters"`
-	ClusterSets        []map[string]any `json:"clusterSets"`
-}
-
-func loadWhyFixture(t *testing.T) (cps, ps, summaries, clusters, clusterSets []*unstructured.Unstructured) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "sveltos-v1.18-eks.json"))
-	if err != nil {
-		t.Fatalf("read eks fixture: %v", err)
-	}
-	var b eksWhyFixture
-	if err := json.Unmarshal(raw, &b); err != nil {
-		t.Fatalf("unmarshal eks fixture: %v", err)
-	}
-	toUnstructured := func(in []map[string]any) []*unstructured.Unstructured {
-		out := make([]*unstructured.Unstructured, 0, len(in))
-		for _, m := range in {
-			out = append(out, &unstructured.Unstructured{Object: m})
-		}
-		return out
-	}
-	return toUnstructured(b.Profiles), toUnstructured(b.NamespacedProfiles), toUnstructured(b.Summaries), toUnstructured(b.Clusters), toUnstructured(b.ClusterSets)
-}
-
-func strPtr(s string) *string { return &s }
-
-func findUnstructured(t *testing.T, items []*unstructured.Unstructured, name string) *unstructured.Unstructured {
-	t.Helper()
-	for _, u := range items {
-		if u.GetName() == name {
-			return u
-		}
-	}
-	t.Fatalf("object %q not found in fixture", name)
-	return nil
-}
-
 func TestExplainTargeting(t *testing.T) {
-	cps, _, summaries, clusters, clusterSets := loadWhyFixture(t)
-	spokeA := findUnstructured(t, clusters, "spoke-a")
-	spokeB := findUnstructured(t, clusters, "spoke-b")
+	cps, _, summaries, clusters, clusterSets, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	spokeA := findByName(t, clusters, "spoke-a")
+	spokeB := findByName(t, clusters, "spoke-b")
 	refA := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	refB := Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
 	baseProfile := func(spec, status map[string]any) *unstructured.Unstructured {
@@ -77,7 +34,7 @@ func TestExplainTargeting(t *testing.T) {
 	fleetScopeRead := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
 
 	t.Run("explains prod-only on EKS fixture clause by clause", func(t *testing.T) {
-		prod := findUnstructured(t, cps, "prod-only")
+		prod := findByName(t, cps, "prod-only")
 		got := explainTargeting(targetingInput{
 			Profile:             prod,
 			Cluster:             refA,
@@ -94,7 +51,7 @@ func TestExplainTargeting(t *testing.T) {
 	})
 
 	t.Run("ClusterSet selection, unread scope vs missing set", func(t *testing.T) {
-		prof := findUnstructured(t, cps, "tier1-observability")
+		prof := findByName(t, cps, "tier1-observability")
 		gotA := explainTargeting(targetingInput{
 			Profile:             prof,
 			Cluster:             refA,
@@ -569,7 +526,7 @@ func TestExplainTargeting(t *testing.T) {
 	})
 
 	t.Run("disagreement in both directions, delivery passthrough, and paused notEvaluated", func(t *testing.T) {
-		mon := findUnstructured(t, cps, "podinfo-monitoring")
+		mon := findByName(t, cps, "podinfo-monitoring")
 		d := ReadDeliveryWithOptions(mon, summaries, fleetScopeRead, DeliveryOptions{})
 		var delB *TargetSummary
 		for i := range d.Targets {
@@ -596,7 +553,7 @@ func TestExplainTargeting(t *testing.T) {
 			t.Fatalf("recorded noMatch / verdict match = %+v", gotMatch)
 		}
 
-		paused := findUnstructured(t, cps, "experimental-flags")
+		paused := findByName(t, cps, "experimental-flags")
 		gotPaused := explainTargeting(targetingInput{Profile: paused, Cluster: refA, Registration: spokeA, SiblingProfilesRead: clusterScopeRead})
 		if gotPaused.Verdict != VerdictMatch || gotPaused.Recorded != RecordedNotEvaluated || gotPaused.Disagreement || !gotPaused.ProfilePaused {
 			t.Fatalf("paused notEvaluated = %+v", gotPaused)

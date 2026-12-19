@@ -824,7 +824,7 @@ func sharedKeyOrder(items []any, other map[string]any, field string) []string {
 	return keys
 }
 
-func unionKeys(a, b map[string]any) []string {
+func unionKeys[V any](a, b map[string]V) []string {
 	keys := make([]string, 0, len(a)+len(b))
 	for k := range a {
 		keys = append(keys, k)

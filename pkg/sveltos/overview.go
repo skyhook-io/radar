@@ -119,25 +119,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 	var regsPartial bool
 	includeRegs := in.IncludeRegistrations || in.IncludeDestinations
 	if includeRegs {
-		allRegs = buildRegistrationRows(clusterRowsInput{
-			ClusterProfiles:              in.ClusterProfiles,
-			Profiles:                     in.Profiles,
-			Summaries:                    in.Summaries,
-			Reports:                      in.Reports,
-			SveltosClusters:              in.SveltosClusters,
-			CAPIClusters:                 in.CAPIClusters,
-			ClusterProfilesRead:          in.ClusterProfilesRead,
-			ProfilesRead:                 in.ProfilesRead,
-			SummariesRead:                in.SummariesRead,
-			RolloutSveltosClustersRead:   in.RolloutSveltosClustersRead,
-			RolloutCAPIClustersRead:      in.RolloutCAPIClustersRead,
-			IncludeDestinations:          in.IncludeDestinations,
-			DestinationsDisabled:         in.DestinationsDisabled,
-			Destinations:                 in.Destinations,
-			RegistrationNamespaceAllowed: in.RegistrationNamespaceAllowed,
-			TargetNamespaceAllowed:       targetAllowed,
-			Redact:                       in.Redact,
-		}, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
+		allRegs = buildRegistrationRows(in, evaluated, in.IncludeRegistrations, in.ResolveDestinations)
 		if len(in.FilterTargets) > 0 && in.IncludeRegistrations {
 			allowed := make(map[TargetKey]bool, len(in.FilterTargets))
 			for k := range in.FilterTargets {
@@ -161,39 +143,22 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		}
 	}
 
-	covPartial := func(m map[string]*resourceapi.Coverage) bool {
-		for _, cov := range m {
-			if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.NarrowedBy) > 0) {
-				return true
-			}
-		}
-		return false
-	}
-	if covPartial(coverage) {
+	if hasCoverageGap(coverage) {
 		out.Partial = true
 	}
 	if in.ProfilesCoverage != nil {
-		if covPartial(in.ProfilesCoverage) {
+		if hasCoverageGap(in.ProfilesCoverage) {
 			profilesPartial = true
 		}
 	} else if out.Partial {
 		profilesPartial = true
 	}
 	if in.RegistrationsCoverage != nil {
-		if covPartial(in.RegistrationsCoverage) {
+		if hasCoverageGap(in.RegistrationsCoverage) {
 			regsPartial = true
 		}
 	} else if out.Partial {
 		regsPartial = true
-	}
-
-	profFilterHash := in.ProfilesFilterHash
-	if profFilterHash == "" {
-		profFilterHash = in.FilterHash
-	}
-	regFilterHash := in.RegistrationsFilterHash
-	if regFilterHash == "" {
-		regFilterHash = in.FilterHash
 	}
 
 	profStart, profLimit, err := resolveOverviewPage(
@@ -201,7 +166,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.ProfilesCursor,
 		in.ProfilesLimit,
 		in.ByteBudget > 0,
-		profFilterHash,
+		in.ProfilesFilterHash,
 		allProfiles,
 		profileSeekKey,
 	)
@@ -213,7 +178,7 @@ func BuildOverview(in OverviewInput) (Overview, error) {
 		in.RegistrationsCursor,
 		in.RegistrationsLimit,
 		in.ByteBudget > 0,
-		regFilterHash,
+		in.RegistrationsFilterHash,
 		allRegs,
 		registrationSeekKey,
 	)
@@ -273,10 +238,10 @@ func resolveOverviewPage[T any](
 
 func finalizeOverviewPages(out *Overview, in OverviewInput, profStart, regStart int) {
 	if out.Profiles.Items != nil {
-		out.Profiles.NextCursor = overviewNextCursor(out.Profiles, profStart, CursorRouteOverviewProfiles, cmp.Or(in.ProfilesFilterHash, in.FilterHash), profileSeekKey)
+		out.Profiles.NextCursor = overviewNextCursor(out.Profiles, profStart, CursorRouteOverviewProfiles, in.ProfilesFilterHash, profileSeekKey)
 	}
 	if out.Registrations.Items != nil {
-		out.Registrations.NextCursor = overviewNextCursor(out.Registrations, regStart, CursorRouteOverviewRegistrations, cmp.Or(in.RegistrationsFilterHash, in.FilterHash), registrationSeekKey)
+		out.Registrations.NextCursor = overviewNextCursor(out.Registrations, regStart, CursorRouteOverviewRegistrations, in.RegistrationsFilterHash, registrationSeekKey)
 	}
 }
 
@@ -292,18 +257,31 @@ func profileSeekKey(p ProfileSummary) string {
 }
 
 func registrationSeekKey(r RegistrationRow) string {
-	rank := 3
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", registrationSortRank(r), r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
+}
+
+func registrationSortRank(r RegistrationRow) int {
 	if r.Disconnected {
-		rank = 0
-	} else if r.Delivery != nil {
+		return 0
+	}
+	if r.Delivery != nil {
 		switch r.Delivery.Urgency {
 		case DeliveryUrgencyCritical:
-			rank = 1
+			return 1
 		case DeliveryUrgencyWarning:
-			rank = 2
+			return 2
 		}
 	}
-	return fmt.Sprintf("%d\x00%s\x00%s\x00%s", rank, r.Ref.Name, r.Ref.Namespace, r.Ref.Kind)
+	return 3
+}
+
+func hasCoverageGap(coverage map[string]*resourceapi.Coverage) bool {
+	for _, cov := range coverage {
+		if cov != nil && (cov.Status != resourceapi.CoverageComplete || len(cov.Gaps) > 0 || len(cov.NarrowedBy) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildProfileOverview(profile *unstructured.Unstructured, d Delivery, rollup DeliveryRollup, profileCtx *scopedRolloutContext) ProfileSummary {

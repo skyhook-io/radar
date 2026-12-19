@@ -53,8 +53,6 @@ const (
 	maxWorkloadHealthUIDLength           = 128
 )
 
-type workloadHealthExpectedOwner = sveltosWorkloadExpectedOwner
-
 type workloadHealthRequest struct {
 	Items        []workloadHealthItemReq `json:"items,omitempty"`
 	HelmReleases []workloadHealthHelmReq `json:"helmReleases,omitempty"`
@@ -139,7 +137,7 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	var req workloadHealthRequest
-	if !s.decodeJSONRequestBody(w, r, maxWorkloadHealthRequestBytes, "invalid_request", &req) {
+	if !s.decodeJSONRequestBody(w, r, maxWorkloadHealthRequestBytes, false, &req) {
 		return
 	}
 	items, helmReqs, err := normalizeAndValidateWorkloadHealthRequest(&req)
@@ -381,9 +379,9 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 		if obj, found, ok := e.cache.ReadableObject(plural, lookupNS, ref.Name); ok {
 			e.recordCompletedRead(ref.Namespace, isClusterScoped)
 			if !found {
-				return liveObjectLookup{collectionState: health.CollectionSynced, exists: health.BoolPtr(false)}
+				return liveObjectLookup{collectionState: health.CollectionSynced, exists: new(false)}
 			}
-			return liveObjectLookup{obj: obj, uid: objectUID(obj), exists: health.BoolPtr(true), collectionState: health.CollectionSynced}
+			return liveObjectLookup{obj: obj, uid: objectUID(obj), exists: new(true), collectionState: health.CollectionSynced}
 		}
 		state := planCollectionState(readplan.Typed(e.cache, e.cache.PermissionResult(), plural, targetNS, isClusterScoped))
 		e.recordCollectionGap(state)
@@ -418,9 +416,9 @@ func (e *workloadHealthEvaluator) lookupLiveObject(ref resourceid.Ref, isCluster
 	if ok {
 		e.recordCompletedRead(ref.Namespace, isClusterScoped)
 		if !found {
-			return liveObjectLookup{collectionState: health.CollectionSynced, exists: health.BoolPtr(false)}
+			return liveObjectLookup{collectionState: health.CollectionSynced, exists: new(false)}
 		}
-		return liveObjectLookup{obj: u, uid: string(u.GetUID()), exists: health.BoolPtr(true), collectionState: health.CollectionSynced}
+		return liveObjectLookup{obj: u, uid: string(u.GetUID()), exists: new(true), collectionState: health.CollectionSynced}
 	}
 	state := planCollectionState(readplan.Dynamic(e.dynamic, gvr, targetNS, isClusterScoped))
 	e.recordCollectionGap(state)

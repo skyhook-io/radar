@@ -822,20 +822,27 @@ export function sveltosDeliveryCountForState(counts: SveltosProfileDetail['state
   return counts?.[state] ?? 0
 }
 
-export function sveltosPauseLabel(pauseState: SveltosPauseState | undefined, reconciliationLabel?: string): string | undefined {
-  if (reconciliationLabel) return reconciliationLabel
-  switch (pauseState) {
-    case 'paused':
-      return 'Paused'
-    case 'suspended':
-      return 'Suspended'
-    case 'pauseRequested':
-      return 'Pause requested'
-    case 'resumeRequested':
-      return 'Resume requested'
-    default:
-      return undefined
+export function mergeSveltosTargetPages<
+  T extends { ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'> },
+  P extends { targets?: { items: readonly T[]; total: number; reset?: boolean } },
+>(pages: readonly P[] | undefined, readTargets: (page: P) => { items: readonly T[]; total: number; reset?: boolean } | undefined) {
+  const detail = pages?.at(-1)
+  const targets: T[] = []
+  if (!pages || !detail) return { detail, targets, targetsTotal: 0, pageReset: false }
+
+  let start = pages.length - 1
+  while (start > 0 && !readTargets(pages[start])?.reset) start--
+  const seen = new Set<string>()
+  for (const page of pages.slice(start)) {
+    for (const target of readTargets(page)?.items ?? []) {
+      const key = sveltosClusterKey(target.ref)
+      if (seen.has(key)) continue
+      seen.add(key)
+      targets.push(target)
+    }
   }
+  const latest = readTargets(detail)
+  return { detail, targets, targetsTotal: latest?.total, pageReset: Boolean(latest?.reset) }
 }
 
 export function sveltosClusterKey(ref: Pick<SveltosRef, 'group' | 'kind' | 'namespace' | 'name'>): string {

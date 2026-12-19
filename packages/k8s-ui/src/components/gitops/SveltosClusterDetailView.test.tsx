@@ -195,6 +195,42 @@ describe('SveltosClusterDetailView', () => {
     }
   })
 
+  it('shows the observed Withdraw or Leave wording on each profile in cleanup', async () => {
+    const policies = [
+      { name: 'withdraw-app', stopMatchingBehavior: 'WithdrawPolicies' },
+      { name: 'leave-app', stopMatchingBehavior: 'LeavePolicies' },
+    ]
+    const detail = makeClusterDetail({
+      profiles: {
+        items: policies.map(({ name, stopMatchingBehavior }) => ({
+          profile: { group: SVELTOS_CONFIG_GROUP, kind: 'ClusterProfile', namespace: '', name },
+          delivery: { ref: targetRef, state: 'cleanup', cleaning: true },
+          stopMatchingBehavior,
+        })),
+        total: policies.length,
+      },
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(<SveltosClusterDetailView target={targetRef} detail={detail} host={makeHost()} />)
+      })
+
+      const withdrawRow = host.querySelector('a[title="withdraw-app"]')?.closest('li')
+      const leaveRow = host.querySelector('a[title="leave-app"]')?.closest('li')
+      expect(withdrawRow?.textContent).toContain('Removing what this profile deployed')
+      expect(leaveRow?.textContent).toContain('Leaving deployed objects in place (LeavePolicies)')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('shows Go delivery verdict badge in header and summary card for a drifted cluster rather than re-deriving from counts', async () => {
     const detail = makeClusterDetail({
       registration: {

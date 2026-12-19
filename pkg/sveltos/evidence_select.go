@@ -214,17 +214,6 @@ func appliedGroupPredatesRegistration(
 	return false
 }
 
-func latestAppliedGroupTimestamp(grp AppliedEvidence) string {
-	best := ""
-	for _, r := range grp.Resources.Items {
-		best = latestTimestamp(best, r.LastAppliedTime)
-	}
-	for _, c := range grp.Charts.Items {
-		best = latestTimestamp(best, c.LastAppliedTime)
-	}
-	return best
-}
-
 // activeTargetMember is one authorized active target in a profile's membership.
 type activeTargetMember struct {
 	Key            TargetKey
@@ -246,11 +235,11 @@ type removalPreviewMember struct {
 // A target that matched again while its prior summary is still deleting appears
 // in both Active (recorded intent) and Cleanup (concurrent cleanup evidence).
 type cleanupMember struct {
-	Key            TargetKey
-	Ref            Ref
-	Summary        *unstructured.Unstructured
-	Registration   resolvedRegistration
-	Matched        bool
+	Key          TargetKey
+	Ref          Ref
+	Summary      *unstructured.Unstructured
+	Registration resolvedRegistration
+
 	Unmatched      bool
 	Cleaning       bool
 	ProfileFailure string
@@ -398,11 +387,11 @@ func selectProfileMembership(
 			}
 			resolved := resolveRegistration(memberRef, regs)
 			cleanupMembers = append(cleanupMembers, cleanupMember{
-				Key:            key,
-				Ref:            memberRef,
-				Summary:        s,
-				Registration:   resolved,
-				Matched:        matched,
+				Key:          key,
+				Ref:          memberRef,
+				Summary:      s,
+				Registration: resolved,
+
 				Unmatched:      unmatched,
 				Cleaning:       cleaning,
 				ProfileFailure: pf,

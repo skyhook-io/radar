@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,12 @@ import (
 
 func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T) {
 	t.Cleanup(k8s.SnapshotTestConnection())
-	k8s.InstallTestConnection("sveltos-sse-cached", nil, nil, nil)
+	var sarCalls atomic.Int32
+	sarClient := newInMemoryK8sClient(t, func(_ *http.Request) (*http.Response, error) {
+		sarCalls.Add(1)
+		return jsonHTTPResponse(http.StatusInternalServerError, `{"message":"should not be called"}`), nil
+	})
+	k8s.InstallTestConnection("sveltos-sse-cached", nil, sarClient, nil)
 	_ = admitTestConnection(t, "sveltos-sse-cached")
 	t.Cleanup(k8s.RetireServingConnection)
 
@@ -38,6 +45,19 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 
 	coldPerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
 	srv.seedUserPerms("cold-viewer", nil, coldPerms)
+
+	deniedPerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	deniedPerms.SetCanI("list", sveltos.ConfigGroup, "clusterreports", "fleet", false)
+	deniedPerms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", false)
+	srv.seedUserPerms("denied-viewer", nil, deniedPerms)
+
+	warmPerms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	warmPerms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
+	srv.seedUserPerms("warm-viewer", nil, warmPerms)
+	warm := srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "warm-viewer"})
+	if allowed, hit := warm.AuthorizeCached(sveltos.ConfigGroup, "clusterreports", "fleet", "list"); !hit || !allowed {
+		t.Fatalf("cached summary grant = (%v, %v), want (true, true)", allowed, hit)
+	}
 
 	b := NewSSEBroadcaster()
 	go b.run()
@@ -62,7 +82,8 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 	ch2 := b.subscribeWithAuthorizer([]string{"fleet"}, "full", nil, srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "tier2"}), false, false)
 	chCold := b.subscribeWithAuthorizer([]string{"fleet"}, "full", nil, srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "cold-viewer"}), false, false)
 	chAuthOff := b.subscribeWithAuthorizer([]string{"fleet"}, "full", nil, srv.newSSEClientAuthorizer(context.Background(), nil), false, false)
-	for _, ch := range []chan SSEEvent{ch1, ch2, chCold, chAuthOff} {
+	chDenied := b.subscribeWithAuthorizer([]string{"fleet"}, "full", nil, srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "denied-viewer"}), false, false)
+	for _, ch := range []chan SSEEvent{ch1, ch2, chCold, chAuthOff, chDenied} {
 		waitForSSEClient(ch)
 	}
 	t.Cleanup(func() {
@@ -70,6 +91,7 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 		b.Unsubscribe(ch2)
 		b.Unsubscribe(chCold)
 		b.Unsubscribe(chAuthOff)
+		b.Unsubscribe(chDenied)
 	})
 
 	oldRep := &unstructured.Unstructured{Object: map[string]any{
@@ -122,7 +144,13 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 	select {
 	case ev := <-chCold:
 		t.Fatalf("cold uncached viewer unexpectedly received ClusterReport SSE frame: %+v", ev)
+	case ev := <-chDenied:
+		t.Fatalf("denied viewer unexpectedly received ClusterReport SSE frame: %+v", ev)
 	case <-time.After(80 * time.Millisecond):
+	}
+
+	if got := sarCalls.Load(); got != 0 {
+		t.Fatalf("report SSE authorization issued %d fresh SARs, want 0", got)
 	}
 
 	// Mixed Argo CD Application and Flux Kustomization frames still deliver normally.
@@ -131,12 +159,12 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 	}, false, false)
 	waitForSSEClient(warmGitOps)
 	t.Cleanup(func() { b.Unsubscribe(warmGitOps) })
-	for _, tc := range []struct{ group, resource, kind, ns, name string }{
-		{"argoproj.io", "applications", "Application", "argocd", "demo-argo"},
-		{"kustomize.toolkit.fluxcd.io", "kustomizations", "Kustomization", "flux-system", "demo-flux"},
+	for _, tc := range []struct{ group, resource, kind, ns, name, diffPath string }{
+		{"argoproj.io", "applications", "Application", "argocd", "demo-argo", "spec.source.targetRevision"},
+		{"kustomize.toolkit.fluxcd.io", "kustomizations", "Kustomization", "flux-system", "demo-flux", "spec.path"},
 	} {
 		change := k8s.ResourceChange{
-			Kind: tc.kind, Group: tc.group, Resource: tc.resource, Namespace: tc.ns, Name: tc.name, Operation: "add",
+			Kind: tc.kind, Group: tc.group, Resource: tc.resource, Namespace: tc.ns, Name: tc.name, Operation: "add", Diff: &k8s.DiffInfo{Summary: tc.diffPath},
 		}
 		if !streamsChangeFrame(change) {
 			t.Fatalf("streamsChangeFrame(%s) = false", tc.kind)
@@ -149,7 +177,7 @@ func TestSveltosClusterReportSSEUsesCachedPermitAndSkipsMessageOnly(t *testing.T
 			raw, _ := ev.Data.(json.RawMessage)
 			var payload map[string]any
 			_ = json.Unmarshal(raw, &payload)
-			if payload["kind"] != tc.kind || payload["name"] != tc.name {
+			if payload["kind"] != tc.kind || payload["name"] != tc.name || !strings.Contains(string(raw), tc.diffPath) {
 				t.Fatalf("got %s, want %s/%s", raw, tc.kind, tc.name)
 			}
 		case <-time.After(500 * time.Millisecond):

@@ -1,9 +1,7 @@
 package sveltos
 
 import (
-	"encoding/binary"
 	"fmt"
-	"hash"
 	"math"
 	"strconv"
 	"strings"
@@ -150,13 +148,6 @@ func clusterRefFromMap(m map[string]any) (Ref, bool) {
 		Name:      name,
 		UID:       uid,
 	}, true
-}
-
-func writeDigestField(h hash.Hash, s string) {
-	var lenBuf [8]byte
-	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
-	h.Write(lenBuf[:])
-	h.Write([]byte(s))
 }
 
 func parseTimestamp(s string) (time.Time, bool) {

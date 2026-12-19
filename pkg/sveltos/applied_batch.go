@@ -600,7 +600,7 @@ func resolveSingleAppliedPair(req AppliedBatchPairRequest, in AppliedBatchInput,
 		HasRecordedMembers: len(resources) > 0 || len(charts) > 0,
 	})
 	if !historical {
-		item.LastApplied = derivePairLastApplied(resources, charts)
+		item.LastApplied = latestAppliedTimestamp(resources, charts)
 	}
 	item.Coverage.Status = resourceapi.CoverageComplete
 	if len(item.Coverage.ReadGaps) > 0 || len(item.Coverage.EvidenceLimitations) > 0 {
@@ -634,7 +634,7 @@ func projectAppliedBatchGroup(grp AppliedEvidence) ([]AppliedResource, []Applied
 	return resources, charts, missingStorageNS
 }
 
-func derivePairLastApplied(resources []AppliedResource, charts []AppliedChart) string {
+func latestAppliedTimestamp(resources []AppliedResource, charts []AppliedChart) string {
 	best := ""
 	for _, r := range resources {
 		best = latestTimestamp(best, r.LastAppliedTime)

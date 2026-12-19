@@ -298,12 +298,9 @@ describe('SveltosTargetList', () => {
     }
     const html = render({
       targets: [spokeB, waitingTarget, driftedTarget],
-      rolloutHaltedBy: [spokeB.ref],
       selectedTarget: { ref: spokeB.ref, membership: 'active', target: spokeB },
       renderTargetEvidence: target => <span data-evidence={target.ref.name}>evidence:{target.ref.name}</span>,
     })
-    expect(html).toContain('Rollout halted')
-    expect(html).toContain('Updates are failing on fleet/spoke-b. The rollout has no free slots.')
     expect(html).toContain('Waiting for rollout')
     expect(html).toContain('Previous version')
     expect(html).toContain('Drift')
@@ -361,7 +358,6 @@ describe('SveltosTargetList', () => {
             paused={false}
             targets={[spokeB, spokeA]}
             counts={{ failed: 1, delivered: 1, waiting: 1 }}
-            rolloutHaltedBy={[spokeB.ref]}
             renderTarget={ref => <span>{ref.name}</span>}
             renderTargetEvidence={(target, { isOpen }) => {
               observedOpenStates.push({ name: target.ref.name, isOpen })
@@ -371,7 +367,6 @@ describe('SveltosTargetList', () => {
         )
       })
 
-      expect(host.textContent).toContain('1 cluster is waiting for a rollout slot.')
       // Routine load opens zero rows implicitly.
       expect(observedOpenStates).toHaveLength(0)
 
@@ -446,6 +441,16 @@ describe('SveltosTargetList', () => {
     })
     expect(leaveHtml).toContain('Leaving deployed objects in place (LeavePolicies)')
 
+
+    const unknownPolicy = { ...withdrawCleanup, stopMatchingBehavior: undefined }
+    const unknownHtml = render({
+      targets: [],
+      cleanup: [unknownPolicy],
+      selectedTarget: { ref: unknownPolicy.ref, membership: 'cleanup', cleanup: unknownPolicy },
+    })
+    expect(unknownHtml).not.toContain('Removing what this profile deployed')
+    expect(unknownHtml).not.toContain('Leaving deployed objects in place')
+
     const dryRunHtml = render({
       targets: [],
       cleanup: [dryRunUnmatched],
@@ -453,6 +458,7 @@ describe('SveltosTargetList', () => {
     })
     expect(dryRunHtml).toContain('Dry run')
     expect(dryRunHtml).not.toContain('Removing what this profile deployed')
+    expect(dryRunHtml).not.toContain('Leaving deployed objects in place')
   })
 
   it('renders Former registration badge when staleRegistration is set on a target row', () => {

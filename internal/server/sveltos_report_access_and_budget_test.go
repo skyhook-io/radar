@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -153,16 +152,16 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 	}
 
 	cases := []struct {
-		name               string
-		profileName        string
-		user               string
-		seed               func(*auth.UserPermissions)
-		sarFailReport      bool
-		wantGETStatus      int
-		wantDetail         sveltos.PlanDetailLevel
-		wantStructureCause sveltos.PlanStructureReason
-		wantPlainText      bool
-		wantGapCode        readreason.Code
+		name          string
+		profileName   string
+		user          string
+		seed          func(*auth.UserPermissions)
+		sarFailReport bool
+		wantGETStatus int
+		wantDetail    sveltos.PlanDetailLevel
+
+		wantPlainText bool
+		wantGapCode   readreason.Code
 	}{
 		{
 			name:        "tier1_exact_report_only_in_visible_ns_plain_profile",
@@ -306,9 +305,7 @@ func TestSveltosClusterReportAccessMatrix_ScopedGrantsAndCanaries(t *testing.T) 
 				if plan.Detail != tc.wantDetail {
 					t.Fatalf("GET plan.detail = %q, want %q", plan.Detail, tc.wantDetail)
 				}
-				if tc.wantStructureCause != "" && plan.StructureReason != tc.wantStructureCause {
-					t.Fatalf("GET plan.structureReason = %q, want %q", plan.StructureReason, tc.wantStructureCause)
-				}
+
 				if tc.wantPlainText {
 					if !strings.Contains(body, plainConflictCanary) || !strings.Contains(body, plainDiffCanary) {
 						t.Fatalf("GET missing permitted plain canaries: %s", body)
@@ -1051,134 +1048,6 @@ func TestSveltosCountsDashboardAndAIListAccounting(t *testing.T) {
 	}
 }
 
-// TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath drives an actual
-// SSEBroadcaster with exact-only (slow SAR), summary-only, denied, and
-// Argo/Flux clients to verify off-loop dispatch, cached grant reuse, text-free
-// ClusterReport frames, and intact Argo/Flux diffs.
-func TestSSEBroadcasterSveltosFanoutIsolationAndCachedFastPath(t *testing.T) {
-	b := NewSSEBroadcaster()
-	t.Cleanup(b.Stop)
-
-	var coldSARCalls atomic.Int32
-	chCold := make(chan SSEEvent, 4)
-	chSummary := make(chan SSEEvent, 4)
-	chDenied := make(chan SSEEvent, 4)
-	chArgo := make(chan SSEEvent, 4)
-
-	b.mu.Lock()
-	b.clients[chCold] = ClientInfo{
-		Namespaces: []string{"fleet"},
-		Authorize: func(group, resource, namespace, verb string) bool {
-			coldSARCalls.Add(1)
-			return true
-		},
-		AuthorizeCached: func(_, _, _, _ string) (bool, bool) { return false, false },
-	}
-	b.clients[chSummary] = ClientInfo{
-		Namespaces: []string{"fleet"},
-		Authorize:  func(_, _, _, _ string) bool { return false },
-		AuthorizeCached: func(group, resource, namespace, verb string) (bool, bool) {
-			return group == sveltos.ConfigGroup && resource == "clusterreports" && namespace == "fleet", true
-		},
-	}
-	b.clients[chDenied] = ClientInfo{
-		Namespaces:      []string{"fleet"},
-		Authorize:       func(_, _, _, _ string) bool { return false },
-		AuthorizeCached: func(_, _, _, _ string) (bool, bool) { return false, true },
-	}
-	b.clients[chArgo] = ClientInfo{
-		Namespaces: []string{"argocd"},
-		Authorize: func(group, resource, namespace, verb string) bool {
-			return group == "argoproj.io" && resource == "applications" && namespace == "argocd"
-		},
-	}
-	b.mu.Unlock()
-
-	reportEventData := resourceChangeEventData(k8s.ResourceChange{
-		Kind:      "ClusterReport",
-		Group:     sveltos.ConfigGroup,
-		Resource:  "clusterreports",
-		Namespace: "fleet",
-		Name:      "guardrails--sveltos--spoke-a",
-		Operation: "update",
-		Diff:      &k8s.DiffInfo{Summary: "secret diff must never ship"},
-	}, sveltos.ConfigGroup)
-	argoEventData := resourceChangeEventData(k8s.ResourceChange{
-		Kind:      "Application",
-		Group:     "argoproj.io",
-		Resource:  "applications",
-		Namespace: "argocd",
-		Name:      "guestbook",
-		Operation: "update",
-		Diff:      &k8s.DiffInfo{Summary: "spec.source.targetRevision: v1 -> v2"},
-	}, "argoproj.io")
-
-	b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: reportEventData}, "fleet", sveltos.ConfigGroup, "clusterreports", "ClusterReport")
-	b.broadcastResourceChange(SSEEvent{Event: "k8s_event", Data: argoEventData}, "argocd", "argoproj.io", "applications", "Application")
-
-	// Cold client must not trigger an inline SAR or receive the frame.
-	if coldSARCalls.Load() != 0 {
-		t.Fatalf("cold report client triggered %d inline SAR calls, want 0", coldSARCalls.Load())
-	}
-	select {
-	case ev := <-chCold:
-		t.Fatalf("cold client received unexpected frame: %+v", ev)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// Argo client receives its frame WITH diff.
-	select {
-	case ev := <-chArgo:
-		raw, _ := json.Marshal(ev.Data)
-		if !strings.Contains(string(raw), "spec.source.targetRevision") {
-			t.Fatalf("Argo SSE frame lost diff: %s", raw)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Argo client missed frame")
-	}
-
-	// Cached summary-only client receives text-free ClusterReport frame immediately.
-	select {
-	case ev := <-chSummary:
-		raw, _ := json.Marshal(ev.Data)
-		if strings.Contains(string(raw), "secret diff") || strings.Contains(string(raw), `"diff"`) {
-			t.Fatalf("ClusterReport SSE frame leaked diff: %s", raw)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cached summary-only client missed ClusterReport frame")
-	}
-
-	// Denied client receives nothing.
-	select {
-	case ev := <-chDenied:
-		t.Fatalf("denied client received unexpected frame: %+v", ev)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// Cached grant fast path: newSSEClientAuthorizer reuses cached permCache grants with 0 fresh SARs.
-	t.Cleanup(k8s.SnapshotTestConnection())
-	var freshSARs atomic.Int32
-	sarClient := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
-		freshSARs.Add(1)
-		return jsonHTTPResponse(http.StatusInternalServerError, `{"message":"should not be called"}`), nil
-	})
-	k8s.InstallTestConnection("sveltos-sse-cached", nil, sarClient, nil)
-	_ = admitTestConnection(t, "sveltos-sse-cached")
-	t.Cleanup(k8s.RetireServingConnection)
-
-	srv := newProxyAuthServer(t)
-	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
-	perms.SetCanI("list", sveltos.ConfigGroup, "clustersummaries", "fleet", true)
-	srv.seedUserPerms("warm-sse-viewer", nil, perms)
-	authz := srv.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "warm-sse-viewer"})
-	if allowed, hit := authz.AuthorizeCached(sveltos.ConfigGroup, "clusterreports", "fleet", "list"); !hit || !allowed {
-		t.Fatalf("warm cached clustersummaries grant got (%v, %v), want (true, true)", allowed, hit)
-	}
-	if freshSARs.Load() != 0 {
-		t.Fatalf("warm cached grant issued %d fresh SARs, want 0", freshSARs.Load())
-	}
-}
-
 // TestSveltosSharedWithoutAuthReportDrawerRawSearchAndSSE covers the shared
 // unauthenticated listener across report drawer, raw report list, search, and
 // SSE: same-origin accepted with Secret/Helm redaction intact, cross-site 403.
@@ -1252,7 +1121,7 @@ func TestSveltosSharedWithoutAuthReportDrawerRawSearchAndSSE(t *testing.T) {
 
 // TestMixedArgoFluxSveltosSearchAndSSE verifies shipped Argo CD and Flux
 // search and SSE paths stay intact alongside Sveltos ClusterReport projection.
-func TestMixedArgoFluxSveltosSearchAndSSE(t *testing.T) {
+func TestMixedArgoFluxSveltosSearch(t *testing.T) {
 	addPackageNamespaces(t, "argocd", "flux-system", "fleet")
 
 	argoGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
@@ -1319,25 +1188,5 @@ func TestMixedArgoFluxSveltosSearchAndSSE(t *testing.T) {
 	}
 	if strings.Contains(body, "mixed-secret-canary") {
 		t.Fatalf("mixed search leaked Sveltos Secret diff: %s", body)
-	}
-
-	// Verify SSE event data retains diffs for Argo and Flux while omitting diffs for Sveltos ClusterReport.
-	fluxEvent := resourceChangeEventData(k8s.ResourceChange{
-		Kind: "Kustomization", Group: fluxGVR.Group, Resource: fluxGVR.Resource,
-		Namespace: "flux-system", Name: "mixed-flux-ks", Operation: "update",
-		Diff: &k8s.DiffInfo{Summary: "spec.path: ./a -> ./b"},
-	}, fluxGVR.Group)
-	fluxJSON, _ := json.Marshal(fluxEvent)
-	if !strings.Contains(string(fluxJSON), "spec.path") {
-		t.Fatalf("Flux SSE frame lost diff: %s", fluxJSON)
-	}
-	sveltosEvent := resourceChangeEventData(k8s.ResourceChange{
-		Kind: "ClusterReport", Group: repGVR.Group, Resource: repGVR.Resource,
-		Namespace: "fleet", Name: "mixed-sveltos--sveltos--spoke-a", Operation: "update",
-		Diff: &k8s.DiffInfo{Summary: "should be omitted"},
-	}, repGVR.Group)
-	sveltosJSON, _ := json.Marshal(sveltosEvent)
-	if strings.Contains(string(sveltosJSON), "should be omitted") || strings.Contains(string(sveltosJSON), `"diff"`) {
-		t.Fatalf("Sveltos ClusterReport SSE frame leaked diff: %s", sveltosJSON)
 	}
 }

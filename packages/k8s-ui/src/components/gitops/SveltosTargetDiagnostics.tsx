@@ -8,6 +8,7 @@ import {
   type SveltosFeatureDetail,
   type SveltosHelmReleaseDetail,
   type SveltosModeNoteInfo,
+  type SveltosTargetDetail,
 } from './sveltos-display'
 
 export interface SveltosTargetDiagnosticsData {
@@ -32,6 +33,49 @@ export interface SveltosTargetDiagnosticsProps {
   onOpenDependency?: (profile: string) => void
   /** Optional footer/header link such as "Open ClusterSummary". */
   summaryAction?: ReactNode
+}
+
+function sveltosTargetToDiagnosticsFacts(row: SveltosTargetDetail): SveltosTargetDiagnosticsData {
+  return {
+    paused: row.summaryPaused,
+    suspensionReason: row.summarySuspension,
+    clusterPausedReason: row.clusterPausedReason,
+    modeNote:
+      (row.state === 'dryRun' || row.state === 'wouldConflict') && row.modeNote?.code === 'dry_run'
+        ? undefined
+        : row.modeNote,
+    profileFailure: row.profileFailure,
+    profileFailureIsOptimisticLockConflict: row.profileFailureIsOptimisticLockConflict,
+    failureMessage: row.summaryFailure,
+    isOptimisticLockConflict: row.summaryFailureIsOptimisticLockConflict,
+    dependencies: row.dependencies,
+    dependencyBlockers: row.dependencyBlockers,
+    features: row.features,
+    helmReleases: row.helmReleases,
+    truncated: row.truncated,
+  }
+}
+
+export function SveltosTargetDetailDiagnostics({
+  target,
+  ...props
+}: Omit<SveltosTargetDiagnosticsProps, 'facts'> & { target: SveltosTargetDetail }) {
+  if (target.summaryRef) {
+    return <SveltosTargetDiagnostics facts={sveltosTargetToDiagnosticsFacts(target)} {...props} />
+  }
+  return (
+    <>
+      {target.profileFailure && (
+        <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={target.profileFailure} className="mb-0" />
+      )}
+      {target.reason && target.reason !== target.profileFailure && (
+        <p className="text-xs text-theme-text-secondary">{target.reason}</p>
+      )}
+      {target.truncated && (
+        <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
+      )}
+    </>
+  )
 }
 
 function featureBadgeSeverity(feature: SveltosFeatureDetail): BadgeSeverity {

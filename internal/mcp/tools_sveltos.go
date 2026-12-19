@@ -24,7 +24,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/sveltos"
-	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 const (
@@ -77,9 +76,6 @@ func mcpSveltosReadAuth(ctx context.Context) server.SveltosReadAuth {
 }
 
 func newMCPSveltosReportProjector(ctx context.Context, verb string, budget *atomic.Int32) *k8s.SveltosReportProjector {
-	if user, _ := resolveUserPerms(ctx); user == nil {
-		return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(ctx), verb, k8s.ReportAccessChecker{Unauthenticated: true})
-	}
 	return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(ctx), verb, mcpReportAccessChecker(ctx, budget))
 }
 
@@ -115,21 +111,22 @@ func isSveltosProfileList(conn *k8s.Connection, kind, group string) (string, boo
 	return gvr.Resource, true
 }
 
-func sveltosClusterListKind(conn *k8s.Connection, kind, group string) (listGroup, listResource string, ok bool) {
+func sveltosClusterListKind(conn *k8s.Connection, kind, group string) (listGroup string, ok bool) {
 	if conn == nil {
-		return "", "", false
+		return "", false
 	}
 	gvr, found := discoveredGVR(conn, kind, group)
 	if !found {
-		return "", "", false
+		return "", false
 	}
 	if gvr.Group == sveltos.ClusterGroup && gvr.Resource == "sveltosclusters" {
-		return sveltos.ClusterGroup, "sveltosclusters", true
+		return sveltos.ClusterGroup, true
 	}
-	if gvr.Group == sveltos.CAPIGroup && gvr.Resource == "clusters" && sveltosAPIInstalled(conn) {
-		return sveltos.CAPIGroup, "clusters", true
+	installed := server.SveltosInstalled(conn.Discovery())
+	if gvr.Group == sveltos.CAPIGroup && gvr.Resource == "clusters" && installed != nil && *installed {
+		return sveltos.CAPIGroup, true
 	}
-	return "", "", false
+	return "", false
 }
 
 func enrichSveltosClusterList(
@@ -137,7 +134,7 @@ func enrichSveltosClusterList(
 	conn *k8s.Connection,
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
-	listGroup, _ string,
+	listGroup string,
 	rawItems []*unstructured.Unstructured,
 	minifiedItems []any,
 	target readTarget,
@@ -358,13 +355,13 @@ func buildMCPSveltosContext(
 	started *k8s.ResourceCache,
 	startedDynamic *k8s.DynamicResourceCache,
 	obj runtime.Object,
-	rels *topology.Relationships,
 ) (*resourcecontext.SveltosContext, bool) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok || u == nil {
 		return nil, false
 	}
 	gvk := u.GetObjectKind().GroupVersionKind()
+	installed := server.SveltosInstalled(conn.Discovery())
 	switch {
 	case gvk.Group == sveltos.ConfigGroup && (gvk.Kind == "ClusterProfile" || gvk.Kind == "Profile"):
 		detail, changed, err := server.ReadSveltosProfileDetailWithOptions(
@@ -374,7 +371,7 @@ func buildMCPSveltosContext(
 			started,
 			startedDynamic,
 			u,
-			rels,
+			nil,
 			nil,
 			mcpSveltosTargetsLimit,
 			resourceapi.MCPSetLimit,
@@ -409,7 +406,7 @@ func buildMCPSveltosContext(
 			ParentProfileNotice: notice,
 		}, false
 	case gvk.Group == sveltos.ClusterGroup && gvk.Kind == "SveltosCluster",
-		gvk.Group == sveltos.CAPIGroup && gvk.Kind == "Cluster" && sveltosAPIInstalled(conn):
+		gvk.Group == sveltos.CAPIGroup && gvk.Kind == "Cluster" && installed != nil && *installed:
 		target := sveltos.Ref{
 			Group:     gvk.Group,
 			Kind:      gvk.Kind,
@@ -444,17 +441,6 @@ func buildMCPSveltosContext(
 	default:
 		return nil, false
 	}
-}
-
-func sveltosAPIInstalled(conn *k8s.Connection) bool {
-	if conn == nil || conn.Discovery() == nil || conn.Discovery().ResourceDiscovery == nil {
-		return false
-	}
-	if conn.Discovery().HasGroup(sveltos.ConfigGroup) {
-		return true
-	}
-	_, ok := conn.Discovery().GetResourceWithGroup("SveltosCluster", sveltos.ClusterGroup)
-	return ok
 }
 
 func projectSveltosClusterContext(d sveltos.ClusterDetail) *sveltos.ClusterDetail {
@@ -639,7 +625,7 @@ func projectSveltosProfileContextSample(d sveltos.ProfileDetail) *sveltos.Profil
 		Targets:                sveltos.Page[sveltos.TargetDetail]{Items: targets, Total: max(d.Targets.Total, len(d.Targets.Items))},
 		SelectedTarget:         selected,
 		Cleanup:                sveltos.Page[sveltos.TargetSummary]{Items: cleanup, Total: max(d.Cleanup.Total, len(d.Cleanup.Items))},
-		RemovalPreviews:        sveltos.InlinePage[sveltos.TargetDetail]{Items: removalPreviews, Total: max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items))},
+		RemovalPreviews:        sveltos.Page[sveltos.TargetDetail]{Items: removalPreviews, Total: max(d.RemovalPreviews.Total, len(d.RemovalPreviews.Items))},
 		PlanOverview:           sveltos.Page[sveltos.PlanGroup]{Items: planOverview, Total: planTotal},
 		PlanUnavailableCount:   d.PlanUnavailableCount,
 		Targeting:              targeting,
@@ -912,7 +898,7 @@ func sveltosDiagnoseTarget(conn *k8s.Connection, kind, group string) (canonicalK
 	case "sveltoscluster", "sveltosclusters":
 		return "SveltosCluster", sveltos.ClusterGroup, "sveltosclusters", false, true
 	case "cluster", "clusters":
-		if !sveltosAPIInstalled(conn) {
+		if installed := server.SveltosInstalled(conn.Discovery()); installed == nil || !*installed {
 			return "", "", "", false, false
 		}
 		if strings.EqualFold(strings.TrimSpace(group), sveltos.CAPIGroup) {

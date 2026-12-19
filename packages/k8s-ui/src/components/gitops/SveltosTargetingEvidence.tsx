@@ -74,9 +74,7 @@ export function SveltosTargetingEvidence({ explanation }: SveltosTargetingEviden
       )}
       {checks.length < checksTotal && (
         <p className="text-theme-text-tertiary">
-          {checksTotal !== undefined && checksTotal > checks.length
-            ? `Showing ${checks.length} of ${checksTotal} checks to fit the response size limit.`
-            : 'Some targeting checks were omitted to fit the response size limit.'}
+          {`Showing ${checks.length} of ${checksTotal} checks to fit the response size limit.`}
         </p>
       )}
       {recorded === 'match' && (

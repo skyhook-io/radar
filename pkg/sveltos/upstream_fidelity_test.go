@@ -178,7 +178,7 @@ func TestF1_NamespacedProfileRefsWithoutNamespace(t *testing.T) {
 	if dDry.Targets[0].Detail.State != StateWouldConflict {
 		t.Fatalf("dry-run namespaced Profile state = %q, want wouldConflict", dDry.Targets[0].Detail.State)
 	}
-	plan := ReadPlanWithOptions(dryProfile, report, nil, drySummary, ReadPlanOptions{})
+	plan := ReadPlanWithOptions(dryProfile, report, drySummary, ReadPlanOptions{})
 	if plan.Freshness != nil && plan.Freshness.Status == PlanFreshnessPreviousSpec {
 		t.Fatalf("dry-run namespaced Profile plan freshness = %+v, want not previousSpec", plan.Freshness)
 	}
@@ -256,7 +256,7 @@ func TestF2_PausedTargetsPendingFeaturesAndSummaryAnnotation(t *testing.T) {
 			t.Fatalf("targets = %d, want 1", len(d.Targets))
 		}
 		got := d.Targets[0]
-		if got.Detail.State != StatePaused || got.Delivered ||
+		if got.Detail.State != StatePaused ||
 			!strings.Contains(got.Detail.Reason, "Cluster is paused") || !strings.Contains(got.Detail.Reason, "Helm") {
 			t.Fatalf("paused pending delivery = %+v", got.Detail)
 		}
@@ -619,7 +619,7 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 	// so it remains pending/unverified rather than reporting "No changes reported".
 	emptyRepB := repB.DeepCopy()
 	emptyRepB.Object["status"] = map[string]any{}
-	emptyPlan := ReadPlanWithOptions(profile, emptyRepB, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumB, ReadPlanOptions{Detail: PlanDetailFull})
+	emptyPlan := ReadPlanWithOptions(profile, emptyRepB, sumB, ReadPlanOptions{Detail: PlanDetailFull})
 	if emptyPlan.Summary != "Plan pending" {
 		t.Fatalf("empty removal report summary = %q, want %q", emptyPlan.Summary, "Plan pending")
 	}
@@ -691,8 +691,8 @@ func TestF6_DriftReconciledIgnoresCrossClusterClockSkewAndChecksHelmNeedsRedeplo
 	// Spoke clock ahead of mgmt clock, Provisioned + needsRedeploy=false -> reconciled.
 	reconciledSum := mkSummary(false)
 	dOK := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{reconciledSum}, fleetRead, DeliveryOptions{})
-	if !dOK.HasDrift || dOK.DriftTargets != 0 || !dOK.Targets[0].Detail.DriftReconciled {
-		t.Fatalf("clock-skewed reconciled drift = hasDrift:%v driftTargets:%d target:%+v", dOK.HasDrift, dOK.DriftTargets, dOK.Targets[0].Detail)
+	if !slices.ContainsFunc(dOK.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }) || testProfileDeliveryRollup(dOK, ScopeRead{}).DriftTargets != 0 || !dOK.Targets[0].Detail.DriftReconciled {
+		t.Fatalf("clock-skewed reconciled drift = hasDrift:%v driftTargets:%d target:%+v", slices.ContainsFunc(dOK.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }), testProfileDeliveryRollup(dOK, ScopeRead{}).DriftTargets, dOK.Targets[0].Detail)
 	}
 	if issues := EvaluateObjectIssuesRedacted(reconciledSum, now, nil); len(issues) != 0 {
 		t.Fatalf("clock-skewed reconciled drift raised issue: %+v", issues)
@@ -701,8 +701,8 @@ func TestF6_DriftReconciledIgnoresCrossClusterClockSkewAndChecksHelmNeedsRedeplo
 	// Provisioned Helm with needsRedeploy=true -> NOT reconciled yet.
 	pendingRedeploySum := mkSummary(true)
 	dPending := ReadDeliveryWithOptions(profile, []*unstructured.Unstructured{pendingRedeploySum}, fleetRead, DeliveryOptions{})
-	if !dPending.HasDrift || dPending.DriftTargets != 1 || dPending.Targets[0].Detail.DriftReconciled {
-		t.Fatalf("Helm needsRedeploy=true = hasDrift:%v driftTargets:%d target:%+v", dPending.HasDrift, dPending.DriftTargets, dPending.Targets[0].Detail)
+	if !slices.ContainsFunc(dPending.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }) || testProfileDeliveryRollup(dPending, ScopeRead{}).DriftTargets != 1 || dPending.Targets[0].Detail.DriftReconciled {
+		t.Fatalf("Helm needsRedeploy=true = hasDrift:%v driftTargets:%d target:%+v", slices.ContainsFunc(dPending.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }), testProfileDeliveryRollup(dPending, ScopeRead{}).DriftTargets, dPending.Targets[0].Detail)
 	}
 	if issues := EvaluateObjectIssuesRedacted(pendingRedeploySum, now, nil); len(issues) != 1 || issues[0].Reason != "SveltosDriftDetected" {
 		t.Fatalf("Helm needsRedeploy=true issues = %+v, want SveltosDriftDetected", issues)

@@ -17,7 +17,7 @@ import { boundedCountLabel } from '../../utils/resource-coverage'
 import { GitOpsDetailFact, GitOpsDetailHeader, GitOpsDetailTabBar, type GitOpsDetailTabItem } from './GitOpsDetailHeader'
 import { SveltosClusterConnectionBadges, SveltosClusterMode } from './SveltosClusterTable'
 import { SveltosStateFilter } from './SveltosStateFilter'
-import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
+import { SveltosTargetDetailDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosAppliedList, SveltosEmptyAppliedProfilesLine, SveltosTargetEvidence } from './SveltosTargetEvidence'
 import { SveltosTargetBadge } from './SveltosTargetList'
 import { SveltosTargetingEvidence } from './SveltosTargetingEvidence'
@@ -827,45 +827,20 @@ function ClusterProfileDeliveryDiagnostics({
     const targetMeta = host.resolveTargetMeta?.(target, resolved)
     return (
       <div className="space-y-2.5">
-        {resolved.summaryRef ? (
-          <SveltosTargetDiagnostics
-            facts={{
-              paused: resolved.summaryPaused,
-              suspensionReason: resolved.summarySuspension,
-              clusterPausedReason: resolved.clusterPausedReason,
-              modeNote: resolved.modeNote,
-              profileFailure: resolved.profileFailure,
-              profileFailureIsOptimisticLockConflict: resolved.profileFailureIsOptimisticLockConflict,
-              failureMessage: resolved.summaryFailure,
-              isOptimisticLockConflict: resolved.summaryFailureIsOptimisticLockConflict,
-              dependencies: resolved.dependencies,
-              dependencyBlockers: resolved.dependencyBlockers,
-              features: resolved.features,
-              helmReleases: resolved.helmReleases,
-              truncated: resolved.truncated,
-            }}
-            paused={profile.paused}
-            onOpenDependency={dep => {
-              const route = profileRouteTarget(profile.profile.kind, profile.profile.namespace ?? '', dep, target)
-              if (host.onNavigateDetail) {
-                host.onNavigateDetail(route)
-                return
-              }
-              const href = host.resolveDetailLink?.(route)?.href
-              if (href) window.location.assign(href)
-            }}
-            summaryAction={summaryAction}
-          />
-        ) : (
-          <div className="flex flex-col gap-1.5 text-xs">
-            {resolved.profileFailure && (
-              <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={resolved.profileFailure} className="mb-0" />
-            )}
-            {resolved.reason && resolved.reason !== resolved.profileFailure && (
-              <p className="text-theme-text-secondary">{resolved.reason}</p>
-            )}
-          </div>
-        )}
+        <SveltosTargetDetailDiagnostics
+          target={resolved}
+          paused={profile.paused}
+          onOpenDependency={dep => {
+            const route = profileRouteTarget(profile.profile.kind, profile.profile.namespace ?? '', dep, target)
+            if (host.onNavigateDetail) {
+              host.onNavigateDetail(route)
+              return
+            }
+            const href = host.resolveDetailLink?.(route)?.href
+            if (href) window.location.assign(href)
+          }}
+          summaryAction={summaryAction}
+        />
         {targetMeta?.renderWorkloadHealth?.(resolved)}
         <div className={dryRun ? host.sensitiveClassName : undefined}>
           <SveltosTargetEvidence

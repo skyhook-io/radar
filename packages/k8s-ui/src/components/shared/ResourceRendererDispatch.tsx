@@ -15,7 +15,6 @@ import {
   SVELTOS_STATE_LABEL,
   SVELTOS_STATE_TONE,
   sveltosClusterConnectionStatus,
-  sveltosPauseLabel,
   type SveltosResourceFacts,
 } from '../gitops/sveltos-display'
 import { getCRDStatus } from '../resources/resource-utils-crd'
@@ -1139,18 +1138,15 @@ export function ResourceRendererDispatch({
     )
   )
 
-  // On fullscreen Sveltos pages, the renderer owns the full-width glance strip
-  // above the 2-column main cards + right-rail sidebar.
-  if (isSveltosDedicatedKind && expanded && renderSidebar) {
-    const renderedSidebar = renderSidebar(sidebarContent)
+  const renderSveltosRenderer = (sidebar?: React.ReactNode, extraFooter?: React.ReactNode) => {
     if (sveltosProfile) {
       return (
         <SveltosProfileRenderer
           data={data}
           facts={sveltos?.profile}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1160,9 +1156,9 @@ export function ResourceRendererDispatch({
         <SveltosClusterSummaryRenderer
           data={data}
           facts={sveltos?.summary}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1172,9 +1168,9 @@ export function ResourceRendererDispatch({
         <SveltosClusterRenderer
           data={data}
           facts={sveltos?.cluster}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1184,9 +1180,9 @@ export function ResourceRendererDispatch({
         <SveltosClusterConfigurationRenderer
           data={data}
           facts={sveltos?.configuration}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1196,9 +1192,9 @@ export function ResourceRendererDispatch({
         <SveltosClusterReportRenderer
           data={data}
           facts={sveltos?.report}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1207,9 +1203,9 @@ export function ResourceRendererDispatch({
       return (
         <SveltosClusterSetRenderer
           data={data}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
@@ -1218,13 +1214,18 @@ export function ResourceRendererDispatch({
       return (
         <SveltosClassifierRenderer
           data={data}
-          expanded
-          sidebar={renderedSidebar}
-          extraFooter={mainFooter}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
           onNavigate={onNavigate}
         />
       )
     }
+    return null
+  }
+
+  if (isSveltosDedicatedKind && expanded && renderSidebar) {
+    return renderSveltosRenderer(renderSidebar(sidebarContent), mainFooter)
   }
 
   return (
@@ -1307,60 +1308,7 @@ export function ResourceRendererDispatch({
         {kind === 'gitrepositories' && isFluxResource && <GitRepositoryRenderer data={data} />}
         {kind === 'externalartifacts' && isApiGroup(data?.apiVersion, 'source.toolkit.fluxcd.io') && <ExternalArtifactRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io') && <ArtifactGeneratorRenderer data={data} onNavigate={onNavigate} />}
-        {sveltosProfile && (
-          <SveltosProfileRenderer
-            data={data}
-            facts={sveltos?.profile}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosSummary && (
-          <SveltosClusterSummaryRenderer
-            data={data}
-            facts={sveltos?.summary}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosCluster && (
-          <SveltosClusterRenderer
-            data={data}
-            facts={sveltos?.cluster}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosClusterConfig && (
-          <SveltosClusterConfigurationRenderer
-            data={data}
-            facts={sveltos?.configuration}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosClusterReport && (
-          <SveltosClusterReportRenderer
-            data={data}
-            facts={sveltos?.report}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosClusterSet && (
-          <SveltosClusterSetRenderer
-            data={data}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
-        {sveltosClassifier && (
-          <SveltosClassifierRenderer
-            data={data}
-            expanded={expanded}
-            onNavigate={onNavigate}
-          />
-        )}
+        {isSveltosDedicatedKind && renderSveltosRenderer()}
         {kind === 'fluxinstances' && isFluxOperatorResource && <FluxInstanceRenderer data={data} />}
         {kind === 'fluxreports' && isFluxOperatorResource && <FluxReportRenderer data={data} />}
         {kind === 'resourcesets' && isFluxOperatorResource && <ResourceSetRenderer data={data} onNavigate={onNavigate} />}
@@ -1634,9 +1582,9 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
   }
   if (isSveltosProfileKind(k, apiVersionToGroup(data.apiVersion))) {
     const profile = sveltos?.profile
-    if (profile?.paused) {
+    if (profile?.reconciliationLabel) {
       return {
-        text: sveltosPauseLabel(profile.pauseState, profile.reconciliationLabel) || 'Paused',
+        text: profile.reconciliationLabel,
         color: SEVERITY_BADGE.neutral,
         level: 'unknown',
       }

@@ -6,7 +6,6 @@ import {
   changesSveltosClusterDetail,
   changesSveltosDelivery,
   changesSveltosExplainCandidates,
-  changesSveltosTargeting,
   gitopsTableChange,
   invalidateSveltosQueries,
   isCAPIClusterEvent,
@@ -44,9 +43,9 @@ describe('changesGitOpsRow', () => {
     expect(changesSveltosClusterDetail('Cluster', 'postgresql.cnpg.io', 'add')).toBe(false)
     expect(changesSveltosClusterDetail('SveltosCluster', 'lib.projectsveltos.io', 'update')).toBe(true)
 
-    expect(changesSveltosTargeting('Set', 'lib.projectsveltos.io', 'update')).toBe(true)
-    expect(changesSveltosTargeting('ClusterSet', 'lib.projectsveltos.io', 'update')).toBe(true)
-    expect(changesSveltosTargeting('Set', 'other.example', 'update')).toBe(false)
+    expect(gitopsTableChange('Set', 'lib.projectsveltos.io', 'update').sveltosTargeting).toBe(true)
+    expect(gitopsTableChange('ClusterSet', 'lib.projectsveltos.io', 'update').sveltosTargeting).toBe(true)
+    expect(gitopsTableChange('Set', 'other.example', 'update').sveltosTargeting).toBe(false)
 
     expect(changesSveltosExplainCandidates('SveltosCluster', 'lib.projectsveltos.io', 'add')).toBe(true)
     expect(changesSveltosExplainCandidates('SveltosCluster', 'lib.projectsveltos.io', 'delete')).toBe(true)

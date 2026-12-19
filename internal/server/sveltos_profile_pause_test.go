@@ -101,7 +101,7 @@ func TestSveltosProfilePauseAndResume(t *testing.T) {
 					t.Fatalf("unexpected patch: %#v", actions[1])
 				}
 				wantBody := map[string]any{"metadata": map[string]any{
-					"resourceVersion": "7", "annotations": map[string]any{sveltosPauseAnnotation: step.value},
+					"resourceVersion": "7", "annotations": map[string]any{gitops.SveltosPauseAnnotation: step.value},
 				}}
 				if body := patchBody(t, patch); !reflect.DeepEqual(body, wantBody) {
 					t.Errorf("patch = %v, want %v", body, wantBody)
@@ -152,7 +152,7 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			profile.SetResourceVersion(tc.version)
 			profile.SetUID("profile-uid")
 			if tc.paused {
-				profile.SetAnnotations(map[string]string{sveltosPauseAnnotation: ""})
+				profile.SetAnnotations(map[string]string{gitops.SveltosPauseAnnotation: ""})
 			}
 			if tc.terminating {
 				now := metav1.Now()
@@ -184,7 +184,7 @@ func TestSveltosProfilePausePreconditions(t *testing.T) {
 			}
 			if tc.wantPatch {
 				want := map[string]any{"metadata": map[string]any{
-					"resourceVersion": tc.version, "annotations": map[string]any{sveltosPauseAnnotation: nil},
+					"resourceVersion": tc.version, "annotations": map[string]any{gitops.SveltosPauseAnnotation: nil},
 				}}
 				if len(patches) != 1 || !reflect.DeepEqual(patchBody(t, patches[0]), want) {
 					t.Fatalf("patches = %v, want one patch with body %v", patches, want)
@@ -274,7 +274,7 @@ func TestSveltosProfilePauseUsesCallerAccess(t *testing.T) {
 						return
 					}
 					profile.SetResourceVersion("8")
-					profile.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
+					profile.SetAnnotations(map[string]string{gitops.SveltosPauseAnnotation: "true"})
 				}
 				_ = json.NewEncoder(w).Encode(profile)
 			}))
@@ -393,7 +393,7 @@ func TestSveltosProfilePauseMutatingAdmissionRevertedReturnsConflict(t *testing.
 		storedAnn  map[string]string
 	}{
 		{name: "pause stripped by admission", path: sveltosPausePath, initialAnn: nil, storedAnn: nil},
-		{name: "resume re-added by admission", path: sveltosResumePath, initialAnn: map[string]string{sveltosPauseAnnotation: "true"}, storedAnn: map[string]string{sveltosPauseAnnotation: "true"}},
+		{name: "resume re-added by admission", path: sveltosResumePath, initialAnn: map[string]string{gitops.SveltosPauseAnnotation: "true"}, storedAnn: map[string]string{gitops.SveltosPauseAnnotation: "true"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := cnpgObj("config.projectsveltos.io/v1beta1", "ClusterProfile", "", "platform", nil, nil)
@@ -436,7 +436,7 @@ func TestSveltosProfileDetailRefreshLiveReadback(t *testing.T) {
 		liveObj        = cachedProfile.DeepCopy()
 	)
 	liveObj.SetResourceVersion("12")
-	liveObj.SetAnnotations(map[string]string{sveltosPauseAnnotation: "true"})
+	liveObj.SetAnnotations(map[string]string{gitops.SveltosPauseAnnotation: "true"})
 
 	prevCfg := k8s.SetTestConfig(&rest.Config{
 		Host: "https://sveltos-refresh.invalid",

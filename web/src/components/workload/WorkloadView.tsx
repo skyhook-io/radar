@@ -22,18 +22,13 @@ import {
   Section,
   type WorkloadDetailTab,
   type WorkloadExtraTab,
-  type GitOpsOwnerRef,
   type HelmOwnerRef,
   type AppRow,
   type ResourceOwnershipContext,
   type ServingResourceDetail,
   type AuditFinding,
   dedupeResourceRefs,
-  gitOpsDetailTargetForOwner,
-  gitOpsRouteForOwner,
-  isSveltosDetailRouteTarget,
   gitOpsOwnerFromRelationships,
-  resolveSveltosDetailPath,
   sveltosTargetUrlParam,
   type SveltosDetailNavigation,
   isDiagnoseKind,
@@ -131,6 +126,7 @@ import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, Work
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
 import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
+import { useGitOpsDetailNav } from '../gitops/gitops-navigation'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -1125,53 +1121,17 @@ export function WorkloadView({
   )
 
   const navigateRouter = useNavigate()
-  const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
-  const handleOpenGitOpsResource = useCallback(
-    (ref: GitOpsOwnerRef) => {
-      if (resolveGitOpsDetailRoute) {
-        const target = gitOpsDetailTargetForOwner(ref)
-        if (target && isSveltosDetailRouteTarget(target)) {
-          const url = resolveGitOpsDetailRoute(target)
-          if (onHostNavigate) onHostNavigate(url)
-          else window.location.assign(url)
-          return
-        }
-      }
-      const params = new URLSearchParams()
-      const namespaces = searchParams.get('namespaces')
-      if (namespaces) params.set('namespaces', namespaces)
-      navigateRouter({
-        pathname: gitOpsRouteForOwner(ref),
-        search: params.toString(),
-      })
-    },
-    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
-  )
+  const { openOwner: handleOpenGitOpsResource, navigateToDetail } = useGitOpsDetailNav()
   const handleNavigateGitOpsPath = useCallback(
     (path: string) => navigateRouter(withCrossViewParams(path, searchParams.toString())),
     [navigateRouter, searchParams],
   )
   const handleOpenSveltosDetail = useCallback(
-    (detailTarget: SveltosDetailNavigation) => {
-      if (resolveGitOpsDetailRoute) {
-        const url = resolveGitOpsDetailRoute({
-          kind: detailTarget.kind,
-          group: detailTarget.group,
-          namespace: detailTarget.namespace,
-          name: detailTarget.name,
-          target: detailTarget.target ? sveltosTargetUrlParam(detailTarget.target) : undefined,
-        })
-        if (onHostNavigate) {
-          onHostNavigate(url)
-        } else {
-          window.location.assign(url)
-        }
-        return
-      }
-      const path = resolveSveltosDetailPath(detailTarget)
-      navigateRouter(withCrossViewParams(path, searchParams.toString()))
-    },
-    [resolveGitOpsDetailRoute, onHostNavigate, navigateRouter, searchParams],
+    (target: SveltosDetailNavigation) => navigateToDetail({
+      ...target,
+      target: target.target ? sveltosTargetUrlParam(target.target) : undefined,
+    }),
+    [navigateToDetail],
   )
   // Offered for the kinds the traffic map draws as one node, and only once a
   // traffic source is known to be available on this cluster. A Job something

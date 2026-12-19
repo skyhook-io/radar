@@ -25,7 +25,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
@@ -33,9 +32,9 @@ var (
 	sveltosDynamicSyncWait         = resourceListDynamicSyncWait
 	buildSveltosOverview           = sveltos.BuildOverview
 	sveltosProfileDetailByteBudget = sveltos.DefaultByteBudget
-	sveltosClusterDetailByteBudget = sveltos.DefaultByteBudget
-	buildSveltosProfileDetail      = sveltos.BuildProfileDetail
-	buildSveltosClusterDetail      = sveltos.BuildClusterDetail
+
+	buildSveltosProfileDetail = sveltos.BuildProfileDetail
+	buildSveltosClusterDetail = sveltos.BuildClusterDetail
 )
 
 type sveltosKindSpec struct {
@@ -345,14 +344,7 @@ func authorizeSveltosKindList(
 				return target, nil, false, cov, reportAccess, false
 			}
 		} else if len(target.namespaces) > 0 {
-			var kindGaps []resourceapi.Gap
-			if len(access.Denied) > 0 {
-				kindGaps = append(kindGaps, gapOf(readreason.UserForbidden, access.Denied))
-			}
-			if len(access.Unchecked) > 0 {
-				kindGaps = append(kindGaps, gapOf(readreason.UserPermissionCheckFailed, access.Unchecked))
-			}
-			target = target.withGaps(kindGaps)
+			target = target.withGaps(sveltosPermissionGaps(access.Denied, access.Unchecked))
 			target.namespaces = access.Allowed
 		}
 	} else if resourceGroup, exactResource := k8s.ExactNamespaceAccessResource(conn.Discovery(), spec.Resource, spec.Group); exactResource != "" && auth.UserFromContext(ctx) != nil {
@@ -379,14 +371,7 @@ func authorizeSveltosKindList(
 			if !sveltosCacheUnchanged(conn, started, startedDynamic) {
 				return target, nil, false, nil, nil, true
 			}
-			var kindGaps []resourceapi.Gap
-			if len(denied) > 0 {
-				kindGaps = append(kindGaps, gapOf(readreason.UserForbidden, denied))
-			}
-			if len(unchecked) > 0 {
-				kindGaps = append(kindGaps, gapOf(readreason.UserPermissionCheckFailed, unchecked))
-			}
-			target = target.withGaps(kindGaps)
+			target = target.withGaps(sveltosPermissionGaps(denied, unchecked))
 			target.namespaces = allowed
 		}
 	}
@@ -867,31 +852,6 @@ func SveltosTargetNamespaceVisibility(
 	}
 }
 
-func sveltosCAPITargets(profile *unstructured.Unstructured, allowNamespace func(string) bool) []sveltos.TargetKey {
-	matches, _, _ := unstructured.NestedSlice(profile.Object, "status", "matchingClusters")
-	var targets []sveltos.TargetKey
-	for _, raw := range matches {
-		ref, ok := raw.(map[string]any)
-		if !ok || ref["kind"] != "Cluster" {
-			continue
-		}
-		version, _ := ref["apiVersion"].(string)
-		if resourceid.GroupFromAPIVersion(version) != sveltos.CAPIGroup {
-			continue
-		}
-		namespace, _ := ref["namespace"].(string)
-		name, _ := ref["name"].(string)
-		if name == "" || namespace == "" {
-			continue
-		}
-		if allowNamespace != nil && !allowNamespace(namespace) {
-			continue
-		}
-		targets = append(targets, sveltos.TargetKey{Group: sveltos.CAPIGroup, Kind: "Cluster", Namespace: namespace, Name: name})
-	}
-	return targets
-}
-
 func resolveSveltosDestinations(
 	ctx context.Context,
 	conn *k8s.Connection,
@@ -1008,13 +968,13 @@ func resolveSveltosDestination(
 	return dest
 }
 
-// sveltosInstalled reports whether discovery lists the Sveltos management APIs:
+// SveltosInstalled reports whether discovery lists the Sveltos management APIs:
 // SveltosCluster registrations, or profiles (which can target Cluster API
 // clusters). A managed cluster running only the Sveltos agent serves other
 // lib.projectsveltos.io kinds (classifiers, health checks) and is not a
 // management cluster. A miss counts as "not installed" only when discovery is
 // complete; otherwise the answer is unknown (nil).
-func sveltosInstalled(discovery *k8s.ResourceDiscovery) *bool {
+func SveltosInstalled(discovery *k8s.ResourceDiscovery) *bool {
 	if discovery == nil || discovery.ResourceDiscovery == nil {
 		return nil
 	}
@@ -1146,118 +1106,6 @@ func readSveltosClusterConfiguration(
 		Coverage:  cov,
 		ScopeRead: sveltosScopeRead(cov),
 	}
-}
-
-// sveltosProfileEvidenceNamespaces collects the unique caller-visible target
-// namespaces needed for ClusterConfiguration / ClusterReport reads on a profile
-// detail request.
-func sveltosProfileEvidenceNamespaces(
-	profile *unstructured.Unstructured,
-	selectedTarget *sveltos.TargetKey,
-	requestedNS []string,
-	targetAllowed func(string) bool,
-	includeEvidence, includePlanOverview bool,
-) []string {
-	if profile == nil || (!includeEvidence && !includePlanOverview) {
-		return nil
-	}
-	allow := func(ns string) bool {
-		if ns == "" {
-			return false
-		}
-		if targetAllowed != nil && !targetAllowed(ns) {
-			return false
-		}
-		return true
-	}
-	if profile.GetKind() == "Profile" {
-		if ns := profile.GetNamespace(); allow(ns) {
-			return []string{ns}
-		}
-		return nil
-	}
-	if includeEvidence && !includePlanOverview && selectedTarget != nil {
-		if allow(selectedTarget.Namespace) {
-			return []string{selectedTarget.Namespace}
-		}
-		return nil
-	}
-	matching, _, _ := unstructured.NestedSlice(profile.Object, "status", "matchingClusters")
-	visibleCount := 0
-	seen := make(map[string]bool)
-	var out []string
-	add := func(ns string) {
-		if !allow(ns) || seen[ns] {
-			return
-		}
-		seen[ns] = true
-		out = append(out, ns)
-	}
-	for _, raw := range matching {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		ns, _ := m["namespace"].(string)
-		if !allow(ns) {
-			continue
-		}
-		if requestedNS != nil && !slices.Contains(requestedNS, ns) {
-			continue
-		}
-		visibleCount++
-		add(ns)
-	}
-	if includeEvidence && !includePlanOverview && selectedTarget == nil && visibleCount > sveltos.MaxAutoEvidenceTargets {
-		return nil
-	}
-	if selectedTarget != nil && allow(selectedTarget.Namespace) {
-		add(selectedTarget.Namespace)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func profileHasSetRefs(profile *unstructured.Unstructured) bool {
-	if profile == nil {
-		return false
-	}
-	refs, _, _ := unstructured.NestedSlice(profile.Object, "spec", "setRefs")
-	return len(refs) > 0
-}
-
-func sveltosExplainRegistrationNamespaces(profile *unstructured.Unstructured, targets []sveltos.TargetKey, targetAllowed func(string) bool) (sveltosNS, capiNS []string, needSameScope bool) {
-	if profile == nil || len(targets) == 0 {
-		return nil, nil, false
-	}
-	namespaced := profile.GetKind() == "Profile"
-	profileNS := profile.GetNamespace()
-	seenSveltos := make(map[string]bool)
-	seenCAPI := make(map[string]bool)
-	for _, tk := range targets {
-		if namespaced && tk.Namespace != profileNS {
-			continue
-		}
-		if targetAllowed != nil && !targetAllowed(tk.Namespace) {
-			continue
-		}
-		needSameScope = true
-		if tk.Namespace == "" {
-			continue
-		}
-		if tk.Kind == "Cluster" {
-			if !seenCAPI[tk.Namespace] {
-				seenCAPI[tk.Namespace] = true
-				capiNS = append(capiNS, tk.Namespace)
-			}
-		} else if !seenSveltos[tk.Namespace] {
-			seenSveltos[tk.Namespace] = true
-			sveltosNS = append(sveltosNS, tk.Namespace)
-		}
-	}
-	slices.Sort(sveltosNS)
-	slices.Sort(capiNS)
-	return sveltosNS, capiNS, needSameScope
 }
 
 func mergeSortedStrings(a, b []string) []string {

@@ -106,11 +106,11 @@ func TestReadRegistrationConnection(t *testing.T) {
 }
 
 func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
-	cps, ps, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	allNS := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
 	cpComplete := ScopeRead{Complete: true, ClusterComplete: true}
 
-	rows := buildClusterRows(clusterRowsInput{
+	rows := overviewRegistrationRows(t, OverviewInput{
 		ClusterProfiles:     cps,
 		Profiles:            ps,
 		Summaries:           summaries,
@@ -140,29 +140,6 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 		t.Fatalf("spoke-b delivery counts = %+v, want 1 failed + >=1 blocked", rows[1].Delivery.Counts)
 	}
 
-	// BuildOverview with IncludeRegistrations matches buildClusterRows verbatim.
-	ov, err := BuildOverview(OverviewInput{
-		Context:              "eks-mgmt",
-		Installed:            new(true),
-		ClusterProfiles:      cps,
-		Profiles:             ps,
-		Summaries:            summaries,
-		SveltosClusters:      clusters,
-		ClusterProfilesRead:  cpComplete,
-		ProfilesRead:         allNS,
-		SummariesRead:        allNS,
-		SveltosClustersRead:  allNS,
-		IncludeProfiles:      true,
-		IncludeRegistrations: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ov.Registrations.Items) != 2 ||
-		ov.Registrations.Items[0].Delivery == nil || ov.Registrations.Items[0].Delivery.Breakdown != rows[0].Delivery.Breakdown ||
-		ov.Registrations.Items[1].Delivery == nil || ov.Registrations.Items[1].Delivery.Breakdown != rows[1].Delivery.Breakdown {
-		t.Fatalf("overview registrations diverged from buildClusterRows: %+v vs %+v", ov.Registrations.Items, rows)
-	}
 	// IncludeDestinations alone omits rollups.
 	ovDestOnly, err := BuildOverview(OverviewInput{
 		Context:             "eks-mgmt",
@@ -238,7 +215,7 @@ func TestBuildClusterRowsAndDetailLiveEKS(t *testing.T) {
 }
 
 func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
-	cps, ps, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetOnly := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
 	noneRead := ScopeRead{Covers: func(string) bool { return false }}
 	cpComplete := ScopeRead{Complete: true, ClusterComplete: true}
@@ -247,7 +224,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		unread := clusters[0].DeepCopy()
 		unread.SetNamespace("unread")
 		unread.SetName("unknown")
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			SveltosClusters:     []*unstructured.Unstructured{unread},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        fleetOnly,
@@ -266,7 +243,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		_ = unstructured.SetNestedSlice(matchCP.Object, []any{
 			map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "unread", "name": "unknown"},
 		}, "status", "matchingClusters")
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			ClusterProfiles:     []*unstructured.Unstructured{matchCP},
 			SveltosClusters:     []*unstructured.Unstructured{unread},
 			ClusterProfilesRead: cpComplete,
@@ -279,7 +256,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 	})
 
 	t.Run("partial ClusterProfiles marks delivery rollup lowerBound", func(t *testing.T) {
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			ClusterProfiles:     cps,
 			Profiles:            ps,
 			Summaries:           summaries,
@@ -294,7 +271,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 	})
 
 	t.Run("complete profile reads with zero targets show noTargets despite missing summaries", func(t *testing.T) {
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			SveltosClusters:     []*unstructured.Unstructured{clusters[0]},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        fleetOnly,
@@ -320,7 +297,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 		sc := clusters[0].DeepCopy()
 		sc.SetNamespace("ns-69")
 		sc.SetName("late")
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			SveltosClusters:     []*unstructured.Unstructured{sc},
 			ClusterProfilesRead: cpComplete,
 			ProfilesRead:        ScopeRead{Covers: func(ns string) bool { return covered[ns] }},
@@ -333,7 +310,7 @@ func TestBuildClusterRowsNamespaceBoundsAndAbsence(t *testing.T) {
 }
 
 func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	allNS := ScopeRead{Complete: true, Covers: func(ns string) bool { return ns != "" }}
 	cpComplete := ScopeRead{Complete: true, ClusterComplete: true}
 
@@ -351,7 +328,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 			map[string]any{"apiVersion": CAPIGroup + "/v1beta1", "kind": "Cluster", "namespace": "fleet", "name": "spoke-a"},
 		}, "status", "matchingClusters")
 
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			ClusterProfiles:     []*unstructured.Unstructured{capiProfile},
 			Summaries:           summaries,
 			SveltosClusters:     []*unstructured.Unstructured{spokeA, broken},
@@ -393,7 +370,7 @@ func TestBuildClusterRowsCAPICollisionSortingAndMissingRegistrations(t *testing.
 			map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "unread", "name": "missing"},
 		}, "status", "matchingClusters")
 
-		rows := buildClusterRows(clusterRowsInput{
+		rows := overviewRegistrationRows(t, OverviewInput{
 			ClusterProfiles:     []*unstructured.Unstructured{cp},
 			SveltosClusters:     []*unstructured.Unstructured{reg},
 			ClusterProfilesRead: cpComplete,
@@ -588,7 +565,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 		"spec": map[string]any{"syncMode": "Continuous"},
 	}}
 
-	rows := buildClusterRows(clusterRowsInput{
+	rows := overviewRegistrationRows(t, OverviewInput{
 		ClusterProfiles:     []*unstructured.Unstructured{pausedCP},
 		Profiles:            []*unstructured.Unstructured{pausedSameNS, pausedOtherNS},
 		SveltosClusters:     []*unstructured.Unstructured{sc},
@@ -606,7 +583,7 @@ func TestBuildClusterRowsAndDetailUnevaluatedPausedProfiles(t *testing.T) {
 		t.Fatalf("Delivery = %+v, want paused/partial/unknown for paused unevaluated profiles", rows[0].Delivery)
 	}
 
-	singleRows := buildClusterRows(clusterRowsInput{
+	singleRows := overviewRegistrationRows(t, OverviewInput{
 		ClusterProfiles:     []*unstructured.Unstructured{pausedCP},
 		SveltosClusters:     []*unstructured.Unstructured{sc},
 		ClusterProfilesRead: cpComplete,
@@ -672,14 +649,14 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 
 	budget := 8 * 1024
 	ov, err := BuildOverview(OverviewInput{
-		Context:              "ctx",
-		Installed:            new(true),
-		ClusterProfiles:      manyCPs,
-		SveltosClusters:      manySCs,
-		ClusterProfilesRead:  cpComplete,
-		ProfilesRead:         allNS,
-		SummariesRead:        allNS,
-		SveltosClustersRead:  allNS,
+		Context:             "ctx",
+		Installed:           new(true),
+		ClusterProfiles:     manyCPs,
+		SveltosClusters:     manySCs,
+		ClusterProfilesRead: cpComplete,
+		ProfilesRead:        allNS,
+		SummariesRead:       allNS,
+
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ByteBudget:           budget,
@@ -706,14 +683,14 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 
 	// Few registrations with huge profiles: registrations keep 100% of rows while profiles truncate.
 	ovFewRegs, err := BuildOverview(OverviewInput{
-		Context:              "ctx",
-		Installed:            new(true),
-		ClusterProfiles:      manyCPs,
-		SveltosClusters:      manySCs[:2],
-		ClusterProfilesRead:  cpComplete,
-		ProfilesRead:         allNS,
-		SummariesRead:        allNS,
-		SveltosClustersRead:  allNS,
+		Context:             "ctx",
+		Installed:           new(true),
+		ClusterProfiles:     manyCPs,
+		SveltosClusters:     manySCs[:2],
+		ClusterProfilesRead: cpComplete,
+		ProfilesRead:        allNS,
+		SummariesRead:       allNS,
+
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ByteBudget:           budget,
@@ -753,14 +730,14 @@ func TestBuildOverviewRegistrationBudgetShare(t *testing.T) {
 	// packing must fail explicitly with ErrDetailTooLarge rather than skipping it
 	// and repeating later rows on subsequent pages.
 	_, err = BuildOverview(OverviewInput{
-		Context:              "ctx",
-		Installed:            new(true),
-		ClusterProfiles:      manyCPs,
-		SveltosClusters:      []*unstructured.Unstructured{hugeDisconnected, smallLaterA, smallLaterB},
-		ClusterProfilesRead:  cpComplete,
-		ProfilesRead:         allNS,
-		SummariesRead:        allNS,
-		SveltosClustersRead:  allNS,
+		Context:             "ctx",
+		Installed:           new(true),
+		ClusterProfiles:     manyCPs,
+		SveltosClusters:     []*unstructured.Unstructured{hugeDisconnected, smallLaterA, smallLaterB},
+		ClusterProfilesRead: cpComplete,
+		ProfilesRead:        allNS,
+		SummariesRead:       allNS,
+
 		IncludeProfiles:      true,
 		IncludeRegistrations: true,
 		ByteBudget:           4096,
@@ -826,4 +803,14 @@ func TestReadRegistrationRedactsConnectionStatusAndVersion(t *testing.T) {
 	if strings.Contains(facts.Cluster.Reason, "secret-msg") || !strings.Contains(facts.Cluster.Reason, "[REDACTED]") {
 		t.Fatalf("FailureMessage not redacted: %q", facts.Cluster.Reason)
 	}
+}
+
+func overviewRegistrationRows(t *testing.T, in OverviewInput) []RegistrationRow {
+	t.Helper()
+	in.IncludeRegistrations = true
+	out, err := BuildOverview(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Registrations.Items
 }

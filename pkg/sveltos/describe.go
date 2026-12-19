@@ -57,7 +57,7 @@ func DescribeReport(u *unstructured.Unstructured, opts ReadPlanOptions) *ReportD
 	if ref, ok := ReportTarget(u); ok {
 		target = &ref
 	}
-	plan := ReadPlanWithOptions(nil, u, target, nil, opts)
+	plan := ReadPlanWithOptions(nil, u, nil, opts)
 	plan, _, _ = boundPlan(plan, maxPlanTotalDiffBytes, opts.Redact)
 
 	var detailTarget *Ref
@@ -187,7 +187,7 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 	dryRun := syncMode == "DryRun"
 
 	effective, features := evaluateFeatures(specCopy, u, dryRun, redact)
-	pendingIDs := pendingFeatureIDs(u, redact)
+	pendingIDs := pendingFeatureIDs(u)
 	helmReleases, conflicts := evaluateHelmReleases(u, effective, dryRun, redact)
 	summaryFailure := nestedString(u.Object, "status", "failureMessage")
 	cleaning := isSummaryCleaning(u)

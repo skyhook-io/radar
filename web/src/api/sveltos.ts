@@ -11,13 +11,13 @@ import {
   parseSveltosTargetParam,
   sveltosClusterApiPath,
   sveltosClusterKey,
+  mergeSveltosTargetPages,
   sveltosProfileApiPath,
   type SveltosClusterDetail,
   type SveltosOverview,
   type SveltosProfileDetail,
   type SveltosProfileSummary,
   type SveltosRegistrationRow,
-  type SveltosTargetDetail,
   type SveltosTargetState,
 } from '@skyhook-io/k8s-ui'
 import { fetchJSON, isStillLoadingError, isUnretryableReadError, useRadarFeature } from './client'
@@ -59,13 +59,6 @@ export function trimInfinitePages(
       ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
       : data,
   )
-}
-
-function activePagesSinceReset<TPage>(pages: readonly TPage[], isReset: (page: TPage) => boolean): readonly TPage[] {
-  for (let i = pages.length - 1; i >= 0; i--) {
-    if (isReset(pages[i])) return pages.slice(i)
-  }
-  return pages
 }
 
 export function fetchSveltosProfileLiveReadback(
@@ -125,6 +118,52 @@ function settleSveltosOverviewProfileRow(
   void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
 }
 
+function useSveltosWriteReadback(scopeKey: string) {
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const abortRef = useRef<AbortController | null>(null)
+  const [failure, setFailure] = useState<{ scope: string; detail: SveltosWriteRefreshFailure } | null>(null)
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [scopeKey])
+
+  const clearWriteRefreshFailure = useCallback(() => setFailure(null), [])
+  const runReadback = useCallback(async (
+    outcomeMessage: string,
+    refresh: (signal: AbortSignal, isCurrent: () => boolean) => Promise<void>,
+  ) => {
+    const scope = scopeKeyRef.current
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setFailure(null)
+    const isCurrent = () => !controller.signal.aborted && scopeKeyRef.current === scope
+    try {
+      await refresh(controller.signal, isCurrent)
+    } catch (err) {
+      if (isCurrent()) {
+        setFailure({
+          scope,
+          detail: {
+            outcomeMessage,
+            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
+          },
+        })
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null
+    }
+  }, [])
+
+  return {
+    runReadback,
+    clearWriteRefreshFailure,
+    writeRefreshFailure: failure?.scope === scopeKey ? failure.detail : null,
+  }
+}
+
 export function useSveltosOverview(
   namespaces: string[],
   options?: { enabled?: boolean; refetchInterval?: number | false; include?: SveltosOverviewSection },
@@ -140,18 +179,7 @@ export function useSveltosOverview(
     [base, ns, section, connectionId, gatedKey],
   )
   const scopeKey = `${base}|${connectionId ?? ''}|${ns}|${section}`
-  const scopeKeyRef = useRef(scopeKey)
-  scopeKeyRef.current = scopeKey
-  const refreshAbortRef = useRef<AbortController | null>(null)
-  const [writeRefreshFailure, setWriteRefreshFailure] = useState<{
-    scopeKey: string
-    failure: SveltosWriteRefreshFailure
-  } | null>(null)
-
-  useEffect(() => () => {
-    refreshAbortRef.current?.abort()
-    refreshAbortRef.current = null
-  }, [scopeKey])
+  const { runReadback, clearWriteRefreshFailure, writeRefreshFailure } = useSveltosWriteReadback(scopeKey)
 
   const query = useInfiniteQuery<
     SveltosOverview,
@@ -213,53 +241,33 @@ export function useSveltosOverview(
   }, [query])
 
   const refresh = useCallback(() => {
-    setWriteRefreshFailure(null)
+    clearWriteRefreshFailure()
     trimInfinitePages(queryClient, queryKey)
     return query.refetch()
-  }, [query, queryClient, queryKey])
+  }, [clearWriteRefreshFailure, query, queryClient, queryKey])
 
   const refreshProfileAfterWrite = useCallback(
     async (written: { kind: string; namespace: string; name: string; outcomeMessage: string }) => {
       if (section !== 'profiles') return
-      const requestScope = scopeKeyRef.current
-      refreshAbortRef.current?.abort()
-      const controller = new AbortController()
-      refreshAbortRef.current = controller
-      setWriteRefreshFailure(null)
-      try {
+      await runReadback(written.outcomeMessage, async (signal, isCurrent) => {
         const params = new URLSearchParams()
         if (ns && (written.kind.toLowerCase() === 'clusterprofile' || written.kind.toLowerCase() === 'clusterprofiles')) {
           params.set('namespaces', ns)
         }
         const fresh = await guard(() =>
-          fetchSveltosProfileLiveReadback(written.kind, written.namespace, written.name, params, controller.signal),
+          fetchSveltosProfileLiveReadback(written.kind, written.namespace, written.name, params, signal),
         )
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        if (!isCurrent()) return
         await queryClient.cancelQueries({ queryKey, exact: true })
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        if (!isCurrent()) return
         settleSveltosOverviewProfileRow(queryClient, queryKey, fresh)
-      } catch (err) {
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        setWriteRefreshFailure({
-          scopeKey: requestScope,
-          failure: {
-            outcomeMessage: written.outcomeMessage,
-            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
-          },
-        })
-      } finally {
-        if (refreshAbortRef.current === controller) {
-          refreshAbortRef.current = null
-        }
-      }
+      })
     },
-    [guard, ns, queryClient, queryKey, section],
+    [guard, ns, queryClient, queryKey, runReadback, section],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null
   const error = query.isFetchNextPageError ? null : query.error
-  const activeWriteRefreshFailure =
-    writeRefreshFailure && writeRefreshFailure.scopeKey === scopeKey ? writeRefreshFailure.failure : null
 
   return {
     ...query,
@@ -270,7 +278,7 @@ export function useSveltosOverview(
     fetchNextPage: loadMore,
     refetch: refresh,
     refreshProfileAfterWrite,
-    writeRefreshFailure: activeWriteRefreshFailure,
+    writeRefreshFailure,
     support,
     upgrade,
   }
@@ -316,7 +324,7 @@ export function useSveltosProfileDetail(
   namespace: string,
   name: string,
   params: SveltosProfileDetailParams = {},
-  options?: { enabled?: boolean; refetchInterval?: number | false; refetchOnMount?: boolean | 'always' },
+  options?: { enabled?: boolean; refetchInterval?: number | false },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const queryClient = useQueryClient()
@@ -350,20 +358,7 @@ export function useSveltosProfileDetail(
   )
 
   const scopeKey = `${base}|${connectionId ?? ''}|${kind}|${namespace}|${name}|${ns}|${targetApiKey}|${limit}|${trimmedQ}|${state}`
-  const scopeKeyRef = useRef(scopeKey)
-  scopeKeyRef.current = scopeKey
-  const refreshAbortRef = useRef<AbortController | null>(null)
-  const [writeRefreshFailure, setWriteRefreshFailure] = useState<{
-    scopeKey: string
-    failure: SveltosWriteRefreshFailure
-  } | null>(null)
-
-  useEffect(() => {
-    return () => {
-      refreshAbortRef.current?.abort()
-      refreshAbortRef.current = null
-    }
-  }, [scopeKey])
+  const { runReadback, clearWriteRefreshFailure, writeRefreshFailure } = useSveltosWriteReadback(scopeKey)
 
   const buildSearchParams = useCallback(
     (extra?: { cursor?: string; refresh?: boolean }) => {
@@ -400,7 +395,7 @@ export function useSveltosProfileDetail(
     enabled: (options?.enabled ?? true) && Boolean(kind && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: options?.refetchInterval !== undefined ? options.refetchInterval : 120_000,
-    ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
+
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[2] === base &&
       prevQuery?.queryKey[3] === kind &&
@@ -413,24 +408,10 @@ export function useSveltosProfileDetail(
     retry: retrySveltosQuery,
   })
 
-  const { detail, targets, targetsTotal, pageReset } = useMemo(() => {
-    const pages = query.data?.pages
-    if (!pages?.length) {
-      return { detail: undefined, targets: [] as SveltosTargetDetail[], targetsTotal: 0, pageReset: false }
-    }
-    const active = activePagesSinceReset(pages, page => Boolean(page.targets?.reset))
-    const latest = active[active.length - 1]
-    const mergedTargets = dedupeItems(
-      active.flatMap(page => page.targets?.items ?? []),
-      item => sveltosClusterKey(item.ref),
-    )
-    return {
-      detail: latest,
-      targets: mergedTargets,
-      targetsTotal: latest.targets?.total,
-      pageReset: Boolean(latest.targets?.reset),
-    }
-  }, [query.data?.pages])
+  const { detail, targets, targetsTotal, pageReset } = useMemo(
+    () => mergeSveltosTargetPages(query.data?.pages, page => page.targets),
+    [query.data?.pages],
+  )
 
   const loadMore = useCallback(() => {
     if (query.isPlaceholderData || query.isFetchingNextPage || !query.hasNextPage) return
@@ -438,25 +419,20 @@ export function useSveltosProfileDetail(
   }, [query])
 
   const reloadPages = useCallback(() => {
-    setWriteRefreshFailure(null)
+    clearWriteRefreshFailure()
     trimInfinitePages(queryClient, queryKey)
     return query.refetch()
-  }, [query, queryClient, queryKey])
+  }, [clearWriteRefreshFailure, query, queryClient, queryKey])
 
   const refreshAfterWrite = useCallback(
     async (written: { outcomeMessage: string }) => {
-      const requestScope = scopeKeyRef.current
-      refreshAbortRef.current?.abort()
-      const controller = new AbortController()
-      refreshAbortRef.current = controller
-      setWriteRefreshFailure(null)
-      try {
+      await runReadback(written.outcomeMessage, async (signal, isCurrent) => {
         const fresh = await guard(() =>
-          fetchSveltosProfileLiveReadback(kind, namespace, name, buildSearchParams({ refresh: true }), controller.signal),
+          fetchSveltosProfileLiveReadback(kind, namespace, name, buildSearchParams({ refresh: true }), signal),
         )
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        if (!isCurrent()) return
         await queryClient.cancelQueries({ queryKey, exact: true })
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
+        if (!isCurrent()) return
         void queryClient.invalidateQueries({
           queryKey: ['sveltos', 'profile', base, kind, namespace, name],
           refetchType: 'none',
@@ -466,28 +442,13 @@ export function useSveltosProfileDetail(
           pageParams: [undefined],
         })
         settleSveltosOverviewProfileRow(queryClient, sveltosOverviewKey(base, overviewNamespaces, 'profiles', connectionId, gatedKey), fresh)
-      } catch (err) {
-        if (controller.signal.aborted || scopeKeyRef.current !== requestScope) return
-        setWriteRefreshFailure({
-          scopeKey: requestScope,
-          failure: {
-            outcomeMessage: written.outcomeMessage,
-            errorMessage: err instanceof Error ? err.message : 'Could not refresh profile details.',
-          },
-        })
-      } finally {
-        if (refreshAbortRef.current === controller) {
-          refreshAbortRef.current = null
-        }
-      }
+      })
     },
-    [base, buildSearchParams, connectionId, gatedKey, guard, kind, name, namespace, overviewNamespaces, queryClient, queryKey],
+    [base, buildSearchParams, connectionId, gatedKey, guard, kind, name, namespace, overviewNamespaces, queryClient, queryKey, runReadback],
   )
 
   const loadMoreError = query.isFetchNextPageError ? query.error : null
   const error = query.isFetchNextPageError ? null : query.error
-  const activeWriteRefreshFailure =
-    writeRefreshFailure && writeRefreshFailure.scopeKey === scopeKey ? writeRefreshFailure.failure : null
 
   return {
     ...query,
@@ -505,7 +466,7 @@ export function useSveltosProfileDetail(
     pageReset,
     reloadPages,
     refreshAfterWrite,
-    writeRefreshFailure: activeWriteRefreshFailure,
+    writeRefreshFailure,
   }
 }
 
@@ -539,17 +500,7 @@ export function useSveltosTargetEvidence(
     retry: retrySveltosQuery,
   })
 
-  const target =
-    query.data?.selectedTarget?.target ??
-    query.data?.selectedTarget?.removalPreview ??
-    (parsedTarget
-      ? query.data?.targets?.items?.find(
-          item =>
-            item.ref.kind === parsedTarget.kind &&
-            item.ref.namespace === parsedTarget.namespace &&
-            item.ref.name === parsedTarget.name,
-        )
-      : undefined)
+  const target = query.data?.selectedTarget?.target ?? query.data?.selectedTarget?.removalPreview
 
   return { ...query, target, support, upgrade }
 }
@@ -610,24 +561,22 @@ export function useSveltosProfileExplain(
   kind: string,
   namespace: string,
   name: string,
-  explainApiKeys: readonly string[],
+  targetApiKey: string,
   options?: { enabled?: boolean },
 ) {
   const { support, guard, gatedKey, upgrade } = useRadarFeature('sveltos')
   const base = getApiBase()
-  const keys = explainApiKeys.filter(Boolean)
-  const explainParam = keys.join(',')
 
   const query = useQuery<SveltosProfileDetail>({
-    queryKey: ['sveltos', 'profile-explain', base, kind, namespace, name, explainParam, ...gatedKey],
+    queryKey: ['sveltos', 'profile-explain', base, kind, namespace, name, targetApiKey, ...gatedKey],
     queryFn: ({ signal }) => {
       const search = new URLSearchParams()
-      search.set('explain', explainParam)
+      search.set('explain', targetApiKey)
       search.set('limit', '1')
       const path = sveltosProfileApiPath(kind, namespace, name)
       return guard(() => fetchJSON<SveltosProfileDetail>(`${path}?${search.toString()}`, signal))
     },
-    enabled: (options?.enabled ?? true) && Boolean(kind && name && explainParam) && support === 'supported',
+    enabled: (options?.enabled ?? true) && Boolean(kind && name && targetApiKey) && support === 'supported',
     staleTime: 15_000,
     refetchInterval: 120_000,
     retry: retrySveltosQuery,

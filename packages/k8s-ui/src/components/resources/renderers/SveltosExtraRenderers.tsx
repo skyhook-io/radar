@@ -155,7 +155,7 @@ export function SveltosClusterConfigurationRenderer({
   }
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -303,7 +303,7 @@ export function SveltosClusterReportRenderer({
   const actionSummary = plan?.summary || (entries.length === 0 ? 'Not reported yet' : undefined)
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -456,7 +456,7 @@ export function SveltosClusterSetRenderer({
   const maxReplicas = typeof spec.maxReplicas === 'number' ? spec.maxReplicas : undefined
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Selected"
@@ -662,7 +662,7 @@ export function SveltosClassifierRenderer({
 
   const totalRules = k8sConstraints.length + resourceSelectors.length
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Labels assigned"

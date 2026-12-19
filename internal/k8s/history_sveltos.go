@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
-	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 )
@@ -98,13 +97,6 @@ func replaceWithDigest(m map[string]any, key string) {
 	}
 	sum := sha256.Sum256(b)
 	m[key] = hex.EncodeToString(sum[:16])
-}
-
-func prepareSveltosClusterReport(u *unstructured.Unstructured) *unstructured.Unstructured {
-	if u != nil {
-		k8score.RedactSveltosClusterReportWith(u.Object, aicontext.RedactSecrets)
-	}
-	return u
 }
 
 func diffSveltosProfile(oldObj, newObj any) ([]FieldChange, []string) {
@@ -532,7 +524,7 @@ func sveltosFeaturesFromFacts(facts *sveltos.ResourceFacts) map[string]sveltosOb
 
 func diffSveltosFeatureSummaries(d *statusDiff, oldFacts, newFacts *sveltos.ResourceFacts) {
 	oldF, newF := sveltosFeaturesFromFacts(oldFacts), sveltosFeaturesFromFacts(newFacts)
-	for _, id := range unionMapKeys(oldF, newF) {
+	for _, id := range unionKeys(oldF, newF) {
 		o, oldOK := oldF[id]
 		n, newOK := newF[id]
 		path := "status.featureSummaries[" + id + "]"
@@ -624,7 +616,7 @@ func diffSveltosHelmReleaseSummaries(d *statusDiff, oldFacts, newFacts *sveltos.
 		return out
 	}
 	oldR, newR := toMap(oldFacts), toMap(newFacts)
-	for _, key := range unionMapKeys(oldR, newR) {
+	for _, key := range unionKeys(oldR, newR) {
 		o, oldOK := oldR[key]
 		n, newOK := newR[key]
 		path := "status.helmReleaseSummaries[" + key + "]"
@@ -709,7 +701,7 @@ func (k sveltosReportKey) targetID() string {
 
 func diffSveltosReportEntries(d *statusDiff, oldU, newU *unstructured.Unstructured) {
 	read := func(u *unstructured.Unstructured) map[sveltosReportKey]sveltos.PlanEntry {
-		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{
+		plan := sveltos.ReadPlanWithOptions(nil, u, nil, sveltos.ReadPlanOptions{
 			Detail:          sveltos.PlanDetailStructure,
 			IncludeNoAction: true,
 		})
@@ -900,25 +892,6 @@ func collectSveltosMapRemainders(basePath string, oldItems, newItems map[string]
 	for _, k := range keys {
 		collectChangedPaths(basePath+"["+k+"]", oldItems[k], newItems[k], "", func(string) bool { return false }, out)
 	}
-}
-
-func unionMapKeys[V any](a, b map[string]V) []string {
-	if len(a) == 0 && len(b) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(a)+len(b))
-	keys := make([]string, 0, len(a)+len(b))
-	for k := range a {
-		seen[k] = struct{}{}
-		keys = append(keys, k)
-	}
-	for k := range b {
-		if _, ok := seen[k]; !ok {
-			keys = append(keys, k)
-		}
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 func optionalBoolPtr(p *bool) any {

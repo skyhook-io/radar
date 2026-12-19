@@ -1083,7 +1083,7 @@ func TestSveltosClusterReportDiff_HeartbeatMembershipActionsAndRedaction(t *test
 		t.Fatalf("removal summary = %q", d.Summary)
 	}
 
-	// Secret & Helm-values unified diffs must be redacted via prepare across all report lists, never leaked.
+	// Free-form messages do not contribute to timeline diffs for any report list.
 	secretOld := sveltosClusterReport(sveltosV1Beta1, func(obj map[string]any) {
 		secretEntry := func(name, msg string) any {
 			return map[string]any{

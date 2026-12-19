@@ -253,9 +253,9 @@ metadata:
 
 	reqBody := workloadHealthRequest{
 		Items: []workloadHealthItemReq{
-			{ClaimID: "cp-pod-1/w1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "podinfo")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "podinfo"}, OwnerBinding: "bound"},
+			{ClaimID: "cp-pod-1/w1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "podinfo")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "podinfo"}, OwnerBinding: "bound"},
 			{ClaimID: "cp-pod-1/w2", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "edge", "podinfo")}, OwnerBinding: "bound"},
-			{ClaimID: "cp-eu-1/w3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "DaemonSet", "kube-system", "eu-audit")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "eu-audit"}, OwnerBinding: "bound"},
+			{ClaimID: "cp-eu-1/w3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "DaemonSet", "kube-system", "eu-audit")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "eu-audit"}, OwnerBinding: "bound"},
 			{ClaimID: "direct-dup/cm1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "cert-manager", "cert-manager")}, OwnerBinding: "bound"},
 			// Exact duplicate claim row must be deduplicated cleanly.
 			{ClaimID: "direct-dup/cm1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "cert-manager", "cert-manager")}, OwnerBinding: "bound"},
@@ -560,19 +560,19 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	reqBody := workloadHealthRequest{
 		Items: []workloadHealthItemReq{
 			// 1. Positive bound with matching owner + cluster stamp.
-			{ClaimID: "c1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
+			{ClaimID: "c1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
 			// 2. Missing expectedOwner NEVER binds -> unverified.
 			{ClaimID: "c2", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, OwnerBinding: "bound"},
 			// 3. Supplied object UID mismatch on recreated object -> contradictory.
-			{ClaimID: "c3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep"), UID: "stale-uid"}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep"), UID: "stale-uid"}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 4. Conflicting registeredCluster stamp even without owner annotations -> contradictory.
-			{ClaimID: "c4", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "cluster-only")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
+			{ClaimID: "c4", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "cluster-only")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
 			// 5. Proven Missing from synced store for existing GVR inside pin.
-			{ClaimID: "c5", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "gone")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c5", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "gone")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 6. Absent CRD (flagger.app/Canary not installed) -> absentCRD, Exists==nil, NOT Missing!
-			{ClaimID: "c6", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("flagger.app", "Canary", "app", "missing-crd")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c6", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("flagger.app", "Canary", "app", "missing-crd")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 7. Cold dynamic informer (ServiceMonitor installed, not synced) -> unsynced, Exists==nil, NOT Missing!
-			{ClaimID: "c7", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "app", "cold-sm")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c7", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "app", "cold-sm")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 		},
 	}
 
@@ -763,8 +763,8 @@ func TestWorkloadsHealth_ProvenMissDedupFailedUpgradeAndRetriedJob(t *testing.T)
 
 	reqBody := workloadHealthRequest{
 		Items: []workloadHealthItemReq{
-			{ClaimID: "c-direct-miss", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "missing-dep"), UID: "old-dep-uid"}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
-			{ClaimID: "c-job", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("batch", "Job", "edge", "migrator")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-direct-miss", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "missing-dep"), UID: "old-dep-uid"}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-job", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("batch", "Job", "edge", "migrator")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
 		},
 		HelmReleases: []workloadHealthHelmReq{
 			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
@@ -850,7 +850,7 @@ func TestWorkloadsHealth_SingleObservationAcrossDirectAndHelmUpdate(t *testing.T
 	reqBody := workloadHealthRequest{
 		Items: []workloadHealthItemReq{
 			// Unverified direct claim (object has no Sveltos stamp).
-			{ClaimID: "c-direct", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "app")}, ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-direct", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "app")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
 		},
 		HelmReleases: []workloadHealthHelmReq{
 			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
@@ -1076,19 +1076,19 @@ func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsCo
 			{
 				ClaimID:       "owner-only-bound",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
-				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "bound",
 			},
 			{
 				ClaimID:       "owner-only-unverified",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
-				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "unverified",
 			},
 			{
 				ClaimID:       "contradictory-cluster",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "wrong-cluster")},
-				ExpectedOwner: &workloadHealthExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "bound",
 			},
 		},

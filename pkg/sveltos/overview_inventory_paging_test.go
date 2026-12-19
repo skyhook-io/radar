@@ -675,8 +675,8 @@ func TestOverviewContiguousRegistrationPrefixAndOversizedRow(t *testing.T) {
 		ClusterProfilesRead:  testCompleteScope(),
 		ProfilesRead:         testCompleteScope(),
 		SummariesRead:        testCompleteScope(),
-		SveltosClustersRead:  testCompleteScope(),
-		ByteBudget:           4200,
+
+		ByteBudget: 4200,
 	}
 	var drained []string
 	cur := ""

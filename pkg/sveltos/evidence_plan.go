@@ -3,6 +3,8 @@ package sveltos
 import (
 	"slices"
 
+	"github.com/skyhook-io/radar/pkg/resourceid"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -14,12 +16,6 @@ type DeliveryEvidencePlan struct {
 	SveltosClusterNamespaces []string
 	CAPIClusterNamespaces    []string
 	DryRunReportNamespaces   []string
-}
-
-// planDeliveryEvidence computes the secondary evidence namespaces required to
-// evaluate delivery for profiles within requestedNS (nil means all namespaces).
-func planDeliveryEvidence(profiles []*unstructured.Unstructured, requestedNS []string) DeliveryEvidencePlan {
-	return PlanDeliveryEvidenceForScope(profiles, requestedNS, nil)
 }
 
 // PlanDeliveryEvidenceForScope computes the secondary evidence namespaces
@@ -102,12 +98,6 @@ func PlanDeliveryEvidenceForScope(
 	return plan
 }
 
-// planDeliveryEvidenceForCluster computes the secondary evidence namespaces
-// required to evaluate delivery on target across profiles.
-func planDeliveryEvidenceForCluster(target Ref, profiles []*unstructured.Unstructured) DeliveryEvidencePlan {
-	return PlanDeliveryEvidenceForClusterScope(target, profiles, nil)
-}
-
 // PlanDeliveryEvidenceForClusterScope computes the secondary evidence
 // namespaces required to evaluate delivery on target across profiles, including
 // visible active rollout wave-holder namespaces so the cluster page agrees with
@@ -181,6 +171,197 @@ func sortedKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func CAPITargets(profile *unstructured.Unstructured, allowNamespace func(string) bool) []TargetKey {
+	matches := nestedSlice(profile.Object, "status", "matchingClusters")
+	var targets []TargetKey
+	for _, raw := range matches {
+		ref, ok := raw.(map[string]any)
+		if !ok || ref["kind"] != "Cluster" {
+			continue
+		}
+		version, _ := ref["apiVersion"].(string)
+		if resourceid.GroupFromAPIVersion(version) != CAPIGroup {
+			continue
+		}
+		namespace, _ := ref["namespace"].(string)
+		name, _ := ref["name"].(string)
+		if name == "" || namespace == "" {
+			continue
+		}
+		if allowNamespace != nil && !allowNamespace(namespace) {
+			continue
+		}
+		targets = append(targets, TargetKey{Group: CAPIGroup, Kind: "Cluster", Namespace: namespace, Name: name})
+	}
+	return targets
+}
+
+// ProfileEvidenceNamespaces collects the unique caller-visible target
+// namespaces needed for ClusterConfiguration / ClusterReport reads on a profile
+// detail request.
+func ProfileEvidenceNamespaces(
+	profile *unstructured.Unstructured,
+	selectedTarget *TargetKey,
+	requestedNS []string,
+	targetAllowed func(string) bool,
+	includeEvidence, includePlanOverview bool,
+) []string {
+	if profile == nil || (!includeEvidence && !includePlanOverview) {
+		return nil
+	}
+	allow := func(ns string) bool {
+		if ns == "" {
+			return false
+		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			return false
+		}
+		return true
+	}
+	if profile.GetKind() == "Profile" {
+		if ns := profile.GetNamespace(); allow(ns) {
+			return []string{ns}
+		}
+		return nil
+	}
+	if includeEvidence && !includePlanOverview && selectedTarget != nil {
+		if allow(selectedTarget.Namespace) {
+			return []string{selectedTarget.Namespace}
+		}
+		return nil
+	}
+	matching := nestedSlice(profile.Object, "status", "matchingClusters")
+	visibleCount := 0
+	seen := make(map[string]bool)
+	var out []string
+	add := func(ns string) {
+		if !allow(ns) || seen[ns] {
+			return
+		}
+		seen[ns] = true
+		out = append(out, ns)
+	}
+	for _, raw := range matching {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ns, _ := m["namespace"].(string)
+		if !allow(ns) {
+			continue
+		}
+		if requestedNS != nil && !slices.Contains(requestedNS, ns) {
+			continue
+		}
+		visibleCount++
+		add(ns)
+	}
+	if includeEvidence && !includePlanOverview && selectedTarget == nil && visibleCount > MaxAutoEvidenceTargets {
+		return nil
+	}
+	if selectedTarget != nil && allow(selectedTarget.Namespace) {
+		add(selectedTarget.Namespace)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func ProfileHasSetRefs(profile *unstructured.Unstructured) bool {
+	if profile == nil {
+		return false
+	}
+	refs := nestedSlice(profile.Object, "spec", "setRefs")
+	return len(refs) > 0
+}
+
+func ExplainRegistrationNamespaces(profile *unstructured.Unstructured, targets []TargetKey, targetAllowed func(string) bool) (sveltosNS, capiNS []string, needSameScope bool) {
+	if profile == nil || len(targets) == 0 {
+		return nil, nil, false
+	}
+	namespaced := profile.GetKind() == "Profile"
+	profileNS := profile.GetNamespace()
+	seenSveltos := make(map[string]bool)
+	seenCAPI := make(map[string]bool)
+	for _, tk := range targets {
+		if namespaced && tk.Namespace != profileNS {
+			continue
+		}
+		if targetAllowed != nil && !targetAllowed(tk.Namespace) {
+			continue
+		}
+		needSameScope = true
+		if tk.Namespace == "" {
+			continue
+		}
+		if tk.Kind == "Cluster" {
+			if !seenCAPI[tk.Namespace] {
+				seenCAPI[tk.Namespace] = true
+				capiNS = append(capiNS, tk.Namespace)
+			}
+		} else if !seenSveltos[tk.Namespace] {
+			seenSveltos[tk.Namespace] = true
+			sveltosNS = append(sveltosNS, tk.Namespace)
+		}
+	}
+	slices.Sort(sveltosNS)
+	slices.Sort(capiNS)
+	return sveltosNS, capiNS, needSameScope
+}
+
+func DryRunRemovalReportNamespaces(
+	profile *unstructured.Unstructured,
+	summaries []*unstructured.Unstructured,
+	loadedNS, requestedNS []string,
+	selectedTarget *TargetKey,
+	includePlanOverview bool,
+	targetAllowed func(string) bool,
+) []string {
+	uid := string(profile.GetUID())
+	if uid == "" {
+		return nil
+	}
+	seen := make(map[string]bool, len(loadedNS))
+	for _, ns := range loadedNS {
+		seen[ns] = true
+	}
+	var out []string
+	for _, s := range summaries {
+		if s == nil || s.GetDeletionTimestamp() != nil {
+			continue
+		}
+		owned := false
+		for _, owner := range s.GetOwnerReferences() {
+			if string(owner.UID) == uid && resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			continue
+		}
+		ns := s.GetNamespace()
+		if ns == "" || seen[ns] {
+			continue
+		}
+		if targetAllowed != nil && !targetAllowed(ns) {
+			continue
+		}
+		if profile.GetKind() == "Profile" && ns != profile.GetNamespace() {
+			continue
+		}
+		if !includePlanOverview && selectedTarget != nil && selectedTarget.Namespace != "" && ns != selectedTarget.Namespace {
+			continue
+		}
+		if requestedNS != nil && !slices.Contains(requestedNS, ns) {
+			continue
+		}
+		seen[ns] = true
+		out = append(out, ns)
 	}
 	slices.Sort(out)
 	return out

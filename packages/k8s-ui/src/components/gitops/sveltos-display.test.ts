@@ -17,7 +17,6 @@ import {
   sveltosSyncModeLabel,
   sveltosDeliveryCountForState,
   sveltosOverviewToGitOpsRow,
-  sveltosPauseLabel,
   sveltosProfileApiPath,
   sveltosProfileOnClusterWorkloadHealth,
   sveltosRollupSyncBucket,
@@ -185,16 +184,9 @@ describe('sveltos-display', () => {
     expect(sveltosProfileApiPath('Profile', 'fleet', 'team-a')).toBe('/sveltos/profiles/profiles/fleet/team-a')
   })
 
-  it('reads per-state counts and pause labels from derived wire fields', () => {
+  it('reads per-state counts from derived wire fields', () => {
     expect(sveltosDeliveryCountForState({ failed: 1, notStarted: 2, dryRun: 1, delivered: 1 }, 'notStarted')).toBe(2)
     expect(sveltosDeliveryCountForState({ dryRun: 1 }, 'dryRun')).toBe(1)
-    expect(sveltosPauseLabel('paused')).toBe('Paused')
-    expect(sveltosPauseLabel('suspended')).toBe('Suspended')
-    expect(sveltosPauseLabel('suspended', 'Suspended')).toBe('Suspended')
-    expect(sveltosPauseLabel('pauseRequested')).toBe('Pause requested')
-    expect(sveltosPauseLabel('resumeRequested')).toBe('Resume requested')
-    expect(sveltosPauseLabel('active')).toBeUndefined()
-    expect(sveltosPauseLabel('paused', 'Custom controller label')).toBe('Custom controller label')
   })
 
   it('routes profiles to GitOps only for the config.projectsveltos.io group', () => {

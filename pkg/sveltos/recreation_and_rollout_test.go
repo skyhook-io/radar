@@ -135,15 +135,15 @@ func TestRegistrationRecreationCatchUpWindowAcrossSurfaces(t *testing.T) {
 
 	// 3. Overview / Clusters board: neither profile nor cluster row reports Delivered or HealthEligible.
 	ov, err := BuildOverview(OverviewInput{
-		Context:                    "mgmt",
-		Installed:                  new(true),
-		ClusterProfiles:            []*unstructured.Unstructured{profB},
-		Summaries:                  []*unstructured.Unstructured{sumA},
-		SveltosClusters:            []*unstructured.Unstructured{regB},
-		ClusterProfilesRead:        allRead,
-		ProfilesRead:               allRead,
-		SummariesRead:              allRead,
-		SveltosClustersRead:        allRead,
+		Context:             "mgmt",
+		Installed:           new(true),
+		ClusterProfiles:     []*unstructured.Unstructured{profB},
+		Summaries:           []*unstructured.Unstructured{sumA},
+		SveltosClusters:     []*unstructured.Unstructured{regB},
+		ClusterProfilesRead: allRead,
+		ProfilesRead:        allRead,
+		SummariesRead:       allRead,
+
 		RolloutSveltosClustersRead: allRead,
 		IncludeProfiles:            true,
 		IncludeRegistrations:       true,
@@ -357,8 +357,8 @@ func TestFailedAttemptDoesNotAdvanceLastAppliedClock(t *testing.T) {
 	}}
 	// First failed apply (no inventory): LastApplied must be empty, LastAttemptTime carries the failure timestamp.
 	d := ReadDeliveryWithOptions(cp, []*unstructured.Unstructured{failedSum}, allRead, DeliveryOptions{})
-	if d.LastApplied != "" || d.Targets[0].Detail.LastApplied != "" || d.Targets[0].Detail.LastAttemptTime != "2026-12-08T15:00:00Z" {
-		t.Fatalf("first failed apply: delivery.LastApplied=%q target=%+v", d.LastApplied, d.Targets[0].Detail)
+	if testProfileDeliveryRollup(d, ScopeRead{}).LastApplied != "" || d.Targets[0].Detail.LastApplied != "" || d.Targets[0].Detail.LastAttemptTime != "2026-12-08T15:00:00Z" {
+		t.Fatalf("first failed apply: delivery.LastApplied=%q target=%+v", testProfileDeliveryRollup(d, ScopeRead{}).LastApplied, d.Targets[0].Detail)
 	}
 	ov, err := BuildOverview(OverviewInput{
 		Context: "mgmt", Installed: new(true),

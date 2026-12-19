@@ -94,7 +94,7 @@ func longestSeekKey[T any](items []T, keyFn func(T) string) string {
 	return longest
 }
 
-func shortDigestHex(parts ...string) string {
+func CursorFilterDigest(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {
 		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(p), p)

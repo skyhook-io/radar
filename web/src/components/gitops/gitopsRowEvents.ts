@@ -59,16 +59,6 @@ export function changesSveltosClusterDetail(
   return false
 }
 
-/** Whether a resource change can alter open Sveltos targeting explanation queries. */
-export function changesSveltosTargeting(
-  kind: string,
-  group: string | undefined,
-  operation: string,
-  notifySSE?: boolean,
-): boolean {
-  return isSveltosSetEvent(kind, group) || changesSveltosClusterDetail(kind, group, operation, notifySSE)
-}
-
 /** Whether a resource change can alter the explain-candidates picker inventory. */
 export function changesSveltosExplainCandidates(
   kind: string,
@@ -115,14 +105,6 @@ export function gitopsTableChange(
   }
 }
 
-export const SVELTOS_TARGETING_INVALIDATION_KEYS: readonly (readonly string[])[] = [
-  ['sveltos', 'profile-explain'],
-]
-
-export const SVELTOS_CANDIDATES_INVALIDATION_KEYS: readonly (readonly string[])[] = [
-  ['sveltos', 'profile-explain-candidates'],
-]
-
 export function invalidateSveltosQueries(
   invalidator: Pick<QueryClient, 'invalidateQueries'>,
   flags: { overview?: boolean; profile?: boolean; cluster?: boolean; targeting?: boolean; candidates?: boolean },
@@ -150,10 +132,10 @@ export function invalidateSveltosQueries(
     ])
   }
   if (flags.targeting) {
-    add(SVELTOS_TARGETING_INVALIDATION_KEYS)
+    add([['sveltos', 'profile-explain']])
   }
   if (flags.candidates) {
-    add(SVELTOS_CANDIDATES_INVALIDATION_KEYS)
+    add([['sveltos', 'profile-explain-candidates']])
   }
   for (const queryKey of keys.values()) {
     if (queryKey[1] === 'overview' || queryKey[1] === 'profile') {

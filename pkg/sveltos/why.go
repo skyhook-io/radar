@@ -24,134 +24,6 @@ type selectorClause struct {
 	invalid        bool
 }
 
-type profileDepKey struct {
-	kind      string
-	namespace string
-	name      string
-}
-
-type setLookupKey struct {
-	kind      string
-	namespace string
-	name      string
-}
-
-// clusterTargetingIndex pre-indexes set membership, reverse dependsOn edges,
-// and registration eligibility for a single target cluster.
-type clusterTargetingIndex struct {
-	cluster            Ref
-	key                TargetKey
-	clusterLabel       string
-	registration       *unstructured.Unstructured
-	regLabels          map[string]string
-	eligibilityChecks  []TargetingCheck
-	eligibilityOutcome TargetingVerdict
-	clusterPaused      bool
-	disconnected       bool
-
-	setPresent        map[setLookupKey]bool
-	setSelected       map[setLookupKey]bool
-	smallestDependent map[profileDepKey]string
-}
-
-func newClusterTargetingIndex(
-	cluster Ref,
-	registration *unstructured.Unstructured,
-	clusterProfiles, profiles []*unstructured.Unstructured,
-	clusterSets, sets []*unstructured.Unstructured,
-) *clusterTargetingIndex {
-	if cluster.Group == "" {
-		cluster.Group = normalizeTargetKey(cluster.Key()).Group
-	}
-	key := normalizeTargetKey(cluster.Key())
-	clusterLabel := cluster.Name
-	if cluster.Namespace != "" {
-		clusterLabel = cluster.Namespace + "/" + cluster.Name
-	}
-
-	eligChecks, eligOutcome := buildEligibilityChecks(registration)
-
-	idx := &clusterTargetingIndex{
-		cluster:            cluster,
-		key:                key,
-		clusterLabel:       clusterLabel,
-		registration:       registration,
-		eligibilityChecks:  eligChecks,
-		eligibilityOutcome: eligOutcome,
-		clusterPaused:      isClusterPaused(registration),
-		disconnected:       isSveltosClusterObject(registration) && ReadRegistrationConnection(registration).Disconnected,
-		setPresent:         make(map[setLookupKey]bool, len(clusterSets)+len(sets)),
-		setSelected:        make(map[setLookupKey]bool),
-		smallestDependent:  make(map[profileDepKey]string),
-	}
-	if registration != nil {
-		idx.regLabels = registration.GetLabels()
-	}
-
-	indexSetList := func(list []*unstructured.Unstructured) {
-		for _, s := range list {
-			if s == nil || resourceid.GroupFromAPIVersion(s.GetAPIVersion()) != ClusterGroup {
-				continue
-			}
-			kind := s.GetKind()
-			if kind != "ClusterSet" && kind != "Set" {
-				continue
-			}
-			sk := setLookupKey{kind: kind, namespace: s.GetNamespace(), name: s.GetName()}
-			idx.setPresent[sk] = true
-			if hasClusterRef(extractClusterRefs(nestedSlice(s.Object, "status", "selectedClusterRefs")), key) {
-				idx.setSelected[sk] = true
-			}
-		}
-	}
-	indexSetList(clusterSets)
-	indexSetList(sets)
-
-	indexProfileList := func(list []*unstructured.Unstructured) {
-		for _, other := range list {
-			if !isProfileObject(other) {
-				continue
-			}
-			otherName := other.GetName()
-			if otherName == "" {
-				continue
-			}
-			deps := nestedStringSlice(other.Object, "spec", "dependsOn")
-			if len(deps) == 0 {
-				continue
-			}
-			if !hasClusterRef(extractClusterRefs(nestedSlice(other.Object, "status", "matchingClusters")), key) {
-				continue
-			}
-			otherKind := other.GetKind()
-			otherNS := other.GetNamespace()
-			for _, depName := range deps {
-				if depName == "" || depName == otherName {
-					continue
-				}
-				dk := profileDepKey{kind: otherKind, namespace: otherNS, name: depName}
-				if cur, ok := idx.smallestDependent[dk]; !ok || otherName < cur {
-					idx.smallestDependent[dk] = otherName
-				}
-			}
-		}
-	}
-	indexProfileList(clusterProfiles)
-	indexProfileList(profiles)
-
-	return idx
-}
-
-func buildEligibilityChecks(reg *unstructured.Unstructured) ([]TargetingCheck, TargetingVerdict) {
-	eligVerdict, eligText := registrationSelectorEligibility(reg)
-	checks := []TargetingCheck{{
-		Result: eligVerdict,
-		Kind:   "eligibility",
-		Text:   eligText,
-	}}
-	return checks, eligVerdict
-}
-
 // explainTargeting evaluates why a ClusterProfile or Profile does or does not
 // target a cluster, comparing Radar's evaluation against Sveltos' recorded
 // status.matchingClusters.
@@ -171,72 +43,22 @@ func explainTargeting(in targetingInput) TargetExplanation {
 		}
 	}
 
-	var cps, ps []*unstructured.Unstructured
-	if in.Profile.GetKind() == "Profile" {
-		ps = in.RelatedProfiles
-	} else {
-		cps = in.RelatedProfiles
+	profile, summary, delivery, redact := in.Profile, in.Summary, in.Delivery, in.Redact
+	registration := in.Registration
+	key := normalizeTargetKey(cluster.Key())
+	clusterLabel := cluster.Name
+	if cluster.Namespace != "" {
+		clusterLabel = cluster.Namespace + "/" + cluster.Name
 	}
-	var csets, nsets []*unstructured.Unstructured
-	if in.Profile.GetKind() == "Profile" {
-		nsets = in.Sets
-	} else {
-		csets = in.Sets
-	}
-	idx := newClusterTargetingIndex(
-		cluster,
-		in.Registration,
-		cps,
-		ps,
-		csets,
-		nsets,
-	)
-
-	namespaced := in.Profile.GetKind() == "Profile"
-	profileNS := in.Profile.GetNamespace()
-	setScopeRead := in.SetRead.ClusterComplete
-	siblingScopeRead := in.SiblingProfilesRead.ClusterComplete
-	if namespaced {
-		setScopeRead = in.SetRead.coversNamespace(profileNS)
-		siblingScopeRead = in.SiblingProfilesRead.coversNamespace(profileNS)
-	}
-	return idx.explainFull(in.Profile, in.Summary, in.Delivery, setScopeRead, siblingScopeRead, in.Redact)
-}
-
-func (idx *clusterTargetingIndex) recordedFor(profile *unstructured.Unstructured) (RecordedTargeting, bool) {
+	clusterPaused := isClusterPaused(registration)
+	disconnected := isSveltosClusterObject(registration) && ReadRegistrationConnection(registration).Disconnected
 	profilePaused := isPaused(profile)
-	matchingRaw := nestedSlice(profile.Object, "status", "matchingClusters")
-	matchingPresent := hasNonNilField(profile.Object, "status", "matchingClusters")
-	matchingRefs := extractClusterRefs(matchingRaw)
-	if hasClusterRef(matchingRefs, idx.key) {
-		return RecordedMatch, profilePaused
+	recorded := RecordedNoMatch
+	if hasClusterRef(extractClusterRefs(nestedSlice(profile.Object, "status", "matchingClusters")), key) {
+		recorded = RecordedMatch
+	} else if profilePaused && !hasNonNilField(profile.Object, "status", "matchingClusters") {
+		recorded = RecordedNotEvaluated
 	}
-	if profilePaused && !matchingPresent {
-		return RecordedNotEvaluated, profilePaused
-	}
-	return RecordedNoMatch, profilePaused
-}
-
-func (idx *clusterTargetingIndex) explainFull(
-	profile *unstructured.Unstructured,
-	summary *unstructured.Unstructured,
-	delivery *TargetSummary,
-	setScopeRead bool,
-	siblingScopeRead bool,
-	redact func(string) string,
-) TargetExplanation {
-	if profile == nil {
-		msg := clipDiagnostic(redact, "Profile is unreadable", maxDiagnosticBytes)
-		return TargetExplanation{
-			Ref:      idx.cluster,
-			Verdict:  VerdictUnknown,
-			Reason:   msg,
-			Checks:   newPage([]TargetingCheck{{Result: VerdictUnknown, Kind: "profile", Text: msg}}),
-			Recorded: RecordedNoMatch,
-		}
-	}
-
-	recorded, profilePaused := idx.recordedFor(profile)
 
 	var deliveryCopy *TargetSummary
 	if delivery != nil {
@@ -257,7 +79,7 @@ func (idx *clusterTargetingIndex) explainFull(
 	if profile.GetDeletionTimestamp() != nil {
 		msg := clipDiagnostic(redact, terminatingProfileReason, maxDiagnosticBytes)
 		return TargetExplanation{
-			Ref:           idx.cluster,
+			Ref:           cluster,
 			Verdict:       VerdictNoMatch,
 			Reason:        msg,
 			Checks:        newPage([]TargetingCheck{{Result: VerdictNoMatch, Kind: "profile", Text: msg}}),
@@ -266,8 +88,8 @@ func (idx *clusterTargetingIndex) explainFull(
 			Delivery:      deliveryCopy,
 			ProfilePaused: profilePaused,
 			SummaryPaused: summaryPaused,
-			ClusterPaused: idx.clusterPaused,
-			Disconnected:  idx.disconnected,
+			ClusterPaused: clusterPaused,
+			Disconnected:  disconnected,
 		}
 	}
 
@@ -287,7 +109,7 @@ func (idx *clusterTargetingIndex) explainFull(
 	}
 	if len(invalidChecks) > 0 {
 		return TargetExplanation{
-			Ref:           idx.cluster,
+			Ref:           cluster,
 			Verdict:       VerdictUnknown,
 			Reason:        clipDiagnostic(redact, invalidSelectorReason, maxDiagnosticBytes),
 			Checks:        newPage(invalidChecks),
@@ -296,24 +118,24 @@ func (idx *clusterTargetingIndex) explainFull(
 			Delivery:      deliveryCopy,
 			ProfilePaused: profilePaused,
 			SummaryPaused: summaryPaused,
-			ClusterPaused: idx.clusterPaused,
-			Disconnected:  idx.disconnected,
+			ClusterPaused: clusterPaused,
+			Disconnected:  disconnected,
 		}
 	}
 
 	namespaced := profile.GetKind() == "Profile"
 	profileNS := profile.GetNamespace()
 
-	if namespaced && idx.cluster.Namespace != profileNS {
+	if namespaced && cluster.Namespace != profileNS {
 		nb := redactCheck(TargetingCheck{
 			Result: VerdictNoMatch,
 			Kind:   "namespace",
-			Ref:    idx.clusterLabel,
-			Text:   fmt.Sprintf("Profile only targets clusters in %s · this cluster is in %s", profileNS, idx.cluster.Namespace),
+			Ref:    clusterLabel,
+			Text:   fmt.Sprintf("Profile only targets clusters in %s · this cluster is in %s", profileNS, cluster.Namespace),
 		})
 		disagreement := recorded != RecordedNotEvaluated && string(VerdictNoMatch) != string(recorded)
 		return TargetExplanation{
-			Ref:           idx.cluster,
+			Ref:           cluster,
 			Verdict:       VerdictNoMatch,
 			Reason:        nb.Text,
 			Checks:        newPage([]TargetingCheck{nb}),
@@ -322,8 +144,8 @@ func (idx *clusterTargetingIndex) explainFull(
 			Delivery:      deliveryCopy,
 			ProfilePaused: profilePaused,
 			SummaryPaused: summaryPaused,
-			ClusterPaused: idx.clusterPaused,
-			Disconnected:  idx.disconnected,
+			ClusterPaused: clusterPaused,
+			Disconnected:  disconnected,
 		}
 	}
 
@@ -331,21 +153,25 @@ func (idx *clusterTargetingIndex) explainFull(
 	explicit := TargetingCheck{
 		Result: VerdictNoMatch,
 		Kind:   "clusterRef",
-		Ref:    idx.clusterLabel,
+		Ref:    clusterLabel,
 		Text:   "No explicit reference to this cluster",
 	}
-	if hasEffectiveClusterRef(rawClusterRefs, namespaced, profileNS, idx.key) {
+	if hasEffectiveClusterRef(rawClusterRefs, namespaced, profileNS, key) {
 		explicit.Result = VerdictMatch
 		explicit.Text = "Cluster is explicitly referenced"
 	}
 
-	selOutcome, selChecks, selEmpty := idx.evaluateValidSelectorFull(clauses)
+	selOutcome, selChecks, selEmpty := evaluateValidSelector(registration, clauses)
 
 	setKind := "ClusterSet"
+	setScopeRead := in.SetRead.ClusterComplete
+	siblingScopeRead := in.SiblingProfilesRead.ClusterComplete
 	if namespaced {
 		setKind = "Set"
+		setScopeRead = in.SetRead.coversNamespace(profileNS)
+		siblingScopeRead = in.SiblingProfilesRead.coversNamespace(profileNS)
 	}
-	setChecks := idx.evaluateSetRefsFull(profile, setKind, profileNS, setScopeRead)
+	setChecks := evaluateSetRefs(profile, in.Sets, key, setKind, setScopeRead)
 
 	alreadyMatched := explicit.Result == VerdictMatch || selOutcome.Result == VerdictMatch
 	if !alreadyMatched {
@@ -356,7 +182,7 @@ func (idx *clusterTargetingIndex) explainFull(
 			}
 		}
 	}
-	depChecks := idx.evaluateDependentFull(profile, profileNS, siblingScopeRead, !alreadyMatched)
+	depChecks := evaluateDependent(profile, in.RelatedProfiles, key, siblingScopeRead, !alreadyMatched)
 
 	paths := make([]TargetingCheck, 0, 2+len(setChecks)+len(depChecks))
 	paths = append(paths, explicit)
@@ -413,7 +239,7 @@ func (idx *clusterTargetingIndex) explainFull(
 		string(decisive.Result) != string(recorded)
 
 	if disagreement && decisive.Result == VerdictMatch && recorded == RecordedNoMatch {
-		if decisive.Kind == "selector" && isCAPIClusterObject(idx.registration) {
+		if decisive.Kind == "selector" && isCAPIClusterObject(registration) {
 			checks = append(checks, redactCheck(TargetingCheck{
 				Result: VerdictUnknown,
 				Kind:   "eligibility",
@@ -430,7 +256,7 @@ func (idx *clusterTargetingIndex) explainFull(
 	}
 
 	return TargetExplanation{
-		Ref:           idx.cluster,
+		Ref:           cluster,
 		Verdict:       decisive.Result,
 		Reason:        decisive.Text,
 		Checks:        newPage(checks),
@@ -439,8 +265,8 @@ func (idx *clusterTargetingIndex) explainFull(
 		Delivery:      deliveryCopy,
 		ProfilePaused: profilePaused,
 		SummaryPaused: summaryPaused,
-		ClusterPaused: idx.clusterPaused,
-		Disconnected:  idx.disconnected,
+		ClusterPaused: clusterPaused,
+		Disconnected:  disconnected,
 	}
 }
 
@@ -602,7 +428,7 @@ func clauseMatchesLabels(c selectorClause, hasKey bool, val string) bool {
 	}
 }
 
-func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorClause) (outcome TargetingCheck, checks []TargetingCheck, empty bool) {
+func evaluateValidSelector(registration *unstructured.Unstructured, clauses []selectorClause) (outcome TargetingCheck, checks []TargetingCheck, empty bool) {
 	if len(clauses) == 0 {
 		emptyCheck := TargetingCheck{
 			Result: VerdictNoMatch,
@@ -612,11 +438,14 @@ func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorCl
 		return emptyCheck, []TargetingCheck{emptyCheck}, true
 	}
 
-	labelsKnown := idx.registration != nil
+	var labels map[string]string
+	if registration != nil {
+		labels = registration.GetLabels()
+	}
 	conditions := make([]TargetingCheck, 0, len(clauses))
 	for _, c := range clauses {
 		condition := formatSelectorClause(c)
-		if !labelsKnown {
+		if registration == nil {
 			conditions = append(conditions, TargetingCheck{
 				Result: VerdictUnknown,
 				Kind:   "selector",
@@ -625,7 +454,7 @@ func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorCl
 			})
 			continue
 		}
-		val, hasKey := idx.regLabels[c.key]
+		val, hasKey := labels[c.key]
 		actual := fmt.Sprintf("cluster has no %s label", c.key)
 		if hasKey {
 			displayVal := val
@@ -646,21 +475,14 @@ func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorCl
 		})
 	}
 
-	all := make([]TargetingCheck, 0, len(idx.eligibilityChecks)+len(conditions))
-	all = append(all, idx.eligibilityChecks...)
-	all = append(all, conditions...)
-
+	verdict, text := registrationSelectorEligibility(registration)
+	all := append([]TargetingCheck{{Result: verdict, Kind: "eligibility", Text: text}}, conditions...)
 	for _, c := range all {
 		if c.Result == VerdictNoMatch {
 			return c, all, false
 		}
 	}
-	for _, c := range idx.eligibilityChecks {
-		if c.Result == VerdictUnknown {
-			return c, all, false
-		}
-	}
-	for _, c := range conditions {
+	for _, c := range all {
 		if c.Result == VerdictUnknown {
 			return c, all, false
 		}
@@ -672,7 +494,8 @@ func (idx *clusterTargetingIndex) evaluateValidSelectorFull(clauses []selectorCl
 	}, all, false
 }
 
-func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unstructured, setKind, profileNS string, setScopeRead bool) []TargetingCheck {
+func evaluateSetRefs(profile *unstructured.Unstructured, sets []*unstructured.Unstructured, key TargetKey, setKind string, setScopeRead bool) []TargetingCheck {
+	profileNS := profile.GetNamespace()
 	rawNames := nestedStringSlice(profile.Object, "spec", "setRefs")
 	if len(rawNames) == 0 {
 		return nil
@@ -690,14 +513,29 @@ func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unst
 		return nil
 	}
 
+	// Scan only sets named by this profile. Multiple observations of one
+	// set count as selected if any of them recorded the target.
+	present := make(map[string]bool)
+	selected := make(map[string]bool)
+	for _, set := range sets {
+		if set == nil || set.GetKind() != setKind || set.GetNamespace() != profileNS ||
+			resourceid.GroupFromAPIVersion(set.GetAPIVersion()) != ClusterGroup || !seen[set.GetName()] {
+			continue
+		}
+		name := set.GetName()
+		present[name] = true
+		if !selected[name] {
+			selected[name] = hasClusterRef(extractClusterRefs(nestedSlice(set.Object, "status", "selectedClusterRefs")), key)
+		}
+	}
+
 	checks := make([]TargetingCheck, 0, len(names))
 	for _, name := range names {
 		identity := fmt.Sprintf("%s %s", setKind, name)
 		if profileNS != "" {
 			identity = fmt.Sprintf("%s %s/%s", setKind, profileNS, name)
 		}
-		sk := setLookupKey{kind: setKind, namespace: profileNS, name: name}
-		if !idx.setPresent[sk] {
+		if !present[name] {
 			if setScopeRead {
 				checks = append(checks, TargetingCheck{
 					Result: VerdictNoMatch,
@@ -715,7 +553,7 @@ func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unst
 			}
 			continue
 		}
-		if idx.setSelected[sk] {
+		if selected[name] {
 			checks = append(checks, TargetingCheck{
 				Result: VerdictMatch,
 				Kind:   "setRef",
@@ -734,9 +572,23 @@ func (idx *clusterTargetingIndex) evaluateSetRefsFull(profile *unstructured.Unst
 	return checks
 }
 
-func (idx *clusterTargetingIndex) evaluateDependentFull(profile *unstructured.Unstructured, profileNS string, siblingScopeRead, couldDecide bool) []TargetingCheck {
-	dk := profileDepKey{kind: profile.GetKind(), namespace: profileNS, name: profile.GetName()}
-	if dependentName := idx.smallestDependent[dk]; dependentName != "" {
+func evaluateDependent(profile *unstructured.Unstructured, related []*unstructured.Unstructured, key TargetKey, siblingScopeRead, couldDecide bool) []TargetingCheck {
+	profileNS := profile.GetNamespace()
+	var dependentName string
+	for _, other := range related {
+		if !isProfileObject(other) || other.GetKind() != profile.GetKind() || other.GetNamespace() != profileNS {
+			continue
+		}
+		name := other.GetName()
+		if name == "" || name == profile.GetName() || (dependentName != "" && name >= dependentName) ||
+			profile.GetName() == "" || !slices.Contains(nestedStringSlice(other.Object, "spec", "dependsOn"), profile.GetName()) {
+			continue
+		}
+		if hasClusterRef(extractClusterRefs(nestedSlice(other.Object, "status", "matchingClusters")), key) {
+			dependentName = name
+		}
+	}
+	if dependentName != "" {
 		return []TargetingCheck{{
 			Result: VerdictMatch,
 			Kind:   "dependsOn",

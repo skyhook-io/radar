@@ -3,7 +3,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   SVELTOS_CONFIG_GROUP,
   SveltosProfileDetailView,
-  kindToPluralWithGroup,
   sveltosTargetUrlParam,
   type SelectedResource,
   type SveltosRef,
@@ -15,14 +14,13 @@ import { isListTooLargeError, useGitOpsActionCapabilities, useResource } from '.
 import {
   useSveltosPlanOverview,
   useSveltosProfileDetail,
-  useSveltosProfileExplain,
   useSveltosProfileExplainCandidates,
-  useSveltosTargetEvidence,
 } from '../../api/sveltos'
 import { useOptionalTheme } from '../../context/ThemeContext'
 import { withCrossViewParams } from '../../utils/navigation'
 import { SveltosProfilePause, sveltosPauseOutcomeMessage } from './SveltosProfilePause'
 import { useGitOpsDetailNav } from './gitops-navigation'
+import { sveltosDetailHost } from './sveltos-detail-host'
 import { sveltosUpgradeNote } from './SveltosUpgradeNote'
 
 const DEFAULT_LIMIT = 50
@@ -84,6 +82,7 @@ export function SveltosProfileDetail({
   const backHref = withCrossViewParams('/gitops', searchParams.toString())
 
   const host: SveltosProfileDetailHost = {
+    ...sveltosDetailHost(onOpenResource, namespaces),
     backHref,
     onNavigateBack: () => navigate(backHref),
     codeTheme: theme,
@@ -112,19 +111,6 @@ export function SveltosProfileDetail({
           permissionCheckUnavailable,
         }
       : undefined,
-    resolveResourceLink: resource => {
-      const { kind } = resource.ref
-      if (!kind || resource.deploymentType !== 'Local') return undefined
-      return {
-        onClick: () =>
-          onOpenResource({
-            kind: kindToPluralWithGroup(kind, resource.ref.group),
-            namespace: resource.ref.namespace ?? '',
-            name: resource.ref.name,
-            group: resource.ref.group,
-          }),
-      }
-    },
     loadRawYaml: enabled => {
       const rawResource = useResource<Record<string, unknown>>(kind, namespace, name, SVELTOS_CONFIG_GROUP, { enabled })
       return {
@@ -149,26 +135,6 @@ export function SveltosProfileDetail({
         loading: overviewQuery.isLoading,
         error: overviewQuery.error?.message,
         support: overviewQuery.support,
-        unsupportedNote,
-      }
-    },
-    useTargetEvidence: (profile, target, { enabled, dryRun }) => {
-      const evidenceQuery = useSveltosTargetEvidence(profile.kind, profile.namespace, profile.name, sveltosTargetUrlParam(target), {
-        enabled,
-        namespaces,
-      })
-      const unsupportedNote = sveltosUpgradeNote(
-        evidenceQuery.support,
-        evidenceQuery.error,
-        evidenceQuery.upgrade,
-        dryRun
-          ? 'this cluster runs a Radar that predates dry-run plans.'
-          : 'this cluster runs a Radar that predates applied-object details.',
-      )
-      return {
-        target: evidenceQuery.target,
-        loading: evidenceQuery.isLoading,
-        error: evidenceQuery.error?.message,
         unsupportedNote,
       }
     },
@@ -201,23 +167,6 @@ export function SveltosProfileDetail({
           candidatesQuery.support,
           candidatesQuery.error,
           candidatesQuery.upgrade,
-          'Targeting explanations need a newer Radar.',
-        ),
-      }
-    },
-    useExplainTarget: (profile, targetApiKey, enabled) => {
-      const explainQuery = useSveltosProfileExplain(profile.kind, profile.namespace, profile.name, targetApiKey ? [targetApiKey] : [], {
-        enabled,
-      })
-      return {
-        explanation: explainQuery.data?.targeting?.items[0],
-        loading: explainQuery.isLoading,
-        error: explainQuery.error?.message,
-        support: explainQuery.support,
-        unsupportedNote: sveltosUpgradeNote(
-          explainQuery.support,
-          explainQuery.error,
-          explainQuery.upgrade,
           'Targeting explanations need a newer Radar.',
         ),
       }

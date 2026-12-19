@@ -7,15 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -42,45 +39,11 @@ func setupSveltosAppliedTestCluster(t *testing.T, sarClient *kubernetes.Clientse
 		t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 	}
 
-	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
-	pGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
-	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
-	cfgGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterconfigurations"}
-	scGVR := schema.GroupVersionResource{Group: sveltos.ClusterGroup, Version: "v1beta1", Resource: "sveltosclusters"}
-	capiGVR := schema.GroupVersionResource{Group: sveltos.CAPIGroup, Version: "v1beta1", Resource: "clusters"}
-	listKinds := map[schema.GroupVersionResource]string{
-		cpGVR: "ClusterProfileList", pGVR: "ProfileList", sumGVR: "ClusterSummaryList",
-		cfgGVR: "ClusterConfigurationList", scGVR: "SveltosClusterList", capiGVR: "ClusterList",
-	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, dynObjs...)
-	verbs := []string{"get", "list", "watch"}
-	resources := []k8s.APIResource{
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, Verbs: verbs},
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterConfiguration", Name: "clusterconfigurations", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.ClusterGroup, Version: "v1beta1", Kind: "SveltosCluster", Name: "sveltosclusters", Namespaced: true, Verbs: verbs},
-		{Group: sveltos.CAPIGroup, Version: "v1beta1", Kind: "Cluster", Name: "clusters", Namespaced: true, Verbs: verbs},
-	}
-	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
-		t.Fatalf("init dynamic cache: %v", err)
-	}
-	t.Cleanup(k8s.ResetTestDynamicState)
-
-	dc := k8s.GetDynamicResourceCache()
-	discovered := make(chan struct{})
-	dc.OnCRDDiscoveryComplete(func() { close(discovered) })
-	dc.DiscoverAllCRDs()
-	select {
-	case <-discovered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("CRD discovery timed out")
-	}
-	for _, gvr := range []schema.GroupVersionResource{cpGVR, pGVR, sumGVR, cfgGVR, scGVR} {
-		if err := dc.EnsureWatching(gvr); err != nil || !dc.WaitForSync(gvr, 5*time.Second) {
-			t.Fatalf("sync %s failed: %v", gvr.Resource, err)
-		}
-	}
+	kinds := append(SveltosTestAPIResourcesWithCAPI(), k8s.APIResource{
+		Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterConfiguration", Name: "clusterconfigurations",
+		Namespaced: true, Verbs: []string{"get", "list", "watch"},
+	})
+	seedSyncedCNPGWorkspace(t, kinds, dynObjs...)
 }
 
 func servePostJSON(handler http.Handler, path string, body any, user, groups, secFetchSite string) *httptest.ResponseRecorder {

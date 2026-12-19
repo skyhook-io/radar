@@ -3,8 +3,6 @@ package sveltos
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,48 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-type fullFixtureBundle struct {
-	Profiles           []map[string]any `json:"profiles"`
-	NamespacedProfiles []map[string]any `json:"namespacedProfiles"`
-	Summaries          []map[string]any `json:"summaries"`
-	Clusters           []map[string]any `json:"clusters"`
-	Configurations     []map[string]any `json:"configurations"`
-	Reports            []map[string]any `json:"reports"`
-}
-
-func loadFullEKSFixture(t *testing.T) (cps, ps, summaries, clusters, configs, reports []*unstructured.Unstructured) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "sveltos-v1.18-eks.json"))
-	if err != nil {
-		t.Fatalf("read eks fixture: %v", err)
-	}
-	var b fullFixtureBundle
-	if err := json.Unmarshal(raw, &b); err != nil {
-		t.Fatalf("unmarshal eks fixture: %v", err)
-	}
-	for _, m := range b.Profiles {
-		cps = append(cps, &unstructured.Unstructured{Object: m})
-	}
-	for _, m := range b.NamespacedProfiles {
-		ps = append(ps, &unstructured.Unstructured{Object: m})
-	}
-	for _, m := range b.Summaries {
-		summaries = append(summaries, &unstructured.Unstructured{Object: m})
-	}
-	for _, m := range b.Clusters {
-		clusters = append(clusters, &unstructured.Unstructured{Object: m})
-	}
-	for _, m := range b.Configurations {
-		configs = append(configs, &unstructured.Unstructured{Object: m})
-	}
-	for _, m := range b.Reports {
-		reports = append(reports, &unstructured.Unstructured{Object: m})
-	}
-	return cps, ps, summaries, clusters, configs, reports
-}
-
 func TestReadAppliedGroupsAndForProfile(t *testing.T) {
-	cps, ps, _, _, configs, _ := loadFullEKSFixture(t)
+	cps, ps, _, _, _, configs, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	byTarget := indexConfigurations(configs)
 	spokeA := spokeRef("spoke-a")
 	cfg := byTarget[spokeA.Key()]
@@ -193,7 +151,7 @@ func TestReadAppliedGroupsAndForProfile(t *testing.T) {
 }
 
 func TestReadPlanAndGroupPlans(t *testing.T) {
-	cps, _, summaries, _, _, reports := loadFullEKSFixture(t)
+	cps, _, summaries, _, _, _, reports := loadFixture(t, "sveltos-v1.18-eks.json")
 	byOwner := indexReports(reports)
 	reportFor := func(profile *unstructured.Unstructured, cluster string) *unstructured.Unstructured {
 		return byOwner[string(profile.GetUID())][spokeRef(cluster).Key()]
@@ -201,7 +159,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads previewed change with diff and withheld Secret diff", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlanWithOptions(tq, reportFor(tq, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(tq, reportFor(tq, "spoke-a"), nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.State != PlanStateReported || plan.PreviewState != PlanPreviewChanges || len(plan.Pending) != 0 ||
 			len(plan.Entries.Items) != 2 || plan.Entries.Total != 2 || plan.Summary != "2 updates" ||
 			!slices.Equal(plan.WithheldReasons, []PlanWithheldReason{WithheldSecretObject}) ||
@@ -225,7 +183,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{
 			map[string]any{"chartName": "app", "releaseNamespace": "apps", "action": "Update Values", "message": "--- old\n+++ new\n-  pw: raw\n"},
 		}, "status", "releaseReports")
-		plan := ReadPlanWithOptions(tq, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(tq, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		for _, e := range plan.Entries.Items {
 			if strings.Contains(e.Diff, "raw") || strings.Contains(e.Note, "raw") {
 				t.Fatalf("raw secret/values diff leaked: %+v", e)
@@ -241,7 +199,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("keeps conflict and creates of raw-object dry run", func(t *testing.T) {
 		gn := findByName(t, cps, "guardrails-next")
-		plan := ReadPlanWithOptions(gn, reportFor(gn, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(gn, reportFor(gn, "spoke-a"), nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.State != PlanStateReported || plan.PreviewState != PlanPreviewWouldConflict ||
 			len(plan.Entries.Items) != 3 || plan.Entries.Total != 3 ||
 			plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 || plan.ActionCounts.Create != 2 ||
@@ -255,7 +213,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("reads Helm install plan", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
-		plan := ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Entries.Items) != 1 || plan.Entries.Items[0].Source != "helm" || plan.Entries.Items[0].Action != "Install" ||
 			plan.Entries.Items[0].Ref.Name != "podinfo-preview" || plan.Entries.Items[0].Version != "6.17.0" ||
 			plan.ActionCounts == nil || plan.ActionCounts.Create != 1 || plan.Summary != "1 install" {
@@ -265,7 +223,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 	t.Run("says pending when report is absent for configured feature", func(t *testing.T) {
 		tq := findByName(t, cps, "team-quotas")
-		plan := ReadPlanWithOptions(tq, nil, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(tq, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.State != PlanStatePending || plan.PreviewState != "" || len(plan.Pending) != 1 || plan.Pending[0] != "Resources" || plan.Summary != "Plan pending" {
 			t.Fatalf("absent report plan = %+v", plan)
 		}
@@ -280,7 +238,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}
 		sum := findSummaryFor(summaries, p, target.Name)
 
-		current := ReadPlanWithOptions(p, rep, &target, sum, ReadPlanOptions{Detail: PlanDetailFull})
+		current := ReadPlanWithOptions(p, rep, sum, ReadPlanOptions{Detail: PlanDetailFull})
 		if current.State != PlanStateReported || current.PreviewState != PlanPreviewClean ||
 			current.Summary != "No changes reported" || len(current.Entries.Items) != 0 ||
 			current.Entries.Total != 0 || current.EntriesExcludedNoAction != 1 ||
@@ -291,7 +249,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 
 		stillPending := p.DeepCopy()
 		_ = unstructured.SetNestedSlice(stillPending.Object, []any{map[string]any{"kind": "ConfigMap"}}, "spec", "policyRefs")
-		sp := ReadPlanWithOptions(stillPending, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		sp := ReadPlanWithOptions(stillPending, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if sp.Summary != "Plan pending" || sp.PreviewState == PlanPreviewClean || len(sp.Pending) != 1 || sp.Pending[0] != "Resources" {
 			t.Fatalf("stillPending = %+v", sp)
 		}
@@ -303,7 +261,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			map[string]any{"featureID": "Helm", "status": "Provisioning", "consecutiveFailures": int64(2), "failureMessage": "chart could not be rendered"},
 			map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "no longer configured"},
 		}, "status", "featureSummaries")
-		prev := ReadPlanWithOptions(updated, rep, &target, retrying, ReadPlanOptions{Detail: PlanDetailFull})
+		prev := ReadPlanWithOptions(updated, rep, retrying, ReadPlanOptions{Detail: PlanDetailFull})
 		if prev.PreviewState != PlanPreviewError || strings.Contains(prev.Summary, "No changes") ||
 			prev.Freshness == nil || prev.Freshness.Status != PlanFreshnessPreviousSpec || prev.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff ||
 			!slices.Equal(prev.Failed, []string{"Helm"}) {
@@ -322,7 +280,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		for _, item := range nestedSlice(rep.Object, "status", "releaseReports") {
 			delete(item.(map[string]any), "action")
 		}
-		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(p, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.Summary != "1 unrecognized action · plan may be partial" || plan.ActionCounts == nil || plan.ActionCounts.Other != 1 || plan.PreviewState != PlanPreviewOther {
 			t.Fatalf("unrecognized action plan = %+v", plan)
 		}
@@ -342,7 +300,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		_ = unstructured.SetNestedSlice(rep.Object, []any{resDel("kustomized-object")}, "status", "kustomizeResourceReports")
 		p.Object["spec"] = map[string]any{"syncMode": "DryRun"}
 
-		plan := ReadPlanWithOptions(p, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(p, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if len(plan.Pending) != 0 || plan.Summary != "4 deletes" || len(plan.Entries.Items) != 4 ||
 			plan.ActionCounts == nil || plan.ActionCounts.Delete != 4 ||
 			plan.Entries.Items[0].Ref.Name != "podinfo-preview" || plan.Entries.Items[1].Ref.Name != "rendered-by-helm" ||
@@ -354,8 +312,8 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 	t.Run("groups targets by visible action/ref outline and omits per-target diffs", func(t *testing.T) {
 		p := findByName(t, cps, "podinfo-upgrade-preview")
 		groups, trunc := groupPlansByOutline([]targetPlan{
-			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
-			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})},
+			{Target: spokeRef("spoke-a"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-a"), nil, ReadPlanOptions{Detail: PlanDetailFull})},
+			{Target: spokeRef("spoke-b"), Plan: ReadPlanWithOptions(p, reportFor(p, "spoke-b"), nil, ReadPlanOptions{Detail: PlanDetailFull})},
 		})
 		if trunc || len(groups) != 1 || len(groups[0].Targets.Items) != 2 || groups[0].GroupingBasis != PlanGroupBasisActionOutline {
 			t.Fatalf("identical outline plans = %+v trunc=%v", groups, trunc)
@@ -373,8 +331,8 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 			}, "status", "resourceReports")
 			return rep
 		}
-		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
-		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		planA := ReadPlanWithOptions(tq, mkRep("spoke-a", "+ alpha\n"), nil, ReadPlanOptions{Detail: PlanDetailFull})
+		planB := ReadPlanWithOptions(tq, mkRep("spoke-b", "+ beta\n"), nil, ReadPlanOptions{Detail: PlanDetailFull})
 		outlineGroups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: planA},
 			{Target: spokeRef("spoke-b"), Plan: planB},
@@ -394,7 +352,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 }
 
 func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
-	cps, ps, summaries, clusters, configs, reports := loadFullEKSFixture(t)
+	cps, ps, summaries, clusters, _, configs, reports := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 
 	t.Run("ProfileDetail attaches applied objects and marks unreadable namespace unavailable", func(t *testing.T) {
@@ -473,8 +431,8 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		reversed := []any{rrB[1], rrB[0]}
 		_ = unstructured.SetNestedSlice(repB.Object, reversed, "status", "resourceReports")
 
-		pA := ReadPlanWithOptions(tq, repA, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
-		pB := ReadPlanWithOptions(tq, repB, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}, sumA, ReadPlanOptions{Detail: PlanDetailFull})
+		pA := ReadPlanWithOptions(tq, repA, sumA, ReadPlanOptions{Detail: PlanDetailFull})
+		pB := ReadPlanWithOptions(tq, repB, sumA, ReadPlanOptions{Detail: PlanDetailFull})
 		groups, _ := groupPlansByOutline([]targetPlan{
 			{Target: spokeRef("spoke-a"), Plan: pA},
 			{Target: spokeRef("spoke-b"), Plan: pB},
@@ -488,7 +446,7 @@ func TestBuildProfileDetailAndClusterDetailEvidence(t *testing.T) {
 		// no generation/revision field.
 		tqEdited := tq.DeepCopy()
 		tqEdited.SetGeneration(2)
-		planEdited := ReadPlanWithOptions(tqEdited, repA, &Ref{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}, sumA, ReadPlanOptions{})
+		planEdited := ReadPlanWithOptions(tqEdited, repA, sumA, ReadPlanOptions{})
 		if planEdited.Freshness == nil || planEdited.Freshness.Status != PlanFreshnessUnknown || strings.Contains(planEdited.Summary, "may predate") {
 			t.Fatalf("edited profile plan = %+v, want freshness=unknown without false staleness warning", planEdited)
 		}
@@ -952,7 +910,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 			},
 		}}
 
-		plan := ReadPlanWithOptions(prof, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(prof, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if plan.State != PlanStateReported {
 			t.Fatalf("state = %q, want %q", plan.State, PlanStateReported)
 		}
@@ -1004,7 +962,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 			},
 		}}
 
-		plan := ReadPlanWithOptions(nil, rep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		plan := ReadPlanWithOptions(nil, rep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		// Error outranks Conflict -> previewState must be "error".
 		if plan.PreviewState != PlanPreviewError {
 			t.Fatalf("previewState = %q, want %q", plan.PreviewState, PlanPreviewError)
@@ -1045,7 +1003,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 				},
 			},
 		}}
-		clean := ReadPlanWithOptions(nil, cleanRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		clean := ReadPlanWithOptions(nil, cleanRep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if clean.PreviewState != PlanPreviewClean || clean.Entries.Total != 0 || clean.EntriesExcludedNoAction != 1 {
 			t.Fatalf("clean plan = %+v", clean)
 		}
@@ -1063,7 +1021,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 				},
 			},
 		}}
-		uPlan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		uPlan := ReadPlanWithOptions(nil, unknownRep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if uPlan.PreviewState != PlanPreviewOther {
 			t.Fatalf("only-unknown previewState = %q, want %q", uPlan.PreviewState, PlanPreviewOther)
 		}
@@ -1107,7 +1065,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 				},
 			},
 		}}
-		mixedFail := ReadPlanWithOptions(profBoth, helmNoopRep, nil, failedSummary, ReadPlanOptions{Detail: PlanDetailFull})
+		mixedFail := ReadPlanWithOptions(profBoth, helmNoopRep, failedSummary, ReadPlanOptions{Detail: PlanDetailFull})
 		if mixedFail.PreviewState != PlanPreviewError {
 			t.Fatalf("No Action + failed feature previewState = %q, want %q", mixedFail.PreviewState, PlanPreviewError)
 		}
@@ -1116,7 +1074,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 		}
 
 		// Multiple features reporting at different times: Helm reported No Action while Resources is still pending -> never clean / No changes.
-		partialReport := ReadPlanWithOptions(profBoth, helmNoopRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		partialReport := ReadPlanWithOptions(profBoth, helmNoopRep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if partialReport.PreviewState == PlanPreviewClean {
 			t.Fatalf("Helm No Action with Resources pending previewState = %q, must not be clean", partialReport.PreviewState)
 		}
@@ -1134,12 +1092,12 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 				"releaseReports":  []any{},
 			},
 		}}
-		emptyPlan := ReadPlanWithOptions(profBoth, emptyRep, nil, nil, ReadPlanOptions{Detail: PlanDetailFull})
+		emptyPlan := ReadPlanWithOptions(profBoth, emptyRep, nil, ReadPlanOptions{Detail: PlanDetailFull})
 		if emptyPlan.State != PlanStatePending || emptyPlan.PreviewState != "" {
 			t.Fatalf("empty initialized status plan = %+v, want pending", emptyPlan)
 		}
 
-		unresolvedPlan := ReadPlanWithOptions(nil, unknownRep, nil, nil, ReadPlanOptions{
+		unresolvedPlan := ReadPlanWithOptions(nil, unknownRep, nil, ReadPlanOptions{
 			Detail:          PlanDetailStructure,
 			StructureReason: PlanStructureOwnerUnresolved,
 		})
@@ -1159,7 +1117,7 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 				},
 			},
 		}}
-		secPlan := ReadPlanWithOptions(nil, secretSrcRep, nil, nil, ReadPlanOptions{
+		secPlan := ReadPlanWithOptions(nil, secretSrcRep, nil, ReadPlanOptions{
 			Detail:               PlanDetailFull,
 			WithholdSecretSource: true,
 		})
@@ -1459,7 +1417,7 @@ func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
 			},
 		},
 	}}
-	planErr := ReadPlanWithOptions(prof, rep, nil, sumRealErr, ReadPlanOptions{Detail: PlanDetailFull})
+	planErr := ReadPlanWithOptions(prof, rep, sumRealErr, ReadPlanOptions{Detail: PlanDetailFull})
 	if planErr.PreviewState != PlanPreviewError {
 		t.Fatalf("mixed conflict+feature error previewState = %q, want %q", planErr.PreviewState, PlanPreviewError)
 	}
@@ -1490,7 +1448,7 @@ func TestReadPlanWithOptions_FeatureFailureOutranksHelmConflict(t *testing.T) {
 			},
 		},
 	}}
-	planConflict := ReadPlanWithOptions(prof, rep, nil, sumConflictOnly, ReadPlanOptions{Detail: PlanDetailFull})
+	planConflict := ReadPlanWithOptions(prof, rep, sumConflictOnly, ReadPlanOptions{Detail: PlanDetailFull})
 	if planConflict.PreviewState != PlanPreviewWouldConflict || len(planConflict.Failed) != 0 {
 		t.Fatalf("helm-conflict-only plan = previewState %q failed %v, want wouldConflict and empty failed", planConflict.PreviewState, planConflict.Failed)
 	}
@@ -1611,7 +1569,7 @@ func TestBoundProfileDetail_PreservesCleanupWhileClippingRemovalPreviews(t *test
 	}
 	detail := ProfileDetail{
 		Cleanup:         newPage([]TargetSummary{cleanup}),
-		RemovalPreviews: InlinePage[TargetDetail]{Items: previews, Total: previewCount},
+		RemovalPreviews: Page[TargetDetail]{Items: previews, Total: previewCount},
 	}
 
 	if err := boundProfileDetail(&detail, 0, 0, nil, DefaultByteBudget); err != nil {

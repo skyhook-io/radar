@@ -80,6 +80,7 @@ export {
   isSveltosProfileKind,
   sveltosOverviewToGitOpsRow,
   sveltosClusterKey,
+  mergeSveltosTargetPages,
   sveltosClusterType,
   sveltosClusterApiPath,
   sveltosTargetUrlParam,
@@ -170,6 +171,8 @@ export {
   SveltosClusterTable,
   SveltosClusterConnectionBadges,
   SveltosClusterMode,
+  SveltosClusterDeliveryCell,
+  SveltosClusterProfileCountCell,
   SveltosClusterFilterFacets,
   buildSveltosClusterSummaryTiles,
 } from './SveltosClusterTable'

@@ -21,9 +21,11 @@ const (
 // ObjectFinding is one live operational issue derived from a single Sveltos
 // object without cross-object joins.
 type ObjectFinding struct {
-	Reason      string
-	Message     string
-	Fingerprint string
+	Reason        string
+	Message       string
+	Fingerprint   string
+	Target        Ref
+	TargetFailure string
 }
 
 // IsIssueKind reports whether (group, kind) is handled by Sveltos issue
@@ -242,9 +244,11 @@ func evaluateProfileIssues(u *unstructured.Unstructured, redact func(string) str
 			targetLabel = ref.Namespace + "/" + ref.Name
 		}
 		out = append(out, ObjectFinding{
-			Reason:      "SveltosProfileFailedTarget",
-			Message:     fmt.Sprintf("%s failed to reconcile target %s: %s", profileLabel, targetLabel, td.Detail.ProfileFailure),
-			Fingerprint: fmt.Sprintf("%s/%s/%s", ref.Group, ref.Kind, targetLabel),
+			Reason:        "SveltosProfileFailedTarget",
+			Message:       fmt.Sprintf("%s failed to reconcile target %s: %s", profileLabel, targetLabel, td.Detail.ProfileFailure),
+			Fingerprint:   fmt.Sprintf("%s/%s/%s", ref.Group, ref.Kind, targetLabel),
+			Target:        ref,
+			TargetFailure: td.Detail.ProfileFailure,
 		})
 	}
 	return out

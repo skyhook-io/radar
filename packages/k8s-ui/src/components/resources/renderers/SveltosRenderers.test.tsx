@@ -183,7 +183,6 @@ describe('SveltosRenderers', () => {
           kind: 'ClusterProfile',
           namespace: '',
           syncMode: 'Continuous',
-          pauseState: 'active',
           specSummary: {
             clusterRefs: { items: [{ group: SVELTOS_CLUSTER_GROUP, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' }], total: 80 },
           },
@@ -1115,23 +1114,13 @@ describe('SveltosRenderers', () => {
 
   it('spans the last tile across both columns in 2-column drawer grids when the tile count is odd', () => {
     const drawerGridHtml = renderToStaticMarkup(
-      <SveltosTileGrid columns={3}>
+      <SveltosTileGrid>
         <SveltosTile label="One" value="1" />
         <SveltosTile label="Two" value="2" />
         <SveltosTile label="Three" value="3" />
       </SveltosTileGrid>,
     )
     expect(drawerGridHtml).toContain('[&amp;&gt;*:last-child:nth-child(odd)]:col-span-2')
-
-    // Fullscreen 3-column grid stays evenly distributed without odd-span override
-    const fsThreeColHtml = renderToStaticMarkup(
-      <SveltosTileGrid fullscreen columns={3}>
-        <SveltosTile fullscreen label="One" value="1" />
-        <SveltosTile fullscreen label="Two" value="2" />
-        <SveltosTile fullscreen label="Three" value="3" />
-      </SveltosTileGrid>,
-    )
-    expect(fsThreeColHtml).not.toContain('col-span-2')
   })
 
   it('sorts populated ClusterConfiguration profiles first and expands folded empty profiles in place so every link is reachable', async () => {
@@ -1211,7 +1200,6 @@ describe('SveltosRenderers', () => {
           kind: 'ClusterProfile',
           namespace: '',
           syncMode: 'Continuous',
-          pauseState: 'active',
           specSummary: {
             helmCharts: { items: [
               {
@@ -1362,7 +1350,6 @@ describe('SveltosRenderers', () => {
           kind: 'ClusterProfile',
           namespace: '',
           syncMode: 'Continuous',
-          pauseState: 'active',
           specSummary: {},
         }}
       />,
@@ -1376,7 +1363,6 @@ describe('SveltosRenderers', () => {
           kind: 'Profile',
           namespace: 'apps',
           syncMode: 'Continuous',
-          pauseState: 'active',
           specSummary: { stopMatchingBehavior: 'LeavePolicies' },
         }}
       />,

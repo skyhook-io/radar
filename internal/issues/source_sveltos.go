@@ -28,14 +28,6 @@ func sveltosSuppressesGenericConditions(group, kind string) bool {
 		(group == sveltos.ClusterGroup && kind == "SveltosCluster")
 }
 
-func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
-	return detectSveltosIssuesAt(gvr, kind, u, time.Now())
-}
-
-func detectSveltosIssuesWithAccess(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, canReadRelated func(Ref) bool) []Issue {
-	return detectSveltosIssuesAtWithAccess(gvr, kind, u, time.Now(), canReadRelated)
-}
-
 func sveltosSummaryOwner(u *unstructured.Unstructured) Ref {
 	ownerKind, ownerNS, ownerName, _, ok := sveltos.SummaryOwner(u)
 	if !ok {
@@ -148,11 +140,7 @@ func newSveltosIssue(gvr schema.GroupVersionResource, kind, namespace, name stri
 	return iss
 }
 
-func detectSveltosIssuesAt(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
-	return detectSveltosIssuesAtWithAccess(gvr, kind, u, now, nil)
-}
-
-func detectSveltosIssuesAtWithAccess(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time, canReadRelated func(Ref) bool) []Issue {
+func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time, canReadRelated func(Ref) bool) []Issue {
 	if u == nil || !sveltos.IsIssueKind(gvr.Group, kind) {
 		return nil
 	}
@@ -179,7 +167,7 @@ func detectSveltosIssuesAtWithAccess(gvr schema.GroupVersionResource, kind strin
 
 	out := make([]Issue, 0, len(findings))
 	for _, f := range findings {
-		if f.Reason == "SveltosHelmWouldConflict" || f.Reason == "SveltosWouldConflict" {
+		if f.Reason == "SveltosHelmWouldConflict" {
 			continue
 		}
 		sev := sveltosFindingSeverity(u, f.Reason, f.Fingerprint)
@@ -197,40 +185,18 @@ func detectSveltosIssuesAtWithAccess(gvr schema.GroupVersionResource, kind strin
 }
 
 func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, findings []sveltos.ObjectFinding, created time.Time, canReadRelated func(Ref) bool) []Issue {
-	var failedTargets []sveltos.ObjectFinding
-	var out []Issue
-	for _, f := range findings {
-		if f.Reason == "SveltosHelmWouldConflict" || f.Reason == "SveltosWouldConflict" {
-			continue
-		}
-		if f.Reason == "SveltosProfileFailedTarget" {
-			failedTargets = append(failedTargets, f)
-			continue
-		}
-		sev := sveltosFindingSeverity(u, f.Reason, f.Fingerprint)
-		out = append(out, newSveltosIssue(gvr, kind, u.GetNamespace(), u.GetName(), Ref{}, sev,
-			f.Reason, f.Message, time.Time{}, false, "", created, nil))
-	}
-	if len(failedTargets) == 0 {
-		return out
-	}
-
 	type authorizedFailedTarget struct {
 		ref     Ref
 		label   string
 		failure string
 	}
-	d := sveltos.ReadDeliveryWithOptions(u, nil, sveltos.ScopeRead{}, sveltos.DeliveryOptions{})
 	var authorized []authorizedFailedTarget
-	for _, td := range d.Targets {
-		if td.Detail.ProfileFailure == "" {
-			continue
-		}
+	for _, finding := range findings {
 		ref := Ref{
-			Group:     td.Detail.Ref.Group,
-			Kind:      td.Detail.Ref.Kind,
-			Namespace: td.Detail.Ref.Namespace,
-			Name:      td.Detail.Ref.Name,
+			Group:     finding.Target.Group,
+			Kind:      finding.Target.Kind,
+			Namespace: finding.Target.Namespace,
+			Name:      finding.Target.Name,
 		}
 		if canReadRelated != nil && !canReadRelated(ref) {
 			continue
@@ -238,11 +204,11 @@ func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, 
 		authorized = append(authorized, authorizedFailedTarget{
 			ref:     ref,
 			label:   formatSveltosClusterLabel(ref),
-			failure: aicontext.RedactSecrets(td.Detail.ProfileFailure),
+			failure: finding.TargetFailure,
 		})
 	}
 	if len(authorized) == 0 {
-		return out
+		return nil
 	}
 	slices.SortFunc(authorized, func(a, b authorizedFailedTarget) int {
 		if c := strings.Compare(a.ref.Namespace, b.ref.Namespace); c != 0 {
@@ -284,8 +250,7 @@ func detectSveltosProfileFindings(gvr schema.GroupVersionResource, kind string, 
 			Facts: []issuesapi.DiagnosticFact{affectedRefsFact(factSveltosAffectedClusters, factMsg, targetRefs)},
 		}
 	}
-	out = append(out, iss)
-	return out
+	return []Issue{iss}
 }
 
 func foldSveltosGroupedIssue(g *Issue, members []Issue) {

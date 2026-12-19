@@ -45,7 +45,7 @@ func isSveltosClusterReportMap(obj map[string]any) bool {
 	return strings.HasPrefix(apiVersion, sveltosConfigGroup+"/")
 }
 
-// RedactSveltosClusterReport withholds the dry-run diffs in a Sveltos
+// redactSveltosClusterReport withholds the dry-run diffs in a Sveltos
 // ClusterReport that can disclose Secret data. For an Update, Sveltos writes a
 // unified diff of the whole deployed and proposed object into message, so a
 // Secret's old and new values appear there base64-encoded; a Helm "Update
@@ -55,7 +55,7 @@ func isSveltosClusterReportMap(obj map[string]any) bool {
 // Secrets on every managed cluster. Every read path applies this: the informer
 // transform for cached objects and StripUnstructuredFields for direct reads.
 // openreports.io also has a ClusterReport, so the group is matched exactly.
-func RedactSveltosClusterReport(obj map[string]any) {
+func redactSveltosClusterReport(obj map[string]any) {
 	if !isSveltosClusterReportMap(obj) {
 		return
 	}
@@ -93,79 +93,44 @@ func RedactSveltosClusterReportWith(obj map[string]any, redact func(string) stri
 	if !isSveltosClusterReportMap(obj) {
 		return
 	}
-	RedactSveltosClusterReport(obj)
+	redactSveltosClusterReport(obj)
 	if redact == nil {
 		return
 	}
-	status, _ := obj["status"].(map[string]any)
-	if status == nil {
-		return
-	}
-	redactEntryMessage := func(e map[string]any) {
-		if e == nil {
-			return
-		}
-		message, ok := e["message"].(string)
-		if !ok || message == "" || message == SveltosSecretDiffWithheld || message == SveltosValuesDiffWithheld || message == SveltosSecretSourceWithheld {
-			return
-		}
-		e["message"] = redact(message)
-	}
-	for _, list := range sveltosReportEntryLists {
-		entries, _ := status[list].([]any)
-		for _, entry := range entries {
-			e, _ := entry.(map[string]any)
-			redactEntryMessage(e)
-		}
-	}
-	releases, _ := status["releaseReports"].([]any)
-	for _, entry := range releases {
-		e, _ := entry.(map[string]any)
-		redactEntryMessage(e)
-	}
+	rewriteSveltosReportMessages(obj, redact)
 }
 
-// RedactSveltosClusterReportSecretSource withholds Secret and Helm-values
-// unified diffs and replaces every remaining non-empty report message (diffs
-// and Sveltos status/error messages alike) with SveltosSecretSourceWithheld.
-func RedactSveltosClusterReportSecretSource(obj map[string]any) {
+// redactSveltosClusterReportSecretSource withholds all report messages for
+// a caller whose permission comes from ClusterSummary on a Secret-source profile.
+func redactSveltosClusterReportSecretSource(obj map[string]any) {
 	if !isSveltosClusterReportMap(obj) {
 		return
 	}
-	RedactSveltosClusterReport(obj)
+	redactSveltosClusterReport(obj)
+	rewriteSveltosReportMessages(obj, func(string) string { return SveltosSecretSourceWithheld })
+}
+
+func rewriteSveltosReportMessages(obj map[string]any, rewrite func(string) string) {
 	status, _ := obj["status"].(map[string]any)
-	if status == nil {
-		return
-	}
-	withholdEntryMessage := func(e map[string]any) {
-		if e == nil {
-			return
-		}
-		message, ok := e["message"].(string)
-		if !ok || message == "" || message == SveltosSecretDiffWithheld || message == SveltosValuesDiffWithheld {
-			return
-		}
-		e["message"] = SveltosSecretSourceWithheld
-	}
-	for _, list := range sveltosReportEntryLists {
+	for _, list := range []string{"resourceReports", "helmResourceReports", "kustomizeResourceReports", "releaseReports"} {
 		entries, _ := status[list].([]any)
 		for _, entry := range entries {
 			e, _ := entry.(map[string]any)
-			withholdEntryMessage(e)
+			message, _ := e["message"].(string)
+			switch message {
+			case "", SveltosSecretDiffWithheld, SveltosValuesDiffWithheld, SveltosSecretSourceWithheld:
+				continue
+			}
+			e["message"] = rewrite(message)
 		}
-	}
-	releases, _ := status["releaseReports"].([]any)
-	for _, entry := range releases {
-		e, _ := entry.(map[string]any)
-		withholdEntryMessage(e)
 	}
 }
 
-// ProjectSveltosClusterReportStructure strips all free-form diffs and messages
+// projectSveltosClusterReportStructure strips all free-form diffs and messages
 // from a Sveltos ClusterReport in place, retaining only entry structure
 // (action + resource identity or Helm release identity/version) for callers
 // authorized through ClusterSummaries without direct clusterreports access.
-func ProjectSveltosClusterReportStructure(obj map[string]any) {
+func projectSveltosClusterReportStructure(obj map[string]any) {
 	if !isSveltosClusterReportMap(obj) {
 		return
 	}
@@ -243,7 +208,7 @@ func RedactSveltosClusterReportSecretSourceCopy(u *unstructured.Unstructured) *u
 		return u
 	}
 	cp := u.DeepCopy()
-	RedactSveltosClusterReportSecretSource(cp.Object)
+	redactSveltosClusterReportSecretSource(cp.Object)
 	return cp
 }
 
@@ -255,7 +220,7 @@ func ProjectSveltosClusterReportStructureCopy(u *unstructured.Unstructured) *uns
 		return u
 	}
 	cp := u.DeepCopy()
-	ProjectSveltosClusterReportStructure(cp.Object)
+	projectSveltosClusterReportStructure(cp.Object)
 	return cp
 }
 
@@ -275,6 +240,6 @@ func isUnifiedDiff(message string) bool {
 // deep-copy before calling it.
 func RedactSveltosUnstructured(u *unstructured.Unstructured) {
 	if u != nil {
-		RedactSveltosClusterReport(u.Object)
+		redactSveltosClusterReport(u.Object)
 	}
 }

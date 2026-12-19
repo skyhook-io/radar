@@ -655,6 +655,7 @@ it('fetches target evidence on expand, links only Local applied resources, and l
     expect(host.querySelector('[role="tablist"][aria-label="Profile view"] [role="tab"][aria-selected="true"]')?.textContent).toBe('Plan')
     expect(host.textContent).not.toContain('--- a')
     // Before expanding a target row, no per-target include=evidence fetch happens.
+    expect(host.querySelectorAll('button[aria-expanded="false"][aria-label^="Show details for"]')).toHaveLength(2)
     expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
 
     const expandSpokeA = host.querySelector('button[aria-label="Show details for fleet/spoke-a"]') as HTMLButtonElement
@@ -2553,153 +2554,29 @@ it('labels dry-run profile header freshness as Last evaluated and titles the Pla
   conflictClient.clear()
 })
 
-it('keeps per-cluster plan rows collapsed when the summary card reports the same plan on every cluster', async () => {
-  const dryConflictDetail = makeDetail({
-    name: 'guardrails-next',
-    syncMode: 'DryRun',
-    modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-    delivery: {
-      scope: 'all',
-      bucket: 'warning',
-      state: 'wouldConflict',
-      urgency: 'warning',
-      badgeLabel: 'Would conflict',
-      badgeSeverity: 'warning',
-      breakdown: 'Dry run · nothing applied · 2 would conflict',
-      certainty: 'exact',
-      counts: { total: 2, wouldConflict: 2 },
-      warnings: ['would_conflict'],
-    },
-    stateCounts: {  wouldConflict: 2, },
-    targets: {
-      items: [
-        {
-          ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-          state: 'wouldConflict',
-          reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-          modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { group: 'config.projectsveltos.io', kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-a', uid: 'sum-a' },
-          features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
-        },
-        {
-          ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-          state: 'wouldConflict',
-          reason: 'ConfigMap platform-guardrails/guardrails would conflict with another profile',
-          modeNote: { code: 'dry_run', text: 'Dry run · nothing applied' },
-          summaryRef: { group: 'config.projectsveltos.io', kind: 'ClusterSummary', namespace: 'fleet', name: 'guardrails-next-sveltos-spoke-b', uid: 'sum-b' },
-          features: [{ featureID: 'Resources', status: 'Dry run', failing: false }],
-        },
-      ],
-      total: 2,
-    },
-  })
-  const samePlanOverview = {
-    ...dryConflictDetail,
-    planOverview: { items: [
-      {
-        groupingBasis: 'action_outline',
-        summary: '1 conflict · 2 creates',
-        entries: { items: [{ source: 'resources', action: 'Conflict', ref: { kind: 'ConfigMap', namespace: 'platform-guardrails', name: 'guardrails' } }], total: 1 },
-        targets: { items: [
-          { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-a' },
-          { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' },
-        ], total: 2 },
-      },
-    ], total: 1 },
-    planUnavailableCount: 0,
-  }
-  const requests: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    const url = new URL(String(input), 'http://radar.example')
-    requests.push(url.pathname + url.search)
-    if (url.searchParams.get('include') === 'plan-overview') return Response.json(samePlanOverview)
-    return Response.json(dryConflictDetail)
-  }))
-
-  const client = createTestClient(true)
-  const host = document.createElement('div')
-  document.body.append(host)
-  const root = createRoot(host)
-  try {
-    await act(async () => root.render(
-      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/guardrails-next?apiGroup=${group}`]}>
-        <QueryClientProvider client={client}>
-          <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
-        </QueryClientProvider>
-      </MemoryRouter>,
-    ))
-    await vi.waitFor(async () => {
-      await act(async () => {})
-      expect(host.textContent).toContain('1 conflict · 2 creates reported on 2 clusters')
-      expect(host.textContent).toContain('Grouped by action outline')
-      expect(host.textContent).toContain('platform-guardrails/guardrails')
-      expect(host.textContent).toContain('fleet/spoke-a')
-      expect(host.textContent).toContain('fleet/spoke-b')
-    })
-    // Per-cluster plan rows stay collapsed on initial load with zero eager evidence fetches.
-    expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(0)
-    expect(host.querySelectorAll('button[aria-expanded="false"][aria-label^="Show details for"]').length).toBe(2)
-    expect(requests.some(u => u.includes('include=evidence'))).toBe(false)
-  } finally {
-    await act(async () => root.unmount())
-    host.remove()
-    client.clear()
-    vi.unstubAllGlobals()
-  }
-})
-
-it('replaces accumulated target pages on pageReset and keeps Show more available for the fresh cursor', async () => {
+it('replaces stale target rows on a cursor reset and continues paging from the fresh cursor', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const makeTarget = (name: string): NonNullable<SveltosProfileDetail['targets']>['items'][number] => ({
+  type TargetPage = NonNullable<SveltosProfileDetail['targets']>
+  const makeTarget = (name: string): TargetPage['items'][number] => ({
     ref: { group: clusterGroup, kind: 'SveltosCluster', namespace: 'fleet', name },
     state: 'delivered',
     features: [{ featureID: 'Resources', status: 'Provisioned' }],
   })
-  let callIndex = 0
+  const path = '/clusterprofiles/_/reset-profile'
+  const detail = makeDetail({
+    name: 'reset-profile',
+    stateCounts: { delivered: 2 },
+  })
+  const pages = new Map<string | null, TargetPage>([
+    [null, { items: [makeTarget('spoke-old-1')], total: 2, nextCursor: 'cursor-1' }],
+    ['cursor-1', { items: [makeTarget('spoke-fresh-1')], total: 2, nextCursor: 'cursor-2', reset: true }],
+    ['cursor-2', { items: [makeTarget('spoke-fresh-2')], total: 2 }],
+  ])
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.example')
-    if (url.pathname === '/api/sveltos/profiles/clusterprofiles/_/reset-profile') {
-      callIndex++
-      if (callIndex === 1) {
-        return Response.json(makeDetail({
-          name: 'reset-profile',
-          delivery: {
-            scope: 'all',
-            bucket: 'delivered',
-            state: 'delivered',
-            urgency: 'ok',
-            badgeLabel: 'Delivered',
-            badgeSeverity: 'success',
-            breakdown: '2/2 delivered',
-            certainty: 'exact',
-            counts: { total: 2, delivered: 2 },
-          },
-          stateCounts: {  delivered: 2 },
-          targets: {
-            items: [makeTarget('spoke-old-1')],
-            total: 2,
-            nextCursor: 'cursor-1',
-          },
-        }))
-      }
-      if (callIndex === 2) {
-        return Response.json(makeDetail({
-          name: 'reset-profile',
-          targets: {
-            reset: true,
-            items: [makeTarget('spoke-fresh-1')],
-            total: 2,
-            nextCursor: 'cursor-2',
-          },
-        }))
-      }
-      return Response.json(makeDetail({
-        name: 'reset-profile',
-        targets: {
-          items: [makeTarget('spoke-fresh-2')],
-          total: 2,
-        },
-      }))
+    const page = pages.get(url.searchParams.get('cursor'))
+    if (url.pathname === `/api/sveltos/profiles${path}` && page) {
+      return Response.json({ ...detail, targets: page })
     }
     return Response.json({ error: 'Unexpected request' }, { status: 404 })
   }))
@@ -2708,9 +2585,11 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
+  const showMore = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Show 1 more')
+
   try {
     await act(async () => root.render(
-      <MemoryRouter initialEntries={[`/gitops/detail/clusterprofiles/_/reset-profile?apiGroup=${group}`]}>
+      <MemoryRouter initialEntries={[`/gitops/detail${path}?apiGroup=${group}`]}>
         <QueryClientProvider client={client}>
           <GitOpsView namespaces={[]} onOpenResource={vi.fn()} />
         </QueryClientProvider>
@@ -2719,25 +2598,25 @@ it('replaces accumulated target pages on pageReset and keeps Show more available
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-old-1')
+      expect(showMore()?.disabled).toBe(false)
     })
 
-    // First Show more receives pageReset: true -> replaces old page without duplicating/mixing.
-    const loadMore1 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
-    await act(async () => loadMore1.click())
+    await act(async () => showMore()!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-fresh-1')
       expect(host.textContent).not.toContain('fleet/spoke-old-1')
       expect(host.textContent).toContain('Targets changed — showing the updated first page.')
+      expect(showMore()?.disabled).toBe(false)
     })
 
-    // Next Show more continues cleanly from the reset cursor.
-    const loadMore2 = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('Show'))!
-    await act(async () => loadMore2.click())
+    await act(async () => showMore()!.click())
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(host.textContent).toContain('fleet/spoke-fresh-1')
       expect(host.textContent).toContain('fleet/spoke-fresh-2')
+      expect(host.textContent).not.toContain('fleet/spoke-old-1')
+      expect(showMore()).toBeUndefined()
     })
   } finally {
     await act(async () => root.unmount())

@@ -14,7 +14,7 @@ import { GitOpsView } from './GitOpsView'
 
 // The table polls every Argo/Flux row kind in the summary shape (status.resources
 // and status.inventory are dropped), while Sveltos profiles come from a single
-// /api/sveltos/overview request gated by sveltosDelivery.
+// /api/sveltos/overview request gated by features.sveltos.
 
 const lists = vi.hoisted(() => vi.fn())
 const apiResourcesState = vi.hoisted(() => ({

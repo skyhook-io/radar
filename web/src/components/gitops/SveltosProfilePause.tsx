@@ -1,3 +1,4 @@
+import { useGitOpsDetailNav } from './gitops-navigation'
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { CirclePause, CirclePlay } from 'lucide-react'
 import {
@@ -8,10 +9,8 @@ import {
   Tooltip,
   canConfirmGitOpsWrite,
   formatSveltosCompactTargets,
-  gitOpsDetailTargetForOwner,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
-  isSveltosDetailRouteTarget,
   type GitOpsWrite,
   type SveltosProfileDetail,
   type SveltosProfileSummary,
@@ -25,8 +24,6 @@ import {
   type SveltosPauseOutcome,
 } from '../../api/resourceActions'
 import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
-import { useNavCustomization } from '../../context/NavCustomization'
-import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 
 export type { SveltosPauseOutcome }
 
@@ -242,18 +239,7 @@ function SveltosProfilePauseDialogInner({
   const explicitApiBase = hasExplicitApiBase ? boundApiBase : undefined
   const kindPlural = kind === 'ClusterProfile' ? 'clusterprofiles' : 'profiles'
   const mutation = useSveltosProfilePause(pause, { apiBase: explicitApiBase, onWritten, skipProfileRefetch, skipOverviewRefetch })
-  const navigate = useWorkspaceNavigate()
-  const { resolveGitOpsDetailRoute, onHostNavigate } = useNavCustomization()
-  const openDefaultOwner = (owner: SveltosPauseOwnerRef) => {
-    const target = gitOpsDetailTargetForOwner(owner)
-    if (target && isSveltosDetailRouteTarget(target) && resolveGitOpsDetailRoute) {
-      const url = resolveGitOpsDetailRoute(target)
-      if (onHostNavigate) onHostNavigate(url)
-      else window.location.assign(url)
-      return
-    }
-    navigate(gitOpsRouteForOwner(owner))
-  }
+  const { openOwner: openDefaultOwner } = useGitOpsDetailNav()
   const [ackedKey, setAckedKey] = useState('')
 
   const guardResource = useMemo(() => ({

@@ -14,18 +14,17 @@ var maxUpdatePercentRe = regexp.MustCompile(`^(\d+)%?$`)
 // rolloutWave holds pre-parsed rollout state for one profile so per-target
 // rollout evaluation performs O(1) map lookups rather than O(N) scans.
 type rolloutWave struct {
-	syncMode        string
-	profilePaused   bool
-	pinNS           string
-	profileSpec     map[string]any
-	normSpec        any
-	normSpecOK      bool
-	limit           int
-	updating        []Ref
-	updatingSet     map[TargetKey]bool
-	updatedSet      map[TargetKey]bool
-	waveFull        bool
-	restrictedScope bool
+	syncMode      string
+	profilePaused bool
+	pinNS         string
+	profileSpec   map[string]any
+	normSpec      any
+	normSpecOK    bool
+
+	updating    []Ref
+	updatingSet map[TargetKey]bool
+	updatedSet  map[TargetKey]bool
+	waveFull    bool
 }
 
 func profilePinNamespace(profile *unstructured.Unstructured) string {
@@ -33,10 +32,6 @@ func profilePinNamespace(profile *unstructured.Unstructured) string {
 		return profile.GetNamespace()
 	}
 	return ""
-}
-
-func parseRolloutWave(profile *unstructured.Unstructured) rolloutWave {
-	return parseRolloutWaveForScope(profile, nil)
 }
 
 func filterClusterRefsByNamespace(refs []Ref, allowed func(ns string) bool) []Ref {
@@ -93,18 +88,17 @@ func parseRolloutWaveForScope(profile *unstructured.Unstructured, callerAllowed 
 	}
 
 	return rolloutWave{
-		syncMode:        nestedString(profileSpec, "syncMode"),
-		profilePaused:   paused,
-		pinNS:           pinNS,
-		profileSpec:     profileSpec,
-		normSpec:        normSpec,
-		normSpecOK:      normSpecOK,
-		limit:           limit,
-		updating:        updating,
-		updatingSet:     updatingSet,
-		updatedSet:      updatedSet,
-		waveFull:        waveFull,
-		restrictedScope: restrictedScope,
+		syncMode:      nestedString(profileSpec, "syncMode"),
+		profilePaused: paused,
+		pinNS:         pinNS,
+		profileSpec:   profileSpec,
+		normSpec:      normSpec,
+		normSpecOK:    normSpecOK,
+
+		updating:    updating,
+		updatingSet: updatingSet,
+		updatedSet:  updatedSet,
+		waveFull:    waveFull,
 	}
 }
 
@@ -126,7 +120,7 @@ func (w rolloutWave) allUpdatingNamespacesCovered(read ScopeRead) bool {
 }
 
 func (w rolloutWave) position(key TargetKey, summary *unstructured.Unstructured, slotEligible bool) RolloutPosition {
-	if w.profileSpec == nil && w.limit == 0 && len(w.updating) == 0 {
+	if w.profileSpec == nil && !w.waveFull && len(w.updating) == 0 {
 		return ""
 	}
 	// Existing OneTime summaries retain their original spec and never re-enter a
@@ -382,17 +376,6 @@ func maxUpdatePercentLimit(profile *unstructured.Unstructured, pct int) int {
 	return int(math.Ceil(float64(pct) * float64(matchingCount) / 100.0))
 }
 
-func maxUpdateLimit(profile *unstructured.Unstructured) int {
-	val, isPct, hasLimit := parseMaxUpdateSpec(profile)
-	if !hasLimit {
-		return 0
-	}
-	if isPct {
-		return maxUpdatePercentLimit(profile, val)
-	}
-	return val
-}
-
 func extractClusterRefs(raw []any) []Ref {
 	if len(raw) == 0 {
 		return nil
@@ -442,13 +425,13 @@ func pinProfileSpecReferences(spec map[string]any, ns string) map[string]any {
 		out[k] = v
 	}
 	if refs, ok := spec["clusterRefs"].([]any); ok && len(refs) > 0 {
-		out["clusterRefs"] = pinRefSliceNamespace(refs, ns, false, false)
+		out["clusterRefs"] = pinRefSliceNamespace(refs, ns, false)
 	}
 	if refs, ok := spec["policyRefs"].([]any); ok && len(refs) > 0 {
-		out["policyRefs"] = pinRefSliceNamespace(refs, ns, true, false)
+		out["policyRefs"] = pinRefSliceNamespace(refs, ns, true)
 	}
 	if refs, ok := spec["patchesFrom"].([]any); ok && len(refs) > 0 {
-		out["patchesFrom"] = pinRefSliceNamespace(refs, ns, false, false)
+		out["patchesFrom"] = pinRefSliceNamespace(refs, ns, false)
 	}
 	if refs, ok := spec["templateResourceRefs"].([]any); ok && len(refs) > 0 {
 		pinned := make([]any, len(refs))
@@ -481,7 +464,7 @@ func pinProfileSpecReferences(spec map[string]any, ns string) map[string]any {
 				cp["namespace"] = ns
 			}
 			if vf, ok := m["valuesFrom"].([]any); ok && len(vf) > 0 {
-				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false, false)
+				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false)
 			}
 			pinned[i] = cp
 		}
@@ -497,7 +480,7 @@ func pinProfileSpecReferences(spec map[string]any, ns string) map[string]any {
 			}
 			cp := cloneShallowMap(m)
 			if vf, ok := m["valuesFrom"].([]any); ok && len(vf) > 0 {
-				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false, false)
+				cp["valuesFrom"] = pinRefSliceNamespace(vf, ns, false)
 			}
 			if regCfg, ok := m["registryCredentialsConfig"].(map[string]any); ok {
 				rc := cloneShallowMap(regCfg)
@@ -518,7 +501,7 @@ func pinProfileSpecReferences(spec map[string]any, ns string) map[string]any {
 	return out
 }
 
-func pinRefSliceNamespace(items []any, ns string, skipWhenRemoteURL, onlyWhenEmpty bool) []any {
+func pinRefSliceNamespace(items []any, ns string, skipWhenRemoteURL bool) []any {
 	out := make([]any, len(items))
 	for i, item := range items {
 		m, ok := item.(map[string]any)
@@ -527,10 +510,6 @@ func pinRefSliceNamespace(items []any, ns string, skipWhenRemoteURL, onlyWhenEmp
 			continue
 		}
 		if skipWhenRemoteURL && m["remoteURL"] != nil {
-			out[i] = item
-			continue
-		}
-		if onlyWhenEmpty && nestedString(m, "namespace") != "" {
 			out[i] = item
 			continue
 		}

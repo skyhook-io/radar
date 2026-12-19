@@ -118,12 +118,6 @@ type SveltosContext struct {
 	ParentProfileNotice string                      `json:"parentProfileNotice,omitempty"`
 }
 
-// SveltosClusterContext is the compact cluster-detail projection reused across
-// get_resource (SveltosCluster and CAPI Cluster) and diagnose (SveltosCluster).
-
-// SveltosProfileContext is the compact profile-detail projection reused across
-// get_resource and diagnose on ClusterProfile and Profile objects.
-
 // AutoInstrumentationContext separates native provider observations. Missing
 // providers were not established; this is not an exhaustive injector inventory.
 type AutoInstrumentationContext struct {

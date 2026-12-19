@@ -11,8 +11,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
-const sveltosPauseAnnotation = gitops.SveltosPauseAnnotation
-
 type sveltosProfilePauseResponse = gitops.SveltosPauseOutcome
 
 // handleSveltosProfilePause changes only the pause annotation. Both the read

@@ -21,7 +21,7 @@ const (
 	ConfigGroup         = "config.projectsveltos.io"
 	ClusterGroup        = "lib.projectsveltos.io"
 	CAPIGroup           = "cluster.x-k8s.io"
-	PauseAnnotation     = "profile.projectsveltos.io/paused"
+	PauseAnnotation     = gitops.SveltosPauseAnnotation
 	CAPIPauseAnnotation = "cluster.x-k8s.io/paused"
 	dryRunMessage       = "mode is DryRun. Nothing is reconciled"
 
@@ -188,9 +188,6 @@ type TargetExplanation struct {
 	ClusterPaused bool              `json:"clusterPaused,omitempty"`
 	Disconnected  bool              `json:"disconnected,omitempty"`
 }
-
-// ClusterProfileRow pairs a readable profile that does not record a cluster
-// as a target with its evaluated TargetExplanation.
 
 // RolloutPosition describes where a target sits in a staged rollout.
 type RolloutPosition string
@@ -509,29 +506,6 @@ type RegistrationProfileCounts struct {
 	UnevaluatedProfiles    int  `json:"unevaluatedProfiles"`
 }
 
-// clusterRowsInput feeds buildClusterRows to build registration rows with
-// per-cluster delivery rollups.
-type clusterRowsInput struct {
-	ClusterProfiles              []*unstructured.Unstructured
-	Profiles                     []*unstructured.Unstructured
-	Summaries                    []*unstructured.Unstructured
-	Reports                      []*unstructured.Unstructured
-	SveltosClusters              []*unstructured.Unstructured
-	CAPIClusters                 []*unstructured.Unstructured
-	ClusterProfilesRead          ScopeRead
-	ProfilesRead                 ScopeRead
-	SummariesRead                ScopeRead
-	RolloutSveltosClustersRead   ScopeRead
-	RolloutCAPIClustersRead      ScopeRead
-	IncludeDestinations          bool
-	DestinationsDisabled         bool
-	Destinations                 map[TargetKey]DestinationIdentity
-	RegistrationNamespaceAllowed func(ns string) bool
-	TargetNamespaceAllowed       func(ns string) bool
-	DisplayNamespaceAllowed      func(ns string) bool
-	Redact                       func(string) string
-}
-
 // ClusterDetailInput feeds BuildClusterDetail for GET /api/sveltos/clusters/{type}/{namespace}/{name}.
 type ClusterDetailInput struct {
 	Context           string
@@ -606,25 +580,25 @@ type DestinationTarget struct {
 
 // OverviewInput feeds BuildOverview. Objects should be unstripped.
 type OverviewInput struct {
-	Context                    string
-	FilterHash                 string
-	ProfilesFilterHash         string
-	RegistrationsFilterHash    string
-	ProfilesCoverage           map[string]*resourceapi.Coverage
-	RegistrationsCoverage      map[string]*resourceapi.Coverage
-	Installed                  *bool
-	ClusterProfiles            []*unstructured.Unstructured
-	Profiles                   []*unstructured.Unstructured
-	Summaries                  []*unstructured.Unstructured
-	Reports                    []*unstructured.Unstructured
-	SveltosClusters            []*unstructured.Unstructured
-	CAPIClusters               []*unstructured.Unstructured
-	RolloutRegistrations       []*unstructured.Unstructured
-	HasRolloutRegistrations    bool
-	ClusterProfilesRead        ScopeRead
-	ProfilesRead               ScopeRead
-	SummariesRead              ScopeRead
-	SveltosClustersRead        ScopeRead
+	Context string
+
+	ProfilesFilterHash      string
+	RegistrationsFilterHash string
+	ProfilesCoverage        map[string]*resourceapi.Coverage
+	RegistrationsCoverage   map[string]*resourceapi.Coverage
+	Installed               *bool
+	ClusterProfiles         []*unstructured.Unstructured
+	Profiles                []*unstructured.Unstructured
+	Summaries               []*unstructured.Unstructured
+	Reports                 []*unstructured.Unstructured
+	SveltosClusters         []*unstructured.Unstructured
+	CAPIClusters            []*unstructured.Unstructured
+	RolloutRegistrations    []*unstructured.Unstructured
+	HasRolloutRegistrations bool
+	ClusterProfilesRead     ScopeRead
+	ProfilesRead            ScopeRead
+	SummariesRead           ScopeRead
+
 	RolloutSveltosClustersRead ScopeRead
 	RolloutCAPIClustersRead    ScopeRead
 	IncludeProfiles            bool
@@ -883,16 +857,6 @@ func (p Page[T]) Truncated() bool {
 	return len(p.Items) < p.Total
 }
 
-// InlinePage reports the observed total for a bounded list.
-type InlinePage[T any] struct {
-	Items []T `json:"items"`
-	Total int `json:"total"`
-}
-
-func (p InlinePage[T]) Truncated() bool {
-	return len(p.Items) < p.Total
-}
-
 func newPage[T any](items []T) Page[T] {
 	return Page[T]{Items: nonNilSlice(items), Total: len(items)}
 }
@@ -927,8 +891,8 @@ type ProfileDetail struct {
 	SelectedTarget         *SelectedTarget         `json:"selectedTarget,omitempty"`
 	Cleanup                Page[TargetSummary]     `json:"cleanup,omitzero"`
 
-	RemovalPreviews InlinePage[TargetDetail] `json:"removalPreviews,omitzero"`
-	PlanOverview    Page[PlanGroup]          `json:"planOverview,omitzero"`
+	RemovalPreviews Page[TargetDetail] `json:"removalPreviews,omitzero"`
+	PlanOverview    Page[PlanGroup]    `json:"planOverview,omitzero"`
 
 	PlanUnavailableCount int                      `json:"planUnavailableCount,omitempty"`
 	Targeting            *Page[TargetExplanation] `json:"targeting,omitempty"`

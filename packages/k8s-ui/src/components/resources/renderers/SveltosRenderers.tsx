@@ -7,7 +7,6 @@ import {
   SVELTOS_CONFIG_GROUP,
   sveltosActiveCleanupBehaviorLabel,
   sveltosClusterConnectionStatus,
-  sveltosPauseLabel,
   sveltosSyncModeLabel,
   type SveltosClusterDrawerFacts,
   type SveltosRef,
@@ -66,7 +65,7 @@ export function SveltosProfileRenderer({
   }
 
   const isDryRun = facts.syncMode === 'DryRun'
-  const pauseLabel = sveltosPauseLabel(facts.pauseState, facts.reconciliationLabel)
+  const pauseLabel = facts.reconciliationLabel
   const syncModeLabel = sveltosSyncModeLabel(facts.syncMode) || 'Not reported'
   const strippedDryRunNote = facts.modeNote?.text.replace(/^dry run\s*·\s*/i, '').trim()
   const syncModeSubtitle = isDryRun
@@ -80,7 +79,7 @@ export function SveltosProfileRenderer({
       : undefined)
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Matching clusters"
@@ -147,7 +146,7 @@ export function SveltosClusterSummaryRenderer({
   const profileSubtitle = [owner?.kind, stateNote].filter(Boolean).join(' · ') || undefined
 
   const glance = (
-    <SveltosTileGrid fullscreen={expanded} columns={2}>
+    <SveltosTileGrid fullscreen={expanded}>
       <SveltosTile
         fullscreen={expanded}
         label="Cluster"
@@ -243,7 +242,7 @@ export function SveltosClusterRenderer({
 
   const glance = (
     <div className="space-y-2">
-      <SveltosTileGrid fullscreen={expanded} columns={2}>
+      <SveltosTileGrid fullscreen={expanded}>
         <SveltosTile
           fullscreen={expanded}
           label="Connection"

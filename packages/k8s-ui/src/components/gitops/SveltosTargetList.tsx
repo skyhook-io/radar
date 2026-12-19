@@ -2,9 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { clsx } from 'clsx'
 import { Badge } from '../ui/Badge'
 import { Collapse, CollapseChevron, disclosurePanelId } from '../ui/Collapse'
-import { AlertBanner } from '../ui/drawer-components'
 import { boundedCountLabel } from '../../utils/resource-coverage'
-import { SveltosTargetDiagnostics } from './SveltosTargetDiagnostics'
+import { SveltosTargetDetailDiagnostics } from './SveltosTargetDiagnostics'
 import { SveltosStateFilter } from './SveltosStateFilter'
 import {
   SVELTOS_PROBLEM_STATES,
@@ -16,7 +15,6 @@ import {
   sveltosActiveCleanupBehaviorLabel,
   sveltosClusterKey,
   sveltosDeliveryCountForState,
-  sveltosRolloutWaitingSentence,
   sveltosTargetUrlParam,
   type SveltosTargetSummary,
   type SveltosRef,
@@ -65,7 +63,6 @@ export interface SveltosTargetListProps {
   selectedTarget?: SveltosSelectedTarget
   targetsNotEvaluated?: boolean
   /** Targets in an active rollout wave whose failures are blocking waiting clusters. */
-  rolloutHaltedBy?: SveltosRef[]
   paused: boolean
   loading?: boolean
   hasMore?: boolean
@@ -91,7 +88,6 @@ export interface SveltosTargetListProps {
   /** Optional card heading rendered above the cluster list (e.g. "Per-cluster plans"). */
   heading?: string
   /** Optional control placed on the right of the target toolbar row (e.g. "Explain targeting"). */
-  toolbarAction?: ReactNode
   /** Optional empty state rendered when the profile has zero matching targets and no active filters. */
   emptyState?: ReactNode
   /** Optional action shown beside the missing-selected notice. */
@@ -113,7 +109,6 @@ export function SveltosTargetList({
   removalPreviewsTotal,
   selectedTarget,
   targetsNotEvaluated = false,
-  rolloutHaltedBy,
   paused,
   loading = false,
   hasMore = false,
@@ -132,7 +127,6 @@ export function SveltosTargetList({
   renderTargetSummary,
   renderCleanupSummary,
   heading,
-  toolbarAction,
   emptyState,
   missingSelectedAction,
   selected,
@@ -261,13 +255,6 @@ export function SveltosTargetList({
 
   return (
     <div className="space-y-3">
-      {rolloutHaltedBy && rolloutHaltedBy.length > 0 && (
-        <AlertBanner
-          variant="alert"
-          title="Rollout halted"
-          message={`Updates are failing on ${rolloutHaltedBy.map(ref => `${ref.namespace}/${ref.name}`).join(', ')}. ${sveltosRolloutWaitingSentence(counts?.waiting)}`}
-        />
-      )}
       {showMissingSelected && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
           <p>
@@ -280,45 +267,38 @@ export function SveltosTargetList({
           {missingSelectedAction}
         </div>
       )}
-      {(filterable || (toolbarAction && (listedTotal > 0 || filtering))) && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            {filterable && (
-              <>
-                {onQueryChange && (
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={event => onQueryChange(event.target.value)}
-                    placeholder={`Filter ${boundedCountLabel(listedTotal, countsLowerBound)} clusters…`}
-                    aria-label="Filter target clusters"
-                    className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
-                  />
-                )}
-                {onStateFilterChange && (
-                  <SveltosStateFilter
-                    label="Filter by delivery state"
-                    items={chipStates.map(state => ({
-                      state,
-                      label: SVELTOS_STATE_LABEL[state].toLowerCase(),
-                      count: countsLowerBound
-                        ? boundedCountLabel(stateCounts.get(state) ?? 0, true)
-                        : (stateCounts.get(state) ?? 0),
-                      tone: SVELTOS_STATE_TONE[state].dot,
-                    }))}
-                    selected={stateFilter}
-                    onSelect={onStateFilterChange}
-                  />
-                )}
-                {filtering && (
-                  <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
-                    Clear filters
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-          {toolbarAction && <div className="ml-auto shrink-0">{toolbarAction}</div>}
+      {filterable && (
+        <div className="flex flex-wrap items-center gap-2">
+          {onQueryChange && (
+            <input
+              type="search"
+              value={query}
+              onChange={event => onQueryChange(event.target.value)}
+              placeholder={`Filter ${boundedCountLabel(listedTotal, countsLowerBound)} clusters…`}
+              aria-label="Filter target clusters"
+              className="w-56 rounded-md border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-text-primary placeholder:text-theme-text-tertiary"
+            />
+          )}
+          {onStateFilterChange && (
+            <SveltosStateFilter
+              label="Filter by delivery state"
+              items={chipStates.map(state => ({
+                state,
+                label: SVELTOS_STATE_LABEL[state].toLowerCase(),
+                count: countsLowerBound
+                  ? boundedCountLabel(stateCounts.get(state) ?? 0, true)
+                  : (stateCounts.get(state) ?? 0),
+                tone: SVELTOS_STATE_TONE[state].dot,
+              }))}
+              selected={stateFilter}
+              onSelect={onStateFilterChange}
+            />
+          )}
+          {filtering && (
+            <button type="button" onClick={resetFilters} className="text-xs text-accent-text hover:underline">
+              Clear filters
+            </button>
+          )}
         </div>
       )}
       {page.length > 0 ? (() => {
@@ -398,43 +378,12 @@ export function SveltosTargetList({
                               {details}
                             </div>
                           )}
-                          {row.summaryRef ? (
-                            <SveltosTargetDiagnostics
-                              facts={{
-                                paused: row.summaryPaused,
-                                suspensionReason: row.summarySuspension,
-                                clusterPausedReason: row.clusterPausedReason,
-                                modeNote:
-                                  (row.state === 'dryRun' || row.state === 'wouldConflict') && row.modeNote?.code === 'dry_run'
-                                    ? undefined
-                                    : row.modeNote,
-                                profileFailure: row.profileFailure,
-                                profileFailureIsOptimisticLockConflict: row.profileFailureIsOptimisticLockConflict,
-                                failureMessage: row.summaryFailure,
-                                isOptimisticLockConflict: row.summaryFailureIsOptimisticLockConflict,
-                                dependencies: row.dependencies,
-                                dependencyBlockers: row.dependencyBlockers,
-                                features: row.features,
-                                helmReleases: row.helmReleases,
-                                truncated: row.truncated,
-                              }}
-                              paused={paused}
-                              onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
-                              summaryAction={summaryAction}
-                            />
-                          ) : (
-                            <>
-                              {row.profileFailure && (
-                                <AlertBanner variant="error" title="Profile reconciliation failed for this cluster" message={row.profileFailure} className="mb-0" />
-                              )}
-                              {reason && reason !== row.profileFailure && (
-                                <p className="text-xs text-theme-text-secondary">{reason}</p>
-                              )}
-                              {row.truncated && (
-                                <p className="text-xs text-theme-text-tertiary">Some target details were shortened to fit the response size limit.</p>
-                              )}
-                            </>
-                          )}
+                          <SveltosTargetDetailDiagnostics
+                            target={row}
+                            paused={paused}
+                            onOpenDependency={onOpenDependency && (name => onOpenDependency(name, row.ref))}
+                            summaryAction={summaryAction}
+                          />
                           {renderTargetEvidence && (
                             <TargetEvidenceSlot row={row} isOpen={isOpen} render={renderTargetEvidence} />
                           )}

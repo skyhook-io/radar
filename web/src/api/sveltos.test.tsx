@@ -260,6 +260,11 @@ it('replaces accumulated profile targets on pageReset, preserves loaded rows on 
         targets: { reset: true, items: [makeTarget('c-1-reset')], total: 2,   nextCursor: 'cur-2-fresh', },
       }))
     }
+    if (cursor === 'cur-2-fresh') {
+      return Response.json(makeProfileDetailPage({
+        targets: { items: [makeTarget('c-2-reset')], total: 2 },
+      }))
+    }
     return Response.json({ error: `unexpected query ${url.search}` }, { status: 400 })
   }))
 
@@ -295,6 +300,11 @@ it('replaces accumulated profile targets on pageReset, preserves loaded rows on 
     expect(latest?.pageReset).toBe(true)
   })
 
+  expect(latest?.hasNextPage).toBe(true)
+  await act(async () => { await latest!.fetchNextPage() })
+  await vi.waitFor(() => expect(latest?.targets.map(t => t.ref.name)).toEqual(['c-1-reset', 'c-2-reset']))
+  expect(latest?.hasNextPage).toBe(false)
+
   const beforeInvalidate = requests.length
   await act(async () => {
     trimInfinitePages(client, ['sveltos', 'profile'])
@@ -324,8 +334,6 @@ it('issues one live refresh=1 read without expected* or workload-health after wr
     }
     if (mode === 'newer-rv') {
       expect(url.searchParams.get('refresh')).toBe('1')
-      expect(url.searchParams.get('expectedUid')).toBeNull()
-      expect(url.searchParams.get('expectedResourceVersion')).toBeNull()
       expect(url.searchParams.get('include')).toBeNull()
       return Response.json(makeProfileDetailPage({
         uid: 'uid-prof-1',

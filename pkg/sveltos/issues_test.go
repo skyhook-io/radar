@@ -408,7 +408,7 @@ func TestDryRunPlanConflictDeliveryAndPlan(t *testing.T) {
 	if !strings.Contains(dConflict.Targets[0].Detail.Reason, "platform-guardrails/guardrails") {
 		t.Fatalf("reason = %q, want platform-guardrails/guardrails", dConflict.Targets[0].Detail.Reason)
 	}
-	plan := ReadPlanWithOptions(mkProfile("DryRun"), conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	plan := ReadPlanWithOptions(mkProfile("DryRun"), conflictReport, mkSummary("DryRun", nil), ReadPlanOptions{})
 	if plan.PreviewState != PlanPreviewWouldConflict || plan.ActionCounts == nil || plan.ActionCounts.Conflict != 1 {
 		t.Fatalf("plan = %+v, want wouldConflict", plan)
 	}
@@ -430,7 +430,7 @@ func TestDryRunPlanConflictDeliveryAndPlan(t *testing.T) {
 	if len(dStale.Targets) != 1 || dStale.Targets[0].Detail.State == StateWouldConflict {
 		t.Fatalf("stale report delivery = %+v, must not be wouldConflict", dStale.Targets)
 	}
-	stalePlan := ReadPlanWithOptions(editedProfile, conflictReport, nil, mkSummary("DryRun", nil), ReadPlanOptions{})
+	stalePlan := ReadPlanWithOptions(editedProfile, conflictReport, mkSummary("DryRun", nil), ReadPlanOptions{})
 	if stalePlan.Freshness == nil || stalePlan.Freshness.Status != PlanFreshnessPreviousSpec {
 		t.Fatalf("stale plan freshness = %+v, want previousSpec", stalePlan.Freshness)
 	}

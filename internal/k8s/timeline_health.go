@@ -82,7 +82,7 @@ func classifySveltosTimelineHealth(kind string, obj any, now time.Time) timeline
 		return timeline.HealthUnknown
 
 	case group == sveltos.ConfigGroup && kind == "ClusterReport":
-		plan := sveltos.ReadPlanWithOptions(nil, u, nil, nil, sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure})
+		plan := sveltos.ReadPlanWithOptions(nil, u, nil, sveltos.ReadPlanOptions{Detail: sveltos.PlanDetailStructure})
 		for _, entry := range plan.Entries.Items {
 			if entry.Action == "Conflict" {
 				return timeline.HealthDegraded

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req sveltosAppliedRequest
-	if !s.decodeJSONRequestBody(w, r, sveltos.MaxAppliedBatchRequestBytes, sveltosInvalidRequestCode, &req) {
+	if !s.decodeJSONRequestBody(w, r, sveltos.MaxAppliedBatchRequestBytes, false, &req) {
 		return
 	}
 	parsed, err := parseSveltosAppliedRequest(&req)
@@ -323,14 +324,17 @@ func parseSveltosAppliedRequest(req *sveltosAppliedRequest) (parsedAppliedReq, e
 	return out, nil
 }
 
-func (s *Server) decodeJSONRequestBody(w http.ResponseWriter, r *http.Request, maxBytes int64, invalidCode string, dst any) bool {
-	if err := decodeBoundedJSONBody(w, r, maxBytes, dst); err != nil {
+func (s *Server) decodeJSONRequestBody(w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool, dst any) bool {
+	if allowEmpty && r.Body == nil {
+		return true
+	}
+	if err := decodeBoundedJSONBody(w, r, maxBytes, dst); err != nil && !(allowEmpty && errors.Is(err, io.EOF)) {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			s.writeErrorCode(w, http.StatusRequestEntityTooLarge, "request_too_large", fmt.Sprintf("request body exceeds %d bytes", maxBytes))
 			return false
 		}
-		s.writeErrorCode(w, http.StatusBadRequest, invalidCode, fmt.Sprintf("invalid JSON body: %v", err))
+		s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid JSON body: %v", err))
 		return false
 	}
 	return true

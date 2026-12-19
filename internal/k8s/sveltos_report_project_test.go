@@ -184,8 +184,8 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		// A plain profile without any matching ClusterSummary stays structure-only: the report may predate it.
 		noSumConn := setupSveltosProjectorCache(t, allGVRs, plainProf)
 		noSumRep := makeTestClusterReport("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", "plain-cm-val", "plain-err-msg")
-		if gotNoSum, d := NewSveltosReportProjectorWithPolicy(noSumConn, "get", summaryOnlyChecker).ProjectWithDetail(context.Background(), noSumRep); d == sveltos.PlanDetailFull || strings.Contains(marshalJSON(t, gotNoSum.Object), "plain-cm-val") {
-			t.Fatalf("plain Profile with no ClusterSummary: detail=%q, want structure without diff text", d)
+		if gotNoSum, d, _ := NewSveltosReportProjectorWithPolicy(noSumConn, "get", summaryOnlyChecker).ProjectWithPlanOptions(context.Background(), noSumRep); d.Detail == sveltos.PlanDetailFull || strings.Contains(marshalJSON(t, gotNoSum.Object), "plain-cm-val") {
+			t.Fatalf("plain Profile with no ClusterSummary: detail=%q, want structure without diff text", d.Detail)
 		}
 
 		plainSum := makeTestClusterSummary("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", plainSpec)
@@ -193,20 +193,20 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		plainRep := makeTestClusterReport("fleet", "p--app-plain--sveltos--spoke-a", "spoke-a", "Profile", "app-plain", "prof-plain-uid", "plain-cm-val", "plain-err-msg")
-		gotPlain, detail := proj.ProjectWithDetail(context.Background(), plainRep)
+		gotPlain, detail, _ := proj.ProjectWithPlanOptions(context.Background(), plainRep)
 		bodyPlain := marshalJSON(t, gotPlain.Object)
-		if detail != sveltos.PlanDetailFull || !strings.Contains(bodyPlain, "plain-cm-val") || !strings.Contains(bodyPlain, "plain-err-msg") {
-			t.Fatalf("plain Profile report: detail=%q body=%s, want full with ConfigMap diff", detail, bodyPlain)
+		if detail.Detail != sveltos.PlanDetailFull || !strings.Contains(bodyPlain, "plain-cm-val") || !strings.Contains(bodyPlain, "plain-err-msg") {
+			t.Fatalf("plain Profile report: detail=%q body=%s, want full with ConfigMap diff", detail.Detail, bodyPlain)
 		}
 		if strings.Contains(bodyPlain, "super-secret-val") || !strings.Contains(bodyPlain, k8score.SveltosSecretDiffWithheld) {
 			t.Fatalf("plain Profile report leaked Secret diff: %s", bodyPlain)
 		}
 
 		secretRep := makeTestClusterReport("fleet", "p--app-secret--sveltos--spoke-a", "spoke-a", "Profile", "app-secret", "prof-secret-uid", "secret-cm-val", "secret-err-msg")
-		gotSecret, detail := proj.ProjectWithDetail(context.Background(), secretRep)
+		gotSecret, detail, _ := proj.ProjectWithPlanOptions(context.Background(), secretRep)
 		bodySecret := marshalJSON(t, gotSecret.Object)
-		if detail != sveltos.PlanDetailFull || !strings.Contains(bodySecret, k8score.SveltosSecretSourceWithheld) {
-			t.Fatalf("secret Profile report: detail=%q body=%s, want secretSource withheld", detail, bodySecret)
+		if detail.Detail != sveltos.PlanDetailFull || !strings.Contains(bodySecret, k8score.SveltosSecretSourceWithheld) {
+			t.Fatalf("secret Profile report: detail=%q body=%s, want secretSource withheld", detail.Detail, bodySecret)
 		}
 		if strings.Contains(bodySecret, "secret-cm-val") || strings.Contains(bodySecret, "secret-err-msg") {
 			t.Fatalf("secret Profile report leaked ConfigMap diff or error: %s", bodySecret)
@@ -229,17 +229,17 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		staleRepA := makeTestClusterReport("fleet", "recreated--sveltos--spoke-a", "spoke-a", "ClusterProfile", "recreated", "old-uid", "old-diff-a", "old-err-a")
-		gotA, detailA := proj.ProjectWithDetail(context.Background(), staleRepA)
+		gotA, detailA, _ := proj.ProjectWithPlanOptions(context.Background(), staleRepA)
 		bodyA := marshalJSON(t, gotA.Object)
-		if detailA != sveltos.PlanDetailStructure || strings.Contains(bodyA, "old-diff-a") || strings.Contains(bodyA, "old-err-a") || strings.Contains(bodyA, `"message"`) {
-			t.Fatalf("mismatched UID without matching summary: detail=%q body=%s, want structure-only", detailA, bodyA)
+		if detailA.Detail != sveltos.PlanDetailStructure || strings.Contains(bodyA, "old-diff-a") || strings.Contains(bodyA, "old-err-a") || strings.Contains(bodyA, `"message"`) {
+			t.Fatalf("mismatched UID without matching summary: detail=%q body=%s, want structure-only", detailA.Detail, bodyA)
 		}
 
 		staleRepB := makeTestClusterReport("fleet", "recreated--sveltos--spoke-b", "spoke-b", "ClusterProfile", "recreated", "old-uid", "old-diff-b", "old-err-b")
-		gotB, detailB := proj.ProjectWithDetail(context.Background(), staleRepB)
+		gotB, detailB, _ := proj.ProjectWithPlanOptions(context.Background(), staleRepB)
 		bodyB := marshalJSON(t, gotB.Object)
-		if detailB != sveltos.PlanDetailFull || !strings.Contains(bodyB, "old-diff-b") {
-			t.Fatalf("mismatched profile UID with matching summary fallback: detail=%q body=%s, want full", detailB, bodyB)
+		if detailB.Detail != sveltos.PlanDetailFull || !strings.Contains(bodyB, "old-diff-b") {
+			t.Fatalf("mismatched profile UID with matching summary fallback: detail=%q body=%s, want full", detailB.Detail, bodyB)
 		}
 	})
 
@@ -254,42 +254,42 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 
 		// Admitted: non-empty matching UID + embedded clusterProfileSpec.
 		repMatch := makeTestClusterReport("fleet", "gone-plain--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-plain", "uid-match", "fallback-ok-diff", "fallback-ok-err")
-		gotMatch, detail := proj.ProjectWithDetail(context.Background(), repMatch)
+		gotMatch, detail, _ := proj.ProjectWithPlanOptions(context.Background(), repMatch)
 		bodyMatch := marshalJSON(t, gotMatch.Object)
-		if detail != sveltos.PlanDetailFull || !strings.Contains(bodyMatch, "fallback-ok-diff") {
-			t.Fatalf("matching UID + spec fallback: detail=%q body=%s, want full", detail, bodyMatch)
+		if detail.Detail != sveltos.PlanDetailFull || !strings.Contains(bodyMatch, "fallback-ok-diff") {
+			t.Fatalf("matching UID + spec fallback: detail=%q body=%s, want full", detail.Detail, bodyMatch)
 		}
 
 		// Withheld: matching UID + embedded clusterProfileSpec reading a Secret.
 		repSecret := makeTestClusterReport("fleet", "gone-secret--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-secret", "uid-secret", "fallback-sec-diff", "fallback-sec-err")
-		gotSecret, detail := proj.ProjectWithDetail(context.Background(), repSecret)
+		gotSecret, detail, _ := proj.ProjectWithPlanOptions(context.Background(), repSecret)
 		bodySecret := marshalJSON(t, gotSecret.Object)
-		if detail != sveltos.PlanDetailFull || !strings.Contains(bodySecret, k8score.SveltosSecretSourceWithheld) || strings.Contains(bodySecret, "fallback-sec-diff") {
-			t.Fatalf("matching UID + secret spec fallback: detail=%q body=%s, want secretSource withheld", detail, bodySecret)
+		if detail.Detail != sveltos.PlanDetailFull || !strings.Contains(bodySecret, k8score.SveltosSecretSourceWithheld) || strings.Contains(bodySecret, "fallback-sec-diff") {
+			t.Fatalf("matching UID + secret spec fallback: detail=%q body=%s, want secretSource withheld", detail.Detail, bodySecret)
 		}
 
 		// Structure-only: matching UID but spec.clusterProfileSpec absent.
 		repNoSpec := makeTestClusterReport("fleet", "gone-nospec--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-nospec", "uid-nospec", "nospec-diff", "nospec-err")
-		gotNoSpec, detail := proj.ProjectWithDetail(context.Background(), repNoSpec)
+		gotNoSpec, detail, _ := proj.ProjectWithPlanOptions(context.Background(), repNoSpec)
 		bodyNoSpec := marshalJSON(t, gotNoSpec.Object)
-		if detail != sveltos.PlanDetailStructure || strings.Contains(bodyNoSpec, "nospec-diff") || strings.Contains(bodyNoSpec, `"message"`) {
-			t.Fatalf("missing clusterProfileSpec fallback: detail=%q body=%s, want structure-only", detail, bodyNoSpec)
+		if detail.Detail != sveltos.PlanDetailStructure || strings.Contains(bodyNoSpec, "nospec-diff") || strings.Contains(bodyNoSpec, `"message"`) {
+			t.Fatalf("missing clusterProfileSpec fallback: detail=%q body=%s, want structure-only", detail.Detail, bodyNoSpec)
 		}
 
 		// Structure-only: empty owner UID on both report and summary, even with spec.clusterProfileSpec present.
 		repEmptyUID := makeTestClusterReport("fleet", "gone-empty--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-empty", "", "empty-uid-diff", "empty-uid-err")
-		gotEmptyUID, detail := proj.ProjectWithDetail(context.Background(), repEmptyUID)
+		gotEmptyUID, detail, _ := proj.ProjectWithPlanOptions(context.Background(), repEmptyUID)
 		bodyEmptyUID := marshalJSON(t, gotEmptyUID.Object)
-		if detail != sveltos.PlanDetailStructure || strings.Contains(bodyEmptyUID, "empty-uid-diff") || strings.Contains(bodyEmptyUID, `"message"`) {
-			t.Fatalf("empty UID fallback: detail=%q body=%s, want structure-only", detail, bodyEmptyUID)
+		if detail.Detail != sveltos.PlanDetailStructure || strings.Contains(bodyEmptyUID, "empty-uid-diff") || strings.Contains(bodyEmptyUID, `"message"`) {
+			t.Fatalf("empty UID fallback: detail=%q body=%s, want structure-only", detail.Detail, bodyEmptyUID)
 		}
 
 		// Structure-only: report has non-empty UID while summary has empty UID.
 		repNonEmptyVsEmptySum := makeTestClusterReport("fleet", "gone-empty--sveltos--spoke-a", "spoke-a", "ClusterProfile", "gone-empty", "some-uid", "empty-sum-uid-diff", "empty-sum-uid-err")
-		gotMismatch, detail := proj.ProjectWithDetail(context.Background(), repNonEmptyVsEmptySum)
+		gotMismatch, detail, _ := proj.ProjectWithPlanOptions(context.Background(), repNonEmptyVsEmptySum)
 		bodyMismatch := marshalJSON(t, gotMismatch.Object)
-		if detail != sveltos.PlanDetailStructure || strings.Contains(bodyMismatch, "empty-sum-uid-diff") || strings.Contains(bodyMismatch, `"message"`) {
-			t.Fatalf("empty summary UID fallback: detail=%q body=%s, want structure-only", detail, bodyMismatch)
+		if detail.Detail != sveltos.PlanDetailStructure || strings.Contains(bodyMismatch, "empty-sum-uid-diff") || strings.Contains(bodyMismatch, `"message"`) {
+			t.Fatalf("empty summary UID fallback: detail=%q body=%s, want structure-only", detail.Detail, bodyMismatch)
 		}
 	})
 
@@ -305,10 +305,10 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
 		rep := makeTestClusterReport("fleet", "edited-prof--sveltos--spoke-a", "spoke-a", "ClusterProfile", "edited-prof", "edited-uid", "edited-cm-diff", "edited-err-msg")
-		got, detail := proj.ProjectWithDetail(context.Background(), rep)
+		got, detail, _ := proj.ProjectWithPlanOptions(context.Background(), rep)
 		body := marshalJSON(t, got.Object)
-		if detail != sveltos.PlanDetailFull || !strings.Contains(body, k8score.SveltosSecretSourceWithheld) {
-			t.Fatalf("stale secret summary spec: detail=%q body=%s, want secretSource withheld", detail, body)
+		if detail.Detail != sveltos.PlanDetailFull || !strings.Contains(body, k8score.SveltosSecretSourceWithheld) {
+			t.Fatalf("stale secret summary spec: detail=%q body=%s, want secretSource withheld", detail.Detail, body)
 		}
 		if strings.Contains(body, "edited-cm-diff") || strings.Contains(body, "edited-err-msg") {
 			t.Fatalf("stale secret summary spec leaked diff or message: %s", body)
@@ -322,7 +322,7 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 			"metadata":   map[string]any{"name": "cold-prof", "uid": "cold-uid"},
 			"spec":       plainSpec,
 		}}
-		// Do not sync clusterprofiles or clustersummaries before calling ProjectWithDetail.
+		// Do not sync clusterprofiles or clustersummaries before calling ProjectWithPlanOptions.
 		conn := setupSveltosProjectorCache(t, nil, cp)
 		proj := NewSveltosReportProjectorWithPolicy(conn, "get", summaryOnlyChecker)
 
@@ -330,10 +330,10 @@ func TestSveltosReportProjector_OwnerResolutionAndFallback(t *testing.T) {
 		cancel()
 
 		rep := makeTestClusterReport("fleet", "cold-prof--sveltos--spoke-a", "spoke-a", "ClusterProfile", "cold-prof", "cold-uid", "cold-diff", "cold-err")
-		got, detail := proj.ProjectWithDetail(ctx, rep)
+		got, detail, _ := proj.ProjectWithPlanOptions(ctx, rep)
 		body := marshalJSON(t, got.Object)
-		if detail != sveltos.PlanDetailStructure || strings.Contains(body, "cold-diff") || strings.Contains(body, `"message"`) {
-			t.Fatalf("canceled cold lookup: detail=%q body=%s, want structure-only", detail, body)
+		if detail.Detail != sveltos.PlanDetailStructure || strings.Contains(body, "cold-diff") || strings.Contains(body, `"message"`) {
+			t.Fatalf("canceled cold lookup: detail=%q body=%s, want structure-only", detail.Detail, body)
 		}
 	})
 }

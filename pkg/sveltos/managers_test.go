@@ -8,7 +8,7 @@ import (
 )
 
 func TestEvaluateManagersFromFixture(t *testing.T) {
-	cps, ps, summaries, registrations := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, registrations, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}
@@ -302,7 +302,7 @@ func TestEvaluateManagersReleaseFailureMessageAndPerReleaseIsolation(t *testing.
 }
 
 func TestEvaluateManagersAnnotatedObjectUIDJoinPauseAndGVKDisambiguation(t *testing.T) {
-	cps, ps, summaries, registrations := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, registrations, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	spokeA := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-a"}
 	spokeB := TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: "spoke-b"}

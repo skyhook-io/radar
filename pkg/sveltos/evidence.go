@@ -69,10 +69,9 @@ func configOwnerUIDs(config *unstructured.Unstructured) map[profileOwnerKey][]st
 }
 
 type parsedAppliedGroup struct {
-	group          AppliedEvidence
-	explicitUID    string
-	ownerRefUIDs   []string
-	ambiguousOwner bool
+	group        AppliedEvidence
+	explicitUID  string
+	ownerRefUIDs []string
 }
 
 func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedAppliedGroup {
@@ -95,9 +94,8 @@ func parseConfigAppliedGroups(config *unstructured.Unstructured) []parsedApplied
 				Resources:    newPage(resources),
 				Charts:       newPage(charts),
 			},
-			explicitUID:    explicitUID,
-			ownerRefUIDs:   refUIDs,
-			ambiguousOwner: explicitUID == "" && len(refUIDs) > 1,
+			explicitUID:  explicitUID,
+			ownerRefUIDs: refUIDs,
 		}
 	}
 
@@ -391,10 +389,9 @@ func indexReports(reports []*unstructured.Unstructured) map[string]map[TargetKey
 }
 
 type planConflict struct {
-	Kind          string
-	Namespace     string
-	Name          string
-	IsHelmRelease bool
+	Kind      string
+	Namespace string
+	Name      string
 }
 
 func reportForTarget(
@@ -428,17 +425,16 @@ func extractPlanConflicts(report *unstructured.Unstructured) []planConflict {
 	if !isClusterReportObject(report) {
 		return nil
 	}
-	plan := ReadPlanWithOptions(nil, report, nil, nil, ReadPlanOptions{Detail: PlanDetailStructure})
+	plan := ReadPlanWithOptions(nil, report, nil, ReadPlanOptions{Detail: PlanDetailStructure})
 	var out []planConflict
 	for _, e := range plan.Entries.Items {
 		if e.Action != "Conflict" {
 			continue
 		}
 		out = append(out, planConflict{
-			Kind:          e.Ref.Kind,
-			Namespace:     e.Ref.Namespace,
-			Name:          e.Ref.Name,
-			IsHelmRelease: e.Category == PlanEntryCategoryHelmRelease,
+			Kind:      e.Ref.Kind,
+			Namespace: e.Ref.Namespace,
+			Name:      e.Ref.Name,
 		})
 	}
 	return out
@@ -545,7 +541,6 @@ func classifyPlanPreviewState(counts PlanActionCounts, failed, pending []string)
 // ReadPlanWithOptions projects a report into a plan using the supplied visibility options.
 func ReadPlanWithOptions(
 	profile, report *unstructured.Unstructured,
-	target *Ref,
 	summary *unstructured.Unstructured,
 	opts ReadPlanOptions,
 ) Plan {

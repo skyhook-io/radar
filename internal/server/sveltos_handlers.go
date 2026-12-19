@@ -1,12 +1,9 @@
 package server
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -40,15 +37,6 @@ const (
 	sveltosTargetsLimitExceededCode = "targets_limit_exceeded"
 )
 
-func sveltosShortDigest(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		_, _ = fmt.Fprintf(h, "%d:%s\x00", len(p), p)
-	}
-	sum := h.Sum(nil)
-	return hex.EncodeToString(sum[:8])
-}
-
 func (s *Server) writeSveltosTargetsLimitExceeded(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusRequestEntityTooLarge)
@@ -58,23 +46,6 @@ func (s *Server) writeSveltosTargetsLimitExceeded(w http.ResponseWriter, msg str
 		"maxTargets": sveltos.MaxPostTargets,
 		"maxBytes":   sveltos.MaxPostBodyBytes,
 	})
-}
-
-func (s *Server) decodeSveltosPostBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
-	if r.Body == nil {
-		return true
-	}
-	err := decodeBoundedJSONBody(w, r, maxBytes, dst)
-	if err == nil || errors.Is(err, io.EOF) {
-		return true
-	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		s.writeErrorCode(w, http.StatusRequestEntityTooLarge, "request_too_large", fmt.Sprintf("request body exceeds %d bytes", maxBytes))
-		return false
-	}
-	s.writeErrorCode(w, http.StatusBadRequest, sveltosInvalidRequestCode, fmt.Sprintf("invalid JSON body: %v", err))
-	return false
 }
 
 func parseSveltosPostNamespaces(raw []string) ([]string, error) {
@@ -205,7 +176,7 @@ func (s *Server) handleSveltosOverviewPost(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req sveltosOverviewPostRequest
-	if !s.decodeSveltosPostBody(w, r, sveltos.MaxPostBodyBytes, &req) {
+	if !s.decodeJSONRequestBody(w, r, sveltos.MaxPostBodyBytes, true, &req) {
 		return
 	}
 
@@ -283,7 +254,7 @@ func overviewFilterHash(requested []string, incDest bool, filterTargets map[svel
 		slices.Sort(tks)
 		parts = append(parts, "targets="+strings.Join(tks, ","))
 	}
-	return sveltosShortDigest(parts...)
+	return sveltos.CursorFilterDigest(parts...)
 }
 
 func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, params sveltosOverviewRequestParams) {
@@ -384,7 +355,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		coverage[sveltosKindSveltosClusterRegistrations.Key] = scRead.Coverage
 	}
 
-	installed := sveltosInstalled(conn.Discovery())
+	installed := SveltosInstalled(conn.Discovery())
 
 	var sumRead, capiRead, repRead sveltosKindRead
 	var rolloutSCScope sveltos.ScopeRead
@@ -406,18 +377,9 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		capiRead = ev.CAPIClusters
 		repRead = ev.Reports
 		rolloutSCScope = ev.SveltosClusters.ScopeRead
-		if sumRead.Coverage != nil {
-			coverage[sveltosKindClusterSummaries.Key] = sumRead.Coverage
-		}
+		mergeDeliveryEvidenceCoverage(coverage, ev, 0)
 		if ev.ReadSveltos && ev.SveltosClusters.Coverage != nil && ev.SveltosClusters.Coverage.Status != resourceapi.CoverageComplete {
 			rolloutSCCov = ev.SveltosClusters.Coverage
-			coverage[sveltosKindSveltosClusters.Key] = ev.SveltosClusters.Coverage
-		}
-		if ev.ReadCAPI && capiRead.Coverage != nil && capiRead.Coverage.Status != resourceapi.CoverageComplete {
-			coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
-		}
-		if ev.ReadReports && repRead.Coverage != nil && repRead.Coverage.Status != resourceapi.CoverageComplete {
-			coverage[sveltosKindClusterReports.Key] = repRead.Coverage
 		}
 		if !needSC {
 			sveltosClusters = ev.SveltosClusters.Items
@@ -466,7 +428,7 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 				if profile == nil {
 					continue
 				}
-				for _, key := range sveltosCAPITargets(profile, destAllowNS) {
+				for _, key := range sveltos.CAPITargets(profile, destAllowNS) {
 					if target, ok := visible[key]; ok {
 						targets[key] = target
 					}
@@ -516,7 +478,6 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 		ClusterProfilesRead:          cpRead.ScopeRead,
 		ProfilesRead:                 pRead.ScopeRead,
 		SummariesRead:                sumRead.ScopeRead,
-		SveltosClustersRead:          scRead.ScopeRead,
 		RolloutSveltosClustersRead:   rolloutSCScope,
 		RolloutCAPIClustersRead:      capiRead.ScopeRead,
 		IncludeProfiles:              includeProfiles,
@@ -572,7 +533,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req sveltosJoinInventoryPostRequest
-	if !s.decodeSveltosPostBody(w, r, sveltos.MaxPostBodyBytes, &req) {
+	if !s.decodeJSONRequestBody(w, r, sveltos.MaxPostBodyBytes, true, &req) {
 		return
 	}
 
@@ -672,21 +633,6 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		coverage[sveltosKindCAPIClusters.Key] = capiRead.Coverage
 	}
 
-	// Build a deterministic inputDigest over requested namespaces and targets.
-	var inputParts []string
-	if len(requested) > 0 {
-		ns := slices.Clone(requested)
-		slices.Sort(ns)
-		inputParts = append(inputParts, "ns="+strings.Join(ns, ","))
-	}
-	if len(filterTargets) > 0 {
-		tks := make([]string, 0, len(filterTargets))
-		for k := range filterTargets {
-			tks = append(tks, sveltos.TargetKeyAPIString(k))
-		}
-		slices.Sort(tks)
-		inputParts = append(inputParts, "targets="+strings.Join(tks, ","))
-	}
 	targetVis := SveltosTargetNamespaceVisibility(r.Context(), readAuth, conn, requested)
 	if !sveltosCacheUnchanged(conn, started, startedDynamic) || !sveltosAdmissionUnchanged(r.Context(), conn, sessionGen) {
 		s.writeCollectionFailure(w, "sveltos", errReadHandlesChanged)
@@ -696,7 +642,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 	inv, buildErr := sveltos.BuildJoinInventory(sveltos.JoinInventoryInput{
 		Context:                conn.ContextName(),
 		SessionGen:             sessionGen,
-		InputDigest:            sveltosShortDigest(inputParts...),
+		InputDigest:            overviewFilterHash(requested, false, filterTargets),
 		Cursor:                 strings.TrimSpace(req.Cursor),
 		Limit:                  req.Limit,
 		ByteBudget:             sveltos.MaxJoinInventoryPageBytes,
@@ -906,16 +852,27 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 	}
 
 	obj = k8s.WithTypeMeta(obj)
-	var rels *topology.Relationships
-	if !(includeExplainCandidates && !includeEvidence && !includePlanOverview && len(explainTargets) == 0 && selectedTarget == nil && stateFilter == "" && cursor == "") {
-		rels = s.relationshipsFor(r, obj)
-	}
-
 	var nsHash string
 	if len(requestedNS) > 0 {
 		nsCopy := slices.Clone(requestedNS)
 		slices.Sort(nsCopy)
 		nsHash = strings.Join(nsCopy, ",")
+	}
+
+	opts := SveltosProfileDetailOptions{
+		RequestedNamespaces:      requestedNS,
+		IncludeEvidence:          includeEvidence,
+		IncludePlanOverview:      includePlanOverview,
+		IncludeExplainCandidates: includeExplainCandidates,
+		ExplainTargets:           explainTargets,
+		Cursor:                   cursor,
+		FilterHash:               nsHash,
+		Query:                    q.Get("q"),
+		StateFilter:              stateFilter,
+	}
+	var rels *topology.Relationships
+	if !opts.explainCandidatesOnly(selectedTarget) {
+		rels = s.relationshipsFor(r, obj)
 	}
 
 	detail, changed, err := ReadSveltosProfileDetailWithOptions(
@@ -930,17 +887,7 @@ func (s *Server) handleSveltosProfileDetail(w http.ResponseWriter, r *http.Reque
 		limit,
 		resourceapi.RESTSetLimit,
 		aicontext.RedactSecrets,
-		SveltosProfileDetailOptions{
-			RequestedNamespaces:      requestedNS,
-			IncludeEvidence:          includeEvidence,
-			IncludePlanOverview:      includePlanOverview,
-			IncludeExplainCandidates: includeExplainCandidates,
-			ExplainTargets:           explainTargets,
-			Cursor:                   cursor,
-			FilterHash:               nsHash,
-			Query:                    q.Get("q"),
-			StateFilter:              stateFilter,
-		},
+		opts,
 	)
 	if changed || !sveltosCacheUnchanged(conn, started, startedDynamic) {
 		s.writeCollectionFailure(w, kindPlural, errReadHandlesChanged)
@@ -1111,7 +1058,7 @@ func (s *Server) readSveltosClusterRegistration(
 		}, readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", resourceName), false
 	}
 	if _, ok := conn.Discovery().GetGVRWithGroup(resourceName, target.Group); !ok {
-		return missingRegistrationKindResult(conn, startedDynamic, target, resourceName), missingRegistrationKindError(conn, startedDynamic, target, resourceName), false
+		return missingRegistrationKind(conn, startedDynamic, target, resourceName)
 	}
 
 	obj, getErr := readDynamicResourceGet(r.Context(), started, resourceName, target.Group, target.Namespace, target.Name)
@@ -1120,7 +1067,7 @@ func (s *Server) readSveltosClusterRegistration(
 	}
 	if getErr != nil {
 		if errors.Is(getErr, k8s.ErrUnknownDynamicKind) {
-			return missingRegistrationKindResult(conn, startedDynamic, target, resourceName), missingRegistrationKindError(conn, startedDynamic, target, resourceName), false
+			return missingRegistrationKind(conn, startedDynamic, target, resourceName)
 		}
 		if apierrors.IsNotFound(getErr) || errors.Is(getErr, k8score.ErrResourceNotFound) {
 			return SveltosClusterRegistrationRead{
@@ -1138,44 +1085,26 @@ func (s *Server) readSveltosClusterRegistration(
 	return SveltosClusterRegistrationRead{Object: obj}, nil, false
 }
 
-func missingRegistrationKindResult(
+func missingRegistrationKind(
 	conn *k8s.Connection,
 	startedDynamic *k8s.DynamicResourceCache,
 	target sveltos.Ref,
 	resourceName string,
-) SveltosClusterRegistrationRead {
+) (SveltosClusterRegistrationRead, *resourceReadFailure, bool) {
+	var failure *resourceReadFailure
 	if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
-		return SveltosClusterRegistrationRead{
-			State:       sveltos.RegistrationUnknown,
-			CoverageKey: resourceName,
-			Coverage:    singleNamespaceGapCoverage(target.Namespace, readreason.KindSyncPending),
-		}
+		failure = readFailuref(readreason.KindSyncPending, "Resource discovery is still loading")
+	} else if conn.Discovery() != nil && conn.Discovery().GroupHadPartialDiscovery(target.Group) {
+		failure = readFailuref(readreason.ReadError, "discovery for group %q was incomplete; cannot verify %s %s/%s", target.Group, target.Kind, target.Namespace, target.Name)
 	}
-	if conn.Discovery() != nil && conn.Discovery().GroupHadPartialDiscovery(target.Group) {
-		return SveltosClusterRegistrationRead{
-			State:       sveltos.RegistrationUnknown,
-			CoverageKey: resourceName,
-			Coverage:    singleNamespaceGapCoverage(target.Namespace, readreason.ReadError),
-		}
+	if failure == nil {
+		return SveltosClusterRegistrationRead{State: sveltos.RegistrationNotRegistered}, nil, false
 	}
 	return SveltosClusterRegistrationRead{
-		State: sveltos.RegistrationNotRegistered,
-	}
-}
-
-func missingRegistrationKindError(
-	conn *k8s.Connection,
-	startedDynamic *k8s.DynamicResourceCache,
-	target sveltos.Ref,
-	resourceName string,
-) *resourceReadFailure {
-	if startedDynamic == nil || startedDynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
-		return readFailuref(readreason.KindSyncPending, "Resource discovery is still loading")
-	}
-	if conn.Discovery() != nil && conn.Discovery().GroupHadPartialDiscovery(target.Group) {
-		return readFailuref(readreason.ReadError, "discovery for group %q was incomplete; cannot verify %s %s/%s", target.Group, target.Kind, target.Namespace, target.Name)
-	}
-	return nil
+		State:       sveltos.RegistrationUnknown,
+		CoverageKey: resourceName,
+		Coverage:    singleNamespaceGapCoverage(target.Namespace, failure.code),
+	}, failure, false
 }
 
 // GET /api/sveltos/managers performs per-management-cluster reverse lookup for

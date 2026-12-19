@@ -2,6 +2,7 @@ package sveltos
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func findSummaryFor(summaries []*unstructured.Unstructured, profile *unstructure
 }
 
 func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
-	cps, ps, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, ps, summaries, _, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	allProfiles := append(slices.Clone(cps), ps...)
 
 	t.Run("every settled summary reads current including empty selector copy", func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 				continue
 			}
 			clusterName := nestedString(s.Object, "spec", "clusterName")
-			got := parseRolloutWave(owner).position(spokeRef(clusterName).Key(), s, true)
+			got := parseRolloutWaveForScope(owner, nil).position(spokeRef(clusterName).Key(), s, true)
 			if got != RolloutCurrent {
 				t.Errorf("%s (%s): rollout position = %q, want %q", s.GetName(), owner.GetName(), got, RolloutCurrent)
 			}
@@ -72,17 +73,17 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		edge := findByName(t, cps, "edge")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
 		sum := findSummaryFor(summaries, edge, "spoke-a")
-		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutPrevious {
+		if got := parseRolloutWaveForScope(edge, nil).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutPrevious {
 			t.Fatalf("rollout position = %q, want %q", got, RolloutPrevious)
 		}
 	})
 
 	t.Run("cluster outside active wave reads waiting", func(t *testing.T) {
 		canary := findByName(t, cps, "canary-config")
-		if got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true); got != RolloutWaiting {
+		if got := parseRolloutWaveForScope(canary, nil).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true); got != RolloutWaiting {
 			t.Fatalf("spoke-b rollout position = %q, want %q", got, RolloutWaiting)
 		}
-		if got := parseRolloutWave(canary).position(spokeRef("spoke-a").Key(), findSummaryFor(summaries, canary, "spoke-a"), true); got != RolloutCurrent {
+		if got := parseRolloutWaveForScope(canary, nil).position(spokeRef("spoke-a").Key(), findSummaryFor(summaries, canary, "spoke-a"), true); got != RolloutCurrent {
 			t.Fatalf("spoke-a rollout position = %q, want %q", got, RolloutCurrent)
 		}
 	})
@@ -114,7 +115,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-b"},
 					map[string]any{"apiVersion": ClusterGroup + "/v1beta1", "kind": "SveltosCluster", "namespace": "fleet", "name": "spoke-c"},
 				}, "status", "matchingClusters")
-				got := parseRolloutWave(canary).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true)
+				got := parseRolloutWaveForScope(canary, nil).position(spokeRef("spoke-b").Key(), findSummaryFor(summaries, canary, "spoke-b"), true)
 				if got != tc.want {
 					t.Fatalf("maxUpdate=%v: got %q, want %q", tc.maxUpdate, got, tc.want)
 				}
@@ -128,7 +129,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(sum.Object, "OneTime", "spec", "clusterProfileSpec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, "OneTime", "spec", "syncMode")
 		_ = unstructured.SetNestedField(edge.Object, int64(150), "spec", "tier")
-		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != "" {
+		if got := parseRolloutWaveForScope(edge, nil).position(spokeRef("spoke-a").Key(), sum, true); got != "" {
 			t.Fatalf("OneTime rollout position = %q, want empty", got)
 		}
 		d := ReadDeliveryWithOptions(edge, []*unstructured.Unstructured{sum}, ScopeReadFromCoverage(fleetCoverage()), DeliveryOptions{})
@@ -145,7 +146,7 @@ func TestComputeRolloutPosition_LiveEKSFixture(t *testing.T) {
 		_ = unstructured.SetNestedField(edge.Object, float64(100), "spec", "tier")
 		_ = unstructured.SetNestedField(sum.Object, int64(100), "spec", "clusterProfileSpec", "tier")
 		_ = unstructured.SetNestedMap(sum.Object, map[string]any{}, "spec", "clusterProfileSpec", "extraEmpty")
-		if got := parseRolloutWave(edge).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutCurrent {
+		if got := parseRolloutWaveForScope(edge, nil).position(spokeRef("spoke-a").Key(), sum, true); got != RolloutCurrent {
 			t.Fatalf("normalized float/empty comparison = %q, want current", got)
 		}
 	})
@@ -170,7 +171,7 @@ func makeReadySveltosCluster(ns, name string, ready, paused bool) *unstructured.
 }
 
 func TestRolloutHaltedByConditions(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 	canary := findByName(t, cps, "canary-config")
 	matching := nestedSlice(canary.Object, "status", "matchingClusters")
@@ -190,16 +191,16 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 	_ = unstructured.SetNestedField(openSlot.Object, "50%", "spec", "maxUpdate")
 	_ = unstructured.SetNestedSlice(openSlot.Object, []any{first, second, third}, "status", "matchingClusters")
 	dOpen := ReadDeliveryWithOptions(openSlot, summaries, fleetRead, DeliveryOptions{Registrations: allRegs})
-	if dOpen.Counts.Waiting != 0 || len(dOpen.RolloutHaltedBy) != 0 {
-		t.Fatalf("open slot: waiting=%d haltedBy=%+v", dOpen.Counts.Waiting, dOpen.RolloutHaltedBy)
+	if dOpen.StateCounts[StateWaiting] != 0 || len(dOpen.RolloutHaltedBy) != 0 {
+		t.Fatalf("open slot: waiting=%d haltedBy=%+v", dOpen.StateCounts[StateWaiting], dOpen.RolloutHaltedBy)
 	}
 
 	// Full wave with 1 failing and 1 non-failing: waiting yes, halted no.
 	mixed := openSlot.DeepCopy()
 	_ = unstructured.SetNestedSlice(mixed.Object, []any{first, second}, "status", "updatingClusters", "clusters")
 	dMixed := ReadDeliveryWithOptions(mixed, summaries, fleetRead, DeliveryOptions{Registrations: allRegs})
-	if dMixed.Counts.Waiting != 1 || len(dMixed.RolloutHaltedBy) != 0 {
-		t.Fatalf("mixed wave: waiting=%d haltedBy=%+v", dMixed.Counts.Waiting, dMixed.RolloutHaltedBy)
+	if dMixed.StateCounts[StateWaiting] != 1 || len(dMixed.RolloutHaltedBy) != 0 {
+		t.Fatalf("mixed wave: waiting=%d haltedBy=%+v", dMixed.StateCounts[StateWaiting], dMixed.RolloutHaltedBy)
 	}
 	var spokeC *TargetDelivery
 	for i := range dMixed.Targets {
@@ -248,7 +249,7 @@ func TestRolloutHaltedByConditions(t *testing.T) {
 }
 
 func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
-	cps, _, summaries, clusters := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, clusters, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	canary := findByName(t, cps, "canary-config")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 
@@ -258,8 +259,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			makeReadySveltosCluster("fleet", "spoke-b", true, true),
 		}
 		d := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: regs})
-		if d.Counts.Waiting != 0 || len(d.RolloutHaltedBy) != 0 {
-			t.Fatalf("paused spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
+		if d.StateCounts[StateWaiting] != 0 || len(d.RolloutHaltedBy) != 0 {
+			t.Fatalf("paused spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.StateCounts[StateWaiting], d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
 			t.Fatalf("paused spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
@@ -272,8 +273,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			makeReadySveltosCluster("fleet", "spoke-b", false, false),
 		}
 		d := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: regs})
-		if d.Counts.Waiting != 0 || len(d.RolloutHaltedBy) != 0 {
-			t.Fatalf("unready spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.Counts.Waiting, d.RolloutHaltedBy)
+		if d.StateCounts[StateWaiting] != 0 || len(d.RolloutHaltedBy) != 0 {
+			t.Fatalf("unready spoke-b: waiting=%d haltedBy=%+v, want 0/empty", d.StateCounts[StateWaiting], d.RolloutHaltedBy)
 		}
 		if d.Targets[1].Detail.State != StateNotStarted {
 			t.Fatalf("unready spoke-b state = %q, want notStarted", d.Targets[1].Detail.State)
@@ -293,8 +294,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 
 		onlyFleet := ScopeRead{Covers: func(ns string) bool { return ns == "fleet" }}
 		dCandUncovered := ReadDeliveryWithOptions(multi, summaries, onlyFleet, DeliveryOptions{Registrations: regs})
-		if dCandUncovered.Counts.Waiting != 0 || len(dCandUncovered.RolloutHaltedBy) != 0 {
-			t.Fatalf("candidate ns uncovered: waiting=%d halted=%+v", dCandUncovered.Counts.Waiting, dCandUncovered.RolloutHaltedBy)
+		if dCandUncovered.StateCounts[StateWaiting] != 0 || len(dCandUncovered.RolloutHaltedBy) != 0 {
+			t.Fatalf("candidate ns uncovered: waiting=%d halted=%+v", dCandUncovered.StateCounts[StateWaiting], dCandUncovered.RolloutHaltedBy)
 		}
 		if dCandUncovered.Targets[1].Detail.State != StateUnknown {
 			t.Fatalf("candidate ns uncovered state = %q, want unknown", dCandUncovered.Targets[1].Detail.State)
@@ -302,8 +303,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 
 		onlyOther := ScopeRead{Covers: func(ns string) bool { return ns == "other" }}
 		dWaveUncovered := ReadDeliveryWithOptions(multi, summaries, onlyOther, DeliveryOptions{Registrations: regs})
-		if dWaveUncovered.Counts.Waiting != 0 || len(dWaveUncovered.RolloutHaltedBy) != 0 {
-			t.Fatalf("updating wave ns uncovered: waiting=%d halted=%+v", dWaveUncovered.Counts.Waiting, dWaveUncovered.RolloutHaltedBy)
+		if dWaveUncovered.StateCounts[StateWaiting] != 0 || len(dWaveUncovered.RolloutHaltedBy) != 0 {
+			t.Fatalf("updating wave ns uncovered: waiting=%d halted=%+v", dWaveUncovered.StateCounts[StateWaiting], dWaveUncovered.RolloutHaltedBy)
 		}
 	})
 
@@ -336,8 +337,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			mkSC("spoke-b", true, true, "Down"),
 		}
 		dPull := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: regsPullDown})
-		if dPull.Counts.Waiting != 1 || len(dPull.RolloutHaltedBy) != 1 {
-			t.Fatalf("ready pull-mode Down spoke-b must be eligible/waiting, got waiting=%d halted=%+v", dPull.Counts.Waiting, dPull.RolloutHaltedBy)
+		if dPull.StateCounts[StateWaiting] != 1 || len(dPull.RolloutHaltedBy) != 1 {
+			t.Fatalf("ready pull-mode Down spoke-b must be eligible/waiting, got waiting=%d halted=%+v", dPull.StateCounts[StateWaiting], dPull.RolloutHaltedBy)
 		}
 
 		regsPushDown := []*unstructured.Unstructured{
@@ -345,8 +346,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			mkSC("spoke-b", false, true, "Down"),
 		}
 		dPush := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: regsPushDown})
-		if dPush.Counts.Waiting != 0 || len(dPush.RolloutHaltedBy) != 0 {
-			t.Fatalf("push-mode Down spoke-b must NOT be eligible, got waiting=%d halted=%+v", dPush.Counts.Waiting, dPush.RolloutHaltedBy)
+		if dPush.StateCounts[StateWaiting] != 0 || len(dPush.RolloutHaltedBy) != 0 {
+			t.Fatalf("push-mode Down spoke-b must NOT be eligible, got waiting=%d halted=%+v", dPush.StateCounts[StateWaiting], dPush.RolloutHaltedBy)
 		}
 
 		regsPullUnready := []*unstructured.Unstructured{
@@ -354,8 +355,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 			mkSC("spoke-b", true, false, "Down"),
 		}
 		dUnready := ReadDeliveryWithOptions(canary, summaries, fleetRead, DeliveryOptions{Registrations: regsPullUnready})
-		if dUnready.Counts.Waiting != 0 || len(dUnready.RolloutHaltedBy) != 0 {
-			t.Fatalf("unready pull-mode spoke-b must NOT be eligible, got waiting=%d halted=%+v", dUnready.Counts.Waiting, dUnready.RolloutHaltedBy)
+		if dUnready.StateCounts[StateWaiting] != 0 || len(dUnready.RolloutHaltedBy) != 0 {
+			t.Fatalf("unready pull-mode spoke-b must NOT be eligible, got waiting=%d halted=%+v", dUnready.StateCounts[StateWaiting], dUnready.RolloutHaltedBy)
 		}
 	})
 
@@ -392,8 +393,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 				mkCAPI("capi-b", map[string]any{"initialization": map[string]any{"controlPlaneInitialized": true}}),
 			},
 		})
-		if dInitTrue.Counts.Waiting != 1 || len(dInitTrue.RolloutHaltedBy) != 1 {
-			t.Fatalf("CAPI controlPlaneInitialized=true must be eligible/waiting, got waiting=%d halted=%+v", dInitTrue.Counts.Waiting, dInitTrue.RolloutHaltedBy)
+		if dInitTrue.StateCounts[StateWaiting] != 1 || len(dInitTrue.RolloutHaltedBy) != 1 {
+			t.Fatalf("CAPI controlPlaneInitialized=true must be eligible/waiting, got waiting=%d halted=%+v", dInitTrue.StateCounts[StateWaiting], dInitTrue.RolloutHaltedBy)
 		}
 
 		// Not ready when controlPlaneInitialized=false even if older fields are absent or Ready condition is set.
@@ -403,8 +404,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 				mkCAPI("capi-b", map[string]any{"initialization": map[string]any{"controlPlaneInitialized": false}}),
 			},
 		})
-		if dInitFalse.Counts.Waiting != 0 || len(dInitFalse.RolloutHaltedBy) != 0 {
-			t.Fatalf("CAPI controlPlaneInitialized=false must NOT be eligible, got waiting=%d halted=%+v", dInitFalse.Counts.Waiting, dInitFalse.RolloutHaltedBy)
+		if dInitFalse.StateCounts[StateWaiting] != 0 || len(dInitFalse.RolloutHaltedBy) != 0 {
+			t.Fatalf("CAPI controlPlaneInitialized=false must NOT be eligible, got waiting=%d halted=%+v", dInitFalse.StateCounts[StateWaiting], dInitFalse.RolloutHaltedBy)
 		}
 
 		// Ready via ControlPlaneInitialized condition True.
@@ -414,8 +415,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 				mkCAPI("capi-b", map[string]any{"conditions": []any{map[string]any{"type": "ControlPlaneInitialized", "status": "True"}}}),
 			},
 		})
-		if dCond.Counts.Waiting != 1 || len(dCond.RolloutHaltedBy) != 1 {
-			t.Fatalf("CAPI ControlPlaneInitialized=True condition must be eligible/waiting, got waiting=%d halted=%+v", dCond.Counts.Waiting, dCond.RolloutHaltedBy)
+		if dCond.StateCounts[StateWaiting] != 1 || len(dCond.RolloutHaltedBy) != 1 {
+			t.Fatalf("CAPI ControlPlaneInitialized=True condition must be eligible/waiting, got waiting=%d halted=%+v", dCond.StateCounts[StateWaiting], dCond.RolloutHaltedBy)
 		}
 
 		// Unrelated Ready condition without ControlPlaneInitialized is not eligible.
@@ -425,8 +426,8 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 				mkCAPI("capi-b", map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}),
 			},
 		})
-		if dOtherCond.Counts.Waiting != 0 {
-			t.Fatalf("CAPI Ready condition alone must NOT be eligible, got waiting=%d", dOtherCond.Counts.Waiting)
+		if dOtherCond.StateCounts[StateWaiting] != 0 {
+			t.Fatalf("CAPI Ready condition alone must NOT be eligible, got waiting=%d", dOtherCond.StateCounts[StateWaiting])
 		}
 	})
 
@@ -485,8 +486,8 @@ func TestReadDeliveryFull5kWaveWith5kWaiting(t *testing.T) {
 	start := time.Now()
 	d := ReadDeliveryWithOptions(profile, nil, fleetRead, DeliveryOptions{Registrations: regs})
 	elapsed := time.Since(start)
-	if d.Counts.Total != total || d.Counts.Waiting != total-waveSize {
-		t.Fatalf("5k wave counts = %+v, want total=%d waiting=%d", d.Counts, total, total-waveSize)
+	if len(d.Targets) != total || d.StateCounts[StateWaiting] != total-waveSize {
+		t.Fatalf("5k wave counts = %+v, want total=%d waiting=%d", d.StateCounts, total, total-waveSize)
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("5k-slot full wave with 5k waiting targets took %v, want well under 1s", elapsed)
@@ -541,8 +542,8 @@ func TestReadDeliveryRolloutScale10kTargets(t *testing.T) {
 	start := time.Now()
 	d := ReadDeliveryWithOptions(profile, nil, fleetRead, DeliveryOptions{Registrations: regs})
 	elapsed := time.Since(start)
-	if d.Counts.Total != n || d.Counts.Waiting != 1 {
-		t.Fatalf("10k rollout counts = %+v, want total=%d waiting=1", d.Counts, n)
+	if len(d.Targets) != n || d.StateCounts[StateWaiting] != 1 {
+		t.Fatalf("10k rollout counts = %+v, want total=%d waiting=1", d.StateCounts, n)
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("10k target rollout evaluation took %v, want well under 1s", elapsed)
@@ -550,14 +551,14 @@ func TestReadDeliveryRolloutScale10kTargets(t *testing.T) {
 }
 
 func TestFeatureDrift(t *testing.T) {
-	cps, _, summaries, _ := loadFixture(t, "sveltos-v1.18-eks.json")
+	cps, _, summaries, _, _, _, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	fleetRead := ScopeReadFromCoverage(fleetCoverage())
 
 	t.Run("platform-guardrails reports reconciled drift and podinfo has none", func(t *testing.T) {
 		pg := findByName(t, cps, "platform-guardrails")
 		d := ReadDeliveryWithOptions(pg, summaries, fleetRead, DeliveryOptions{})
-		if !d.HasDrift || d.DriftTargets != 0 {
-			t.Fatalf("platform-guardrails drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
+		if !slices.ContainsFunc(d.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }) || testProfileDeliveryRollup(d, ScopeRead{}).DriftTargets != 0 {
+			t.Fatalf("platform-guardrails drift: hasDrift=%v driftTargets=%d", slices.ContainsFunc(d.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }), testProfileDeliveryRollup(d, ScopeRead{}).DriftTargets)
 		}
 		var spokeA *TargetDetail
 		for i := range d.Targets {
@@ -583,8 +584,8 @@ func TestFeatureDrift(t *testing.T) {
 
 		podinfo := findByName(t, cps, "podinfo")
 		dp := ReadDeliveryWithOptions(podinfo, summaries, fleetRead, DeliveryOptions{})
-		if dp.HasDrift || dp.DriftTargets != 0 {
-			t.Fatalf("podinfo should not have drift: hasDrift=%v driftTargets=%d", dp.HasDrift, dp.DriftTargets)
+		if slices.ContainsFunc(dp.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }) || testProfileDeliveryRollup(dp, ScopeRead{}).DriftTargets != 0 {
+			t.Fatalf("podinfo should not have drift: hasDrift=%v driftTargets=%d", slices.ContainsFunc(dp.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }), testProfileDeliveryRollup(dp, ScopeRead{}).DriftTargets)
 		}
 	})
 
@@ -594,8 +595,8 @@ func TestFeatureDrift(t *testing.T) {
 		fs := nestedSlice(sum.Object, "status", "featureSummaries")
 		fs[0].(map[string]any)["status"] = "Failed"
 		d := ReadDeliveryWithOptions(pg, []*unstructured.Unstructured{sum}, fleetRead, DeliveryOptions{})
-		if !d.HasDrift || d.DriftTargets != 1 {
-			t.Fatalf("unreconciled drift: hasDrift=%v driftTargets=%d", d.HasDrift, d.DriftTargets)
+		if !slices.ContainsFunc(d.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }) || testProfileDeliveryRollup(d, ScopeRead{}).DriftTargets != 1 {
+			t.Fatalf("unreconciled drift: hasDrift=%v driftTargets=%d", slices.ContainsFunc(d.Targets, func(target TargetDelivery) bool { return target.Detail.HasDrift }), testProfileDeliveryRollup(d, ScopeRead{}).DriftTargets)
 		}
 		if d.Targets[0].Detail.DriftReconciled || d.Targets[0].Detail.Features[0].Drift.Reconciled {
 			t.Fatalf("failing feature should not be reconciled: %+v", d.Targets[0].Detail.Features[0].Drift)
@@ -729,8 +730,8 @@ func TestRolloutHiddenWaveMemberAndPercentageInvariance(t *testing.T) {
 		if a.State == StateWaiting || a.State != b.State || a.Reason != b.Reason || a.RolloutPosition != b.RolloutPosition {
 			t.Fatalf("hidden wave holder changed visible target: without=%+v with=%+v", a, b)
 		}
-		if dWithout.Counts != dWith.Counts || dWithout.Partial != dWith.Partial {
-			t.Fatalf("hidden wave holder changed counts/partial: without=%+v with=%+v", dWithout.Counts, dWith.Counts)
+		if !maps.Equal(dWithout.StateCounts, dWith.StateCounts) || len(dWithout.Targets) != len(dWith.Targets) || dWithout.Partial != dWith.Partial {
+			t.Fatalf("hidden wave holder changed counts/partial: without=%+v with=%+v", dWithout.StateCounts, dWith.StateCounts)
 		}
 	})
 

@@ -97,7 +97,7 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetSveltosProfilePaused: %v", err)
 		}
-		if !res.PauseAnnotationPresent || res.Profile == nil || res.ResourceVersion != "7" || res.Outcome.Outcome != SveltosPauseOutcomeApplied || res.Outcome.UID != "uid-1" {
+		if !res.Outcome.PauseAnnotationPresent || res.Outcome.ResourceVersion != "7" || res.Outcome.Outcome != SveltosPauseOutcomeApplied || res.Outcome.UID != "uid-1" {
 			t.Fatalf("res = %+v", res)
 		}
 		for _, a := range dyn.Actions() {
@@ -113,7 +113,7 @@ func TestSetSveltosProfilePaused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetSveltosProfilePaused: %v", err)
 		}
-		if !res.PauseAnnotationPresent || res.NoChange || res.Outcome.Outcome != SveltosPauseOutcomeApplied || res.Profile == nil {
+		if !res.Outcome.PauseAnnotationPresent || res.NoChange || res.Outcome.Outcome != SveltosPauseOutcomeApplied {
 			t.Fatalf("res = %+v", res)
 		}
 		actions := dyn.Actions()

@@ -9,12 +9,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// SveltosProfileSummary holds compact Sveltos profile delivery fields attached
-// to ClusterProfile and Profile rows by MCP list_resources.
-
-// SveltosClusterSummary holds compact Sveltos cluster connection and delivery
-// rollup fields attached to SveltosCluster rows by MCP list_resources.
-
 func stripSveltosInlineConfig(obj map[string]any) {
 	sveltos.StripInlineConfig(&unstructured.Unstructured{Object: obj})
 }

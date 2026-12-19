@@ -346,19 +346,19 @@ func TestSveltosInstalledFromDiscovery(t *testing.T) {
 		return &k8s.ResourceDiscovery{ResourceDiscovery: core}
 	}
 
-	if got := sveltosInstalled(nil); got != nil {
+	if got := SveltosInstalled(nil); got != nil {
 		t.Fatalf("no discovery must be unknown, got %v", *got)
 	}
-	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io/SveltosCluster")); got == nil || !*got {
+	if got := SveltosInstalled(discoveryWith("lib.projectsveltos.io/SveltosCluster")); got == nil || !*got {
 		t.Fatalf("registrations served: want installed, got %v", got)
 	}
-	if got := sveltosInstalled(discoveryWith("config.projectsveltos.io/ClusterProfile")); got == nil || !*got {
+	if got := SveltosInstalled(discoveryWith("config.projectsveltos.io/ClusterProfile")); got == nil || !*got {
 		t.Fatalf("profiles alone can target Cluster API clusters: want installed, got %v", got)
 	}
-	if got := sveltosInstalled(discoveryWith("lib.projectsveltos.io/Classifier", "lib.projectsveltos.io/HealthCheck")); got == nil || *got {
+	if got := SveltosInstalled(discoveryWith("lib.projectsveltos.io/Classifier", "lib.projectsveltos.io/HealthCheck")); got == nil || *got {
 		t.Fatalf("a managed cluster with only the agent's APIs is not a management cluster, got %v", got)
 	}
-	if got := sveltosInstalled(discoveryWith("apps.example.io/Widget")); got == nil || *got {
+	if got := SveltosInstalled(discoveryWith("apps.example.io/Widget")); got == nil || *got {
 		t.Fatalf("complete discovery without Sveltos: want absent, got %v", got)
 	}
 }
@@ -386,14 +386,14 @@ func TestSveltosFixtureRESTShapes(t *testing.T) {
 			t.Fatalf("capabilities = %d %s", w.Code, w.Body.String())
 		}
 		var caps struct {
-			SveltosInstalled *bool           `json:"sveltosInstalled"`
+			SveltosInstalled *bool           `json:"SveltosInstalled"`
 			Features         map[string]bool `json:"features"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &caps); err != nil {
 			t.Fatal(err)
 		}
 		if caps.SveltosInstalled == nil || !*caps.SveltosInstalled {
-			t.Fatalf("sveltosInstalled = %v, want true", caps.SveltosInstalled)
+			t.Fatalf("SveltosInstalled = %v, want true", caps.SveltosInstalled)
 		}
 		if !caps.Features["sveltos"] {
 			t.Fatalf("features.sveltos missing/false: %+v", caps.Features)
@@ -1504,10 +1504,6 @@ func TestSveltosRouteValidation(t *testing.T) {
 	t.Cleanup(srv.Stop)
 	handler := srv.Handler()
 
-	over64 := make([]string, 65)
-	for i := range over64 {
-		over64[i] = fmt.Sprintf("sveltos/fleet/spoke-%d", i)
-	}
 	over10 := make([]string, 11)
 	for i := range over10 {
 		over10[i] = fmt.Sprintf("sveltos/fleet/c%d", i)

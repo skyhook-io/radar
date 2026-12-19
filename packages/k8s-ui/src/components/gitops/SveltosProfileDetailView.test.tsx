@@ -169,6 +169,7 @@ describe('SveltosProfileDetailView', () => {
     const detail = makeProfileDetail({
       paused: true,
       pauseState: 'paused',
+      reconciliationLabel: 'Paused',
       delivery: { ...base.delivery!, bucket: 'paused', state: 'paused', badgeLabel: 'Paused' },
     })
     const page = document.createElement('div')

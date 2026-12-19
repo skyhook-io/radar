@@ -120,15 +120,10 @@ func SveltosProfilePauseState(profile *unstructured.Unstructured) (state, label 
 	return "active", "", paused, annPresent
 }
 
-// SveltosPauseResult holds the pause outcome and the profile read back from Kubernetes.
+// SveltosPauseResult holds the verified pause outcome.
 type SveltosPauseResult struct {
 	OperationResult
-	UID                    string
-	ResourceVersion        string
-	PauseAnnotationPresent bool
-	Terminating            bool
-	Outcome                SveltosPauseOutcome
-	Profile                *unstructured.Unstructured
+	Outcome SveltosPauseOutcome
 }
 
 // SetSveltosProfilePaused reads a Sveltos ClusterProfile or Profile and updates
@@ -308,11 +303,7 @@ func buildSveltosPauseResult(
 			Name:      name,
 			NoChange:  noChange,
 		},
-		UID:                    uid,
-		ResourceVersion:        rv,
-		PauseAnnotationPresent: ann,
-		Terminating:            terminating,
-		Outcome:                outcome,
-		Profile:                stored,
+
+		Outcome: outcome,
 	}
 }

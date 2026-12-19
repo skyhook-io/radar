@@ -444,8 +444,8 @@ func TestReadPlanWithOptions_SecretSourceWithholdingAndHashEquivalence(t *testin
 	repA := makeRep("--- old\n+++ new\n- val: secret-alpha\n", "webhook rejected secret-alpha")
 	repB := makeRep("--- old\n+++ new\n- val: secret-beta\n", "webhook rejected secret-beta")
 
-	planA := ReadPlanWithOptions(prof, repA, nil, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
-	planB := ReadPlanWithOptions(prof, repB, nil, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
+	planA := ReadPlanWithOptions(prof, repA, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
+	planB := ReadPlanWithOptions(prof, repB, nil, ReadPlanOptions{Detail: PlanDetailFull, WithholdSecretSource: true})
 
 	if planA.Detail != PlanDetailFull || !slices.Contains(planA.WithheldReasons, WithheldSecretSourceProfile) || planA.EntriesExcludedNoAction != 1 {
 		t.Fatalf("planA = %+v, want detail=full WithheldReasons including secret_source_profile and 1 excluded No Action", planA)

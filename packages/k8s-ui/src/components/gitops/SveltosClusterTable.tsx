@@ -15,6 +15,7 @@ import type { GitOpsSummaryTile } from './GitOpsTableView'
 import { WorkloadHealthCell, workloadHealthSortRank } from './workload-health'
 import {
   sveltosClusterKey,
+  sveltosClusterConnectionStatus,
   sveltosRegistrationHasDeliveryProblem,
   sveltosRegistrationWorkloadHealth,
   type SveltosDeliveryUrgency,
@@ -284,20 +285,71 @@ const cellClass = clsx(TABLE_DENSITY.cellClass, 'border-b border-theme-border al
 // Readiness and connection status answer one question, whether Sveltos can
 // reach the cluster, so they read as one badge; a pause rides beside it.
 export function SveltosClusterConnectionBadges({ registration }: {
-  registration: Pick<SveltosRegistrationRow, 'registered' | 'ready' | 'disconnected' | 'connectionStatus' | 'paused'>
+  registration: Pick<SveltosRegistrationRow, 'registered' | 'ready' | 'disconnected' | 'connectionStatus' | 'paused' | 'reason'>
 }) {
-  const disconnected = Boolean(registration.disconnected)
-  const ready = isConnected(registration)
-  const label = !registration.registered ? 'Unknown'
-    : registration.connectionStatus === 'Down' ? 'Disconnected'
-    : registration.ready === false ? 'Not ready'
-    : ready ? 'Connected' : 'Unknown'
+  const { label, severity } = sveltosClusterConnectionStatus({ ...registration, registered: Boolean(registration.registered) })
   return (
     <div className="flex flex-wrap gap-1">
-      <Badge severity={disconnected ? 'error' : ready ? 'success' : 'neutral'}>{label}</Badge>
-      {registration.paused && <Badge severity="warning">Paused</Badge>}
+      <Badge severity={severity}>{label}</Badge>
+      {registration.paused && <Badge severity="info">Paused</Badge>}
     </div>
   )
+}
+
+export function SveltosClusterDeliveryCell({ registration }: {
+  registration: Pick<SveltosRegistrationRow, 'delivery' | 'profilesPartial'>
+}) {
+  const { delivery } = registration
+  const fallbackDelivery = registration.profilesPartial ? 'Unknown' : '—'
+  return delivery ? (
+    <div className="min-w-0 max-w-sm space-y-0.5">
+      {delivery.badgeLabel && (
+        <div className="flex flex-wrap items-center gap-1">
+          <Badge
+            severity={delivery.badgeSeverity}
+            size="sm"
+            className="shrink-0"
+          >
+            {delivery.badgeLabel}
+          </Badge>
+        </div>
+      )}
+      {delivery.breakdown && delivery.breakdown !== delivery.badgeLabel && (
+        <span className="block text-xs text-theme-text-secondary">
+          {delivery.breakdown}
+        </span>
+      )}
+      {delivery.reason && (
+        <span className="block truncate text-[11px] text-theme-text-tertiary" title={delivery.reason}>
+          {delivery.reason}
+        </span>
+      )}
+    </div>
+  ) : (
+    <span className={fallbackDelivery === '—' ? 'text-theme-text-tertiary' : 'text-theme-text-secondary'}>
+      {fallbackDelivery}
+    </span>
+  )
+}
+
+export function SveltosClusterProfileCountCell({ registration }: {
+  registration: Pick<SveltosRegistrationRow, 'profileCount' | 'profilesPartial' | 'unevaluatedProfiles'>
+}) {
+  const profileCount = registration.profileCount ?? 0
+  const profilesPartial = Boolean(registration.profilesPartial)
+  const unevaluatedProfiles = registration.unevaluatedProfiles ?? 0
+  const profilesCountIncomplete = profilesPartial || unevaluatedProfiles > 0
+  const profilesLabel = profilesCountIncomplete && !profileCount
+    ? 'Unknown'
+    : boundedCountLabel(profileCount, profilesCountIncomplete)
+  const profilesTip = profilesCountIncomplete
+    ? 'Partial profile coverage — actual count may be higher.'
+    : undefined
+  return profilesTip ? (
+    <Tooltip content={profilesTip}>
+      <span className="cursor-help border-b border-dotted border-theme-text-tertiary/60">{profilesLabel}</span>
+    </Tooltip>
+  ) : profilesLabel
 }
 
 export function SveltosClusterMode({ registration }: {
@@ -465,19 +517,7 @@ export function SveltosClusterTable({
             <tbody>
               {visible.map(row => {
                 const { ref } = row
-                const profileCount = row.profileCount ?? 0
-                const profilesPartial = Boolean(row.profilesPartial)
-                const unevaluatedProfiles = row.unevaluatedProfiles ?? 0
-                const profilesCountIncomplete = profilesPartial || unevaluatedProfiles > 0
-                const profilesLabel = profilesCountIncomplete && !profileCount
-                  ? 'Unknown'
-                  : boundedCountLabel(profileCount, profilesCountIncomplete)
-                const profilesTip = profilesCountIncomplete
-                  ? 'Partial profile coverage — actual count may be higher.'
-                  : undefined
                 const workloadHealth = sveltosRegistrationWorkloadHealth(row)
-                const delivery = row.delivery
-                const fallbackDelivery = profilesPartial ? 'Unknown' : '—'
                 return (
                   <tr
                     key={rowKey(row)}
@@ -499,35 +539,7 @@ export function SveltosClusterTable({
                       )}
                     </td>
                     <td className={clsx(cellClass, 'min-w-44')}>
-                      {delivery ? (
-                        <div className="min-w-0 max-w-sm space-y-0.5">
-                          {delivery.badgeLabel && (
-                            <div className="flex flex-wrap items-center gap-1">
-                              <Badge
-                                severity={delivery.badgeSeverity}
-                                size="sm"
-                                className="shrink-0"
-                              >
-                                {delivery.badgeLabel}
-                              </Badge>
-                            </div>
-                          )}
-                          {delivery.breakdown && delivery.breakdown !== delivery.badgeLabel && (
-                            <span className="block text-xs text-theme-text-secondary">
-                              {delivery.breakdown}
-                            </span>
-                          )}
-                          {delivery.reason && (
-                            <span className="block truncate text-[11px] text-theme-text-tertiary" title={delivery.reason}>
-                              {delivery.reason}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span className={fallbackDelivery === '—' ? 'text-theme-text-tertiary' : 'text-theme-text-secondary'}>
-                          {fallbackDelivery}
-                        </span>
-                      )}
+                      <SveltosClusterDeliveryCell registration={row} />
                     </td>
                     {showWorkloadHealth && (
                       <td className={clsx(cellClass, 'min-w-36')}>
@@ -544,11 +556,7 @@ export function SveltosClusterTable({
                       </td>
                     )}
                     <td className={clsx(cellClass, 'whitespace-nowrap')}>
-                      {profilesTip ? (
-                        <Tooltip content={profilesTip}>
-                          <span className="cursor-help border-b border-dotted border-theme-text-tertiary/60">{profilesLabel}</span>
-                        </Tooltip>
-                      ) : profilesLabel}
+                      <SveltosClusterProfileCountCell registration={row} />
                     </td>
                     <td className={clsx(cellClass, 'whitespace-nowrap')}>{row.kubernetesVersion || 'Unknown'}</td>
                     <td className={cellClass}><SveltosClusterMode registration={row} /></td>

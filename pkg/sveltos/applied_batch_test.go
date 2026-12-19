@@ -13,7 +13,7 @@ import (
 )
 
 func TestResolveAppliedBatch_EKSFixtureGroupRevisionAndRepoURLRedaction(t *testing.T) {
-	cps, ps, sums, clusters, configs, _ := loadFullEKSFixture(t)
+	cps, ps, sums, clusters, _, configs, _ := loadFixture(t, "sveltos-v1.18-eks.json")
 	allRead := ScopeRead{Complete: true, ClusterComplete: true, Covers: func(ns string) bool { return ns != "" }}
 
 	spokeA := findByName(t, clusters, "spoke-a")
@@ -590,7 +590,7 @@ func TestRegistrationRecreationAndAbsenceBinding(t *testing.T) {
 			}
 
 			// 1. Board rows: recreated reg B must not receive A's failed delivery, and must be partial.
-			rows := buildClusterRows(clusterRowsInput{
+			rows := overviewRegistrationRows(t, OverviewInput{
 				ClusterProfiles: []*unstructured.Unstructured{prof}, Summaries: []*unstructured.Unstructured{sum},
 				SveltosClusters: sveltosRegs, CAPIClusters: capiRegs,
 				ClusterProfilesRead: allRead, ProfilesRead: allRead, SummariesRead: allRead,

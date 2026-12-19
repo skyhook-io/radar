@@ -173,6 +173,5 @@ export function useGitOpsDetailNav() {
     navigateToDetail,
     detailLink,
     openOwner,
-    hasHostResolver: Boolean(resolveGitOpsDetailRoute),
   }
 }

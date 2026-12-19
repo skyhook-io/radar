@@ -423,7 +423,7 @@ func containsBoundedToken(s, token string) bool {
 	return false
 }
 
-func pendingFeatureIDs(summary *unstructured.Unstructured, redact func(string) string) []string {
+func pendingFeatureIDs(summary *unstructured.Unstructured) []string {
 	if summary == nil {
 		return nil
 	}
@@ -435,7 +435,7 @@ func pendingFeatureIDs(summary *unstructured.Unstructured, redact func(string) s
 		}
 		id := nestedString(feature, "featureID")
 		if id != "" || nestedString(feature, "reason") != "" ||
-			clipDiagnostic(redact, nestedString(feature, "message"), maxDiagnosticBytes) != "" {
+			nestedString(feature, "message") != "" {
 			ids = append(ids, id)
 			continue
 		}

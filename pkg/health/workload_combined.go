@@ -34,17 +34,17 @@ var fleetLevelRanks = map[FleetLevel]int{
 	FleetUnhealthy: 4, FleetDegraded: 3, FleetProgressing: 2, FleetHealthy: 1, FleetNeutral: 0,
 }
 
-// FleetLevelRank ranks observed health levels from best to worst.
-func FleetLevelRank(l FleetLevel) int {
+// fleetLevelRank ranks observed health levels from best to worst.
+func fleetLevelRank(l FleetLevel) int {
 	if r, ok := fleetLevelRanks[l]; ok {
 		return r
 	}
 	return -1
 }
 
-// WorseFleetLevel returns the less healthy of two observed levels.
-func WorseFleetLevel(a, b FleetLevel) FleetLevel {
-	if a == "" || (b != "" && FleetLevelRank(b) > FleetLevelRank(a)) {
+// worseFleetLevel returns the less healthy of two observed levels.
+func worseFleetLevel(a, b FleetLevel) FleetLevel {
+	if a == "" || (b != "" && fleetLevelRank(b) > fleetLevelRank(a)) {
 		return b
 	}
 	return a
@@ -214,7 +214,7 @@ func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, pods
 			continue
 		}
 		if worst == nil ||
-			FleetLevelRank(jg.Level) > FleetLevelRank(worst.Level) ||
+			fleetLevelRank(jg.Level) > fleetLevelRank(worst.Level) ||
 			(jg.Level == worst.Level && jg.PodName < worst.PodName) {
 			cp := jg
 			worst = &cp
@@ -477,11 +477,11 @@ func (a *healthAccumulator) add(m RollupMember, lvl FleetLevel, reason string) {
 	if lvl == FleetNeutral {
 		a.neutral++
 	}
-	a.level = WorseFleetLevel(a.level, lvl)
+	a.level = worseFleetLevel(a.level, lvl)
 	if lvl == FleetUnhealthy || lvl == FleetDegraded || lvl == FleetProgressing {
 		cand := WorstWorkload{Ref: m.Ref.Ref, UID: m.Ref.UID, Level: lvl, Reason: reason, PodName: m.PodName, ClusterID: m.Ref.ClusterID}
 		if a.worst == nil || cmp.Or(
-			cmp.Compare(FleetLevelRank(a.worst.Level), FleetLevelRank(cand.Level)),
+			cmp.Compare(fleetLevelRank(a.worst.Level), fleetLevelRank(cand.Level)),
 			cmp.Compare(cand.Kind, a.worst.Kind),
 			cmp.Compare(cand.Namespace, a.worst.Namespace),
 			cmp.Compare(cand.Name, a.worst.Name),
@@ -508,7 +508,7 @@ func preferMemberObservation(cand, cur RollupMember) bool {
 	}
 	return cmp.Or(
 		cmp.Compare(obsRank(cur), obsRank(cand)),
-		cmp.Compare(FleetLevelRank(cur.Level), FleetLevelRank(cand.Level)),
+		cmp.Compare(fleetLevelRank(cur.Level), fleetLevelRank(cand.Level)),
 		cmp.Compare(cand.Reason, cur.Reason),
 		cmp.Compare(cand.PodName, cur.PodName),
 		cmp.Compare(string(cand.RolloutPhase), string(cur.RolloutPhase)),

@@ -1,13 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   gitOpsDetailTargetForOwner,
-  gitOpsDetailTargetForResource,
   gitOpsRouteForKind,
   gitOpsRouteForOwner,
   gitOpsRouteForResource,
   isSveltosDetailRouteTarget,
   sveltosDrawerTargetForResource,
-  sveltosIssueGitOpsPath,
   sveltosIssueGitOpsTarget,
 } from './gitops-route'
 
@@ -119,7 +117,7 @@ describe('gitOpsRouteForKind', () => {
   })
 })
 
-describe('sveltosIssueGitOpsPath', () => {
+describe('sveltosIssueGitOpsTarget', () => {
   const profileIssue = {
     group: 'config.projectsveltos.io',
     kind: 'ClusterProfile',
@@ -138,24 +136,24 @@ describe('sveltosIssueGitOpsPath', () => {
   }
 
   it('opens the profile detail page pinned to ?target= when clicking an affected cluster', () => {
-    expect(sveltosIssueGitOpsPath(
+    expect(sveltosIssueGitOpsTarget(
       { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-1' },
       profileIssue,
-    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-1')
+    )).toEqual({ kind: 'ClusterProfile', group: 'config.projectsveltos.io', namespace: undefined, name: 'baseline', target: 'fleet/spoke-1' })
 
-    expect(sveltosIssueGitOpsPath(
+    expect(sveltosIssueGitOpsTarget(
       { group: 'cluster.x-k8s.io', kind: 'Cluster', namespace: 'fleet', name: 'capi-1' },
       { ...profileIssue, kind: 'Profile', namespace: 'fleet', name: 'team-a' },
-    )).toBe('/gitops/detail/profiles/fleet/team-a?apiGroup=config.projectsveltos.io&target=capi%3Afleet%2Fcapi-1')
+    )).toEqual({ kind: 'Profile', group: 'config.projectsveltos.io', namespace: 'fleet', name: 'team-a', target: 'capi:fleet/capi-1' })
   })
 
   it('pins ?target= on subject click when a single target is affected, and opens unpinned for multi-target issues', () => {
-    expect(sveltosIssueGitOpsPath(
+    expect(sveltosIssueGitOpsTarget(
       { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
       profileIssue,
-    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io')
+    )).toEqual({ kind: 'ClusterProfile', group: 'config.projectsveltos.io', namespace: undefined, name: 'baseline' })
 
-    expect(sveltosIssueGitOpsPath(
+    expect(sveltosIssueGitOpsTarget(
       { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
       {
         ...profileIssue,
@@ -167,7 +165,7 @@ describe('sveltosIssueGitOpsPath', () => {
           }],
         },
       },
-    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-1')
+    )).toEqual({ kind: 'ClusterProfile', group: 'config.projectsveltos.io', namespace: undefined, name: 'baseline', target: 'fleet/spoke-1' })
   })
 
   it('produces structured targets via sveltosIssueGitOpsTarget, sveltosDrawerTargetForResource, and gitOpsDetailTargetForOwner', () => {
@@ -193,7 +191,7 @@ describe('sveltosIssueGitOpsPath', () => {
       name: 'baseline',
     })
 
-    expect(gitOpsDetailTargetForResource({
+    expect(sveltosDrawerTargetForResource({
       apiVersion: 'lib.projectsveltos.io/v1beta1',
       kind: 'SveltosCluster',
       metadata: { namespace: 'fleet', name: 'spoke-1' },
@@ -245,12 +243,12 @@ describe('sveltosIssueGitOpsPath', () => {
       namespace: 'fleet',
       name: 'spoke-down',
     }
-    expect(sveltosIssueGitOpsPath(
+    expect(sveltosIssueGitOpsTarget(
       { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' },
       clusterIssue,
-    )).toBe('/gitops/detail/clusterprofiles/_/baseline?apiGroup=config.projectsveltos.io&target=fleet%2Fspoke-down')
+    )).toEqual({ kind: 'ClusterProfile', group: 'config.projectsveltos.io', namespace: undefined, name: 'baseline', target: 'fleet/spoke-down' })
 
-    expect(sveltosIssueGitOpsPath(clusterIssue, clusterIssue))
-      .toBe('/gitops/detail/sveltosclusters/fleet/spoke-down?apiGroup=lib.projectsveltos.io')
+    expect(sveltosIssueGitOpsTarget(clusterIssue, clusterIssue))
+      .toEqual({ kind: 'SveltosCluster', group: 'lib.projectsveltos.io', namespace: 'fleet', name: 'spoke-down' })
   })
 })
