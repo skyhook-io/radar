@@ -277,4 +277,54 @@ func TestPodLogsStream_EndEventIncludesHasPreviousRunWhenRestarted(t *testing.T)
 			}
 		})
 	}
+
+	t.Run("pod recreated with different UID omits hasPreviousRun", func(t *testing.T) {
+		original := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: "recreated-web", UID: "uid-old"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", RestartCount: 0}}},
+		}
+		seedCNPGPods(t, original)
+
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			// Replace the cached pod with a new incarnation (different UID, RestartCount > 0) before EOF.
+			_ = testFakeClient.CoreV1().Pods("rad909").Delete(context.Background(), "recreated-web", metav1.DeleteOptions{})
+			replacement := original.DeepCopy()
+			replacement.UID = "uid-new"
+			replacement.Status.ContainerStatuses[0].RestartCount = 3
+			_, _ = testFakeClient.CoreV1().Pods("rad909").Create(context.Background(), replacement, metav1.CreateOptions{})
+			lister := k8s.GetResourceCache().Pods()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if p, err := lister.Pods("rad909").Get("recreated-web"); err == nil && p.UID == "uid-new" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			<-unblock
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prev) })
+		close(unblock)
+
+		got := readSSEFor(t, "/api/pods/rad909/recreated-web/logs/stream?container=app", 5*time.Second)
+		if !strings.Contains(got, "event: end") {
+			t.Fatalf("expected end event, got: %s", got)
+		}
+		if strings.Contains(got, `"hasPreviousRun":true`) {
+			t.Fatalf("must not emit hasPreviousRun from a replaced pod UID: %s", got)
+		}
+	})
 }

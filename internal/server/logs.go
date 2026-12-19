@@ -248,9 +248,13 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If no container specified, get the first one
-	if container == "" {
-		if pod := cachedPod(ctx, namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
+	// Capture the cached pod UID when opening the stream so EOF does not attribute
+	// restart history from a recreated pod of the same name to this stream.
+	var initialPodUID types.UID
+	if pod := cachedPod(ctx, namespace, podName); pod != nil {
+		initialPodUID = pod.UID
+		// If no container specified, get the first one
+		if container == "" && len(pod.Spec.Containers) > 0 {
 			container = pod.Spec.Containers[0].Name
 		}
 	}
@@ -305,6 +309,11 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				Follow:       true,
 			})
 			if err == nil {
+				if initialPodUID == "" {
+					if p := cachedPod(ctx, namespace, podName); p != nil {
+						initialPodUID = p.UID
+					}
+				}
 				break
 			}
 			if follow.endIfRetired(w, flusher) || ctx.Err() != nil {
@@ -382,8 +391,10 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
 					endPayload := map[string]any{"reason": "stream ended"}
-					if hadEarlier, _ := podlogs.EarlierRun(cachedPod(ctx, namespace, podName), container); hadEarlier {
-						endPayload["hasPreviousRun"] = true
+					if pod := cachedPod(ctx, namespace, podName); pod != nil && (initialPodUID == "" || pod.UID == initialPodUID) {
+						if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+							endPayload["hasPreviousRun"] = true
+						}
 					}
 					sendSSEEvent(w, flusher, "end", endPayload)
 					return
