@@ -421,7 +421,6 @@ type DestinationIdentity struct {
 	Server         string   `json:"server,omitempty"`
 	PathHash       string   `json:"pathHash,omitempty"`
 	CAFingerprints []string `json:"caFingerprints,omitempty"`
-	IdentitySource string   `json:"identitySource,omitempty"`
 	// UnresolvedReason is set only when Server is empty.
 	UnresolvedReason DestinationUnresolvedReason `json:"unresolvedReason,omitempty"`
 }
@@ -841,8 +840,7 @@ type TargetDetail struct {
 	SummaryPaused     bool   `json:"summaryPaused,omitempty"`
 	SummarySuspension string `json:"summarySuspension,omitempty"`
 
-	HasNonRetriableFailure bool   `json:"hasNonRetriableFailure,omitempty"`
-	ClusterPausedReason    string `json:"clusterPausedReason,omitempty"`
+	ClusterPausedReason string `json:"clusterPausedReason,omitempty"`
 
 	ProfileFailure                         string `json:"profileFailure,omitempty"`
 	ProfileFailureIsOptimisticLockConflict bool   `json:"profileFailureIsOptimisticLockConflict,omitempty"`
@@ -1029,13 +1027,12 @@ const (
 )
 
 // PlanActionCounts tallies exact upstream ClusterReport actions mapped into
-// typed buckets.
+// typed buckets. Entries that would change nothing are not counted.
 type PlanActionCounts struct {
 	Create   int `json:"create"`
 	Update   int `json:"update"`
 	Delete   int `json:"delete"`
 	Conflict int `json:"conflict"`
-	NoAction int `json:"noAction"`
 	Error    int `json:"error"`
 	Other    int `json:"other"`
 }
@@ -1049,17 +1046,9 @@ const (
 	PlanFreshnessPreviousSpec PlanFreshnessStatus = "previousSpec"
 )
 
-// PlanFreshnessBasis records the evidence source for a non-unknown freshness status.
-type PlanFreshnessBasis string
-
-const (
-	PlanFreshnessBasisSpecCopyDiff PlanFreshnessBasis = "spec_copy_diff"
-)
-
-// PlanFreshness pairs freshness status with its evidence basis when known.
+// PlanFreshness says whether the plan describes the current profile.
 type PlanFreshness struct {
 	Status PlanFreshnessStatus `json:"status"`
-	Basis  PlanFreshnessBasis  `json:"basis,omitempty"`
 }
 
 // PlanEntryCategory distinguishes Kubernetes resource entries from Helm release entries.

@@ -176,8 +176,8 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	alicePerms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alicePerms)
 
-	reqBody := sveltosAppliedRequest{
-		Targets: []sveltosAppliedTargetReq{
+	reqBody := sveltos.AppliedBatchRequest{
+		Targets: []sveltos.AppliedTargetRequest{
 			{
 				Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1",
 				Profiles: []sveltos.Ref{
@@ -205,7 +205,7 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 		t.Fatalf("response leaked denied ClusterConfiguration resource or repository metadata: %s", w.Body.String())
 	}
 
-	var got sveltosAppliedResponse
+	var got sveltos.AppliedBatchResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +226,8 @@ func TestSveltosAppliedHandler_ExactConfigGateRedactionAndRotation(t *testing.T)
 	}
 
 	// Conflicting duplicate pair (same target+profile, different UID) -> 400.
-	dupConflict := sveltosAppliedRequest{
-		Targets: []sveltosAppliedTargetReq{
+	dupConflict := sveltos.AppliedBatchRequest{
+		Targets: []sveltos.AppliedTargetRequest{
 			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-a"}}},
 			{Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1", Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "uid-b"}}},
 		},
@@ -263,8 +263,8 @@ func TestSveltosAppliedHandler_SharedWithoutAuthOriginsAndCursorReset(t *testing
 	srv := New(Config{ListenAddress: "0.0.0.0", AuthConfig: auth.Config{Mode: "none"}})
 	t.Cleanup(srv.Stop)
 
-	reqBody := sveltosAppliedRequest{
-		Targets: []sveltosAppliedTargetReq{{
+	reqBody := sveltos.AppliedBatchRequest{
+		Targets: []sveltos.AppliedTargetRequest{{
 			Key: "sveltos/fleet/prod-eks", UID: "sc-eks-1",
 			Profiles: []sveltos.Ref{{Kind: "ClusterProfile", Name: "podinfo", UID: "cp-pod-1"}},
 		}},
@@ -288,7 +288,7 @@ func TestSveltosAppliedHandler_SharedWithoutAuthOriginsAndCursorReset(t *testing
 		Route: sveltos.CursorRouteApplied, FilterHash: "other-input", LastKey: "z",
 	})
 	wReset := servePostJSON(srv.Handler(), "/api/sveltos/applied", reqBody, "", "", "same-origin")
-	var resetResp sveltosAppliedResponse
+	var resetResp sveltos.AppliedBatchResponse
 	_ = json.Unmarshal(wReset.Body.Bytes(), &resetResp)
 	if wReset.Code != http.StatusOK || len(resetResp.Items) != 1 {
 		t.Fatalf("expected restart from page 0 on filterHash mismatch, got status=%d resp=%+v", wReset.Code, resetResp)

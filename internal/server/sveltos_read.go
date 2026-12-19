@@ -910,7 +910,7 @@ func resolveSveltosDestination(
 		return dest
 	}
 
-	server, source := target.Endpoint, "workloadIdentity"
+	server := target.Endpoint
 	if server != "" {
 		if target.CASecretName != "" && !target.WorkloadIdentityInsecure && readSecret != nil && !k8s.OwnSecretReadBlocked(nil) {
 			if secret, err := readSecret(ctx, key.Namespace, target.CASecretName); err == nil && secret != nil {
@@ -943,7 +943,6 @@ func resolveSveltosDestination(
 				secretKey = name
 			}
 		}
-		source = "kubeconfigSecret"
 		if cluster := kubeconfigDestinationCluster(secret.Data[secretKey], false); cluster != nil {
 			server = cluster.Server
 			if !cluster.InsecureSkipTLSVerify {
@@ -964,7 +963,7 @@ func resolveSveltosDestination(
 	if path := u.Path; path != "" && path != "/" {
 		dest.PathHash = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(path)))
 	}
-	dest.Server, dest.IdentitySource = sanitized, source
+	dest.Server = sanitized
 	return dest
 }
 

@@ -391,8 +391,6 @@ type RollupMemberClaim struct {
 	Source         string           `json:"source"`
 	Attribution    ClaimAttribution `json:"attribution"`
 	ClusterStamped bool             `json:"clusterStamped,omitempty"`
-	StampKey       string           `json:"stampKey,omitempty"`
-	RequestedUID   string           `json:"requestedUid,omitempty"`
 	ManagerID      string           `json:"-"`
 }
 
@@ -418,7 +416,6 @@ type RollupMember struct {
 	Level           FleetLevel          `json:"level,omitempty"`
 	Reason          string              `json:"reason,omitempty"`
 	PodName         string              `json:"podName,omitempty"`
-	RolloutPhase    RolloutPhase        `json:"rolloutPhase,omitempty"`
 	Claims          []RollupMemberClaim `json:"claims"`
 }
 
@@ -511,7 +508,6 @@ func preferMemberObservation(cand, cur RollupMember) bool {
 		cmp.Compare(fleetLevelRank(cur.Level), fleetLevelRank(cand.Level)),
 		cmp.Compare(cand.Reason, cur.Reason),
 		cmp.Compare(cand.PodName, cur.PodName),
-		cmp.Compare(string(cand.RolloutPhase), string(cur.RolloutPhase)),
 	) < 0
 }
 

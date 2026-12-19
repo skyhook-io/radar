@@ -33,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/workloadhealthapi"
 )
 
 const (
@@ -53,25 +54,6 @@ const (
 	maxWorkloadHealthUIDLength           = 128
 )
 
-type workloadHealthRequest struct {
-	Items        []workloadHealthItemReq `json:"items,omitempty"`
-	HelmReleases []workloadHealthHelmReq `json:"helmReleases,omitempty"`
-}
-
-type workloadHealthItemReq struct {
-	ClaimID       string                        `json:"claimId"`
-	Ref           health.RollupMemberRef        `json:"ref"`
-	ExpectedOwner *sveltosWorkloadExpectedOwner `json:"expectedOwner,omitempty"`
-	OwnerBinding  string                        `json:"ownerBinding,omitempty"`
-}
-
-type workloadHealthHelmReq struct {
-	ClaimID          string `json:"claimId"`
-	StorageNamespace string `json:"storageNamespace"`
-	ReleaseName      string `json:"releaseName"`
-	OwnerBinding     string `json:"ownerBinding,omitempty"`
-}
-
 type normalizedWorkloadHealthItem struct {
 	ClaimID string
 	Ref     health.RollupMemberRef
@@ -85,38 +67,12 @@ type normalizedWorkloadHealthHelm struct {
 	Claim            sveltosHelmClaim
 }
 
-type workloadHealthDeniedClaim struct {
-	ClaimID string          `json:"claimId"`
-	Source  string          `json:"source"`
-	Code    readreason.Code `json:"code"`
-}
-
-type workloadHealthHelmCoverage struct {
-	Status            string   `json:"status"`
-	IncompleteReasons []string `json:"incompleteReasons,omitempty"`
-}
-
-type workloadHealthHelmResult struct {
-	ClaimID          string                     `json:"claimId"`
-	StorageNamespace string                     `json:"storageNamespace"`
-	ReleaseName      string                     `json:"releaseName"`
-	InventorySource  string                     `json:"inventorySource"`
-	ReleaseRevision  int                        `json:"releaseRevision,omitempty"`
-	Coverage         workloadHealthHelmCoverage `json:"coverage"`
-
+// helmReleaseHealth is one release's answer while its members are collected.
+type helmReleaseHealth struct {
+	req      normalizedWorkloadHealthHelm
+	coverage workloadhealthapi.HelmReleaseCoverage
 	// Several releases can share a claim ID, so packing tracks their members separately.
 	members []*health.RollupMember
-}
-
-type workloadHealthResponse struct {
-	ObservedAt   string                      `json:"observedAt"`
-	SessionGen   string                      `json:"sessionGen,omitempty"`
-	Members      []health.RollupMember       `json:"members"`
-	DeniedClaims []workloadHealthDeniedClaim `json:"deniedClaims"`
-	HelmReleases []workloadHealthHelmResult  `json:"helmReleases"`
-
-	TruncatedDirectClaims []string              `json:"truncatedDirectClaims,omitempty"`
-	Coverage              *resourceapi.Coverage `json:"coverage"`
 }
 
 // handleWorkloadsHealth serves POST /api/workloads/health.
@@ -136,7 +92,7 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 
-	var req workloadHealthRequest
+	var req workloadhealthapi.Request
 	if !s.decodeJSONRequestBody(w, r, maxWorkloadHealthRequestBytes, false, &req) {
 		return
 	}
@@ -182,10 +138,10 @@ func (s *Server) handleWorkloadsHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := workloadHealthResponse{
+	resp := workloadhealthapi.Response{
 		ObservedAt: now.Format(time.RFC3339), SessionGen: sessionGen,
 		Members: eval.sortedMembers(), DeniedClaims: eval.sortedDeniedClaims(),
-		HelmReleases: eval.sortedHelmResults(), Coverage: eval.buildCoverage(),
+		HelmReleases: eval.wireHelmResults(), Coverage: eval.buildCoverage(),
 	}
 	raw, err := packBoundedWorkloadHealthResponse(&resp, eval, maxWorkloadHealthResponseBytes)
 	if err != nil {
@@ -212,7 +168,7 @@ func canonicalizeMemberRef(in health.RollupMemberRef) health.RollupMemberRef {
 	}
 }
 
-func normalizeAndValidateWorkloadHealthRequest(req *workloadHealthRequest) ([]normalizedWorkloadHealthItem, []normalizedWorkloadHealthHelm, error) {
+func normalizeAndValidateWorkloadHealthRequest(req *workloadhealthapi.Request) ([]normalizedWorkloadHealthItem, []normalizedWorkloadHealthHelm, error) {
 	if len(req.Items) == 0 && len(req.HelmReleases) == 0 {
 		return nil, nil, errors.New("at least one item or helmRelease is required")
 	}
@@ -311,8 +267,8 @@ type workloadHealthEvaluator struct {
 	coverageGaps         map[readreason.Code]bool
 	observations         map[resourceid.Ref]capturedObservation
 	members              map[health.RollupMemberRef]*health.RollupMember
-	deniedClaims         []workloadHealthDeniedClaim
-	helmResults          []workloadHealthHelmResult
+	deniedClaims         []workloadhealthapi.DeniedClaim
+	helmResults          []helmReleaseHealth
 }
 
 func (e *workloadHealthEvaluator) objectScope() *helm.ObjectScope {
@@ -626,7 +582,7 @@ func (e *workloadHealthEvaluator) authorizeDirectItems(items []normalizedWorkloa
 		}
 		if !allowed {
 			e.coverageGaps[denyCode] = true
-			e.deniedClaims = append(e.deniedClaims, workloadHealthDeniedClaim{ClaimID: it.ClaimID, Source: "direct", Code: denyCode})
+			e.deniedClaims = append(e.deniedClaims, workloadhealthapi.DeniedClaim{ClaimID: it.ClaimID, Source: "direct", Code: denyCode})
 			continue
 		}
 		kindClass := health.ClassifyKind(it.Ref.Group, it.Ref.Kind)
@@ -642,31 +598,27 @@ func (e *workloadHealthEvaluator) authorizeDirectItems(items []normalizedWorkloa
 	return authorized
 }
 
-func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, helmPending []workloadHealthHelmResult) {
+func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, helmPending []helmReleaseHealth) {
 	perReleaseCount := make([]int, len(helmPending))
 	for _, r := range refs {
 		if e.r.Context().Err() != nil {
 			e.batchBudgetHit = true
 			if r.helmResultIdx >= 0 {
-				helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "batch_budget_exceeded")
+				helmPending[r.helmResultIdx].coverage = addHelmPartialReason(helmPending[r.helmResultIdx].coverage, "batch_budget_exceeded")
 				continue
 			}
 			break
 		}
 		if r.helmResultIdx >= 0 && perReleaseCount[r.helmResultIdx] >= maxWorkloadHealthExpandedPerRelease {
-			helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "release_budget_exceeded")
+			helmPending[r.helmResultIdx].coverage = addHelmPartialReason(helmPending[r.helmResultIdx].coverage, "release_budget_exceeded")
 			continue
 		}
 		obs := e.observeLiveObject(r.ref.Ref, r.isClusterScoped, r.kindClass)
 		var claim health.RollupMemberClaim
 		if r.direct != nil {
-			attr, clusterStamped, stampKey := r.direct.MatchDirect(r.ref.UID, obs.lookup.obj)
+			attr, clusterStamped := r.direct.MatchDirect(r.ref.UID, obs.lookup.obj)
 			claim = health.RollupMemberClaim{
-				ClaimID: r.claimID, Source: "direct", Attribution: attr,
-				ClusterStamped: clusterStamped, StampKey: stampKey,
-			}
-			if obs.lookup.exists != nil && !*obs.lookup.exists && r.ref.UID != "" {
-				claim.RequestedUID = r.ref.UID
+				ClaimID: r.claimID, Source: "direct", Attribution: attr, ClusterStamped: clusterStamped,
 			}
 		} else {
 			claim = health.RollupMemberClaim{ClaimID: r.claimID, Source: "helm", Attribution: r.helmAttr}
@@ -675,7 +627,7 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 		if member == nil {
 			e.batchBudgetHit = true
 			if r.helmResultIdx >= 0 {
-				helmPending[r.helmResultIdx].Coverage = addHelmPartialReason(helmPending[r.helmResultIdx].Coverage, "batch_budget_exceeded")
+				helmPending[r.helmResultIdx].coverage = addHelmPartialReason(helmPending[r.helmResultIdx].coverage, "batch_budget_exceeded")
 			}
 			continue
 		}
@@ -688,13 +640,13 @@ func (e *workloadHealthEvaluator) evaluateRefs(refs []authorizedWorkloadRef, hel
 	e.helmResults = append(e.helmResults, helmPending...)
 }
 
-func addHelmPartialReason(cov workloadHealthHelmCoverage, reason string) workloadHealthHelmCoverage {
+func addHelmPartialReason(cov workloadhealthapi.HelmReleaseCoverage, reason string) workloadhealthapi.HelmReleaseCoverage {
 	reasons := appendUniqueReason(slices.Clone(cov.IncompleteReasons), reason)
 	slices.Sort(reasons)
-	return workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons}
+	return workloadhealthapi.HelmReleaseCoverage{Status: "partial", IncompleteReasons: reasons}
 }
 
-func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadHealthHelm) ([]authorizedWorkloadRef, []workloadHealthHelmResult) {
+func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadHealthHelm) ([]authorizedWorkloadRef, []helmReleaseHealth) {
 	if len(reqs) == 0 {
 		return nil, nil
 	}
@@ -732,7 +684,7 @@ func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadH
 			if pin := e.conn.NamespaceScopeTarget(); pin == "" || storageNS != pin {
 				e.coverageGaps[readreason.OutsideNamespacePin] = true
 				for _, hr := range nsReqs {
-					e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", string(readreason.OutsideNamespacePin)))
+					e.helmResults = append(e.helmResults, partialHelmResult(hr, string(readreason.OutsideNamespacePin)))
 				}
 				continue
 			}
@@ -753,7 +705,7 @@ func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadH
 		}
 		if helmClient == nil {
 			for _, hr := range nsReqs {
-				e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", string(readreason.ReadError)))
+				e.helmResults = append(e.helmResults, partialHelmResult(hr, string(readreason.ReadError)))
 			}
 			continue
 		}
@@ -775,7 +727,7 @@ func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadH
 				e.coverageGaps[readreason.UserPermissionCheckFailed] = true
 			}
 			for _, hr := range nsReqs {
-				e.helmResults = append(e.helmResults, partialHelmResult(hr, "none", reason))
+				e.helmResults = append(e.helmResults, partialHelmResult(hr, reason))
 			}
 			continue
 		}
@@ -785,7 +737,7 @@ func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadH
 	}
 
 	var refs []authorizedWorkloadRef
-	var pending []workloadHealthHelmResult
+	var pending []helmReleaseHealth
 	scope, disc := e.objectScope(), e.conn.Discovery()
 
 	for _, rel := range storageReleases {
@@ -801,15 +753,12 @@ func (e *workloadHealthEvaluator) prepareHelmReleases(reqs []normalizedWorkloadH
 		attr := hr.Claim.MatchHelm(verified)
 
 		resIdx := len(pending)
-		cov := workloadHealthHelmCoverage{Status: "complete"}
+		cov := workloadhealthapi.HelmReleaseCoverage{Status: "complete"}
 		if len(reasons) > 0 {
 			slices.Sort(reasons)
-			cov = workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons}
+			cov = workloadhealthapi.HelmReleaseCoverage{Status: "partial", IncompleteReasons: reasons}
 		}
-		pending = append(pending, workloadHealthHelmResult{
-			ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
-			InventorySource: "helm_storage", ReleaseRevision: m.Revision, Coverage: cov,
-		})
+		pending = append(pending, helmReleaseHealth{req: hr, coverage: cov})
 
 		type cand struct {
 			ref                       resourceid.Ref
@@ -873,7 +822,7 @@ func appendUniqueReason(reasons []string, r string) []string {
 	return reasons
 }
 
-func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []normalizedWorkloadHealthHelm, idxOffset int) ([]authorizedWorkloadRef, []workloadHealthHelmResult) {
+func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []normalizedWorkloadHealthHelm, idxOffset int) ([]authorizedWorkloadRef, []helmReleaseHealth) {
 	obsScan, err := helm.ScanObservedBatch(e.r.Context(), e.objectScope(), maxWorkloadHealthVisitedObjects, func(kind, group string) bool {
 		return health.ClassifyKind(group, kind) == health.KindClassNonWorkload
 	})
@@ -887,7 +836,7 @@ func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []nor
 			reason = string(readreason.KindSyncPending)
 		}
 		for _, hr := range fallbackReqs {
-			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", "helm_storage_denied", reason))
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, "helm_storage_denied", reason))
 		}
 		return nil, nil
 	}
@@ -898,7 +847,7 @@ func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []nor
 	disc := e.conn.Discovery()
 
 	var refs []authorizedWorkloadRef
-	var pending []workloadHealthHelmResult
+	var pending []helmReleaseHealth
 	for _, hr := range fallbackReqs {
 		reasons := []string{"helm_storage_denied"}
 		if obsScan.ScanBudgetExceeded() {
@@ -909,18 +858,17 @@ func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []nor
 		}
 		objRefs, resolution := obsScan.ResolveReleaseInStorage(hr.StorageNamespace, hr.ReleaseName)
 		if resolution == helm.ObservedStorageAmbiguous {
-			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", appendUniqueReason(reasons, "ambiguous_storage_mapping")...))
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, appendUniqueReason(reasons, "ambiguous_storage_mapping")...))
 			continue
 		}
 		if resolution == helm.ObservedStorageMappingIncomplete {
-			e.helmResults = append(e.helmResults, partialHelmResult(hr, "stamped_objects", appendUniqueReason(reasons, "observed_scan_partial")...))
+			e.helmResults = append(e.helmResults, partialHelmResult(hr, appendUniqueReason(reasons, "observed_scan_partial")...))
 			continue
 		}
 		resIdx := idxOffset + len(pending)
 		slices.Sort(reasons)
-		pending = append(pending, workloadHealthHelmResult{
-			ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
-			InventorySource: "stamped_objects", Coverage: workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: reasons},
+		pending = append(pending, helmReleaseHealth{
+			req: hr, coverage: workloadhealthapi.HelmReleaseCoverage{Status: "partial", IncompleteReasons: reasons},
 		})
 		attr := hr.Claim.MatchHelm(false)
 		for _, rawRef := range objRefs {
@@ -939,12 +887,11 @@ func (e *workloadHealthEvaluator) prepareFallbackHelmReleases(fallbackReqs []nor
 	return refs, pending
 }
 
-func partialHelmResult(hr normalizedWorkloadHealthHelm, source string, reasons ...string) workloadHealthHelmResult {
+func partialHelmResult(hr normalizedWorkloadHealthHelm, reasons ...string) helmReleaseHealth {
 	r := slices.Clone(reasons)
 	slices.Sort(r)
-	return workloadHealthHelmResult{
-		ClaimID: hr.ClaimID, StorageNamespace: hr.StorageNamespace, ReleaseName: hr.ReleaseName,
-		InventorySource: source, Coverage: workloadHealthHelmCoverage{Status: "partial", IncompleteReasons: r},
+	return helmReleaseHealth{
+		req: hr, coverage: workloadhealthapi.HelmReleaseCoverage{Status: "partial", IncompleteReasons: r},
 	}
 }
 
@@ -975,7 +922,7 @@ func (e *workloadHealthEvaluator) recordMemberClaim(
 		Exists: obs.lookup.exists, Claims: []health.RollupMemberClaim{claim},
 	}
 	if obs.graded {
-		m.Level, m.Reason, m.PodName, m.RolloutPhase = obs.grade.Level, obs.grade.Reason, obs.grade.PodName, obs.grade.RolloutPhase
+		m.Level, m.Reason, m.PodName = obs.grade.Level, obs.grade.Reason, obs.grade.PodName
 	}
 	e.members[key] = m
 	return m
@@ -999,25 +946,31 @@ func (e *workloadHealthEvaluator) sortedMembers() []health.RollupMember {
 	return out
 }
 
-func (e *workloadHealthEvaluator) sortedDeniedClaims() []workloadHealthDeniedClaim {
+func (e *workloadHealthEvaluator) sortedDeniedClaims() []workloadhealthapi.DeniedClaim {
 	if len(e.deniedClaims) == 0 {
-		return []workloadHealthDeniedClaim{}
+		return []workloadhealthapi.DeniedClaim{}
 	}
 	out := slices.Clone(e.deniedClaims)
-	slices.SortFunc(out, func(a, b workloadHealthDeniedClaim) int {
+	slices.SortFunc(out, func(a, b workloadhealthapi.DeniedClaim) int {
 		return cmp.Or(cmp.Compare(a.ClaimID, b.ClaimID), cmp.Compare(a.Source, b.Source), cmp.Compare(string(a.Code), string(b.Code)))
 	})
 	return out
 }
 
-func (e *workloadHealthEvaluator) sortedHelmResults() []workloadHealthHelmResult {
-	if len(e.helmResults) == 0 {
-		return []workloadHealthHelmResult{}
-	}
-	out := slices.Clone(e.helmResults)
-	slices.SortFunc(out, func(a, b workloadHealthHelmResult) int {
-		return cmp.Or(cmp.Compare(a.ClaimID, b.ClaimID), cmp.Compare(a.StorageNamespace, b.StorageNamespace), cmp.Compare(a.ReleaseName, b.ReleaseName))
+// wireHelmResults sorts the releases in place, so the answer's entries keep the
+// same index as e.helmResults.
+func (e *workloadHealthEvaluator) wireHelmResults() []workloadhealthapi.HelmReleaseResult {
+	slices.SortFunc(e.helmResults, func(a, b helmReleaseHealth) int {
+		return cmp.Or(
+			cmp.Compare(a.req.ClaimID, b.req.ClaimID),
+			cmp.Compare(a.req.StorageNamespace, b.req.StorageNamespace),
+			cmp.Compare(a.req.ReleaseName, b.req.ReleaseName),
+		)
 	})
+	out := make([]workloadhealthapi.HelmReleaseResult, len(e.helmResults))
+	for i, hr := range e.helmResults {
+		out[i] = workloadhealthapi.HelmReleaseResult{ClaimID: hr.req.ClaimID, Coverage: hr.coverage}
+	}
 	return out
 }
 
@@ -1030,8 +983,8 @@ func (e *workloadHealthEvaluator) buildCoverage() *resourceapi.Coverage {
 		e.coverageGaps[g.Code] = true
 	}
 	for _, hr := range e.helmResults {
-		if hr.Coverage.Status != "complete" {
-			r := hr.Coverage.IncompleteReasons
+		if hr.coverage.Status != "complete" {
+			r := hr.coverage.IncompleteReasons
 			switch {
 			case slices.Contains(r, "helm_storage_denied"):
 				e.coverageGaps[readreason.UserForbidden] = true
@@ -1102,7 +1055,7 @@ func (e *workloadHealthEvaluator) buildCoverage() *resourceapi.Coverage {
 	return &resourceapi.Coverage{Status: status, Scope: scope, NarrowedBy: selection.NarrowedBy, Read: readScope, Gaps: gaps}
 }
 
-func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workloadHealthEvaluator, maxBytes int) ([]byte, error) {
+func packBoundedWorkloadHealthResponse(resp *workloadhealthapi.Response, eval *workloadHealthEvaluator, maxBytes int) ([]byte, error) {
 	raw, err := json.Marshal(resp)
 	if err != nil || len(raw)+1 <= maxBytes {
 		return raw, err
@@ -1126,7 +1079,7 @@ func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workl
 		resp.TruncatedDirectClaims = sortedSetKeys(truncatedDirect)
 		for i := range resp.HelmReleases {
 			hr := &resp.HelmReleases[i]
-			if slices.ContainsFunc(hr.members, func(member *health.RollupMember) bool { return omitted[member.Ref] }) {
+			if slices.ContainsFunc(eval.helmResults[i].members, func(member *health.RollupMember) bool { return omitted[member.Ref] }) {
 				hr.Coverage = addHelmPartialReason(hr.Coverage, string(readreason.ResponseTruncated))
 			}
 		}
@@ -1139,8 +1092,8 @@ func packBoundedWorkloadHealthResponse(resp *workloadHealthResponse, eval *workl
 		}
 	}
 	resp.Members = []health.RollupMember{}
-	resp.DeniedClaims = []workloadHealthDeniedClaim{}
-	resp.HelmReleases = []workloadHealthHelmResult{}
+	resp.DeniedClaims = []workloadhealthapi.DeniedClaim{}
+	resp.HelmReleases = []workloadhealthapi.HelmReleaseResult{}
 	resp.TruncatedDirectClaims = nil
 	raw, err = json.Marshal(resp)
 	if err == nil && len(raw)+1 > maxBytes {

@@ -22,31 +22,11 @@ import (
 
 const maxAppliedUIDLength = 128
 
-type sveltosAppliedRequest struct {
-	Targets []sveltosAppliedTargetReq `json:"targets"`
-	Limit   int                       `json:"limit,omitempty"`
-	Cursor  string                    `json:"cursor,omitempty"`
-}
-
-type sveltosAppliedTargetReq struct {
-	Key      string        `json:"key"`
-	UID      string        `json:"uid,omitempty"`
-	Profiles []sveltos.Ref `json:"profiles"`
-}
-
-type sveltosAppliedResponse struct {
-	sveltos.Page[sveltos.AppliedBatchItem]
-	Context    string `json:"context"`
-	SessionGen string `json:"sessionGen,omitempty"`
-
-	Coverage map[string]*resourceapi.Coverage `json:"coverage"`
-}
-
 func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-	var req sveltosAppliedRequest
+	var req sveltos.AppliedBatchRequest
 	if !s.decodeJSONRequestBody(w, r, sveltos.MaxAppliedBatchRequestBytes, false, &req) {
 		return
 	}
@@ -170,7 +150,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sampleCursor := makeCursor(longestKey)
-	baseProbe, _ := json.Marshal(sveltosAppliedResponse{
+	baseProbe, _ := json.Marshal(sveltos.AppliedBatchResponse{
 		Context: conn.ContextName(), SessionGen: sessionGen,
 		Page:     sveltos.Page[sveltos.AppliedBatchItem]{Items: []sveltos.AppliedBatchItem{}, Total: len(parsed.pairs), NextCursor: sampleCursor},
 		Coverage: coverage,
@@ -193,7 +173,7 @@ func (s *Server) handleSveltosApplied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := sveltosAppliedResponse{
+	resp := sveltos.AppliedBatchResponse{
 		Context: conn.ContextName(), SessionGen: sessionGen,
 		Page: sveltos.Page[sveltos.AppliedBatchItem]{Items: res.Items, Total: res.Total}, Coverage: coverage,
 	}
@@ -238,7 +218,7 @@ func validateOptionalUID(uid, field string) (string, error) {
 	return u, nil
 }
 
-func parseSveltosAppliedRequest(req *sveltosAppliedRequest) (parsedAppliedReq, error) {
+func parseSveltosAppliedRequest(req *sveltos.AppliedBatchRequest) (parsedAppliedReq, error) {
 	var out parsedAppliedReq
 	if len(req.Targets) == 0 {
 		return out, errors.New("targets must not be empty")

@@ -391,7 +391,7 @@ func TestRollupFleetHealth_InvariantsAndCrossChunkCompetition(t *testing.T) {
 	// 8. Single proven miss from direct ref (with requested UID) + Helm (without UID)
 	// folds into one checked unhealthy workload keyed by spoke/GK/namespace/name.
 	dupMiss := RollupFleetHealth([]RollupMember{
-		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", "old-uid"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound, RequestedUID: "old-uid"}}},
+		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", "old-uid"), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-direct", Source: "direct", Attribution: ClaimBound}}},
 		{Ref: memberRef("c1", "apps", "Deployment", "ns", "absent", ""), KindClass: KindClassWorkload, CollectionState: CollectionSynced, Exists: BoolPtr(false), Level: FleetUnhealthy, Reason: "Missing", Claims: []RollupMemberClaim{{ClaimID: "c-helm", Source: "helm", Attribution: ClaimBound}}},
 	}, "")
 	if dupMiss.Checked != 1 || dupMiss.NotHealthy != 1 || dupMiss.Worst == nil || dupMiss.Worst.UID != "" {
@@ -472,8 +472,8 @@ func TestRollupFleetHealth_StampedMultiManagerAndUnknownBoundPreservesUnverified
 			Ref: memberRef("c1", "apps", "Deployment", "ns", "shared", "u1"), KindClass: KindClassWorkload,
 			CollectionState: CollectionSynced, Exists: BoolPtr(true), Level: FleetHealthy,
 			Claims: []RollupMemberClaim{
-				{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-us"},
-				{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, StampKey: "ClusterProfile/platform@sveltos/fleet/prod", ManagerID: "mgmt-eu"},
+				{ClaimID: "m1/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, ManagerID: "mgmt-us"},
+				{ClaimID: "m2/w1", Source: "direct", Attribution: ClaimBound, ClusterStamped: true, ManagerID: "mgmt-eu"},
 			},
 		},
 	}, "")

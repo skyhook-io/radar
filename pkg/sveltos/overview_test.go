@@ -58,7 +58,7 @@ func TestBuildOverviewLiveEKS(t *testing.T) {
 
 		IncludeProfiles:     true,
 		IncludeDestinations: true,
-		Destinations:        map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example", IdentitySource: "kubeconfigSecret"}},
+		Destinations:        map[TargetKey]DestinationIdentity{spokeAKey: {Server: "https://spoke-a.example"}},
 		ByteBudget:          DefaultByteBudget,
 	})
 	if err != nil {
@@ -1564,8 +1564,7 @@ func TestBuildOverviewDestinationsNeverDisplaceRegistrationsAtByteLimit(t *testi
 			"status":     map[string]any{"ready": true, "connectionStatus": "Healthy", "version": "v1.31.0"},
 		}})
 		dests[TargetKey{Group: ClusterGroup, Kind: "SveltosCluster", Namespace: "fleet", Name: name}] = DestinationIdentity{
-			Server:         fmt.Sprintf("https://%s.%s.example.com:6443", name, strings.Repeat("k8s-endpoint-segment-", 12)),
-			IdentitySource: "kubeconfigSecret",
+			Server:         fmt.Sprintf("https://%s.%s.example.com:6443", name, strings.Repeat("k8s-endpoint-segment-", 14)),
 			CAFingerprints: []string{"sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64)},
 		}
 	}

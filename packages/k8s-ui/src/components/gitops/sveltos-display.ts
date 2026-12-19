@@ -170,7 +170,6 @@ export interface SveltosDestinationIdentity {
   server?: string
   pathHash?: string
   caFingerprints?: string[]
-  identitySource?: string
   unresolvedReason?: 'pull_mode' | 'no_endpoint' | 'invalid_url' | 'secret_unreadable' | 'ambiguous_key'
 }
 
@@ -338,17 +337,14 @@ export interface SveltosPlanActionCounts {
   delete: number
   conflict: number
   error: number
-  noAction: number
   other: number
 }
 
 export type SveltosPlanFreshnessStatus = 'unknown' | 'previousSpec'
 
-export type SveltosPlanFreshnessBasis = 'spec_copy_diff'
 
 export interface SveltosPlanFreshness {
   status: SveltosPlanFreshnessStatus
-  basis?: SveltosPlanFreshnessBasis
 }
 
 export type SveltosPlanEntryCategory = 'resource' | 'helmRelease'
@@ -555,7 +551,6 @@ interface SveltosTargetDiagnostics {
 export interface SveltosTargetDetail extends SveltosTargetSummary, SveltosTargetDiagnostics {
   summaryPaused?: boolean
   summarySuspension?: string
-  hasNonRetriableFailure?: boolean
   clusterPausedReason?: string
   profileFailure?: string
   profileFailureIsOptimisticLockConflict?: boolean

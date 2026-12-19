@@ -603,8 +603,7 @@ func TestF3_DryRunSelectorNarrowingDeletionPreview(t *testing.T) {
 		}
 	}
 	if staleSpokeB == nil || !staleSpokeB.Unmatched || staleSpokeB.State != StateDryRun || staleSpokeB.Plan == nil ||
-		staleSpokeB.Plan.Freshness == nil || staleSpokeB.Plan.Freshness.Status != PlanFreshnessPreviousSpec ||
-		staleSpokeB.Plan.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
+		staleSpokeB.Plan.Freshness == nil || staleSpokeB.Plan.Freshness.Status != PlanFreshnessPreviousSpec {
 		t.Fatalf("stale Create report during removal window = %+v, want StateDryRun + Plan.Freshness.Status=previousSpec", staleSpokeB)
 	}
 	hasStaleGroup := slices.ContainsFunc(staleDetail.PlanOverview.Items, func(g PlanGroup) bool {

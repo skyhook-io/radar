@@ -242,7 +242,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		if current.State != PlanStateReported || current.PreviewState != PlanPreviewClean ||
 			current.Summary != "No changes reported" || len(current.Entries.Items) != 0 ||
 			current.Entries.Total != 0 || current.EntriesExcludedNoAction != 1 ||
-			current.ActionCounts == nil || current.ActionCounts.NoAction != 1 ||
+			current.ActionCounts == nil || *current.ActionCounts != (PlanActionCounts{}) ||
 			current.Freshness == nil || current.Freshness.Status != PlanFreshnessUnknown {
 			t.Fatalf("unchanged plan = %+v", current)
 		}
@@ -263,7 +263,7 @@ func TestReadPlanAndGroupPlans(t *testing.T) {
 		}, "status", "featureSummaries")
 		prev := ReadPlanWithOptions(updated, rep, retrying, ReadPlanOptions{Detail: PlanDetailFull})
 		if prev.PreviewState != PlanPreviewError || strings.Contains(prev.Summary, "No changes") ||
-			prev.Freshness == nil || prev.Freshness.Status != PlanFreshnessPreviousSpec || prev.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff ||
+			prev.Freshness == nil || prev.Freshness.Status != PlanFreshnessPreviousSpec ||
 			!slices.Equal(prev.Failed, []string{"Helm"}) {
 			t.Fatalf("previous+failed plan = %+v", prev)
 		}
@@ -924,14 +924,13 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 			plan.ActionCounts.Create != 1 ||
 			plan.ActionCounts.Update != 1 ||
 			plan.ActionCounts.Conflict != 1 ||
-			plan.ActionCounts.NoAction != 2 ||
 			plan.ActionCounts.Delete != 0 ||
 			plan.ActionCounts.Error != 0 ||
 			plan.ActionCounts.Other != 0 {
 			t.Fatalf("actionCounts = %+v", plan.ActionCounts)
 		}
-		if plan.Freshness == nil || plan.Freshness.Status != PlanFreshnessUnknown || plan.Freshness.Basis != "" {
-			t.Fatalf("freshness = %+v, want status=unknown without invented basis", plan.Freshness)
+		if plan.Freshness == nil || plan.Freshness.Status != PlanFreshnessUnknown {
+			t.Fatalf("freshness = %+v, want status=unknown", plan.Freshness)
 		}
 		if !slices.Equal(plan.WithheldReasons, []PlanWithheldReason{WithheldSecretObject}) {
 			t.Fatalf("withheldReasons = %v, want [%s]", plan.WithheldReasons, WithheldSecretObject)
@@ -973,9 +972,8 @@ func TestTypedPlan_SharedRunningExampleAndUpstreamActions(t *testing.T) {
 			plan.ActionCounts.Delete != 1 ||
 			plan.ActionCounts.Conflict != 1 ||
 			plan.ActionCounts.Error != 1 ||
-			plan.ActionCounts.NoAction != 1 ||
 			plan.ActionCounts.Other != 1 {
-			t.Fatalf("actionCounts = %+v, want create=1 update=2 delete=1 conflict=1 error=1 noAction=1 other=1", plan.ActionCounts)
+			t.Fatalf("actionCounts = %+v, want create=1 update=2 delete=1 conflict=1 error=1 other=1", plan.ActionCounts)
 		}
 		if plan.EntriesExcludedNoAction != 1 || plan.Entries.Total != 7 {
 			t.Fatalf("entriesTotal=%d excluded=%d, want 7/1", plan.Entries.Total, plan.EntriesExcludedNoAction)
@@ -1341,7 +1339,7 @@ func TestPlanFreshnessProducerThroughWire(t *testing.T) {
 		t.Fatalf("matching spec planOverview freshness = %+v, want unknown", matchedDetail.PlanOverview.Items)
 	}
 
-	// Differing summary spec copy -> freshness is previousSpec with spec_copy_diff basis on wire.
+	// Differing summary spec copy -> freshness is previousSpec on the wire.
 	staleDetail, err := BuildProfileDetail(ProfileDetailInput{
 		Context:             "ctx",
 		Profile:             mkProf("cfg-v2"),
@@ -1364,14 +1362,12 @@ func TestPlanFreshnessProducerThroughWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(decoded.PlanOverview.Items) != 1 ||
-		decoded.PlanOverview.Items[0].Freshness.Status != PlanFreshnessPreviousSpec ||
-		decoded.PlanOverview.Items[0].Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
-		t.Fatalf("decoded stale planOverview freshness = %+v, want previousSpec / spec_copy_diff", decoded.PlanOverview.Items)
+		decoded.PlanOverview.Items[0].Freshness.Status != PlanFreshnessPreviousSpec {
+		t.Fatalf("decoded stale planOverview freshness = %+v, want previousSpec", decoded.PlanOverview.Items)
 	}
 	if len(decoded.Targets.Items) != 1 || decoded.Targets.Items[0].Plan == nil ||
-		decoded.Targets.Items[0].Plan.Freshness.Status != PlanFreshnessPreviousSpec ||
-		decoded.Targets.Items[0].Plan.Freshness.Basis != PlanFreshnessBasisSpecCopyDiff {
-		t.Fatalf("decoded target evidence plan freshness = %+v, want previousSpec / spec_copy_diff", decoded.Targets.Items)
+		decoded.Targets.Items[0].Plan.Freshness.Status != PlanFreshnessPreviousSpec {
+		t.Fatalf("decoded target evidence plan freshness = %+v, want previousSpec", decoded.Targets.Items)
 	}
 }
 

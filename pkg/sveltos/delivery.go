@@ -501,13 +501,9 @@ func evaluateTarget(
 	}
 
 	var targetLastApplied, targetLastAttempt string
-	var targetNonRetriable bool
 	for _, ef := range effective {
 		targetLastApplied = latestTimestamp(targetLastApplied, ef.LastAppliedTime)
 		targetLastAttempt = latestTimestamp(targetLastAttempt, ef.LastAttemptTime)
-		if ef.NonRetriable {
-			targetNonRetriable = true
-		}
 	}
 
 	hasDrift := false
@@ -547,8 +543,7 @@ func evaluateTarget(
 		SummaryPaused:     summaryPaused,
 		SummarySuspension: clipDiagnostic(redact, summarySuspension, maxDiagnosticBytes),
 
-		HasNonRetriableFailure: targetNonRetriable,
-		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, maxDiagnosticBytes),
+		ClusterPausedReason: clipDiagnostic(redact, clusterPausedReason, maxDiagnosticBytes),
 
 		ProfileFailure:                         clipDiagnostic(redact, profileFailure, maxDiagnosticBytes),
 		ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),

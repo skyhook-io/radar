@@ -488,7 +488,6 @@ func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
 		case "Conflict":
 			counts.Conflict++
 		case "No Action":
-			counts.NoAction++
 		case "Error":
 			counts.Error++
 		default:
@@ -506,7 +505,6 @@ func tallyPlanAction(counts *PlanActionCounts, action string, isRelease bool) {
 	case "Conflict":
 		counts.Conflict++
 	case "No Action":
-		counts.NoAction++
 	case "Error":
 		counts.Error++
 	default:
@@ -719,12 +717,11 @@ func ReadPlanWithOptions(
 		}
 	}
 
-	totalRaw := counts.Create + counts.Update + counts.Delete + counts.Conflict + counts.NoAction + counts.Error + counts.Other
 	var state PlanState
 	var previewState PlanPreviewState
 	var actionCounts *PlanActionCounts
 	var freshness *PlanFreshness
-	if totalRaw == 0 {
+	if len(rawCountByFeature) == 0 {
 		state = PlanStatePending
 	} else {
 		state = PlanStateReported
@@ -746,7 +743,6 @@ func ReadPlanWithOptions(
 		if previous {
 			freshness = &PlanFreshness{
 				Status: PlanFreshnessPreviousSpec,
-				Basis:  PlanFreshnessBasisSpecCopyDiff,
 			}
 		} else {
 			freshness = &PlanFreshness{

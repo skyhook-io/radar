@@ -25,7 +25,6 @@ export interface CrossClusterManager {
   managementCluster: { id: string; name: string };
   profile: { kind: string; name: string; namespace: string };
   clusterSummary: { namespace: string; name: string };
-  registeredAs: { namespace: string; name: string };
   match: 'exact' | 'inferred' | 'annotated';
   evidence: SveltosManagerEvidence;
   message?: string;

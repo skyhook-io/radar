@@ -509,7 +509,7 @@ func TestBuildJoinInventoryPagingResetsCoverageAndByteCap(t *testing.T) {
 		t.Fatalf("relations = %d, want 8 active relations", len(allRels))
 	}
 	for _, r := range allRels {
-		if r.Verification.Status != JoinVerificationVerified || r.Membership != JoinMembershipActive {
+		if r.Verification.Status != JoinVerificationVerified {
 			t.Fatalf("expected verified active relation, got %+v", r)
 		}
 	}
@@ -611,15 +611,15 @@ func TestJoinAndDetailHonorRecordedUIDAndConcurrentCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildJoinInventory: %v", err)
 	}
-	if len(inv.Relations.Items) != 1 || inv.Relations.Items[0].Membership != JoinMembershipActive {
+	if len(inv.Relations.Items) != 1 {
 		t.Fatalf("relations = %+v, want one active relation", inv.Relations.Items)
 	}
 	for _, rel := range inv.Relations.Items {
 		if rel.RegistrationUID != "uid-A" {
-			t.Fatalf("relation %s stamped live UID %q instead of recorded uid-A", rel.Membership, rel.RegistrationUID)
+			t.Fatalf("relation stamped live UID %q instead of recorded uid-A", rel.RegistrationUID)
 		}
 		if rel.Verification.Status != JoinVerificationUnverified || rel.Verification.Reason != "registration_uid_mismatch" {
-			t.Fatalf("relation %s coverage = %+v, want unverified/registration_uid_mismatch", rel.Membership, rel.Verification)
+			t.Fatalf("relation coverage = %+v, want unverified/registration_uid_mismatch", rel.Verification)
 		}
 	}
 

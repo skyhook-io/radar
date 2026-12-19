@@ -43,6 +43,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/workloadhealthapi"
 )
 
 func useInstrumentedHelmAndSARTransport(
@@ -251,16 +252,16 @@ metadata:
 	alice.SetCanI("list", "", "secrets", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
 
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
-			{ClaimID: "cp-pod-1/w1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "podinfo")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "podinfo"}, OwnerBinding: "bound"},
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
+			{ClaimID: "cp-pod-1/w1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "podinfo")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "podinfo"}, OwnerBinding: "bound"},
 			{ClaimID: "cp-pod-1/w2", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "edge", "podinfo")}, OwnerBinding: "bound"},
-			{ClaimID: "cp-eu-1/w3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "DaemonSet", "kube-system", "eu-audit")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "eu-audit"}, OwnerBinding: "bound"},
+			{ClaimID: "cp-eu-1/w3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "DaemonSet", "kube-system", "eu-audit")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "eu-audit"}, OwnerBinding: "bound"},
 			{ClaimID: "direct-dup/cm1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "cert-manager", "cert-manager")}, OwnerBinding: "bound"},
 			// Exact duplicate claim row must be deduplicated cleanly.
 			{ClaimID: "direct-dup/cm1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "cert-manager", "cert-manager")}, OwnerBinding: "bound"},
 		},
-		HelmReleases: []workloadHealthHelmReq{
+		HelmReleases: []workloadhealthapi.HelmRelease{
 			{ClaimID: "cp-cm-1/h1", StorageNamespace: "cert-manager", ReleaseName: "cert-manager", OwnerBinding: "bound"},
 		},
 	}
@@ -272,7 +273,7 @@ metadata:
 	if secretCalls.Load() != 1 || gotImpersonateUser != "alice" {
 		t.Fatalf("Helm storage read: calls=%d Impersonate-User=%q, want 1 / alice", secretCalls.Load(), gotImpersonateUser)
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if got.Coverage == nil || got.Coverage.Validate() != nil || got.Coverage.Status != "complete" {
 		t.Fatalf("coverage = %+v, err=%v", got.Coverage, got.Coverage.Validate())
@@ -282,13 +283,13 @@ metadata:
 	for _, m := range got.Members {
 		byName[m.Ref.Kind+"/"+m.Ref.Namespace+"/"+m.Ref.Name] = m
 	}
-	if p := byName["Deployment/edge/podinfo"]; p.Level != health.FleetDegraded || p.Reason != "ImagePullBackOff" || p.PodName != "podinfo-7f9b8c-x2k9p" || p.RolloutPhase != health.RolloutProgressing || p.Exists == nil || !*p.Exists {
+	if p := byName["Deployment/edge/podinfo"]; p.Level != health.FleetDegraded || p.Reason != "ImagePullBackOff" || p.PodName != "podinfo-7f9b8c-x2k9p" || p.Exists == nil || !*p.Exists {
 		t.Fatalf("podinfo = %+v", p)
 	}
 	if cm1 := byName["Deployment/cert-manager/cert-manager"]; cm1.Level != health.FleetHealthy || len(cm1.Claims) != 2 {
 		t.Fatalf("deduplicated cert-manager = %+v, want 2 claims", cm1)
 	}
-	if got.HelmReleases[0].InventorySource != "helm_storage" || got.HelmReleases[0].ReleaseRevision != 3 || got.HelmReleases[0].Coverage.Status != "complete" {
+	if got.HelmReleases[0].Coverage.Status != "complete" {
 		t.Fatalf("helmReleases = %+v", got.HelmReleases)
 	}
 }
@@ -357,8 +358,8 @@ metadata:
 	alice.SetCanI("list", "", "secrets", "team-a", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
 
-	reqBody := workloadHealthRequest{
-		HelmReleases: []workloadHealthHelmReq{{ClaimID: "h1", StorageNamespace: "team-a", ReleaseName: "app", OwnerBinding: "bound"}},
+	reqBody := workloadhealthapi.Request{
+		HelmReleases: []workloadhealthapi.HelmRelease{{ClaimID: "h1", StorageNamespace: "team-a", ReleaseName: "app", OwnerBinding: "bound"}},
 	}
 
 	wA := servePostJSON(srv.Handler(), "/api/workloads/health", reqBody, "alice", "", "same-origin")
@@ -372,7 +373,7 @@ metadata:
 		t.Fatalf("world B status = %d body = %s", wB.Code, wB.Body.String())
 	}
 
-	var respA, respB workloadHealthResponse
+	var respA, respB workloadhealthapi.Response
 	if err := json.Unmarshal(wA.Body.Bytes(), &respA); err != nil {
 		t.Fatal(err)
 	}
@@ -432,12 +433,12 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 
 	// 1. Denied list secrets -> stamped fallback with ZERO outbound Secret calls,
 	// and direct denial in team-c makes coverage partial with Read=["team-a"] (or ceiling when scanned).
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
 			{ClaimID: "direct-ok", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "team-a", "vis-app")}, OwnerBinding: "bound"},
 			{ClaimID: "direct-denied", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "team-c", "hid-app")}, OwnerBinding: "bound"},
 		},
-		HelmReleases: []workloadHealthHelmReq{
+		HelmReleases: []workloadhealthapi.HelmRelease{
 			{ClaimID: "helm-1", StorageNamespace: "team-a", ReleaseName: "my-app", OwnerBinding: "bound"},
 		},
 	}
@@ -448,7 +449,7 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	if secretCalls.Load() != 0 {
 		t.Fatalf("denied list secrets made %d outbound Secret requests, want 0", secretCalls.Load())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if got.Coverage.Validate() != nil || got.Coverage.Status != "partial" {
 		t.Fatalf("coverage = %+v", got.Coverage)
@@ -456,13 +457,13 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	if len(got.DeniedClaims) != 1 || got.DeniedClaims[0].Code != readreason.UserNamespaceNotVisible {
 		t.Fatalf("deniedClaims = %+v", got.DeniedClaims)
 	}
-	if len(got.HelmReleases) != 1 || got.HelmReleases[0].InventorySource != "stamped_objects" || !slices.Contains(got.HelmReleases[0].Coverage.IncompleteReasons, "helm_storage_denied") {
+	if len(got.HelmReleases) != 1 || !slices.Contains(got.HelmReleases[0].Coverage.IncompleteReasons, "helm_storage_denied") {
 		t.Fatalf("helmReleases = %+v", got.HelmReleases)
 	}
 
 	// 2. Direct-only request with 1 visible + 1 denied: coverage.Read must list ONLY team-a (NOT team-b).
-	wDir := servePostJSON(srv.Handler(), "/api/workloads/health", workloadHealthRequest{Items: reqBody.Items}, "bob", "", "same-origin")
-	var dirGot workloadHealthResponse
+	wDir := servePostJSON(srv.Handler(), "/api/workloads/health", workloadhealthapi.Request{Items: reqBody.Items}, "bob", "", "same-origin")
+	var dirGot workloadhealthapi.Response
 	_ = json.Unmarshal(wDir.Body.Bytes(), &dirGot)
 	if dirGot.Coverage.Validate() != nil || dirGot.Coverage.Status != "partial" || dirGot.Coverage.Read == nil || !slices.Equal(dirGot.Coverage.Read.Namespaces.Names, []string{"team-a"}) {
 		t.Fatalf("direct partial coverage.Read = %+v, want only [team-a]", dirGot.Coverage)
@@ -485,9 +486,9 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	if gotAuthHeader != "Bearer viewer-jwt" {
 		t.Fatalf("expected Bearer viewer-jwt header on storage request, got %q", gotAuthHeader)
 	}
-	var tokGot workloadHealthResponse
+	var tokGot workloadhealthapi.Response
 	_ = json.Unmarshal(wTok.Body.Bytes(), &tokGot)
-	if len(tokGot.HelmReleases) != 1 || tokGot.HelmReleases[0].InventorySource != "none" || !slices.Contains(tokGot.HelmReleases[0].Coverage.IncompleteReasons, "auth_failed") {
+	if len(tokGot.HelmReleases) != 1 || !slices.Contains(tokGot.HelmReleases[0].Coverage.IncompleteReasons, "auth_failed") {
 		t.Fatalf("401 storage error must report auth_failed, got %+v", tokGot.HelmReleases)
 	}
 	beforeTokenless := secretCalls.Load()
@@ -499,9 +500,9 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	if secretCalls.Load() != beforeTokenless {
 		t.Fatalf("tokenless refusal made %d outbound Secret requests, want 0", secretCalls.Load()-beforeTokenless)
 	}
-	var noTokGot workloadHealthResponse
+	var noTokGot workloadhealthapi.Response
 	_ = json.Unmarshal(wNoTok.Body.Bytes(), &noTokGot)
-	if len(noTokGot.HelmReleases) != 1 || noTokGot.HelmReleases[0].InventorySource != "none" || !slices.Contains(noTokGot.HelmReleases[0].Coverage.IncompleteReasons, "auth_failed") {
+	if len(noTokGot.HelmReleases) != 1 || !slices.Contains(noTokGot.HelmReleases[0].Coverage.IncompleteReasons, "auth_failed") {
 		t.Fatalf("tokenless refusal must report auth_failed, got %+v", noTokGot.HelmReleases)
 	}
 	pkgauth.SetCredentialMode(prevCredMode)
@@ -515,13 +516,13 @@ func TestWorkloadsHealth_ZeroSecretCallsOnRefusalsFallbackAndCoverageAccuracy(t 
 	k8s.ForceNamespaceScope = true
 	k8s.SetFallbackNamespace("team-c")
 	beforePinCalls := secretCalls.Load()
-	wPin := servePostJSON(srv.Handler(), "/api/workloads/health", workloadHealthRequest{
-		HelmReleases: []workloadHealthHelmReq{{ClaimID: "h1", StorageNamespace: "team-a", ReleaseName: "my-app"}},
+	wPin := servePostJSON(srv.Handler(), "/api/workloads/health", workloadhealthapi.Request{
+		HelmReleases: []workloadhealthapi.HelmRelease{{ClaimID: "h1", StorageNamespace: "team-a", ReleaseName: "my-app"}},
 	}, "bob", "", "same-origin")
 	if secretCalls.Load() != beforePinCalls {
 		t.Fatalf("outside-pin storageNamespace made outbound Secret request")
 	}
-	var pinGot workloadHealthResponse
+	var pinGot workloadhealthapi.Response
 	_ = json.Unmarshal(wPin.Body.Bytes(), &pinGot)
 	if pinGot.Coverage.Validate() != nil || pinGot.Coverage.Read != nil || pinGot.Coverage.Status != "partial" {
 		t.Fatalf("pin excluded by ceiling must have Read=nil and partial coverage, got %+v", pinGot.Coverage)
@@ -557,22 +558,22 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	srv := New(Config{ListenAddress: "0.0.0.0", AuthConfig: auth.Config{Mode: "none"}})
 	t.Cleanup(srv.Stop)
 
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
 			// 1. Positive bound with matching owner + cluster stamp.
-			{ClaimID: "c1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
+			{ClaimID: "c1", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
 			// 2. Missing expectedOwner NEVER binds -> unverified.
 			{ClaimID: "c2", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep")}, OwnerBinding: "bound"},
 			// 3. Supplied object UID mismatch on recreated object -> contradictory.
-			{ClaimID: "c3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep"), UID: "stale-uid"}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c3", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "bound-dep"), UID: "stale-uid"}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 4. Conflicting registeredCluster stamp even without owner annotations -> contradictory.
-			{ClaimID: "c4", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "cluster-only")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
+			{ClaimID: "c4", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "cluster-only")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"}, OwnerBinding: "bound"},
 			// 5. Proven Missing from synced store for existing GVR inside pin.
-			{ClaimID: "c5", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "gone")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c5", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "gone")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 6. Absent CRD (flagger.app/Canary not installed) -> absentCRD, Exists==nil, NOT Missing!
-			{ClaimID: "c6", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("flagger.app", "Canary", "app", "missing-crd")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c6", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("flagger.app", "Canary", "app", "missing-crd")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 			// 7. Cold dynamic informer (ServiceMonitor installed, not synced) -> unsynced, Exists==nil, NOT Missing!
-			{ClaimID: "c7", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "app", "cold-sm")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
+			{ClaimID: "c7", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("monitoring.coreos.com", "ServiceMonitor", "app", "cold-sm")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a"}, OwnerBinding: "bound"},
 		},
 	}
 
@@ -588,7 +589,7 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 
 	byClaim := map[string]health.RollupMemberClaim{}
@@ -599,8 +600,8 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 			byClaim[c.ClaimID] = c
 		}
 	}
-	if byClaim["c1"].Attribution != health.ClaimBound || !byClaim["c1"].ClusterStamped || byClaim["c1"].StampKey != "ClusterProfile/prof-a@sveltos/fleet/prod" {
-		t.Fatalf("c1 = %+v, want bound+ClusterStamped+StampKey", byClaim["c1"])
+	if byClaim["c1"].Attribution != health.ClaimBound || !byClaim["c1"].ClusterStamped {
+		t.Fatalf("c1 = %+v, want bound+ClusterStamped", byClaim["c1"])
 	}
 	if byClaim["c2"].Attribution != health.ClaimUnverified {
 		t.Fatalf("c2 (missing expectedOwner) = %+v, want unverified", byClaim["c2"])
@@ -623,9 +624,9 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 
 	// Real byte cap: packing enforces the exact byte bound without pagination.
 	eval := &workloadHealthEvaluator{s: srv, r: httptest.NewRequest(http.MethodPost, "/api/workloads/health", nil), conn: k8s.Current(), cache: k8s.GetResourceCache(), coverageGaps: map[readreason.Code]bool{}, completedReadNS: map[string]bool{}}
-	bigResp := workloadHealthResponse{
+	bigResp := workloadhealthapi.Response{
 		ObservedAt: "2026-12-08T18:00:00Z",
-		Members:    make([]health.RollupMember, 20), DeniedClaims: []workloadHealthDeniedClaim{}, HelmReleases: []workloadHealthHelmResult{},
+		Members:    make([]health.RollupMember, 20), DeniedClaims: []workloadhealthapi.DeniedClaim{}, HelmReleases: []workloadhealthapi.HelmReleaseResult{},
 		Coverage: eval.buildCoverage(),
 	}
 	for i := range bigResp.Members {
@@ -654,10 +655,10 @@ func TestWorkloadsHealth_ProofBeforeMissingAttributionOriginsAndByteCap(t *testi
 	})
 	k8s.ForceNamespaceScope = true
 	k8s.SetFallbackNamespace("app")
-	wPin := servePostJSON(srv.Handler(), "/api/workloads/health", workloadHealthRequest{
-		Items: []workloadHealthItemReq{{ClaimID: "c-out", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "other-ns", "absent")}, OwnerBinding: "bound"}},
+	wPin := servePostJSON(srv.Handler(), "/api/workloads/health", workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{{ClaimID: "c-out", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "other-ns", "absent")}, OwnerBinding: "bound"}},
 	}, "", "", "same-origin")
-	var pinGot workloadHealthResponse
+	var pinGot workloadhealthapi.Response
 	_ = json.Unmarshal(wPin.Body.Bytes(), &pinGot)
 	if len(pinGot.Members) != 1 || pinGot.Members[0].CollectionState != health.CollectionUnpinnedNamespace || pinGot.Members[0].Exists != nil || pinGot.Members[0].Level != "" {
 		t.Fatalf("outside-pin must emit unpinnedNamespace with nil Exists: %+v", pinGot.Members)
@@ -761,12 +762,12 @@ func TestWorkloadsHealth_ProvenMissDedupFailedUpgradeAndRetriedJob(t *testing.T)
 	alice.SetCanI("list", "", "secrets", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
 
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
-			{ClaimID: "c-direct-miss", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "missing-dep"), UID: "old-dep-uid"}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
-			{ClaimID: "c-job", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("batch", "Job", "edge", "migrator")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
+			{ClaimID: "c-direct-miss", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "missing-dep"), UID: "old-dep-uid"}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-job", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("batch", "Job", "edge", "migrator")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
 		},
-		HelmReleases: []workloadHealthHelmReq{
+		HelmReleases: []workloadhealthapi.HelmRelease{
 			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
 		},
 	}
@@ -774,11 +775,11 @@ func TestWorkloadsHealth_ProvenMissDedupFailedUpgradeAndRetriedJob(t *testing.T)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 
-	if len(got.HelmReleases) != 1 || got.HelmReleases[0].ReleaseRevision != 1 || got.HelmReleases[0].Coverage.Status != "complete" {
-		t.Fatalf("helmReleases = %+v, want rev 1 complete", got.HelmReleases)
+	if len(got.HelmReleases) != 1 || got.HelmReleases[0].Coverage.Status != "complete" {
+		t.Fatalf("helmReleases = %+v, want complete", got.HelmReleases)
 	}
 	var missMembers []health.RollupMember
 	var jobMember *health.RollupMember
@@ -847,12 +848,12 @@ func TestWorkloadsHealth_SingleObservationAcrossDirectAndHelmUpdate(t *testing.T
 	alice.SetCanI("list", "", "secrets", "", true)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), srv.permCache).Set("alice", nil, alice)
 
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
 			// Unverified direct claim (object has no Sveltos stamp).
-			{ClaimID: "c-direct", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "app")}, ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
+			{ClaimID: "c-direct", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", "app")}, ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "app"}, OwnerBinding: "bound"},
 		},
-		HelmReleases: []workloadHealthHelmReq{
+		HelmReleases: []workloadhealthapi.HelmRelease{
 			{ClaimID: "c-helm", StorageNamespace: "edge", ReleaseName: "app", OwnerBinding: "bound"},
 		},
 	}
@@ -860,7 +861,7 @@ func TestWorkloadsHealth_SingleObservationAcrossDirectAndHelmUpdate(t *testing.T
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if len(got.Members) != 1 {
 		t.Fatalf("members = %+v, want 1", got.Members)
@@ -934,8 +935,8 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 	srv := New(Config{ListenAddress: "127.0.0.1", AuthConfig: auth.Config{Mode: "none"}})
 	t.Cleanup(srv.Stop)
 
-	reqBody := workloadHealthRequest{
-		HelmReleases: []workloadHealthHelmReq{
+	reqBody := workloadhealthapi.Request{
+		HelmReleases: []workloadhealthapi.HelmRelease{
 			{ClaimID: "c-huge", StorageNamespace: "edge", ReleaseName: "huge-rel", OwnerBinding: "bound"},
 			{ClaimID: "c-sib", StorageNamespace: "edge", ReleaseName: "sib-rel", OwnerBinding: "bound"},
 		},
@@ -944,22 +945,22 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.SessionGen == "" {
 		t.Fatalf("expected non-empty top-level sessionGen on /api/workloads/health")
 	}
-	byRel := map[string]workloadHealthHelmResult{}
+	byClaim := map[string]workloadhealthapi.HelmReleaseResult{}
 	for _, hr := range got.HelmReleases {
-		byRel[hr.ReleaseName] = hr
+		byClaim[hr.ClaimID] = hr
 	}
-	if byRel["huge-rel"].Coverage.Status != "partial" || !slices.Contains(byRel["huge-rel"].Coverage.IncompleteReasons, "release_budget_exceeded") {
-		t.Fatalf("huge-rel coverage = %+v, want partial release_budget_exceeded", byRel["huge-rel"].Coverage)
+	if byClaim["c-huge"].Coverage.Status != "partial" || !slices.Contains(byClaim["c-huge"].Coverage.IncompleteReasons, "release_budget_exceeded") {
+		t.Fatalf("huge-rel coverage = %+v, want partial release_budget_exceeded", byClaim["c-huge"].Coverage)
 	}
-	if byRel["sib-rel"].Coverage.Status != "complete" {
-		t.Fatalf("sib-rel should not be starved by huge-rel, got %+v", byRel["sib-rel"].Coverage)
+	if byClaim["c-sib"].Coverage.Status != "complete" {
+		t.Fatalf("sib-rel should not be starved by huge-rel, got %+v", byClaim["c-sib"].Coverage)
 	}
 	hugeCount, sibCount := 0, 0
 	for _, m := range got.Members {
@@ -977,18 +978,18 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 	}
 
 	t.Run("byte cap marks claims that lose members", func(t *testing.T) {
-		reqBody.HelmReleases = append(reqBody.HelmReleases, workloadHealthHelmReq{
-			ClaimID: "c-sib", StorageNamespace: "edge", ReleaseName: "retained-rel", OwnerBinding: "bound",
+		reqBody.HelmReleases = append(reqBody.HelmReleases, workloadhealthapi.HelmRelease{
+			ClaimID: "c-retained", StorageNamespace: "edge", ReleaseName: "retained-rel", OwnerBinding: "bound",
 		})
 		// Distinct claims on the same release grow the wire payload without growing the live read.
 		for i := range 16 {
 			claimID := fmt.Sprintf("%02d-%s", i, strings.Repeat("x", maxWorkloadHealthClaimIDLength-3))
-			reqBody.HelmReleases = append(reqBody.HelmReleases, workloadHealthHelmReq{
+			reqBody.HelmReleases = append(reqBody.HelmReleases, workloadhealthapi.HelmRelease{
 				ClaimID: claimID, StorageNamespace: "edge", ReleaseName: "huge-rel", OwnerBinding: "bound",
 			})
 		}
 		for _, name := range []string{"a-sib-healthy", "z-sib-failing"} {
-			reqBody.Items = append(reqBody.Items, workloadHealthItemReq{
+			reqBody.Items = append(reqBody.Items, workloadhealthapi.Item{
 				ClaimID: "direct-group", Ref: health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "edge", name)},
 				OwnerBinding: "bound",
 			})
@@ -997,7 +998,7 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 		if w.Code != http.StatusOK || w.Body.Len() > maxWorkloadHealthResponseBytes {
 			t.Fatalf("byte-capped response: status=%d bytes=%d", w.Code, w.Body.Len())
 		}
-		var capped workloadHealthResponse
+		var capped workloadhealthapi.Response
 		if err := json.Unmarshal(w.Body.Bytes(), &capped); err != nil {
 			t.Fatal(err)
 		}
@@ -1013,18 +1014,18 @@ func TestWorkloadsHealth_SessionGenAndPerReleaseWorkBound(t *testing.T) {
 			t.Fatalf("retained %d Helm results, want %d", len(capped.HelmReleases), len(reqBody.HelmReleases))
 		}
 		for _, hr := range capped.HelmReleases {
-			if hr.ReleaseName == "retained-rel" {
+			if hr.ClaimID == "c-retained" {
 				if hr.Coverage.Status != "complete" || len(hr.Coverage.IncompleteReasons) != 0 {
 					t.Errorf("retained release coverage = %+v, want complete", hr.Coverage)
 				}
 				continue
 			}
 			want := []string{string(readreason.ResponseTruncated)}
-			if hr.ReleaseName == "huge-rel" {
+			if hr.ClaimID != "c-sib" {
 				want = []string{"release_budget_exceeded", string(readreason.ResponseTruncated)}
 			}
 			if hr.Coverage.Status != "partial" || !slices.Equal(hr.Coverage.IncompleteReasons, want) {
-				t.Errorf("%s coverage = %+v, want partial with %v", hr.ReleaseName, hr.Coverage, want)
+				t.Errorf("%s coverage = %+v, want partial with %v", hr.ClaimID, hr.Coverage, want)
 			}
 		}
 		for _, m := range capped.Members {
@@ -1071,24 +1072,24 @@ func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsCo
 	srv := New(Config{ListenAddress: "127.0.0.1", AuthConfig: auth.Config{Mode: "none"}})
 	t.Cleanup(srv.Stop)
 
-	reqBody := workloadHealthRequest{
-		Items: []workloadHealthItemReq{
+	reqBody := workloadhealthapi.Request{
+		Items: []workloadhealthapi.Item{
 			{
 				ClaimID:       "owner-only-bound",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
-				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "bound",
 			},
 			{
 				ClaimID:       "owner-only-unverified",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "owner-only")},
-				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "unverified",
 			},
 			{
 				ClaimID:       "contradictory-cluster",
 				Ref:           health.RollupMemberRef{Ref: resourceid.NewRef("apps", "Deployment", "app", "wrong-cluster")},
-				ExpectedOwner: &sveltosWorkloadExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
+				ExpectedOwner: &workloadhealthapi.ExpectedOwner{Kind: "ClusterProfile", Name: "prof-a", RegisteredCluster: "sveltos/fleet/prod"},
 				OwnerBinding:  "bound",
 			},
 		},
@@ -1098,7 +1099,7 @@ func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsCo
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
-	var got workloadHealthResponse
+	var got workloadhealthapi.Response
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -1108,8 +1109,8 @@ func TestWorkloadHealthSveltosOwnerOnlyStampBindsWithoutClusterStampAndRejectsCo
 			byClaim[c.ClaimID] = c
 		}
 	}
-	if c := byClaim["owner-only-bound"]; c.Attribution != health.ClaimBound || c.ClusterStamped || c.StampKey != "ClusterProfile/prof-a" {
-		t.Fatalf("owner-only-bound = %+v, want bound + clusterStamped=false + StampKey=ClusterProfile/prof-a", c)
+	if c := byClaim["owner-only-bound"]; c.Attribution != health.ClaimBound || c.ClusterStamped {
+		t.Fatalf("owner-only-bound = %+v, want bound + clusterStamped=false", c)
 	}
 	if c := byClaim["owner-only-unverified"]; c.Attribution != health.ClaimUnverified {
 		t.Fatalf("owner-only-unverified = %+v, want unverified", c)

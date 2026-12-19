@@ -84,19 +84,6 @@ func parseSveltosPostTargets(raw []string) (map[sveltos.TargetKey]bool, bool, er
 	return filterTargets, false, nil
 }
 
-type sveltosOverviewPageParams struct {
-	Limit  int    `json:"limit,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
-}
-
-type sveltosOverviewPostRequest struct {
-	Namespaces        []string                   `json:"namespaces,omitempty"`
-	Include           []string                   `json:"include,omitempty"`
-	Targets           []string                   `json:"targets"`
-	ProfilesPage      *sveltosOverviewPageParams `json:"profilesPage,omitempty"`
-	RegistrationsPage *sveltosOverviewPageParams `json:"registrationsPage,omitempty"`
-}
-
 type sveltosOverviewRequestParams struct {
 	Requested               []string
 	IncludeProfiles         bool
@@ -175,7 +162,7 @@ func (s *Server) handleSveltosOverviewPost(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var req sveltosOverviewPostRequest
+	var req sveltos.OverviewRequest
 	if !s.decodeJSONRequestBody(w, r, sveltos.MaxPostBodyBytes, true, &req) {
 		return
 	}
@@ -518,13 +505,6 @@ func (s *Server) serveSveltosOverview(w http.ResponseWriter, r *http.Request, pa
 	s.writeJSON(w, overview)
 }
 
-type sveltosJoinInventoryPostRequest struct {
-	Namespaces []string `json:"namespaces,omitempty"`
-	Targets    []string `json:"targets"`
-	Limit      int      `json:"limit,omitempty"`
-	Cursor     string   `json:"cursor,omitempty"`
-}
-
 // POST /api/sveltos/join-inventory returns the deterministic, cursor-bound
 // profile↔target membership relation independent of applied-evidence grants.
 func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +512,7 @@ func (s *Server) handleSveltosJoinInventory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var req sveltosJoinInventoryPostRequest
+	var req sveltos.JoinInventoryRequest
 	if !s.decodeJSONRequestBody(w, r, sveltos.MaxPostBodyBytes, true, &req) {
 		return
 	}

@@ -19,7 +19,6 @@ const evidence: CrossClusterManager = {
   managementCluster: { id: 'mgmt-id', name: 'mgmt' },
   profile: { kind: 'ClusterProfile', name: 'podinfo', namespace: '' },
   clusterSummary: { namespace: 'fleet', name: 'podinfo-spoke' },
-  registeredAs: { namespace: 'fleet', name: 'spoke' },
   match: 'exact',
   evidence: 'provisioned',
   href: '/c/mgmt/gitops/detail/clusterprofiles/_/podinfo',

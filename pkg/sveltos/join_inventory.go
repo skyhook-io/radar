@@ -12,13 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// JoinMembership classifies one profile↔target relation in POST /api/sveltos/join-inventory.
-type JoinMembership string
-
-const (
-	JoinMembershipActive JoinMembership = "active"
-)
-
 // JoinRelationVerificationStatus states whether both summaries and registrations
 // were verified read (and UID-compatible) for the relation's target namespace.
 type JoinRelationVerificationStatus string
@@ -36,13 +29,12 @@ type JoinRelationVerification struct {
 
 // Ref identifies the profile side of a join-inventory relation.
 
-// JoinRelation is one deterministic profile↔target relation row.
+// JoinRelation is one target a profile currently matches.
 type JoinRelation struct {
 	TargetKey       string                   `json:"targetKey"`
 	RegistrationUID string                   `json:"registrationUid,omitempty"`
 	ProfileUID      string                   `json:"profileUid"`
 	ProfileRef      Ref                      `json:"profileRef"`
-	Membership      JoinMembership           `json:"membership"`
 	Verification    JoinRelationVerification `json:"verification"`
 }
 
@@ -192,7 +184,6 @@ func BuildJoinInventory(in JoinInventoryInput) (JoinInventory, error) {
 					RegistrationUID: m.Registration.UID,
 					ProfileUID:      profileUID,
 					ProfileRef:      profileRef,
-					Membership:      JoinMembershipActive,
 					Verification:    relationVerificationFor(m.Ref, m.Registration, p),
 				})
 			}
@@ -277,7 +268,6 @@ func joinRelationSeekKey(r JoinRelation) string {
 	return r.TargetKey + "\x00" +
 		r.RegistrationUID + "\x00" +
 		r.ProfileUID + "\x00" +
-		string(r.Membership) + "\x00" +
 		r.ProfileRef.Kind + "\x00" +
 		r.ProfileRef.Namespace + "\x00" +
 		r.ProfileRef.Name

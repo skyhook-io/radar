@@ -21,7 +21,7 @@ const quotasPlan: SveltosPlan = {
   state: 'reported',
   previewState: 'changes',
   summary: '2 updates',
-  actionCounts: { create: 0, update: 2, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
+  actionCounts: { create: 0, update: 2, delete: 0, conflict: 0, error: 0, other: 0 },
   withheldReasons: ['secret_object'],
   entries: { items: [
     {
@@ -204,7 +204,7 @@ describe('SveltosTargetEvidence', () => {
         previewState: 'changes',
         groupingBasis: 'action_outline',
         summary: '1 update · 1 delete',
-        actionCounts: { create: 0, update: 1, delete: 1, conflict: 0, error: 0, noAction: 0, other: 0 },
+        actionCounts: { create: 0, update: 1, delete: 1, conflict: 0, error: 0, other: 0 },
         entries: { items: [
           { source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' }, diff: '--- a\n+++ b\n' },
           { source: 'resources', action: 'Delete', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'obsolete' } },
@@ -253,7 +253,7 @@ describe('SveltosTargetEvidence', () => {
         previewState: 'changes',
         groupingBasis: 'action_outline',
         summary: '1 values update',
-        actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
+        actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, other: 0 },
         withheldReasons: ['helm_values'],
         entries: { items: [{ source: 'helm', action: 'Update Values', ref: { group: '', kind: 'Helm release', namespace: 'apps', name: 'podinfo' } }], total: 1 },
         targets: { items: [spoke('spoke-a'), spoke('spoke-b')], total: 2 },
@@ -306,7 +306,7 @@ describe('SveltosTargetEvidence', () => {
           structureReason: 'owner_unresolved',
           previewState: 'changes',
           summary: '1 update',
-          freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
+          freshness: { status: 'previousSpec' },
           entries: { items: [{ source: 'resources', action: 'Update', ref: { group: '', kind: 'ConfigMap', namespace: 'apps', name: 'cfg' } }], total: 1 },
         }}
       />,
@@ -324,7 +324,7 @@ describe('SveltosTargetEvidence', () => {
           previewState: 'changes',
           groupingBasis: 'action_outline',
           summary: '1 update',
-          freshness: { status: 'previousSpec', basis: 'spec_copy_diff' },
+          freshness: { status: 'previousSpec' },
           entries: { items: [], total: 1 },
           targets: { items: [], total: 5 },
         }]}

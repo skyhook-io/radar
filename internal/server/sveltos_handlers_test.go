@@ -210,16 +210,15 @@ users:
 		key       string
 		pull      bool
 		forbidden bool
-		source    string
 		reason    string
 		gets      int
 		wantCA    []string
 	}{
-		{name: "workload identity", endpoint: endpoint, source: "workloadIdentity"},
-		{name: "inline CA", secret: map[string][]byte{"only": kubeconfig(endpoint, inlineCA)}, source: "kubeconfigSecret", gets: 1, wantCA: fingerprints},
-		{name: "named key without current cluster CA", key: "actual", secret: map[string][]byte{"other": kubeconfig("https://ignore.example", inlineCA), "actual": kubeconfig(endpoint, "")}, source: "kubeconfigSecret", gets: 1},
-		{name: "CA file reference", secret: map[string][]byte{"only": kubeconfig(endpoint, fmt.Sprintf(", certificate-authority: %q", caFile))}, source: "kubeconfigSecret", gets: 1},
-		{name: "insecure TLS", secret: map[string][]byte{"only": kubeconfig(endpoint, inlineCA+", insecure-skip-tls-verify: true")}, source: "kubeconfigSecret", gets: 1},
+		{name: "workload identity", endpoint: endpoint},
+		{name: "inline CA", secret: map[string][]byte{"only": kubeconfig(endpoint, inlineCA)}, gets: 1, wantCA: fingerprints},
+		{name: "named key without current cluster CA", key: "actual", secret: map[string][]byte{"other": kubeconfig("https://ignore.example", inlineCA), "actual": kubeconfig(endpoint, "")}, gets: 1},
+		{name: "CA file reference", secret: map[string][]byte{"only": kubeconfig(endpoint, fmt.Sprintf(", certificate-authority: %q", caFile))}, gets: 1},
+		{name: "insecure TLS", secret: map[string][]byte{"only": kubeconfig(endpoint, inlineCA+", insecure-skip-tls-verify: true")}, gets: 1},
 		{name: "CA without a usable server URL", secret: map[string][]byte{"only": kubeconfig("not-a-url", inlineCA)}, gets: 1, reason: "invalid_url", wantCA: fingerprints},
 		{name: "ambiguous key", secret: map[string][]byte{"one": nil, "two": nil}, reason: "ambiguous_key", gets: 1},
 		{name: "pull mode", pull: true, endpoint: "https://ignore.example", reason: "pull_mode"},
@@ -271,10 +270,10 @@ users:
 				t.Fatalf("registrations = %+v, want a destination", overview.Registrations.Items)
 			}
 			got := *overview.Registrations.Items[0].Destination
-			if got.IdentitySource != tc.source || string(got.UnresolvedReason) != tc.reason || len(client.Actions()) != tc.gets {
+			if string(got.UnresolvedReason) != tc.reason || len(client.Actions()) != tc.gets {
 				t.Fatalf("destination = %+v; Kubernetes operations = %v", got, client.Actions())
 			}
-			if tc.source != "" && (got.Server != "https://gateway.example:6443" || !strings.HasPrefix(got.PathHash, "sha256:") || len(got.PathHash) != 71) {
+			if tc.reason == "" && (got.Server != "https://gateway.example:6443" || !strings.HasPrefix(got.PathHash, "sha256:") || len(got.PathHash) != 71) {
 				t.Fatalf("wrong sanitized destination: %+v", got)
 			}
 			if tc.reason != "" && (got.Server != "" || got.PathHash != "") {
@@ -3707,10 +3706,10 @@ func TestResolveSveltosDestinationWorkloadIdentityCASecretRef(t *testing.T) {
 		for _, reg := range ov.Registrations.Items {
 			byName[reg.Ref.Name] = reg.Destination
 		}
-		if dest := byName["eks-a"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || !slices.Equal(dest.CAFingerprints, []string{wantFP}) {
+		if dest := byName["eks-a"]; dest == nil || dest.Server != endpoint || !slices.Equal(dest.CAFingerprints, []string{wantFP}) {
 			t.Fatalf("eks-a destination = %+v, want server=%q ca=%q", dest, endpoint, wantFP)
 		}
-		if dest := byName["eks-insecure"]; dest == nil || dest.Server != endpoint || dest.IdentitySource != "workloadIdentity" || len(dest.CAFingerprints) != 0 {
+		if dest := byName["eks-insecure"]; dest == nil || dest.Server != endpoint || len(dest.CAFingerprints) != 0 {
 			t.Fatalf("eks-insecure destination = %+v, want server=%q with no CA fingerprints", dest, endpoint)
 		}
 	})

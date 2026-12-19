@@ -974,7 +974,7 @@ func TestSveltosSessionGenOnJoinInventoryAndApplied(t *testing.T) {
 	if wApp.Code != http.StatusOK {
 		t.Fatalf("applied = %d %s", wApp.Code, wApp.Body.String())
 	}
-	var appResp sveltosAppliedResponse
+	var appResp sveltos.AppliedBatchResponse
 	if err := json.Unmarshal(wApp.Body.Bytes(), &appResp); err != nil {
 		t.Fatal(err)
 	}

@@ -705,7 +705,7 @@ describe('SveltosRenderers', () => {
         detail: 'full',
         previewState: 'changes',
         summary: '1 upgrade · 2 updates',
-        actionCounts: { create: 0, update: 3, delete: 0, conflict: 0, error: 0, noAction: 0, other: 0 },
+        actionCounts: { create: 0, update: 3, delete: 0, conflict: 0, error: 0, other: 0 },
         withheldReasons: ['helm_values', 'secret_object'],
         entriesExcludedNoAction: 2,
         entries: { items: [
@@ -766,7 +766,7 @@ describe('SveltosRenderers', () => {
           entries: { items: [], total: 3 },
           ...reportFacts.plan!,
           previewState: 'changes',
-          actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, noAction: 0, other: 2 },
+          actionCounts: { create: 0, update: 1, delete: 0, conflict: 0, error: 0, other: 2 },
         },
       },
     })).toMatchObject({ text: '1 change', level: 'neutral' })
@@ -777,7 +777,7 @@ describe('SveltosRenderers', () => {
           entries: { items: [], total: 5 },
           ...reportFacts.plan!,
           previewState: 'changes',
-          actionCounts: { create: 1, update: 1, delete: 2, conflict: 0, error: 0, noAction: 0, other: 1 },
+          actionCounts: { create: 1, update: 1, delete: 2, conflict: 0, error: 0, other: 1 },
         },
       },
     })).toMatchObject({ text: '4 changes', level: 'neutral' })
@@ -802,7 +802,7 @@ describe('SveltosRenderers', () => {
       report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other' } },
     })).toMatchObject({ text: 'Unrecognized action', level: 'unknown' })
     expect(getResourceStatus('clusterreports', sveltosReport, {
-      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other', actionCounts: { create: 0, update: 0, delete: 0, conflict: 0, error: 0, noAction: 0, other: 2 } } },
+      report: { ...reportFacts, plan: { ...reportFacts.plan!, previewState: 'other', actionCounts: { create: 0, update: 0, delete: 0, conflict: 0, error: 0, other: 2 } } },
     })).toMatchObject({ text: '2 unrecognized actions', level: 'unknown' })
 
     // Structure-only ClusterReport shows the exact structureReason copy
