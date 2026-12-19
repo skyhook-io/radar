@@ -23,7 +23,7 @@ async function fetchWorkloadServingMetrics(
   } catch (err) {
     if (err instanceof ApiError && typeof err.data?.status === 'string') {
       if (err.data.status === 'query_failed') {
-        throw new Error(String(err.data.reason || err.data.error || 'Serving metrics unavailable'))
+        throw new Error(String(err.data.reason || err.data.error || 'Serving metrics unavailable'), { cause: err })
       }
       return err.data as unknown as ServingMetricsResponse
     }
