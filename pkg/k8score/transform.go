@@ -269,7 +269,8 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // interning so no process-wide table retains strings across contexts.
 //
 // For Longhorn Engines, also strips the status maps in
-// longhornEngineUnreadStatus.
+// longhornEngineUnreadStatus; for Longhorn Nodes, each disk's
+// longhornDiskUnreadStatus maps.
 //
 // For Trivy SBOM reports, also strips the CycloneDX parts Radar never reads:
 // each component's properties and bom-ref, and the dependency graph. They are
@@ -307,6 +308,11 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // them. Replica modes and addresses and rebuild progress stay.
 var longhornEngineUnreadStatus = []string{"snapshots", "backupStatus", "restoreStatus", "purgeStatus", "cloneStatus", "replicaTransitionTimeMap"}
 
+// longhornDiskUnreadStatus are the per-disk maps of a Longhorn Node with one
+// entry per replica or backing image scheduled on the disk, so they grow with
+// the cluster; Replica objects already say which disk each replica is on.
+var longhornDiskUnreadStatus = []string{"scheduledReplica", "scheduledBackingImage"}
+
 func DropUnstructuredManagedFields(obj any) (any, error) {
 	return dropUnstructuredManagedFields(obj, nil, false)
 }
@@ -326,6 +332,18 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 	if u.GetKind() == "Engine" && strings.HasPrefix(u.GetAPIVersion(), "longhorn.io/") {
 		for _, field := range longhornEngineUnreadStatus {
 			unstructured.RemoveNestedField(u.Object, "status", field)
+		}
+	}
+	if u.GetKind() == "Node" && strings.HasPrefix(u.GetAPIVersion(), "longhorn.io/") {
+		if disks, found, _ := unstructured.NestedFieldNoCopy(u.Object, "status", "diskStatus"); found {
+			disks, _ := disks.(map[string]any)
+			for _, disk := range disks {
+				if d, ok := disk.(map[string]any); ok {
+					for _, field := range longhornDiskUnreadStatus {
+						delete(d, field)
+					}
+				}
+			}
 		}
 	}
 
@@ -473,7 +491,7 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 		return true
 	case gvr.Group == "openreports.io" && (gvr.Resource == "reports" || gvr.Resource == "clusterreports"):
 		return true
-	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
+	case gvr.Group == "longhorn.io" && (gvr.Resource == "engines" || gvr.Resource == "nodes"):
 		return true
 	}
 	return false
