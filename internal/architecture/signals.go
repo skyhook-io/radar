@@ -460,9 +460,7 @@ func overlayArchitectureSignals(
 		TrackedOnly: true,
 	}); err == nil {
 		cov.ChangesAvailable = true
-		cov.ChangesSaturated = res.FetchSaturated
-		cov.ChangesCapped = res.OutputCapped
-		cov.ChangesHistoryIncomplete = res.History.Incomplete
+		cov.ChangesComplete = !res.FetchSaturated && !res.OutputCapped && !res.History.Incomplete
 		for _, ch := range res.Changes {
 			nodeIdxs := wlToNodeIdx[ch.Namespace+"/"+ch.Kind+"/"+ch.Name]
 			if len(nodeIdxs) == 0 {

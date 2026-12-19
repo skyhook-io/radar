@@ -174,7 +174,6 @@ func enrichSnapshotWithTraffic(
 	// total-flow count heuristic, and only when authorized flows are present.
 	if len(snap.Flows) > 0 {
 		if resp.CoveredSince != nil || resp.FlowLimit > 0 {
-			snap.TruncatedFlows = true
 			snap.TrafficStatus = "truncated"
 		} else {
 			snap.TrafficStatus = "active"
@@ -262,7 +261,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Status:    routeStatus,
 					Accepted:  routeAccepted,
 					Rejected:  routeRejected,
-					Labels:    u.GetLabels(),
 				})
 			}
 		}
@@ -316,7 +314,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      u.GetName(),
 					Hosts:     hosts,
 					Targets:   targets,
-					Labels:    u.GetLabels(),
 				})
 			}
 		}
@@ -423,7 +420,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						Name:      u.GetName(),
 						Hosts:     hosts,
 						Targets:   targets,
-						Labels:    u.GetLabels(),
 					})
 				}
 			}
@@ -493,7 +489,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      u.GetName(),
 					Hosts:     []string{fqdn},
 					Targets:   targets,
-					Labels:    u.GetLabels(),
 				})
 			}
 		}
@@ -555,7 +550,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      name,
 					Hosts:     hosts,
 					Targets:   targets,
-					Labels:    ksvc.GetLabels(),
 				})
 			}
 		}

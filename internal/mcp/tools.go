@@ -1900,7 +1900,13 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 	}
 
 	conn := k8s.BoundOrCurrent(ctx)
-	if strings.EqualFold(input.View, "architecture") {
+	viewMode := strings.ToLower(strings.TrimSpace(input.View))
+	switch viewMode {
+	case "", "resources", "traffic", "architecture":
+	default:
+		return nil, nil, fmt.Errorf("unknown view %q: expected resources, architecture, or traffic", input.View)
+	}
+	if viewMode == "architecture" {
 		canReadRBAC := canReadClusterScopedKind(ctx, "clusterrolebindings", "rbac.authorization.k8s.io", "list") &&
 			canReadClusterScopedKind(ctx, "clusterroles", "rbac.authorization.k8s.io", "list")
 		arch, err := archsvc.Build(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil, canReadRBAC)
@@ -1908,8 +1914,8 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
 		}
 		// Keep MCP payloads bounded for agents: drop folded platform nodes & their
-		// raw edges (PlatformSummary retains the counts), honor format="summary",
-		// and cap default graph output at 300 business nodes so huge clusters don't dump MBs.
+		// raw edges (stats.platformNodes retains the count), honor format="summary",
+		// and cap default graph output at 300 non-platform nodes so huge clusters don't dump MBs.
 		filtered := filterArchitectureForMCP(arch)
 		if strings.EqualFold(input.Format, "summary") {
 			return toJSONResult(buildArchitectureSummaryMCP(filtered, scope))
@@ -1970,19 +1976,19 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		}
 		return toJSONResult(struct {
 			topologyScopeMCP
-			Truncated          bool   `json:"truncated,omitempty"`
-			TotalBusinessNodes int    `json:"totalBusinessNodes,omitempty"`
-			Warning            string `json:"warning,omitempty"`
+			Truncated             bool   `json:"truncated,omitempty"`
+			TotalNonPlatformNodes int    `json:"totalNonPlatformNodes,omitempty"`
+			Warning               string `json:"warning,omitempty"`
 			*architecture.Graph
 		}{
-			topologyScopeMCP:   scope,
-			Truncated:          truncated,
-			TotalBusinessNodes: totalNonPlatformNodes,
-			Warning:            warning,
-			Graph:              filtered,
+			topologyScopeMCP:      scope,
+			Truncated:             truncated,
+			TotalNonPlatformNodes: totalNonPlatformNodes,
+			Warning:               warning,
+			Graph:                 filtered,
 		})
 	}
-	if input.View == "traffic" {
+	if viewMode == "traffic" {
 		opts.ViewMode = topology.ViewModeTraffic
 	}
 	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
@@ -2117,9 +2123,8 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 		Domains          []domainSummary             `json:"domains"`
 		DomainEdges      []architecture.DomainEdge   `json:"domainEdges,omitempty"`
 		TotalDomainEdges int                         `json:"totalDomainEdges,omitempty"`
-		PlatformFolded   int                         `json:"platformFolded"`
-		Connections      []string                    `json:"connections"`
-		TotalEdges       int                         `json:"totalEdges"`
+		Links            []string                    `json:"links"`
+		TotalLinks       int                         `json:"totalLinks"`
 	}{
 		topologyScopeMCP: scope,
 		Stats:            g.Stats,
@@ -2129,9 +2134,8 @@ func buildArchitectureSummaryMCP(g *architecture.Graph, scope topologyScopeMCP) 
 		Domains:          domains,
 		DomainEdges:      domainEdges,
 		TotalDomainEdges: len(g.DomainEdges),
-		PlatformFolded:   g.Stats.PlatformNodes,
-		Connections:      edges,
-		TotalEdges:       len(g.Edges),
+		Links:            edges,
+		TotalLinks:       len(g.Edges),
 	}
 }
 

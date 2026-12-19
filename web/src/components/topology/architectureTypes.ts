@@ -7,7 +7,8 @@ export interface ArchMemberRef {
   kind: string
   namespace?: string
   name: string
-  version?: string
+  /** Release variant label/suffix when siblings collapse (e.g. "v2", "canary"). */
+  variant?: string
   status?: string
 }
 
@@ -21,7 +22,6 @@ export type ArchLens = 'structure' | 'health' | 'policy' | 'traffic'
 
 export interface ArchExternalHint {
   provider: string
-  category?: string
   envName: string
 }
 
@@ -95,22 +95,27 @@ export interface ArchLayerCounts {
   service: number
   worker: number
   data: number
-  external: number
-  platform: number
+  external?: number
+  platform?: number
 }
+
+/** Domain grouping sources emitted by GET /api/architecture. */
+export type ArchWireDomainSource =
+  | 'declaration'
+  | 'part-of'
+  | 'gitops'
+  | 'helm'
+  | 'namespace-prefix'
+  | 'dependency-community'
+  | 'namespace'
+
+/** Includes client-synthesized 'infrastructure' groups for revealed platform namespaces. */
+export type ArchDomainSource = ArchWireDomainSource | 'infrastructure'
 
 export interface ArchDomain {
   id: string
   name: string
-  source:
-    | 'declaration'
-    | 'part-of'
-    | 'gitops'
-    | 'helm'
-    | 'namespace-prefix'
-    | 'traffic-community'
-    | 'namespace'
-    | 'infrastructure'
+  source: ArchDomainSource
   reason: string
   namespaces?: string[]
   nodeIds: string[]
@@ -126,24 +131,28 @@ export interface ArchGraphStats {
   observedEdges: number
   configEdges: number
   inferredEdges: number
-  rawWorkloads: number
   collapsedCount: number
 }
+
+export type ArchTrafficStatus =
+  | 'active'
+  | 'truncated'
+  | 'none'
+  | 'not_connected'
+  | 'not_requested'
+  | 'error'
 
 export interface ArchCoverage {
   servicesComplete: boolean
   workloadsComplete: boolean
-  trafficStatus: 'active' | 'none' | 'not_connected' | 'error' | 'truncated' | string
-  truncatedFlows?: boolean
+  trafficStatus: ArchTrafficStatus
   partialReasons?: string[]
   signalsIncluded?: boolean
   podsComplete?: boolean
   networkPoliciesComplete?: boolean
   cniPolicyCRDsDetected?: boolean
   changesAvailable?: boolean
-  changesSaturated?: boolean
-  changesCapped?: boolean
-  changesHistoryIncomplete?: boolean
+  changesComplete?: boolean
 }
 
 export interface ArchGraph {

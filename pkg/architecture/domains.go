@@ -41,7 +41,7 @@ func isMetricsOrProbePort(port int) bool {
 	return false
 }
 
-func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edgeAcc) {
+func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edgeAcc, explicitLayerNodes map[string]bool) {
 	inbound := make(map[string][]string)
 	outbound := make(map[string][]string)
 	hasUndirected := make(map[string]bool)
@@ -58,6 +58,9 @@ func propagateLeafPlatform(nodesByID map[string]*Node, edgesMap map[string]*edge
 	for pass := 0; pass < 2; pass++ {
 		changed := false
 		for id, n := range nodesByID {
+			if explicitLayerNodes[id] {
+				continue
+			}
 			if n.Layer != LayerData && n.Layer != LayerExternal && n.Layer != LayerWorker {
 				continue
 			}
@@ -261,7 +264,7 @@ func contractPlatformBridges(nodesByID map[string]*Node, edgesMap map[string]*ed
 // assignDomains groups non-platform, non-external business nodes into bounded Domains.
 // Precedence: explicit annotation -> part-of (>=2) -> GitOps/Helm (>=2) ->
 // multi-namespace role prefix (e.g. radar-lt-checkout-api/worker/cache -> radar-lt-checkout) -> namespace.
-func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]WorkloadInput, edgesMap map[string]*edgeAcc) []Domain {
+func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]WorkloadInput, crByNodeID map[string]OperatorCRInput, edgesMap map[string]*edgeAcc) []Domain {
 	// Pre-scan namespaces to see which role-prefixed namespaces have >=2 siblings.
 	prefixNS := make(map[string]map[string]bool)
 	for _, n := range nodesByID {
@@ -294,13 +297,35 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		}
 		return raw
 	}
+	getNodeAnn := func(id, key string) string {
+		if v := nodeAnnotation(nodeWorkloads[id], key); v != "" {
+			return v
+		}
+		if cr, ok := crByNodeID[id]; ok {
+			if v := strings.TrimSpace(cr.Annotations[key]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	getNodePartOf := func(id string) string {
+		if po := nodePartOf(nodeWorkloads[id]); po != "" {
+			return po
+		}
+		if cr, ok := crByNodeID[id]; ok {
+			if po := strings.TrimSpace(cr.Labels["app.kubernetes.io/part-of"]); po != "" {
+				return po
+			}
+		}
+		return ""
+	}
 	partOfCounts := map[string]int{}
 	managedCounts := map[string]int{}
 	for id, n := range nodesByID {
 		if n.Layer == LayerPlatform || n.Layer == LayerExternal {
 			continue
 		}
-		if po := nodePartOf(nodeWorkloads[id]); po != "" {
+		if po := getNodePartOf(id); po != "" {
 			partOfCounts[scopeKey(n.Namespace, po)]++
 		}
 		if n.Provenance.ManagedBy != "" {
@@ -368,13 +393,17 @@ func assignDomains(nodesByID map[string]*Node, nodeWorkloads map[string][]Worklo
 		if n.Layer == LayerPlatform || n.Layer == LayerExternal {
 			continue
 		}
-		// 1. Explicit annotation
-		if ann := nodeAnnotation(nodeWorkloads[id], "radar.skyhook.io/domain"); ann != "" {
+		// 1. Explicit annotation (app.skyhook.io/app or radar.skyhook.io/domain)
+		if ann := getNodeAnn(id, "app.skyhook.io/app"); ann != "" {
+			assign(n, "domain/ann/"+ann, ann, "declaration", "Declared via app.skyhook.io/app")
+			continue
+		}
+		if ann := getNodeAnn(id, "radar.skyhook.io/domain"); ann != "" {
 			assign(n, "domain/ann/"+ann, ann, "declaration", "Declared via radar.skyhook.io/domain")
 			continue
 		}
 		// 2. app.kubernetes.io/part-of when >=2 nodes share it (env-scoped when in env namespace)
-		if po := nodePartOf(nodeWorkloads[id]); po != "" {
+		if po := getNodePartOf(id); po != "" {
 			sk := scopeKey(n.Namespace, po)
 			if partOfCounts[sk] >= 2 {
 				domName := po

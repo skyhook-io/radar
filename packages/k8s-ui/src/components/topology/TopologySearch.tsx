@@ -240,7 +240,9 @@ export function TopologySearch({ nodes, onNodeSelect, onZoomToNode, allNodes, vi
                 const Icon = getNodeIcon(node.kind)
                 const isSelected = index === selectedIndex
                 const namespace = node.data.namespace as string || ''
-                const visibilityBadge = node.data.visibilityBadge as string | undefined
+                // Optional caller-supplied visibility tag (e.g. "Hidden infra") rendered next to kind.
+                const visibilityBadge =
+                  typeof node.data.visibilityBadge === 'string' ? node.data.visibilityBadge : undefined
 
                 return (
                   <button

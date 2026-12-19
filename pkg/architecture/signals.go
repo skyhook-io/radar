@@ -28,9 +28,10 @@ func isNewerTimestamp(candidate, current string) bool {
 	return candidate > current
 }
 
-// MergeNodeSignals merges src lens signals into dst (returning a newly allocated copy
-// when dst is nil) so multi-workload semantic Nodes and cached-graph overlays combine
-// pod health, security posture, NetworkPolicy selection, and latest meaningful change cleanly.
+// MergeNodeSignals merges src lens signals into dst in place (returning a newly
+// allocated copy when dst is nil) so multi-workload semantic Nodes and cached-graph
+// overlays combine pod health, security posture, NetworkPolicy selection, and latest
+// meaningful change cleanly.
 func MergeNodeSignals(dst, src *NodeSignals) *NodeSignals {
 	if src == nil {
 		return dst

@@ -875,14 +875,13 @@ func extractExternalEnvHints(w WorkloadInput, configMaps map[string]map[string]s
 			envName:       envName,
 		})
 	}
-	addHint := func(provider, category, envName string) {
+	addHint := func(provider, _category, envName string) {
 		if seenHint[provider] {
 			return
 		}
 		seenHint[provider] = true
 		hints = append(hints, ExternalHint{
 			Provider: provider,
-			Category: category,
 			EnvName:  envName,
 		})
 	}

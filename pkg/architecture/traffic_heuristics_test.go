@@ -151,12 +151,12 @@ func TestTrafficHeuristics_SplitsFlatProdNamespaceByCommunities(t *testing.T) {
 	g := Build(snap)
 
 	if len(g.Domains) != 3 {
-		t.Fatalf("expected flat prod namespace to split into 3 traffic-community domains, got %d: %+v", len(g.Domains), g.Domains)
+		t.Fatalf("expected flat prod namespace to split into 3 dependency-community domains, got %d: %+v", len(g.Domains), g.Domains)
 	}
 	names := map[string]bool{}
 	for _, d := range g.Domains {
-		if d.Source != "traffic-community" {
-			t.Fatalf("expected source=traffic-community, got %+v", d)
+		if d.Source != "dependency-community" {
+			t.Fatalf("expected source=dependency-community, got %+v", d)
 		}
 		if !strings.Contains(d.Reason, "live traffic") {
 			t.Fatalf("expected reason to mention live traffic, got %q", d.Reason)

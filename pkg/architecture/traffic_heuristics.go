@@ -25,7 +25,7 @@ import (
 func refineLayersFromTraffic(
 	nodesByID map[string]*Node,
 	edgesMap map[string]*edgeAcc,
-	nodeWorkloads map[string][]WorkloadInput,
+	explicitLayerNodes map[string]bool,
 ) {
 	// Index observed edges per node.
 	inObs := make(map[string][]*Edge)
@@ -61,7 +61,7 @@ func refineLayersFromTraffic(
 			continue
 		}
 		// Never override explicit user/annotation declarations.
-		if hasExplicitLayerDeclaration(nodeWorkloads[id]) {
+		if explicitLayerNodes[id] {
 			continue
 		}
 
@@ -147,7 +147,7 @@ func refineLayersFromTraffic(
 
 func hasExplicitLayerDeclaration(workloads []WorkloadInput) bool {
 	for _, w := range workloads {
-		if strings.TrimSpace(w.Annotations["radar.skyhook.io/layer"]) != "" {
+		if _, ok := explicitLayerAnnotation(w.Annotations); ok {
 			return true
 		}
 	}
@@ -654,7 +654,7 @@ func detectTrafficCommunities(
 		sub := Domain{
 			ID:         domID,
 			Name:       displayName,
-			Source:     "traffic-community",
+			Source:     "dependency-community",
 			Reason:     fmt.Sprintf("Auto-clustered from %s in %s (Q=%.2f, %d components)", signalLabel, dom.Name, q, len(members)),
 			Namespaces: append([]string(nil), dom.Namespaces...),
 			NodeIDs:    members,

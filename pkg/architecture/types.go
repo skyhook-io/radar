@@ -3,6 +3,10 @@ package architecture
 import "time"
 
 // Layer is the semantic architectural tier of a component.
+// Workloads and Operator CRs may override inferred classification with the
+// `radar.skyhook.io/layer` annotation (accepted values: entry, service, worker,
+// data, external, platform). LayerWorker is also the default fallback for
+// unexposed workloads that are not matched as data or platform.
 type Layer string
 
 const (
@@ -25,11 +29,16 @@ const (
 
 // Graph is the semantic business-architecture view of a cluster.
 type Graph struct {
-	Nodes         []Node         `json:"nodes"`
-	Edges         []Edge         `json:"edges"`
-	Domains       []Domain       `json:"domains"`
+	Nodes       []Node       `json:"nodes"`
+	Edges       []Edge       `json:"edges"`
+	Domains     []Domain     `json:"domains"`
+	// DomainEdges aggregates cross-domain links for MCP summaries and direct Go
+	// callers; GET /api/architecture omits it on REST (the UI derives grouped links
+	// dynamically from filtered/expanded domains).
 	DomainEdges   []DomainEdge   `json:"domainEdges,omitempty"`
 	TrafficSource string         `json:"trafficSource,omitempty"`
+	// TrafficActive is true when observed flows were merged into this graph
+	// (equivalent to Coverage.TrafficStatus being "active" or "truncated").
 	TrafficActive bool           `json:"trafficActive"`
 	Coverage      *GraphCoverage `json:"coverage,omitempty"`
 	Stats         GraphStats     `json:"stats"`
@@ -38,24 +47,26 @@ type Graph struct {
 
 // GraphCoverage reports what inputs were complete, partial, or unavailable when
 // building the graph so the UI never presents unknown state as missing or healthy.
+// Signal fields (PodsComplete, NetworkPoliciesComplete, CNIPolicyCRDsDetected,
+// ChangesAvailable, ChangesComplete) are only evaluated when SignalsIncluded is true.
 type GraphCoverage struct {
-	ServicesComplete         bool     `json:"servicesComplete"`
-	WorkloadsComplete        bool     `json:"workloadsComplete"`
-	TrafficStatus            string   `json:"trafficStatus"` // active | none | not_connected | error | truncated
-	TruncatedFlows           bool     `json:"truncatedFlows,omitempty"`
-	PartialReasons           []string `json:"partialReasons,omitempty"`
-	SignalsIncluded          bool     `json:"signalsIncluded,omitempty"`
-	PodsComplete             bool     `json:"podsComplete,omitempty"`
-	NetworkPoliciesComplete  bool     `json:"networkPoliciesComplete,omitempty"`
-	CNIPolicyCRDsDetected    bool     `json:"cniPolicyCRDsDetected,omitempty"`
-	ChangesAvailable         bool     `json:"changesAvailable,omitempty"`
-	ChangesSaturated         bool     `json:"changesSaturated,omitempty"`
-	ChangesCapped            bool     `json:"changesCapped,omitempty"`
-	ChangesHistoryIncomplete bool     `json:"changesHistoryIncomplete,omitempty"`
+	ServicesComplete        bool     `json:"servicesComplete"`
+	WorkloadsComplete       bool     `json:"workloadsComplete"`
+	TrafficStatus           string   `json:"trafficStatus"` // active | truncated | none | not_connected | not_requested | error
+	PartialReasons          []string `json:"partialReasons,omitempty"`
+	SignalsIncluded         bool     `json:"signalsIncluded,omitempty"`
+	PodsComplete            bool     `json:"podsComplete,omitempty"`
+	NetworkPoliciesComplete bool     `json:"networkPoliciesComplete,omitempty"`
+	// CNIPolicyCRDsDetected is true when Cilium or Calico network policy CRDs are present.
+	CNIPolicyCRDsDetected bool `json:"cniPolicyCRDsDetected,omitempty"`
+	ChangesAvailable      bool `json:"changesAvailable,omitempty"`
+	// ChangesComplete is true when the 24h recent-change query finished without
+	// fetch saturation, output capping, or incomplete history retention.
+	ChangesComplete bool `json:"changesComplete,omitempty"`
 }
 
 // DomainEdge aggregates cross-domain (or domain -> external/backbone) links
-// for the Level-1 Inter-Domain Map on large clusters.
+// for MCP summaries and Go callers. Omitted from GET /api/architecture REST payloads.
 type DomainEdge struct {
 	ID               string   `json:"id"`
 	Source           string   `json:"source"` // Domain ID or External/Backbone Node ID
@@ -65,39 +76,40 @@ type DomainEdge struct {
 	ConfigCount      int      `json:"configCount,omitempty"`
 	InferredCount    int      `json:"inferredCount,omitempty"`
 	Protocols        []string `json:"protocols,omitempty"`
-	RequestRate      float64  `json:"requestRate,omitempty"`
-	Connections      int64    `json:"connections,omitempty"`
-	Health           string   `json:"health,omitempty"` // ok | warning | error
-	DirectionUnknown bool     `json:"directionUnknown,omitempty"`
+	RequestRate      float64  `json:"requestRate,omitempty"`      // Requests per second across merged links
+	Connections      int64    `json:"connections,omitempty"`      // Observed connection count over the lookback window
+	Health           string   `json:"health,omitempty"`           // Worst child edge health: ok | warning | error
+	DirectionUnknown bool     `json:"directionUnknown,omitempty"` // True only when every child link is unoriented
 }
 
 // Node represents a collapsed semantic component in the architecture.
 type Node struct {
-	ID              string         `json:"id"`
+	ID              string         `json:"id"` // Opaque identifier; may change if siblings collapse into a version group
 	Name            string         `json:"name"`
 	Namespace       string         `json:"namespace,omitempty"`
-	Kind            string         `json:"kind"` // Primary K8s kind for opening the resource drawer
+	Kind            string         `json:"kind"` // Primary K8s kind (with API group in Members[0].Group), or "External" for external hosts
 	Layer           Layer          `json:"layer"`
-	DomainID        string         `json:"domainId,omitempty"`
-	Status          string         `json:"status"` // healthy | degraded | unhealthy | neutral
+	DomainID        string         `json:"domainId,omitempty"` // Empty for platform, external, and split shared-backbone nodes
+	Status          string         `json:"status"`             // healthy | degraded | unhealthy | neutral (scaled-to-zero, external, or unknown)
 	Tech            string         `json:"tech,omitempty"`
-	Reason          string         `json:"reason"`
+	Reason          string         `json:"reason"` // Human-readable explanation of layer classification (and route health for entries)
 	ReadyReplicas   int            `json:"readyReplicas,omitempty"`
-	DesiredReplicas int            `json:"desiredReplicas,omitempty"`
+	DesiredReplicas int            `json:"desiredReplicas,omitempty"` // Unset (0) for batch kinds (CronJob/Job) and external nodes
 	Members         []MemberRef    `json:"members,omitempty"`
-	Badges          []string       `json:"badges,omitempty"`
-	Provenance      Provenance     `json:"provenance,omitempty"`
-	SharedBackbone  bool           `json:"sharedBackbone,omitempty"`
-	CallerCount     int            `json:"callerCount,omitempty"`
-	ExternalHints   []ExternalHint `json:"externalHints,omitempty"`
-	Signals         *NodeSignals   `json:"signals,omitempty"`
+	// Badges carries concise UI display chips ("PVC", "HPA", "PgBouncer", "No backend")
+	// plus the "edge-entry" marker when a service receives direct ingress/external traffic.
+	Badges         []string       `json:"badges,omitempty"`
+	Provenance     Provenance     `json:"provenance,omitempty"`
+	SharedBackbone bool           `json:"sharedBackbone,omitempty"` // High fan-in service called across multiple namespaces/callers
+	CallerCount    int            `json:"callerCount,omitempty"`    // Non-entry, non-platform callers (observed + config + inferred)
+	ExternalHints  []ExternalHint `json:"externalHints,omitempty"`
+	Signals        *NodeSignals   `json:"signals,omitempty"`
 }
 
 // ExternalHint records an inferred cloud/SaaS SDK or credential reference
 // surfaced in the Inspector without cluttering the default Structure graph.
 type ExternalHint struct {
 	Provider string `json:"provider"`
-	Category string `json:"category,omitempty"`
 	EnvName  string `json:"envName"`
 }
 
@@ -112,9 +124,9 @@ type NodeSignals struct {
 	HostNetwork   bool              `json:"hostNetwork,omitempty"`
 }
 
-// RecentChangeInfo summarizes the most recent meaningful workload change in the window.
+// RecentChangeInfo summarizes the most recent meaningful workload change in the last 24h.
 type RecentChangeInfo struct {
-	Timestamp string `json:"timestamp"`
+	Timestamp string `json:"timestamp"` // RFC3339 timestamp
 	Summary   string `json:"summary"`
 }
 
@@ -122,7 +134,7 @@ type RecentChangeInfo struct {
 type NetPolPosture struct {
 	IngressIsolated bool     `json:"ingressIsolated,omitempty"`
 	EgressIsolated  bool     `json:"egressIsolated,omitempty"`
-	MixedReplicas   bool     `json:"mixedReplicas,omitempty"`
+	MixedReplicas   bool     `json:"mixedReplicas,omitempty"` // True when replicas/members disagree on isolation; flags above then mean at least one matches
 	PolicyNames     []string `json:"policyNames,omitempty"`
 }
 
@@ -132,15 +144,15 @@ type MemberRef struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
-	Version   string `json:"version,omitempty"`
+	Variant   string `json:"variant,omitempty"` // Release variant label/suffix when siblings collapse (e.g. "v2", "canary")
 	Status    string `json:"status,omitempty"`
 }
 
 // Provenance summarizes how a component is built and deployed.
 type Provenance struct {
 	ManagedBy string `json:"managedBy,omitempty"` // e.g. "ArgoCD/boutique", "Flux/apps", "Helm/radar"
-	HelmChart string `json:"helmChart,omitempty"`
-	Image     string `json:"image,omitempty"`
+	HelmChart string `json:"helmChart,omitempty"` // Raw helm.sh/chart label value (includes chart version)
+	Image     string `json:"image,omitempty"`     // Primary container image of the representative member
 }
 
 // Edge represents a directed dependency between two semantic Nodes.
@@ -151,11 +163,11 @@ type Edge struct {
 	Kind             EdgeKind             `json:"kind"`
 	Protocol         string               `json:"protocol,omitempty"`
 	Port             int                  `json:"port,omitempty"`
-	Evidence         []string             `json:"evidence,omitempty"`
-	Via              []string             `json:"via,omitempty"`
-	Contracted       bool                 `json:"contracted,omitempty"`
+	Evidence         []string             `json:"evidence,omitempty"`         // Bounded (up to 4 observed + 4 static lines)
+	Via              []string             `json:"via,omitempty"`              // Hidden platform intermediary names in hop order for contracted edges
+	Contracted       bool                 `json:"contracted,omitempty"`       // True when transitively contracted across hidden platform intermediaries
 	DirectionUnknown bool                 `json:"directionUnknown,omitempty"`
-	RouteRejected    bool                 `json:"routeRejected,omitempty"`
+	RouteRejected    bool                 `json:"routeRejected,omitempty"`    // True when every Gateway route contributing to this edge was rejected
 	Observed         *ObservedEdgeMetrics `json:"observed,omitempty"`
 }
 
@@ -172,10 +184,12 @@ type ObservedEdgeMetrics struct {
 }
 
 // Domain groups related business components into a bounded system/subsystem.
+// Workloads and Operator CRs may declare explicit membership via the
+// `app.skyhook.io/app` or `radar.skyhook.io/domain` annotation (`Source: "declaration"`).
 type Domain struct {
-	ID         string      `json:"id"`
+	ID         string      `json:"id"` // Opaque identifier; community IDs may shift as dependency graphs change
 	Name       string      `json:"name"`
-	Source     string      `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | traffic-community | namespace
+	Source     string      `json:"source"` // declaration | part-of | gitops | helm | namespace-prefix | dependency-community | namespace
 	Reason     string      `json:"reason"`
 	Namespaces []string    `json:"namespaces,omitempty"`
 	NodeIDs    []string    `json:"nodeIds"`
@@ -183,27 +197,28 @@ type Domain struct {
 	Status     string      `json:"status"`
 }
 
-// LayerCounts summarizes component counts inside a domain or cluster.
+// LayerCounts summarizes component counts inside a domain.
+// External and Platform are omitted when zero (business domains exclude both).
 type LayerCounts struct {
 	Entry    int `json:"entry"`
 	Service  int `json:"service"`
 	Worker   int `json:"worker"`
 	Data     int `json:"data"`
-	External int `json:"external"`
-	Platform int `json:"platform"`
+	External int `json:"external,omitempty"`
+	Platform int `json:"platform,omitempty"`
 }
 
-// GraphStats provides quick counts and telemetry coverage for the view header.
+// GraphStats provides component and non-platform edge counts for summary views.
+// Edge counters exclude edges touching platform nodes.
 type GraphStats struct {
-	BusinessNodes  int `json:"businessNodes"`
+	BusinessNodes  int `json:"businessNodes"` // Entry + Service + Worker + Data nodes
 	PlatformNodes  int `json:"platformNodes"`
 	ExternalNodes  int `json:"externalNodes"`
 	DomainCount    int `json:"domainCount"`
 	ObservedEdges  int `json:"observedEdges"`
 	ConfigEdges    int `json:"configEdges"`
 	InferredEdges  int `json:"inferredEdges"`
-	RawWorkloads   int `json:"rawWorkloads"`
-	CollapsedCount int `json:"collapsedCount"`
+	CollapsedCount int `json:"collapsedCount"` // Collapsed siblings, CR-folded workloads, and merged host routes
 }
 
 // ============================ INPUT SNAPSHOT ============================
@@ -227,8 +242,7 @@ type Snapshot struct {
 	// Coverage hints set by the server handler when caches or traffic are partial/unavailable.
 	ServicesUnavailable  bool
 	WorkloadsUnavailable bool
-	TrafficStatus        string // active | none | not_connected | error | truncated
-	TruncatedFlows       bool
+	TrafficStatus        string // active | truncated | none | not_connected | not_requested | error
 	PartialReasons       []string
 }
 
@@ -343,22 +357,18 @@ type ServiceInput struct {
 	ExternalName string
 	Ports        []ServicePortInput
 	Selector     map[string]string
-	Labels       map[string]string
 	// ReadyEndpoints is the verified ready backend count (from ready Pods matching
 	// Selector when Pods cache is complete). Nil means backend readiness is unknown.
 	ReadyEndpoints *int
 }
 
 type ServicePortInput struct {
-	Name       string
-	Port       int
-	TargetPort int
-	Protocol   string
+	Port int
 }
 
 type EntryInput struct {
 	Group     string // Canonical API group (e.g. "networking.k8s.io", "gateway.networking.k8s.io", "networking.istio.io")
-	Kind      string // Ingress | Gateway | HTTPRoute | GRPCRoute | IngressRoute | VirtualService | Service
+	Kind      string // Ingress | HTTPRoute | GRPCRoute | TLSRoute | TCPRoute | UDPRoute | IngressRoute | VirtualService | HTTPProxy | Service
 	Namespace string
 	Name      string
 	Hosts     []string
@@ -366,7 +376,6 @@ type EntryInput struct {
 	Status    string
 	Accepted  bool // True when a Gateway route parent explicitly reported Accepted=True
 	Rejected  bool // True when Gateway route parents reported Accepted=False and none Accepted=True
-	Labels    map[string]string
 }
 
 type EntryTarget struct {

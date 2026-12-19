@@ -281,7 +281,7 @@ Interactive graph showing how your Kubernetes resources are connected in real-ti
   <br><em>Topology View — Visualize resource relationships</em>
 </p>
 
-- Two modes: **Resources** (full hierarchy) and **Traffic** (network flow path)
+- Two modes: **Resources** (full Kubernetes ownership hierarchy) and **Architecture** (Beta — semantic business-service map grouping apps/domains, hiding platform plumbing by default, and fusing routes, static config inference, and live traffic)
 - Group by namespace, app label, or view ungrouped
 - Filter by resource kind — click any node for full details
 - See what is changing now: a rollout moving or a GitOps sync running spins and its ownership edges march; a rollout waiting for approval (an Argo Rollout to promote, a Flagger gate) is marked amber, and one whose new revision cannot start is marked red; a collapsed namespace counts what moves and what waits

@@ -524,7 +524,7 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
       (domain.counts.service > 0 ? 1 : 0) +
       (domain.counts.worker > 0 ? 1 : 0) +
       (domain.counts.data > 0 ? 1 : 0) +
-      (domain.counts.platform > 0 ? 1 : 0) +
+      ((domain.counts.platform ?? 0) > 0 ? 1 : 0) +
       Math.min(2, techs.length) +
       (lensRollup?.pill ? 1 : 0)
     const estBadgeW = Math.min(250, Math.max(125, badgeCount * 58))
@@ -654,7 +654,7 @@ function DomainContainerNode({ data }: NodeProps<Node<DomainContainerData>>) {
               {domain.counts.service > 0 && <Badge tone="accent1" size="sm">{domain.counts.service} svc</Badge>}
               {domain.counts.worker > 0 && <Badge tone="note" size="sm">{domain.counts.worker} wrk</Badge>}
               {domain.counts.data > 0 && <Badge tone="accent3" size="sm">{domain.counts.data} data</Badge>}
-              {domain.counts.platform > 0 && <Badge tone="structural" size="sm">{domain.counts.platform} infra</Badge>}
+              {(domain.counts.platform ?? 0) > 0 && <Badge tone="structural" size="sm">{domain.counts.platform} infra</Badge>}
               {techs.slice(0, 2).map((t) => (
                 <Badge key={t} tone="structural" size="sm">{t}</Badge>
               ))}

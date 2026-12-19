@@ -726,12 +726,7 @@ export function computeLensOverlay(
     }
 
     const healthComplete = Boolean(coverage?.workloadsComplete && coverage?.podsComplete)
-    const changesComplete = Boolean(
-      coverage?.changesAvailable &&
-        !coverage.changesCapped &&
-        !coverage.changesSaturated &&
-        !coverage.changesHistoryIncomplete,
-    )
+    const changesComplete = Boolean(coverage?.changesAvailable && coverage?.changesComplete)
 
     const summaryParts: string[] = []
     if (unhealthyIds.size > 0) {
@@ -771,7 +766,7 @@ export function computeLensOverlay(
     }
     if (!coverage?.changesAvailable) {
       caveats.push('Recent change history is unavailable right now.')
-    } else if (coverage?.changesCapped || coverage?.changesSaturated || coverage?.changesHistoryIncomplete) {
+    } else if (!coverage.changesComplete) {
       caveats.push('Recent change history is partial or capped for this 24h window.')
     }
     if (opts.hiddenEdgeKinds?.config || opts.hiddenEdgeKinds?.observed) {
@@ -1108,7 +1103,7 @@ export function computeLensOverlay(
       ...(slowEdges > 0 ? [`${slowEdges} high latency (≥250ms)`] : []),
       ...(unobsCount > 0 ? [`${unobsCount} not observed in this window`] : []),
     ]
-    if (coverage?.truncatedFlows) {
+    if (trafficStatus === 'truncated') {
       caveat = 'Live traffic sample was capped — some low-volume links may be omitted.'
     }
   } else if (trafficStatus === 'error') {

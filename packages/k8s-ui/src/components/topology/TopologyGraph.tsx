@@ -1621,6 +1621,8 @@ function ViewportController({
 
   // Pan/zoom to a single searched or deep-linked node. Waits until nodes are laid out
   // so fresh mounts (e.g. Architecture -> View in Resources) center cleanly after render.
+  // Mark prevFocusNonceRef inside the rAF callback so a dependency change cancelling the
+  // pending frame retries cleanly instead of silently dropping onFocusConsumed.
   useEffect(() => {
     if (focusNonce <= 0 || focusNonce === prevFocusNonceRef.current) return
     if (!focusNodeId) {
@@ -1629,8 +1631,8 @@ function ViewportController({
       return
     }
     if (nodes.length === 0) return
-    prevFocusNonceRef.current = focusNonce
     const frameId = requestAnimationFrame(() => {
+      prevFocusNonceRef.current = focusNonce
       if (!centerOnNode(focusNodeId) && !onRequestExpandForNode?.(focusNodeId)) {
         fitView({ padding: fitViewPadding, duration: 0 })
       }

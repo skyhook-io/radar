@@ -14,7 +14,10 @@ interface TopologyControlsProps {
   showNoGrouping?: boolean
   showPolicyEffect?: boolean
   onShowPolicyEffectChange?: (show: boolean) => void
-  /** Show the "Architecture" button (false when connected to an older Radar without /api/architecture). */
+  /**
+   * When true, replaces the legacy "Network Flow" button with "Architecture" (requires /api/architecture).
+   * Defaults to false so direct @skyhook-io/k8s-ui consumers keep Network Flow until opting in.
+   */
   showArchitectureMode?: boolean
   /** Show the "Fleet" button (CAPI cluster management view) */
   showFleetMode?: boolean
@@ -36,7 +39,7 @@ export function TopologyControls({
   showNoGrouping = true,
   showPolicyEffect = false,
   onShowPolicyEffectChange,
-  showArchitectureMode = true,
+  showArchitectureMode = false,
   showFleetMode = false,
   onNavigateToTraffic,
   leadingSlot,

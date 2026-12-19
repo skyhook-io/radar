@@ -31,7 +31,7 @@ const sampleGraph: ArchGraph = {
   ],
   trafficSource: 'istio',
   trafficActive: true,
-  stats: { businessNodes: 4, platformNodes: 1, externalNodes: 1, domainCount: 1, observedEdges: 1, configEdges: 1, inferredEdges: 2, rawWorkloads: 4, collapsedCount: 0 },
+  stats: { businessNodes: 4, platformNodes: 1, externalNodes: 1, domainCount: 1, observedEdges: 1, configEdges: 1, inferredEdges: 2, collapsedCount: 0 },
   generatedAt: '2026-12-11T00:00:00Z',
 }
 
@@ -163,12 +163,13 @@ describe('deriveArchView', () => {
     const fullCov = {
       servicesComplete: true,
       workloadsComplete: true,
-      trafficStatus: 'active',
+      trafficStatus: 'active' as const,
       signalsIncluded: true,
       podsComplete: true,
       networkPoliciesComplete: true,
       cniPolicyCRDsDetected: true,
       changesAvailable: true,
+      changesComplete: true,
     }
 
     // Default structure lens returns null (zero visual mutation).

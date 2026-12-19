@@ -1770,6 +1770,120 @@ func TestBuild_SharedConfigMapSelfHeadlessServiceNoFalseCycle(t *testing.T) {
 	}
 }
 
+func TestBuild_ContractFixes_CRFoldedGroupAnnotationsAndLayerOverride(t *testing.T) {
+	// Verifies:
+	// 1. Folded CR workloads carry MemberRef.Group ("apps") rather than empty core group.
+	// 2. Explicit radar.skyhook.io/layer survives propagateLeafPlatform (even when only called by platform).
+	// 3. Operator CRs honor radar.skyhook.io/layer and app.skyhook.io/app grouping.
+	snap := Snapshot{
+		OperatorCRs: []OperatorCRInput{
+			{
+				Group:       "postgresql.cnpg.io",
+				Kind:        "Cluster",
+				Namespace:   "shop",
+				Name:        "orders-db",
+				Tech:        "postgres",
+				Instances:   2,
+				Status:      "healthy",
+				Annotations: map[string]string{"app.skyhook.io/app": "checkout-suite"},
+				AssociatedNames: []string{
+					"orders-db-pooler",
+				},
+			},
+			{
+				Group:       "postgresql.cnpg.io",
+				Kind:        "Cluster",
+				Namespace:   "kube-system",
+				Name:        "pinned-db",
+				Tech:        "postgres",
+				Instances:   1,
+				Status:      "healthy",
+				Annotations: map[string]string{"radar.skyhook.io/layer": "data"},
+			},
+		},
+		Workloads: []WorkloadInput{
+			{
+				Kind:      "Deployment",
+				Namespace: "shop",
+				Name:      "orders-db-pooler",
+				Status:    "healthy",
+				Containers: []ContainerInput{{Name: "pgbouncer", Image: "ghcr.io/cloudnative-pg/pgbouncer:1.21"}},
+			},
+			{
+				Kind:        "Deployment",
+				Namespace:   "shop",
+				Name:        "orders-api",
+				Status:      "healthy",
+				Annotations: map[string]string{"app.skyhook.io/app": "checkout-suite"},
+				PodLabels:   map[string]string{"app": "orders-api"},
+				Containers:  []ContainerInput{{Name: "api", Image: "registry.example/orders:v1"}},
+			},
+			// Annotated data store called ONLY by a platform workload must keep LayerData.
+			{
+				Kind:        "StatefulSet",
+				Namespace:   "shop",
+				Name:        "pinned-cache",
+				Status:      "healthy",
+				Annotations: map[string]string{"radar.skyhook.io/layer": "data"},
+				PodLabels:   map[string]string{"app": "pinned-cache"},
+				Containers:  []ContainerInput{{Name: "redis", Image: "redis:7"}},
+			},
+			{
+				Kind:      "Deployment",
+				Namespace: "monitoring",
+				Name:      "prometheus",
+				Status:    "healthy",
+				Containers: []ContainerInput{{
+					Name:  "prom",
+					Image: "prom/prometheus:v2",
+					Env:   []EnvInput{{Name: "CACHE_HOST", Value: "pinned-cache.shop.svc.cluster.local"}},
+				}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "orders-api", Selector: map[string]string{"app": "orders-api"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "shop", Name: "pinned-cache", Selector: map[string]string{"app": "pinned-cache"}, Ports: []ServicePortInput{{Port: 6379}}},
+		},
+	}
+
+	g := Build(snap)
+	var ordersDB, pinnedDB, pinnedCache *Node
+	for i := range g.Nodes {
+		switch g.Nodes[i].Name {
+		case "orders-db":
+			ordersDB = &g.Nodes[i]
+		case "pinned-db":
+			pinnedDB = &g.Nodes[i]
+		case "pinned-cache":
+			pinnedCache = &g.Nodes[i]
+		}
+	}
+	if ordersDB == nil {
+		t.Fatalf("missing orders-db node")
+	}
+	foundPooler := false
+	for _, m := range ordersDB.Members {
+		if m.Name == "orders-db-pooler" {
+			foundPooler = true
+			if m.Group != "apps" {
+				t.Fatalf("folded CR member group = %q, want %q", m.Group, "apps")
+			}
+		}
+	}
+	if !foundPooler {
+		t.Fatalf("expected orders-db-pooler folded into orders-db members: %+v", ordersDB.Members)
+	}
+	if ordersDB.DomainID != "domain/ann/checkout-suite" {
+		t.Fatalf("expected orders-db grouped via app.skyhook.io/app=checkout-suite, got %q", ordersDB.DomainID)
+	}
+	if pinnedDB == nil || pinnedDB.Layer != LayerData {
+		t.Fatalf("expected pinned-db CR with radar.skyhook.io/layer=data to stay data, got %+v", pinnedDB)
+	}
+	if pinnedCache == nil || pinnedCache.Layer != LayerData {
+		t.Fatalf("expected pinned-cache with radar.skyhook.io/layer=data to survive propagateLeafPlatform, got %+v", pinnedCache)
+	}
+}
+
 func slicesContains(ss []string, want string) bool {
 	for _, s := range ss {
 		if s == want {

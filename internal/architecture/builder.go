@@ -54,7 +54,7 @@ const (
 	archMaxMemoItems = 32
 )
 
-// computeArchitectureETag hashes the architecture graph ignoring GeneratedAt so
+// ComputeETag hashes the architecture graph ignoring GeneratedAt and DomainEdges so
 // identical cluster snapshots across 30s polls produce the same weak ETag and
 // return 304 Not Modified (0 wire bytes) when nothing changed.
 func ComputeETag(graph *archmodel.Graph) string {
@@ -340,10 +340,7 @@ func buildBaseArchitectureGraph(
 				ports := make([]archmodel.ServicePortInput, 0, len(svc.Spec.Ports))
 				for _, p := range svc.Spec.Ports {
 					ports = append(ports, archmodel.ServicePortInput{
-						Name:       p.Name,
-						Port:       int(p.Port),
-						TargetPort: p.TargetPort.IntValue(),
-						Protocol:   string(p.Protocol),
+						Port: int(p.Port),
 					})
 				}
 				var readyEndpoints *int
@@ -358,7 +355,6 @@ func buildBaseArchitectureGraph(
 					ExternalName:   svc.Spec.ExternalName,
 					Ports:          ports,
 					Selector:       svc.Spec.Selector,
-					Labels:         svc.Labels,
 					ReadyEndpoints: readyEndpoints,
 				})
 			}
@@ -410,7 +406,6 @@ func buildBaseArchitectureGraph(
 						Name:      ing.Name,
 						Hosts:     hosts,
 						Targets:   targets,
-						Labels:    ing.Labels,
 					})
 				}
 			}
@@ -500,7 +495,7 @@ func buildBaseArchitectureGraph(
 				}
 				snap.Workloads = append(snap.Workloads, buildWorkloadInput(
 					"CronJob", cj, cj.Spec.JobTemplate.Spec.Template.Spec, cj.Spec.JobTemplate.Spec.Template.Labels,
-					len(cj.Status.Active), 0, status, false, saOpCheck,
+					0, 0, status, false, saOpCheck,
 				))
 			}
 		}
@@ -519,7 +514,7 @@ func buildBaseArchitectureGraph(
 				}
 				snap.Workloads = append(snap.Workloads, buildWorkloadInput(
 					"Job", j, j.Spec.Template.Spec, j.Spec.Template.Labels,
-					int(j.Status.Succeeded), 1, jobHealthStatus(j), false, saOpCheck,
+					0, 0, jobHealthStatus(j), false, saOpCheck,
 				))
 			}
 		}
@@ -575,6 +570,8 @@ func buildBaseArchitectureGraph(
 	// connected on the cluster (strict short timeout so clusters without traffic stay fast).
 	if includeTraffic {
 		enrichSnapshotWithTraffic(buildCtx, conn, allowedNS, namespaces, since, &snap)
+	} else {
+		snap.TrafficStatus = "not_requested"
 	}
 
 	builtGraph = archmodel.Build(snap)

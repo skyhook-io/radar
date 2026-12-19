@@ -27,6 +27,8 @@ const archMaxSince = 24 * time.Hour
 //
 // Caching & auth: responds with Cache-Control: private, no-cache, Vary (connection/auth/cookie),
 // and a weak content ETag ignoring GeneratedAt (If-None-Match -> 304 Not Modified).
+// REST responses omit DomainEdges (the UI derives grouped edges dynamically from filtered
+// domains; MCP get_topology(view="architecture") retains DomainEdges).
 // On shared unauthenticated listeners, behaves like /api/topology using Radar's read-only cache.
 func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {

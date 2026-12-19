@@ -319,7 +319,7 @@ export function ArchInspectorPanel({
                             </div>
                             <div className="text-[10px] text-theme-text-tertiary">
                               {m.kind}
-                              {m.version ? ` · ${m.version}` : ''}
+                              {m.variant ? ` · ${m.variant}` : ''}
                             </div>
                           </div>
                           <ExternalLink className="w-3 h-3 text-theme-text-tertiary shrink-0" />

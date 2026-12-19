@@ -66,7 +66,7 @@ export function domainSourceLabel(source: string): string | null {
       return 'GitOps'
     case 'part-of':
       return 'App group'
-    case 'traffic-community':
+    case 'dependency-community':
       return 'Auto-grouped'
     case 'namespace-prefix':
       return 'Grouped'

@@ -16,7 +16,7 @@ type edgeAcc struct {
 	hasAcceptedEdge bool
 }
 
-// Build runs the 4-stage heuristic pipeline on a cluster Snapshot and returns
+// Build runs the multi-stage heuristic pipeline on a cluster Snapshot and returns
 // a semantic business-architecture Graph.
 func Build(snap Snapshot) *Graph {
 	now := time.Now().UTC()
@@ -92,6 +92,8 @@ func Build(snap Snapshot) *Graph {
 	collapsedWorkloadKeys := make(map[string]string) // "ns/wlName" -> operator nodeID
 	crByGKN := make(map[string]string)               // "group/kind/ns/name" -> operator nodeID
 	crHasObservedReplicas := make(map[string]bool)   // operator nodeIDs that already have observed ready/desired counts
+	crByNodeID := make(map[string]OperatorCRInput, len(snap.OperatorCRs))
+	explicitLayerNodes := make(map[string]bool)
 	for _, cr := range snap.OperatorCRs {
 		nodeID := fmt.Sprintf("cr/%s/%s/%s", cr.Namespace, cr.Kind, cr.Name)
 		if nodesByID[nodeID] != nil && cr.Group != "" {
@@ -103,10 +105,15 @@ func Build(snap Snapshot) *Graph {
 		if isKnativeBroker {
 			reason = fmt.Sprintf("Knative Eventing Broker (%s)", cr.Name)
 		}
-		if isPlatformNamespace(cr.Namespace) {
+		if explicitLayer, ok := explicitLayerAnnotation(cr.Annotations); ok {
+			layer = explicitLayer
+			reason = fmt.Sprintf("Declared via annotation radar.skyhook.io/layer=%s", explicitLayer)
+			explicitLayerNodes[nodeID] = true
+		} else if isPlatformNamespace(cr.Namespace) {
 			layer = LayerPlatform
 			reason = fmt.Sprintf("Runs in platform namespace %s", cr.Namespace)
 		}
+		crByNodeID[nodeID] = cr
 		var badges []string
 		if cr.Instances > 0 {
 			badges = append(badges, fmt.Sprintf("%d inst", cr.Instances))
@@ -424,7 +431,7 @@ func Build(snap Snapshot) *Graph {
 				Kind:      m.Kind,
 				Namespace: m.Namespace,
 				Name:      m.Name,
-				Version:   ver,
+				Variant:   ver,
 				Status:    normalizeStatus(m.Status),
 			})
 			ready += m.ReadyReplicas
@@ -481,6 +488,7 @@ func Build(snap Snapshot) *Graph {
 				return false
 			}
 			crNode.Members = append(crNode.Members, MemberRef{
+				Group:     workloadGroupForKind(w.Kind),
 				Kind:      w.Kind,
 				Namespace: w.Namespace,
 				Name:      w.Name,
@@ -1497,14 +1505,22 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
+	// Mark any node whose constituent workloads declare a valid radar.skyhook.io/layer
+	// so traffic refinement and leaf-platform propagation never override an explicit declaration.
+	for id, wls := range nodeWorkloads {
+		if hasExplicitLayerDeclaration(wls) {
+			explicitLayerNodes[id] = true
+		}
+	}
+
 	// Stage 3.5: Refine layers using live network traffic (observed-port datastores,
 	// outbound-only workers with metrics Services, inbound-serving promotion, edge-entry).
-	refineLayersFromTraffic(nodesByID, edgesMap, nodeWorkloads)
+	refineLayersFromTraffic(nodesByID, edgesMap, explicitLayerNodes)
 
 	// Stage 4: Coroot-style Leaf Category Propagation.
 	// If a Data or External node has >=1 inbound edge, 0 outbound edges, and ALL callers
 	// are Platform (e.g. argocd-redis, grafana-postgres), fold it into Platform too!
-	propagateLeafPlatform(nodesByID, edgesMap)
+	propagateLeafPlatform(nodesByID, edgesMap, explicitLayerNodes)
 
 	// Stage 5: Transitive Edge Contraction across hidden Platform intermediaries (Datadog pattern).
 	// If visible A -> platform X -> visible B (up to 2 platform hops), emit a contracted edge A -> B (via X).
@@ -1514,9 +1530,9 @@ func Build(snap Snapshot) *Graph {
 	// before domain splitting so they don't collapse unrelated subsystems together.
 	detectSharedBackbones(nodesByID, edgesMap)
 
-	// Stage 6: Business Domain Grouping (explicit -> GitOps/Helm -> multi-ns prefix -> namespace),
-	// followed by modularity-gated traffic community splitting on large flat namespaces.
-	domains := assignDomains(nodesByID, nodeWorkloads, edgesMap)
+	// Stage 6: Business Domain Grouping (explicit -> part-of -> GitOps/Helm -> multi-ns prefix -> namespace),
+	// followed by modularity-gated dependency community splitting on large flat namespaces.
+	domains := assignDomains(nodesByID, nodeWorkloads, crByNodeID, edgesMap)
 	domains = splitFlatNamespacesByTraffic(domains, nodesByID, edgesMap)
 	domainEdges := buildDomainEdges(domains, nodesByID, edgesMap)
 
@@ -1541,7 +1557,6 @@ func Build(snap Snapshot) *Graph {
 
 	edges := make([]Edge, 0, len(edgesMap))
 	stats := GraphStats{
-		RawWorkloads:   len(snap.Workloads) + len(snap.OperatorCRs),
 		CollapsedCount: collapsedCount,
 		DomainCount:    len(domains),
 	}
@@ -1607,7 +1622,6 @@ func Build(snap Snapshot) *Graph {
 			ServicesComplete:  !snap.ServicesUnavailable,
 			WorkloadsComplete: !snap.WorkloadsUnavailable,
 			TrafficStatus:     trafficStatus,
-			TruncatedFlows:    snap.TruncatedFlows,
 			PartialReasons:    partialReasons,
 		},
 		Stats:       stats,

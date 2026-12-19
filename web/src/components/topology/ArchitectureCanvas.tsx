@@ -1205,7 +1205,7 @@ export function ArchitectureCanvas({
                 <Tooltip
                   content={
                     graph?.stats.collapsedCount
-                      ? `${derived.visibleNodes.length} components, ${derived.visibleEdges.length} connections (${graph.stats.collapsedCount} duplicates/shards combined)`
+                      ? `${derived.visibleNodes.length} components, ${derived.visibleEdges.length} connections (${graph.stats.collapsedCount} workloads/routes collapsed)`
                       : `${derived.visibleNodes.length} components · ${derived.visibleEdges.length} connections`
                   }
                   position="bottom"
@@ -1218,7 +1218,7 @@ export function ArchitectureCanvas({
                   const cov = graph.coverage
                   const hasPartial = Boolean(cov?.partialReasons && cov.partialReasons.length > 0)
                   const notConn = cov?.trafficStatus === 'not_connected'
-                  const truncated = Boolean(cov?.truncatedFlows)
+                  const truncated = cov?.trafficStatus === 'truncated'
                   const label = graph.trafficActive
                     ? truncated
                       ? `Live (${graph.trafficSource}, sampled)`
@@ -1666,14 +1666,14 @@ export function ArchitectureCanvas({
             <div className="max-w-md rounded-xl border border-theme-border bg-theme-surface p-6 text-center space-y-2">
               <Boxes className="w-8 h-8 mx-auto text-theme-text-tertiary" />
               <p className="text-sm font-medium text-theme-text-primary">
-                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
+                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces?/i.test(r))
                   ? 'No accessible namespaces'
                   : hideStandalone && derived && derived.standaloneCount > 0
                     ? `All ${derived.standaloneCount} components in this scope are standalone`
                     : 'No workloads in current scope'}
               </p>
               <p className="text-xs text-theme-text-secondary">
-                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces/i.test(r))
+                {graph?.coverage?.partialReasons?.some((r) => /No accessible namespaces?/i.test(r))
                   ? 'Your current account does not have read access to any namespaces in this scope.'
                   : hideStandalone && derived && derived.standaloneCount > 0
                     ? 'None of the components in this scope have detected links yet. Show standalone components to inspect them.'
@@ -1772,7 +1772,7 @@ export function ArchitectureCanvas({
                               {d.counts.data} data
                             </Badge>
                           )}
-                          {d.counts.platform > 0 && (
+                          {(d.counts.platform ?? 0) > 0 && (
                             <Badge tone="structural" size="sm">
                               {d.counts.platform} infra
                             </Badge>
