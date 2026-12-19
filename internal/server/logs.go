@@ -373,7 +373,9 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			if followErr := k8score.LogFollowError(line); followErr != nil {
 				// Coded like the snapshot answer, so the viewer shows it as an
 				// answer about the pod rather than a Radar failure.
-				sendSSEEvent(w, flusher, "error", map[string]string{"error": followErr.Error(), "error_code": "logs_unavailable"})
+				errPayload := map[string]any{"error": followErr.Error(), "error_code": "logs_unavailable"}
+				attachPodRestartState(ctx, namespace, podName, container, initialPodUID, errPayload)
+				sendSSEEvent(w, flusher, "error", errPayload)
 				return
 			}
 
@@ -396,13 +398,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
 					endPayload := map[string]any{"reason": "stream ended"}
-					if pod := cachedPod(ctx, namespace, podName); pod != nil {
-						if initialPodUID != "" && pod.UID != initialPodUID {
-							endPayload["podReplaced"] = true
-						} else if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
-							endPayload["hasPreviousRun"] = true
-						}
-					}
+					attachPodRestartState(ctx, namespace, podName, container, initialPodUID, endPayload)
 					sendSSEEvent(w, flusher, "end", endPayload)
 					return
 				}
@@ -424,6 +420,20 @@ var containerStartPollInterval = 2 * time.Second
 // waitingKeepaliveInterval bounds how long a waiting pod log stream stays
 // silent, well under common proxy idle timeouts.
 var waitingKeepaliveInterval = 15 * time.Second
+
+func attachPodRestartState(ctx context.Context, namespace, podName, container string, initialPodUID types.UID, payload map[string]any) {
+	pod := cachedPod(ctx, namespace, podName)
+	if pod == nil {
+		return
+	}
+	if initialPodUID != "" && pod.UID != initialPodUID {
+		payload["podReplaced"] = true
+		return
+	}
+	if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+		payload["hasPreviousRun"] = true
+	}
+}
 
 func cachedPod(ctx context.Context, namespace, name string) *corev1.Pod {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()

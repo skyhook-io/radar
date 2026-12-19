@@ -125,10 +125,14 @@ function PodLogsViewer({
   // True only when Previous was turned on automatically because a restarted
   // container's current run had no output.
   const [autoPrevious, setAutoPrevious] = useState(false)
-  // True when the stream's `connected` event reported that the container has an
-  // earlier run (covers callers like Dock that don't pass restartedContainers).
+  // True when autoPrevious paused an active live stream (vs an ended stream or snapshot).
+  const [autoPreviousPausedStream, setAutoPreviousPausedStream] = useState(false)
+  // True when the current stream's `connected` event reported an earlier run
+  // (re-arms the live-empty grace timer for callers like Dock that omit restartedContainers).
   const [serverHasPrevRun, setServerHasPrevRun] = useState(false)
-  const serverHasPrevRef = useRef(false)
+  // Containers the server reported as having an earlier run on this pod,
+  // retained across Refresh and range changes for callers like Dock.
+  const serverHasPrevContainersRef = useRef<Set<string>>(new Set())
   // What an open stream says it is waiting for, e.g. a container to start.
   const [streamNotice, setStreamNotice] = useState<string | null>(null)
   const { showError, showSuccess } = useToast()
@@ -170,9 +174,10 @@ function PodLogsViewer({
   const streamEndedEmptyRef = useRef(false)
   // Grace timer armed while a live stream on a restarted container stays empty.
   const liveEmptyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Tracks an in-flight live-empty probe so a concurrent EOF reuses it instead
-  // of issuing a second duplicate fetchLogs request.
-  const liveProbeInFlightKeyRef = useRef<string | null>(null)
+  // Tracks an in-flight live-empty probe by loadSeqRef value so a concurrent
+  // EOF/error on the SAME stream reuses it, while a restarted stream never
+  // attaches to a superseded probe.
+  const liveProbeSeqRef = useRef<number | null>(null)
   const liveProbePromotedRef = useRef(false)
   const clearLiveEmptyTimer = useCallback(() => {
     if (liveEmptyTimerRef.current !== null) {
@@ -225,7 +230,7 @@ function PodLogsViewer({
       setFetchError(null)
     }
     if (mode === 'live') {
-      liveProbeInFlightKeyRef.current = key
+      liveProbeSeqRef.current = seq
       liveProbePromotedRef.current = false
     }
     try {
@@ -241,6 +246,7 @@ function PodLogsViewer({
       }
       const prevParsed = parseContainerLogs(prevData, container)
       if (prevParsed.length > 0) {
+        const pausedActiveStream = mode === 'live' && !liveProbePromotedRef.current
         ctx.stopStreaming()
         skipSnapshotRef.current = true
         bufferSelectionRef.current = { key, previous: true }
@@ -250,6 +256,7 @@ function PodLogsViewer({
         setStreamNotice(null)
         setShowPrevious(true)
         setAutoPrevious(true)
+        setAutoPreviousPausedStream(pausedActiveStream)
         return 'shown'
       }
       probeAttemptedKeyRef.current.add(key)
@@ -269,11 +276,12 @@ function PodLogsViewer({
       }
       return 'error'
     } finally {
-      if (mode === 'live' && liveProbeInFlightKeyRef.current === key) {
-        liveProbeInFlightKeyRef.current = null
+      const wasPromoted = mode === 'live' && liveProbeSeqRef.current === seq && liveProbePromotedRef.current
+      if (mode === 'live' && liveProbeSeqRef.current === seq) {
+        liveProbeSeqRef.current = null
         liveProbePromotedRef.current = false
       }
-      if (mode === 'stream-end' && seq === loadSeqRef.current) setIsLoading(false)
+      if ((mode === 'stream-end' || wasPromoted) && seq === loadSeqRef.current) setIsLoading(false)
     }
   }, [])
 
@@ -296,10 +304,13 @@ function PodLogsViewer({
       const data = await fetchLogs({ container: selectedContainer, tailLines, sinceSeconds, previous: showPrevious })
       if (seq !== loadSeqRef.current) return
       const parsed = parseContainerLogs(data, selectedContainer)
+      const containerHasEarlierRun =
+        fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) ||
+        serverHasPrevContainersRef.current.has(selectedContainer)
       if (
         parsed.length === 0 &&
         !showPrevious &&
-        fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) &&
+        containerHasEarlierRun &&
         !userDismissedRef.current.has(selectedContainer) &&
         !probeAttemptedKeyRef.current.has(selectionKey)
       ) {
@@ -320,10 +331,13 @@ function PodLogsViewer({
       const answer = clusterAnswerOf(err)
       if (answer) {
         const code = errorCodeOf(err)
+        const containerHasEarlierRun =
+          fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) ||
+          serverHasPrevContainersRef.current.has(selectedContainer)
         if (
           (code === 'logs_unavailable' || code === 'container_not_started') &&
           !showPrevious &&
-          fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) &&
+          containerHasEarlierRun &&
           !userDismissedRef.current.has(selectedContainer) &&
           !probeAttemptedKeyRef.current.has(selectionKey)
         ) {
@@ -440,8 +454,8 @@ function PodLogsViewer({
       return false
     })
     setAutoPrevious(false)
+    setAutoPreviousPausedStream(false)
     setServerHasPrevRun(false)
-    serverHasPrevRef.current = false
     clearLiveEmptyTimer()
     loadSeqRef.current++
     streamReceivedLinesRef.current = false
@@ -460,7 +474,7 @@ function PodLogsViewer({
       {
         onConnected: (data: unknown) => {
           const hasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
-          serverHasPrevRef.current = hasPrev
+          if (hasPrev) serverHasPrevContainersRef.current.add(selectedContainer)
           setServerHasPrevRun(hasPrev)
         },
         onLog: (data: any) => {
@@ -477,18 +491,34 @@ function PodLogsViewer({
           const notice = typeof data === 'object' && data !== null && 'notice' in data && typeof data.notice === 'string' ? data.notice : ''
           setStreamNotice(notice || null)
         },
-        onError: (code: string | null) => {
+        onError: (code: string | null, data: Record<string, unknown> | null) => {
           clearLiveEmptyTimer()
+          if (data?.podReplaced === true) {
+            serverHasPrevContainersRef.current.delete(selectedContainer)
+            setServerHasPrevRun(false)
+            loadSeqRef.current++
+            return
+          }
+          if (data?.hasPreviousRun === true) {
+            serverHasPrevContainersRef.current.add(selectedContainer)
+          }
           if (code !== 'logs_unavailable' || streamReceivedLinesRef.current) return
           const ctx = fallbackCtxRef.current
           if (userDismissedRef.current.has(selectedContainer) || probeAttemptedKeyRef.current.has(ctx.selectionKey)) {
             return
           }
-          if (!serverHasPrevRef.current && !ctx.restartedContainerSet.has(selectedContainer)) {
+          const knownPrev =
+            data?.hasPreviousRun === true ||
+            serverHasPrevContainersRef.current.has(selectedContainer) ||
+            ctx.restartedContainerSet.has(selectedContainer)
+          if (!knownPrev) {
+            streamEndedEmptyRef.current = true
             return
           }
-          if (liveProbeInFlightKeyRef.current === ctx.selectionKey) {
+          streamEndedEmptyRef.current = false
+          if (liveProbeSeqRef.current !== null && liveProbeSeqRef.current === loadSeqRef.current) {
             liveProbePromotedRef.current = true
+            setIsLoading(true)
             return
           }
           void probePreviousRunRef.current({ mode: 'stream-end', container: selectedContainer })
@@ -498,22 +528,32 @@ function PodLogsViewer({
           if (streamReceivedLinesRef.current) return
           const reason = typeof data === 'object' && data !== null && 'reason' in data && typeof data.reason === 'string' ? data.reason : ''
           const podReplaced = typeof data === 'object' && data !== null && 'podReplaced' in data && data.podReplaced === true
-          if (reason === 'connection_closed' || podReplaced) {
+          if (podReplaced) {
+            serverHasPrevContainersRef.current.delete(selectedContainer)
+            setServerHasPrevRun(false)
+            loadSeqRef.current++
+            return
+          }
+          if (reason === 'connection_closed') {
             loadSeqRef.current++
             return
           }
           const ctx = fallbackCtxRef.current
           const serverHasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
+          if (serverHasPrev) {
+            serverHasPrevContainersRef.current.add(selectedContainer)
+          }
           if (userDismissedRef.current.has(selectedContainer) || probeAttemptedKeyRef.current.has(ctx.selectionKey)) {
             return
           }
-          if (!serverHasPrev && !serverHasPrevRef.current && !ctx.restartedContainerSet.has(selectedContainer)) {
+          if (!serverHasPrev && !serverHasPrevContainersRef.current.has(selectedContainer) && !ctx.restartedContainerSet.has(selectedContainer)) {
             streamEndedEmptyRef.current = true
             return
           }
           streamEndedEmptyRef.current = false
-          if (liveProbeInFlightKeyRef.current === ctx.selectionKey) {
+          if (liveProbeSeqRef.current !== null && liveProbeSeqRef.current === loadSeqRef.current) {
             liveProbePromotedRef.current = true
+            setIsLoading(true)
             return
           }
           void probePreviousRunRef.current({ mode: 'stream-end', container: selectedContainer })
@@ -581,10 +621,10 @@ function PodLogsViewer({
     clearLiveEmptyTimer()
     streamEndedEmptyRef.current = false
     setServerHasPrevRun(false)
-    serverHasPrevRef.current = false
     setSelectedContainer(next)
     if (autoPrevious) {
       setAutoPrevious(false)
+      setAutoPreviousPausedStream(false)
       setShowPrevious(false)
     }
   }, [autoPrevious, clearLiveEmptyTimer])
@@ -592,6 +632,7 @@ function PodLogsViewer({
   const handleShowCurrentRun = useCallback(() => {
     userDismissedRef.current.add(selectedContainer)
     setAutoPrevious(false)
+    setAutoPreviousPausedStream(false)
     if (willAutoStream && !userStoppedRef.current) {
       handleStartStreaming()
     } else {
@@ -665,7 +706,7 @@ function PodLogsViewer({
     {autoPrevious && showPrevious && (
       <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b border-theme-border bg-theme-elevated px-3 py-1.5 text-xs text-theme-text-secondary">
         <span>
-          {willAutoStream && !userStoppedRef.current
+          {autoPreviousPausedStream
             ? 'Showing the previous run — the current run had no output yet (live stream paused).'
             : 'Showing the previous run because the current run has no output.'}
         </span>
