@@ -43,12 +43,15 @@ export function isInferenceServiceStopped(resource: any): boolean {
 }
 
 export function getInferenceServiceStatus(resource: any): StatusBadge {
-  const transition = resource.status?.modelStatus?.transitionStatus
-  if (transition === 'BlockedByFailedLoad') {
-    return { text: 'Load failed', color: healthColors.unhealthy, level: 'unhealthy' }
-  }
-  if (transition === 'InvalidSpec') {
-    return { text: 'Invalid spec', color: healthColors.unhealthy, level: 'unhealthy' }
+  const isModelMesh = getInferenceServiceDeploymentMode(resource) === 'ModelMesh'
+  if (!isModelMesh) {
+    const transition = resource.status?.modelStatus?.transitionStatus
+    if (transition === 'BlockedByFailedLoad') {
+      return { text: 'Load failed', color: healthColors.unhealthy, level: 'unhealthy' }
+    }
+    if (transition === 'InvalidSpec') {
+      return { text: 'Invalid spec', color: healthColors.unhealthy, level: 'unhealthy' }
+    }
   }
 
   if (isInferenceServiceStopped(resource)) {
@@ -170,25 +173,75 @@ export function getTrainedModelInferenceService(resource: any): string {
 // KSERVE LLMINFERENCESERVICE UTILITIES
 // ============================================================================
 
+export const LLM_INFORMATIONAL_CONDITIONS = new Set([
+  'PerModelPathsDropped',
+  'DisaggregatedSetUsed',
+  'ModelExpressReady',
+])
+
+function isIgnoredLLMCondition(c: any): boolean {
+  if (!c?.type) return true
+  if (LLM_INFORMATIONAL_CONDITIONS.has(c.type)) return true
+  if ((c.type === 'ScalingReady' || c.type === 'PrefillScalingReady') && c.status === 'False' && c.reason === 'WVAUnsupported') {
+    return true
+  }
+  return false
+}
+
+export function isLLMInferenceServiceStopRequested(resource: any): boolean {
+  return String(resource?.metadata?.annotations?.['serving.kserve.io/stop'] ?? '').toLowerCase() === 'true'
+}
+
+export function isLLMInferenceServiceStopped(resource: any): boolean {
+  if (!isLLMInferenceServiceStopRequested(resource)) return false
+  const conditions = Array.isArray(resource.status?.conditions) ? resource.status.conditions : []
+  const actionable = conditions.filter((c: any) => !isIgnoredLLMCondition(c))
+  const hasStoppedReason = actionable.some((c: any) => c?.status === 'False' && c?.reason === 'Stopped')
+  if (!hasStoppedReason) return false
+  return actionable.every((c: any) => c?.status !== 'False' || c?.reason === 'Stopped')
+}
+
 export function getLLMInferenceServiceStatus(resource: any): StatusBadge {
   const conditions = Array.isArray(resource.status?.conditions) ? resource.status.conditions : []
+  const actionable = conditions.filter((c: any) => !isIgnoredLLMCondition(c))
 
-  const readyCond = conditions.find((c: any) => c?.type === 'Ready')
-  if (readyCond?.status === 'True') {
-    return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
+  const presetsCond = actionable.find((c: any) => c?.type === 'PresetsCombined')
+  if (presetsCond?.status === 'False') {
+    return { text: presetsCond.reason || 'PresetsNotCombined', color: healthColors.unhealthy, level: 'unhealthy' }
   }
+
+  if (isLLMInferenceServiceStopped(resource)) {
+    return { text: 'Stopped', color: healthColors.neutral, level: 'neutral' }
+  }
+
+  if (isLLMInferenceServiceStopRequested(resource)) {
+    const failed = actionable.find((c: any) => c?.status === 'False' && c?.reason !== 'Stopped')
+    if (failed) {
+      return { text: failed.reason || `${failed.type} false`, color: healthColors.unhealthy, level: 'unhealthy' }
+    }
+  }
+
+  const readyCond = actionable.find((c: any) => c?.type === 'Ready')
   if (readyCond?.status === 'False') {
     return { text: readyCond.reason || 'NotReady', color: healthColors.unhealthy, level: 'unhealthy' }
   }
 
-  if (conditions.length > 0) {
-    const failing = conditions.find((c: any) => c?.status === 'False')
-    if (failing) {
-      return { text: failing.reason || failing.type || 'NotReady', color: healthColors.degraded, level: 'degraded' }
-    }
-    if (conditions.every((c: any) => c?.status === 'True')) {
-      return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
-    }
+  const degradedCond = actionable.find((c: any) => c?.type === 'GroupDegraded' && c?.status === 'True')
+  if (degradedCond) {
+    return { text: degradedCond.reason || 'GroupDegraded', color: healthColors.degraded, level: 'degraded' }
+  }
+
+  const otherFailing = actionable.find((c: any) => c?.type !== 'Ready' && c?.status === 'False')
+  if (otherFailing) {
+    return { text: otherFailing.reason || otherFailing.type || 'NotReady', color: healthColors.degraded, level: 'degraded' }
+  }
+
+  if (readyCond?.status === 'True') {
+    return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
+  }
+
+  if (actionable.length > 0 && actionable.every((c: any) => c?.status === 'True')) {
+    return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
   }
 
   return { text: 'Unknown', color: healthColors.unknown, level: 'unknown' }

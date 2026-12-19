@@ -215,7 +215,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
-			if gvr.Group == "serving.kserve.io" && kind == "InferenceService" {
+			if gvr.Group == "serving.kserve.io" && gvr.Version == "v1beta1" && kind == "InferenceService" {
 				condTypes = append(slices.Clone(condTypes), "PredictorReady", "TransformerReady", "ExplainerReady", "CanaryPredictorReady")
 				stopped, _ := conditions.Find(u, "Stopped")
 				if strings.EqualFold(u.GetAnnotations()["serving.kserve.io/stop"], "true") && stopped.Status == "True" {
@@ -229,7 +229,13 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 					})
 				}
 			}
-			condition, ok := findActionableCondition(u, condTypes...)
+			var condition conditions.FalseCondition
+			var ok bool
+			if gvr.Group == "serving.kserve.io" && (gvr.Version == "v1alpha1" || gvr.Version == "v1alpha2") && kind == "LLMInferenceService" {
+				condition, ok = findLLMInferenceServiceCondition(u, condTypes)
+			} else if len(condTypes) > 0 {
+				condition, ok = findActionableCondition(u, condTypes...)
+			}
 			if !ok {
 				continue
 			}
@@ -782,13 +788,73 @@ func isTransientCRDCondition(u *unstructured.Unstructured, reason string) bool {
 		return true
 	}
 	// observedGeneration lags generation → controller hasn't caught up yet.
+	// KServe InferenceService copies status.observedGeneration from whichever
+	// child Deployment or Knative Service reconciled last rather than the
+	// InferenceService's own metadata.generation, so never treat lag as transient.
+	isKServeISVC := u.GetKind() == "InferenceService" && u.GetAPIVersion() == "serving.kserve.io/v1beta1"
 	gen := u.GetGeneration()
-	if gen > 0 {
+	if gen > 0 && !isKServeISVC {
 		if observed, ok, _ := unstructured.NestedInt64(u.Object, "status", "observedGeneration"); ok && observed > 0 && observed < gen {
 			return true
 		}
 	}
 	return false
+}
+
+// findLLMInferenceServiceCondition picks the most root-cause-specific failing
+// condition on a KServe LLMInferenceService (v1alpha1/v1alpha2):
+//  1. PresetsCombined (preset merge failure precedes downstream status)
+//  2. Leaf workload, scaling, tokenizer, evictor, scheduler, and router conditions
+//     (excluding WVAUnsupported on ScalingReady/PrefillScalingReady when WVA is absent)
+//  3. Aggregate WorkloadsReady / RouterReady
+//  4. Default readiness conditions (Ready, etc.)
+//
+// Informational conditions (PerModelPathsDropped, DisaggregatedSetUsed,
+// ModelExpressReady) are deliberately excluded. Empty filtered tiers are skipped
+// so findActionableCondition does not fall back to DefaultFalseConditionTypes.
+func findLLMInferenceServiceCondition(u *unstructured.Unstructured, defaultTypes []string) (conditions.FalseCondition, bool) {
+	stopIntent := strings.EqualFold(u.GetAnnotations()["serving.kserve.io/stop"], "true")
+	filterTier := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(condType string) bool {
+			c, _ := conditions.Find(u, condType)
+			if stopIntent && c.Status == "False" && c.Reason == "Stopped" {
+				return true
+			}
+			if (condType == "ScalingReady" || condType == "PrefillScalingReady") && c.Status == "False" && c.Reason == "WVAUnsupported" {
+				return true
+			}
+			return false
+		})
+	}
+	tiers := [][]string{
+		{"PresetsCombined"},
+		{
+			"MainWorkloadReady",
+			"WorkerWorkloadReady",
+			"PrefillWorkloadReady",
+			"PrefillWorkerWorkloadReady",
+			"ScalingReady",
+			"PrefillScalingReady",
+			"TokenizerReady",
+			"PVCEvictorReady",
+			"SchedulerWorkloadReady",
+			"HTTPRoutesReady",
+			"GatewaysReady",
+			"InferencePoolReady",
+		},
+		{"WorkloadsReady", "RouterReady"},
+		defaultTypes,
+	}
+	for _, tier := range tiers {
+		filtered := filterTier(tier)
+		if len(filtered) == 0 {
+			continue
+		}
+		if c, found := findActionableCondition(u, filtered...); found {
+			return c, true
+		}
+	}
+	return conditions.FalseCondition{}, false
 }
 
 func classifyDynamicScope(p Provider, gvr schema.GroupVersionResource, kind string) (bool, string, string) {
