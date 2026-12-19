@@ -501,7 +501,7 @@ error. Radar checks its own addresses fully at startup.
 {{- $errs = append $errs "auth.userTokenServer needs auth.kubernetesCredentials=user-token: only calls made with a person's own token go there." -}}
 {{- end -}}
 {{- if and $releaseTag (semverCompare "<1.24.2-0" $version) -}}
-{{- $errs = append $errs (printf "auth.userTokenServer requires a Radar release after 1.24.1, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.24.2 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet) -}}
