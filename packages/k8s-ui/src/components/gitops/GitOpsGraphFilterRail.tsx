@@ -124,7 +124,7 @@ export function GitOpsGraphFilterRail({
         {facets.sync.map((item) => (
           <GitOpsFacetButton
             key={item.name}
-            label={item.name}
+            label={syncLabel(item.name)}
             count={item.count}
             active={sync.has(item.name)}
             tone={syncTone(item.name)}
@@ -191,6 +191,16 @@ function countValues(values: string[]): Array<{ name: string; count: number }> {
   return Array.from(map.entries())
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count)
+}
+
+function syncLabel(value: string): string {
+  return (
+    {
+      OutOfSync: 'Out of sync',
+      DryRun: 'Dry run',
+      NoTargets: 'No targets',
+    } as Record<string, string>
+  )[value] ?? value
 }
 
 function syncTone(value: string): 'neutral' | 'success' | 'warning' | 'error' | 'info' {

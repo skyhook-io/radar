@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,5 +255,52 @@ func TestMemoizedAuthorizerSkipsReviewWithoutAdmission(t *testing.T) {
 	id = "first-admission"
 	if !authorize("", "secrets", "team-a", "list") || calls != 1 {
 		t.Fatalf("first admission should allow after a fresh review, calls = %d", calls)
+	}
+}
+
+func TestSSEChangeAuthorizerSveltosClusterReportUsesCachedPermitOnly(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	var mu sync.Mutex
+	var reviews []authv1.ResourceAttributes
+	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+		var sar authv1.SubjectAccessReview
+		if err := json.NewDecoder(req.Body).Decode(&sar); err != nil {
+			t.Fatalf("decode SAR: %v", err)
+		}
+		mu.Lock()
+		reviews = append(reviews, *sar.Spec.ResourceAttributes)
+		mu.Unlock()
+		sar.Status.Allowed = true
+		body, _ := json.Marshal(&sar)
+		return jsonHTTPResponse(http.StatusCreated, string(body)), nil
+	})
+	k8s.InstallTestConnection("sveltos-sse", nil, client, nil)
+	_ = admitTestConnection(t, "sveltos-sse")
+	t.Cleanup(k8s.RetireServingConnection)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet", "other"}}
+	perms.SetCanI("list", "config.projectsveltos.io", "clustersummaries", "fleet", true)
+	perms.SetCanI("list", "config.projectsveltos.io", "clustersummaries", "other", false)
+	perms.SetCanI("list", "config.projectsveltos.io", "clusterreports", "other", false)
+	s.seedUserPerms("summary-only", nil, perms)
+
+	authz := s.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "summary-only"})
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "fleet", "list"); !ok || !allowed {
+		t.Fatalf("cached clustersummaries grant got (%v, %v), want (true, true)", allowed, ok)
+	}
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "other", "list"); !ok || allowed {
+		t.Fatalf("cached denial got (%v, %v), want (false, true)", allowed, ok)
+	}
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "cold-ns", "list"); ok || allowed {
+		t.Fatalf("cold namespace got (%v, %v), want (false, false)", allowed, ok)
+	}
+	if authz.Authorize("config.projectsveltos.io", "clusterreports", "cold-ns", "list") {
+		t.Fatal("cold ClusterReport SSE check must not allow or issue a fresh SAR")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reviews) != 0 {
+		t.Fatalf("SSE ClusterReport authorization issued %d fresh SARs, want 0: %+v", len(reviews), reviews)
 	}
 }

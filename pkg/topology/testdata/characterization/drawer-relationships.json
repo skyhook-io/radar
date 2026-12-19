@@ -4372,9 +4372,18 @@
           "unreadable": 1
         },
         "manager": {
-          "state": "unknown",
+          "state": "claimed",
+          "lead": {"kind": "ClusterProfile", "namespace": "", "name": "baseline", "group": "config.projectsveltos.io"},
           "direct": {
-            "object": {"kind": "ConfigMap", "namespace": "shop", "name": "web-config"}
+            "object": {"kind": "ConfigMap", "namespace": "shop", "name": "web-config"},
+            "claims": [
+              {
+                "manager": {"kind": "ClusterProfile", "namespace": "", "name": "baseline", "group": "config.projectsveltos.io"},
+                "source": "sveltos-profile",
+                "check": "off-cluster",
+                "registeredCluster": "sveltos/fleet/spoke-a"
+              }
+            ]
           }
         }
       },

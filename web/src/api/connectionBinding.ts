@@ -16,6 +16,10 @@ export const CONNECTION_HEADER = 'X-Radar-Connection'
 const ids = new Map<string, string>()
 const listeners = new Set<() => void>()
 
+function normalizeBase(base: string): string {
+  return base.replace(/\/+$/, '')
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
@@ -23,14 +27,15 @@ function subscribe(listener: () => void) {
 
 /** Record the connection named by a status the tab received (poll, SSE frame, retry result). */
 export function observeConnectionStatus(status: { connectionId?: string }, base = getApiBase()): void {
-  if (!status.connectionId || ids.get(base) === status.connectionId) return
-  ids.set(base, status.connectionId)
+  const key = normalizeBase(base)
+  if (!status.connectionId || ids.get(key) === status.connectionId) return
+  ids.set(key, status.connectionId)
   listeners.forEach(listener => listener())
 }
 
 /** The connection ID to send, or undefined when the server publishes none. */
 export function connectionHeaderValue(base = getApiBase()): string | undefined {
-  return ids.get(base)
+  return ids.get(normalizeBase(base))
 }
 
 export function useCurrentConnectionId(base = getApiBase()): string | undefined {
@@ -61,4 +66,5 @@ export function useOpenedConnection(): string | undefined {
 /** Test hook: forget everything. */
 export function resetConnectionBindingForTest(): void {
   ids.clear()
+  listeners.forEach(listener => listener())
 }

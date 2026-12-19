@@ -1,7 +1,7 @@
 import { Boxes, FileArchive, GitBranch } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts, ResourceLink } from '../../ui/drawer-components'
 import { formatBytes } from '../../../utils/format'
-import { GitOpsStatusBadge } from '../../gitops'
+import { GitOpsStatusBadge } from '../../gitops/GitOpsStatusBadge'
 import { fluxConditionsToGitOpsStatus, type FluxCondition } from '../../../types/gitops'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { Tooltip } from '../../ui/Tooltip'

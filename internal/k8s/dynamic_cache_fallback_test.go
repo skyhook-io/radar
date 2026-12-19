@@ -112,6 +112,10 @@ func TestRegisterSupportedCRDFallbacks_RegistersSupportedCRDFromPartialDiscovery
 		cluster         bool
 		nativeDiscovery bool
 	}{
+		{name: "Sveltos ClusterProfile", group: "config.projectsveltos.io", version: "v1beta1", resource: "clusterprofiles", kind: "ClusterProfile", objectName: "example", cluster: true},
+		{name: "Sveltos Profile", group: "config.projectsveltos.io", version: "v1beta1", resource: "profiles", kind: "Profile", objectName: "example"},
+		{name: "Sveltos ClusterSummary", group: "config.projectsveltos.io", version: "v1beta1", resource: "clustersummaries", kind: "ClusterSummary", objectName: "example"},
+		{name: "SveltosCluster", group: "lib.projectsveltos.io", version: "v1beta1", resource: "sveltosclusters", kind: "SveltosCluster", objectName: "example"},
 		{name: "PodTemplate v1", group: "", version: "v1", resource: "podtemplates", kind: "PodTemplate", objectName: "example"},
 		{name: "MutatingAdmissionPolicy v1beta1", group: "admissionregistration.k8s.io", version: "v1beta1", resource: "mutatingadmissionpolicies", kind: "MutatingAdmissionPolicy", objectName: "defaults", cluster: true, nativeDiscovery: true},
 		{name: "MutatingAdmissionPolicyBinding v1alpha1", group: "admissionregistration.k8s.io", version: "v1alpha1", resource: "mutatingadmissionpolicybindings", kind: "MutatingAdmissionPolicyBinding", objectName: "teams", cluster: true, nativeDiscovery: true},
@@ -555,4 +559,16 @@ func fakeDiscoveryWithPartialGroup(t *testing.T, group, version string) *fakedis
 		}
 	})
 	return fakeDisc
+}
+
+func TestSveltosUsesNamespaceVisibility(t *testing.T) {
+	for _, gvr := range []schema.GroupVersionResource{
+		{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "profiles"},
+		{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clustersummaries"},
+		{Group: "lib.projectsveltos.io", Version: "v1beta1", Resource: "sveltosclusters"},
+	} {
+		if RequiresExactNamespaceAccess(gvr) {
+			t.Errorf("%v should use namespace visibility", gvr)
+		}
+	}
 }

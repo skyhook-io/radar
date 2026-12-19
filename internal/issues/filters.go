@@ -1,6 +1,10 @@
 package issues
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/skyhook-io/radar/pkg/sveltos"
+)
 
 func applyFilters(in []Issue, f Filters) []Issue {
 	if len(f.Severities) == 0 && len(f.Kinds) == 0 {
@@ -82,6 +86,24 @@ func applySubjectAccess(in []Issue, canRead func(Ref) bool) []Issue {
 func applyOwnerAccess(in []Issue, f Filters) []Issue {
 	for idx := range in {
 		in[idx] = WithReadableOwner(in[idx], f.CanReadSubject, f.CanReadClusterScoped)
+		if owner := in[idx].Owner; owner.Group == sveltos.ConfigGroup &&
+			(owner.Kind == "ClusterProfile" || owner.Kind == "Profile") &&
+			f.CanReadEvidence != nil {
+			resource := "clusterprofiles"
+			if owner.Kind == "Profile" {
+				resource = "profiles"
+			}
+			if !f.CanReadEvidence(EvidenceRead{
+				Group:     sveltos.ConfigGroup,
+				Resource:  resource,
+				Namespace: owner.Namespace,
+				Verb:      "get",
+				Exact:     true,
+			}) {
+				in[idx].Owner = Ref{}
+				enrichIdentity(&in[idx])
+			}
+		}
 	}
 	return in
 }

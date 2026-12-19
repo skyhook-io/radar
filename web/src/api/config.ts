@@ -14,6 +14,7 @@
 // replacing this with a context.
 
 let apiBase = '/api';
+const apiBaseListeners = new Set<() => void>();
 let basename = '';
 let authHeadersProvider: () => Record<string, string> = () => ({});
 let credentialsMode: RequestCredentials = 'same-origin';
@@ -30,8 +31,18 @@ export function getApiBase(): string {
  *   - A relative path: `/api`, `/c/abc/api` (URLs derive scheme + host from window.location)
  *   - An absolute URL: `https://api.radarhq.io/c/abc/api` (URLs use that origin)
  */
+export function subscribeApiBase(listener: () => void): () => void {
+  apiBaseListeners.add(listener);
+  return () => {
+    apiBaseListeners.delete(listener);
+  };
+}
+
 export function setApiBase(url: string): void {
-  apiBase = url.replace(/\/+$/, '');
+  const next = url.replace(/\/+$/, '');
+  if (next === apiBase) return;
+  apiBase = next;
+  apiBaseListeners.forEach(listener => listener());
 }
 
 /**

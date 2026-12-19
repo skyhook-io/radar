@@ -330,6 +330,89 @@ tests:
           path: rules[*].apiGroups[*]
           pattern: "argoproj|fluxcd|velero|cnpg|kueue"
 
+  - it: reads Sveltos profiles in their own scope and grants operate only on namespaced profiles
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["config.projectsveltos.io"]
+            resources: ["clusterprofiles"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 0
+        notMatchRegex:
+          path: rules[*].verbs[*]
+          pattern: "^impersonate-on:user-info:patch$"
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: ["config.projectsveltos.io"]
+            resources: ["profiles"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["config.projectsveltos.io"]
+            resources: ["profiles"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^clusterprofiles$"
+
+  - it: requires the credential grants for Sveltos reports and bundles
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 2
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+      - documentIndex: 5
+        notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: "^(clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
+      - documentIndex: 7
+        contains:
+          path: rules
+          content:
+            apiGroups: ["config.projectsveltos.io"]
+            resources: ["clusterreports", "clusterconfigurations"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+      - documentIndex: 7
+        contains:
+          path: rules
+          content:
+            apiGroups: ["lib.projectsveltos.io"]
+            resources: ["configurationbundles", "healthcheckreports", "eventreports"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+
+  - it: leaves Sveltos out of the ceiling when its collection is off
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      rbac.crdGroups.sveltos: false
+    asserts:
+      - notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: '[.]projectsveltos[.]io$'
+
+  - it: allows a ClusterProfile patch through an explicit clusterScoped entry
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: clusterprofiles.config.projectsveltos.io
+          verbs: [patch]
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["config.projectsveltos.io"]
+            resources: ["clusterprofiles"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+
   - it: edit is operate plus every write verb on the catalogue and the collected CRD groups
     template: templates/clusterrole-impersonation.yaml
     asserts:
@@ -517,7 +600,7 @@ tests:
           pattern: "^metallb\\.io$"
       - documentIndex: 5
         matchRegex:
-          path: rules[-6].apiGroups[0]
+          path: rules[-8].apiGroups[0]
           pattern: "^api\\.kagent\\.dev$"
       - documentIndex: 7
         notMatchRegex:
@@ -553,7 +636,9 @@ tests:
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
       - documentIndex: 8
@@ -564,7 +649,9 @@ tests:
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["config.projectsveltos.io"], resources: ["clusterreports", "clusterconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["generators.external-secrets.io"], resources: ["fakes", "generatorstates", "clustergenerators", "webhooks"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["lib.projectsveltos.io"], resources: ["configurationbundles", "healthcheckreports", "eventreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["logging.banzaicloud.io"], resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["metallb.io"], resources: ["bgppeers"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
       - documentIndex: 9

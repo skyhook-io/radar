@@ -157,6 +157,17 @@ export function categoryLabel(category: string): string {
 // rejected specs sit under backup_failed.
 const REASON_TITLE: Record<string, string> = {
   NodeCertificateExpiry: 'Node certificates need attention',
+  SveltosHelmConflict: 'Helm release claimed by another profile',
+  SveltosHelmWouldConflict: 'Dry run: Helm release would conflict',
+  SveltosWouldConflict: 'Dry run: resource would conflict',
+  SveltosConnectionDown: 'Sveltos cluster unreachable',
+  SveltosFeatureFailed: 'Sveltos delivery failed',
+  SveltosSummaryFailure: 'Sveltos reconciliation failed',
+  SveltosReleaseFailed: 'Sveltos Helm release failed',
+  SveltosProfileFailedTarget: 'Sveltos profile failed on target',
+  SveltosDriftDetected: 'Sveltos drift not reconciled',
+  SveltosClusterFailure: 'Sveltos cluster failure reported',
+  SveltosClusterNotReady: 'Sveltos cluster not ready',
   FlaggerCanaryFailed: "Canary rollout failed",
   UpgradePlanInvalid: "Upgrade Plan is not valid",
   InvalidSchedule: 'Scheduling error reported',

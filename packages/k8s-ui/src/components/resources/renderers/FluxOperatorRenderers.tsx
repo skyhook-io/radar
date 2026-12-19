@@ -1,6 +1,7 @@
 import { Boxes, History, Layers, Server, Workflow } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, ProblemAlerts, ResourceLink } from '../../ui/drawer-components'
-import { GitOpsStatusBadge, ManagedResourcesList } from '../../gitops'
+import { GitOpsStatusBadge } from '../../gitops/GitOpsStatusBadge'
+import { ManagedResourcesList } from '../../gitops/ManagedResourcesList'
 import { fluxConditionsToGitOpsStatus, parseFluxInventory, type FluxCondition } from '../../../types/gitops'
 import { formatRelativeAgeTime } from '../../../utils/format'
 import { imageTag } from '../../../utils/flux-report'

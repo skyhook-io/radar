@@ -68,3 +68,90 @@ describe.each([['full view', true], ['drawer', false]])('Paused badge in the %s'
     expect(header(deployment({ paused: true }, settled, 'vendor.io/v1'), expanded)).not.toMatch(pausedBadge)
   })
 })
+
+describe('Sveltos dry-run header and drawer GitOps link placement', () => {
+  const dryRunProfile = {
+    apiVersion: 'config.projectsveltos.io/v1beta1',
+    kind: 'ClusterProfile',
+    metadata: { name: 'guardrails-next' },
+    spec: { syncMode: 'DryRun' },
+  }
+
+  it.each([['drawer', false], ['full view', true]])('keeps Dry run as the single primary status badge for a thin DryRun ClusterProfile in %s', (_, expanded) => {
+    const cleanDryRunHtml = renderToStaticMarkup(
+      <WorkloadView
+        kind="clusterprofiles"
+        group="config.projectsveltos.io"
+        namespace=""
+        name="guardrails-next"
+        resource={dryRunProfile}
+        sveltos={{
+          profile: {
+            kind: 'ClusterProfile' as const, namespace: '', name: 'platform', uid: 'uid-platform',
+            matchingCount: 2,
+            syncMode: 'DryRun',
+            paused: false,
+            pauseAnnotationPresent: false,
+            pauseState: 'active',
+            specSummary: {},
+            detailTarget: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'guardrails-next' },
+            detailLabel: 'Open dry-run plan',
+          },
+        }}
+        onBack={() => {}}
+        activeTab="overview"
+        expanded={expanded}
+      />,
+    )
+    expect(cleanDryRunHtml.match(/>Dry run</g)).toHaveLength(1)
+  })
+
+  it.each([
+    [
+      'Sveltos ClusterProfile',
+      'clusterprofiles',
+      'config.projectsveltos.io',
+      '',
+      'guardrails-next',
+      dryRunProfile,
+      {
+        profile: {
+          kind: 'ClusterProfile' as const, namespace: '', name: 'platform', uid: 'uid-platform',
+          matchingCount: 2,
+          syncMode: 'DryRun',
+          paused: false,
+          pauseAnnotationPresent: false,
+          pauseState: 'active' as const,
+          specSummary: {},
+          detailTarget: { group: 'config.projectsveltos.io', kind: 'ClusterProfile', name: 'guardrails-next' },
+          detailLabel: 'Open dry-run plan',
+        },
+      },
+      'Open dry-run plan',
+    ],
+    ['Argo CD Application', 'applications', 'argoproj.io', 'argocd', 'guestbook', { apiVersion: 'argoproj.io/v1alpha1', kind: 'Application', metadata: { name: 'guestbook', namespace: 'argocd' } }, undefined, 'Open in GitOps'],
+    ['Flux Kustomization', 'kustomizations', 'kustomize.toolkit.fluxcd.io', 'flux-system', 'apps', { apiVersion: 'kustomize.toolkit.fluxcd.io/v1', kind: 'Kustomization', metadata: { name: 'apps', namespace: 'flux-system' } }, undefined, 'Open in GitOps'],
+  ])('puts the %s GitOps link on the actions row in the drawer (left of YAML)', (_, kind, group, namespace, name, resource, sveltos, expectedLabel) => {
+    const html = renderToStaticMarkup(
+      <WorkloadView
+        kind={kind}
+        group={group}
+        namespace={namespace}
+        name={name}
+        resource={resource}
+        sveltos={sveltos}
+        onBack={() => {}}
+        onNavigateGitOpsPath={() => {}}
+        activeTab="overview"
+        expanded={false}
+      />,
+    )
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const objectGroup = doc.querySelector('[data-action-group="object"]')
+    const utilityGroup = doc.querySelector('[data-action-group="utility"]')
+    expect(objectGroup?.textContent).toContain(expectedLabel)
+    expect(utilityGroup?.textContent).toContain('YAML')
+    // Both groups live in the same actions bar container.
+    expect(objectGroup?.parentElement).toBe(utilityGroup?.parentElement)
+  })
+})

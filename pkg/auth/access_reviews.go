@@ -56,6 +56,15 @@ type reviewVerdict struct{ allowed, authoritative bool }
 // answer given before a revocation can't outlive the entry it was decided
 // under. perms is nil when nothing is cached for the identity; such callers
 // share reviews only with each other, and record nothing.
+// Cached returns a cached verdict when perms matches connection and already
+// holds question.
+func (a *AccessReviews) Cached(perms *UserPermissions, connection string, question AccessReviewQuestion) (allowed, ok bool) {
+	if perms == nil || perms.connection != connection {
+		return false, false
+	}
+	return perms.CanI(question.Verb, question.Group, question.Resource, question.Namespace)
+}
+
 func (a *AccessReviews) Decide(ctx context.Context, user *User, perms *UserPermissions, connection string, question AccessReviewQuestion, review func(context.Context) (allowed, authoritative bool)) (allowed, authoritative bool) {
 	if ctx.Err() != nil {
 		return false, false

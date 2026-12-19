@@ -23,7 +23,7 @@ import (
 // custom resources; workload and resource-actions routes also accept Argo
 // Rollouts (and any future integration actions registered in the D4 engine).
 var (
-	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions", "substrate"}
+	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "sveltos", "gitops", "cnpg", "policy", "capi", "resource-actions", "substrate"}
 	// Built-in kinds (cronjobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
@@ -41,6 +41,10 @@ var (
 		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
+		"POST /api/sveltos/applied",
+		"POST /api/sveltos/join-inventory",
+		"POST /api/sveltos/overview",
+		"POST /api/workloads/health",
 		"PUT /api/substrate/connection",
 	}
 )
@@ -54,6 +58,8 @@ func integrationWriteActions(method, route string) ([]string, error) {
 	family, _, _ := strings.Cut(strings.TrimPrefix(route, "/api/"), "/")
 	action := method + " " + route
 	switch {
+	case slices.Contains(nonMutatingIntegrationRoutes, action):
+		return nil, nil
 	case action == "POST /api/workloads/{kind}/{namespace}/{name}/pause",
 		action == "POST /api/workloads/{kind}/{namespace}/{name}/resume":
 		return nil, nil
@@ -63,8 +69,6 @@ func integrationWriteActions(method, route string) ([]string, error) {
 		return nil, nil
 	case !slices.Contains(integrationRouteFamilies, family):
 		return nil, fmt.Errorf("%s: classify /api/%s as an integration or non-integration route family", action, family)
-	case slices.Contains(nonMutatingIntegrationRoutes, action):
-		return nil, nil
 	case route == "/api/resource-actions/{group}/{kind}/{verb}/execute":
 		return resourceActionIntegrationWriteActions(action)
 	case strings.Contains(route, "{action}"):

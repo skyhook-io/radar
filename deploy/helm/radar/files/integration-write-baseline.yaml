@@ -9,6 +9,8 @@ capabilities:
   cnpg:
     # The default applies to built-in Owner roles. Custom roles can opt in.
     default: true
+  sveltos:
+    default: true
   velero-download:
     default: false
 entries:
@@ -57,3 +59,8 @@ entries:
     verbs: ["get", "patch"]
     collection: "cloudnativePg"
     capability: cnpg
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles", "profiles"]
+    verbs: ["get", "patch"]
+    collection: "sveltos"
+    capability: sveltos

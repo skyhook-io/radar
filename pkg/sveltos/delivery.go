@@ -1,0 +1,1009 @@
+package sveltos
+
+import (
+	"cmp"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+var (
+	helmReleaseNameRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
+	helmReleaseNamespaceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+)
+
+// TargetDelivery is the evaluated delivery state for one matched target cluster.
+type TargetDelivery struct {
+	Detail                 TargetDetail
+	Summary                *unstructured.Unstructured
+	RegistrationUnverified bool
+}
+
+// Delivery is the full single-profile delivery evaluation returned by ReadDeliveryWithOptions.
+type Delivery struct {
+	SyncMode string
+
+	Paused                 bool
+	PauseAnnotationPresent bool
+	PauseState             PauseState
+	ReconciliationLabel    string
+	TargetsNotEvaluated    bool
+	Partial                bool
+
+	StateCounts     map[TargetState]int
+	RolloutHaltedBy []Ref
+
+	Targets                []TargetDelivery
+	Cleanup                []TargetSummary
+	HasClusterPausedTarget bool
+	HasNonRetriableFailure bool
+}
+
+func indexSummaries(summaries []*unstructured.Unstructured) map[string][]*unstructured.Unstructured {
+	byOwner := make(map[string][]*unstructured.Unstructured)
+	for _, s := range summaries {
+		if !isSummaryObject(s) {
+			continue
+		}
+		for _, owner := range s.GetOwnerReferences() {
+			uid := string(owner.UID)
+			if uid == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup ||
+				(owner.Kind != "ClusterProfile" && owner.Kind != "Profile") {
+				continue
+			}
+			byOwner[uid] = append(byOwner[uid], s)
+		}
+	}
+	return byOwner
+}
+
+// DeliveryOptions supplies optional secondary evidence for ReadDeliveryWithOptions.
+type DeliveryOptions struct {
+	// Registrations are SveltosCluster / CAPI Cluster objects used to establish
+	// rollout-slot eligibility (ready and not paused) before classifying a
+	// target as waiting.
+	Registrations []*unstructured.Unstructured
+	// Reports are ClusterReport objects used to classify dry-run targets with
+	// Conflict entries as StateWouldConflict.
+	Reports []*unstructured.Unstructured
+	// TargetNamespaceAllowed, when non-nil, projects target membership through
+	// the caller's target-namespace visibility before evaluation.
+	TargetNamespaceAllowed func(ns string) bool
+	// DisplayNamespaceAllowed, when non-nil, narrows displayed targets and counts
+	// after caller-scoped rollout wave evaluation.
+	DisplayNamespaceAllowed func(ns string) bool
+	// RolloutSveltosClustersRead and RolloutCAPIClustersRead, when populated,
+	// gate registration-identifying rollout reasons and halted-wave refs.
+	RolloutSveltosClustersRead ScopeRead
+	RolloutCAPIClustersRead    ScopeRead
+}
+
+// ReadDeliveryWithOptions evaluates delivery state and per-state counts for a
+// labels, and independent cleanup records for a single ClusterProfile or
+// Profile against the provided ClusterSummaries and uncapped ScopeRead
+// predicate, using opts.Registrations to verify cluster readiness and pause
+// state before classifying targets as waiting for a rollout slot.
+//
+// Only ClusterSummaries whose ownerReferences carry profile's exact UID (and
+// match namespace for a namespaced Profile) are joined. When a matched target's
+// namespace is not covered by read, an absent summary reports StateUnknown
+// rather than StateNotStarted or StatePaused. Without Registrations, Radar
+// does not classify targets as waiting because slot eligibility is unproven.
+func ReadDeliveryWithOptions(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured, read ScopeRead, opts DeliveryOptions) Delivery {
+	if profile == nil {
+		return Delivery{
+			Targets: []TargetDelivery{},
+			Cleanup: []TargetSummary{},
+		}
+	}
+	var ownedReports map[TargetKey]*unstructured.Unstructured
+	if len(opts.Reports) > 0 {
+		if uid := string(profile.GetUID()); uid != "" {
+			ownedReports = indexReports(opts.Reports)[uid]
+		}
+	}
+	return readDeliveryIndexed(
+		profile,
+		ownedSummaries(profile, summaries),
+		ownedReports,
+		read,
+		indexRegistrations(opts.Registrations),
+		opts.TargetNamespaceAllowed,
+		opts.DisplayNamespaceAllowed,
+		opts.RolloutSveltosClustersRead,
+		opts.RolloutCAPIClustersRead,
+		nil,
+	)
+}
+
+func ownedSummaries(profile *unstructured.Unstructured, summaries []*unstructured.Unstructured) []*unstructured.Unstructured {
+	uid := string(profile.GetUID())
+	if uid == "" {
+		return nil
+	}
+	var owned []*unstructured.Unstructured
+	for _, s := range summaries {
+		if !isSummaryObject(s) {
+			continue
+		}
+		for _, owner := range s.GetOwnerReferences() {
+			if string(owner.UID) == uid &&
+				resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup &&
+				(owner.Kind == "ClusterProfile" || owner.Kind == "Profile") {
+				owned = append(owned, s)
+				break
+			}
+		}
+	}
+	return owned
+}
+
+func registrationReadActive(ref Ref, scRead, capiRead ScopeRead) bool {
+	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
+		return capiRead.Complete || capiRead.Covers != nil
+	}
+	return scRead.Complete || scRead.Covers != nil
+}
+
+func registrationScopeCovers(ref Ref, scRead, capiRead ScopeRead) bool {
+	if ref.Kind == "Cluster" || ref.Group == CAPIGroup {
+		if capiRead.Covers == nil && !capiRead.Complete {
+			return true
+		}
+		return capiRead.coversNamespace(ref.Namespace)
+	}
+	if scRead.Covers == nil && !scRead.Complete {
+		return true
+	}
+	return scRead.coversNamespace(ref.Namespace)
+}
+
+func combineNamespaceFilters(a, b func(ns string) bool) func(ns string) bool {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return func(ns string) bool {
+		return a(ns) && b(ns)
+	}
+}
+
+func readDeliveryIndexed(
+	profile *unstructured.Unstructured,
+	owned []*unstructured.Unstructured,
+	ownedReports map[TargetKey]*unstructured.Unstructured,
+	read ScopeRead,
+	regs map[TargetKey]*unstructured.Unstructured,
+	callerAllowed func(ns string) bool,
+	displayAllowed func(ns string) bool,
+	rolloutSCRead ScopeRead,
+	rolloutCAPIRead ScopeRead,
+	redact func(string) string,
+) Delivery {
+	profileSpec := nestedMap(profile.Object, "spec")
+	syncMode := nestedString(profileSpec, "syncMode")
+	dryRun := syncMode == "DryRun"
+	dependsOn := nestedStringSlice(profileSpec, "dependsOn")
+
+	pauseAnn := PauseAnnotationPresent(profile)
+	paused := isPaused(profile)
+	pauseState, reconLabel := profilePauseState(profile)
+	targetsNotEvaluated := paused && !hasNonNilField(profile.Object, "status", "matchingClusters")
+
+	membership := selectProfileMembership(profile, owned, regs, combineNamespaceFilters(callerAllowed, displayAllowed))
+
+	cleanup := make([]TargetSummary, 0, len(membership.Cleanup))
+	for _, cm := range membership.Cleanup {
+		cleanup = append(cleanup, evaluateCleanupRecord(profile, profileSpec, dryRun, cm.Ref, cm.Summary, cm.ProfileFailure, cm.Unmatched, cm.Cleaning, redact))
+	}
+
+	slices.SortFunc(cleanup, func(a, b TargetSummary) int {
+		return cmp.Or(
+			cmp.Compare(a.Ref.Namespace, b.Ref.Namespace),
+			cmp.Compare(a.Ref.Name, b.Ref.Name),
+			cmp.Compare(a.Ref.Kind, b.Ref.Kind),
+			cmp.Compare(a.SummaryRef.Name, b.SummaryRef.Name),
+		)
+	})
+
+	stateCounts := make(map[TargetState]int)
+	wave := parseRolloutWaveForScope(profile, callerAllowed)
+	waveSummariesCovered := wave.allUpdatingNamespacesCovered(read)
+
+	var summaryByKey map[TargetKey]*unstructured.Unstructured
+	if wave.waveFull && waveSummariesCovered && len(wave.updating) > 0 {
+		summaryByKey = make(map[TargetKey]*unstructured.Unstructured, len(membership.Active))
+		for _, m := range membership.Active {
+			if m.Summary != nil {
+				summaryByKey[normalizeTargetKey(m.Key)] = m.Summary
+			}
+		}
+	}
+
+	// Reserve Waiting/Halted inference for a directly provable visible full wave:
+	// every visible updating holder must have a readable, eligible, unpaused
+	// registration and not already be provisioned on the current registration.
+	waveProvable := wave.waveFull && waveSummariesCovered && len(wave.updating) > 0
+	if waveProvable {
+		for _, uRef := range wave.updating {
+			nk := normalizeTargetKey(uRef.Key())
+			uSum := summaryByKey[nk]
+			resolved := resolveRegistration(uRef, regs)
+			if !registrationScopeCovers(uRef, rolloutSCRead, rolloutCAPIRead) ||
+				resolved.Object == nil ||
+				!targetRegistrationEligible(resolved.Object, uSum) ||
+				(uSum != nil && isSummaryProvisioned(uSum) && !summaryPredatesRegistration(resolved.Object, uSum)) {
+				waveProvable = false
+				break
+			}
+		}
+	}
+
+	var waitingReason string
+	if waveProvable {
+		waitingReason = buildWaitingReason(wave.updating, false, false, redact)
+	}
+	rows := make([]TargetDelivery, 0, len(membership.Active)+len(membership.RemovalPreviews))
+	var partial bool
+
+	for _, m := range membership.Active {
+		ref := m.Ref
+		key := m.Key
+		nsCovered := read.coversNamespace(ref.Namespace)
+		if !nsCovered {
+			partial = true
+		}
+		summary := m.Summary
+		report := reportForTarget(profile, ownedReports, key, ref, summary)
+		pf := m.ProfileFailure
+		reg := m.Registration.Object
+		regReadActive := registrationReadActive(ref, rolloutSCRead, rolloutCAPIRead)
+		regCovered := registrationScopeCovers(ref, rolloutSCRead, rolloutCAPIRead)
+		regUnavailable := !regCovered && reg == nil
+		regAbsent := regReadActive && regCovered && reg == nil && !m.Registration.UIDMismatch
+		if m.Registration.UIDMismatch || regUnavailable || regAbsent {
+			partial = true
+		}
+		summaryHistorical := m.Registration.UIDMismatch || regAbsent || summaryPredatesRegistration(reg, summary)
+		if summaryHistorical {
+			partial = true
+		}
+		slotEligible := waveProvable && nsCovered && targetRegistrationEligible(reg, summary)
+		td := evaluateTarget(profile, profileSpec, dependsOn, &wave, waitingReason, slotEligible, dryRun, paused, false, summaryHistorical, m.Registration.UIDMismatch, regAbsent, regUnavailable, ref, summary, report, pf, read, redact)
+		if td.Detail.State != StateCleanup {
+			stateCounts[td.Detail.State]++
+		}
+		rows = append(rows, td)
+	}
+	for _, rp := range membership.RemovalPreviews {
+		ref := rp.Ref
+		key := rp.Key
+		summary := rp.Summary
+		report := reportForTarget(profile, ownedReports, key, ref, summary)
+		specCopy := nestedMap(summary.Object, "spec", "clusterProfileSpec")
+		td := evaluateTarget(profile, specCopy, dependsOn, nil, "", false, dryRun, paused, true, false, false, false, false, ref, summary, report, "", read, redact)
+		if td.Detail.State != StateCleanup {
+			stateCounts[td.Detail.State]++
+		}
+		rows = append(rows, td)
+	}
+
+	slices.SortFunc(rows, func(a, b TargetDelivery) int {
+		return cmp.Or(
+			cmp.Compare(stateRank(a.Detail.State), stateRank(b.Detail.State)),
+			cmp.Compare(a.Detail.Ref.Namespace, b.Detail.Ref.Namespace),
+			cmp.Compare(a.Detail.Ref.Name, b.Detail.Ref.Name),
+			cmp.Compare(a.Detail.Ref.Kind, b.Detail.Ref.Kind),
+		)
+	})
+
+	var rolloutHaltedBy []Ref
+	if waveProvable && stateCounts[StateWaiting] > 0 {
+		waveStates := make(map[TargetKey]TargetState, len(wave.updating))
+		for _, r := range rows {
+			nk := normalizeTargetKey(r.Detail.Ref.Key())
+			if wave.updatingSet[nk] {
+				waveStates[nk] = r.Detail.State
+			}
+		}
+		var haltedWave []Ref
+		var hasFailed, hasConflict bool
+		for _, uRef := range wave.updating {
+			st := waveStates[normalizeTargetKey(uRef.Key())]
+			if st != StateFailed && st != StateConflict {
+				haltedWave = nil
+				break
+			}
+			haltedWave = append(haltedWave, uRef)
+			if st == StateFailed {
+				hasFailed = true
+			} else {
+				hasConflict = true
+			}
+		}
+		if len(haltedWave) == len(wave.updating) {
+			slices.SortFunc(haltedWave, func(a, b Ref) int {
+				return cmp.Or(
+					cmp.Compare(a.Namespace, b.Namespace),
+					cmp.Compare(a.Name, b.Name),
+					cmp.Compare(a.Kind, b.Kind),
+				)
+			})
+			rolloutHaltedBy = haltedWave
+			haltedReason := buildWaitingReason(rolloutHaltedBy, true, hasConflict && !hasFailed, redact)
+			for i := range rows {
+				if rows[i].Detail.State == StateWaiting {
+					rows[i].Detail.Reason = haltedReason
+				}
+			}
+		}
+	}
+
+	return Delivery{
+		SyncMode: syncMode,
+
+		Paused:                 paused,
+		PauseAnnotationPresent: pauseAnn,
+		PauseState:             pauseState,
+		ReconciliationLabel:    reconLabel,
+		TargetsNotEvaluated:    targetsNotEvaluated,
+		Partial:                partial,
+
+		StateCounts:     stateCounts,
+		RolloutHaltedBy: rolloutHaltedBy,
+
+		Targets:                rows,
+		Cleanup:                cleanup,
+		HasClusterPausedTarget: membership.HasClusterPausedTarget,
+		HasNonRetriableFailure: membership.HasNonRetriableFailure,
+	}
+}
+
+func evaluateTarget(
+	profile *unstructured.Unstructured,
+	profileSpec map[string]any,
+	dependsOn []string,
+	wave *rolloutWave,
+	waitingReason string,
+	slotEligible bool,
+	profileDryRun, profilePaused, dryRunRemoval, summaryHistorical, staleRegistration, regAbsent, regUnavailable bool,
+	ref Ref,
+	summary *unstructured.Unstructured,
+	report *unstructured.Unstructured,
+	profileFailure string,
+	read ScopeRead,
+	redact func(string) string,
+) TargetDelivery {
+	if summaryHistorical {
+		var summaryRef *Ref
+		if summary != nil {
+			summaryRef = &Ref{
+				Group: ConfigGroup, Kind: "ClusterSummary",
+				Namespace: summary.GetNamespace(),
+				Name:      summary.GetName(),
+				UID:       string(summary.GetUID()),
+			}
+		}
+		reason := "ClusterSummary predates the current cluster registration; awaiting reconciliation"
+		if staleRegistration {
+			reason = "Recorded target predates the current cluster registration; awaiting reconciliation"
+		} else if regAbsent {
+			if summary != nil {
+				reason = "Cluster registration no longer exists; last recorded delivery is historical"
+			} else {
+				reason = "Cluster registration no longer exists"
+			}
+		}
+		if profileFailure != "" {
+			reason = clipDiagnostic(redact, profileFailure, maxDiagnosticBytes)
+		}
+		state := StateUnknown
+		if profileFailure != "" {
+			state = StateFailed
+		}
+		return TargetDelivery{
+			Detail: TargetDetail{
+				TargetDiagnostics: TargetDiagnostics{
+					Features: []FeatureDetail{},
+				},
+				TargetSummary: TargetSummary{
+					Ref:               ref,
+					State:             state,
+					HealthEligibility: HealthEligibilityNotDeployed,
+					Historical:        true,
+					StaleRegistration: staleRegistration,
+					Reason:            reason,
+					SummaryRef:        summaryRef,
+				},
+				ProfileFailure:                         clipDiagnostic(redact, profileFailure, maxDiagnosticBytes),
+				ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
+			},
+			Summary: summary,
+		}
+	}
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
+	targetDryRun := profileDryRun || summaryDryRun
+
+	effective, featureDetails := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
+	pendingIDs := pendingFeatureIDs(summary)
+	// Release status badges reflect the summary snapshot's recorded syncMode,
+	// while target classification uses the combined profile/summary dry-run state.
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
+	var planConflicts []planConflict
+	if profileDryRun && summaryDryRun && report != nil && !dryRunRemoval && !planSpecMismatch(profile, summary) {
+		planConflicts = extractPlanConflicts(report)
+	}
+	hasConflicts := len(conflicts) > 0 || len(planConflicts) > 0
+
+	var absence TargetState
+	if summary == nil {
+		switch {
+		case !read.coversNamespace(ref.Namespace):
+			absence = StateUnknown
+		case profilePaused:
+			absence = StatePaused
+		default:
+			absence = StateNotStarted
+		}
+	}
+
+	summaryFailure := ""
+	if summary != nil {
+		summaryFailure = nestedString(summary.Object, "status", "failureMessage")
+	}
+	cleaning := isSummaryCleaning(summary)
+
+	var position RolloutPosition
+	if wave != nil {
+		position = wave.position(ref.Key(), summary, slotEligible)
+	}
+
+	summaryPaused := summary != nil && isPaused(summary)
+	pausedPending := summaryPausedWithPendingWork(summary, pendingIDs, effective)
+
+	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
+	state := classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending, position, absence, cleaning, effective)
+
+	var rawDeps string
+	var summarySuspension, clusterPausedReason, summaryStopMatchingBehavior string
+	var summaryModeNote *ModeNoteInfo
+	var summaryRef *Ref
+	if summary != nil {
+		rawDeps = strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
+		summaryRef = &Ref{
+			Group: ConfigGroup, Kind: "ClusterSummary",
+			Namespace: summary.GetNamespace(),
+			Name:      summary.GetName(),
+			UID:       string(summary.GetUID()),
+		}
+		summarySuspension = nestedString(summary.Object, "status", "suspensionReason")
+		if susp, ok := nestedBool(summary.Object, "status", "reconciliationSuspended"); ok && susp && summarySuspension == "Cluster is paused" {
+			clusterPausedReason = summarySuspension
+		}
+		summaryModeNote = modeNote(SummarySyncMode(summary))
+		summaryStopMatchingBehavior = truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes)
+	}
+	deps := meaningfulDependencies(rawDeps)
+	// Use the summary's embedded dependsOn snapshot (what Sveltos checks) when
+	// present so a staged profile edit does not attribute blocks to a newer list.
+	evalDependsOn := summaryDependsOn(summary, dependsOn)
+	blockers := dependencyBlockers(deps, evalDependsOn)
+
+	reason := buildTargetReason(state, absence, summary != nil, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, waitingReason, effective, helmDetails, conflicts, planConflicts, redact)
+	if regUnavailable && summary != nil && !targetDryRun && state == StateDelivered && reason == "" {
+		reason = "Last recorded delivery; current cluster registration could not be verified"
+	}
+
+	var targetLastApplied, targetLastAttempt string
+	var targetNonRetriable bool
+	for _, ef := range effective {
+		targetLastApplied = latestTimestamp(targetLastApplied, ef.LastAppliedTime)
+		targetLastAttempt = latestTimestamp(targetLastAttempt, ef.LastAttemptTime)
+		if ef.NonRetriable {
+			targetNonRetriable = true
+		}
+	}
+
+	hasDrift := false
+	allDriftReconciled := true
+	for _, fd := range featureDetails {
+		if fd.Drift != nil {
+			hasDrift = true
+			if !fd.Drift.Reconciled {
+				allDriftReconciled = false
+			}
+		}
+	}
+	driftReconciled := hasDrift && allDriftReconciled
+
+	detail := TargetDetail{
+		TargetDiagnostics: TargetDiagnostics{
+			ModeNote:     summaryModeNote,
+			Dependencies: clipDiagnostic(redact, deps, maxDiagnosticBytes),
+			Features:     featureDetails,
+			HelmReleases: helmDetails,
+		},
+		TargetSummary: TargetSummary{
+			StopMatchingBehavior: summaryStopMatchingBehavior,
+			Ref:                  ref,
+			State:                state,
+			Cleaning:             cleaning,
+			Unmatched:            dryRunRemoval,
+			Reason:               reason,
+			RolloutPosition:      position,
+			HasDrift:             hasDrift,
+			DriftReconciled:      driftReconciled,
+			LastApplied:          targetLastApplied,
+			LastAttemptTime:      targetLastAttempt,
+			SummaryRef:           summaryRef,
+			HelmTargets:          helmTargets(profile, summary),
+		},
+		SummaryPaused:     summaryPaused,
+		SummarySuspension: clipDiagnostic(redact, summarySuspension, maxDiagnosticBytes),
+
+		HasNonRetriableFailure: targetNonRetriable,
+		ClusterPausedReason:    clipDiagnostic(redact, clusterPausedReason, maxDiagnosticBytes),
+
+		ProfileFailure:                         clipDiagnostic(redact, profileFailure, maxDiagnosticBytes),
+		ProfileFailureIsOptimisticLockConflict: isOptimisticLockConflict(profileFailure),
+		SummaryFailure:                         clipDiagnostic(redact, summaryFailure, maxDiagnosticBytes),
+		SummaryFailureIsOptimisticLockConflict: isOptimisticLockConflict(summaryFailure),
+
+		DependencyBlockers: blockers,
+	}
+
+	td := TargetDelivery{
+		Detail:                 detail,
+		Summary:                summary,
+		RegistrationUnverified: regUnavailable,
+	}
+	td.Detail.HealthEligibility = targetHealthEligibility(healthEligibilityInput{
+		Profile:          profile,
+		ProfileDryRun:    profileDryRun,
+		Summary:          summary,
+		SummariesCovered: read.coversNamespace(ref.Namespace),
+		Cleaning:         cleaning,
+		DryRunRemoval:    dryRunRemoval,
+	})
+	return td
+}
+
+func evaluateCleanupRecord(
+	profile *unstructured.Unstructured,
+	profileSpec map[string]any,
+	profileDryRun bool,
+	ref Ref,
+	summary *unstructured.Unstructured,
+	profileFailure string,
+	unmatched, cleaning bool,
+	redact func(string) string,
+) TargetSummary {
+	summaryDryRun := SummarySyncMode(summary) == "DryRun"
+	targetDryRun := profileDryRun || summaryDryRun
+
+	effective, _ := evaluateFeatures(profileSpec, summary, targetDryRun, redact)
+	pendingIDs := pendingFeatureIDs(summary)
+	helmDetails, conflicts := evaluateHelmReleases(summary, effective, summaryDryRun, redact)
+	summaryFailure := nestedString(summary.Object, "status", "failureMessage")
+	summarySuspension := nestedString(summary.Object, "status", "suspensionReason")
+	rawDeps := strings.TrimSpace(nestedString(summary.Object, "status", "dependencies"))
+
+	pausedPending := summaryPausedWithPendingWork(summary, pendingIDs, effective)
+	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
+	state := classifyTargetState(failed, len(conflicts) > 0, targetDryRun, pausedPending, "", "", cleaning, effective)
+	reason := buildTargetReason(state, "", true, false, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, "", effective, helmDetails, conflicts, nil, redact)
+
+	return TargetSummary{
+		Ref: ref,
+		SummaryRef: &Ref{
+			Group: ConfigGroup, Kind: "ClusterSummary",
+			Namespace: summary.GetNamespace(),
+			Name:      summary.GetName(),
+			UID:       string(summary.GetUID()),
+		},
+		Unmatched:            unmatched,
+		State:                StateCleanup,
+		RecordedState:        state,
+		Cleaning:             cleaning,
+		StopMatchingBehavior: truncateDiagnostic(nestedString(summary.Object, "spec", "clusterProfileSpec", "stopMatchingBehavior"), maxSpecStringBytes),
+		Reason:               reason,
+	}
+}
+
+func isTargetFailed(profileFailure, summaryFailure string, features []EffectiveFeature, releases []HelmReleaseDetail, conflicts []rawHelmRelease) bool {
+	if profileFailure != "" || summaryFailure != "" {
+		return true
+	}
+	for _, r := range releases {
+		if r.FailureMessage != "" {
+			return true
+		}
+	}
+	for _, f := range features {
+		if !f.Failing {
+			continue
+		}
+		if f.FeatureID == "Helm" && helmConflictExplainsFailure(f.FailureMessage, conflicts) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func summaryPausedWithPendingWork(summary *unstructured.Unstructured, pendingIDs []string, effective []EffectiveFeature) bool {
+	if summary == nil || !isPaused(summary) {
+		return false
+	}
+	if len(pendingIDs) > 0 || !hasReportedFeature(effective) {
+		return true
+	}
+	return slices.ContainsFunc(effective, func(f EffectiveFeature) bool {
+		return f.DisplayStatus == "Provisioning"
+	})
+}
+
+func classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending bool, position RolloutPosition, absence TargetState, cleaning bool, features []EffectiveFeature) TargetState {
+	switch {
+	case failed:
+		return StateFailed
+	case hasConflicts:
+		if targetDryRun {
+			return StateWouldConflict
+		}
+		return StateConflict
+	case position == RolloutWaiting:
+		return StateWaiting
+	case absence != "":
+		return absence
+	case cleaning:
+		return StateCleanup
+	case pausedPending:
+		return StatePaused
+	case slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus == "Blocked" }):
+		return StateBlocked
+	case slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus == "Provisioning" }):
+		return StateProvisioning
+	case position == RolloutPrevious:
+		return StatePrevious
+	case targetDryRun:
+		return StateDryRun
+	case len(features) > 0 && !slices.ContainsFunc(features, func(f EffectiveFeature) bool { return f.DisplayStatus != "Provisioned" }):
+		return StateDelivered
+	default:
+		return StateUnknown
+	}
+}
+
+func compareSummaryPreference(a, b *unstructured.Unstructured) int {
+	// Prefer non-terminating summaries, then newest creationTimestamp, then name.
+	termRank := func(u *unstructured.Unstructured) int {
+		if u.GetDeletionTimestamp() != nil {
+			return 1
+		}
+		return 0
+	}
+	if c := cmp.Compare(termRank(a), termRank(b)); c != 0 {
+		return c
+	}
+	ta, aOK := parseTimestamp(formatObjectTimestamp(a, "creationTimestamp"))
+	tb, bOK := parseTimestamp(formatObjectTimestamp(b, "creationTimestamp"))
+	switch {
+	case aOK && !bOK:
+		return -1
+	case !aOK && bOK:
+		return 1
+	case aOK && bOK && !ta.Equal(tb):
+		if ta.After(tb) {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(a.GetName(), b.GetName()),
+		cmp.Compare(a.GetNamespace(), b.GetNamespace()),
+		cmp.Compare(string(a.GetUID()), string(b.GetUID())),
+	)
+}
+
+// buildWaitingReason formats, redacts, and clips the rollout-slot waiting
+// message once per profile so large waves do not rebuild it per target.
+func buildWaitingReason(updatingWave []Ref, halted, conflictOnly bool, redact func(string) string) string {
+	if len(updatingWave) == 0 {
+		return ""
+	}
+	var first, second string
+	for _, c := range updatingWave {
+		if c.Name == "" {
+			continue
+		}
+		if first == "" {
+			first = c.Name
+		} else {
+			second = c.Name
+			break
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	if halted && second == "" {
+		if conflictOnly {
+			return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" has a conflict", maxDiagnosticBytes)
+		}
+		return clipDiagnostic(redact, "Waiting for a rollout slot: the update on "+first+" is failing", maxDiagnosticBytes)
+	}
+	prefix := "Waiting for a rollout slot: Sveltos is updating "
+	suffix := ""
+	if halted {
+		prefix = "Waiting for a rollout slot: updates on "
+		if conflictOnly {
+			suffix = " have conflicts"
+		} else {
+			suffix = " are failing"
+		}
+	}
+	var b strings.Builder
+	b.Grow(min(maxDiagnosticBytes+64, len(prefix)+len(updatingWave)*16+len(suffix)))
+	b.WriteString(prefix)
+	wrote := false
+	for _, c := range updatingWave {
+		if c.Name == "" {
+			continue
+		}
+		if wrote {
+			b.WriteString(", ")
+		}
+		b.WriteString(c.Name)
+		wrote = true
+		if b.Len() > maxDiagnosticBytes {
+			break
+		}
+	}
+	b.WriteString(suffix)
+	return clipDiagnostic(redact, b.String(), maxDiagnosticBytes)
+}
+
+func buildTargetReason(
+	state, absence TargetState,
+	hasSummary, dryRunRemoval bool,
+	profileFailure, summaryFailure, summarySuspension string,
+	pendingIDs []string,
+	rawDeps, waitingReason string,
+	features []EffectiveFeature,
+	releases []HelmReleaseDetail,
+	conflicts []rawHelmRelease,
+	planConflicts []planConflict,
+	redact func(string) string,
+) string {
+	if state == StateWaiting {
+		return waitingReason
+	}
+	return clipDiagnostic(redact, rawTargetReason(state, absence, hasSummary, dryRunRemoval, profileFailure, summaryFailure, summarySuspension, pendingIDs, rawDeps, waitingReason, features, releases, conflicts, planConflicts), maxDiagnosticBytes)
+}
+
+func rawTargetReason(
+	state, absence TargetState,
+	hasSummary, dryRunRemoval bool,
+	profileFailure, summaryFailure, summarySuspension string,
+	pendingIDs []string,
+	rawDeps, waitingReason string,
+	features []EffectiveFeature,
+	releases []HelmReleaseDetail,
+	conflicts []rawHelmRelease,
+	planConflicts []planConflict,
+) string {
+	switch state {
+	case StateFailed:
+		// The most specific failure leads: Sveltos records its own bookkeeping
+		// errors (e.g. update conflicts) on the profile and summary while the
+		// actionable cause sits on the release or feature. Profile and summary
+		// failures are still reported in their own fields.
+		for _, r := range releases {
+			if r.FailureMessage != "" {
+				return fmt.Sprintf("%s/%s: %s", r.ReleaseNamespace, r.ReleaseName, r.FailureMessage)
+			}
+		}
+		// Prefer a failing feature not already explained by a Helm conflict.
+		for _, f := range features {
+			if f.Failing && !(f.FeatureID == "Helm" && helmConflictExplainsFailure(f.FailureMessage, conflicts)) {
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
+			}
+		}
+		for _, f := range features {
+			if f.Failing {
+				return fmt.Sprintf("%s: %s", f.FeatureID, cmp.Or(f.FailureMessage, f.FailureReason, f.RawStatus))
+			}
+		}
+		if summaryFailure != "" {
+			return summaryFailure
+		}
+		if profileFailure != "" {
+			return profileFailure
+		}
+	case StateConflict, StateWouldConflict:
+		if len(conflicts) > 0 {
+			c := conflicts[0]
+			return fmt.Sprintf("%s/%s: %s", c.releaseNamespace, c.releaseName, cmp.Or(c.conflictMessage, "claimed by another profile"))
+		}
+		if len(planConflicts) > 0 {
+			return formatPlanConflictReason(planConflicts)
+		}
+	case StateBlocked:
+		return rawDeps
+	case StateWaiting:
+		return waitingReason
+	case StatePaused:
+		if hasSummary {
+			return formatPausedSummaryReason(summarySuspension, pendingIDs)
+		}
+	case StateDryRun:
+		if dryRunRemoval {
+			return "No longer matches selector; deployed resources would be removed if applied"
+		}
+	}
+	if !hasSummary {
+		switch absence {
+		case StateNotStarted:
+			return "No ClusterSummary yet"
+		case StatePaused:
+			return "Paused before Sveltos evaluated this cluster"
+		default:
+			return "Radar could not verify whether this namespace has a ClusterSummary"
+		}
+	}
+	if state == StateUnknown {
+		return "Delivery status not reported"
+	}
+	return ""
+}
+
+func formatPausedSummaryReason(suspensionReason string, pending []string) string {
+	base := cmp.Or(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
+	if len(pending) == 0 {
+		return base + ": delivery not yet applied"
+	}
+	ids := make([]string, 0, len(pending))
+	for _, id := range pending {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return base + ": undeployed changes pending"
+	}
+	return fmt.Sprintf("%s: pending changes in %s", base, strings.Join(ids, ", "))
+}
+
+func extractProfileSource(profile *unstructured.Unstructured) ProfileSource {
+	spec := nestedMap(profile.Object, "spec")
+	if spec == nil {
+		return ProfileSource{}
+	}
+	charts := nestedSlice(spec, "helmCharts")
+	var src ProfileSource
+	if len(charts) > 0 {
+		if chart, ok := charts[0].(map[string]any); ok {
+			repo := nestedString(chart, "repositoryURL")
+			if strings.Contains(repo, "{{") {
+				repo = "repository set per cluster"
+			}
+			chartName := nestedString(chart, "chartName")
+			if strings.Contains(chartName, "{{") {
+				chartName = "chart set per cluster"
+			}
+			version := nestedString(chart, "chartVersion")
+			if strings.Contains(version, "{{") {
+				version = "version set per cluster"
+			}
+			src.RepositoryURL = repo
+			src.ChartName = chartName
+			src.ChartVersion = version
+		}
+	}
+
+	var refCount int
+	for _, field := range []string{"policyRefs", "kustomizationRefs"} {
+		for _, item := range nestedSlice(spec, field) {
+			if m, ok := item.(map[string]any); ok {
+				kind := nestedString(m, "kind")
+				if kind == "ConfigMap" || kind == "Secret" {
+					refCount++
+				}
+			}
+		}
+	}
+	src.Kinds, src.Count = profileSourceKinds(profile)
+	switch {
+	case src.RepositoryURL != "":
+		src.Label = src.RepositoryURL
+	case len(charts) == 0 && refCount > 0:
+		src.Label = pluralize(refCount, "ConfigMap/Secret", "ConfigMaps/Secrets")
+	}
+	return src
+}
+
+// helmTargets returns the deduplicated literal Helm release identities eligible
+// for release deep-links from summary.spec.clusterProfileSpec (falling back to
+// profile.spec) and summary.status.helmReleaseSummaries. Templated or invalid
+// release names/namespaces are excluded.
+func helmTargets(profile, summary *unstructured.Unstructured) []HelmTarget {
+	var charts []any
+	if summary != nil && nestedMap(summary.Object, "spec", "clusterProfileSpec") != nil {
+		charts = nestedSlice(summary.Object, "spec", "clusterProfileSpec", "helmCharts")
+	} else if profile != nil {
+		charts = nestedSlice(profile.Object, "spec", "helmCharts")
+	}
+
+	var releases []any
+	if summary != nil {
+		releases = nestedSlice(summary.Object, "status", "helmReleaseSummaries")
+	}
+
+	seen := make(map[string]bool)
+	var out []HelmTarget
+	add := func(items []any) {
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			ns := nestedString(m, "releaseNamespace")
+			name := nestedString(m, "releaseName")
+			if !helmReleaseNamespaceRe.MatchString(ns) || !helmReleaseNameRe.MatchString(name) {
+				continue
+			}
+			key := ns + "/" + name
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, HelmTarget{
+				ReleaseNamespace: ns,
+				ReleaseName:      name,
+			})
+		}
+	}
+	add(charts)
+	add(releases)
+	return out
+}
+
+func targetStateLabel(state TargetState) string {
+	switch state {
+	case StateFailed:
+		return "Failed"
+	case StateConflict:
+		return "In conflict"
+	case StateWouldConflict:
+		return "Would conflict"
+	case StateBlocked:
+		return "Blocked"
+	case StateProvisioning:
+		return "In progress"
+	case StateWaiting:
+		return "Waiting for rollout"
+	case StatePrevious:
+		return "Previous version"
+	case StateNotStarted:
+		return "Not started"
+	case StateUnknown:
+		return "Unknown"
+	case StatePaused:
+		return "Paused"
+	case StateDryRun:
+		return "Dry run"
+	case StateDelivered:
+		return "Delivered"
+	case StateCleanup:
+		return "Cleaning up"
+	default:
+		return string(state)
+	}
+}

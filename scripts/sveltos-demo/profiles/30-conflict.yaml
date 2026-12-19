@@ -1,0 +1,20 @@
+# Claims the same podinfo release on spoke-a at a higher (worse) tier than
+# ClusterProfile podinfo, so Sveltos reports this profile as the Conflict loser.
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: podinfo-rival
+spec:
+  clusterSelector:
+    matchLabels:
+      name: spoke-a
+  tier: 200
+  syncMode: Continuous
+  helmCharts:
+  - repositoryURL: https://stefanprodan.github.io/podinfo
+    repositoryName: podinfo
+    chartName: podinfo/podinfo
+    chartVersion: 6.16.0
+    releaseName: podinfo
+    releaseNamespace: podinfo
+    helmChartAction: Install

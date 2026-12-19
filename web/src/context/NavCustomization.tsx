@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
+import type { SveltosDetailRouteTarget, SveltosManagerEvidence } from '@skyhook-io/k8s-ui';
 
 /**
  * Per-cluster destinations an embedded host can take over with its own
@@ -11,6 +12,25 @@ export type FleetTakeoverTarget = 'issues' | 'gitops' | 'checks' | 'certs' | 'ri
 
 /** Feature IDs an embedding host can turn off for the current user. */
 export type DisabledFeature = 'cost' | 'capacity' | 'checks' | 'traffic' | 'gpus';
+
+export interface CrossClusterManagerRef {
+  kind: string;
+  group: string;
+  namespace: string;
+  name: string;
+  annotations?: Record<string, string>;
+}
+
+export interface CrossClusterManager {
+  managementCluster: { id: string; name: string };
+  profile: { kind: string; name: string; namespace: string };
+  clusterSummary: { namespace: string; name: string };
+  registeredAs: { namespace: string; name: string };
+  match: 'exact' | 'inferred' | 'annotated';
+  evidence: SveltosManagerEvidence;
+  message?: string;
+  href: string;
+}
 
 export interface NavCustomization {
   /** Radar Hub owns all chrome; Radar renders only the active view. */
@@ -24,6 +44,8 @@ export interface NavCustomization {
    * is labelled "Rightsizing", and renders only the rightsizing panel.
    */
   disabledFeatures?: Array<DisabledFeature>;
+  /** Looks up Sveltos delivery evidence on management clusters visible to the host's caller. */
+  crossClusterManagers?: (ref: CrossClusterManagerRef) => Promise<CrossClusterManager[]>;
   /** The host's metrics status endpoint explicitly identifies the rightsizing provider. */
   rightsizingProviderStatus?: boolean;
   /**
@@ -64,6 +86,15 @@ export interface NavCustomization {
    * falls back to `window.location` (a hard reload).
    */
   fleetTakeoverHref?: (target: FleetTakeoverTarget, search?: string) => string | undefined;
+  /**
+   * Resolves a structured Sveltos GitOps detail target (`ClusterProfile`,
+   * `Profile`, `SveltosCluster`, or Cluster API `Cluster`) to a host-owned URL
+   * (such as Hub's controller-scoped `/gitops/detail/<clusterId>/...`).
+   * Handed to `onHostNavigate` when provided, or `window.location.assign`.
+   * Applies to Sveltos targets only; Argo CD and Flux links keep Radar's
+   * built-in routes and navigation context (`namespaces`, `ai-run`).
+   */
+  resolveGitOpsDetailRoute?: (target: SveltosDetailRouteTarget) => string;
   /**
    * Optional smooth navigator for host-owned URLs. When the host takes a
    * destination over (`fleetTakeoverHref`, `crossClusterCompareHref`), Radar

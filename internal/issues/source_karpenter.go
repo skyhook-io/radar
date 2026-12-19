@@ -359,7 +359,7 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 			changed = true
 			continue
 		}
-		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factNodeFaultAcceleratorPods || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents {
+		if fact.Type == factNetworkPolicyIsolates || fact.Type == factTLSCertificateConsumers || fact.Type == factNodeFaultAcceleratorPods || fact.Type == factKueueAffectedRuns || fact.Type == factVeleroLateSchedules || fact.Type == factVeleroRejectedRuns || fact.Type == factKagentAffectedAgents || fact.Type == factSveltosAffectedClusters {
 			// issue.AffectedRefs now holds only the readable ones.
 			redacted, keep := redactAffectedRefsFact(fact, issue.AffectedRefs)
 			changed = true

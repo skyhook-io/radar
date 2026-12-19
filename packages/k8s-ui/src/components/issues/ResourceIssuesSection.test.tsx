@@ -145,6 +145,19 @@ it('keeps pod/template evidence in expanded neutral context with navigable witne
   expect(expanded).not.toContain('Caused by')
 })
 
+it('renders repeated Sveltos affected-cluster facts once and keeps distinct targets', () => {
+  const target = { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
+  const fact = { type: 'sveltos_affected_clusters', refs: [target] }
+  const sveltos: Issue = {
+    ...issue,
+    kind: 'ClusterProfile',
+    diagnostic_context: { facts: [fact, { ...fact, refs: [{ ...target }] }, { ...fact, refs: [{ ...target, name: 'spoke-a' }] }] },
+  }
+  const html = renderToString(<IssueRow issue={sveltos} open onToggle={() => {}} resourceHref={ref => `/resources/${ref.kind}/${ref.namespace}/${ref.name}`} />)
+  expect(html.match(/href="\/resources\/SveltosCluster\/fleet\/spoke-b"/g)).toHaveLength(1)
+  expect(html).toContain('href="/resources/SveltosCluster/fleet/spoke-a"')
+})
+
 it('wraps a compact Pod scheduling cause separately and retains the full message in details', () => {
   const raw = '0/2 nodes are available: 2 Too many pods. preemption: 0/2 nodes are available: 2 No preemption victims found for incoming pod.'
   const pod: Issue = { ...issue, kind: 'Pod', reason: 'Unschedulable', cause: raw, message: raw }

@@ -1,7 +1,7 @@
 import { Bell, AlertTriangle, Filter, Send } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection } from '../../ui/drawer-components'
-import { GitOpsStatusBadge } from '../../gitops'
+import { GitOpsStatusBadge } from '../../gitops/GitOpsStatusBadge'
 import { fluxConditionsToGitOpsStatus, type FluxCondition } from '../../../types/gitops'
 
 interface AlertRendererProps {

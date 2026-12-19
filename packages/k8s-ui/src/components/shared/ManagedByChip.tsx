@@ -5,6 +5,7 @@ import { activeManagerClaims, gitOpsOwnerFromRef, managerCandidates, managerChip
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import type { ManagerAnswer, ResourceRef } from '../../types/core'
+import { gitOpsRouteForKind } from '../../utils/gitops-route'
 import { resourceRefKey } from '../../utils/resource-refs'
 import type { GitOpsStatus } from '../../types/gitops'
 import { StatusDot, type StatusTone } from '../ui/status-tone'
@@ -32,6 +33,7 @@ export function ManagedByChip({
   manager,
   status,
   onOpen,
+  onOpenPath,
   verified = true,
   pending = false,
   source,
@@ -42,13 +44,14 @@ export function ManagedByChip({
   manager?: ManagerAnswer
   status?: GitOpsStatus | null
   onOpen?: (ref: GitOpsOwnerRef) => void
+  onOpenPath?: (path: string) => void
   verified?: boolean
   pending?: boolean
   source?: string | null
   listing?: ManagerListing
   variant?: 'inline' | 'block'
 }) {
-  if (manager) return <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} variant={variant} />
+  if (manager) return <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} onOpenPath={onOpenPath} variant={variant} />
   if (!owner) return null
   const toolLabel = owner.tool === 'argocd' ? 'ArgoCD' : 'FluxCD'
   const ownerKindLabel = gitOpsOwnerKindLabel(owner)
@@ -125,10 +128,11 @@ export function ManagedByChip({
   )
 }
 
-function ManagerAnswerChip({ manager, status, onOpen, variant }: {
+function ManagerAnswerChip({ manager, status, onOpen, onOpenPath, variant }: {
   manager: ManagerAnswer
   status?: GitOpsStatus | null
   onOpen?: (ref: GitOpsOwnerRef) => void
+  onOpenPath?: (path: string) => void
   variant: 'inline' | 'block'
 }) {
   const [open, setOpen] = useState(false)
@@ -162,7 +166,11 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
   // no namespace stays unlinked: Radar doesn't guess it.
   const choices = managerChoices(manager).map(c => {
     const owner = gitOpsOwnerFromRef(c.ref)
-    return { ...c, owner: c.found && owner?.namespace ? owner : null }
+    const path = c.found && c.ref.group === 'config.projectsveltos.io'
+      ? gitOpsRouteForKind(c.ref.kind, c.ref.namespace, c.ref.name, c.ref.group)
+      : null
+    const navigate = c.found && owner?.namespace && onOpen ? () => onOpen(owner) : path && onOpenPath ? () => onOpenPath(path) : undefined
+    return { ...c, navigate }
   })
   // A label naming no namespace is unresolved only when its own check says
   // so; otherwise Applications of that name list the object and it doesn't
@@ -171,21 +179,21 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
   const unresolved = (ref: ResourceRef) => activeManagerClaims(evidence).some(c => c.check === 'unresolved' && resourceRefKey(c.manager) === resourceRefKey(ref))
   const several = managerCandidates(manager).length > 1
   const lead = manager.lead ? gitOpsOwnerFromRef(manager.lead) : null
-  const direct = !several ? choices.find(c => c.owner && lead && c.owner.name === lead.name && c.owner.namespace === lead.namespace)?.owner ?? null : null
-  const menu = Boolean(onOpen) && several && choices.some(c => c.owner)
+  const direct = !several && manager.lead ? choices.find(c => resourceRefKey(c.ref) === resourceRefKey(manager.lead!))?.navigate : undefined
+  const menu = several && choices.some(c => c.navigate)
   // The manager's own status, shown only when it is confirmed to manage this
   // resource: beside a list alone, Synced reads as this resource's state.
   const statusLabel = lead && status && !several && manager.state === 'agree' ? gitOpsStatusLabel(status) : null
   const chipClass = clsx(
     'inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary',
-    (menu || direct && onOpen) && 'hover:border-accent hover:text-accent transition-colors',
+    (menu || direct) && 'hover:border-accent hover:text-accent transition-colors',
   )
   const content = (
     <>
       <GitBranch className="h-3 w-3 shrink-0" />
       {presentation.warning && <StatusDot tone="degraded" size="xs" />}
       <span className="shrink-0 text-theme-text-tertiary">{presentation.prefix}</span>
-      <span className="truncate max-w-[180px]">{presentation.label}</span>
+      <span className={presentation.label.startsWith('Sveltos ') ? 'break-words' : 'truncate max-w-[180px]'}>{presentation.label}</span>
       {presentation.via && <span className="shrink-0 text-theme-text-tertiary">via {presentation.via}</span>}
       {statusLabel && <><span className="mx-0.5 text-theme-text-disabled">·</span><StatusDot tone={gitOpsStatusTone(status!)} size="xs" /><span>{statusLabel}</span></>}
     </>
@@ -193,8 +201,8 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
   const tooltip = `${presentation.tooltip}${statusLabel ? ` ${statusLabel}${status?.message ? `: ${status.message}` : ''}.` : ''}`
   const chip = menu ? (
     <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)} className={chipClass}>{content}</button>
-  ) : direct && onOpen ? (
-    <button type="button" onClick={() => onOpen(direct)} className={chipClass}>{content}</button>
+  ) : direct ? (
+    <button type="button" onClick={direct} className={chipClass}>{content}</button>
   ) : (
     // Focusable, so keyboard users reach the tooltip that explains it.
     <span tabIndex={0} className={chipClass}>{content}</span>
@@ -219,19 +227,19 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
               key={`${c.ref.group}/${c.ref.kind}/${c.ref.namespace}/${c.ref.name}`}
               type="button"
               role="menuitem"
-              disabled={!c.owner}
+              disabled={!c.navigate}
               onClick={() => {
-                if (!c.owner) return
+                if (!c.navigate) return
                 setOpen(false)
-                onOpen?.(c.owner)
+                c.navigate()
               }}
               className={clsx(
                 'flex w-full flex-col items-start px-3 py-1.5 text-left text-xs transition-colors',
-                c.owner ? 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary' : 'cursor-default text-theme-text-tertiary',
+                c.navigate ? 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary' : 'cursor-default text-theme-text-tertiary',
               )}
             >
               <span className="truncate">{managerRefLabel(c.ref)}</span>
-              <span className="text-[11px] text-theme-text-tertiary">{choiceRole(c)}{c.owner ? '' : !c.ref.namespace ? unresolved(c.ref) ? ` · Radar found no ${c.ref.kind} of this name listing it; it may be managed from another cluster` : ` · its label doesn't say which ${c.ref.kind} of this name` : !c.found ? ' · Radar found no such manager you can view' : ''}</span>
+              <span className="text-[11px] text-theme-text-tertiary">{choiceRole(c)}{c.navigate ? '' : !c.ref.namespace ? unresolved(c.ref) ? ` · Radar found no ${c.ref.kind} of this name listing it; it may be managed from another cluster` : ` · its label doesn't say which ${c.ref.kind} of this name` : !c.found ? ' · Radar found no such manager you can view' : ''}</span>
             </button>
           ))}
         </div>

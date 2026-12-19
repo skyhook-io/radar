@@ -1,10 +1,6 @@
-export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
-export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
-export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
-export { GitOpsActions, SyncButton, SuspendToggle } from './GitOpsActions'
-export { GitOpsTreeGraph, mergeGitOpsTrees, MERGED_NODE_SOURCE_KEY } from './tree'
-export type { MergedNodeSource } from './tree'
-export { gitOpsFilterSet, hasGitOpsTreeFilters, matchesGitOpsTreeFilters } from './tree'
+export { HealthStatusBadge } from './GitOpsStatusBadge'
+export { InventoryCount } from './ManagedResourcesList'
+export { GitOpsTreeGraph, mergeGitOpsTrees } from './tree'
 export type { GitOpsTreeFilters, GitOpsTreePreset } from './tree'
 export * from './insights'
 export {
@@ -13,7 +9,6 @@ export {
   GitOpsFacetButton,
   GitOpsIconToggle,
   shortClusterName,
-  summarizeGitOpsRows,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
   normalizeFluxKustomization,
@@ -23,7 +18,13 @@ export {
 export { isGitOpsCountGroup } from './gitops-count-group'
 export type {
   GitOpsTableViewProps,
+  GitOpsSummaryTile,
   GitOpsRow,
+  MultiTargetDelivery,
+  MultiTargetDeliveryBucket,
+  MultiTargetDeliveryUrgency,
+  MultiTargetDeliverySyncFacet,
+  GitOpsRowCapabilities,
   GitOpsRowAction,
   GitOpsMode,
   GitOpsViewMode,
@@ -33,6 +34,14 @@ export type {
   FleetDestinationStamp,
   FleetDestinationMatch,
 } from './GitOpsTableView'
+export {
+  WorkloadHealthCell,
+  type GitOpsWorkloadHealth,
+  type GitOpsWorkloadHealthLevel,
+  type GitOpsWorkloadHealthCoverageStatus,
+  type GitOpsWorkloadHealthApplyAlignment,
+  type GitOpsWorkloadHealthReason,
+} from './workload-health'
 export { GitOpsGraphFilterRail, buildTreeFacets, toggleSet } from './GitOpsGraphFilterRail'
 export {
   formatGitOpsSourceUrl,
@@ -49,8 +58,6 @@ export { SyncOptionsDialog } from './SyncOptionsDialog'
 export { argoSyncOptionsForRequest } from './sync-options'
 export type { SyncOptionsDialogProps, ArgoSyncOpts } from './SyncOptionsDialog'
 export { RollbackDialog } from './RollbackDialog'
-export type { RollbackDialogProps } from './RollbackDialog'
-export type { GitOpsGraphFilterRailProps, GitOpsTreeFacets } from './GitOpsGraphFilterRail'
 export { GitOpsDetailLayout } from './GitOpsDetailLayout'
 export type {
   GitOpsDetailLayoutProps,
@@ -63,7 +70,70 @@ export type {
   FluxActionHandlers,
   GitOpsHelmValuesData,
 } from './GitOpsDetailLayout'
-export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_TREE_HEALTH_NOTICE, APP_TREE_NO_FINDINGS_NOTICE, REMOTE_DESTINATION_NOTICE, REMOTE_FLUX_TARGET_NOTICE } from './GitOpsHealthSourceNotice'
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
-export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
+
+export {
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CAPI_GROUP,
+  SVELTOS_PAUSE_ANNOTATION,
+  isSveltosProfileKind,
+  sveltosOverviewToGitOpsRow,
+  sveltosClusterKey,
+  mergeSveltosTargetPages,
+  sveltosClusterType,
+  sveltosClusterApiPath,
+  sveltosTargetUrlParam,
+  sveltosTargetServerKey,
+  parseSveltosTargetParam,
+  sveltosProfileApiPath,
+  formatSveltosCompactTargets,
+  sveltosProfileGitOpsPath,
+  sveltosClusterGitOpsPath,
+} from './sveltos-display'
+export type {
+  SveltosTargetState,
+  SveltosPauseState,
+  SveltosDeliveryScope,
+  SveltosPage,
+  SveltosSelectedTarget,
+  SveltosManagerEvidence,
+  SveltosRef,
+  SveltosHelmTarget,
+  SveltosTargetSummary,
+  SveltosProfileSummary,
+  SveltosRegistrationRow,
+  SveltosClusterProfileRow,
+  SveltosAppliedResource,
+  SveltosAppliedChart,
+  SveltosClusterDetail,
+  SveltosOverview,
+  SveltosHelmReleaseDetail,
+  SveltosTargetDetail,
+  SveltosProfileDetail,
+  SveltosDetailNavigation,
+} from './sveltos-display'
+export {
+  SveltosClusterTable,
+  SveltosClusterConnectionBadges,
+  SveltosClusterMode,
+  SveltosClusterDeliveryCell,
+  SveltosClusterProfileCountCell,
+  SveltosClusterFilterFacets,
+  buildSveltosClusterSummaryTiles,
+} from './SveltosClusterTable'
+export {
+  SveltosProfileDetailView,
+} from './SveltosProfileDetailView'
+export {
+  SveltosClusterDetailView,
+} from './SveltosClusterDetailView'
+export {
+  SveltosHostLinkElement,
+  type SveltosDetailRouteTarget,
+  type SveltosDetailHost,
+  type SveltosProfileDetailHost,
+  type SveltosClusterDetailHost,
+  type SveltosHostLink,
+} from './sveltos-host-adapter'

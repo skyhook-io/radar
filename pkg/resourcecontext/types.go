@@ -19,6 +19,8 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
+
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // ResourceContext is the top-level enrichment block attached to a resource
@@ -101,7 +103,19 @@ type ResourceContext struct {
 	// template. It is context, not proof: it says what differs and what could
 	// have changed it, never who did.
 	TemplateDivergence *TemplateDivergence `json:"templateDivergence,omitempty"`
+	Sveltos            *SveltosContext     `json:"sveltos,omitempty"`
 	Omitted            []OmittedField      `json:"omitted,omitempty"`
+}
+
+// SveltosContext holds bounded Sveltos delivery context attached to
+// ClusterProfile, Profile, ClusterSummary, SveltosCluster, and CAPI Cluster
+// resourceContext blocks.
+type SveltosContext struct {
+	Profile             *sveltos.ProfileDetail      `json:"profile,omitempty"`
+	Summary             *sveltos.SummaryDrawerFacts `json:"summary,omitempty"`
+	Cluster             *sveltos.ClusterDetail      `json:"cluster,omitempty"`
+	ParentProfile       *sveltos.ProfileDetail      `json:"parentProfile,omitempty"`
+	ParentProfileNotice string                      `json:"parentProfileNotice,omitempty"`
 }
 
 // AutoInstrumentationContext separates native provider observations. Missing
@@ -276,8 +290,12 @@ type ManagerClaimContext struct {
 	// Check: "recorded", "omitted" (its list was read and doesn't name the
 	// resource), "unreadable", "remote", "missing", "not-recording" (a native
 	// Helm release), "unresolved" (no namespace), "withheld" (the caller may
-	// not read the manager) or "unchecked" (Radar couldn't establish what its list says).
+	// not read the manager), "unchecked" (Radar couldn't establish what its list says),
+	// "local" (the Sveltos profile exists here) or "off-cluster" (the claimed
+	// ClusterProfile is absent locally and cannot be checked remotely).
 	Check string `json:"check"`
+	// RegisteredCluster is the destination registration named by a Sveltos claim.
+	RegisteredCluster string `json:"registeredCluster,omitempty"`
 	// On is the object whose metadata makes the claim, in AlsoClaimed.
 	On *ContextRef `json:"on,omitempty"`
 }

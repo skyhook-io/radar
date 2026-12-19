@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
@@ -20,6 +21,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // mcpChangeAuthorizer returns the per-kind authorizer for the ctx user, for the
@@ -420,12 +422,46 @@ func canReadInNamespace(ctx context.Context, group, resource, namespace, verb st
 }
 
 func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace, verb string) (bool, bool) {
+	return canReadInNamespaceDecisionMode(ctx, group, resource, namespace, verb, true)
+}
+
+func canReadExactInNamespaceDecision(ctx context.Context, group, resource, namespace, verb string) (bool, bool) {
+	return canReadInNamespaceDecisionMode(ctx, group, resource, namespace, verb, false)
+}
+
+func mcpReportAccessChecker(ctx context.Context, budget *atomic.Int32) k8s.ReportAccessChecker {
+	user, perms, authoritative := resolveUserPermsDecision(ctx)
+	if user == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
+	}
+	if !authoritative {
+		perms = nil
+	}
+	return k8s.ReportAccessChecker{
+		Budget: budget,
+		Check: func(reqCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return canReadExactInNamespaceDecision(reqCtx, group, resource, namespace, verb)
+		},
+		Cached: func(group, resource, namespace, verb string) (bool, bool) {
+			if perms == nil {
+				return false, false
+			}
+			return perms.CanI(verb, group, resource, namespace)
+		},
+	}
+}
+
+func canReadInNamespaceDecisionMode(ctx context.Context, group, resource, namespace, verb string, remap bool) (bool, bool) {
 	user, perms, authoritative := resolveUserPermsDecision(ctx)
 	if user == nil {
 		return true, true
 	}
 	if !authoritative {
 		perms = nil
+	}
+	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		decision := k8s.EvaluateClusterReportAccess(ctx, mcpReportAccessChecker(ctx, nil), namespace, verb)
+		return decision.Allowed(), decision.Checked
 	}
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the

@@ -1,4 +1,4 @@
-import { accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
+import { SVELTOS_CONFIG_GROUP, accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { gitOpsDenialMessage, type GitOpsPermission } from '@skyhook-io/k8s-ui/utils/gitops-permissions'
 import type { RadarFeatureSupport } from './radarFeatures'
 
@@ -24,8 +24,12 @@ export interface GitOpsActionCapabilities {
 }
 
 const GITOPS_ACTION_KINDS = ['applications', 'gitrepositories', 'ocirepositories', 'helmrepositories', 'buckets', 'helmcharts', 'kustomizations', 'helmreleases', 'alerts']
+const SVELTOS_ACTION_KINDS = ['clusterprofiles', 'profiles']
 
 export function isGitOpsActionTarget(kind: string, group: string | undefined): boolean {
+  if (SVELTOS_ACTION_KINDS.includes(kind)) {
+    return group === SVELTOS_CONFIG_GROUP
+  }
   return GITOPS_ACTION_KINDS.includes(kind) && getGitOpsTool(kind, group) !== null
 }
 

@@ -75,6 +75,12 @@ type ResourceChange struct {
 	// Resource is the plural REST name (e.g. "secrets", "deployments").
 	Group    string
 	Resource string
+
+	// NotifySSE marks an update that changed a view-relevant display field
+	// (e.g. a delivery timestamp or CAPI Cluster label/pause state), letting
+	// it stream when Diff == nil and letting clients distinguish relevant
+	// updates from status-only timeline diffs.
+	NotifySSE bool
 }
 
 // DiffInfo contains the diff details for an update operation.
@@ -393,6 +399,9 @@ type DynamicCacheConfig struct {
 	// May be nil.
 	ComputeDiff func(kind string, oldObj, newObj any) *DiffInfo
 
+	// ShouldNotifySSE reports whether an update changed a view-relevant display
+	// field and should set ResourceChange.NotifySSE on the SSE change frame.
+	ShouldNotifySSE func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool
 	// SkipValueInterning, when non-nil, reports whether objects of gvr may
 	// carry inline credentials or secret material and must therefore bypass
 	// string-value interning (map keys are still interned). Evaluated once

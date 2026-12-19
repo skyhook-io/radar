@@ -46,7 +46,7 @@ func diffKueueWorkload(oldObj, newObj any) ([]FieldChange, []string) {
 	d.admission(oldU, newU)
 	d.admissionChecks(oldU, newU)
 	d.requeueState(oldU, newU)
-	d.otherStatus(kueueStatusRemainder(oldU), kueueStatusRemainder(newU), kueueStatusCounters)
+	d.otherStatus(kueueStatusRemainder(oldU), kueueStatusRemainder(newU), kueueStatusCounters, nil)
 	if len(d.changes) == 0 {
 		return diffGenericUnstructured(kueueTimelineObject(oldU), kueueTimelineObject(newU))
 	}
@@ -65,7 +65,7 @@ func diffProvisioningRequest(oldObj, newObj any) ([]FieldChange, []string) {
 	var d statusDiff
 	d.deletion(oldU, newU)
 	d.conditions(oldU, newU, genericConditionSummary)
-	d.otherStatus(oldU, newU, []string{"conditions"})
+	d.otherStatus(oldU, newU, []string{"conditions"}, nil)
 	if len(d.changes) == 0 {
 		return diffGenericUnstructured(kueueTimelineObject(oldU), kueueTimelineObject(newU))
 	}
@@ -92,7 +92,7 @@ func kueueStatusRemainder(u *unstructured.Unstructured) *unstructured.Unstructur
 		}
 		var remaining []any
 		for _, item := range items {
-			m, ok := stripTimelineNoise(item).(map[string]any)
+			m, ok := stripTimelineNoise(item, isTimelineNoiseKey).(map[string]any)
 			if !ok {
 				remaining = append(remaining, item)
 				continue
@@ -541,7 +541,7 @@ func requeueStateValue(u *unstructured.Unstructured) (string, bool) {
 
 // otherStatus reports every status field not handled above or left out on
 // purpose, by path, with values shown under the backstop's rules.
-func (d *statusDiff) otherStatus(oldU, newU *unstructured.Unstructured, handled []string) {
+func (d *statusDiff) otherStatus(oldU, newU *unstructured.Unstructured, handled []string, collectRemainders func(oldStatus, newStatus map[string]any, out *[]changedSpecPath)) {
 	oldS, _, _ := unstructured.NestedMap(oldU.Object, "status")
 	newS, _, _ := unstructured.NestedMap(newU.Object, "status")
 	var found []changedSpecPath
@@ -549,12 +549,22 @@ func (d *statusDiff) otherStatus(oldU, newU *unstructured.Unstructured, handled 
 		if slices.Contains(handled, key) || isTimelineNoiseKey(key) {
 			continue
 		}
-		collectChangedPaths("status."+key, stripTimelineNoise(oldS[key]), stripTimelineNoise(newS[key]), "", func(string) bool { return false }, &found)
+		collectChangedPaths("status."+key, stripTimelineNoise(oldS[key], isTimelineNoiseKey), stripTimelineNoise(newS[key], isTimelineNoiseKey), "", func(string) bool { return false }, &found)
+	}
+	if collectRemainders != nil {
+		collectRemainders(oldS, newS, &found)
 	}
 	if len(found) == 0 {
 		return
 	}
-	found = collapseUntracked(found, nil, nil)
+	var covered []changedSpecPath
+	if collectRemainders != nil {
+		covered = make([]changedSpecPath, 0, len(d.changes))
+		for _, ch := range d.changes {
+			covered = append(covered, changedSpecPath{path: ch.Path})
+		}
+	}
+	found = collapseUntracked(found, covered, nil)
 	changes, _ := untrackedSpecRows("status", found)
 	d.changes = append(d.changes, changes...)
 	labels := make([]string, 0, len(found))
@@ -570,20 +580,20 @@ func (d *statusDiff) otherStatus(oldU, newU *unstructured.Unstructured, handled 
 // stripTimelineNoise drops heartbeat-like keys (lastTransitionTime,
 // observedGeneration…) inside a status block, so a timestamp refresh alone
 // isn't a change.
-func stripTimelineNoise(v any) any {
+func stripTimelineNoise(v any, isNoiseKey func(string) bool) any {
 	switch typed := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, child := range typed {
-			if !isTimelineNoiseKey(k) {
-				out[k] = stripTimelineNoise(child)
+			if !isNoiseKey(k) {
+				out[k] = stripTimelineNoise(child, isNoiseKey)
 			}
 		}
 		return out
 	case []any:
 		out := make([]any, len(typed))
 		for i, child := range typed {
-			out[i] = stripTimelineNoise(child)
+			out[i] = stripTimelineNoise(child, isNoiseKey)
 		}
 		return out
 	default:

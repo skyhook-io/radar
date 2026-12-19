@@ -1,3 +1,22 @@
+import {
+  SveltosClusterRenderer,
+  SveltosClusterSummaryRenderer,
+  SveltosProfileRenderer,
+  SveltosClusterConfigurationRenderer,
+  SveltosClusterReportRenderer,
+  SveltosClusterSetRenderer,
+  SveltosClassifierRenderer,
+  getSveltosClusterSetStatus,
+} from '../resources/renderers'
+import {
+  isSveltosProfileKind,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_STATE_LABEL,
+  SVELTOS_STATE_TONE,
+  sveltosClusterConnectionStatus,
+  type SveltosResourceFacts,
+} from '../gitops/sveltos-display'
 import { getCRDStatus } from '../resources/resource-utils-crd'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorStatus } from '../resources/resource-utils-flux-operator'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from '../resources/resource-utils-strimzi'
@@ -575,6 +594,8 @@ export interface RendererOverrides {
 const TRAEFIK_PLURALS = ['ingressroutes', 'ingressroutetcps', 'ingressrouteudps', 'middlewares', 'middlewaretcps', 'traefikservices', 'serverstransports', 'serverstransporttcps', 'tlsoptions']
 
 const KNOWN_KINDS = new Set([
+  'clusterprofiles', 'profiles', 'clustersummaries', 'sveltosclusters',
+  'clusterconfigurations', 'clusterreports', 'clustersets', 'sets', 'classifiers',
   'customresourcedefinitions',
   'kafkaconnectors', 'kafkas', 'kafkanodepools',
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
@@ -699,6 +720,7 @@ interface ResourceRendererDispatchProps {
   trackedBy?: string
   certificateInfo?: SecretCertificateInfo
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -760,6 +782,7 @@ export function ResourceRendererDispatch({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -876,7 +899,19 @@ export function ResourceRendererDispatch({
   const isTraefikResource = isApiGroup(data?.apiVersion, 'traefik.io') || isApiGroup(data?.apiVersion, 'traefik.containo.us')
   const isFluxOperatorKind = FLUX_OPERATOR_PLURALS.includes(kind)
   const isFluxOperatorResource = isFluxOperatorKind && isApiGroup(data?.apiVersion, FLUX_OPERATOR_GROUP)
+  const sveltosProfile = isSveltosProfileKind(kind, apiVersionToGroup(data?.apiVersion))
+  const sveltosSummary = kind === 'clustersummaries' && isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+  const sveltosCluster = kind === 'sveltosclusters' && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+  const sveltosClusterConfig = kind === 'clusterconfigurations' && isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+  const sveltosClusterReport = kind === 'clusterreports' && isApiGroup(data?.apiVersion, SVELTOS_CONFIG_GROUP)
+  const sveltosClusterSet = (kind === 'clustersets' || kind === 'sets') && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+  const sveltosClassifier = kind === 'classifiers' && isApiGroup(data?.apiVersion, SVELTOS_CLUSTER_GROUP)
+  const isSveltosDedicatedKind =
+    sveltosProfile || sveltosSummary || sveltosCluster ||
+    sveltosClusterConfig || sveltosClusterReport || sveltosClusterSet || sveltosClassifier
   const isGroupGatedKind =
+    ['clusterprofiles', 'profiles', 'clustersummaries', 'sveltosclusters',
+      'clusterconfigurations', 'clusterreports', 'clustersets', 'sets', 'classifiers'].includes(kind) ||
     kind === 'customresourcedefinitions' ||
     kind === 'kafkaconnectors' || kind === 'kafkas' || kind === 'kafkanodepools' ||
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
@@ -965,7 +1000,7 @@ export function ResourceRendererDispatch({
     || (kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io'))
     || (kind === 'nodes' && isCoreNode(data))
     || (kind === 'volumes' && isApiGroup(data?.apiVersion, LONGHORN_GROUP))
-    || isFluxOperatorResource
+    || isFluxOperatorResource || isSveltosDedicatedKind
   const groupGatedFallthrough = isGroupGatedKind && !groupGatedMatched
 
   const calicoApiVersionMatched = isCalicoApiVersion(data?.apiVersion)
@@ -1113,6 +1148,96 @@ export function ResourceRendererDispatch({
     )
   )
 
+  const renderSveltosRenderer = (sidebar?: React.ReactNode, extraFooter?: React.ReactNode) => {
+    if (sveltosProfile) {
+      return (
+        <SveltosProfileRenderer
+          data={data}
+          facts={sveltos?.profile}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosSummary) {
+      return (
+        <SveltosClusterSummaryRenderer
+          data={data}
+          facts={sveltos?.summary}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosCluster) {
+      return (
+        <SveltosClusterRenderer
+          data={data}
+          facts={sveltos?.cluster}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosClusterConfig) {
+      return (
+        <SveltosClusterConfigurationRenderer
+          data={data}
+          facts={sveltos?.configuration}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosClusterReport) {
+      return (
+        <SveltosClusterReportRenderer
+          data={data}
+          facts={sveltos?.report}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosClusterSet) {
+      return (
+        <SveltosClusterSetRenderer
+          data={data}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    if (sveltosClassifier) {
+      return (
+        <SveltosClassifierRenderer
+          data={data}
+          expanded={expanded}
+          sidebar={sidebar}
+          extraFooter={extraFooter}
+          onNavigate={onNavigate}
+        />
+      )
+    }
+    return null
+  }
+
+  if (isSveltosDedicatedKind && expanded && renderSidebar) {
+    return renderSveltosRenderer(renderSidebar(sidebarContent), mainFooter)
+  }
+
   return (
     <div className={useFullscreenCards ? 'w-full @[960px]/fs-overview:flex @[960px]/fs-overview:items-start @[960px]/fs-overview:gap-4 p-4' : renderSidebar ? 'lg:flex' : ''}>
       <div className={clsx(
@@ -1195,6 +1320,7 @@ export function ResourceRendererDispatch({
         {kind === 'gitrepositories' && isFluxResource && <GitRepositoryRenderer data={data} />}
         {kind === 'externalartifacts' && isApiGroup(data?.apiVersion, 'source.toolkit.fluxcd.io') && <ExternalArtifactRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'artifactgenerators' && isApiGroup(data?.apiVersion, 'source.extensions.fluxcd.io') && <ArtifactGeneratorRenderer data={data} onNavigate={onNavigate} />}
+        {isSveltosDedicatedKind && renderSveltosRenderer()}
         {kind === 'fluxinstances' && isFluxOperatorResource && <FluxInstanceRenderer data={data} />}
         {kind === 'fluxreports' && isFluxOperatorResource && <FluxReportRenderer data={data} />}
         {kind === 'resourcesets' && isFluxOperatorResource && <ResourceSetRenderer data={data} onNavigate={onNavigate} />}
@@ -1427,8 +1553,8 @@ export function ResourceRendererDispatch({
 // return it) — NOT the color string, which varies by helper. 'unknown' for kinds
 // without a level (we don't assert "Diagnose" when we can't tell → quiet variant).
 export type DiagnoseHealthHint = 'problem' | 'healthy' | 'unknown'
-export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint {
-  const st = getResourceStatus(kind, data) as { level?: string } | null
+export function diagnoseHealthHint(kind: string, data: any, sveltos?: SveltosResourceFacts): DiagnoseHealthHint {
+  const st = getResourceStatus(kind, data, sveltos) as { level?: string } | null
   switch (st?.level) {
     case 'unhealthy':
     case 'degraded':
@@ -1441,9 +1567,85 @@ export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint 
   }
 }
 
-export function getResourceStatus(kind: string, data: any): { text: string; color: string } | null {
+export function getResourceStatus(kind: string, data: any, sveltos?: SveltosResourceFacts): { text: string; color: string; level?: string } | null {
   if (!data) return null
   const k = kind.toLowerCase()
+  if (k === 'sveltosclusters' && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP)) {
+    const cluster = sveltos?.cluster
+    if (!cluster) return null
+    const conn = sveltosClusterConnectionStatus(cluster)
+    if (!conn.known) return null
+    return {
+      text: conn.label,
+      color: SEVERITY_BADGE[conn.severity],
+      level: conn.level,
+    }
+  }
+  if (k === 'clustersummaries' && isApiGroup(data.apiVersion, SVELTOS_CONFIG_GROUP)) {
+    const summary = sveltos?.summary
+    if (!summary?.state) return null
+    const tone = SVELTOS_STATE_TONE[summary.state]
+    const text = summary.stateLabel || SVELTOS_STATE_LABEL[summary.state] || summary.state
+    return {
+      text,
+      color: SEVERITY_BADGE[tone.badge],
+      level: tone.dot,
+    }
+  }
+  if (isSveltosProfileKind(k, apiVersionToGroup(data.apiVersion))) {
+    const profile = sveltos?.profile
+    if (profile?.reconciliationLabel) {
+      return {
+        text: profile.reconciliationLabel,
+        color: SEVERITY_BADGE.neutral,
+        level: 'unknown',
+      }
+    }
+    if (profile?.syncMode === 'DryRun') {
+      return { text: 'Dry run', color: SEVERITY_BADGE.neutral, level: 'unknown' }
+    }
+    return null
+  }
+  if (k === 'clusterreports' && isApiGroup(data.apiVersion, SVELTOS_CONFIG_GROUP)) {
+    const plan = sveltos?.report?.plan
+    if (!plan?.previewState) return null
+    switch (plan.previewState) {
+      case 'error':
+        return { text: 'Error', color: SEVERITY_BADGE.error, level: 'unhealthy' }
+      case 'wouldConflict':
+        return { text: 'Would conflict', color: SEVERITY_BADGE.warning, level: 'degraded' }
+      case 'changes': {
+        const ac = plan.actionCounts
+        const changeCount = (ac?.create ?? 0) + (ac?.update ?? 0) + (ac?.delete ?? 0)
+        return {
+          text: changeCount > 0 ? `${changeCount} ${changeCount === 1 ? 'change' : 'changes'}` : 'Changes',
+          color: SEVERITY_BADGE.info,
+          level: 'neutral',
+        }
+      }
+      case 'other': {
+        const otherCount = plan.actionCounts?.other ?? 0
+        return {
+          text: otherCount > 0
+            ? `${otherCount} ${otherCount === 1 ? 'unrecognized action' : 'unrecognized actions'}`
+            : 'Unrecognized action',
+          color: SEVERITY_BADGE.warning,
+          level: 'unknown',
+        }
+      }
+      case 'clean':
+        return { text: 'No changes', color: SEVERITY_BADGE.neutral, level: 'unknown' }
+    }
+  }
+  if ((k === 'clustersets' || k === 'sets') && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP)) {
+    return getSveltosClusterSetStatus(data)
+  }
+  if (
+    (k === 'clusterconfigurations' && isApiGroup(data.apiVersion, SVELTOS_CONFIG_GROUP)) ||
+    (k === 'classifiers' && isApiGroup(data.apiVersion, SVELTOS_CLUSTER_GROUP))
+  ) {
+    return null
+  }
   if (k === 'customresourcedefinitions' && isApiGroup(data.apiVersion, 'apiextensions.k8s.io')) {
     const status = getCRDStatus(data)
     const badge = { text: status.text, color: HEALTH_BADGE_COLORS[status.tone], level: status.tone }

@@ -88,6 +88,7 @@ export const RADAR_FEATURES = {
   workloadRestartPreconditions: { label: 'Reviewed workload restarts', flag: 'workloadRestartPreconditions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
+  sveltos: { label: 'Sveltos views', flag: 'sveltos', flagShippedWithEndpoint: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },
@@ -133,6 +134,7 @@ export const RADAR_FEATURES = {
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
+  workloadHealthBatch: { label: 'Batch workload health checks', flag: 'workloadHealthBatch', flagShippedWithEndpoint: true },
   // Never blocks a control: on an older Radar, Node detail omits CPU/Memory
   // Requested rows and marks Accelerator Requested as "Needs newer Radar"
   // rather than fabricating 0 or hitting a 404.
