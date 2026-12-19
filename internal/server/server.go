@@ -2265,6 +2265,24 @@ func (s *Server) applyClusterScopedTopologyRBAC(r *http.Request, topo *topology.
 		}
 	}
 	topo.StripSecretsExcept(allowedSecrets)
+	allowedKueueWorkloads := map[topology.SARTuple]bool{}
+	kueueTuples := topo.KueueWorkloadRBACTuples()
+	if len(kueueTuples) > 0 {
+		if s.canRead(r, kueueGroup, "workloads", "", "list") {
+			for _, tuple := range kueueTuples {
+				allowedKueueWorkloads[tuple] = true
+			}
+		} else {
+			namespaces := make([]string, 0, len(kueueTuples))
+			for _, tuple := range kueueTuples {
+				namespaces = append(namespaces, tuple.Namespace)
+			}
+			for _, ns := range s.filterNamespacesByCanRead(r, kueueGroup, "workloads", "list", namespaces) {
+				allowedKueueWorkloads[topology.SARTuple{Group: kueueGroup, Resource: "workloads", Namespace: ns}] = true
+			}
+		}
+	}
+	topo.StripKueueWorkloadsExcept(allowedKueueWorkloads)
 	if deny := s.deniedClusterScopedTopoKinds(r); len(deny) > 0 {
 		topo.StripNodeKinds(deny)
 	}

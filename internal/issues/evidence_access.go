@@ -60,6 +60,8 @@ func ExactEvidenceRead(read EvidenceRead) bool {
 		return true
 	case read.Group == VeleroGroup && read.Resource == "backupstoragelocations":
 		return true
+	case read.Group == kueueGroup && read.Resource == "workloads":
+		return true
 	}
 	return false
 }

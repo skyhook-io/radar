@@ -643,11 +643,12 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 		// APIs. Regroup against the exact tuples present in this build, then
 		// marshal once per effective provider permission set.
 		type nodeClassGroup struct {
-			allowed        map[topology.SARTuple]bool
-			allowedDynamic map[topology.SARTuple]bool
-			allowedCalico  map[topology.SARTuple]bool
-			allowedSecrets map[topology.SARTuple]bool
-			channels       []chan SSEEvent
+			allowed               map[topology.SARTuple]bool
+			allowedDynamic        map[topology.SARTuple]bool
+			allowedCalico         map[topology.SARTuple]bool
+			allowedSecrets        map[topology.SARTuple]bool
+			allowedKueueWorkloads map[topology.SARTuple]bool
+			channels              []chan SSEEvent
 		}
 		nodeClassGroups := make(map[string]*nodeClassGroup)
 		for ch, info := range group.clients {
@@ -656,9 +657,10 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 			allowedDynamic := authorizedClusterScopedDynamicTuples(topo, authorize)
 			allowedCalico := authorizedCalicoPolicyTuples(topo, info.Authorize)
 			allowedSecrets := authorizedSecretTuples(topo, info.Authorize)
-			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets)
+			allowedKueueWorkloads := authorizedKueueWorkloadTuples(topo, info.Authorize)
+			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets) + "\x05" + sarTuplesKey(allowedKueueWorkloads)
 			if nodeClassGroups[authKey] == nil {
-				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets}
+				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets, allowedKueueWorkloads: allowedKueueWorkloads}
 			}
 			nodeClassGroups[authKey].channels = append(nodeClassGroups[authKey].channels, ch)
 		}
@@ -668,6 +670,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 			filtered.StripClusterScopedDynamicExcept(authGroup.allowedDynamic)
 			filtered.StripCalicoPoliciesExcept(authGroup.allowedCalico)
 			filtered.StripSecretsExcept(authGroup.allowedSecrets)
+			filtered.StripKueueWorkloadsExcept(authGroup.allowedKueueWorkloads)
 			data, marshalErr := json.Marshal(filtered)
 			if marshalErr != nil {
 				log.Printf("Error marshaling topology for broadcast: %v", marshalErr)
@@ -1094,6 +1097,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
 				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
 				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
+				topo.StripKueueWorkloadsExcept(authorizedKueueWorkloadTuples(topo, authorize))
 				data, marshalErr := json.Marshal(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
@@ -1152,6 +1156,21 @@ func authorizedSecretTuples(topo *topology.Topology, authorize func(group, resou
 	clusterWide := len(tuples) > 0 && authorize("", "secrets", "", "list")
 	for _, tuple := range tuples {
 		if clusterWide || authorize("", "secrets", tuple.Namespace, "list") {
+			allowed[tuple] = true
+		}
+	}
+	return allowed
+}
+
+func authorizedKueueWorkloadTuples(topo *topology.Topology, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
+	allowed := map[topology.SARTuple]bool{}
+	if authorize == nil {
+		return allowed
+	}
+	tuples := topo.KueueWorkloadRBACTuples()
+	clusterWide := len(tuples) > 0 && authorize(kueueGroup, "workloads", "", "list")
+	for _, tuple := range tuples {
+		if clusterWide || authorize(kueueGroup, "workloads", tuple.Namespace, "list") {
 			allowed[tuple] = true
 		}
 	}

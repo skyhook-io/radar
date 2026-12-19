@@ -2234,6 +2234,24 @@ func applyClusterScopedTopologyRBAC(ctx context.Context, topo *topology.Topology
 		}
 	}
 	topo.StripSecretsExcept(allowedSecrets)
+	allowedKueueWorkloads := map[topology.SARTuple]bool{}
+	kueueTuples := topo.KueueWorkloadRBACTuples()
+	if len(kueueTuples) > 0 {
+		if canReadInNamespace(ctx, "kueue.x-k8s.io", "workloads", "", "list") {
+			for _, tuple := range kueueTuples {
+				allowedKueueWorkloads[tuple] = true
+			}
+		} else {
+			namespaces := make([]string, 0, len(kueueTuples))
+			for _, tuple := range kueueTuples {
+				namespaces = append(namespaces, tuple.Namespace)
+			}
+			for _, ns := range filterNamespacesByCanRead(ctx, "kueue.x-k8s.io", "workloads", "list", namespaces) {
+				allowedKueueWorkloads[topology.SARTuple{Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: ns}] = true
+			}
+		}
+	}
+	topo.StripKueueWorkloadsExcept(allowedKueueWorkloads)
 	nodesBefore, edgesBefore := len(topo.Nodes), len(topo.Edges)
 	if deny := deniedClusterScopedTopoKinds(ctx); len(deny) > 0 {
 		topo.StripNodeKinds(deny)
