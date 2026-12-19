@@ -1803,10 +1803,10 @@ func TestBuild_ContractFixes_CRFoldedGroupAnnotationsAndLayerOverride(t *testing
 		},
 		Workloads: []WorkloadInput{
 			{
-				Kind:      "Deployment",
-				Namespace: "shop",
-				Name:      "orders-db-pooler",
-				Status:    "healthy",
+				Kind:       "Deployment",
+				Namespace:  "shop",
+				Name:       "orders-db-pooler",
+				Status:     "healthy",
 				Containers: []ContainerInput{{Name: "pgbouncer", Image: "ghcr.io/cloudnative-pg/pgbouncer:1.21"}},
 			},
 			{

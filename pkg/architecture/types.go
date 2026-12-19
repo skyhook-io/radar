@@ -29,14 +29,14 @@ const (
 
 // Graph is the semantic business-architecture view of a cluster.
 type Graph struct {
-	Nodes       []Node       `json:"nodes"`
-	Edges       []Edge       `json:"edges"`
-	Domains     []Domain     `json:"domains"`
+	Nodes   []Node   `json:"nodes"`
+	Edges   []Edge   `json:"edges"`
+	Domains []Domain `json:"domains"`
 	// DomainEdges aggregates cross-domain links for MCP summaries and direct Go
 	// callers; GET /api/architecture omits it on REST (the UI derives grouped links
 	// dynamically from filtered/expanded domains).
-	DomainEdges   []DomainEdge   `json:"domainEdges,omitempty"`
-	TrafficSource string         `json:"trafficSource,omitempty"`
+	DomainEdges   []DomainEdge `json:"domainEdges,omitempty"`
+	TrafficSource string       `json:"trafficSource,omitempty"`
 	// TrafficActive is true when observed flows were merged into this graph
 	// (equivalent to Coverage.TrafficStatus being "active" or "truncated").
 	TrafficActive bool           `json:"trafficActive"`
@@ -84,18 +84,18 @@ type DomainEdge struct {
 
 // Node represents a collapsed semantic component in the architecture.
 type Node struct {
-	ID              string         `json:"id"` // Opaque identifier; may change if siblings collapse into a version group
-	Name            string         `json:"name"`
-	Namespace       string         `json:"namespace,omitempty"`
-	Kind            string         `json:"kind"` // Primary K8s kind (with API group in Members[0].Group), or "External" for external hosts
-	Layer           Layer          `json:"layer"`
-	DomainID        string         `json:"domainId,omitempty"` // Empty for platform, external, and split shared-backbone nodes
-	Status          string         `json:"status"`             // healthy | degraded | unhealthy | neutral (scaled-to-zero, external, or unknown)
-	Tech            string         `json:"tech,omitempty"`
-	Reason          string         `json:"reason"` // Human-readable explanation of layer classification (and route health for entries)
-	ReadyReplicas   int            `json:"readyReplicas,omitempty"`
-	DesiredReplicas int            `json:"desiredReplicas,omitempty"` // Unset (0) for batch kinds (CronJob/Job) and external nodes
-	Members         []MemberRef    `json:"members,omitempty"`
+	ID              string      `json:"id"` // Opaque identifier; may change if siblings collapse into a version group
+	Name            string      `json:"name"`
+	Namespace       string      `json:"namespace,omitempty"`
+	Kind            string      `json:"kind"` // Primary K8s kind (with API group in Members[0].Group), or "External" for external hosts
+	Layer           Layer       `json:"layer"`
+	DomainID        string      `json:"domainId,omitempty"` // Empty for platform, external, and split shared-backbone nodes
+	Status          string      `json:"status"`             // healthy | degraded | unhealthy | neutral (scaled-to-zero, external, or unknown)
+	Tech            string      `json:"tech,omitempty"`
+	Reason          string      `json:"reason"` // Human-readable explanation of layer classification (and route health for entries)
+	ReadyReplicas   int         `json:"readyReplicas,omitempty"`
+	DesiredReplicas int         `json:"desiredReplicas,omitempty"` // Unset (0) for batch kinds (CronJob/Job) and external nodes
+	Members         []MemberRef `json:"members,omitempty"`
 	// Badges carries concise UI display chips ("PVC", "HPA", "PgBouncer", "No backend")
 	// plus the "edge-entry" marker when a service receives direct ingress/external traffic.
 	Badges         []string       `json:"badges,omitempty"`
@@ -163,11 +163,11 @@ type Edge struct {
 	Kind             EdgeKind             `json:"kind"`
 	Protocol         string               `json:"protocol,omitempty"`
 	Port             int                  `json:"port,omitempty"`
-	Evidence         []string             `json:"evidence,omitempty"`         // Bounded (up to 4 observed + 4 static lines)
-	Via              []string             `json:"via,omitempty"`              // Hidden platform intermediary names in hop order for contracted edges
-	Contracted       bool                 `json:"contracted,omitempty"`       // True when transitively contracted across hidden platform intermediaries
+	Evidence         []string             `json:"evidence,omitempty"`   // Bounded (up to 4 observed + 4 static lines)
+	Via              []string             `json:"via,omitempty"`        // Hidden platform intermediary names in hop order for contracted edges
+	Contracted       bool                 `json:"contracted,omitempty"` // True when transitively contracted across hidden platform intermediaries
 	DirectionUnknown bool                 `json:"directionUnknown,omitempty"`
-	RouteRejected    bool                 `json:"routeRejected,omitempty"`    // True when every Gateway route contributing to this edge was rejected
+	RouteRejected    bool                 `json:"routeRejected,omitempty"` // True when every Gateway route contributing to this edge was rejected
 	Observed         *ObservedEdgeMetrics `json:"observed,omitempty"`
 }
 
