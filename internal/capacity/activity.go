@@ -625,6 +625,9 @@ func activityCorrelationKey(event timeline.TimelineEvent, uid string, activityTy
 	if !activityAttemptScoped(activityType, state) {
 		return provisionCorrelationKey(event, uid)
 	}
+	if activityType == capacityapi.ActivityTermination && event.Kind != karpenter.NodePoolKind {
+		return terminationCorrelationKey(event, uid)
+	}
 	identity := uid
 	if identity == "" {
 		identity = activityResourceKey(event)
@@ -650,6 +653,18 @@ func provisionCorrelationKey(event timeline.TimelineEvent, uid string) string {
 		identity = activityResourceKey(event)
 	}
 	return string(capacityapi.ActivityProvision) + "\x00" + identity
+}
+
+// terminationCorrelationKey folds a single NodeClaim's or Node's termination
+// lifecycle (e.g. TerminationGracePeriodExpiring, AwaitingVolumeDetachment,
+// FailedDraining, and the final deletion) into one episode so deletion closes
+// open termination evidence instead of leaving a phantom in-progress row.
+func terminationCorrelationKey(event timeline.TimelineEvent, uid string) string {
+	identity := uid
+	if identity == "" {
+		identity = activityResourceKey(event)
+	}
+	return string(capacityapi.ActivityTermination) + "\x00" + identity
 }
 
 func activityResourceKey(event timeline.TimelineEvent) string {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/timeline"
 )
 
@@ -632,4 +633,125 @@ func TestKarpenterEventVocabularyTailClassifiesDirect(t *testing.T) {
 			t.Errorf("%s = %+v, want %+v", reason, classification, want)
 		}
 	}
+}
+
+func TestTerminationLifecycleFoldsAndClosesOnDeletion(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	createdHoursAgo := now.Add(-3 * time.Hour)
+
+	t.Run("ICE then TerminationGracePeriodExpiring then NodeClaim deleted closes cleanly", func(t *testing.T) {
+		var events []timeline.TimelineEvent
+		seq := int64(1)
+		for i := 1; i <= 2; i++ {
+			claimName := "gpu-night-smoke-claim-" + string(rune('0'+i))
+			claimUID := "claim-uid-" + string(rune('0'+i))
+			t0 := now.Add(time.Duration(i) * time.Minute)
+			events = append(events,
+				timeline.TimelineEvent{
+					ID: claimUID + "-ice", Seq: seq, Timestamp: t0, CreatedAt: &createdHoursAgo,
+					Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+					Name: claimName, UID: claimUID, EventType: timeline.EventTypeWarning,
+					Reason: "InsufficientCapacityError", Message: "VcpuLimitExceeded: vCPU limit of 0",
+					Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-night-smoke"},
+				},
+				timeline.TimelineEvent{
+					ID: claimUID + "-grace", Seq: seq + 1, Timestamp: t0.Add(time.Second), CreatedAt: &createdHoursAgo,
+					Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+					Name: claimName, UID: claimUID, EventType: timeline.EventTypeNormal,
+					Reason: "TerminationGracePeriodExpiring", Message: "Termination grace period expiring",
+					Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-night-smoke"},
+				},
+				timeline.TimelineEvent{
+					ID: claimUID + "-del", Seq: seq + 2, Timestamp: t0.Add(5 * time.Second), CreatedAt: &createdHoursAgo,
+					Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+					Name: claimName, UID: claimUID, EventType: timeline.EventTypeDelete,
+					Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-night-smoke"},
+				},
+			)
+			seq += 3
+		}
+
+		records := BuildActivityRecords(events)
+		agg := AggregateActivityRecords(records)
+		termCounts := agg.ByType[capacityapi.ActivityTermination]
+		if termCounts.Total != 2 || termCounts.ByState[capacityapi.ActivityCompleted] != 2 || termCounts.ByState[capacityapi.ActivityOpen] != 0 {
+			t.Fatalf("termination aggregate = %+v, want total=2 completed=2 open=0 (records=%#v)", termCounts, records)
+		}
+		launchCounts := agg.ByType[capacityapi.ActivityLaunchFailure]
+		if launchCounts.Total != 2 || launchCounts.ByState[capacityapi.ActivityFailed] != 2 {
+			t.Fatalf("launch failure aggregate = %+v, want total=2 failed=2", launchCounts)
+		}
+
+		for _, rec := range records {
+			if rec.Episode.Type != capacityapi.ActivityTermination {
+				continue
+			}
+			if rec.Episode.State != capacityapi.ActivityCompleted || rec.Episode.PrimaryReasonCode != "nodeclaim_deleted" {
+				t.Errorf("termination episode = %q/%q, want completed/nodeclaim_deleted", rec.Episode.State, rec.Episode.PrimaryReasonCode)
+			}
+			if rec.Episode.EndedAt == nil || rec.Episode.DurationSeconds == nil || *rec.Episode.DurationSeconds != 4 {
+				t.Errorf("termination duration = %v (started=%s ended=%v), want 4s (must not backdate to CreatedAt)", rec.Episode.DurationSeconds, rec.Episode.StartedAt, rec.Episode.EndedAt)
+			}
+			if len(rec.Episode.Evidence) != 2 || rec.Episode.Evidence[0].ReasonCode != "grace_period_expiring" || rec.Episode.Evidence[1].ReasonCode != "nodeclaim_deleted" {
+				t.Errorf("termination evidence = %#v, want [grace_period_expiring, nodeclaim_deleted]", rec.Episode.Evidence)
+			}
+		}
+	})
+
+	t.Run("AwaitingVolumeDetachment on Node closes on Node deletion", func(t *testing.T) {
+		records := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "vol-wait", Seq: 1, Timestamp: now, CreatedAt: &createdHoursAgo,
+				Source: timeline.SourceK8sEvent, Kind: "Node", APIVersion: "v1",
+				Name: "ip-10-0-1-10.ec2.internal", UID: "node-uid-1", EventType: timeline.EventTypeNormal,
+				Reason: "AwaitingVolumeDetachment", Message: "Waiting for volumes to detach",
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch"},
+			},
+			{
+				ID: "node-del", Seq: 2, Timestamp: now.Add(30 * time.Second), CreatedAt: &createdHoursAgo,
+				Source: timeline.SourceInformer, Kind: "Node", APIVersion: "v1",
+				Name: "ip-10-0-1-10.ec2.internal", UID: "node-uid-1", EventType: timeline.EventTypeDelete,
+				Labels: map[string]string{karpenter.NodePoolLabelKey: "gpu-batch"},
+			},
+		})
+		if len(records) != 1 {
+			t.Fatalf("records = %d, want 1 folded termination episode: %#v", len(records), records)
+		}
+		ep := records[0].Episode
+		if ep.Type != capacityapi.ActivityTermination || ep.State != capacityapi.ActivityCompleted || ep.PrimaryReasonCode != "node_deleted" {
+			t.Fatalf("episode = %q/%q/%q, want termination/completed/node_deleted", ep.Type, ep.State, ep.PrimaryReasonCode)
+		}
+		if ep.DurationSeconds == nil || *ep.DurationSeconds != 30 {
+			t.Fatalf("duration = %v, want 30s", ep.DurationSeconds)
+		}
+		if len(ep.Evidence) != 2 || ep.Evidence[0].ReasonCode != "awaiting_volume_detachment" || ep.Evidence[1].ReasonCode != "node_deleted" {
+			t.Fatalf("evidence = %#v, want [awaiting_volume_detachment, node_deleted]", ep.Evidence)
+		}
+	})
+
+	t.Run("FailedDraining resolves on deletion and late failure does not reopen completed termination", func(t *testing.T) {
+		records := BuildActivityRecords([]timeline.TimelineEvent{
+			{
+				ID: "fail-1", Seq: 1, Timestamp: now,
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-a", UID: "uid-a", EventType: timeline.EventTypeWarning, Reason: "FailedDraining",
+			},
+			{
+				ID: "del-1", Seq: 2, Timestamp: now.Add(20 * time.Second),
+				Source: timeline.SourceInformer, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-a", UID: "uid-a", EventType: timeline.EventTypeDelete,
+			},
+			{
+				ID: "late-fail", Seq: 3, Timestamp: now.Add(25 * time.Second),
+				Source: timeline.SourceK8sEvent, Kind: "NodeClaim", APIVersion: "karpenter.sh/v1",
+				Name: "claim-a", UID: "uid-a", EventType: timeline.EventTypeWarning, Reason: "FailedTermination",
+			},
+		})
+		if len(records) != 1 {
+			t.Fatalf("records = %d, want 1", len(records))
+		}
+		if records[0].Episode.State != capacityapi.ActivityCompleted || records[0].Episode.PrimaryReasonCode != "nodeclaim_deleted" {
+			t.Fatalf("state/reason = %q/%q, want completed/nodeclaim_deleted", records[0].Episode.State, records[0].Episode.PrimaryReasonCode)
+		}
+	})
 }
