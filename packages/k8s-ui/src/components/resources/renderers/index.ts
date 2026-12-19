@@ -194,6 +194,8 @@ export { LocalQueueRenderer, ClusterQueueRenderer } from './KueueQueueRenderers'
 export { AdmissionCheckRenderer, ProvisioningRequestRenderer } from './KueueProvisioningRenderers'
 
 export { RayServiceRenderer } from './RayServiceRenderer'
+export { InferenceServiceRenderer } from './InferenceServiceRenderer'
+export { LLMInferenceServiceRenderer } from './LLMInferenceServiceRenderer'
 
 export { RayClusterRenderer } from './RayClusterRenderer'
 

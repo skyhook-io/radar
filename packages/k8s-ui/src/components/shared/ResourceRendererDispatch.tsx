@@ -147,6 +147,8 @@ import {
   JobSetRenderer,
   KueueWorkloadRenderer,
   RayServiceRenderer,
+  InferenceServiceRenderer,
+  LLMInferenceServiceRenderer,
   RayClusterRenderer,
   RayJobRenderer,
   AdmissionCheckRenderer,
@@ -586,7 +588,7 @@ const KNOWN_KINDS = new Set([
   'pods', 'deployments', 'statefulsets', 'daemonsets', 'replicasets',
   'services', 'endpointslices', 'ingresses', 'configmaps', 'secrets', 'jobs', 'cronjobs', 'cronworkflows',
   'jobsets',
-  'rayclusters', 'rayservices', 'rayjobs', 'workloads', 'localqueues', 'clusterqueues', 'admissionchecks', 'provisioningrequests',
+  'rayclusters', 'rayservices', 'rayjobs', 'inferenceservices', 'llminferenceservices', 'workloads', 'localqueues', 'clusterqueues', 'admissionchecks', 'provisioningrequests',
   'hpas', 'horizontalpodautoscalers', 'nodes', 'volumes', 'persistentvolumeclaims',
   'rollouts', 'analysisruns', 'analysistemplates', 'clusteranalysistemplates', 'experiments', 'certificates', 'workflows', 'persistentvolumes',
   'storageclasses', 'certificaterequests', 'clusterissuers', 'issuers',
@@ -892,7 +894,7 @@ export function ResourceRendererDispatch({
     || kind === 'objectstores' || kind === 'databases' || kind === 'publications'
     || kind === 'subscriptions' || kind === 'imagecatalogs' || kind === 'clusterimagecatalogs' || kind === 'databaseroles' || kind === 'jobsets'
     || kind === 'policies' || kind === 'rollouts' || kind === 'experiments'
-    || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
+    || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'inferenceservices' || kind === 'llminferenceservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
     || kind === 'machines' || kind === 'machinesets' || kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues'
     || kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
     || kind === 'mutatingadmissionpolicies' || kind === 'mutatingadmissionpolicybindings'
@@ -948,6 +950,8 @@ export function ResourceRendererDispatch({
     || (kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1')
     || (kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1')
     || (kind === 'rayservices' && data?.apiVersion === 'ray.io/v1')
+    || (kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1')
+    || (kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion))
     || (kind === 'jobsets' && isJobSetV1Alpha2(data))
     || (kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io'))
     || (kind === 'admissionchecks' && isKueueQueueResource(data))
@@ -1140,6 +1144,8 @@ export function ResourceRendererDispatch({
         {kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1' && <RayJobComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1' && <RayClusterComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayservices' && data?.apiVersion === 'ray.io/v1' && <RayServiceComp data={data} onNavigate={onNavigate} />}
+        {kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1' && <InferenceServiceRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion) && <LLMInferenceServiceRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && <KueueWorkloadComp data={data} onNavigate={onNavigate} relationships={relationships} />}
         {kind === 'admissionchecks' && isKueueQueueResource(data) && <AdmissionCheckRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion) && <ProvisioningRequestRenderer data={data} onNavigate={onNavigate} />}
