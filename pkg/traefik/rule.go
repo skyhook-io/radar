@@ -24,16 +24,44 @@ func RuleExactHosts(match string) []string {
 	return ruleHosts(match, false)
 }
 
+// scanQuoted returns the index of the closing delimiter for a quoted string
+// starting at start ('`' or '"'). Double-quoted strings honor backslash escapes
+// (such as \" and \\); backtick strings are raw.
+func scanQuoted(s string, start int) (int, bool) {
+	q := s[start]
+	if q == '`' {
+		end := strings.IndexByte(s[start+1:], '`')
+		if end < 0 {
+			return -1, false
+		}
+		return start + 1 + end, true
+	}
+	for i := start + 1; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == '"' {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func isIdentChar(b byte) bool {
+	return unicode.IsLetter(rune(b)) || unicode.IsDigit(rune(b)) || b == '_'
+}
+
 // hasNegation reports a '!' outside quoted arguments.
 func hasNegation(match string) bool {
 	for i := 0; i < len(match); i++ {
 		switch c := match[i]; c {
 		case '`', '"':
-			end := strings.IndexByte(match[i+1:], c)
-			if end < 0 {
+			end, ok := scanQuoted(match, i)
+			if !ok {
 				return false
 			}
-			i += end + 1
+			i = end
 		case '!':
 			return true
 		}
@@ -87,14 +115,14 @@ func NormalizeMatch(match string) string {
 func nextHostCall(s string, i int) (name string, args []string, next int, ok bool) {
 	for ; i < len(s); i++ {
 		if c := s[i]; c == '`' || c == '"' {
-			end := strings.IndexByte(s[i+1:], c)
-			if end < 0 {
+			end, closed := scanQuoted(s, i)
+			if !closed {
 				return "", nil, i, false
 			}
-			i += end + 1
+			i = end
 			continue
 		}
-		if i > 0 && (unicode.IsLetter(rune(s[i-1])) || unicode.IsDigit(rune(s[i-1]))) {
+		if i > 0 && isIdentChar(s[i-1]) {
 			continue
 		}
 		for _, n := range []string{"HostRegexp(", "Host("} {
@@ -117,13 +145,12 @@ func readArgs(s string, j int) ([]string, int, bool) {
 		if j >= len(s) || (s[j] != '`' && s[j] != '"') {
 			return nil, j, false
 		}
-		q := s[j]
-		end := strings.IndexByte(s[j+1:], q)
-		if end < 0 {
+		end, closed := scanQuoted(s, j)
+		if !closed {
 			return nil, len(s), false
 		}
-		args = append(args, s[j+1:j+1+end])
-		j += end + 2
+		args = append(args, s[j+1:end])
+		j = end + 1
 		for j < len(s) && unicode.IsSpace(rune(s[j])) {
 			j++
 		}
@@ -140,17 +167,19 @@ func readArgs(s string, j int) ([]string, int, bool) {
 
 func stripSpace(s string) string {
 	var b strings.Builder
-	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		switch {
-		case quote != 0:
-			if c == quote {
-				quote = 0
+		if c == '`' || c == '"' {
+			end, closed := scanQuoted(s, i)
+			if !closed {
+				b.WriteString(s[i:])
+				break
 			}
-		case c == '`' || c == '"':
-			quote = c
-		case unicode.IsSpace(rune(c)):
+			b.WriteString(s[i : end+1])
+			i = end
+			continue
+		}
+		if unicode.IsSpace(rune(c)) {
 			continue
 		}
 		b.WriteByte(c)
@@ -162,20 +191,21 @@ func stripSpace(s string) string {
 func splitTopLevel(s, sep string) []string {
 	var out []string
 	depth, start := 0, 0
-	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
 		case c == '`' || c == '"':
-			quote = c
+			end, closed := scanQuoted(s, i)
+			if !closed {
+				return append(out, s[start:])
+			}
+			i = end
 		case c == '(':
 			depth++
 		case c == ')':
-			depth--
+			if depth > 0 {
+				depth--
+			}
 		case depth == 0 && strings.HasPrefix(s[i:], sep):
 			out = append(out, s[start:i])
 			start = i + len(sep)

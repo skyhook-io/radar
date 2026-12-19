@@ -59,3 +59,40 @@ func TestRuleExactHostsSkipsRegexps(t *testing.T) {
 		t.Errorf("only a regexp: %#v", got)
 	}
 }
+
+func TestRuleHostsAndExactHosts_EscapedQuotesAndIdentBoundary(t *testing.T) {
+	// Escaped quotes inside double-quoted arguments must not prematurely close
+	// the literal and expose text inside it as Host(...) or '!'.
+	matchWithFakeHost := `Host("real.example.com") && HeaderRegexp("X-Test", "foo\"Host(\"fake.example.com\")")`
+	if got, want := RuleHosts(matchWithFakeHost), []string{"real.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("RuleHosts(%q) = %#v, want %#v", matchWithFakeHost, got, want)
+	}
+
+	matchWithEscapedBang := `Host("real.example.com") && HeaderRegexp("X-Test", "foo\"!bar")`
+	if got, want := RuleExactHosts(matchWithEscapedBang), []string{"real.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("RuleExactHosts(%q) = %#v, want %#v", matchWithEscapedBang, got, want)
+	}
+
+	matchWithEscapedBackslash := `Host("real.example.com") && HeaderRegexp("X-Test", "foo\\") && !Path("/admin")`
+	if got := RuleExactHosts(matchWithEscapedBackslash); got != nil {
+		t.Errorf("RuleExactHosts(%q) = %#v, want nil (real negation after escaped backslash)", matchWithEscapedBackslash, got)
+	}
+
+	// Underscore-prefixed matcher names must not match Host(.
+	if got := RuleHosts("Custom_Host(`fake.example.com`)"); got != nil {
+		t.Errorf("RuleHosts(Custom_Host) = %#v, want nil", got)
+	}
+
+	// NormalizeMatch must keep spaces and || intact after escaped quotes.
+	a := NormalizeMatch(`Host("b.example.com") || Header("X-Test", "a\" || b")`)
+	b := NormalizeMatch(`Header("X-Test", "a\" || b") || Host("b.example.com")`)
+	if a != b {
+		t.Errorf("NormalizeMatch mismatch with escaped quotes: %q vs %q", a, b)
+	}
+	if !reflect.DeepEqual(splitTopLevel(`Header("X-Test", "a\" || b")||Host("b.example.com")`, "||"), []string{`Header("X-Test", "a\" || b")`, `Host("b.example.com")`}) {
+		t.Errorf("splitTopLevel split inside double-quoted string with escaped quote")
+	}
+	if got, want := splitTopLevel("Host(`a`))||Host(`b`)", "||"), []string{"Host(`a`))", "Host(`b`)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("splitTopLevel after unmatched ')': got %#v, want %#v", got, want)
+	}
+}
