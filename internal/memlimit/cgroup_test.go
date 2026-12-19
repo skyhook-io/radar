@@ -113,3 +113,25 @@ func TestLimitFromFS(t *testing.T) {
 		})
 	}
 }
+
+func TestLimitFromFS_SiblingPrefixEscapeIgnored(t *testing.T) {
+	base := t.TempDir()
+	mount := filepath.Join(base, "cgroup")
+	writeTree(t, mount, map[string]string{
+		"memory.max": "max",
+	})
+	// Sibling directory sharing mount's string prefix plus a file in the parent
+	// directory that minAlongPath would walk into if it never hits stop.
+	writeTree(t, base, map[string]string{
+		"memory.max":                  "134217728",
+		"cgroup-other/pod/memory.max": "268435456",
+		"cgroup/memory-other/pod/memory.limit_in_bytes": "268435456",
+	})
+
+	if got := limitFromFS(mount, "0::/../cgroup-other/pod", 0); got != 0 {
+		t.Fatalf("v2 sibling-prefix escape returned %d, want 0", got)
+	}
+	if got := limitFromFS(mount, "12:memory:/../memory-other/pod", 0); got != 0 {
+		t.Fatalf("v1 sibling-prefix escape returned %d, want 0", got)
+	}
+}

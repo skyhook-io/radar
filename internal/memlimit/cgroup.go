@@ -69,7 +69,7 @@ func containsController(list, name string) bool {
 // stop, folding each finite value into limit.
 func minAlongPath(start, stop, file string, parse func(string) (int64, bool), limit int64) int64 {
 	start, stop = filepath.Clean(start), filepath.Clean(stop)
-	if !strings.HasPrefix(start, stop) {
+	if !isWithinDir(start, stop) {
 		return limit
 	}
 	for dir := start; ; dir = filepath.Dir(dir) {
@@ -82,6 +82,17 @@ func minAlongPath(start, stop, file string, parse func(string) (int64, bool), li
 			return limit
 		}
 	}
+}
+
+func isWithinDir(path, root string) bool {
+	if path == root {
+		return true
+	}
+	prefix := root
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(path, prefix)
 }
 
 func parseV2Limit(s string) (int64, bool) {
