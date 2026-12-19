@@ -380,6 +380,8 @@ type WorkloadViewBaseProps = {
   onOpenLiveTraffic?: () => void
   /** This resource in other tools, shown as chips that open a new tab. */
   externalLinks?: ExternalResourceLink[]
+  /** The host's Logs tab can reach logs kept outside the cluster, so it stays when no Pods are left. */
+  hasStoredLogs?: boolean
 
   // ── Render props for platform-specific content ───────────────────────────
   /** Render the logs tab content */
@@ -657,6 +659,7 @@ export function WorkloadView({
   onNavigateGitOpsPath,
   onOpenLiveTraffic,
   externalLinks,
+  hasStoredLogs,
 }: WorkloadViewProps) {
   // The live object preserves exact CRD capitalization (RayJob, TFJob); the URL
   // plural remains the API resource name used by fetches and mutations.
@@ -1086,7 +1089,7 @@ export function WorkloadView({
   const showMetricsTab = isMetricsAvailable ? isMetricsAvailable(kind, resource) : false
   const showCostTab = isCostAvailable ? isCostAvailable(kind, resource) : false
   const normalizedKind = kindToPlural(kind).toLowerCase()
-  const logsWithoutPods = actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
+  const logsWithoutPods = hasStoredLogs || actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
   const isCorePod = normalizedKind === 'pods' && resolvedGroup === ''
   const logsTabVisible = Boolean(renderLogsTab) && (isCorePod ? Boolean(resource) : allPods.length > 0 || logsWithoutPods)
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)

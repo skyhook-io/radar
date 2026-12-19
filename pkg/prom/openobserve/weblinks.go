@@ -25,6 +25,13 @@ const (
 	cloudWebHost = "cloud.openobserve.ai"
 )
 
+// linkPeriods is how far back each page opens. Logs reach past what the cluster
+// still holds, which is what someone leaves Radar's own log viewer for.
+var linkPeriods = map[LinkSignal]string{
+	LinkLogs:   "1d",
+	LinkTraces: "1h",
+}
+
 // LinkCluster is how the linked streams are filtered to one cluster: by its
 // kube-system UID, or, for a cluster matched by name, by the name under the one
 // label it was confirmed for.
@@ -77,7 +84,7 @@ func SupportsLinks(kind string) bool {
 }
 
 // WorkloadLink is the address of OpenObserve's page for signal, filtered to one
-// workload of one cluster over the last hour. fields are the stream's fields:
+// workload of one cluster over the last linkPeriods. fields are the stream's fields:
 // OpenObserve answers a filter on a field the stream lacks with an error, and
 // an organization is shared by many clusters, so without the fields to tell
 // this workload and this cluster apart there is no link.
@@ -97,7 +104,7 @@ func WorkloadLink(baseURL, org string, signal LinkSignal, fields []string, clust
 	q := url.Values{
 		"org_identifier": {org},
 		"stream":         {LinkStream},
-		"period":         {"1h"},
+		"period":         {linkPeriods[signal]},
 		"query":          {encodeLinkFilter(filter)},
 	}
 	if signal == LinkLogs {

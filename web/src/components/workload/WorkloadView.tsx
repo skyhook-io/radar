@@ -139,6 +139,7 @@ import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
 import { useOpenObserveLinks } from './useOpenObserveLinks'
+import { StoredLogsBar } from './StoredLogsBar'
 import {
   supportsWorkloadSource,
   toWorkloadSourceState,
@@ -1580,6 +1581,7 @@ export function WorkloadView({
         renderLogsTab={(props) => (
           <LogsTabContent
             {...props}
+            storedLogsHref={openObserveLinks?.logs}
             replicaSetLogs={baseActionsBarProps.replicaSetLogs || (baseActionsBarProps.replicaSetLogTab && props.pods.length === 0)}
             resourceLoading={resourceLoading}
             resourceError={resourceError}
@@ -1590,7 +1592,8 @@ export function WorkloadView({
           />
         )}
         {...detailSlots}
-        externalLinks={openObserveLinks}
+        externalLinks={openObserveLinks?.traces ? [{ label: 'OpenObserve traces', href: openObserveLinks.traces, description: 'Traces from the last hour, in OpenObserve' }] : undefined}
+        hasStoredLogs={!!openObserveLinks?.logs}
         breadcrumb={rest.breadcrumb ?? detailSlots.breadcrumb}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
@@ -1936,25 +1939,18 @@ const SCHEDULED_LOG_KINDS = new Set([
   'JobSet',
 ])
 
-function LogsTabContent({
-  replicaSetLogs,
-  kind,
-  apiKind,
-  group,
-  namespace,
-  name,
-  resource,
-  pods,
-  selectedPod,
-  onSelectPod,
-  initialContainer,
-  onConsumeInitialContainer,
-  selectedRunKey,
-  onSelectRun,
-  viewNamespaces,
-  resourceLoading,
-  resourceError,
-}: {
+function LogsTabContent({ storedLogsHref, ...props }: LogSourceProps & { storedLogsHref?: string }) {
+  // The wrapper stays when there is no link: adding it once the link arrives
+  // would remount the viewer and restart its stream.
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {storedLogsHref && <StoredLogsBar href={storedLogsHref} />}
+      <div className="min-h-0 flex-1 overflow-auto"><LogSource {...props} /></div>
+    </div>
+  )
+}
+
+interface LogSourceProps {
   replicaSetLogs: boolean
   kind: string
   apiKind: string
@@ -1972,7 +1968,27 @@ function LogsTabContent({
   viewNamespaces: string[]
   resourceLoading: boolean
   resourceError: Error | null
-}) {
+}
+
+function LogSource({
+  replicaSetLogs,
+  kind,
+  apiKind,
+  group,
+  namespace,
+  name,
+  resource,
+  pods,
+  selectedPod,
+  onSelectPod,
+  initialContainer,
+  onConsumeInitialContainer,
+  selectedRunKey,
+  onSelectRun,
+  viewNamespaces,
+  resourceLoading,
+  resourceError,
+}: LogSourceProps) {
   if (SCHEDULED_LOG_KINDS.has(kind) && supportsBatchExecution(kind, apiKind, group, resource?.apiVersion)) {
     return (
       <div className="h-full">

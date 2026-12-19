@@ -1,8 +1,6 @@
-import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { ExternalResourceLink } from '@skyhook-io/k8s-ui'
 import { usePrometheusStatus, useRadarFeature } from '../../api/client'
-import { getOpenObserveLinks } from '../../api/openobserveSetup'
+import { getOpenObserveLinks, type OpenObserveWorkloadLinks } from '../../api/openobserveSetup'
 
 const KIND_GROUPS: Record<string, string> = {
   pods: '',
@@ -25,7 +23,7 @@ export function useOpenObserveLinks({ kind, apiVersion, namespace, name }: {
   apiVersion: string | undefined
   namespace: string
   name: string
-}): ExternalResourceLink[] | undefined {
+}): OpenObserveWorkloadLinks | undefined {
   const { support } = useRadarFeature('openobserveLinks')
   const eligible = support === 'supported' && hasOpenObserveLinks(kind, apiVersion)
   const { data: status } = usePrometheusStatus(eligible)
@@ -38,12 +36,6 @@ export function useOpenObserveLinks({ kind, apiVersion, namespace, name }: {
     staleTime: 5 * 60_000,
     retry: false,
   })
-  return useMemo(() => {
-    // Links from before a connection change would open the previous OpenObserve.
-    if (!enabled || isError || !data) return undefined
-    const links: ExternalResourceLink[] = []
-    if (data.logs) links.push({ label: 'OpenObserve logs', href: data.logs, description: 'Logs from the last hour, in OpenObserve' })
-    if (data.traces) links.push({ label: 'OpenObserve traces', href: data.traces, description: 'Traces from the last hour, in OpenObserve' })
-    return links
-  }, [data, enabled, isError])
+  // Links from before a connection change would open the previous OpenObserve.
+  return enabled && !isError ? data : undefined
 }

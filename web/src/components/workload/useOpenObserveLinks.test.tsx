@@ -43,7 +43,7 @@ describe('useOpenObserveLinks', () => {
     const root = createRoot(container)
     function Probe() {
       const links = useOpenObserveLinks({ kind: 'deployments', apiVersion: 'apps/v1', namespace: 'shop', name: 'cart' })
-      return <>{links?.map((l) => `${l.label} ${l.href}`).join()}</>
+      return <>{links && JSON.stringify(links)}</>
     }
     const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 5)) }) }
     await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
@@ -57,9 +57,9 @@ describe('useOpenObserveLinks', () => {
     }
   }
 
-  it('returns only the links OpenObserve has', async () => {
+  it('returns the links OpenObserve has', async () => {
     const view = await mount({ openobserveLinks: true }, local)
-    expect(view.text()).toBe('OpenObserve logs https://oo.example/web/logs?x=1')
+    expect(view.text()).toBe('{"logs":"https://oo.example/web/logs?x=1"}')
     view.unmount()
   })
 
@@ -67,7 +67,7 @@ describe('useOpenObserveLinks', () => {
     const view = await mount({ openobserveLinks: true }, local)
     view.server.base = 'https://other.example'
     await view.settingsSaved()
-    expect(view.text()).toBe('OpenObserve logs https://other.example/web/logs?x=1')
+    expect(view.text()).toBe('{"logs":"https://other.example/web/logs?x=1"}')
     view.server.linksStatus = 503
     await view.settingsSaved()
     expect(view.text()).toBe('')

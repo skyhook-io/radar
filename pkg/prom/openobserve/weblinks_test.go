@@ -110,9 +110,14 @@ func TestWorkloadLinkAddress(t *testing.T) {
 		}
 		u, _ := url.Parse(link)
 		q := u.Query()
-		if q.Get("org_identifier") != "my org" || q.Get("stream") != "default" || q.Get("quick_mode") != "false" || q.Get("period") != "1h" {
+		if q.Get("org_identifier") != "my org" || q.Get("stream") != "default" || q.Get("quick_mode") != "false" || q.Get("period") != "1d" {
 			t.Errorf("%s query = %v", base, q)
 		}
+	}
+	link, ok := WorkloadLink("https://oo.example", "my org", LinkTraces, collectorTraceFields, LinkCluster{UID: linkUID}, LinkWorkload{Kind: "pods", Namespace: "shop", Name: "cart"})
+	u, _ := url.Parse(link)
+	if q := u.Query(); !ok || u.Path != "/web/traces" || q.Get("tab") != "traces" || q.Get("period") != "1h" {
+		t.Errorf("traces = %s", link)
 	}
 }
 
