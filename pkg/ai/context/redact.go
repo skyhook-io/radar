@@ -17,6 +17,14 @@ type secretPattern struct {
 	// foldLiterals: the same for a case-insensitive pattern, compared with
 	// the lower-cased text. Lower case only.
 	foldLiterals []string
+	// keyValue marks keyValueSecretPattern: a value that names where the
+	// credential comes from (an env var name, a file path) stays.
+	keyValue bool
+	// value, when set, must match the whole value or the match is left
+	// as it is.
+	value *regexp.Regexp
+	// allow: a value one of these matches stays.
+	allow []*regexp.Regexp
 }
 
 func newSecretPattern(expr string, literals ...string) secretPattern {
@@ -26,6 +34,18 @@ func newSecretPattern(expr string, literals ...string) secretPattern {
 func newFoldSecretPattern(expr string, foldLiterals ...string) secretPattern {
 	return secretPattern{re: regexp.MustCompile(expr), foldLiterals: foldLiterals}
 }
+
+// tokenStart is where a prefixed token may start: at the text's start; after
+// a character that is not a letter, digit, '_' or '\' (never inside a JSON
+// escape: "\npm_…" is a line break and "pm_…"); or right after a
+// JSON-escaped \n, \r, \t, \u0026, \u003c or \u003e, or a terminal
+// color code, raw or JSON-escaped (\u001b[31m).
+const tokenStart = `(?:^|[^\w\\]|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)`
+
+// tokenStartAfterBackslash is tokenStart and after a '\', for a token whose
+// first letter is not b, f, n, r, t or u: a '\' before it starts no JSON
+// escape, so it is a literal backslash (C:\\cache\\sk-ant-… in JSON).
+const tokenStartAfterBackslash = `(?:^|\W|\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m)`
 
 // highConfidenceSecretPatterns match strongly-typed secret shapes (prefixed
 // tokens, AWS key IDs, bearer headers, keyed password values). They have a low
@@ -40,21 +60,29 @@ var highConfidenceSecretPatterns = []secretPattern{
 	// truncated body continues only on a new line, so prose naming the
 	// header survives. Certificates are public and stay.
 	newSecretPattern(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`, "PRIVATE KEY-----"),
-	newSecretPattern(`\bsk-ant-[A-Za-z0-9_-]{20,}`, "sk-ant-"),                                                                  // Anthropic API keys
-	newSecretPattern(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`, "sk-"),                                                   // OpenAI project/service/admin keys
-	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                                                                              // OpenAI API keys
-	newSecretPattern(`ghp_[A-Za-z0-9]{36}`, "ghp_"),                                                                             // GitHub personal access tokens
-	newSecretPattern(`gho_[A-Za-z0-9]{36}`, "gho_"),                                                                             // GitHub OAuth tokens
-	newSecretPattern(`ghs_[A-Za-z0-9]{36}`, "ghs_"),                                                                             // GitHub App installation tokens
-	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"),                                                             // GitHub fine-grained PATs
-	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"),                                                               // AWS access key IDs
-	newFoldSecretPattern(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`, "bearer"),                                                    // Bearer tokens
-	newSecretPattern(`\bxox[abposr]-[A-Za-z0-9-]{10,}`, "xox"),                                                                  // Slack tokens
-	newSecretPattern(`\bxapp-[A-Za-z0-9-]{10,}`, "xapp-"),                                                                       // Slack app-level tokens
-	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                             // Slack incoming webhooks
-	newSecretPattern(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`, "_live_", "_test_"),                                          // Stripe secret/restricted keys
-	newSecretPattern(`\bwhsec_[A-Za-z0-9+/=]{20,}`, "whsec_"),                                                                   // Stripe webhook secrets
-	newSecretPattern(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`, "eyJ"),                                  // JWTs
+	newSecretPattern(tokenStartAfterBackslash+`(sk-ant-[A-Za-z0-9_-]{20,})`, "sk-ant-"),                // Anthropic API keys
+	newSecretPattern(tokenStartAfterBackslash+`(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,})`, "sk-"), // OpenAI project/service/admin keys
+	newSecretPattern(`sk-[A-Za-z0-9]{20,}`, "sk-"),                                                     // OpenAI API keys
+	newSecretPattern(`ghp_[A-Za-z0-9]{36,}`, "ghp_"),                                                   // GitHub personal access tokens
+	newSecretPattern(`gho_[A-Za-z0-9]{36,}`, "gho_"),                                                   // GitHub OAuth tokens
+	newSecretPattern(`ghs_[A-Za-z0-9]{36,}`, "ghs_"),                                                   // GitHub App installation tokens
+	newSecretPattern(`ghu_[A-Za-z0-9]{36,}`, "ghu_"),                                                   // GitHub user-to-server tokens
+	newSecretPattern(`ghr_[A-Za-z0-9]{36,}`, "ghr_"),                                                   // GitHub refresh tokens
+	newSecretPattern(`github_pat_[A-Za-z0-9_]{22,}`, "github_pat_"),                                    // GitHub fine-grained PATs
+	gitlabTokenPattern, // GitLab personal, deploy, runner and pipeline-trigger tokens, with a routable suffix
+	newSecretPattern(tokenStartAfterBackslash+`(AIza[0-9A-Za-z_-]{35})`, "AIza"),                   // Google API keys
+	newSecretPattern(tokenStartAfterBackslash+`(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})`, "SG."), // SendGrid API keys
+	newSecretPattern(tokenStart+`(npm_[A-Za-z0-9]{36})`, "npm_"),                                   // npm access tokens
+	azureAccountKeyPattern, // Azure connection-string keys
+	newSecretPattern(`(?:AKIA|ASIA)[A-Z0-9]{16}`, "AKIA", "ASIA"), // AWS access key IDs
+	newFoldSecretPattern(`(?i)bearer\s+(?:[A-Za-z0-9\-._~+/]*\[REDACTED\](?:\[REDACTED\]|[A-Za-z0-9\-._~+/=])*|[A-Za-z0-9\-._~+/]{20,}[A-Za-z0-9\-._~+/=]*)`, "bearer"), // Bearer tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xox[abposr]-[A-Za-z0-9-]{10,})`, "xox"),                                                                                 // Slack tokens
+	newSecretPattern(tokenStartAfterBackslash+`(xapp-[A-Za-z0-9-]{10,})`, "xapp-"),                                                                                      // Slack app-level tokens
+	newSecretPattern(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`, "hooks.slack.com/services/"),                                                                     // Slack incoming webhooks
+	newSecretPattern(tokenStartAfterBackslash+`(sk_(?:live|test)_[A-Za-z0-9]{16,})`, "sk_live_", "sk_test_"),                                                            // Stripe secret/restricted keys
+	newSecretPattern(tokenStart+`(rk_(?:live|test)_[A-Za-z0-9]{16,})`, "rk_live_", "rk_test_"),
+	newSecretPattern(tokenStartAfterBackslash+`(whsec_[A-Za-z0-9+/=]{20,})`, "whsec_"),                                          // Stripe webhook secrets
+	newSecretPattern(tokenStartAfterBackslash+`(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, "eyJ"),         // JWTs
 	newFoldSecretPattern(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`, "secret"),            // AWS secret access keys
 	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`, "pass"), // password= values on the same line, any length
 	newFoldSecretPattern(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`, "pass"),                              // password: then a value on a later line
@@ -68,6 +96,79 @@ var highConfidenceSecretPatterns = []secretPattern{
 // set PWD.
 var envSecretAssignmentPattern = newSecretPattern(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`,
 	"PASS", "PWD", "SECRET", "TOKEN", "KEY")
+
+// GitLab tokens, with the routing suffix of routable ones
+// (glpat-….01.0j0abc). Lower case and digits in three or more
+// '-'-separated parts, perhaps with DNS labels after, are a Kubernetes name
+// (glrt-runner-manager-production.default.svc.cluster.local); a random
+// 20-character token is that by about 1 in 170,000, a longer one less.
+var gitlabTokenPattern = func() secretPattern {
+	p := newSecretPattern(tokenStartAfterBackslash+`(gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*)`, "glpat-", "gldt-", "glrt-", "glptt-")
+	p.allow = []*regexp.Regexp{regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+){2,}(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$`)}
+	return p
+}()
+
+// azureAccountKeyPattern matches Azure connection-string keys
+// (AccountKey=…;, SharedAccessKey=…;). The value runs to the next
+// delimiter and must be base64 as a whole, so the front of a file path
+// (AccountKey=/var/run/secrets/azure/storage.key) is not taken for a key.
+var azureAccountKeyPattern = secretPattern{
+	re:           regexp.MustCompile(`(?i)(?:^|[^\w\\]|\w\b|(?-i:\\[nrt]|\\u00(?:26|3[ceCE])|(?:\x1b|\\u001[bB])\[[0-9;:]*m))((?:AccountKey|SharedAccessKey)=)([^\s\v\x{85}\p{Z};&|:*,"'}\[\]()><\\\x60\x1b]{20,})`),
+	foldLiterals: []string{"accountkey=", "sharedaccesskey="},
+	value:        regexp.MustCompile(`^[A-Za-z0-9+/]{20,}={0,2}$`),
+}
+
+// keyValueSecretPattern matches key=value credentials in any case, for a
+// fixed list of credential names: SECRET_KEY=, secret_access_key=,
+// ?api_key=, client_secret=, session_token=, accessToken=, --token=, and
+// sig= or X-Amz-Signature= in a query string. Not any name ending in token
+// or secret: those also name Secret references (tls.secret=app-tls), error
+// codes and pagination cursors (next-page-token=, sa.token=).
+//
+// Only key=value with the value right after '=': key: value and JSON keys
+// are prose-prone and are left to the other rules. The value is at least 8
+// characters (token=none is a setting) and ends at whitespace, a quote or
+// backtick, &, |, :, a comma, a semicolon, a closing bracket, a backslash or
+// a terminal escape, so a JSON string, a query string, the fields of a
+// delimited line, a Markdown code span or a log color around it survives.
+// It cannot start with '$', '{' or '[' (a variable reference, a JSON array
+// or map), except where an earlier rule redacted only the start of the
+// value (api_key=sk-…_rest), whose rest is redacted with it. Go's JSON encoding writes & as \u0026 and a line break as \n,
+// so a name may follow either.
+var keyValueSecretPattern = secretPattern{
+	re: regexp.MustCompile(`(?i)(` +
+		`(?:^|[^\w\\]|\w\b|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:[a-z0-9]+[_.-])*(?:secret[_-]key|secret[_-]?access[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|(?:access|session|auth|api|bearer|refresh|id|csrf|xsrf|security)[_-]?token)=` +
+		`|(?:^|[^a-z0-9_.\-\\]|(?-i:\\u00(?:26|3[ceCE])|\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;:]*m))(?:--?)?token=` +
+		`|(?:[?&]|(?-i:\\u0026))(?:[a-z0-9]+[_.-])*(?:signature|sig)=` +
+		`)((?-i:\[REDACTED\])[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]+|[^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<={$][^\s\v\x{85}\p{Z}&|:"',;}\[\]\\\x60\x1b<]{7,})`),
+	// Every name ends in one of these.
+	foldLiterals: []string{"key=", "secret=", "token=", "sig=", "signature="},
+	keyValue:     true,
+}
+
+// sourceNamePattern matches a value that names where a credential comes
+// from instead of holding it: an env var name (STRIPE_API_KEY_VAR; the
+// underscore tells it from an upper-case hex key) or a file path
+// (--from-file=private_key=/etc/tls/tls.key, ~/.ssh/id_rsa, /etc/tls/,
+// ~deploy/.ssh/id_rsa, /etc/letsencrypt/live/$DOMAIN/privkey.pem).
+// isSourceName tells a path from a key with slashes in it: a path is in
+// lower case, rooted and holding a '.', '_' or '-', or ends in a file
+// extension (certs/Client.key); base64 mixes cases and holds no '.', '_'
+// or '-'.
+var sourceNamePattern = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_+[A-Z0-9]+)+|(?:(?:\.{0,2}|~[a-z0-9_.-]*)/+)?(?:[\p{L}\p{M}\p{N}._+@$-]+/+)+[\p{L}\p{M}\p{N}._+@$-]*|(?:\.{0,2}|~[a-z0-9_.-]*)?/+[\p{L}\p{M}\p{N}._+@$-]+/*)$`)
+
+func isSourceName(v string) bool {
+	if !sourceNamePattern.MatchString(v) {
+		return false
+	}
+	// An env var name, or a path: one in lower case (base64 mixes in upper
+	// case), or a rooted one holding a character base64 never does.
+	return !strings.Contains(v, "/") || strings.ToLower(v) == v ||
+		strings.ContainsAny(v[:1], "./~") && strings.ContainsAny(v, "._-") ||
+		fileExtensionPattern.MatchString(v)
+}
+
+var fileExtensionPattern = regexp.MustCompile(`/[^/]*[^/.]\.[a-z0-9]{1,5}$`)
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
 
@@ -172,10 +273,10 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 	result := text
 	if present(credentialURLPattern) {
 		re := credentialURLPattern.re
-		result = re.ReplaceAllStringFunc(result, func(match string) string {
-			parts := re.FindStringSubmatch(match)
-			if len(parts) != 4 {
-				return match
+		result = replaceAllSubmatchFunc(re, result, func(match string, loc []int, _ string) string {
+			parts := make([]string, 4)
+			for i := range parts {
+				parts[i] = match[loc[2*i]:loc[2*i+1]]
 			}
 			scheme := strings.ToLower(parts[1])
 			if (scheme == "docker" || scheme == "docker-pullable" || scheme == "oci") && sha256DigestPattern.MatchString(parts[3]) {
@@ -192,22 +293,124 @@ func applyPatternsChecked(text string, patterns []secretPattern, skipAbsent bool
 			continue
 		}
 		pattern := p.re
-		result = pattern.ReplaceAllStringFunc(result, func(match string) string {
+		result = replaceAllSubmatchFunc(pattern, result, func(match string, loc []int, after string) string {
 			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
 				return match[:loc[1]] + "[REDACTED]"
 			}
 			if n := pattern.NumSubexp(); n > 0 {
-				loc := pattern.FindStringSubmatchIndex(match)
 				// Booleans are settings (allowEmptyPassword=false), not values.
-				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+				v := match[loc[2*n]:loc[2*n+1]]
+				end := loc[2*n+1]
+				if p.value != nil {
+					// A sentence may end right after the value.
+					v = strings.TrimRight(v, ".?!")
+					end = loc[2*n] + len(v)
+					// A mount path (AccountKey=/var/run/secrets/azure/key)
+					// is base64's alphabet too.
+					if !p.value.MatchString(v) || isSourceName(v) {
+						return match
+					}
+				}
+				if p.keyValue {
+					// The value ends where a secret another rule already
+					// redacted starts (token=abcd1234/[REDACTED]).
+					if strings.HasPrefix(after, "[REDACTED") {
+						v = strings.TrimRight(v, "/")
+					}
+					// Before '&', the next query or form parameter, a value
+					// ends no sentence or bracket: its marks are its own.
+					if !strings.HasPrefix(after, "&") && !strings.HasPrefix(after, `\u0026`) {
+						v = trimClosingPunctuation(v)
+					}
+					// Punctuation alone (api_key=????????) is no value.
+					if v == "" {
+						return match
+					}
+					end = loc[2*n] + len(v)
+				}
+				for _, a := range p.allow {
+					if a.MatchString(v) {
+						return match
+					}
+				}
+				if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") ||
+					p.keyValue && (isSourceName(v) || isTemplate(v) || statusWords[strings.ToLower(v)]) {
 					return match
 				}
-				return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n+1]:]
+				return match[:loc[2*n]] + "[REDACTED]" + match[end:]
 			}
 			return "[REDACTED]"
 		})
 	}
 	return result
+}
+
+// isTemplate reports whether a value holds a substitution still to be
+// made, which a credential never does: /etc/live/${DOMAIN}/privkey.pem.
+func isTemplate(v string) bool {
+	return strings.Contains(v, "${") || strings.Contains(v, "$(") || strings.Contains(v, "{{")
+}
+
+// statusWords are what a key=value credential setting says about the
+// credential rather than holds: auth failed (token=expired).
+var statusWords = map[string]bool{
+	"expired": true, "invalid": true, "missing": true, "empty": true, "none": true,
+	"null": true, "nil": true, "unset": true, "revoked": true, "disabled": true,
+	"enabled": true, "required": true, "redacted": true, "unknown": true,
+	"undefined": true, "denied": true, "rejected": true, "malformed": true,
+}
+
+// trimClosingPunctuation drops the marks that may end a sentence, a
+// bracket or Markdown emphasis after a key=value value, so they stay
+// outside the redaction: "(token=…).", "[logs](https://h/?sig=…)",
+// "<https://h/?api_key=…>", "**token=…**". A ')' stays when it closes a
+// '(' in the value. A value's own last character among them stays visible too.
+func trimClosingPunctuation(v string) string {
+	// A ')' closes one the value opened while there are as many '('.
+	excess := strings.Count(v, ")") - strings.Count(v, "(")
+	for v != "" {
+		switch c := v[len(v)-1]; {
+		case c == ')' && excess <= 0:
+			return v
+		case c == ')':
+			excess--
+			v = v[:len(v)-1]
+		case strings.IndexByte(".?!*>", c) >= 0:
+			v = v[:len(v)-1]
+		default:
+			return v
+		}
+	}
+	return v
+}
+
+// replaceAllSubmatchFunc is regexp's ReplaceAllStringFunc, passing fn each
+// match's submatch offsets (relative to the match). Matching the match
+// again on its own can fail: a \b before it saw the character it now
+// lacks.
+func replaceAllSubmatchFunc(re *regexp.Regexp, s string, fn func(match string, loc []int, after string) string) string {
+	// Most text matches nothing, and finding no match is cheaper without
+	// submatches to track.
+	if !re.MatchString(s) {
+		return s
+	}
+	locs := re.FindAllStringSubmatchIndex(s, -1)
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, l := range locs {
+		start := l[0]
+		for i := range l {
+			if l[i] >= 0 {
+				l[i] -= start
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(fn(s[start:start+l[1]], l, s[start+l[1]:]))
+		last = start + l[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 func isASCII(s string) bool {
@@ -260,7 +463,7 @@ func RedactProse(text string) string {
 	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
 }
 
-var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern)
+var freeTextSecretPatterns = append(append([]secretPattern{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern, keyValueSecretPattern)
 
 func isBase64Char(c byte) bool {
 	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '='
