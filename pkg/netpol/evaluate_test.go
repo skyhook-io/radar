@@ -379,3 +379,79 @@ func TestEvaluate(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedPorts_SidecarAndMultiContainer(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	fromRadarNs := networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "radar"}},
+	}
+
+	t.Run("sidecar init container named port is matched", func(t *testing.T) {
+		p := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "svc-0", Labels: promLabels},
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{
+					{
+						Name:  "init-setup",
+						Ports: []corev1.ContainerPort{{Name: "setup", ContainerPort: 8080}},
+					},
+					{
+						Name:          "envoy-sidecar",
+						RestartPolicy: &always,
+						Ports:         []corev1.ContainerPort{{Name: "grpc", ContainerPort: 50051}},
+					},
+				},
+				Containers: []corev1.Container{
+					{Name: "app", Ports: []corev1.ContainerPort{{Name: "web", ContainerPort: 9090}}},
+				},
+			},
+			Status: corev1.PodStatus{PodIP: "10.0.2.9"},
+		}
+		if port, ok := ContainerPortByName(p, "grpc", corev1.ProtocolTCP); !ok || port != 50051 {
+			t.Fatalf("ContainerPortByName(grpc) = (%d, %v), want (50051, true)", port, ok)
+		}
+		if _, ok := ContainerPortByName(p, "setup", corev1.ProtocolTCP); ok {
+			t.Fatal("ContainerPortByName(setup) = true for non-sidecar init container, want false")
+		}
+
+		backend := Backend{
+			Peer:     Peer{Pod: p, Namespace: namespace("monitoring", nil)},
+			Port:     50051,
+			Protocol: corev1.ProtocolTCP,
+		}
+		pol := policy("monitoring", "allow-grpc", promLabels, ingressT,
+			[]networkingv1.NetworkPolicyIngressRule{{
+				Ports: []networkingv1.NetworkPolicyPort{namedPort("grpc")},
+				From:  []networkingv1.NetworkPolicyPeer{fromRadarNs},
+			}}, nil)
+		if got := Evaluate(radar(), []Backend{backend}, []*networkingv1.NetworkPolicy{pol}); got.Kind != Allowed {
+			t.Fatalf("Evaluate() = %+v, want Allowed", got)
+		}
+	})
+
+	t.Run("shared port name across multiple containers matches every port number", func(t *testing.T) {
+		p := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "multi-0", Labels: promLabels},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{Name: "app", Ports: []corev1.ContainerPort{{Name: "metrics", ContainerPort: 9090}}},
+					{Name: "exporter", Ports: []corev1.ContainerPort{{Name: "metrics", ContainerPort: 9091}}},
+				},
+			},
+			Status: corev1.PodStatus{PodIP: "10.0.2.10"},
+		}
+		backend := Backend{
+			Peer:     Peer{Pod: p, Namespace: namespace("monitoring", nil)},
+			Port:     9091,
+			Protocol: corev1.ProtocolTCP,
+		}
+		pol := policy("monitoring", "allow-metrics", promLabels, ingressT,
+			[]networkingv1.NetworkPolicyIngressRule{{
+				Ports: []networkingv1.NetworkPolicyPort{namedPort("metrics")},
+				From:  []networkingv1.NetworkPolicyPeer{fromRadarNs},
+			}}, nil)
+		if got := Evaluate(radar(), []Backend{backend}, []*networkingv1.NetworkPolicy{pol}); got.Kind != Allowed {
+			t.Fatalf("Evaluate() = %+v, want Allowed for second container's metrics port 9091", got)
+		}
+	})
+}

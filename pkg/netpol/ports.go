@@ -78,11 +78,7 @@ func RuleMatchesPort(rulePorts []networkingv1.NetworkPolicyPort, podPort int32, 
 		}
 		// Named port - resolve against the pod's declared container ports. An
 		// undeclared name is a no-match per k8s (the rule doesn't apply here).
-		n, ok := ContainerPortByName(pod, rp.Port.StrVal, proto)
-		if !ok {
-			continue
-		}
-		if n == podPort {
+		if podHasNamedPort(pod, rp.Port.StrVal, proto, podPort) {
 			return true
 		}
 	}
@@ -93,6 +89,7 @@ func ContainerPortByName(pod *corev1.Pod, name string, proto corev1.Protocol) (i
 	if pod == nil {
 		return 0, false
 	}
+	proto = ProtocolOrTCP(string(proto))
 	for _, c := range pod.Spec.Containers {
 		for _, cp := range c.Ports {
 			if cp.Name == name && ProtocolOrTCP(string(cp.Protocol)) == proto {
@@ -100,7 +97,45 @@ func ContainerPortByName(pod *corev1.Pod, name string, proto corev1.Protocol) (i
 			}
 		}
 	}
+	for _, c := range pod.Spec.InitContainers {
+		if !isSidecarInitContainer(&c) {
+			continue
+		}
+		for _, cp := range c.Ports {
+			if cp.Name == name && ProtocolOrTCP(string(cp.Protocol)) == proto {
+				return cp.ContainerPort, true
+			}
+		}
+	}
 	return 0, false
+}
+
+func podHasNamedPort(pod *corev1.Pod, name string, proto corev1.Protocol, podPort int32) bool {
+	if pod == nil {
+		return false
+	}
+	for _, c := range pod.Spec.Containers {
+		for _, cp := range c.Ports {
+			if cp.Name == name && ProtocolOrTCP(string(cp.Protocol)) == proto && cp.ContainerPort == podPort {
+				return true
+			}
+		}
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if !isSidecarInitContainer(&c) {
+			continue
+		}
+		for _, cp := range c.Ports {
+			if cp.Name == name && ProtocolOrTCP(string(cp.Protocol)) == proto && cp.ContainerPort == podPort {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSidecarInitContainer(c *corev1.Container) bool {
+	return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
 }
 
 // ProtocolOrTCP normalizes a protocol string, defaulting to TCP as Kubernetes
