@@ -494,7 +494,7 @@ function PodLogsViewer({
         onError: (code: string | null, data: Record<string, unknown> | null) => {
           clearLiveEmptyTimer()
           if (data?.podReplaced === true) {
-            serverHasPrevContainersRef.current.delete(selectedContainer)
+            serverHasPrevContainersRef.current.clear()
             setServerHasPrevRun(false)
             loadSeqRef.current++
             return
@@ -525,24 +525,24 @@ function PodLogsViewer({
         },
         onEnd: (data: unknown) => {
           clearLiveEmptyTimer()
-          if (streamReceivedLinesRef.current) return
           const reason = typeof data === 'object' && data !== null && 'reason' in data && typeof data.reason === 'string' ? data.reason : ''
           const podReplaced = typeof data === 'object' && data !== null && 'podReplaced' in data && data.podReplaced === true
           if (podReplaced) {
-            serverHasPrevContainersRef.current.delete(selectedContainer)
+            serverHasPrevContainersRef.current.clear()
             setServerHasPrevRun(false)
             loadSeqRef.current++
             return
           }
+          const serverHasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
+          if (serverHasPrev) {
+            serverHasPrevContainersRef.current.add(selectedContainer)
+          }
+          if (streamReceivedLinesRef.current) return
           if (reason === 'connection_closed') {
             loadSeqRef.current++
             return
           }
           const ctx = fallbackCtxRef.current
-          const serverHasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
-          if (serverHasPrev) {
-            serverHasPrevContainersRef.current.add(selectedContainer)
-          }
           if (userDismissedRef.current.has(selectedContainer) || probeAttemptedKeyRef.current.has(ctx.selectionKey)) {
             return
           }

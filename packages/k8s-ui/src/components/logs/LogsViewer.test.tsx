@@ -937,3 +937,45 @@ it('handles podReplaced and late restartedContainers on live logs_unavailable er
   expect(previousCheckbox().checked).toBe(true)
   expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
 })
+
+it('processes podReplaced and hasPreviousRun on EOF even after the stream emitted lines (Dock)', async () => {
+  // Case 1: stream emits a line, then podReplaced on EOF clears the earlier connected hint so Refresh does NOT probe previous.
+  const fetchLogs1 = vi.fn(async () => ({ app: '' }))
+  await renderRestartedViewer(fetchLogs1, { autoStream: true, restartedContainers: [] })
+  await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'old pod line', container: 'app' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', podReplaced: true }))
+
+  await act(async () => refreshButton().click())
+  expect(fetchLogs1).toHaveBeenCalledTimes(1)
+  expect(fetchLogs1).toHaveBeenCalledWith(expect.objectContaining({ previous: false }))
+  expect(previousCheckbox().checked).toBe(false)
+
+  // Case 2: stream emits a line, then EOF first reports hasPreviousRun: true so a subsequent empty Refresh probes previous.
+  const fetchLogs2 = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z crashed after output' : '' }))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="eof-hint-0"
+          containers={['app']}
+          restartedContainers={[]}
+          fetchLogs={fetchLogs2}
+          createStream={() => new EventSource('/pods/default/eof-hint-0/logs/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'short line', container: 'app' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+
+  await act(async () => refreshButton().click())
+  expect(fetchLogs2).toHaveBeenCalledTimes(2)
+  expect(fetchLogs2).toHaveBeenLastCalledWith(expect.objectContaining({ previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+})

@@ -330,4 +330,21 @@ func TestPodLogsStream_EndEventIncludesHasPreviousRunWhenRestarted(t *testing.T)
 			t.Fatalf("expected podReplaced:true on end event when pod UID changed, got: %s", got)
 		}
 	})
+
+	t.Run("logs_unavailable error carries hasPreviousRun and podReplaced", func(t *testing.T) {
+		restarted := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: "unavail-restarted", UID: "uid-unavail-1"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", RestartCount: 2}}},
+		}
+		seedCNPGPods(t, restarted)
+		client := logAPIServer(t, http.StatusOK, "", "unable to retrieve container logs for containerd://abc")
+		prev := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prev) })
+
+		got := readSSEFor(t, "/api/pods/rad909/unavail-restarted/logs/stream?container=app", 5*time.Second)
+		if !strings.Contains(got, `"error_code":"logs_unavailable"`) || !strings.Contains(got, `"hasPreviousRun":true`) {
+			t.Fatalf("expected logs_unavailable error with hasPreviousRun:true, got: %s", got)
+		}
+	})
 }
