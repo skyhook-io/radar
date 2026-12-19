@@ -154,6 +154,9 @@ func nextFix(compare compareFunc, v string, fixes []string) (string, bool) {
 // shortest version prefix (major, then major.minor) that tells the listed
 // fixes apart.
 func fixedBy(compare compareFunc, v string, fixes []string) (fixed, ok bool) {
+	if len(fixes) == 0 {
+		return false, false
+	}
 	var floor string
 	top := true
 	for _, f := range fixes {
@@ -179,6 +182,9 @@ func fixedBy(compare compareFunc, v string, fixes []string) (fixed, ok bool) {
 	if floor == "" {
 		return false, true
 	}
+	if versionEpoch(floor) != versionEpoch(v) {
+		return false, true
+	}
 	n := branchDepth(fixes)
 	return slices.Equal(versionPrefix(floor, n), versionPrefix(v, n)), true
 }
@@ -188,7 +194,7 @@ func branchDepth(fixes []string) int {
 		seen := map[string]bool{}
 		distinct := true
 		for _, f := range fixes {
-			k := strings.Join(versionPrefix(f, n), ".")
+			k := versionEpoch(f) + ":" + strings.Join(versionPrefix(f, n), ".")
 			if seen[k] {
 				distinct = false
 				break
@@ -200,6 +206,21 @@ func branchDepth(fixes []string) int {
 		}
 	}
 	return 3
+}
+
+// versionEpoch returns the normalized Debian/RPM epoch prefix of v ("0" when
+// omitted or zero), so versions on different epochs are never treated as the
+// same branch.
+func versionEpoch(v string) string {
+	ep, _, ok := strings.Cut(v, ":")
+	if !ok {
+		return "0"
+	}
+	ep = strings.TrimLeft(ep, "0")
+	if ep == "" {
+		return "0"
+	}
+	return ep
 }
 
 // versionPrefix is the first n numeric components of a version, past a
