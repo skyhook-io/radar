@@ -549,3 +549,37 @@ func TestServiceProxy_RadarRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestDenyInternalControl(t *testing.T) {
+	allowed := []string{
+		"10.0.0.5:80",
+		"93.184.216.34:443",
+		"[2606:2800:220:1:248:1893:25c8:1946]:443",
+	}
+	for _, addr := range allowed {
+		if err := denyInternalControl("tcp", addr, nil); err != nil {
+			t.Errorf("denyInternalControl(%q) = %v, want nil", addr, err)
+		}
+	}
+
+	denied := []string{
+		"127.0.0.1:80",
+		"[::1]:80",
+		"[::1%lo0]:80",
+		"[fe80::1%eth0]:80",
+		"169.254.169.254:80",
+		"[::ffff:169.254.169.254]:80",
+		"100.100.100.100:80",
+		"[::ffff:100.100.100.100]:80",
+		"[fd00:ec2::254]:80",
+		"[fd00:ec2::254%eth0]:80",
+		"0.0.0.0:80",
+		"[::]:80",
+		"not-an-ip:80",
+	}
+	for _, addr := range denied {
+		if err := denyInternalControl("tcp", addr, nil); err == nil {
+			t.Errorf("denyInternalControl(%q) = nil, want SSRF denial error", addr)
+		}
+	}
+}
