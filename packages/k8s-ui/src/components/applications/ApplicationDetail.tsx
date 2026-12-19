@@ -1008,7 +1008,7 @@ export function ApplicationDetail({
                       {a.resourceKey}: {formatAppAcceleratorLabel(a)}
                     </div>
                   ))}
-                  {appAccelerators.some((a) => a.lowerBound && (a.requested ?? 0) > 0) && (
+                  {appAccelerators.some((a) => a.lowerBound) && (
                     <div className="text-[11px] opacity-80">
                       ≥ indicates lower bound: some workloads&apos; Pods could not be read.
                     </div>

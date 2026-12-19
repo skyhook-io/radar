@@ -1927,6 +1927,10 @@ export function formatAppAcceleratorLabel(entry: {
     const unit = shortAcceleratorResourceLabel(resourceKey, requested !== 1);
     return `${prefix}${requested.toLocaleString()} ${unit} requested`;
   }
+  if (requested === 0 && lowerBound) {
+    const unit = shortAcceleratorResourceLabel(resourceKey, true);
+    return `≥0 ${unit} requested`;
+  }
   if (requested === 0 && !lowerBound) {
     const unit = shortAcceleratorResourceLabel(resourceKey, perPodVal !== 1);
     if (perPodVal !== undefined) {

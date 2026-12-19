@@ -66,6 +66,13 @@ describe("summarizeAppAccelerators", () => {
     ]);
     expect(out[0]).toMatchObject({ resourceKey: "nvidia.com/gpu", requested: 2, lowerBound: true });
     expect(formatAppAcceleratorLabel(out[0])).toBe("≥2 nvidia.com/gpu requested");
+
+    const zeroLower = summarizeAppAccelerators([
+      wl({ name: "scaled-zero", accelerators: [{ resourceKey: "nvidia.com/gpu", requested: 0, templatePerPod: 2 }] }),
+      wl({ name: "unobserved", accelerators: [{ resourceKey: "nvidia.com/gpu", templatePerPod: 4 }] }),
+    ]);
+    expect(zeroLower[0]).toMatchObject({ resourceKey: "nvidia.com/gpu", requested: 0, lowerBound: true });
+    expect(formatAppAcceleratorLabel(zeroLower[0])).toBe("≥0 nvidia.com/gpu requested");
   });
 
   it("distinguishes verified zero requested from unobserved pods and labels template source", () => {
