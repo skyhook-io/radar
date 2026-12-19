@@ -31,6 +31,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/redact"
 )
 
 // Type aliases — canonical definitions live in pkg/k8score.
@@ -239,10 +240,29 @@ func buildDiff(changes []FieldChange, summaryParts []string) *DiffInfo {
 		}
 	}
 
+	// The timeline keeps these, and a status message can quote a secret.
+	for i := range changes {
+		changes[i].OldValue = redactChange(changes[i].OldValue)
+		changes[i].NewValue = redactChange(changes[i].NewValue)
+	}
 	return &DiffInfo{
 		Fields:  changes,
-		Summary: summary.String(),
+		Summary: aicontext.RedactKnownSecrets(summary.String()),
 	}
+}
+
+// redactChange hides the secrets in one side of a change. Not every type that a
+// differ puts there is one of a JSON document.
+func redactChange(value any) any {
+	switch value.(type) {
+	case string, []string, map[string]string, map[string]any, []any:
+		clean, err := redact.Object(value)
+		if err != nil {
+			return aicontext.HiddenValue
+		}
+		return clean
+	}
+	return value
 }
 
 func unstructuredPair(oldObj, newObj any) (*unstructured.Unstructured, *unstructured.Unstructured, bool) {
@@ -1350,7 +1370,14 @@ func structuredConfigValueDiff(key, oldVal, newVal string) ([]FieldChange, bool)
 		nodeCap:      configMapStructuredNodeCap,
 		redactValues: isPropertiesConfigKey(key),
 	}
-	state.diff(fmt.Sprintf("data.%s", key), oldParsed, newParsed, 0)
+	// What a value is called tells whether it is a secret, as in {"name":
+	// "DB_PASSWORD", "value": …}, so hide those before the values are taken apart.
+	oldClean, errOld := redact.Object(oldParsed)
+	newClean, errNew := redact.Object(newParsed)
+	if errOld != nil || errNew != nil {
+		return nil, false
+	}
+	state.diff(fmt.Sprintf("data.%s", key), oldParsed, newParsed, oldClean, newClean, 0)
 	if state.capped {
 		return nil, false
 	}
@@ -1530,7 +1557,8 @@ type structuredDiffState struct {
 	capped       bool
 }
 
-func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
+// diff compares the values, and adds the clean ones of what differs.
+func (s *structuredDiffState) diff(path string, oldVal, newVal, oldClean, newClean any, depth int) {
 	if s.capped {
 		return
 	}
@@ -1555,8 +1583,10 @@ func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
 			sorted = append(sorted, k)
 		}
 		sort.Strings(sorted)
+		oldCleanMap, _ := oldClean.(map[string]any)
+		newCleanMap, _ := newClean.(map[string]any)
 		for _, k := range sorted {
-			s.diff(path+"."+k, oldMap[k], newMap[k], depth+1)
+			s.diff(path+"."+k, oldMap[k], newMap[k], oldCleanMap[k], newCleanMap[k], depth+1)
 		}
 		return
 	}
@@ -1565,17 +1595,19 @@ func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
 	newSlice, newIsSlice := newVal.([]any)
 	if oldIsSlice && newIsSlice {
 		if len(oldSlice) != len(newSlice) {
-			s.add(path, oldVal, newVal, depth)
+			s.add(path, oldClean, newClean, depth)
 			return
 		}
+		oldCleanSlice, _ := oldClean.([]any)
+		newCleanSlice, _ := newClean.([]any)
 		for i := range oldSlice {
-			s.diff(fmt.Sprintf("%s[%d]", path, i), oldSlice[i], newSlice[i], depth+1)
+			s.diff(fmt.Sprintf("%s[%d]", path, i), oldSlice[i], newSlice[i], oldCleanSlice[i], newCleanSlice[i], depth+1)
 		}
 		return
 	}
 
 	if !reflect.DeepEqual(oldVal, newVal) {
-		s.add(path, oldVal, newVal, depth)
+		s.add(path, oldClean, newClean, depth)
 	}
 }
 
@@ -2934,6 +2966,7 @@ func truncateRevision(rev string) string {
 
 // truncateMessage truncates a message to a reasonable display length
 func truncateMessage(msg string) string {
+	msg = aicontext.RedactKnownSecrets(msg) // before a cut that could leave half a key
 	if len(msg) > 50 {
 		return msg[:47] + "..."
 	}

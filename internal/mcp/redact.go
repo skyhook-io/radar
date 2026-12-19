@@ -1,0 +1,74 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+)
+
+// searchTerms are the words of a search that matched, which the caller sent.
+var searchTerms = []string{"hits.matched.token", "hits.snippets.token"}
+
+// redactResults hides the secrets in everything a tool or a resource returns,
+// so that a tool cannot forget to. A model and its provider see what comes out
+// here, and an agent may repeat it anywhere.
+//
+// It runs before every other middleware sees the result: the evidence that an
+// investigation cites is then the same text that the model read.
+func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+		result, err := next(ctx, method, req)
+		if err != nil {
+			if text := aicontext.RedactKnownSecrets(err.Error()); text != err.Error() {
+				err = errors.New(text)
+			}
+			return result, err
+		}
+		var keep []string
+		if call, ok := req.(*mcpsdk.CallToolRequest); ok && call.Params != nil && call.Params.Name == "search" {
+			keep = searchTerms
+		}
+		switch r := result.(type) {
+		case *mcpsdk.CallToolResult:
+			if r == nil {
+				break
+			}
+			for _, content := range r.Content {
+				if text, ok := content.(*mcpsdk.TextContent); ok {
+					text.Text = string(aicontext.RedactJSON([]byte(text.Text), keep...))
+				}
+			}
+			if r.StructuredContent != nil {
+				raw, err := json.Marshal(r.StructuredContent)
+				if err != nil {
+					return nil, err
+				}
+				r.StructuredContent = json.RawMessage(aicontext.RedactJSON(raw, keep...))
+			}
+		case *mcpsdk.ReadResourceResult:
+			if r == nil {
+				break
+			}
+			for _, content := range r.Contents {
+				content.Text = string(aicontext.RedactJSON([]byte(content.Text)))
+			}
+		}
+		return result, nil
+	}
+}
+
+// refuseHiddenValues keeps an agent from writing back an object that it read
+// here: the mark of a hidden value would replace the value itself.
+func refuseHiddenValues(param, written string) error {
+	if !strings.Contains(written, aicontext.HiddenValue) {
+		return nil
+	}
+	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you; writing it would destroy that value. "+
+		"Patch only the fields you change, with patch_resource", param, aicontext.HiddenValue)
+}

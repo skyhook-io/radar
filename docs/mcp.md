@@ -50,7 +50,7 @@ Radar's MCP server solves these:
 - **Token-optimized** — resources are minified, stripping noise (managed fields, internal annotations, redundant status) while preserving what matters
 - **Enriched data** — topology graphs, health assessments, deduplicated events, filtered logs (prioritizing errors/warnings)
 - **Safe operations** — write tools such as restart, scale, apply, and rollback are identified for client confirmation and enforced through Kubernetes RBAC. Diagnosis is read-only by default; optional in-cluster route probing uses short-lived, self-deleting probe pods
-- **Secret-safe reads** — resource and log tools redact Secret data and sensitive values. The optional `exec_pod` tool returns raw command output, which can contain credentials
+- **Secret-safe** — the passwords, keys and tokens Radar recognizes are hidden in everything its tools return: objects, logs, Events, error messages and command output
 - **RBAC-aware** — respects your cluster's RBAC permissions
 - **Vendor-neutral** — works with any MCP-compatible AI tool
 
@@ -235,8 +235,9 @@ handshake can also outlive the call. Inspect effects before retrying an unknown
 outcome; use command-native deadlines for long-running checks.
 
 **Security:** Never put literal secrets in argv: Kubernetes audit can record
-the full request URI, including arguments, even at Metadata level. Output is
-unredacted, potentially sensitive and untrusted. Commands can change external
+the full request URI, including arguments, even at Metadata level. Secrets that
+Radar recognizes in the output are hidden; treat the rest as potentially
+sensitive and untrusted. Commands can change external
 state and use mounted credentials. Prefer read-only checks. Opt-in applies to
 all clients; Kubernetes controls caller permissions and the MCP host controls
 per-call approval. With auth off, reachable clients share Radar's authority.
@@ -1926,8 +1927,9 @@ check is a retryable error, not an empty result.
 - **Audit subject access** — audit findings and counts, including resource summaries, require namespace visibility plus an explicit Secret list grant for Secret subjects or the exact resource list grant for cluster-scoped subjects, including PersistentVolumes. Namespace-local Secret grants are honored even when cluster-wide Secret listing is denied. The HTTP `raw=true` option bypasses local audit settings, never authorization. Unused ConfigMap/Secret and no-consumer PVC findings additionally require adequate reference evidence. `missingInputs` lists only inputs whose absence left a subject unevaluated, such as `configmap-references`, `secret-references` or `pvc-consumers`; a gap that still lets a finding fire is stated in the finding. See [audit evidence under partial access](configuration.md#audit-evidence-under-partial-access) and [storage review checks](configuration.md#storage-review-checks).
 - **Prometheus access has two tiers** — PromQL cannot be namespace-scoped server-side (arbitrary queries can aggregate across namespaces), so with auth enabled the unbounded surfaces — `query_prometheus`, `discover_metrics`, `get_prometheus_rules`, and the REST `/prometheus/query` and `/prometheus/cluster` routes — require a SubjectAccessReview for `list pods` across all namespaces, and the denial says so. The curated REST charts (per-resource, per-namespace, HPA) require only reading the resource they chart. Local no-auth mode is unchanged: every caller shares the kubeconfig identity's view
 - **Secret redaction** — Secret `.data` and `.stringData` are never exposed; only key names are shown, plus bounded public X.509 certificate metadata parsed from `tls.crt` (subject, issuer, DNS/IP/URI/email SANs, validity dates, key type, serial) when inspecting a single `kubernetes.io/tls` Secret via `get_resource` (subject to Secret RBAC and detail-ceiling checks) — never `tls.key` or raw Secret data. `certificateInfo` describes the stored `tls.crt` bundle only and does not establish chain trust, key matching, or what an endpoint serves live
-- **Value redaction** — environment variable values and Helm values returned through MCP are scrubbed for known secret patterns; Helm values also use key-aware redaction for names like `password`, `token`, `privateKey`, and `secretKey`
-- **Log redaction** — pod log output and Helm hook log evidence are scrubbed for secret patterns before being returned
+- **Redaction of every result** — whatever a tool or resource returns passes through [redact](https://github.com/skyhook-io/redact) last, so no tool can skip it: ConfigMap data, environment variables, arguments, annotations, Helm values, logs, Event and status messages, errors, and the output of `exec_pod` and `curl_service`. It hides values with a telling name (`password`, `DB_PASS`, `--token`), passwords in URLs, private keys, and the token formats of several hundred services. Names of Secrets, image digests, UIDs and commit hashes stay. A secret with nothing to tell it by, such as a random string in a plain sentence, is not recognized
+- **Hidden values are never written back** — `apply_resource`, `patch_resource` and `manage_helm` refuse input with `[REDACTED]` in it, which would replace the real value
+- **Logs are redacted before they are filtered**, so `grep` can't be used to test what a hidden value is. `search` doesn't find hidden values either
 
 ### `resourceContext.manager` — which GitOps manager to look at
 

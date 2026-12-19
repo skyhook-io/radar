@@ -1,0 +1,166 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// Tools that know nothing about secrets return one in every way there is.
+func TestEveryResultIsRedacted(t *testing.T) {
+	const secret = "hunter2-swordfish"
+	ctx := context.Background()
+	server := newServer(true, true, "")
+	confirm, err := issueMutationConfirmation(ctx, "delete", "apps/v1/Deployment/shop/cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]any{
+		"confirm": confirm, "continue": "eyJ2IjoibWV0YS5rOHMuaW8vdjEiLCJydiI6MTIzNDU2fQ",
+		"uid": "0e8f5a52-1c8b-4f0c-9a0e-0f6c4f6f5f11", "image": "nginx@sha256:" + strings.Repeat("0123456789abcdef", 4),
+		"hits":       []any{map[string]any{"matched": []any{map[string]any{"token": "payments", "site": "name"}}}},
+		"secretRefs": []any{map[string]any{"kind": "Secret", "name": "db-credentials"}},
+	}
+	results := map[string]func() (*mcpsdk.CallToolResult, error){
+		"secret_object": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(map[string]any{"kind": "Secret", "data": map[string]any{"user": secret}})
+			return r, err
+		},
+		"config_map": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(map[string]any{"kind": "ConfigMap", "data": map[string]any{"app.ini": "[db]\npassword = " + secret + "\n"}})
+			return r, err
+		},
+		"args": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(map[string]any{"args": []string{"--user", "app", "--password", secret}})
+			return r, err
+		},
+		"message": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(map[string]any{"message": "dial postgres://app:" + secret + "@db:5432/shop: refused"})
+			return r, err
+		},
+		"exec": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(map[string]any{"stdout": "HOME=/root\nDB_PASSWORD=" + secret + "\n"})
+			return r, err
+		},
+		"structured": func() (*mcpsdk.CallToolResult, error) {
+			return &mcpsdk.CallToolResult{StructuredContent: map[string]any{"password": secret}}, nil
+		},
+		"failure": func() (*mcpsdk.CallToolResult, error) { return nil, errors.New("login failed: password=" + secret) },
+		"search": func() (*mcpsdk.CallToolResult, error) {
+			r, _, err := toJSONResult(kept)
+			return r, err
+		},
+	}
+	for name, result := range results {
+		server.AddTool(&mcpsdk.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			r, err := result()
+			if err != nil {
+				r = &mcpsdk.CallToolResult{}
+				r.SetError(err)
+			}
+			return r, nil
+		})
+	}
+	server.AddResource(&mcpsdk.Resource{Name: "test", URI: "test://one"}, func(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{URI: "test://one", Text: `{"password":"` + secret + `"}`}}}, nil
+	})
+
+	st, ct := mcpsdk.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close(); _ = ss.Wait() })
+
+	for name := range results {
+		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: name})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, _ := json.Marshal(res)
+		if name == "search" {
+			want, _ := json.Marshal(kept)
+			if text := res.Content[0].(*mcpsdk.TextContent).Text; text != string(want) {
+				t.Errorf("changed what holds no secret:\ngot  %s\nwant %s", text, want)
+			}
+			continue
+		}
+		if strings.Contains(string(got), secret) || !strings.Contains(string(got), "[REDACTED]") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	res, err := cs.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "test://one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Contents[0].Text != `{"password":"[REDACTED]"}` {
+		t.Errorf("resource: %s", res.Contents[0].Text)
+	}
+}
+
+func TestHiddenValuesAreNotWrittenBack(t *testing.T) {
+	_, _, applyErr := handleApplyResource(context.Background(), nil, applyResourceInput{YAML: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\ndata:\n  password: '[REDACTED]'\n"})
+	_, _, patchErr := handlePatchResource(context.Background(), nil, patchResourceInput{Kind: "ConfigMap", Name: "a", Namespace: "b", Patch: `{"data":{"password":"[REDACTED]"}}`})
+	for tool, err := range map[string]error{"apply_resource": applyErr, "patch_resource": patchErr} {
+		if err == nil || !strings.Contains(err.Error(), "would destroy that value") {
+			t.Errorf("%s: %v", tool, err)
+		}
+	}
+}
+
+func TestPreviewDoesNotShowHiddenValues(t *testing.T) {
+	deployment := func(password, host string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "spec": map[string]any{"env": []any{
+			map[string]any{"name": "DB_PASSWORD", "value": password}, map[string]any{"name": "DB_HOST", "value": host},
+		}}}}
+	}
+	got, _ := json.Marshal(beforeAfterPreviewDiff(deployment("hunter2", "db-a"), deployment("hunter3", "db-b")))
+	if strings.Contains(string(got), "hunter") || !strings.Contains(string(got), "db-a") || !strings.Contains(string(got), "/spec/env/0/value") {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestPreviewDoesNotShowNumericPasswords(t *testing.T) {
+	release := func(password int64) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"kind": "HelmRelease", "spec": map[string]any{"values": map[string]any{"password": password, "replicas": password / 100000}}}}
+	}
+	got, _ := json.Marshal(beforeAfterPreviewDiff(release(123456), release(654321)))
+	if strings.Contains(string(got), "123456") || strings.Contains(string(got), "654321") || !strings.Contains(string(got), `"after":6`) {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestCutOutputHasNoHalfSecrets(t *testing.T) {
+	const url = "postgres://app:hunter2@db/shop"
+	x := strings.Repeat("x", 300)
+	for name, out := range map[string]string{
+		"tail":             x + " " + url + " " + strings.Repeat("y", 70) + "\nlast line\n",
+		"tail of one line": x + " " + url + " " + strings.Repeat("y", 20) + " last line\n",
+		"head":             "first line\n" + strings.Repeat("y", 60) + " " + url + " " + x + "\nlast line\n",
+		"head of one line": "first line " + strings.Repeat("y", 50) + " " + url + " " + x + " last line\n",
+		"key":              x + "\n-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("hunter2hunter2\n", 30) + "-----END PRIVATE KEY-----\nlast line\n",
+		"tail of one word": x + "\n" + url + strings.Repeat("y", 60) + ",last line\n",
+	} {
+		for limit := 120; limit < 260; limit++ {
+			b := &cappedBuffer{limit: limit}
+			_, _ = b.Write([]byte(out))
+			result := map[string]any{}
+			addTruncation(result, "stdout", b)
+			cut := result["stdout"].(string)
+			got := aicontext.RedactKnownSecrets(cut)
+			if strings.Contains(got, "hunter") || !strings.HasSuffix(got, "last line\n") || len(cut) > limit {
+				t.Fatalf("%s, %d bytes: %q", name, limit, got)
+			}
+		}
+	}
+}

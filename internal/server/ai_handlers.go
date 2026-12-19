@@ -320,7 +320,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, results)
+	s.writeRedactedJSON(w, results)
 }
 
 // issueIndexNamespaces returns the namespace slice to scope the issue
@@ -379,7 +379,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		return
 	}
 
-	s.writeJSON(w, results)
+	s.writeRedactedJSON(w, results)
 }
 
 // handleAIGetResource returns a single minified resource for AI consumption,
@@ -522,7 +522,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
-		s.writeJSON(w, minified)
+		s.writeRedactedJSON(w, minified)
 		return
 	}
 
@@ -546,7 +546,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, response)
+	s.writeRedactedJSON(w, response)
 }
 
 // fetchAIResource resolves the resource from the typed cache or dynamic cache.

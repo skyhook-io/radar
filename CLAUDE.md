@@ -221,7 +221,7 @@ Ownership in Related Resources — `owner`, `owners`, `children`, `olderRevision
 
 ### AI Context Minification
 
-`pkg/ai/context/` collapses K8s resources for LLM consumption at three verbosity levels (`Summary` for `list_resources`, `Detail` for `get_resource`, `Compact`). Secret safety is structural: it never emits `.data`/`.stringData` and redacts env values matching API-key/token/password/base64 patterns — keep it that way for any new resource shape.
+`pkg/ai/context/` collapses K8s resources for LLM consumption at three verbosity levels (`Summary` for `list_resources`, `Detail` for `get_resource`, `Compact`). Secret safety is structural: it never emits `.data`/`.stringData` and redacts env values — keep it that way for any new resource shape. Detection of secrets in text and objects is the `github.com/skyhook-io/redact` library: add patterns there, not here. Every MCP result passes `redactResults` (`internal/mcp/redact.go`), and the REST AI routes use `writeRedactedJSON`. What people edit and save (YAML, Helm values, files in pods) must never be redacted: the mark would be written back.
 
 ### MCP Server
 

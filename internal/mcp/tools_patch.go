@@ -51,6 +51,9 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	if patchBody == "" {
 		return nil, nil, fmt.Errorf("patch is required")
 	}
+	if err := refuseHiddenValues("patch", patchBody); err != nil {
+		return nil, nil, err
+	}
 	if !json.Valid([]byte(patchBody)) {
 		return nil, nil, fmt.Errorf("patch must be valid JSON")
 	}

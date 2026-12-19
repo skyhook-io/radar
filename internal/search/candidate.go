@@ -32,7 +32,8 @@ func fromObject(obj runtime.Object, kind string) (candidate, bool) {
 	}
 	c.Images = imagesForTyped(obj)
 	c.IPs = ipsForTyped(obj)
-	c.Content = contentForTyped(obj, kind)
+	c.Content = contentForTyped(obj, kind, false)
+	c.clean = &cleanContent{read: func() []ContentField { return contentForTyped(obj, kind, true) }}
 	return c, true
 }
 
@@ -62,14 +63,20 @@ func identityFromUnstructured(u *unstructured.Unstructured, kind, group string) 
 
 // addUnstructuredContent fills Content, which only free tokens read.
 func addUnstructuredContent(c *candidate, u *unstructured.Unstructured, findings *findingsScan) {
-	c.Content = contentFromUnstructured(u, c.Kind)
+	kind := c.Kind
+	c.Content = contentFromUnstructured(u, kind)
+	c.clean = &cleanContent{read: func() []ContentField {
+		u := u.DeepCopy()
+		aicontext.RedactObject(u.Object)
+		return contentFromUnstructured(u, kind)
+	}}
 	if c.Group == trivyGroup && findings.allow() {
 		c.report = asMap(u.Object["report"])
 		c.findings = findings
 	}
 }
 
-func contentForTyped(obj runtime.Object, kind string) []ContentField {
+func contentForTyped(obj runtime.Object, kind string, redacted bool) []ContentField {
 	if obj == nil {
 		return nil
 	}
@@ -82,6 +89,9 @@ func contentForTyped(obj runtime.Object, kind string) []ContentField {
 	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 	if err != nil {
 		return nil
+	}
+	if redacted {
+		aicontext.RedactObject(m)
 	}
 	if _, ok := obj.(*corev1.Event); ok {
 		return eventContent(m)

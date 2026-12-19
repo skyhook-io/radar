@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"sort"
 	"strings"
 )
@@ -200,6 +201,11 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 		for k, v := range section {
 			s, ok := v.(string)
 			if !ok || len(s) <= valueCap {
+				continue
+			}
+			s = aicontext.RedactKnownSecrets(s) // the cut could leave half a secret
+			if len(s) <= valueCap {
+				section[k] = s
 				continue
 			}
 			replacement := s[:valueCap] + fmt.Sprintf("\n…[truncated by radar: value is %d bytes, showing first %d]", len(s), valueCap)

@@ -40,6 +40,9 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 	if yamlContent == "" {
 		return nil, nil, fmt.Errorf("yaml is required")
 	}
+	if err := refuseHiddenValues("yaml", yamlContent); err != nil {
+		return nil, nil, err
+	}
 
 	mode := input.Mode
 	if mode == "" {

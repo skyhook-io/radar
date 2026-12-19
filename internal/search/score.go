@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"strings"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -40,6 +41,7 @@ type candidate struct {
 	Images      []string
 	IPs         []ipField // addresses the object holds (Pod, Service, Node)
 	Content     []ContentField
+	clean       *cleanContent
 	// report is a Trivy Operator report's findings, matched in place by
 	// scoreToken rather than copied into Content, within findings' limits.
 	report   map[string]any
@@ -53,10 +55,42 @@ type ContentField struct {
 	Value string
 }
 
+// cleanContent is the content of an object whose secrets are hidden. The whole
+// object is needed to tell what a secret is, and few objects match a search, so
+// it is read at the first match.
+type cleanContent struct {
+	read   func() []ContentField
+	fields []ContentField
+}
+
+// shown returns the i-th content value without secrets. Only a match in it
+// counts: a match in what is hidden would tell what that is.
+func (c candidate) shown(i int) string {
+	if c.clean == nil {
+		return aicontext.RedactKnownSecrets(c.Content[i].Value)
+	}
+	if c.clean.fields == nil {
+		c.clean.fields = c.clean.read()
+	}
+	if i >= len(c.clean.fields) || c.clean.fields[i].Path != c.Content[i].Path {
+		return aicontext.HiddenValue
+	}
+	return c.clean.fields[i].Value
+}
+
+// showsToken reports whether shown has low in it, other than in the mark of a
+// hidden value.
+func showsToken(shown, low string) bool {
+	return strings.Contains(strings.ToLower(strings.ReplaceAll(shown, aicontext.HiddenValue, "\x00")), low)
+}
+
 // match runs the parsed query against a candidate and returns the score
 // plus which sites matched. Returns (0, nil, false) when filters reject
 // the candidate or when at least one free token didn't land anywhere.
 func match(q Query, c candidate) (int, []MatchedField, []MatchSnippet, bool) {
+	if c.clean != nil {
+		defer func() { c.clean.fields = nil }() // a hit outlives this
+	}
 	// Hard filters first — cheaper to reject early.
 	if !matchesModifiers(q, c) {
 		return 0, nil, nil, false
@@ -171,7 +205,7 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 		}
 	}
 	for k, v := range c.Annotations {
-		if strings.Contains(strings.ToLower(v), low) {
+		if strings.Contains(strings.ToLower(v), low) && showsToken(aicontext.RedactField(k, v), low) {
 			consider(scoreAnnoSubstr, "annotation:"+k)
 		}
 	}
@@ -180,23 +214,23 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 			consider(scoreImageSubstr, "image")
 		}
 	}
-	for _, cf := range c.Content {
+	for i, cf := range c.Content {
 		if cf.Value == "" {
 			continue
 		}
 		vLow := strings.ToLower(cf.Value)
-		switch {
-		case vLow == low:
-			considerSnippet(scoreContentExact, "content:"+cf.Path, MatchSnippet{
+		score := scoreContentSubstr
+		if vLow == low {
+			score = scoreContentExact
+		}
+		if score <= best || !strings.Contains(vLow, low) {
+			continue
+		}
+		if shown := c.shown(i); showsToken(shown, low) {
+			considerSnippet(score, "content:"+cf.Path, MatchSnippet{
 				Token:   tok,
 				Path:    cf.Path,
-				Snippet: snippetForToken(cf.Value, tok),
-			})
-		case strings.Contains(vLow, low):
-			considerSnippet(scoreContentSubstr, "content:"+cf.Path, MatchSnippet{
-				Token:   tok,
-				Path:    cf.Path,
-				Snippet: snippetForToken(cf.Value, tok),
+				Snippet: snippetForToken(shown, tok),
 			})
 		}
 	}
@@ -267,8 +301,12 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 			consider(scoreAnnoSubstr, "annotation:"+k, nil)
 		}
 	}
-	for _, cf := range c.Content {
-		at := indexIP(cf.Value, tok, v6)
+	for i, cf := range c.Content {
+		if indexIP(cf.Value, tok, v6) < 0 {
+			continue
+		}
+		shown := c.shown(i)
+		at := indexIP(shown, tok, v6)
 		if at < 0 {
 			continue
 		}
@@ -276,7 +314,7 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		if strings.EqualFold(cf.Value, tok) {
 			score = scoreContentExact
 		}
-		consider(score, "content:"+cf.Path, &MatchSnippet{Token: tok, Path: cf.Path, Snippet: snippetAt(cf.Value, at)})
+		consider(score, "content:"+cf.Path, &MatchSnippet{Token: tok, Path: cf.Path, Snippet: snippetAt(shown, at)})
 	}
 	if best == 0 {
 		return 0, "", nil, false

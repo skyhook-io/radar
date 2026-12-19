@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 func objectActivation(obj runtime.Object, kind string) (map[string]any, error) {
@@ -91,6 +92,8 @@ func sanitizedActivation(obj map[string]any, kind string) map[string]any {
 		delete(obj, "data")
 		delete(obj, "stringData")
 	}
+	// A filter that could see a secret could be used to guess it.
+	aicontext.RedactObject(obj)
 	normalizeNumbers(obj)
 	return assembleActivation(obj, kind)
 }

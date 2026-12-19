@@ -69,6 +69,7 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
@@ -5574,6 +5575,17 @@ func normalizeNilSlice(data any) any {
 const jsonResponseRetainedCap = 16 << 20
 
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
+
+// writeRedactedJSON hides the secrets in data, as MCP does in every result.
+func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any) {
+	raw, err := json.Marshal(normalizeNilSlice(data))
+	if err != nil {
+		log.Printf("Failed to encode JSON response: %v", err)
+		s.writeError(w, http.StatusInternalServerError, "failed to encode the response")
+		return
+	}
+	s.writeJSON(w, json.RawMessage(aicontext.RedactJSON(raw)))
+}
 
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")

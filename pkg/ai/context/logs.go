@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-// FilteredLogs contains selected, bounded log lines.
+// FilteredLogs contains selected, bounded log lines. Secrets are hidden before
+// the lines are selected: a private key has several, and a pattern that matches
+// a hidden value would tell what it is.
 type FilteredLogs struct {
 	Lines        []string `json:"lines"`
 	TotalLines   int      `json:"totalLines"`
@@ -52,8 +54,8 @@ func FilterLogs(rawLogs string) FilteredLogs {
 		return FilteredLogs{}
 	}
 
-	allLines := splitLogLines(rawLogs)
-	totalLines := len(allLines)
+	totalLines := countLogLines(rawLogs)
+	allLines := splitLogLines(RedactSecrets(rawLogs))
 
 	// Match error/warning patterns
 	var matched []string
@@ -66,12 +68,12 @@ func FilterLogs(rawLogs string) FilteredLogs {
 	if len(matched) == 0 {
 		// Fallback: include last N raw lines
 		start := 0
-		if totalLines > fallbackLines {
-			start = totalLines - fallbackLines
+		if len(allLines) > fallbackLines {
+			start = len(allLines) - fallbackLines
 		}
 		lines := deduplicateStackTraces(allLines[start:])
 		return FilteredLogs{
-			Lines:        redactLogLines(lines),
+			Lines:        lines,
 			TotalLines:   totalLines,
 			MatchedLines: 0,
 			Fallback:     true,
@@ -108,7 +110,7 @@ func formatMatchedLogs(totalLines int, matched []string) FilteredLogs {
 	// The pre-pass deliberately leaves raw duplicates for the legacy post-cap collapse.
 	lines := deduplicateStackTraces(formatted)
 	return FilteredLogs{
-		Lines:        redactLogLines(lines),
+		Lines:        lines,
 		TotalLines:   totalLines,
 		MatchedLines: matchedLines,
 		Fallback:     false,
@@ -124,14 +126,15 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 	if err != nil {
 		return FilteredLogs{}, err
 	}
-	allLines := splitLogLines(rawLogs)
+	totalLines := countLogLines(rawLogs)
+	allLines := splitLogLines(RedactSecrets(rawLogs))
 	matched := make([]string, 0)
 	for _, line := range allLines {
 		if re.MatchString(line) {
 			matched = append(matched, line)
 		}
 	}
-	return formatMatchedLogs(len(allLines), matched), nil
+	return formatMatchedLogs(totalLines, matched), nil
 }
 
 func splitLogLines(rawLogs string) []string {
@@ -139,6 +142,13 @@ func splitLogLines(rawLogs string) []string {
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(rawLogs, "\n"), "\n")
+}
+
+func countLogLines(rawLogs string) int {
+	if rawLogs == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimSuffix(rawLogs, "\n"), "\n") + 1
 }
 
 type normalizedLogLine struct {
@@ -215,14 +225,6 @@ func deduplicateStackTraces(lines []string) []string {
 	result := make([]string, 0, len(runs))
 	for _, run := range runs {
 		result = append(result, run.text)
-	}
-	return result
-}
-
-func redactLogLines(lines []string) []string {
-	result := make([]string, len(lines))
-	for i, line := range lines {
-		result[i] = RedactSecrets(line)
 	}
 	return result
 }

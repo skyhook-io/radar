@@ -150,7 +150,7 @@ func TestSearchKagentCredentialsAcrossRESTAndMCP(t *testing.T) {
 		{query: "kind:RemoteMCPServer tool-access", wantName: "fixture-mcp", wantPath: "spec.headersFrom[1].valueFrom.name", wantSnippet: "tool-access"},
 		{query: "kind:Harness batch-workers", wantName: "fixture-harness", wantPath: "spec.substrate.workerPoolRef.name", wantSnippet: "batch-workers"},
 		{query: "kind:ModelConfig example-model-v2", wantName: "fixture-model", wantPath: "spec.model", wantSnippet: "example-model-v2"},
-		{query: "kind:RemoteMCPServer Bearer", wantName: "fixture-other", wantPath: "spec.headersFrom[0].value", wantSnippet: "Bearer foreign-header-value"},
+		{query: "kind:RemoteMCPServer Bearer", wantName: "fixture-other", wantPath: "spec.headersFrom[0].value", wantSnippet: "Bearer [REDACTED]"},
 	} {
 		t.Run(tc.query+" "+tc.filter, func(t *testing.T) {
 			t.Run("REST", func(t *testing.T) {

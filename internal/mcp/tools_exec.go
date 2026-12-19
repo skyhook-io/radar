@@ -404,6 +404,40 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// What is left of a secret that was cut in two is not known for one: neither
+// hunter2@db without postgres://app: before it, nor the other way around. So the
+// omitted part takes the whole line with it, or the word if the line is all
+// there is, and the rest of a private key.
+
+// wholeEnd returns where the last line of head ends that was not cut.
+func wholeEnd(head string) int {
+	if line := strings.LastIndexByte(head, '\n'); line > 0 {
+		return line + 1
+	}
+	if word := strings.LastIndexAny(head, " \t\","); word > 0 {
+		return word + 1
+	}
+	return 0
+}
+
+// wholeStart returns where the first line of tail starts that was not cut.
+func wholeStart(tail string) int {
+	end := strings.Index(tail, "-----END ")
+	if end >= 0 && !strings.Contains(tail[:end], "-----BEGIN ") {
+		if line := strings.IndexByte(tail[end:], '\n'); line >= 0 {
+			return end + line + 1
+		}
+		return len(tail)
+	}
+	if line := strings.IndexByte(tail, '\n'); line >= 0 && line+1 < len(tail) {
+		return line + 1
+	}
+	if word := strings.IndexAny(tail, " \t\","); word >= 0 {
+		return word + 1
+	}
+	return len(tail)
+}
+
 func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -425,6 +459,7 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 			start++
 		}
 		tail = tail[start:]
+		tail = tail[wholeStart(tail):]
 	}
 	if !utf8.ValidString(head) || !utf8.ValidString(tail) {
 		result[stream+"EncodingLoss"] = true
@@ -444,11 +479,15 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 			}
 			head = head[:headLimit]
 		}
+		if truncated {
+			head = head[:wholeEnd(head)]
+		}
 		if len(tail) > tailLimit {
 			start := len(tail) - tailLimit
 			for !utf8.RuneStart(tail[start]) {
 				start++
 			}
+			start += wholeStart(tail[start:])
 			tail = tail[start:]
 		}
 		head += marker + tail
