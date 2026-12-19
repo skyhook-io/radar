@@ -381,6 +381,20 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
   animation: status-enter 140ms ease-out both;
 }
 
+@keyframes arch-bloom-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.arch-bloom-in {
+  animation: arch-bloom-in 180ms ease-out both;
+}
+
 /* Reduced motion is an app-level policy, not a per-class list. Durations and
    delays go to ~0 (a delay left in place would hold a fill-mode:both element
    invisible), every loop runs once (an infinite animation at 0.01ms is still an

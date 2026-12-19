@@ -237,6 +237,10 @@ export interface CloudConnectCapability {
 }
 
 export interface FeatureCapabilities {
+  /** GET /api/architecture — heuristic business-architecture view in Topology. */
+  architecture?: boolean
+  /** GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals. */
+  architectureSignals?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
@@ -708,9 +712,10 @@ export interface Namespace {
 export type MainView = 'home' | 'topology' | 'resources' | 'timeline' | 'helm'
 
 // Topology view mode (for backwards compatibility, also exported as ViewMode)
-// NOTE: Must match Go backend constants in internal/topology/types.go
-export type TopologyMode = 'resources' | 'traffic' | 'fleet'
-export type ViewMode = 'resources' | 'traffic' | 'fleet'
+// NOTE: 'resources' and 'traffic' match Go backend constants in pkg/topology/types.go;
+// 'architecture' is backed by /api/architecture.
+export type TopologyMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
+export type ViewMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
 
 // Grouping mode
 export type GroupingMode = 'none' | 'namespace' | 'app' | 'label'

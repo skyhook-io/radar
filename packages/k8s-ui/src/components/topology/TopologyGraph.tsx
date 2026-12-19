@@ -25,6 +25,7 @@ import { AlertTriangle, ChevronsDownUp, ChevronsUpDown, Info, Layers, LayoutGrid
 import { PaneLoader } from '../ui/PaneLoader'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { TopologyOverlayBar } from './TopologyOverlayBar'
+import { HorizontalWheelPan } from './HorizontalWheelPan'
 import { Tooltip } from '../ui/Tooltip'
 import { GraphExportButton } from './GraphExportButton'
 import { describeTopologyNode } from './topology-export'
@@ -386,6 +387,8 @@ interface TopologyGraphProps {
   focusNodeId?: string
   /** Increment to request a focus on focusNodeId (lets the same node be re-focused). */
   focusNonce?: number
+  /** Called once a focusNonce request has been consumed so remounts never replay old targets. */
+  onFocusConsumed?: (nonce: number) => void
   /** Application graph hover-focus (see WorkloadFocus): when set, nodes outside
    *  the focused workload's neighborhood dim. Cheap node-data toggle — never
    *  re-layouts. */
@@ -529,6 +532,7 @@ export function TopologyGraph({
   namespacesKey = '',
   focusNodeId,
   focusNonce,
+  onFocusConsumed,
   focusedOwnerId,
   onNodeHover,
   onToggleReplicaSets,
@@ -717,12 +721,12 @@ export function TopologyGraph({
   // finishes the async relayout, so a per-node center races it and lands on
   // stale coords. The node still carries data.selected, so it glows inside the
   // framed group.
-  const expandGroupForNode = useCallback((nodeId: string) => {
-    if (groupingMode === 'none') return
+  const expandGroupForNode = useCallback((nodeId: string): boolean => {
+    if (groupingMode === 'none') return false
     const target = workingNodes.find(n => n.id === nodeId)
-    if (!target) return
+    if (!target) return false
     const groupKey = getGroupKey(target, groupingMode)
-    if (!groupKey) return
+    if (!groupKey) return false
     const groupId = `group-${groupingMode}-${groupKey}`
     fitToGroupAfterLayoutRef.current = groupId
     savedPositionsRef.current.clear()
@@ -732,6 +736,7 @@ export function TopologyGraph({
       next.set(groupId, 'topology')
       return next
     })
+    return true
   }, [groupingMode, workingNodes])
 
   // Structure key for change detection — includes groupLevels so chip↔cardGrid triggers relayout.
@@ -1331,6 +1336,7 @@ export function TopologyGraph({
         proOptions={{ hideAttribution: true }}
         onlyRenderVisibleElements={!isExporting}
       >
+        <HorizontalWheelPan />
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#334155" />
         {/* Bottom-left controls. Two distinct pills with a gap rather than one
             long strip: a viewport group (zoom/fit/export/pause) and, only when
@@ -1409,6 +1415,7 @@ export function TopologyGraph({
           fitAllAfterLayoutRef={fitAllAfterLayoutRef}
           focusNodeId={focusNodeId}
           focusNonce={focusNonce}
+          onFocusConsumed={onFocusConsumed}
           onRequestExpandForNode={expandGroupForNode}
           fitViewPadding={fitViewPadding}
         />
@@ -1488,6 +1495,7 @@ function ViewportController({
   fitAllAfterLayoutRef,
   focusNodeId,
   focusNonce = 0,
+  onFocusConsumed,
   onRequestExpandForNode,
   fitViewPadding,
 }: {
@@ -1498,7 +1506,8 @@ function ViewportController({
   fitAllAfterLayoutRef?: React.MutableRefObject<boolean>
   focusNodeId?: string
   focusNonce?: number
-  onRequestExpandForNode?: (nodeId: string) => void
+  onFocusConsumed?: (nonce: number) => void
+  onRequestExpandForNode?: (nodeId: string) => boolean
   fitViewPadding: FitViewOptions['padding']
 }) {
   const { fitView, zoomIn, zoomOut, setViewport, getViewport, getInternalNode, setCenter } = useReactFlow()
@@ -1517,7 +1526,7 @@ function ViewportController({
   const prevViewModeRef = useRef<string>(viewMode)
   const prevRetryCountRef = useRef(layoutRetryCount)
   const prevFitViewCounterRef = useRef(fitViewCounter)
-  const prevFocusNonceRef = useRef(focusNonce)
+  const prevFocusNonceRef = useRef<number>(0)
   const prevNodesLengthRef = useRef(0)
 
   // Topology keyboard shortcuts
@@ -1602,7 +1611,10 @@ function ViewportController({
     prevRetryCountRef.current = layoutRetryCount
     prevFitViewCounterRef.current = fitViewCounter
 
-    if (nodesJustPopulated || viewModeChanged || retryRequested || fitViewRequested) {
+    const hasPendingFocus = Boolean(
+      focusNodeId && focusNonce > 0 && focusNonce !== prevFocusNonceRef.current,
+    )
+    if ((nodesJustPopulated && !hasPendingFocus) || viewModeChanged || retryRequested || fitViewRequested) {
       const timeoutId = setTimeout(() => {
         fitView({
           padding: fitViewPadding,
@@ -1612,22 +1624,29 @@ function ViewportController({
 
       return () => clearTimeout(timeoutId)
     }
-  }, [viewMode, layoutRetryCount, fitViewCounter, nodes.length, fitView, fitViewPadding])
+  }, [viewMode, layoutRetryCount, fitViewCounter, nodes.length, fitView, fitViewPadding, focusNodeId, focusNonce])
 
-  // Pan/zoom to a single searched node. Gated on focusNonce so the same
-  // node can be re-focused, and so this never fires on background updates.
-  // If the node is already on the canvas, center now. If it isn't (it's
-  // collapsed inside a group chip), ask the parent to expand that group
-  // (onRequestExpandForNode); the fit-to-group effect then frames the group
-  // once the relayout lands, and the node glows inside it via data.selected.
+  // Pan/zoom to a single searched or deep-linked node. Waits until nodes are laid out
+  // so fresh mounts (e.g. Architecture -> View in Resources) center cleanly after render.
+  // Mark prevFocusNonceRef inside the rAF callback so a dependency change cancelling the
+  // pending frame retries cleanly instead of silently dropping onFocusConsumed.
   useEffect(() => {
-    if (focusNonce === prevFocusNonceRef.current) return
-    prevFocusNonceRef.current = focusNonce
-    if (!focusNodeId) return
-    if (!centerOnNode(focusNodeId)) {
-      onRequestExpandForNode?.(focusNodeId)
+    if (focusNonce <= 0 || focusNonce === prevFocusNonceRef.current) return
+    if (!focusNodeId) {
+      prevFocusNonceRef.current = focusNonce
+      onFocusConsumed?.(focusNonce)
+      return
     }
-  }, [focusNonce, focusNodeId, centerOnNode, onRequestExpandForNode])
+    if (nodes.length === 0) return
+    const frameId = requestAnimationFrame(() => {
+      prevFocusNonceRef.current = focusNonce
+      if (!centerOnNode(focusNodeId) && !onRequestExpandForNode?.(focusNodeId)) {
+        fitView({ padding: fitViewPadding, duration: 0 })
+      }
+      onFocusConsumed?.(focusNonce)
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [focusNonce, focusNodeId, nodes.length, centerOnNode, onRequestExpandForNode, onFocusConsumed, fitView, fitViewPadding])
 
   // After a single-group expand/collapse, fit the viewport to that group, once
   // the relayout has SETTLED. Debounced (reschedules on each nodes update) so

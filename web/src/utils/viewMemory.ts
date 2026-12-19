@@ -8,7 +8,7 @@ import { createTabStorage } from './tabStorage'
 // it is listed here. A section that isn't listed returns to its bare path.
 const REMEMBERED: Record<string, readonly string[]> = {
   resources: ['apiGroup', ...RESOURCE_LIST_FILTER_PARAMS],
-  topology: ['mode', 'group'],
+  topology: ['mode', 'group', 'domain', 'archView', 'lens'],
   timeline: ['view', 'window', 'from', 'to', 'activity', 'kinds', 'deleted', 'routine', 'pinnedOnly', 'q', 'grouping', 'sort', 'app', 'scopeNamespaces', 'time'],
   gitops: ['q', 'sync', 'health', 'project', 'automation', 'labels', 'lifecycle', 'kind'],
   applications: ['q', 'health', 'class', 'type', 'env', 'source', 'system'],

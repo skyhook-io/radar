@@ -14,6 +14,11 @@ interface TopologyControlsProps {
   showNoGrouping?: boolean
   showPolicyEffect?: boolean
   onShowPolicyEffectChange?: (show: boolean) => void
+  /**
+   * When true, replaces the legacy "Network Flow" button with "Architecture" (requires /api/architecture).
+   * Defaults to false so direct @skyhook-io/k8s-ui consumers keep Network Flow until opting in.
+   */
+  showArchitectureMode?: boolean
   /** Show the "Fleet" button (CAPI cluster management view) */
   showFleetMode?: boolean
   /**
@@ -34,6 +39,7 @@ export function TopologyControls({
   showNoGrouping = true,
   showPolicyEffect = false,
   onShowPolicyEffectChange,
+  showArchitectureMode = false,
   showFleetMode = false,
   onNavigateToTraffic,
   leadingSlot,
@@ -101,8 +107,8 @@ export function TopologyControls({
           <div className="h-5 w-px bg-theme-border/70" />
         </>
       )}
-      {/* Policy effect toggle */}
-      {onShowPolicyEffectChange && (
+      {/* Policy effect toggle (hidden in Architecture mode which uses its own layer controls) */}
+      {viewMode !== 'architecture' && onShowPolicyEffectChange && (
         <button
           onClick={() => onShowPolicyEffectChange(!showPolicyEffect)}
           className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
@@ -118,6 +124,7 @@ export function TopologyControls({
       )}
 
       {/* Grouping selector — themed dropdown (not a native <select>). */}
+      {viewMode !== 'architecture' && (
       <div ref={groupRef} className="relative">
         <button
           ref={groupTriggerRef}
@@ -161,65 +168,90 @@ export function TopologyControls({
           </div>
         )}
       </div>
+      )}
 
       {/* View mode toggle */}
       <div className="flex items-center gap-0.5 p-1 bg-theme-surface/90 backdrop-blur border border-theme-border rounded-lg">
-        <button
-          onClick={() => onViewModeChange('resources')}
-          className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-            viewMode === 'resources'
-              ? 'bg-skyhook-600 text-on-brand'
-              : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-          }`}
-        >
-          Resources
-        </button>
+        {showArchitectureMode ? (
+          <Tooltip
+            position="bottom"
+            content={
+              <div className="space-y-1.5 text-left">
+                <p className="text-theme-text-secondary">
+                  System architecture — hides cluster add-ons and Kubernetes plumbing, groups
+                  services by app/namespace, and fuses live traffic with Ingress/Gateway routes and inferred links.
+                </p>
+                {onNavigateToTraffic && (
+                  <p className="text-theme-text-tertiary">
+                    Want raw observed flows, latencies &amp; error rates?{' '}
+                    <button
+                      type="button"
+                      onClick={onNavigateToTraffic}
+                      className="text-skyhook-600 dark:text-skyhook-400 hover:underline underline-offset-2 font-medium"
+                    >
+                      Open Live Traffic →
+                    </button>
+                  </p>
+                )}
+              </div>
+            }
+          >
+            <button
+              onClick={() => onViewModeChange('architecture')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'architecture'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Architecture
+            </button>
+          </Tooltip>
+        ) : (
+          <Tooltip
+            position="bottom"
+            content="Network flow from Ingress, Gateway, and Service configuration (older Radar fallback)."
+          >
+            <button
+              onClick={() => onViewModeChange('traffic')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'traffic'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Network Flow
+            </button>
+          </Tooltip>
+        )}
         <Tooltip
           position="bottom"
-          content={
-            <div className="space-y-1.5 text-left">
-              <p className="text-theme-text-secondary">
-                How requests <em>should</em> route, derived from Ingress, Services and
-                routing CRDs (Traefik, Gateway API, Istio…) — not observed packets.
-              </p>
-              {onNavigateToTraffic && (
-                <p className="text-theme-text-tertiary">
-                  Looking for observed, measured traffic?{' '}
-                  <button
-                    type="button"
-                    onClick={onNavigateToTraffic}
-                    className="text-skyhook-400 hover:text-skyhook-300 underline underline-offset-2"
-                  >
-                    Open Live Traffic →
-                  </button>
-                </p>
-              )}
-            </div>
-          }
+          content="Full Kubernetes ownership tree — Deployments, ReplicaSets, Pods, Services, ConfigMaps, PVCs, and NetworkPolicies."
         >
           <button
-            onClick={() => onViewModeChange('traffic')}
-            className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
-              viewMode === 'traffic'
+            onClick={() => onViewModeChange('resources')}
+            className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+              viewMode === 'resources'
                 ? 'bg-skyhook-600 text-on-brand'
                 : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
             }`}
           >
-            Network Flow <span className="opacity-70">(config)</span>
+            Resources
           </button>
         </Tooltip>
         {showFleetMode && (
-          <button
-            onClick={() => onViewModeChange('fleet')}
-            className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
-              viewMode === 'fleet'
-                ? 'bg-skyhook-600 text-on-brand'
-                : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-            }`}
-            title="Cluster API fleet view — shows only CAPI resources and nodes"
-          >
-            Fleet
-          </button>
+          <Tooltip position="bottom" content="Cluster API fleet view — shows only CAPI resources and nodes">
+            <button
+              onClick={() => onViewModeChange('fleet')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                viewMode === 'fleet'
+                  ? 'bg-skyhook-600 text-on-brand'
+                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
+              }`}
+            >
+              Fleet
+            </button>
+          </Tooltip>
         )}
       </div>
     </div>

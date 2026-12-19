@@ -489,12 +489,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [navigate])
 
-  // Initialize state from URL
+  // Initialize state from URL (legacy ?mode=traffic is remapped to
+  // architecture once capabilities confirm /api/architecture is supported).
   const getInitialState = () => {
     const namespaces = namespacesFromSearch(searchParams)
+    const rawMode = searchParams.get('mode')
+    const topologyMode: TopologyMode = (rawMode as TopologyMode) || 'resources'
     return {
       namespaces,
-      topologyMode: (searchParams.get('mode') as TopologyMode) || 'resources',
+      topologyMode,
       // Default to namespace grouping when viewing all namespaces
       grouping: (searchParams.get('group') as GroupingMode) || (namespaces.length === 0 ? 'namespace' : 'none'),
     }
@@ -631,6 +634,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const productHuntRailEntry = useProductHuntRailEntry()
   const gpusDisabled = navCustomization.disabledFeatures?.includes('gpus') ?? false
   const gpuWorkspaceFeature = useRadarFeature('gpuWorkspace')
+  const archFeature = useRadarFeature('architecture')
   const { data: gpuDiscovery } = useGPUSidebarDiscovery({
     enabled: showNavRail && !gpusDisabled && gpuWorkspaceFeature.support !== 'unsupported',
   })
@@ -681,6 +685,52 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [drawerInitialTab, setDrawerInitialTab] = useState<'detail' | 'yaml'>('detail')
   const [selectedHelmRelease, setSelectedHelmRelease] = useState<SelectedHelmRelease | null>(null)
   const [topologyMode, setTopologyMode] = useState<TopologyMode>(getInitialState().topologyMode)
+  // Sync topologyMode ONLY when the URL's ?mode= changes or when entering the topology
+  // route (deep link, remembered viewMemory URL, or browser Back/Forward). Never overwrite
+  // a manual button click before the URL writer effect commits the new query string.
+  const urlTopologyMode = searchParams.get('mode') as TopologyMode | null
+  const prevUrlTopologyRef = useRef<{ mainView: typeof mainView; mode: TopologyMode | null }>({
+    mainView,
+    mode: urlTopologyMode,
+  })
+  const pendingTopologyModeFromUrlRef = useRef<TopologyMode | null>(null)
+  useEffect(() => {
+    const prev = prevUrlTopologyRef.current
+    prevUrlTopologyRef.current = { mainView, mode: urlTopologyMode }
+
+    if (mainView !== 'topology') {
+      pendingTopologyModeFromUrlRef.current = null
+      return
+    }
+    if (pendingTopologyModeFromUrlRef.current === topologyMode) {
+      pendingTopologyModeFromUrlRef.current = null
+    }
+
+    const enteredTopology = prev.mainView !== 'topology'
+    const urlModeChanged = prev.mode !== urlTopologyMode
+    if (enteredTopology || urlModeChanged) {
+      const validUrlMode =
+        urlTopologyMode && ['resources', 'traffic', 'architecture', 'fleet'].includes(urlTopologyMode)
+          ? urlTopologyMode
+          : null
+      const resolved: TopologyMode =
+        validUrlMode === null
+          ? 'resources'
+          : validUrlMode === 'traffic' && archFeature.support === 'supported'
+            ? 'architecture'
+            : validUrlMode
+      if (resolved !== topologyMode) {
+        pendingTopologyModeFromUrlRef.current = resolved
+        setTopologyMode(resolved)
+      }
+      return
+    }
+
+    // Legacy ?mode=traffic remap once feature support finishes loading.
+    if (archFeature.support === 'supported' && topologyMode === 'traffic') {
+      setTopologyMode('architecture')
+    }
+  }, [mainView, urlTopologyMode, archFeature.support, topologyMode])
   const [groupingMode, setGroupingMode] = useState<GroupingMode>(getInitialState().grouping)
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state
@@ -701,6 +751,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // Topology live-update pause state
   const [topologyPaused, setTopologyPaused] = useState(false)
+  const topologyPausedRef = useRef(false)
+  topologyPausedRef.current = topologyPaused
   const desktopBlobDownload = useDesktopBlobDownload()
   const [displayedTopology, setDisplayedTopology] = useState<typeof topology>(null)
   const pendingTopologyRef = useRef<typeof topology>(null)
@@ -1360,6 +1412,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           gpusDiscoveryInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['gpus', 'sidebar'] })
         }
+        if (fastInvalidationRef.current.structuralKinds.size > 0 && !topologyPausedRef.current) {
+          queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
+        }
         fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       }, 3000)
     }
@@ -1410,8 +1465,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
   // forceNamespaceFilter is only set for large clusters that require server-side filtering.
-  // Fleet mode uses 'resources' topology on the backend — filtering is client-side
-  const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
+  // Fleet and Architecture modes use 'resources' SSE topology stream on the backend
+  const sseMode = topologyMode === 'fleet' || topologyMode === 'architecture' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
   const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(sseMode as 'resources' | 'traffic', {
@@ -1481,9 +1536,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       // fetched graphs, which only the Topology screen gets streamed.
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
     },
     onK8sEvent: handleK8sEvent,
-  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology')
+  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')
 
   useContextSwitchOutcome(applyContextChange)
   useResetViewsOnContextChange(connection.state, connection.context, shownContextRef, applyContextChange)
@@ -1515,7 +1571,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!topologyPaused) {
       setDisplayedTopology(topology)
     } else if (topology) {
-      pendingTopologyRef.current = topology
+      setDisplayedTopology((prev) => {
+        if (prev === null) return topology
+        pendingTopologyRef.current = topology
+        return prev
+      })
     }
   }, [topology, topologyPaused])
 
@@ -1541,6 +1601,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Starting discovery isn't broadcast, so a tab may see idle go straight to ready.
     if ((previousDiscoveryRef.current === 'idle' || previousDiscoveryRef.current === 'discovering') && crdDiscoveryStatus === 'ready') {
       queryClient.invalidateQueries({ queryKey: ['topology'] })
+      queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
     }
     previousDiscoveryRef.current = crdDiscoveryStatus
   }, [crdDiscoveryStatus, queryClient])
@@ -1792,6 +1853,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // flag auto-clears on the next macrotask, so this never blocks a later
     // user-driven write.
     if (skipUrlWriteAfterPopRef.current) return
+    if (
+      mainView === 'topology' &&
+      pendingTopologyModeFromUrlRef.current !== null &&
+      pendingTopologyModeFromUrlRef.current !== topologyMode
+    ) {
+      return
+    }
     // When a navigation (e.g. "Open all Issues" or a cross-namespace issue link)
     // changed both pathname and ?namespaces= in the same commit, let the URL→state
     // effect below adopt the destination's namespaces instead of overwriting the
@@ -2473,8 +2541,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Topology view */}
         {!viewsSyncGated && mainView === 'topology' && (
           <>
-            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 ? (
-              /* Large cluster: prompt user to select a namespace */
+            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 && topologyMode !== 'architecture' ? (
+              /* Large cluster: prompt user to select a namespace or open Architecture */
               <div className="flex-1 flex items-center justify-center">
                 <div className="max-w-md w-full mx-4 text-center">
                   <div className="bg-theme-surface border border-theme-border rounded-xl shadow-lg p-6">
@@ -2485,9 +2553,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                       Large Cluster Detected
                     </h2>
                     <p className="text-sm text-theme-text-secondary mb-5">
-                      This cluster has too many resources to render the full topology.
-                      Select a namespace to explore.
+                      {archFeature.support !== 'unsupported'
+                        ? 'This cluster has too many resources to render the full raw topology. Open Architecture for an auto-grouped overview, or pick a namespace.'
+                        : 'This cluster has too many resources to render the full topology. Select a namespace to explore.'}
                     </p>
+                    {archFeature.support !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={() => setTopologyMode('architecture')}
+                        className="btn-brand w-full py-2 px-4 text-sm font-medium mb-4"
+                      >
+                        Open Architecture →
+                      </button>
+                    )}
                     <div className="relative">
                       <LargeClusterNamespacePicker
                         namespaces={availableNamespaces}
@@ -2547,6 +2625,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 topologyFocus={topologyFocus}
                 setTopologyFocus={setTopologyFocus}
                 connectionState={connection.state}
+                clusterKey={clusterContext ? `${getApiBase()}|${clusterContext}` : undefined}
+                showArchitectureMode={archFeature.support !== 'unsupported'}
               />
             )}
           </>

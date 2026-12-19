@@ -2363,7 +2363,7 @@ export function useVersionCheck() {
  * affirmative support instead get `blockedReason` while checking or unavailable.
  */
 export function useRadarFeature(feature: RadarFeature) {
-  const { data: capabilities, isError: capabilitiesFailed } = useCapabilities()
+  const { data: capabilities, isError: capabilitiesFailed, refetch: refetchCapabilities } = useCapabilities()
   const { data: versionInfo } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
   const { radarVersion } = useRadarUpgradeHost()
   const currentVersion = versionInfo?.currentVersion || radarVersion
@@ -2379,6 +2379,8 @@ export function useRadarFeature(feature: RadarFeature) {
 
   return {
     support,
+    capabilitiesFailed,
+    refetchCapabilities,
     blockedReason,
     upgrade: !blockedReason && radarControlBlocked(support, capabilitiesFailed)
       ? radarUpgradeRequirement(feature, { currentVersion, latestVersion })
