@@ -87,13 +87,14 @@ export function ArchInspectorPanel({
 }) {
   const headingRef = useRef<HTMLDivElement>(null)
   const pendingFocusHeadingRef = useRef(false)
+  const selectedNodeId = selectedNode?.id
 
   useEffect(() => {
-    if (pendingFocusHeadingRef.current && selectedNode) {
+    if (pendingFocusHeadingRef.current && selectedNodeId) {
       pendingFocusHeadingRef.current = false
       headingRef.current?.focus()
     }
-  }, [selectedNode?.id])
+  }, [selectedNodeId])
 
   if (!selectedNode && !selectedEdge) return null
 
