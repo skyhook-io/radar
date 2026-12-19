@@ -26,7 +26,7 @@ import { clsx } from 'clsx'
 // CSS_EASE (the shared spring curve) is intentionally NOT used for this panel —
 // its overshoot makes scale animations on small popovers look bouncy.
 // We use a custom ease-out inline instead.
-import { SEVERITY_BADGE } from '../../utils/badge-colors'
+import { SEVERITY_BADGE, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { Tooltip } from '../ui/Tooltip'
 import { useToast } from '../ui/Toast'
 import { openExternal } from '../../utils/navigation'
@@ -49,9 +49,13 @@ interface PortForwardSession {
   servicePort?: number
   scheme?: 'http' | 'https'
   startedAt: string
-  status: 'running' | 'stopped' | 'error'
+  status: 'starting' | 'running' | 'reconnecting' | 'stopped' | 'error'
   error?: string
 }
+
+// A Service forward whose Pod went away reconnects on its own; poll quickly
+// while one is in flight so the panel shows it recover.
+const TRANSITIONAL_POLL_MS = 2000
 
 function sessionUrl(session: PortForwardSession): string {
   return `${session.scheme || 'http'}://localhost:${session.localPort}`
@@ -101,7 +105,8 @@ function usePortForwardQuery(enabled: boolean) {
     // 30s fallback poll — user mutations invalidate immediately, but out-of-band
     // session death (pod restart, OOM kill, server-side cleanup) only surfaces on
     // the next tick.
-    refetchInterval: 30000,
+    refetchInterval: (query) =>
+      query.state.data?.some((s) => s.status === 'starting' || s.status === 'reconnecting') ? TRANSITIONAL_POLL_MS : 30000,
   })
 }
 
@@ -344,9 +349,12 @@ export function PortForwardIndicator() {
   if (count === 0) return null
 
   const hasErrors = errorSessions.length > 0
+  const reconnectingCount = activeSessions.filter((s) => s.status === 'reconnecting').length
   const tooltipText = hasErrors
     ? `${pluralize(count, 'port forward')} — ${errorSessions.length} failed`
-    : `${pluralize(count, 'active port forward')}`
+    : reconnectingCount > 0
+      ? `${pluralize(count, 'port forward')} — ${reconnectingCount} reconnecting`
+      : `${pluralize(count, 'active port forward')}`
 
   return (
     <Tooltip content={tooltipText} delay={150} position="bottom" disabled={isPanelOpen}>
@@ -366,7 +374,7 @@ export function PortForwardIndicator() {
         {/* Slightly larger than standard pill icons for visual weight as a status indicator. */}
         <Plug className={clsx(
           'w-5 h-5',
-          hasErrors ? 'text-red-400' : 'text-green-400'
+          hasErrors ? 'text-red-400' : reconnectingCount > 0 ? SEVERITY_TEXT.warning : 'text-green-400'
         )} />
         <span className="font-mono tabular-nums">{count}</span>
         {!isPanelOpen && hasErrors && (
@@ -734,7 +742,9 @@ export function PortForwardPanel() {
                     <span
                       className={clsx(
                         'w-2 h-2 rounded-full shrink-0 mt-[7px]',
-                        session.status === 'running' ? 'bg-green-500' : 'bg-red-500'
+                        session.status === 'running' ? 'bg-green-500'
+                          : session.status === 'reconnecting' ? SEVERITY_DOT.warning
+                          : 'bg-red-500'
                       )}
                     />
                     <Tooltip content={resourceName} delay={300} position="bottom" disabled={!isPanelOpen} wrapperClassName="min-w-0 flex-1">
@@ -744,6 +754,9 @@ export function PortForwardPanel() {
                     </Tooltip>
                     {session.status === 'error' && (
                       <span className={clsx('badge-sm shrink-0', SEVERITY_BADGE.error)}>Failed</span>
+                    )}
+                    {session.status === 'reconnecting' && (
+                      <span className={clsx('badge-sm shrink-0', SEVERITY_BADGE.warning)}>Reconnecting</span>
                     )}
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
@@ -810,6 +823,11 @@ export function PortForwardPanel() {
                 {/* Row 2.5: error message */}
                 {session.status === 'error' && session.error && (
                   <div className="text-xs text-red-400 bg-red-500/10 px-2 py-1 rounded">
+                    {session.error}
+                  </div>
+                )}
+                {session.status === 'reconnecting' && session.error && (
+                  <div className={clsx('text-xs bg-amber-500/10 px-2 py-1 rounded', SEVERITY_TEXT.warning)}>
                     {session.error}
                   </div>
                 )}
