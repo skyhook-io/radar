@@ -217,7 +217,7 @@ there removes it.
 
 | Value | Meaning |
 | --- | --- |
-| `cloud.hubURL` | The Hub's address. `https://`, or `http://` for localhost only. |
+| `cloud.hubURL` | The Hub's address, with its path when the Hub is served under one (`https://example.com/hub`). `https://`, or `http://` for localhost only. |
 | `cloud.enrollment.existingSecret` / `existingSecretKey` | The Secret holding the key (key `key` by default). |
 | `cloud.enrollment.key` | The key (`rhe_...`) inline, for trials. It ends up in the Helm release; prefer `existingSecret`. |
 | `cloud.clusterName` | The exact name shown in the Hub. |
@@ -803,8 +803,9 @@ the first problem. The chart checks values even when schema validation is skippe
   and `RADAR_CLOUD_OWNER_ACCESS_SETUP` are refused: the chart sets them along
   with the RBAC they need.
 - A `cloud.url` or `cloud.hubURL` that is plainly not the address Radar needs:
-  another scheme or no host, and for `cloud.hubURL` credentials, a path, a
-  query or a fragment, or `http://` to a host that isn't loopback.
+  another scheme or no host, and for `cloud.hubURL` credentials, a query or a
+  fragment, a path that ends in `/api` or holds anything but plain parts, or
+  `http://` to a host that isn't loopback.
   Radar checks the rest, such as the port, before connecting. An address that
   contains a `$(VAR)`, which Kubernetes fills in before Radar starts, is left
   to Radar's own check. To keep the address in a Secret, set
