@@ -17,8 +17,9 @@ export function useMergedSidebarWorkspaces(
   c?: Workspaces | undefined,
   d?: Workspaces | undefined,
   e?: Workspaces | undefined,
+  f?: Workspaces | undefined,
 ): Workspaces | undefined {
-  return useMemo(() => mergeSidebarWorkspaces([a, b, c, d, e]), [a, b, c, d, e])
+  return useMemo(() => mergeSidebarWorkspaces([a, b, c, d, e, f]), [a, b, c, d, e, f])
 }
 
 /**
