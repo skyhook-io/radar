@@ -394,6 +394,42 @@ the chart. For self-managed deployments, upgrade Hub to a version with
 per-cluster **Manage access** controls first. Upgrading the chart before Hub interrupts the
 chart-managed Argo CD grant until Hub can send its dedicated group.
 
+### Sending people's calls through an OIDC proxy
+
+In user-token mode (`auth.kubernetesCredentials: user-token`), Radar makes each
+person's Kubernetes calls with their own token. If your API server accepts
+those tokens only through a proxy in front of it, such as kube-oidc-proxy,
+point Radar at the proxy:
+
+```yaml
+auth:
+  kubernetesCredentials: user-token
+  userTokenServer:
+    url: https://kube-oidc-proxy.auth.svc.cluster.local
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+    # tlsServerName: kube-oidc-proxy.auth.svc   # only when the certificate names another host
+```
+
+Every call made with a person's token then goes to the proxy, including the
+token check, logs, terminals, Helm and MCP tools. Radar's own calls stay on the
+API server with its ServiceAccount. Without a CA, Radar trusts the system
+roots for the proxy.
+
+For a CA that rotates, such as one cert-manager issues, use
+`caBundleExistingSecret` (or `caBundleExistingConfigMap`) instead of
+`caBundle`, with `caBundleExistingKey` when the PEM isn't under `ca.crt`.
+Radar reads the mounted file again when the kubelet updates it, so a renewed
+CA needs no restart.
+
+The proxy must pass requests on as the person, forwarding the token or
+impersonating them, with no access rules of its own. If the proxy is down or
+its certificate doesn't check out, the call fails; Radar never retries it on
+the API server. Needs Radar 1.24.2 or later. Details: [API servers that accept the token only through a
+proxy](../../../docs/authentication.md#user-token-mode).
+
 ### Radar Cloud background services (`radar:system`)
 
 Radar Cloud's alerts worker and timeline puller read as `radar:system`.
@@ -554,6 +590,12 @@ refuses to render.
 | `basePath` | URL prefix Radar serves under, e.g. `/radar` for no-strip-prefix subpath ingress | `""` |
 | `allowedHosts` | Hostnames Radar answers when `auth.mode` is `none`, besides `localhost`, IP addresses and Kubernetes Service names. `<service>.<namespace>`, `ingress.hosts`, `httpRoute.hostnames` and the hosts of `trustedOrigins` are added automatically; list others, such as a custom cluster domain. `*` turns the check off | `[]` |
 | `trustedOrigins` | Origins besides Radar's own address that may use Radar's API, including changes and pod terminals, e.g. `http://radar.internal`. Set only if changes fail with "Radar refused this request" because a proxy rewrites `Host` | `[]` |
+| `auth.userTokenServer.url` | User-token mode only: `https://` address of an OIDC proxy that gets every call Radar makes with a person's token, instead of the API server. See [Sending people's calls through an OIDC proxy](#sending-peoples-calls-through-an-oidc-proxy) | `""` |
+| `auth.userTokenServer.caBundle` | PEM CA certificates Radar trusts for that proxy. Set at most one of `caBundle`, `caBundleExistingConfigMap` and `caBundleExistingSecret`; none uses the system roots | `""` |
+| `auth.userTokenServer.caBundleExistingConfigMap` | ConfigMap in Radar's namespace holding those CA certificates. Radar picks up a changed CA without a restart | `""` |
+| `auth.userTokenServer.caBundleExistingSecret` | Secret in Radar's namespace holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart | `""` |
+| `auth.userTokenServer.caBundleExistingKey` | Key holding the PEM in that ConfigMap or Secret | `""` (`ca.crt`) |
+| `auth.userTokenServer.tlsServerName` | Name to check the proxy's certificate against, when it differs from the host in `url` | `""` |
 | `remoteCluster.kubeconfigSecret.name` | Secret in Radar's namespace holding a kubeconfig for another cluster to read; see [Reading another cluster](#reading-another-cluster) | `""` |
 | `remoteCluster.kubeconfigSecret.key` | Key in that Secret holding the kubeconfig | `config` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
@@ -767,6 +809,9 @@ the first problem. The chart checks values even when schema validation is skippe
   - `--secret-access`, where `rbac.secretAccess` is `none` or `manual`.
   - `--auth-k8s-credentials`, always: `auth.kubernetesCredentials` also
     decides the RBAC the chart renders.
+  - `--auth-k8s-user-token-server`, `--auth-k8s-user-token-ca-file` and
+    `--auth-k8s-user-token-tls-server-name`, always: `auth.userTokenServer`
+    decides where people's tokens go.
   - `--auth-mode`, with Radar Cloud, where the flag changes nothing or, with
     `oidc`, stops Radar at startup. Without Radar Cloud it is refused where the
     chart renders RBAC (`rbac.create`), since that RBAC follows `auth.mode`, and
@@ -789,7 +834,9 @@ the first problem. The chart checks values even when schema validation is skippe
     set, and `--kubeconfig`, `--kubeconfig-dir` and `--remote-cluster` where
     `remoteCluster.kubeconfigSecret` is.
 - The same through `env`, where Radar reads a variable as its flag's default:
-  `RADAR_AUTH_K8S_CREDENTIALS`, `RADAR_CLOUD_URL`, `RADAR_CLOUD_HUB_URL`,
+  `RADAR_AUTH_K8S_CREDENTIALS`, `RADAR_AUTH_K8S_USER_TOKEN_SERVER`,
+  `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE`, `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME`,
+  `RADAR_CLOUD_URL`, `RADAR_CLOUD_HUB_URL`,
   `RADAR_CLOUD_TOKEN`, `RADAR_CLOUD_ENROLLMENT_KEY_FILE` and
   `RADAR_CLOUD_INSECURE_SKIP_VERIFY` are refused where their flag is, whatever
   their value, except where the chart passes that flag itself, which Radar
@@ -797,8 +844,9 @@ the first problem. The chart checks values even when schema validation is skippe
   flags, and `--cloud-insecure-skip-verify` where `cloud.insecureSkipVerify`
   skips. An empty value sets no default and is accepted, except where the
   chart sets that variable itself and the empty one would replace it:
-  `RADAR_CLOUD_TOKEN` with a token, and `RADAR_AUTH_K8S_CREDENTIALS` in
-  user-token mode.
+  `RADAR_CLOUD_TOKEN` with a token, `RADAR_AUTH_K8S_CREDENTIALS` in
+  user-token mode, and the `RADAR_AUTH_K8S_USER_TOKEN_*` variables
+  `auth.userTokenServer` sets.
   `RADAR_CLOUD_MODE`, `RADAR_IMPERSONATION_MODE`, `RADAR_CLOUD_OWNER_ACCESS`
   and `RADAR_CLOUD_OWNER_ACCESS_SETUP` are refused: the chart sets them along
   with the RBAC they need.

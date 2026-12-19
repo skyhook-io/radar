@@ -5435,6 +5435,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "cannot connect to a workload cluster: this Radar reads one remote cluster, set at startup")
 		return
 	}
+	if k8s.UserTokenServerSet() {
+		s.writeError(w, http.StatusBadRequest, k8s.ErrUserTokenServerPinsContext.Error())
+		return
+	}
 
 	client, managementBinding := s.getClientSafetySnapshotForRequest(r)
 	if client == nil {

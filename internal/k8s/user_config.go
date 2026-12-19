@@ -32,7 +32,8 @@ import (
 // In impersonate mode it impersonates the user; in constrained mode its
 // requests also go through constrainedTransport, which refuses users Radar
 // can't act for. Every impersonated client is built here. In user-token mode it never
-// does: a user with a token gets a config carrying only that token, an
+// does: a user with a token gets a config carrying only that token (aimed at
+// the user-token server when one is set, see SetUserTokenServer), an
 // allow-listed system identity gets Radar's own credentials behind a
 // SubjectAccessReview of every request, and anyone else gets a config whose
 // every request is refused.
@@ -45,9 +46,7 @@ func UserRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
 		return cfg
 	}
 	if user.Token != "" {
-		cfg := rest.AnonymousClientConfig(base)
-		cfg.BearerToken = user.Token
-		return cfg
+		return userTokenConfig(base, user.Token)
 	}
 	cfg := rest.CopyConfig(base)
 	if user.System {

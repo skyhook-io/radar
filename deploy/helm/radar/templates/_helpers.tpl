@@ -149,6 +149,26 @@ skipped schema validation is truthy to Go templates and would grant writes.
 {{- end -}}
 
 {{/*
+auth.userTokenServer as JSON: each setting trimmed, and whether each was
+given at all (set, caSet, configMapSet, secretSet, keySet, nameSet), so a
+blank value is an error rather than unset. anyCA: the CA comes from one of
+caBundle, caBundleExistingConfigMap or caBundleExistingSecret. Missing on
+releases from before the setting.
+*/}}
+{{- define "radar.userTokenServer" -}}
+{{- $auth := ternary .Values.auth dict (kindIs "map" .Values.auth) -}}
+{{- $s := dig "userTokenServer" dict $auth -}}
+{{- $s = ternary $s dict (kindIs "map" $s) -}}
+{{- $url := toString (dig "url" "" $s | default "") -}}
+{{- $ca := toString (dig "caBundle" "" $s | default "") -}}
+{{- $cm := toString (dig "caBundleExistingConfigMap" "" $s | default "") -}}
+{{- $secret := toString (dig "caBundleExistingSecret" "" $s | default "") -}}
+{{- $key := toString (dig "caBundleExistingKey" "" $s | default "") -}}
+{{- $name := toString (dig "tlsServerName" "" $s | default "") -}}
+{{- toJson (dict "set" (ne $url "") "url" (trim $url) "caSet" (ne $ca "") "caBundle" (trim $ca) "configMapSet" (ne $cm "") "configMap" (trim $cm) "secretSet" (ne $secret "") "secret" (trim $secret) "keySet" (ne $key "") "key" (trim $key) "anyCA" (or (ne $ca "") (ne $cm "") (ne $secret "")) "nameSet" (ne $name "") "tlsServerName" (trim $name)) -}}
+{{- end -}}
+
+{{/*
 Whether Radar calls Kubernetes with each person's own token instead of
 impersonating them (auth.kubernetesCredentials=user-token).
 */}}
