@@ -499,7 +499,7 @@ describe('GPU Devices node action dialogs', () => {
     await openDrain()
     await vi.waitFor(() => expect(button('Drain')?.disabled).toBe(false))
     await act(async () => button('Drain')!.click())
-    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Evictions accepted', "Deletion not yet confirmed. Check the node's pods."))
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Drain accepted', "Pod deletion not yet confirmed. Check the node's pods."))
   })
 
   it('locks an uncertain drain in the dialog with the server\'s message', async () => {

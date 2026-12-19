@@ -202,6 +202,13 @@ func TestDescribeNodeDrain(t *testing.T) {
 			wantStatus:  "partial",
 			wantContain: []string{"Terminating pods still on the node: 1"},
 		},
+		{
+			name:        "mixed evicted and terminating drain with pending pod uses neutral wording",
+			result:      k8s.DrainResult{EvictedPods: []string{"shop/web-1"}, TerminatingPods: []string{"shop/web-old"}, PendingPods: []string{"shop/web-old"}, WaitedForDeletion: true},
+			wantStatus:  "partial",
+			wantContain: []string{"Pods still on the node: 1"},
+			wantAbsent:  []string{"Evicted pods still on the node"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

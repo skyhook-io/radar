@@ -169,6 +169,20 @@ func drainTimeout(opts DrainOptions) time.Duration {
 	}
 }
 
+// terminatingPodNeedsEviction reports whether a pod needs an eviction request sent.
+// Non-terminating pods always do; already-terminating pods only need an eviction when
+// the caller explicitly supplies a shorter GracePeriodSeconds than the pod's remaining
+// deletionGracePeriodSeconds.
+func terminatingPodNeedsEviction(pod corev1.Pod, opts DrainOptions) bool {
+	if pod.DeletionTimestamp == nil {
+		return true
+	}
+	if opts.GracePeriodSeconds == nil {
+		return false
+	}
+	return pod.DeletionGracePeriodSeconds == nil || *opts.GracePeriodSeconds < *pod.DeletionGracePeriodSeconds
+}
+
 // DrainNode cordons the node and evicts all eligible pods.
 func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string, opts DrainOptions) (*DrainResult, error) {
 	opts.Timeout = drainTimeout(opts)
@@ -203,9 +217,7 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 			result.SkippedPods = append(result.SkippedPods, decision)
 			continue
 		}
-		if pod.DeletionTimestamp != nil &&
-			(opts.GracePeriodSeconds == nil ||
-				(pod.DeletionGracePeriodSeconds != nil && *opts.GracePeriodSeconds >= *pod.DeletionGracePeriodSeconds)) {
+		if !terminatingPodNeedsEviction(pod, opts) {
 			terminating = append(terminating, drainedPod{
 				namespace: pod.Namespace,
 				name:      pod.Name,

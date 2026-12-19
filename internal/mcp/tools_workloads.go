@@ -988,10 +988,13 @@ func describeNodeDrain(name string, result *k8s.DrainResult) (status, message st
 		details = append(details, fmt.Sprintf("Failed evictions: %d (see errors)", len(result.Errors)))
 	}
 	if len(result.PendingPods) > 0 {
-		if len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0 {
-			details = append(details, fmt.Sprintf("Terminating pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
-		} else {
+		switch {
+		case len(result.TerminatingPods) == 0:
 			details = append(details, fmt.Sprintf("Evicted pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		case len(result.EvictedPods) == 0:
+			details = append(details, fmt.Sprintf("Terminating pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		default:
+			details = append(details, fmt.Sprintf("Pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
 		}
 	}
 	if blocking > 0 {

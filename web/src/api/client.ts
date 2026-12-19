@@ -7056,6 +7056,7 @@ export type DrainCompletionOutcome = "complete" | "incomplete" | "unconfirmed" |
 
 interface DrainResultData {
   evictedPods?: string[];
+  terminatingPods?: string[];
   skippedPods?: DrainPlanPod[];
   errors?: string[];
   pendingPods?: string[];
@@ -7073,6 +7074,8 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   outcome: DrainCompletionOutcome;
 } {
   const evicted = data.evictedPods?.length ?? 0;
+  const terminating = data.terminatingPods?.length ?? 0;
+  const removedTotal = evicted + terminating;
   const skipped = data.skippedPods ?? [];
   const errors = data.errors ?? [];
   const pending = data.pendingPods ?? [];
@@ -7084,7 +7087,7 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   const outcome = data.outcome ?? (
     errors.length > 0 || pending.length > 0 || blocking.length > 0 ? "incomplete" :
     unconfirmed.length > 0 || data.verificationError ? "unconfirmed" :
-    evicted > 0 && !data.waitedForDeletion ? "started" :
+    removedTotal > 0 && !data.waitedForDeletion ? "started" :
     unknownSkips.length > 0 ? "unconfirmed" : "complete"
   );
   const parts: string[] = [];
@@ -7108,9 +7111,21 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push(`Could not verify pod deletion: ${data.verificationError}`);
   }
   if (outcome === "started") {
-    parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
-  } else if (data.waitedForDeletion && evicted > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
-    parts.push("All evicted pods have left the node.");
+    if (evicted === 0 && terminating > 0) {
+      parts.push("Already-terminating pods are still leaving; pod deletion has not been confirmed.");
+    } else if (evicted > 0 && terminating > 0) {
+      parts.push("Eviction requests were accepted and already-terminating pods are leaving; pod deletion has not been confirmed.");
+    } else {
+      parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
+    }
+  } else if (data.waitedForDeletion && removedTotal > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
+    if (evicted === 0) {
+      parts.push("All already-terminating pods have left the node.");
+    } else if (terminating === 0) {
+      parts.push("All evicted pods have left the node.");
+    } else {
+      parts.push("All evicted and already-terminating pods have left the node.");
+    }
   }
   if (expected.length > 0) {
     parts.push(`Left in place by design: ${pluralize(expected.length, "pod")}.`);
@@ -7124,11 +7139,13 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push("Do not take the node down until required workloads are removed.");
   }
   const titles: Record<DrainCompletionOutcome, string> = {
-    complete: evicted > 0 ? `Drain complete: ${pluralize(evicted, "pod")} removed` : "Nothing to evict",
+    complete: removedTotal > 0 ? `Drain complete: ${pluralize(removedTotal, "pod")} removed` : "Nothing to evict",
     incomplete: errors.length > 0 ? `Drain incomplete: ${pluralize(errors.length, "failed eviction")}` :
       `Drain incomplete: ${pluralize(pending.length + blocking.length, "pod")} left on the node`,
     unconfirmed: "Could not confirm drain completion",
-    started: `Evictions started: ${evicted} accepted`,
+    started: evicted > 0
+      ? `Evictions started: ${evicted} accepted${terminating > 0 ? `, ${terminating} terminating` : ""}`
+      : `Drain started: ${pluralize(terminating, "terminating pod")}`,
   };
   const type = outcome === "complete" ? "success" : outcome === "started" ? "info" : errors.length > 0 ? "error" : "warning";
   return { title: titles[outcome], detail: parts.join("\n"), failed: outcome === "incomplete" || outcome === "unconfirmed", type, outcome };

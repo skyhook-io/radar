@@ -454,7 +454,7 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Node/drain': {
     applied: 'Node drained',
     noop: 'Node already drained',
-    accepted: { title: 'Evictions accepted', detail: "Deletion not yet confirmed. Check the node's pods." },
+    accepted: { title: 'Drain accepted', detail: "Pod deletion not yet confirmed. Check the node's pods." },
   },
 }
 

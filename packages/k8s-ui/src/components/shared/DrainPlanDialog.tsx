@@ -52,9 +52,9 @@ export function planMatches(plan: DrainPlan | null | undefined, nodeName: string
   )
 }
 
-/** Pods whose emptyDir data would be discarded by this drain (evicted, not skipped). */
+/** Pods whose emptyDir data would be discarded by this drain (evicted, not skipped or already terminating). */
 export function emptyDirPodsAtRisk(plan: DrainPlan): DrainPlanPod[] {
-  return plan.pods.filter((p) => p.emptyDir && p.outcome !== 'skip')
+  return plan.pods.filter((p) => p.emptyDir && p.outcome !== 'skip' && !p.terminating)
 }
 
 export interface CanConfirmDrainInput {
@@ -125,6 +125,10 @@ export function DrainPlanContent({
 }: DrainPlanContentProps) {
   const current = planMatches(plan, nodeName, options) ? plan : null
   const atRisk = current ? emptyDirPodsAtRisk(current) : []
+  const terminatingCount = current
+    ? current.pods.filter((p) => p.outcome === 'evict' && p.terminating).length
+    : 0
+  const evictCount = current ? Math.max(0, current.summary.evict - terminatingCount) : 0
 
   return (
     <div className="flex flex-col gap-3 text-sm text-theme-text-secondary">
@@ -175,11 +179,11 @@ export function DrainPlanContent({
         <>
           <div className="flex items-start justify-between gap-2">
             <div className="text-theme-text-primary">
-              {pluralize(current.summary.evict, 'pod')} to evict,{' '}
-              {current.pdbsEvaluated
-                ? `${current.summary.mayBlock} may block on a PodDisruptionBudget`
-                : 'PodDisruptionBudgets not evaluated'}
-              , {current.summary.skip} skipped.
+              {`${pluralize(evictCount, 'pod')} to evict${terminatingCount > 0 ? `, ${terminatingCount} already terminating` : ''}, ${
+                current.pdbsEvaluated
+                  ? `${current.summary.mayBlock} may block on a PodDisruptionBudget`
+                  : 'PodDisruptionBudgets not evaluated'
+              }, ${current.summary.skip} skipped.`}
             </div>
             <div className="flex items-center gap-1 shrink-0 text-xs text-theme-text-tertiary">
               <span>Estimated at {new Date(current.generatedAt).toLocaleTimeString()}</span>
@@ -221,8 +225,23 @@ export function DrainPlanContent({
                 {current.pods.map((p) => (
                   <tr key={`${p.namespace}/${p.name}`} className="border-b border-theme-border last:border-b-0 align-top">
                     <td className="px-2 py-1.5 whitespace-nowrap">
-                      <Badge severity={p.outcome === 'skip' && p.expectedSkip === false ? 'warning' : OUTCOME_SEVERITY[p.outcome]} size="sm">
-                        {p.outcome === 'skip' && p.expectedSkip !== undefined ? p.expectedSkip ? 'left by design' : 'requires attention' : OUTCOME_LABEL[p.outcome]}
+                      <Badge
+                        severity={
+                          p.outcome === 'evict' && p.terminating
+                            ? 'neutral'
+                            : p.outcome === 'skip' && p.expectedSkip === false
+                              ? 'warning'
+                              : OUTCOME_SEVERITY[p.outcome]
+                        }
+                        size="sm"
+                      >
+                        {p.outcome === 'evict' && p.terminating
+                          ? 'terminating'
+                          : p.outcome === 'skip' && p.expectedSkip !== undefined
+                            ? p.expectedSkip
+                              ? 'left by design'
+                              : 'requires attention'
+                            : OUTCOME_LABEL[p.outcome]}
                       </Badge>
                     </td>
                     <td className="px-2 py-1.5 font-mono whitespace-nowrap text-theme-text-primary">
