@@ -339,6 +339,7 @@ export interface FeatureCapabilities {
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
   gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.

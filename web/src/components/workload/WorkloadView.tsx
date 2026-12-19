@@ -128,6 +128,7 @@ import {
 import { TIME_RANGES, PrometheusCharts, isPrometheusSupported } from '../resource/PrometheusCharts'
 import { RightsizingStrip } from '../resource/RightsizingStrip'
 import { WorkloadGPUTelemetry } from '../resource/WorkloadGPUTelemetry'
+import { WorkloadServingMetrics } from '../resource/WorkloadServingMetrics'
 import { workloadRequestsDcgmGpu } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
@@ -1685,6 +1686,7 @@ export function WorkloadView({
         ) : (
           <>
             <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={canScaleWorkload ? () => handleTabChange('overview') : undefined} />
+            {expanded && <WorkloadServingMetrics kind={kind} namespace={ns} name={n} resource={resource} />}
             <MetricsTabContent
               kind={kind}
               namespace={ns}
@@ -2739,6 +2741,9 @@ function DrawerMetricsContent({
           </button>
         </div>
       )}
+      <div className="px-4 pt-3 empty:hidden">
+        <WorkloadServingMetrics kind={kind} namespace={namespace} name={name} range={chartRange} resource={resource} />
+      </div>
       <PrometheusCharts
         kind={kind}
         namespace={namespace}
