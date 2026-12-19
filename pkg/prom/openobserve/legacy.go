@@ -261,44 +261,50 @@ func (t *RewritingTransport) schemaHasLabel(ctx context.Context, metric, label s
 // Prometheus API (<base>/api/<org>/prometheus, as Connection.NewHTTPTransport
 // builds). The schema endpoint is <base>/api/<org>/streams/<metric>/schema.
 func NewSchemaFetcher(t *prom.HTTPTransport) SchemaFetcher {
-	root := strings.TrimSuffix(strings.TrimRight(t.BaseURL+t.BasePath, "/"), "/prometheus")
 	return func(ctx context.Context, metric string) ([]string, error) {
-		u := root + "/streams/" + url.PathEscape(strings.ToLower(metric)) + "/schema?type=metrics"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return nil, fmt.Errorf("openobserve: build schema request: %w", err)
-		}
-		req.Header.Set("Accept", "application/json")
-		for k, v := range t.Headers {
-			req.Header.Set(k, v)
-		}
-		client := t.HTTPClient
-		if client == nil {
-			client = &http.Client{Timeout: 10 * time.Second}
-		}
-		resp, err := prom.SameOriginRedirectClient(client).Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("openobserve: schema request: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSchemaBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: err})
-		}
-		if len(body) > maxSchemaBytes {
-			return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: prom.ErrResponseTooLarge})
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			if isStreamNotFound(body) {
-				return nil, ErrStreamNotFound
-			}
-			return nil, &schemaUnreachableError{http: &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}}
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}
-		}
-		return parseSchemaFields(body)
+		return StreamFields(ctx, t, "metrics", strings.ToLower(metric))
 	}
+}
+
+// StreamFields reads the field names of one stream of the given type (metrics,
+// logs or traces) through t, which NewSchemaFetcher describes.
+func StreamFields(ctx context.Context, t *prom.HTTPTransport, streamType, stream string) ([]string, error) {
+	root := strings.TrimSuffix(strings.TrimRight(t.BaseURL+t.BasePath, "/"), "/prometheus")
+	u := root + "/streams/" + url.PathEscape(stream) + "/schema?type=" + url.QueryEscape(streamType)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("openobserve: build schema request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range t.Headers {
+		req.Header.Set(k, v)
+	}
+	client := t.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := prom.SameOriginRedirectClient(client).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("openobserve: schema request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSchemaBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: err})
+	}
+	if len(body) > maxSchemaBytes {
+		return nil, fmt.Errorf("openobserve: read schema: %w", &prom.ResponseError{StatusCode: resp.StatusCode, Err: prom.ErrResponseTooLarge})
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		if isStreamNotFound(body) {
+			return nil, ErrStreamNotFound
+		}
+		return nil, &schemaUnreachableError{http: &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &prom.HTTPError{StatusCode: resp.StatusCode, URL: u, Body: body}
+	}
+	return parseSchemaFields(body)
 }
 
 // isStreamNotFound reports whether a 404 body is OpenObserve's own answer for

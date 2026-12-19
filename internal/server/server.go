@@ -1106,6 +1106,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Put("/integrations/connections", s.handleUpdateLocalConnection)
 			r.Get("/integrations/openobserve", s.handleOpenObserveSetupView)
 			r.Delete("/integrations/openobserve", s.handleOpenObserveRemoveAll)
+			r.Get("/integrations/openobserve/links", s.handleOpenObserveLinks)
 			r.Post("/integrations/openobserve/setup", s.handleOpenObserveSetup)
 			r.Delete("/integrations/openobserve/cluster", s.handleOpenObserveRemoveCluster)
 
@@ -1739,6 +1740,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,

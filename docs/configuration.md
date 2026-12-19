@@ -1033,6 +1033,17 @@ by its kube-system namespace UID:
 Changing the address or organization removes the saved matches, since they
 describe another organization's data.
 
+**Links to logs and traces.** On a cluster that uses OpenObserve, Pods,
+Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs and CronJobs show
+**OpenObserve logs** and **OpenObserve traces** next to their name. Each opens
+OpenObserve in a new tab, filtered to that workload in this cluster over the
+last hour. You sign in to OpenObserve as yourself; Radar doesn't pass on its
+token. The links open the `default` log and trace streams, where OpenObserve's
+collector writes. A link is missing when its stream doesn't exist, or lacks the
+fields that tell the cluster, namespace and workload apart. On a cluster
+matched by name, the logs and traces must carry the name under the same label,
+and rows that carry another cluster's ID are left out.
+
 **Matching.** Radar finds each cluster by its kube-system namespace UID. It
 looks for that UID in a `radar_cluster_uid` label (Prometheus remote write) or
 in the OpenObserve collector's `k8s_cluster_uid`. When neither is there,

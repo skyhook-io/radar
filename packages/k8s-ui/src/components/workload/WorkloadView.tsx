@@ -165,6 +165,12 @@ export interface ServingResourceDetail {
 // MAIN WORKLOAD VIEW — presentation only, data injected via props
 // ============================================================================
 
+export interface ExternalResourceLink {
+  label: string
+  href: string
+  description: string
+}
+
 type WorkloadViewBaseProps = {
   kind: string
   namespace: string
@@ -372,6 +378,8 @@ type WorkloadViewBaseProps = {
   onNavigateGitOpsPath?: (path: string) => void
   /** Opens the live traffic view focused on this workload. */
   onOpenLiveTraffic?: () => void
+  /** This resource in other tools, shown as chips that open a new tab. */
+  externalLinks?: ExternalResourceLink[]
 
   // ── Render props for platform-specific content ───────────────────────────
   /** Render the logs tab content */
@@ -648,6 +656,7 @@ export function WorkloadView({
   onOpenHelmRelease,
   onNavigateGitOpsPath,
   onOpenLiveTraffic,
+  externalLinks,
 }: WorkloadViewProps) {
   // The live object preserves exact CRD capitalization (RayJob, TFJob); the URL
   // plural remains the API resource name used by fetches and mutations.
@@ -1265,7 +1274,7 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic || !!externalLinks?.length) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
@@ -1273,6 +1282,7 @@ export function WorkloadView({
                   <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
                 )}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
+                {externalLinks?.map((link) => <ExternalLinkChip key={link.href} link={link} />)}
               </div>
             )}
           </div>
@@ -1472,6 +1482,7 @@ export function WorkloadView({
       <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
     ),
     onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
+    ...(externalLinks ?? []).map((link) => <ExternalLinkChip key={link.href} link={link} />),
     relationships?.owner && !showOwnershipHeading && (
       <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
     ),
@@ -1906,13 +1917,26 @@ function OpenInGitOpsChip({ onClick }: { onClick: () => void }) {
   )
 }
 
+const HEADER_CHIP_CLASS = 'inline-flex items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors'
+
+function ExternalLinkChip({ link }: { link: ExternalResourceLink }) {
+  return (
+    <Tooltip content={link.description} delay={150}>
+      <a href={link.href} target="_blank" rel="noopener noreferrer" className={HEADER_CHIP_CLASS}>
+        {link.label}
+        <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
+      </a>
+    </Tooltip>
+  )
+}
+
 function LiveTrafficChip({ onClick }: { onClick: () => void }) {
   return (
     <Tooltip content="What this workload talks to, from the cluster's traffic source" delay={150}>
       <button
         type="button"
         onClick={onClick}
-        className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors"
+        className={HEADER_CHIP_CLASS}
       >
         Live traffic
         <ArrowRight className="h-3 w-3 shrink-0" />

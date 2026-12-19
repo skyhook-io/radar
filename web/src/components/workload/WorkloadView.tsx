@@ -138,6 +138,7 @@ import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
+import { useOpenObserveLinks } from './useOpenObserveLinks'
 import {
   supportsWorkloadSource,
   toWorkloadSourceState,
@@ -1497,6 +1498,7 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
+  const openObserveLinks = useOpenObserveLinks({ kind: apiKind, apiVersion: resource?.apiVersion, namespace, name })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
     <SecretRevealProvider value={revealSecret}>
@@ -1588,6 +1590,7 @@ export function WorkloadView({
           />
         )}
         {...detailSlots}
+        externalLinks={openObserveLinks}
         breadcrumb={rest.breadcrumb ?? detailSlots.breadcrumb}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>

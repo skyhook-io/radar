@@ -83,3 +83,12 @@ export const removeOpenObserveCluster = (clusterUid?: string) =>
 
 export const removeOpenObserveConnection = () =>
   request<OpenObserveState>('/integrations/openobserve', 'DELETE')
+
+/** Addresses in OpenObserve's web app; one is absent when OpenObserve has nothing to filter by. */
+export interface OpenObserveWorkloadLinks {
+  logs?: string
+  traces?: string
+}
+
+export const getOpenObserveLinks = (workload: { kind: string; namespace: string; name: string }, signal?: AbortSignal) =>
+  request<OpenObserveWorkloadLinks>(`/integrations/openobserve/links?${new URLSearchParams(workload)}`, 'GET', undefined, signal)
