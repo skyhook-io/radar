@@ -1,8 +1,11 @@
 suite: Reading another cluster through a kubeconfig Secret
 templates:
   - deployment.yaml
+  - validate.yaml
 tests:
   - it: reads the cluster Radar runs in by default
+    templates:
+      - deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
@@ -14,6 +17,8 @@ tests:
           any: true
 
   - it: mounts the Secret as a directory and starts Radar in remote cluster mode
+    templates:
+      - deployment.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
     asserts:
@@ -40,6 +45,8 @@ tests:
             readOnly: true
 
   - it: never mounts the kubeconfig with subPath, which would stop Secret updates reaching Radar
+    templates:
+      - deployment.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
     asserts:
@@ -47,6 +54,8 @@ tests:
           path: spec.template.spec.containers[0].volumeMounts[?(@.name == "remote-cluster-kubeconfig")].subPath
 
   - it: reads the kubeconfig from the key given
+    templates:
+      - deployment.yaml
     set:
       remoteCluster.kubeconfigSecret.name: mounted-kubeconfig
       remoteCluster.kubeconfigSecret.key: value
@@ -62,24 +71,30 @@ tests:
                   path: kubeconfig
 
   - it: refuses a --kubeconfig in extraArgs
+    templates:
+      - validate.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
       extraArgs:
         - --kubeconfig=/mounted-kubeconfig/config
     asserts:
       - failedTemplate:
-          errorMessage: "extraArgs --kubeconfig=/mounted-kubeconfig/config conflicts with remoteCluster.kubeconfigSecret, which sets --kubeconfig. Remove it from extraArgs."
+          errorMessage: "extraArgs --kubeconfig conflicts with remoteCluster.kubeconfigSecret, which sets --kubeconfig. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
 
   - it: refuses a --kubeconfig-dir in extraArgs
+    templates:
+      - validate.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
       extraArgs:
         - --kubeconfig-dir=/kubeconfigs
     asserts:
       - failedTemplate:
-          errorPattern: "^extraArgs --kubeconfig-dir=/kubeconfigs conflicts with remoteCluster.kubeconfigSecret"
+          errorPattern: "^extraArgs --kubeconfig-dir conflicts with remoteCluster.kubeconfigSecret"
 
   - it: leaves --kubeconfig in extraArgs alone without remoteCluster
+    templates:
+      - deployment.yaml
     set:
       extraArgs:
         - --kubeconfig=/mounted-kubeconfig/config
@@ -92,6 +107,8 @@ tests:
           content: --remote-cluster
 
   - it: survives a values file carried over from an older chart
+    templates:
+      - deployment.yaml
     set:
       remoteCluster: null
     asserts:
@@ -100,12 +117,16 @@ tests:
           content: --remote-cluster
 
   - it: rejects an unknown key under remoteCluster
+    templates:
+      - validate.yaml
     set:
       remoteCluster.kubeconfig: other-cluster-kubeconfig
     asserts:
       - failedTemplate: {}
 
   - it: refuses an image.tag pinned before remote cluster mode
+    templates:
+      - validate.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
       image.tag: 1.23.1
@@ -114,6 +135,8 @@ tests:
           errorPattern: "remoteCluster.kubeconfigSecret requires a Radar release after 1.23.1"
 
   - it: accepts a later image.tag
+    templates:
+      - deployment.yaml
     set:
       remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
       image.tag: 1.24.0

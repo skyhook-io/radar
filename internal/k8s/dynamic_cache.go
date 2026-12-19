@@ -624,6 +624,15 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "remotemcpservers", Kind: "RemoteMCPServer", Namespaced: true},
 	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "sandboxtemplates", Kind: "SandboxTemplate", Namespaced: true},
 	{Group: "api.kagent.dev", Versions: []string{"v1alpha3"}, Resource: "egresspolicies", Kind: "EgressPolicy", Namespaced: true},
+	// Chaos Mesh fault injection experiments and schedules (diagnostic context).
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "podchaos", Kind: "PodChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "networkchaos", Kind: "NetworkChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "stresschaos", Kind: "StressChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "dnschaos", Kind: "DNSChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "httpchaos", Kind: "HTTPChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "iochaos", Kind: "IOChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "timechaos", Kind: "TimeChaos", Namespaced: true},
+	{Group: "chaos-mesh.org", Versions: []string{"v1alpha1"}, Resource: "schedules", Kind: "Schedule", Namespaced: true},
 	// NOTE: the wgpolicyk8s.io PolicyReport CRDs are intentionally NOT in
 	// this list. They are warmed up conditionally — only when Kyverno is
 	// detected — in policy_reports.go. Adding

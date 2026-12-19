@@ -54,15 +54,6 @@ func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
 	t.Cleanup(k8s.ResetTestState)
 	client, queries := gpuAdvisoryProm(t)
 
-	t.Setenv("RADAR_GPU_ADVISORY", "")
-	off := map[string]any{}
-	attachGPUAdvisory(t.Context(), off, "Pod", "", "ml", "train-0")
-	if off["gpuAdvisoryError"] == nil || off["gpuAdvisory"] != nil {
-		t.Fatalf("toggle off: %+v", off)
-	}
-
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
-
 	ctx := withRestrictedUser(t, "scoped", []string{"ml"})
 	getPermCache().Get("scoped", nil).SetCanI("list", "", "pods", "ml", false)
 	denied := map[string]any{}
@@ -76,7 +67,7 @@ func TestGetResourceGPUAdvisory_ParityToggleAndGate(t *testing.T) {
 		t.Fatalf("caller outside the namespace: %+v", outside)
 	}
 	if n := queries(); n != 0 {
-		t.Fatalf("toggle-off and denied callers sent %d Prometheus queries", n)
+		t.Fatalf("denied callers sent %d Prometheus queries", n)
 	}
 
 	got := map[string]any{}
@@ -209,7 +200,6 @@ func TestGetResourceGPUAdvisory_NodeParityAndGate(t *testing.T) {
 	t.Cleanup(k8s.ResetTestState)
 	url, queries := quietGPUProm(t, "ml/train-0/uid-train", "secret/hidden-0/uid-hidden")
 	client := installTestMetrics(t, url)
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 
 	ctx := withRestrictedUser(t, "nodeless", []string{"ml"})
 	getPermCache().Get("nodeless", nil).SetCanI("get", "", "nodes", "", false)
@@ -274,7 +264,6 @@ func TestGetResourceGPUAdvisory_NodeHonoursRadarNamespaceLimit(t *testing.T) {
 	t.Cleanup(k8s.ResetTestState)
 	url, _ := quietGPUProm(t, "team-a/alpha-0/uid-a", "team-b/bravo-0/uid-b")
 	installTestMetrics(t, url)
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 
 	ctx := withRestrictedUser(t, "team-a-user", []string{"team-a"})
 	perms := getPermCache().Get("team-a-user", nil)
@@ -329,7 +318,6 @@ func TestGetResourceGPUAdvisory_ScalePointerParity(t *testing.T) {
 	t.Cleanup(k8s.ResetTestState)
 	url, _ := quietGPUProm(t, "ml/trainer-rs-0/uid-0")
 	client := installTestMetrics(t, url)
-	t.Setenv("RADAR_GPU_ADVISORY", "validation")
 
 	got := map[string]any{}
 	admin := withClusterAdmin(t, "admin")
@@ -355,7 +343,6 @@ func TestGetResourceGPUAdvisory_PrometheusUnavailableParity(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestState)
 	t.Cleanup(k8s.SetTestIntegrations(&connectionruntime.Set{}))
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	prometheus.SetAuthGate(func(*http.Request, string, string, string, string) bool { return true })
 	t.Cleanup(func() { prometheus.SetAuthGate(nil) })
 	r := chi.NewRouter()
@@ -394,7 +381,6 @@ func TestGetResourceGPUAdvisory_WorkloadGateMatchesREST(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestState)
 	_, queries := gpuAdvisoryProm(t)
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 
 	ctx := withRestrictedUser(t, "pod-lister", []string{"ml"})
 	perms := getPermCache().Get("pod-lister", nil)
@@ -433,7 +419,6 @@ func TestGetResourceGPUAdvisory_NoGPURequestedSkipsTheQuery(t *testing.T) {
 	}
 	t.Cleanup(k8s.ResetTestState)
 	_, queries := gpuAdvisoryProm(t)
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	admin := withClusterAdmin(t, "admin")
 	getPermCache().Get("admin", nil).SetCanI("get", "", "pods", "ml", true)
 	got := map[string]any{}

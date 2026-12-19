@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +99,33 @@ func (m *PortForwardManager) listForAdmission(admissionID string) []*PortForward
 		}
 	}
 	return sessions
+}
+
+// holdsLocalPort reports whether a live forward owns the local port,
+// including one still starting that has not bound it yet.
+func (m *PortForwardManager) holdsLocalPort(port int) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, session := range m.sessions {
+		if session.LocalPort == port && (session.Status == "starting" || session.Status == "running") {
+			return true
+		}
+	}
+	return false
+}
+
+// autoLocalPort picks the local port for a forward that did not ask for one:
+// the remote port when free (see findLocalPort), otherwise an ephemeral one.
+// A forward binds only after its Kubernetes connection is set up, so a port
+// another forward has chosen can still look free to the probe.
+func (m *PortForwardManager) autoLocalPort(remotePort int, listenAddr string) (int, error) {
+	if m.holdsLocalPort(remotePort) {
+		remotePort = 0
+	}
+	return findLocalPort(remotePort, listenAddr)
 }
 
 func (m *PortForwardManager) stopForAdmission(sessionID, admissionID string) bool {
@@ -288,21 +316,25 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		scheme = podScheme
 	}
 
-	// Find available local port if not specified
+	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// If no local port was requested, mirror kubectl port-forward and use the
+	// remote port the user picked when it is available on this machine. This
+	// keeps the common case (for example 9898 -> 9898) from needing an edit
+	// after the forward starts. Fall back to an ephemeral port when the local
+	// port is already taken or cannot be bound.
 	localPort := req.LocalPort
 	if localPort == 0 {
-		port, err := findFreePort()
+		port, err := s.portForwards.autoLocalPort(req.PodPort, listenAddr)
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to find free port")
 			return
 		}
 		localPort = port
-	}
-
-	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
-		return
 	}
 
 	admission, ok := k8s.AdmissionFrom(r.Context())
@@ -582,19 +614,44 @@ func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
 	return "", false
 }
 
-func findFreePort() (int, error) {
-	addr, err := net.ResolveTCPAddr("tcp", "localhost:0")
-	if err != nil {
-		return 0, err
+// findLocalPort returns preferred when nothing on this machine holds it and an
+// ephemeral port otherwise. The probe listeners are closed before returning so
+// the forwarder can bind the selected port itself.
+func findLocalPort(preferred int, listenAddr string) (int, error) {
+	if preferred > 0 && preferred <= 65535 && localPortFree(preferred, listenAddr) {
+		return preferred, nil
 	}
 
-	l, err := net.ListenTCP("tcp", addr)
+	l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, "0"))
 	if err != nil {
 		return 0, err
 	}
 	defer l.Close()
 
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// localPortFree reports whether port can be bound on listenAddr and is not
+// held on another local address. A bind on 127.0.0.1 succeeds even while a
+// process (a Docker-published port, a dev server on ::1) listens on the
+// wildcard or on ::1, and that process would then answer some connections to
+// localhost:<port>. A machine without IPv6 loopback skips the ::1 check.
+func localPortFree(port int, listenAddr string) bool {
+	for _, addr := range []string{listenAddr, "127.0.0.1", "0.0.0.0", "::1"} {
+		if !canListen(addr, port) && (addr != "::1" || canListen(addr, 0)) {
+			return false
+		}
+	}
+	return true
+}
+
+func canListen(addr string, port int) bool {
+	l, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
 }
 
 // AvailablePort represents a port that can be forwarded

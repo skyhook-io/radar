@@ -1,5 +1,6 @@
 import { sanitizePrinterTable, type PrinterTable } from '@skyhook-io/k8s-ui/components/resources/printer-columns'
 import type { ResourceCoverage, ResourceListResponse } from '@skyhook-io/k8s-ui/types/resource-coverage'
+import type { ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import { isLowerBound } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 
 export interface ResourceListResult<T> {
@@ -73,4 +74,39 @@ export { isLowerBound as lowerBound } from '@skyhook-io/k8s-ui/utils/resource-co
 /** Whether the caller's access, not a picked filter, narrowed any of these reads. */
 export function narrowedByUserAccess(coverage: ResourceCoverage[]): boolean {
   return coverage.some(c => c.status !== 'unknown' && !!c.narrowedBy?.includes('user_access'))
+}
+
+/**
+ * The namespaces these lists didn't read, across every gap, as one line for a
+ * tooltip: up to ten names, then how many more. Undefined when no gap names a
+ * namespace count (an unknown or complete read, or a failed one).
+ */
+export function unreadNamespacesText(coverage: (ResourceCoverage | undefined)[]): string | undefined {
+  const names = new Set<string>()
+  let unnamed = 0
+  for (const c of coverage) {
+    if (c?.status !== 'partial') continue
+    for (const gap of c.gaps ?? []) {
+      if (!gap.namespaces) continue
+      const listed = gap.namespaces.names ?? []
+      listed.forEach((n) => names.add(n))
+      unnamed = Math.max(unnamed, (gap.namespaces.count ?? listed.length) - listed.length)
+    }
+  }
+  return namespacesNotReadText(names, unnamed)
+}
+
+/** The same line for a server-side set of unread namespaces. */
+export function gapSetNamespacesText(set: ReadGapSet<string> | undefined): string | undefined {
+  if (!set || set.count === undefined) return undefined
+  const listed = set.names ?? []
+  return namespacesNotReadText(new Set(listed), set.count - listed.length)
+}
+
+function namespacesNotReadText(names: Set<string>, unnamed: number): string | undefined {
+  if (!names.size && !unnamed) return undefined
+  const shown = [...names].sort().slice(0, 10)
+  const more = names.size - shown.length + unnamed
+  if (!shown.length) return `${more} ${more === 1 ? 'namespace' : 'namespaces'} not read`
+  return `Not read: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }

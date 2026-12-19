@@ -289,12 +289,16 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// list_vulnerabilities' Known exploited filter adds 121.
 		// get_resource's runningCode and configRevision contract adds 240.
 		// get_changes naming the running-code changes it returns adds 23.
+		// get_pod_logs and get_workload_logs naming Go RE2 regex (no lookahead/lookbehind) adds 92.
+		// list_resources label_selector and include_labels parameters add 215.
 		// Sveltos pause/resume documents reviewed identity, outcome, and reconciliation state.
 		// Sveltos targeting explains how to ask about a named cluster.
+		// Merging both catalogs brings the default to 77,466 bytes and the
+		// optional-tool catalog to 81,038 bytes.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77199
+		maxCatalogBytes         = 77600
 		maxToolDescriptionBytes = 3200
 	)
 
@@ -307,7 +311,7 @@ func TestToolCatalogContextBudget(t *testing.T) {
 			}
 			t.Cleanup(func() { SetExecToolsEnabled(previous) })
 			budget := maxCatalogBytes
-			// Optional exec_pod and curl_service use 3,595 description/schema bytes.
+			// Optional exec_pod and curl_service add 3,572 description/schema bytes.
 			if enabled {
 				budget += 3800
 			}

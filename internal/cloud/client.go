@@ -201,7 +201,7 @@ func Run(ctx context.Context, cfg Config) error {
 			return ctx.Err()
 		}
 
-		log.Printf("[cloud] dialing Radar Cloud: %s cluster=%s", cfg.URL, cfg.ClusterID)
+		log.Printf("[cloud] dialing Radar Cloud: %s cluster=%s", HostOf(cfg.URL), cfg.ClusterID)
 		advertised := cfg.SelfUpgradeAvailable != nil && cfg.SelfUpgradeAvailable()
 		sess, err := dial(ctx, cfg, advertised)
 		if err != nil {
@@ -215,7 +215,7 @@ func Run(ctx context.Context, cfg Config) error {
 				warning := escalationWarning(failures, err)
 				var answered *handshakeStatusError
 				if cfg.Enrolled && !errors.As(err, &answered) {
-					warning = fmt.Sprintf("%d consecutive failures: %v. Check that this cluster can reach the Hub's agent address %s", failures, err, cfg.URL)
+					warning = fmt.Sprintf("%d consecutive failures: %v. Check that this cluster can reach the Hub's agent address %s", failures, err, HostOf(cfg.URL))
 				}
 				log.Printf("[cloud] WARN: %s", warning)
 			}

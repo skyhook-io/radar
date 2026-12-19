@@ -1,6 +1,10 @@
 package resourceactions
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/skyhook-io/radar/pkg/auth"
+)
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -105,6 +109,11 @@ type AccessRequest struct {
 // AccessResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessResponse struct {
 	Access AccessVerdict `json:"access"`
+	// ReasonCode says why a denied verdict is denied when Radar's
+	// constrained impersonation refused it: radar_ceiling,
+	// identity_unsupported or impersonation_unavailable. Empty for the
+	// caller's own permissions.
+	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
 // ChangeType classifies one planned mutation in preview.changes.
@@ -330,6 +339,10 @@ type DispatchState string
 const (
 	DispatchNotDispatched DispatchState = "not_dispatched"
 	DispatchUnknown       DispatchState = "unknown"
+	// DispatchPartial: writes were dispatched, and the error's Partial block
+	// accounts for every object the action left unchanged. It is never safe to
+	// resend; a client that does not know it reads it as unknown.
+	DispatchPartial DispatchState = "partial"
 )
 
 // ErrorCode classifies Resource Actions error responses. Response enums are
@@ -352,6 +365,7 @@ const (
 	ErrCodeActionNotApplicable    ErrorCode = "action_not_applicable"
 	ErrCodeTemporarilyUnavailable ErrorCode = "temporarily_unavailable"
 	ErrCodeDispatchUnknown        ErrorCode = "dispatch_unknown"
+	ErrCodePartiallyApplied       ErrorCode = "partially_applied"
 )
 
 // ErrorResponse is the uniform JSON error envelope returned by all D4 endpoints.
@@ -361,6 +375,58 @@ type ErrorResponse struct {
 	Retry       RetryPolicy   `json:"retry"`
 	ExecutionID string        `json:"executionId,omitempty"`
 	Dispatch    DispatchState `json:"dispatch"`
+	// ReasonCode says why the action was refused when Radar's constrained
+	// impersonation refused it, with AccessResponse's values. Empty
+	// otherwise.
+	ReasonCode string `json:"reasonCode,omitempty"`
+	// Ceiling names what the operator would grant for Radar's ceiling to
+	// allow the action, when ReasonCode is radar_ceiling and Radar could
+	// name it.
+	Ceiling *auth.CeilingNeed `json:"ceiling,omitempty"`
+	// Partial is set only with dispatch "partial".
+	Partial *PartialOutcome `json:"partial,omitempty"`
+}
+
+// MaxPartialRemaining caps PartialOutcome.Remaining; RemainingTotal keeps the full count.
+const MaxPartialRemaining = 100
+
+// PartialOutcome lists the objects a partially applied action left unchanged,
+// sorted by namespace and name.
+type PartialOutcome struct {
+	Remaining      []RemainingObject `json:"remaining"`
+	RemainingTotal int               `json:"remainingTotal"`
+}
+
+// RemainingObject is one object a partially applied action left unchanged, and why.
+type RemainingObject struct {
+	Object ObjectRef      `json:"object"`
+	State  RemainingState `json:"state"`
+	// Reason is Radar's own explanation, never Kubernetes error text.
+	Reason string `json:"reason,omitempty"`
+}
+
+// RemainingState says why an object remains. Response enums are open to
+// readers; an unknown state means only that the object remains.
+type RemainingState string
+
+const (
+	// RemainingPDBBlocked: every eviction attempt was refused by a
+	// PodDisruptionBudget until the deadline; no eviction landed.
+	RemainingPDBBlocked RemainingState = "pdb_blocked"
+	// RemainingTerminating: the drain evicted the Pod or found it already
+	// being deleted, and it was still being deleted on the node at the deadline.
+	RemainingTerminating RemainingState = "terminating"
+	// RemainingLeftInPlace: the chosen options skip the Pod; Reason says why.
+	RemainingLeftInPlace RemainingState = "left_in_place"
+	// RemainingNotAttempted: the deadline passed before the eviction was sent.
+	RemainingNotAttempted RemainingState = "not_attempted"
+)
+
+// ServiceSelectorParams replaces one existing selector value and names the intended backend.
+type ServiceSelectorParams struct {
+	Deployment string `json:"deployment"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
 }
 
 // ScaleParams are the closed parameters for scale actions.

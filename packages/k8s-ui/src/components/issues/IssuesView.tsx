@@ -1,9 +1,11 @@
 import { AppIssuePanelContext, AppIssueRows, useAppIssueGroups, type AppIssueLinkRenderer } from './AppIssueList';
 import type { AppRow } from '../../utils/applications';
 import { IssueGuidance, issueGuidanceSummary } from './IssueGuidance'
-import { summarizeSchedulerMessage } from '../resources/resource-utils'
+import { summarizeSchedulerMessage } from '../resources/resource-primitives'
+import { issueRowKey } from './issue-row-key'
+export { issueRowKey } from './issue-row-key'
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, ArrowRight, CircleCheck, Clock, Eraser, ExternalLink, History, Layers, Terminal, Workflow, Zap } from 'lucide-react';
 import { CardSection, ClusterName, Disclosure, EmptyState, KIND_CHIP_CLASS, TerminalBlock } from '../ui';
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse';
 import { Tooltip } from '../ui/Tooltip';
@@ -239,11 +241,6 @@ export function useVisibleIssues(rows: Issue[], onVisibleIssuesChange?: (issues:
   return listRef;
 }
 
-/** Stable row identity: cluster_id scopes the id across a fleet. */
-export function issueRowKey(issue: Issue): string {
-  return `${issue.cluster_id ?? ''}:${issue.id}`;
-}
-
 /** Tells the host which issue is open. Keyed on row identity and occurrence,
  *  not the object: a list refresh hands over new objects for the same open
  *  row, while a new occurrence under the same id must reach the host. */
@@ -394,6 +391,21 @@ export function IssueRow({
   // line of its own below the resource line once the row is too narrow to hold
   // it beside the title — so the title never has to truncate to make room.
   const nodeCorroboration = issue.diagnostic_context?.facts?.find(fact => fact.type === 'node_startup_corroboration');
+  const chaosFact = issue.diagnostic_context?.facts?.find(fact => fact.type === 'active_chaos_experiment');
+  const chaosChip = chaosFact ? (
+    <Tooltip content={chaosFact.message} delay={200}>
+      <span
+        className={
+          chaosFact.confidence === 'low'
+            ? 'badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary'
+            : 'badge-sm inline-flex items-center gap-1 border border-amber-500/40 bg-amber-500/10 text-[10px] font-medium text-amber-700 dark:text-amber-300'
+        }
+      >
+        <Zap className="h-3 w-3 shrink-0" aria-hidden />
+        {chaosFact.confidence === 'low' ? 'Chaos match' : 'Chaos active'}
+      </span>
+    </Tooltip>
+  ) : null;
   const metaChips = (wrapperClass: string) => (
     <div className={`items-center gap-3 ${wrapperClass}`}>
       <span className={`badge-sm shrink-0 px-2.5 py-0.5 text-xs font-semibold ${open ? ISSUE_SEVERITY_SOLID_CLASS[severity] : ISSUE_SEVERITY_BADGE_CLASS[severity]}`}>
@@ -410,6 +422,7 @@ export function IssueRow({
           </time>
         </Tooltip>
       ) : null}
+      {chaosChip}
       {nodeCorroboration ? (
         <Tooltip content={nodeCorroboration.message} delay={200}>
           <span className="badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary"><Workflow className="h-3 w-3 shrink-0" aria-hidden />Same-node evidence</span>
@@ -559,7 +572,7 @@ export function IssueRow({
                 </Collapse>
               ) : null}
               {/* Row 3: Subject / affected / corroboration / timing metadata when present */}
-              {resourceLine.length > 0 || meta || nodeCorroboration || timing ? (
+              {resourceLine.length > 0 || meta || chaosFact || nodeCorroboration || timing ? (
                 <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-theme-text-tertiary">
                   {resourceLine.map((part, i) => (
                     <Fragment key={i}>
@@ -568,6 +581,7 @@ export function IssueRow({
                     </Fragment>
                   ))}
                   {meta}
+                  {chaosChip}
                   {nodeCorroboration ? (
                     <Tooltip content={nodeCorroboration.message} delay={200}>
                       <span className="badge-sm inline-flex items-center gap-1 border border-theme-border text-[10px] text-theme-text-secondary"><Workflow className="h-3 w-3 shrink-0" aria-hidden />Same-node evidence</span>
@@ -658,6 +672,9 @@ export function IssueRow({
                 recentChanges={expandedIssue ? (
                   <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={handleResourceClick} {...timelineLinks} />
                 ) : null}
+                resourceHref={resourceHref}
+                onResourceClick={onResourceClick}
+                ResourceLinkIcon={ResourceLinkIcon}
               />
               {issue.incident_parent ? (
                 <section className="flex flex-col gap-1">
@@ -701,6 +718,9 @@ function Diagnosis({
   source,
   recentChanges,
   hideChangeContext,
+  resourceHref,
+  onResourceClick,
+  ResourceLinkIcon,
 }: {
   issue: Issue;
   source?: IssueDiagnosisSource;
@@ -708,6 +728,9 @@ function Diagnosis({
   recentChanges?: ReactNode;
   /** Leaves change_context out of the meta line: Recent changes states it. */
   hideChangeContext?: boolean;
+  resourceHref?: (ref: IssueResourceRef) => string;
+  onResourceClick?: (ref: IssueResourceRef) => void;
+  ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
   const crash =
     issue.restart_count || issue.last_terminated_reason
@@ -806,6 +829,9 @@ function Diagnosis({
       </>
     ) : undefined;
 
+  const chaosFact = issue.diagnostic_context?.facts?.find(
+    (fact) => fact.type === 'active_chaos_experiment' && (fact.message || fact.refs?.length),
+  );
   const guidanceSummary = issueGuidanceSummary(issue.action, issue.action_primary, issue.hazard);
   const hasNextStep =
     !!guidanceSummary || !!issue.action_secondary?.length || !!sourceNextStep || (issue.remediation_kind === 'create-namespace' && !!issue.remediation_target);
@@ -840,6 +866,32 @@ function Diagnosis({
       </CardSection>
 
       {recentChanges}
+
+      {chaosFact ? (
+        <CardSection
+          icon={Zap}
+          label="Active chaos experiment"
+          tone="warn"
+          labelExtra={chaosFact.confidence ? `${chaosFact.confidence} confidence` : undefined}
+        >
+          {chaosFact.message ? (
+            <p className="text-sm leading-relaxed text-theme-text-primary">{chaosFact.message}</p>
+          ) : null}
+          {chaosFact.refs?.length ? (
+            <ul className="flex flex-col gap-px">
+              {chaosFact.refs.map((ref, refIdx) => (
+                <ResourceLine
+                  key={`${ref.group ?? ''}/${ref.kind}/${ref.namespace ?? ''}/${ref.name}#${refIdx}`}
+                  refForLink={memberRef(issue, ref)}
+                  resourceHref={resourceHref}
+                  onResourceClick={onResourceClick}
+                  ResourceLinkIcon={ResourceLinkIcon}
+                />
+              ))}
+            </ul>
+          ) : null}
+        </CardSection>
+      ) : null}
 
       {hasNextStep ? (
         <CardSection
@@ -916,6 +968,7 @@ function DiagnosticContext({
   const ctx = issue.diagnostic_context;
   const seenAffectedClusters = new Set<string>();
   const facts = ctx?.facts?.filter((fact) => {
+    if (fact.type === 'active_chaos_experiment') return false;
     if (fact.type === 'sveltos_affected_clusters') {
       const key = JSON.stringify(fact);
       if (seenAffectedClusters.has(key)) return false;

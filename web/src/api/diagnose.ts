@@ -194,6 +194,8 @@ export interface MCPServerStatus {
 }
 
 export interface DiagnoseStreamEvent {
+  /** Server time of the saved event, or current server time at the replay boundary. */
+  recordedAt?: string;
   type:
     | "turn"
     | "phase"

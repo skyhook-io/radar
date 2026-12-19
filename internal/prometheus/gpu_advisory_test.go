@@ -335,13 +335,6 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 	h := metricsRouter(client)
 	const path = "/prometheus/gpu/workloads/Pod/ml/train-0/advisory"
 
-	t.Setenv("RADAR_GPU_ADVISORY", "")
-	recordingGate(t, func(gateCall) bool { return true })
-	if rec := getMetrics(t, h, path); rec.Code != http.StatusNotFound {
-		t.Fatalf("toggle off: status = %d, want 404", rec.Code)
-	}
-
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	recordingGate(t, func(gateCall) bool { return false })
 	rec := getMetrics(t, h, path)
 	var denied GPUAdvisoryResponse
@@ -353,7 +346,7 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 		t.Fatalf("unsupported kind: status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	if q := seen(); len(q) != 0 {
-		t.Fatalf("toggle-off and denied requests sent %d Prometheus queries", len(q))
+		t.Fatalf("denied requests sent %d Prometheus queries", len(q))
 	}
 
 	recordingGate(t, func(c gateCall) bool { return c.namespace == "ml" })
@@ -364,22 +357,6 @@ func TestGPUAdvisory_HTTPRoute_ToggleAndGate(t *testing.T) {
 	}
 	if resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 1 || !resp.Devices[0].Fire || resp.WindowSeconds != 86400 || resp.ThresholdPercent != 5 {
 		t.Fatalf("allowed resp = %+v", resp)
-	}
-}
-
-func TestGPUAdvisoryModeFromEnv(t *testing.T) {
-	for env, want := range map[string]GPUAdvisoryMode{
-		"": GPUAdvisoryOff, "off": GPUAdvisoryOff, "yes": GPUAdvisoryOff,
-		"on": GPUAdvisoryOn, "1": GPUAdvisoryOn, "TRUE": GPUAdvisoryOn,
-		"validation": GPUAdvisoryValidation, " Validation ": GPUAdvisoryValidation,
-	} {
-		t.Setenv("RADAR_GPU_ADVISORY", env)
-		if got := GPUAdvisoryModeFromEnv(); got != want {
-			t.Errorf("RADAR_GPU_ADVISORY=%q: mode = %q, want %q", env, got, want)
-		}
-		if GPUAdvisoryEnabled() != (want != GPUAdvisoryOff) {
-			t.Errorf("RADAR_GPU_ADVISORY=%q: enabled = %v", env, GPUAdvisoryEnabled())
-		}
 	}
 }
 
@@ -567,13 +544,6 @@ func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
 	h := metricsRouter(client)
 	const path = "/prometheus/gpu/nodes/n1/advisory"
 
-	t.Setenv("RADAR_GPU_ADVISORY", "")
-	recordingGate(t, func(gateCall) bool { return true })
-	if rec := getMetrics(t, h, path); rec.Code != http.StatusNotFound {
-		t.Fatalf("toggle off: status = %d, want 404", rec.Code)
-	}
-
-	t.Setenv("RADAR_GPU_ADVISORY", "validation")
 	calls := recordingGate(t, func(c gateCall) bool { return c.resource != "nodes" })
 	rec := getMetrics(t, h, path)
 	var denied GPUAdvisoryResponse
@@ -584,7 +554,7 @@ func TestGPUAdvisory_NodeHTTPRoute_ToggleAndGate(t *testing.T) {
 		t.Fatalf("gate calls = %+v, want only get nodes", *calls)
 	}
 	if q := seen(); len(q) != 0 {
-		t.Fatalf("toggle-off and denied requests sent %d Prometheus queries", len(q))
+		t.Fatalf("denied requests sent %d Prometheus queries", len(q))
 	}
 
 	recordingGate(t, func(gateCall) bool { return true })
@@ -627,7 +597,6 @@ func TestGPUAdvisory_HTTPRouteKeepsPodScopeFailureStatus(t *testing.T) {
 	client.Configure(srv.URL, nil)
 	t.Cleanup(func() { _ = client.Close() })
 	h := metricsRouter(client)
-	t.Setenv("RADAR_GPU_ADVISORY", "on")
 	recordingGate(t, func(gateCall) bool { return true })
 	telemetry := getMetrics(t, h, "/prometheus/gpu/workloads/Deployment/ml/trainer")
 	advisory := getMetrics(t, h, "/prometheus/gpu/workloads/Deployment/ml/trainer/advisory")

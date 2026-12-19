@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,10 +31,13 @@ func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
 // repeated CVE/package strings are safe to deduplicate.
 func IsCredentialBearingDynamicGVR(gvr schema.GroupVersionResource) bool {
 	if gvr.Group == aicontext.TrivyGroup {
-		return gvr.Resource == "exposedsecretreports" || gvr.Resource == "clusterexposedsecretreports"
+		return slices.Contains(trivyCredentialResources, gvr.Resource)
 	}
 	return topology.ExactAccessCRD(gvr)
 }
+
+// trivyCredentialResources are the Trivy reports that can quote a secret.
+var trivyCredentialResources = []string{"exposedsecretreports", "clusterexposedsecretreports"}
 
 // ExactNamespaceAccessResource resolves the resource needing the caller's own
 // permission beyond namespace visibility. Only resource == "" means no exact gate; an empty group names the core API.

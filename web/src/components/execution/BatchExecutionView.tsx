@@ -231,7 +231,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
     selectedRun?.name ?? '',
     {
       limit: memberCollection ? 20 : 1,
-      refetchInterval: memberCollection && selectedRun?.active ? 5000 : false,
+      refetchInterval: memberCollection && (selectedRun?.active || selectedRun?.phase === 'Scheduling blocked') ? 5000 : false,
     },
   )
   useEffect(() => {
@@ -249,7 +249,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
       : batchRunNextStep(selectedRun, canViewLogs, hasLivePods)
     : null
   const visibleRuns = useMemo(() => memberCollection ? runs : runs.filter((run) => {
-    if (runFilter === 'active' && !run.active) return false
+    if (runFilter === 'active' && !run.active && run.phase !== 'Scheduling blocked') return false
     if (runFilter === 'failed' && run.phase !== 'Failed' && run.phase !== 'Error') return false
     return !runSearch || run.name.toLowerCase().includes(runSearch.toLowerCase())
   }), [runs, runFilter, runSearch, memberCollection])
@@ -261,7 +261,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
     fetchTarget?.namespace ?? '',
     fetchTarget?.name ?? '',
     fetchTarget?.group,
-    { enabled: Boolean(fetchTarget), refetchInterval: selectedRun?.active ? 5000 : false },
+    { enabled: Boolean(fetchTarget), refetchInterval: selectedRun?.active || selectedRun?.phase === 'Scheduling blocked' ? 5000 : false },
   )
   const selectedResource = scheduled ? selectedResourceQuery.data : resource
   // A scheduled parent's selected run is a child Workflow with no action bar
@@ -325,6 +325,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
             </div>
             <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-theme-text-tertiary">
               {phaseCounts.running > 0 && <span className="rounded bg-theme-hover px-1.5 py-0.5">{phaseCounts.running} running</span>}
+              {phaseCounts.blocked > 0 && <span className="rounded bg-theme-hover px-1.5 py-0.5">{phaseCounts.blocked} blocked</span>}
               {phaseCounts.failed > 0 && <span className="rounded bg-theme-hover px-1.5 py-0.5">{phaseCounts.failed} failed</span>}
               {phaseCounts.succeeded > 0 && <span className="rounded bg-theme-hover px-1.5 py-0.5">{phaseCounts.succeeded} succeeded</span>}
             </div>
@@ -578,10 +579,12 @@ function runTime(run: WorkloadRun): number {
 function jobPhase(job: any): string {
   if (!job) return 'Pending'
   const conditions = job.status?.conditions ?? []
-  if (job.spec?.suspend === true || conditions.some((c: any) => c.type === 'Suspended' && c.status === 'True')) return 'Suspended'
-  if ((job.status?.active ?? 0) > 0) return 'Running'
   if (conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')) return 'Succeeded'
   if (conditions.some((c: any) => c.type === 'Failed' && c.status === 'True')) return 'Failed'
+  if (job.spec?.suspend === true || (job.spec?.suspend == null && conditions.some((c: any) => c.type === 'Suspended' && c.status === 'True'))) return 'Suspended'
+  const finalizing = Boolean(job.metadata?.deletionTimestamp) || conditions.some((c: any) => (c.type === 'FailureTarget' || c.type === 'SuccessCriteriaMet') && c.status === 'True')
+  if (!finalizing && conditions.some((c: any) => c.type === 'SchedulingBlocked' && c.status === 'True')) return 'Scheduling blocked'
+  if ((job.status?.active ?? 0) > 0) return 'Running'
   return 'Pending'
 }
 
@@ -939,7 +942,7 @@ function RunDetailList({ run, resource, workflowExecution, scheduledParent, memb
     ...(run.jobset?.restartAttempt ? [['JobSet restart attempt', `#${run.jobset?.restartAttempt}`]] as Array<[string, string]> : []),
     ...(run.jobset?.jobRestartAttempt ? [['Job restart attempt', `#${run.jobset?.jobRestartAttempt}`]] as Array<[string, string]> : []),
     ['Started', run.startedAt ? formatTimeAgo(run.startedAt) : '-'],
-    ['Finished', run.finishedAt ? formatTimeAgo(run.finishedAt) : run.active ? 'Running' : '-'],
+    ['Finished', run.finishedAt ? formatTimeAgo(run.finishedAt) : run.phase === 'Scheduling blocked' ? 'Blocked' : run.active ? 'Running' : '-'],
     ['Duration', formatRunDuration(run) || '-'],
     ...(run.progress ? [['Progress', run.progress]] as Array<[string, string]> : []),
     ...(!memberCollection && (scheduledParent || run.trigger || run.scheduledAt) ? [
@@ -1402,6 +1405,7 @@ function phaseBadgeClass(phase: string): string {
       return 'status-unhealthy'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'status-degraded'
     default:
       return 'status-unknown'
@@ -1421,6 +1425,7 @@ function phaseTone(phase: string): string {
       return 'error'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'warning'
     default:
       return 'neutral'
@@ -1454,6 +1459,7 @@ function phaseHealth(phase: string): 'healthy' | 'degraded' | 'unhealthy' | 'neu
       return 'unhealthy'
     case 'Pending':
     case 'Suspended':
+    case 'Scheduling blocked':
       return 'degraded'
     default:
       return 'unknown'
@@ -1469,7 +1475,8 @@ function shortPhase(phase: string): string {
 
 function countPhases(runs: WorkloadRun[]) {
   return {
-    running: runs.filter((run) => run.active).length,
+    running: runs.filter((run) => run.active && run.phase !== 'Scheduling blocked').length,
+    blocked: runs.filter((run) => run.phase === 'Scheduling blocked').length,
     failed: runs.filter((run) => run.phase === 'Failed' || run.phase === 'Error').length,
     succeeded: runs.filter((run) => run.phase === 'Succeeded').length,
   }

@@ -530,6 +530,13 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if level == aicontext.LevelDetail {
+		if secret, ok := obj.(*corev1.Secret); ok && s.secretValuesWithheldFor(r, secret.Namespace) == nil {
+			if detailMap, ok := minified.(map[string]any); ok {
+				aicontext.AttachSecretCertificateInfo(detailMap, secret)
+			}
+		}
+	}
 
 	if skipContext {
 		if readCache(conn) != cache {

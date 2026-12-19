@@ -197,6 +197,9 @@ func TestLiveSecretsListAndGetAsThePerson(t *testing.T) {
 			t.Fatalf("%s coverage = %+v, want complete with no gaps", path, body.Coverage)
 		}
 		for _, item := range body.Items {
+			if value, ok := item.Data["password"]; !ok || value != nil {
+				t.Fatalf("%s should retain only the password key", item.Metadata.Name)
+			}
 			if item.Metadata.ManagedFields != nil {
 				t.Fatalf("%s kept managed fields", item.Metadata.Name)
 			}
@@ -209,7 +212,7 @@ func TestLiveSecretsListAndGetAsThePerson(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&detail)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || detail.Resource.Name != "a1" || string(detail.Resource.Data["password"]) != "hunter2" {
+	if v, ok := detail.Resource.Data["password"]; resp.StatusCode != http.StatusOK || detail.Resource.Name != "a1" || !ok || v != nil {
 		t.Fatalf("get: %d %+v", resp.StatusCode, detail.Resource)
 	}
 	resp = env.authGet(t, "/api/ai/resources/secrets/alpha/a1", "alice", "")
@@ -330,6 +333,11 @@ func TestLiveSecretsListHonorsTheNamespacePin(t *testing.T) {
 	if resp.StatusCode == http.StatusOK {
 		t.Fatal("served a Secret outside the pin")
 	}
+	reveal := env.authPost(t, "/api/secrets/beta/b1/reveal", "alice", "", `{"uid":"id","resourceVersion":"7","all":true}`)
+	reveal.Body.Close()
+	if reveal.StatusCode == http.StatusOK {
+		t.Fatal("revealed a Secret outside the namespace pin")
+	}
 	for _, req := range api.recorded() {
 		if strings.Contains(req.path, "/beta/") {
 			t.Fatalf("read outside the pin: %s", req.path)
@@ -432,6 +440,14 @@ func TestLiveSecretsTellATokenlessPersonTheyNeedAToken(t *testing.T) {
 			t.Errorf("%s: %d %+v, want 403 user_token_required", path, resp.StatusCode, body)
 		}
 	}
+	resp := env.authPost(t, "/api/secrets/alpha/a1/reveal", "alice", "", `{"uid":"id","resourceVersion":"7","key":"password"}`)
+	defer resp.Body.Close()
+	var rejection struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rejection); err != nil || resp.StatusCode != http.StatusForbidden || rejection.Reason != pkgauth.UserTokenRequiredReason {
+		t.Fatalf("tokenless reveal: %d %+v, %v", resp.StatusCode, rejection, err)
+	}
 	if got := api.recorded(); len(got) != 0 {
 		t.Fatalf("a tokenless person reached the API server: %+v", got)
 	}
@@ -492,6 +508,27 @@ func TestLiveSecretCertExpiryFailsOnAPartialRead(t *testing.T) {
 	}
 }
 
+func TestLiveSecretsListLargeValues(t *testing.T) {
+	env := newAuthTestServer(t)
+	useUncollectedSecrets(t, "alpha")
+	secrets := opaqueSecrets("alpha", "s-00", "s-01")
+	for i := range secrets {
+		secrets[i].Data["blob"] = make([]byte, 900<<10)
+	}
+	serveSecretAPI(t, map[string][]corev1.Secret{"alpha": secrets})
+	seedSecretReader(env, "alice", []string{"alpha"}, "alpha")
+
+	body := decodeSecretList(t, env.authGet(t, "/api/resources/secrets?include=raw", "alice", ""))
+	if len(body.Items) != len(secrets) {
+		t.Fatalf("got %d Secrets, want %d", len(body.Items), len(secrets))
+	}
+	for _, item := range body.Items {
+		if !maps.Equal(item.Data, map[string]*string{"password": nil, "blob": nil}) {
+			t.Fatal("expected both keys without their values")
+		}
+	}
+}
+
 // chunkRecorder discards a response body, keeping its length and the largest
 // single write.
 type chunkRecorder struct {
@@ -515,14 +552,14 @@ func (c *chunkRecorder) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A live list of large Secrets is written as it is encoded: its JSON, a
-// third larger than the data it carries, never sits in memory whole.
+// Even without values, metadata can make the live list large enough to
+// require streaming. Keep each annotation below the Kubernetes limit.
 func TestLiveSecretsListStreamsLargeSecrets(t *testing.T) {
 	env := newAuthTestServer(t)
 	useUncollectedSecrets(t, "alpha")
 	secrets := opaqueSecrets("alpha", "s-00", "s-01", "s-02", "s-03", "s-04", "s-05", "s-06", "s-07", "s-08", "s-09", "s-10", "s-11", "s-12", "s-13", "s-14", "s-15", "s-16", "s-17", "s-18", "s-19")
 	for i := range secrets {
-		secrets[i].Data["blob"] = make([]byte, 1<<20)
+		secrets[i].Annotations = map[string]string{"note": strings.Repeat("x", 224<<10)}
 	}
 	serveSecretAPI(t, map[string][]corev1.Secret{"alpha": secrets})
 	seedSecretReader(env, "alice", []string{"alpha"}, "alpha")
@@ -531,7 +568,7 @@ func TestLiveSecretsListStreamsLargeSecrets(t *testing.T) {
 	req.Header.Set("X-Forwarded-User", "alice")
 	rec := &chunkRecorder{header: http.Header{}}
 	env.ts.Config.Handler.ServeHTTP(rec, req)
-	if rec.status != http.StatusOK || rec.total < 20*(4<<20)/3 {
+	if rec.status != http.StatusOK || rec.total < len(secrets)*(224<<10) {
 		t.Fatalf("status %d, %d bytes: want 200 with every Secret", rec.status, rec.total)
 	}
 	if rec.largest > 4<<20 {

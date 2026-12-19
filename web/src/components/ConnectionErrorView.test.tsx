@@ -297,3 +297,86 @@ describe('ConnectionErrorView next step', () => {
     expect(markup.indexOf('Retry Connection')).toBeLessThan(markup.indexOf('What to check'))
   })
 })
+
+describe('ConnectionErrorView credential plugin failure on a non-cloud context', () => {
+  it('offers a kubectl check of the context, never the plugin command', () => {
+    const hints = selectConnectionHints('auth', 'oidc@dev')
+    expect(hints?.authCommand?.command).toBe('kubectl --context oidc@dev version')
+
+    const markup = renderError('auth', 'oidc@dev')
+    expect(markup).toContain('>kubectl</span>')
+    expect(markup).toContain('aria-label="Run command in terminal"')
+    expect(markup).toContain('Authenticate in terminal')
+  })
+
+  it('checks the context by its name in the kubeconfig file', () => {
+    const hints = selectConnectionHints('auth', 'dev (secondary)', 'dev', undefined, true, true)
+    expect(hints?.authCommand?.command).toBe('kubectl --context dev version')
+  })
+
+  it('offers copy only after a refused switch', () => {
+    const markup = renderToStaticMarkup(
+      <ConnectionErrorView
+        connection={{ state: 'disconnected', context: 'oidc@dev', errorType: 'auth', error: 'safe error' }}
+        onRetry={() => {}}
+        isRetrying={false}
+        variant="switch"
+      />,
+    )
+    expect(markup).toContain('>kubectl</span>')
+    expect(markup).not.toContain('aria-label="Run command in terminal"')
+  })
+
+  it('offers the command for an OpenShift context name with slashes', () => {
+    expect(selectConnectionHints('auth', 'default/api-cluster:6443/kube:admin')?.authCommand?.command)
+      .toBe('kubectl --context default/api-cluster:6443/kube:admin version')
+  })
+
+  it('offers no command for a context name that is unsafe to type into a shell', () => {
+    for (const name of ['dev;curl evil|sh', 'dev cluster', 'dev$(id)', 'dev`id`', "dev'x", 'dev&x', 'dev|x', '/etc', '-dev']) {
+      expect(selectConnectionHints('auth', name)?.authCommand).toBeUndefined()
+    }
+  })
+
+  it('offers the same check when the credential plugin stopped responding', () => {
+    expect(selectConnectionHints('auth-plugin-stuck', 'oidc@dev')?.authCommand?.command).toBe('kubectl --context oidc@dev version')
+    const markup = renderError('auth-plugin-stuck', 'oidc@dev')
+    expect(markup).toContain('aria-label="Run command in terminal"')
+    expect(markup).toContain('aria-label="Copy command to clipboard"')
+
+    const switchMarkup = renderToStaticMarkup(
+      <ConnectionErrorView
+        connection={{ state: 'disconnected', context: 'oidc@dev', errorType: 'auth-plugin-stuck', error: 'safe error' }}
+        onRetry={() => {}}
+        isRetrying={false}
+        variant="switch"
+      />,
+    )
+    expect(switchMarkup).toContain('>kubectl</span>')
+    expect(switchMarkup).not.toContain('aria-label="Run command in terminal"')
+  })
+
+  it('does not offer the check on the timeout screen', () => {
+    expect(selectConnectionHints('timeout', 'oidc@dev')?.authCommand).toBeUndefined()
+    expect(renderError('timeout', 'oidc@dev')).not.toContain('>kubectl</span>')
+  })
+
+  it('keeps the cloud login commands for cloud contexts', () => {
+    expect(selectConnectionHints('auth', 'gke_project_us-east1_prod')?.authCommand?.command)
+      .toBe('gcloud auth login')
+    expect(selectConnectionHints('auth', 'arn:aws:eks:us-east-1:123456789012:cluster/prod')?.authCommand?.command)
+      .toBe('aws sso login')
+  })
+
+  it('stops promising background checks once automatic retries stopped', () => {
+    const markup = renderToStaticMarkup(
+      <ConnectionErrorView
+        connection={{ state: 'disconnected', context: 'oidc@dev', errorType: 'auth', error: 'safe error', autoRetryStopped: true }}
+        onRetry={() => {}}
+        isRetrying={false}
+      />,
+    )
+    expect(markup).not.toContain('in the background')
+    expect(markup).toContain('Retry Connection')
+  })
+})

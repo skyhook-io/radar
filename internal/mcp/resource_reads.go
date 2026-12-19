@@ -21,7 +21,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -115,9 +118,65 @@ type listEnvelope struct {
 	Items           []any                            `json:"items"`
 }
 
+type listOptions struct {
+	contextMode   string
+	selector      labels.Selector
+	selectorText  string
+	includeLabels bool
+}
+
+func parseListOptions(input listResourcesInput) (listOptions, error) {
+	opts := listOptions{
+		contextMode:   input.Context,
+		selectorText:  strings.TrimSpace(input.LabelSelector),
+		includeLabels: input.IncludeLabels,
+	}
+	if opts.selectorText != "" {
+		sel, err := labels.Parse(opts.selectorText)
+		if err != nil {
+			return listOptions{}, fmt.Errorf("invalid label_selector %q: %w", opts.selectorText, err)
+		}
+		opts.selector = sel
+	}
+	return opts, nil
+}
+
+func filterObjectsBySelector(objs []runtime.Object, selector labels.Selector) []runtime.Object {
+	if selector == nil {
+		return objs
+	}
+	out := make([]runtime.Object, 0, len(objs))
+	for _, obj := range objs {
+		if obj == nil {
+			continue
+		}
+		m, err := meta.Accessor(obj)
+		if err != nil {
+			continue
+		}
+		if selector.Matches(labels.Set(m.GetLabels())) {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+func filterUnstructuredBySelector(items []*unstructured.Unstructured, selector labels.Selector) []*unstructured.Unstructured {
+	if selector == nil {
+		return items
+	}
+	out := make([]*unstructured.Unstructured, 0, len(items))
+	for _, item := range items {
+		if item != nil && selector.Matches(labels.Set(item.GetLabels())) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // listResult renders a list of resource (its plural, as the summary names it).
-func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage) (*mcp.CallToolResult, any, error) {
-	return listResultWithRelatedCoverage(ctx, resource, items, coverage, nil, "")
+func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage, labelSelector string) (*mcp.CallToolResult, any, error) {
+	return listResultWithRelatedCoverage(ctx, resource, items, coverage, labelSelector, nil, "")
 }
 
 func listResultWithRelatedCoverage(
@@ -125,13 +184,14 @@ func listResultWithRelatedCoverage(
 	resource string,
 	items []any,
 	coverage resourceapi.Coverage,
+	labelSelector string,
 	relatedCoverage map[string]*resourceapi.Coverage,
 	summarySuffix string,
 ) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	summary := listSummary(ctx, resource, len(items), onlyRowKind(items), coverage) + summarySuffix
+	summary := listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector) + summarySuffix
 	body, err := json.Marshal(listEnvelope{
 		Summary:         summary,
 		Next:            listNext(coverage),
@@ -380,12 +440,19 @@ func (g *gapSet) gaps(ctx context.Context, limit int, clusterScoped bool) []reso
 }
 
 // failure is the error for a read that served nothing: the most actionable
-// code, its own explanation, and every gap.
+// code, its own explanation, and every gap. Preserves a custom next only when
+// every gap shares one code; mixed-code failures leave next empty so
+// readErrorResult derives retry advice from all gaps.
 func (g *gapSet) failure() error {
-	code := readreason.Primary(g.codes())
+	codes := g.codes()
+	code := readreason.Primary(codes)
 	var re *readError
 	if errors.As(g.firstErr[code], &re) {
-		return &readError{code: re.code, err: re.err, unread: g}
+		next := re.next
+		if len(codes) > 1 {
+			next = ""
+		}
+		return &readError{code: re.code, err: re.err, unread: g, next: next}
 	}
 	return &readError{code: code, err: errors.New("Radar couldn't read any part of the requested scope, so it can't say what exists there."), unread: g}
 }
@@ -460,7 +527,14 @@ func withListCoverage(ctx context.Context, err error, resource string, target re
 	if len(s) > 1 || s[0] != re.err.Error() {
 		explanation = &explainedError{msg: strings.Join(s, " "), cause: re.err}
 	}
-	return &readError{code: re.code, err: explanation, unread: re.unread, coverage: cov}
+	// Preserve a custom next only on single-gap failures (e.g. kind="all" or
+	// cluster-wide denial with a narrower namespace suggestion). Multi-gap
+	// failures clear next so readErrorResult falls back to retrySteps.
+	next := re.next
+	if len(cov.Gaps) > 1 {
+		next = ""
+	}
+	return &readError{code: re.code, err: explanation, unread: re.unread, coverage: cov, next: next}
 }
 
 // explainedError is a cause reworded for the caller. It still unwraps to the
@@ -903,11 +977,26 @@ func refreshDiscoveryForKind(conn *k8s.Connection, kind, group string) {
 // refresh returned nothing so the kinds held are out of date, it is a failed
 // read to retry; when an unnamed kind may be in a group that failed, the
 // answer says so.
+func errKindAll(kind, why string, partialDiscovery bool) error {
+	msg := fmt.Sprintf("Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s.", kind, why)
+	if partialDiscovery {
+		msg += " Discovery of some API groups failed, so a custom kind by that name could exist behind an API that isn't answering; otherwise, unlike `kubectl get all`, Radar lists one kind at a time."
+	} else {
+		msg += " Unlike `kubectl get all`, Radar lists one kind at a time."
+	}
+	return &readError{
+		code: readreason.KindUnknown,
+		err:  errors.New(msg),
+		next: "Use get_cluster_overview or issues for a broad summary, search to query across kinds, or list_resources with a specific kind (e.g. pods, deployments, services).",
+	}
+}
+
 func errKindUnknown(conn *k8s.Connection, kind, group string, cause error) error {
 	why := ""
 	if cause != nil {
 		why = fmt.Sprintf(" (%v)", cause)
 	}
+	partial := false
 	if d := conn.Discovery(); d != nil && d.ResourceDiscovery != nil {
 		if group != "" && d.GroupHadPartialDiscovery(group) {
 			return readErrorf(readreason.ReadError, "Kubernetes didn't answer discovery for API group %q, so Radar can't resolve %q in it and read nothing%s.", group, kind, why)
@@ -915,9 +1004,13 @@ func errKindUnknown(conn *k8s.Connection, kind, group string, cause error) error
 		if d.LastRefreshFailed() {
 			return readErrorf(readreason.ReadError, "Radar's last discovery refresh failed, so it can't tell whether a resource kind named %q exists here and read nothing%s.", kind, why)
 		}
-		if group == "" && d.HasPartialDiscovery() {
-			return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s. Discovery of some API groups failed, so it may exist behind an API that isn't answering.", kind, why)
-		}
+		partial = d.HasPartialDiscovery()
+	}
+	if group == "" && strings.EqualFold(strings.TrimSpace(kind), "all") {
+		return errKindAll(kind, why, partial)
+	}
+	if group == "" && partial {
+		return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s. Discovery of some API groups failed, so it may exist behind an API that isn't answering.", kind, why)
 	}
 	return readErrorf(readreason.KindUnknown, "Radar doesn't know a resource kind named %q in this cluster, so it read nothing%s.", kind, why)
 }
@@ -1093,16 +1186,23 @@ func resourceKindName(kind, group string) string {
 // resourceGetError reports a get's failure. A miss is an answer only because
 // callers reach this after establishing that the namespace is readable.
 func resourceGetError(ctx context.Context, err error, kind, namespace, name string) error {
+	return resourceGetErrorWithGroup(ctx, err, kind, "", namespace, name)
+}
+
+func resourceGetErrorWithGroup(ctx context.Context, err error, kind, group, namespace, name string) error {
 	if isObjectNotFound(err) {
 		conn := k8s.BoundOrCurrent(ctx)
-		if gvr, ok := dynamicReadGVR(conn, kind, ""); ok {
+		if gvr, ok := dynamicReadGVR(conn, kind, group); ok {
 			kind = gvr.Resource
+			if group == "" {
+				group = gvr.Group
+			}
 		}
 		msg := fmt.Sprintf("No %s named %q exist in the cluster.", kind, name)
-		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group); !clusterScoped && namespace != "" {
 			msg = fmt.Sprintf("No %s named %q exist in namespace %q.", kind, name, namespace)
 		}
-		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNext(ctx, kind, namespace, name)}
+		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNextWithGroup(ctx, kind, group, namespace, name)}
 	}
 	return readErrorf(readreason.ReadError, "Radar failed to get %s %s/%s, so it can't say whether it exists (%w).", kind, namespace, name, err)
 }
@@ -1134,7 +1234,7 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 		return nil, errConnectionChanged()
 	}
 	if isObjectNotFound(err) {
-		return obj, resourceGetError(ctx, err, kind, namespace, name)
+		return obj, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
 	}
 	if err == nil && obj != nil {
 		projected := projectMCPSveltosReport(ctx, obj, "get")

@@ -1,5 +1,6 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
-import { isGitOpsCountGroup, SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui'
+import { SVELTOS_CAPI_GROUP, SVELTOS_CLUSTER_GROUP, SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui'
+import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui/components/gitops/gitops-count-group'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
 

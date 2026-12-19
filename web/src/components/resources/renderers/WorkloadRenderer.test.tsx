@@ -40,9 +40,13 @@ afterEach(async () => {
   onlineManager.setOnline(wasOnline)
 })
 
-async function render(canPatchInNamespace: boolean) {
+async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | 'user_denied') {
+  const refusal = reason && {
+    reasons: { 'workloadWrites.deployments': reason },
+    needs: reason === 'radar_ceiling' ? { 'workloadWrites.deployments': { capabilities: ['operate'], namespace: 'shop' } } : undefined,
+  }
   client.setQueryData(['capabilities'], { workloadWrites: writes(false) })
-  client.setQueryData(['capabilities', 'shop'], { workloadWrites: writes(canPatchInNamespace) })
+  client.setQueryData(['capabilities', 'shop'], { workloadWrites: writes(canPatchInNamespace), ...refusal })
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
@@ -56,7 +60,8 @@ async function render(canPatchInNamespace: boolean) {
   })
 }
 
-const hasScale = () => [...host.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Scale')
+const scaleButton = () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Scale')
+const hasScale = () => scaleButton() !== undefined
 
 describe('WorkloadRenderer Scale', () => {
   it('is hidden from a person who cannot patch Deployments in the namespace', async () => {
@@ -67,5 +72,17 @@ describe('WorkloadRenderer Scale', () => {
   it('is offered to a person who can patch Deployments in the namespace', async () => {
     await render(true)
     expect(hasScale()).toBe(true)
+    expect(scaleButton()?.disabled).toBe(false)
+  })
+
+  it('is hidden when the person\'s own permissions deny the patch', async () => {
+    await render(false, 'user_denied')
+    expect(hasScale()).toBe(false)
+  })
+
+  it('is shown disabled with the reason when the Radar ceiling refuses the patch', async () => {
+    await render(false, 'radar_ceiling')
+    expect(scaleButton()?.disabled).toBe(true)
+    expect(scaleButton()?.getAttribute('aria-label')).toBe("Can't scale: Not enabled for Radar on this cluster: needs operate in shop.")
   })
 })

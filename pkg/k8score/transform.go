@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -64,6 +65,10 @@ func DropManagedFields(obj any) (any, error) {
 
 	case *corev1.Event:
 		// Special handling for Events — aggressively strip to essentials
+		var evLabels map[string]string
+		if len(o.Labels) > 0 {
+			evLabels = maps.Clone(o.Labels)
+		}
 		return &corev1.Event{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:              o.Name,
@@ -71,6 +76,7 @@ func DropManagedFields(obj any) (any, error) {
 				UID:               o.UID,
 				ResourceVersion:   o.ResourceVersion,
 				CreationTimestamp: o.CreationTimestamp,
+				Labels:            evLabels,
 			},
 			InvolvedObject: o.InvolvedObject,
 			Related:        o.Related,

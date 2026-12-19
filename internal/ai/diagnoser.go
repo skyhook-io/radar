@@ -35,6 +35,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
 	"github.com/skyhook-io/radar/pkg/investigation"
+	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
 )
 
 // ErrNoCLI means no usable agent CLI was found on PATH — the feature stays
@@ -43,6 +44,7 @@ var ErrNoCLI = errors.New("no agent CLI available")
 
 // Request is one investigation target (or a follow-up turn).
 type Request struct {
+	scale     *scaleverify.Check
 	Kind      string
 	Group     string
 	Namespace string
@@ -130,7 +132,11 @@ func turnPrompt(req Request) string {
 	case strings.TrimSpace(req.Question) == "":
 		return investigation.TaskPrompt(target, req.Health, opts)
 	case req.Verify:
-		return investigation.VerificationPrompt(req.Question, opts)
+		prompt := investigation.VerificationPrompt(req.Question, opts)
+		if req.scale != nil {
+			prompt += req.scale.Instruction()
+		}
+		return prompt
 	default:
 		return investigation.FollowUpPrompt(req.Question, opts)
 	}
@@ -172,6 +178,8 @@ type Diagnosis struct {
 	// issuedEvidence is a private snapshot from Radar's transport for this exact
 	// turn. It is intentionally unexported and never serialized or model-authored.
 	issuedEvidence investigationrefs.Records
+	issuedCalls    map[string]investigationrefs.Call
+	scale          *scaleverify.Check
 }
 
 // diagnosisFromText reads the CLI's final text through the contract parser.
@@ -184,8 +192,9 @@ func diagnosisFromText(text string) Diagnosis {
 // "turn" marks the start of a new turn (carries Question/Apply) so a connecting
 // or reconnecting client can reconstruct turn boundaries from the event log.
 type StreamEvent struct {
-	Type  string `json:"type"`            // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
-	Phase string `json:"phase,omitempty"` // "investigating"|"connected"|"ready"
+	RecordedAt string `json:"recordedAt,omitempty"` // set by the run when appended, retained on replay
+	Type       string `json:"type"`                 // "turn"|"phase"|"step"|"thinking"|"done"|"error"|"closed"
+	Phase      string `json:"phase,omitempty"`      // "investigating"|"connected"|"ready"
 	// Startup facts reported by the agent CLI on the "ready" phase: the model it
 	// resolved, how many Radar tools it registered, and each MCP server's status.
 	Model             string               `json:"model,omitempty"`
@@ -499,6 +508,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 	path := "/mcp-apply"
 	evidenceScope := ""
 	var evidenceLease *investigationrefs.Scope
+	var issuedCalls map[string]investigationrefs.Call
 	if !req.Apply {
 		if d.evidenceRefs == nil {
 			return Diagnosis{}, errors.New("ai: investigation evidence registry not configured")
@@ -511,7 +521,10 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 			evidenceScope = strings.ToLower(rand.Text())
 		}
 		var err error
-		evidenceLease, err = d.evidenceRefs.Begin(evidenceScope)
+		if req.scale != nil {
+			issuedCalls = make(map[string]investigationrefs.Call)
+		}
+		evidenceLease, err = d.evidenceRefs.BeginWithCalls(evidenceScope, issuedCalls)
 		if err != nil {
 			return Diagnosis{}, fmt.Errorf("ai: begin investigation evidence scope: %w", err)
 		}
@@ -621,6 +634,7 @@ func (d *Diagnoser) DiagnoseStream(ctx context.Context, req Request, onEvent fun
 		// MCP call from minting evidence for a completed turn. The deferred close
 		// remains as the all-earlier-exits cleanup path.
 		diag.issuedEvidence = evidenceLease.Close()
+		diag.issuedCalls = issuedCalls
 	}
 	if waitErr != nil {
 		if ctx.Err() != nil {

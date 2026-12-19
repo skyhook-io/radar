@@ -90,7 +90,11 @@ import (
 
 // Server is the Explorer HTTP server
 type Server struct {
-	contextSwitch           k8s.ContextSwitchTracker
+	secretReveals secretRevealLimits
+	contextSwitch k8s.ContextSwitchTracker
+	// gpuFleetSnapshot, when set, replaces the bound connection's fleet GPU
+	// advisory read (tests).
+	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
@@ -600,6 +604,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		r.Use(s.requireSameOrigin)
 		r.Use(s.refreshIntegrationProfiles)
 		r.Use(bindRequestConnection)
+		r.Use(k8s.RecordImpersonationRefusals)
 		// Streaming endpoints (SSE/WebSocket) - no timeout
 		r.Get("/events/stream", s.handleSSE)
 		r.Get("/pods/{namespace}/{name}/logs/stream", s.handlePodLogsStream)
@@ -613,6 +618,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		// Outside the 60s timeout group because a large upload over a slow
 		// cluster link takes longer.
 		s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/files/upload", resourceactions.ActionPodUploadFile, s.bindWrite(s.handlePodFileUpload))
+		// A save is two execs (re-read, then write); it carries its own bound,
+		// podFileEditTimeout, like the upload beside it.
+		s.bindAction(r, http.MethodPut, "/pods/{namespace}/{name}/files/content", resourceactions.ActionPodEditFile, s.bindWrite(s.handlePodFileEdit))
 		r.Get("/workloads/{kind}/{namespace}/{name}/logs/stream", s.handleWorkloadLogsStream)
 		r.Get("/cnpg/clusters/{namespace}/{name}/logs/stream", s.handleCNPGClusterLogsStream)
 		// AI investigation event stream via SSE — long-lived; lives outside the
@@ -656,7 +664,6 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/dashboard", s.handleDashboard)
 			r.Get("/vitals", s.handleVitals)
 			r.Get("/dashboard/crds", s.handleDashboardCRDs)
-			r.Get("/dashboard/helm", s.handleDashboardHelm)
 			r.Get("/cluster-info", s.handleClusterInfo)
 			r.Get("/capabilities", s.handleCapabilities)
 			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
@@ -765,8 +772,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
+			r.Get("/gpus/fleet-summary", s.handleGPUsFleetSummary)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
 			r.Get("/gpus/workloads", s.handleGPUsWorkloads)
+			r.Get("/gpus/advisories", s.handleGPUsAdvisories)
+			r.Get("/gpus/telemetry", s.handleGPUsTelemetry)
 
 			r.Get("/namespaces", s.handleNamespaces)
 			r.Get("/api-resources", s.handleAPIResources)
@@ -779,8 +789,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/resources/apply", resourceactions.ActionResourceApply, s.bindWrite(s.handleApplyResource))
 			s.bindAction(r, http.MethodPut, "/resources/{kind}/{namespace}/{name}", resourceactions.ActionResourceUpdate, s.bindWrite(s.handleUpdateResource))
 			r.Get("/resources/{kind}/{namespace}/{name}/cascade-preview", s.handleCascadeDeletePreview)
+			// Whether the caller may delete and force-delete this object through Radar.
+			r.Get("/resources/{kind}/{namespace}/{name}/delete-access", s.handleDeleteAccess)
 			s.bindAction(r, http.MethodDelete, "/resources/{kind}/{namespace}/{name}", resourceactions.ActionResourceDelete, s.bindWrite(s.handleDeleteResource))
 			r.Get("/secrets/certificate-expiry", s.handleSecretCertExpiry)
+			s.bindAction(r, http.MethodPost, "/secrets/{namespace}/{name}/reveal", resourceactions.ActionSecretReveal, s.handleRevealSecret)
 			r.Get("/sealedsecrets/controller", s.handleSealedSecretsController)
 			r.Get("/traefik/routes", s.handleTraefikRoutes)
 			// The serving controller's public sealing certificate, from its fixed
@@ -842,6 +855,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// fan-out for cross-cluster issues.
 			r.Get("/issues", s.handleIssues)
 			r.Get("/issues/resource/{kind}/{namespace}/{name}", s.handleResourceIssues)
+			r.Get("/issues/resource/{kind}/{namespace}/{name}/chaos", s.handleResourceActiveChaos)
 			r.Get("/issues/recent-changes", s.handleIssueRecentChanges)
 			r.Get("/settings/audit", s.handleGetAuditSettings)
 			r.Put("/settings/audit", s.handlePutAuditSettings)
@@ -1684,6 +1698,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		KagentWorkspace:              true,
 		ResourceIssues:               true,
 		ResourceIssueCoverage:        true,
+		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
 		PodEnvironment:               true,
@@ -1702,6 +1717,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
 		WorkloadRestartPreconditions: true,
+		RolloutPromoteGate:           true,
 		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
@@ -1718,6 +1734,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		HelmSourceIdentity:           true,
 		HelmInventory:                true,
 		SecretLiveRead:               true,
+		SecretReveal:                 true,
 		ClusterScopedPlaceholder:     true,
 		KueuePendingPosition:         true,
 		RayClusterPods:               true,
@@ -1726,6 +1743,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		KueueQueueWorkloads:          true,
 		CapacityKueueAdmission:       true,
 		PodFileUpload:                true,
+		PodFileEdit:                  true,
 		Vulnerabilities:              true,
 		VulnerabilitiesExport:        true,
 		RuntimeAdvisoryChecks:        true,
@@ -1739,10 +1757,14 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
 		WorkloadHealthBatch:          true,
+		ConstrainedImpersonation:     true,
+		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
+		GPUAdvisoryFleet:             true,
+		GPUFleetTelemetry:            true,
 	}
 }
 
@@ -1754,8 +1776,15 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	var caps *k8s.Capabilities
 	var err error
 
-	// When auth is enabled, check capabilities for the specific user
-	if user := auth.UserFromContext(r.Context()); user != nil {
+	// No RBAC checks until connected. Each one runs the exec credential plugin,
+	// so a page loaded while Radar is still connecting would queue a dozen
+	// extra plugin runs (and browser sign-in tabs) behind the connectivity
+	// check. The browser fetches capabilities again once connected.
+	connected := k8s.GetConnectionStatus().State == k8s.StateConnected
+	if !connected {
+		caps = &k8s.Capabilities{HelmWriteUnavailable: true}
+	} else if user := auth.UserFromContext(r.Context()); user != nil {
+		// When auth is enabled, check capabilities for the specific user
 		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user.Username, user.Groups)
 	} else {
 		caps, err = k8s.CheckCapabilities(r.Context())
@@ -1780,17 +1809,17 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps.OwnerAccessSetup = readOwnerAccessSetup()
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
-	gpuAdvisoryMode := prometheuspkg.GPUAdvisoryModeFromEnv()
-	caps.GPUAdvisory = gpuAdvisoryMode != prometheuspkg.GPUAdvisoryOff
-	caps.GPUAdvisoryValidation = gpuAdvisoryMode == prometheuspkg.GPUAdvisoryValidation
+	caps.GPUAdvisory = true
 	caps.Features = advertisedFeatures()
 	caps.SveltosInstalled = SveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         s.resourceActionEngine().ActionIDs(),
 	}
-	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
+	// handlePodFileUpload and handlePodFileEdit refuse in Radar Cloud; hide
+	// the controls to match.
 	caps.Features.PodFileUpload = !cloudMode()
+	caps.Features.PodFileEdit = !cloudMode()
 	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
@@ -1802,12 +1831,13 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		caps.Username = user.Username
+		caps.Impersonation = k8s.ImpersonationCapabilityFor(conn, user)
 	}
 
 	// Namespace-scoped re-check for controls whose permission can differ by
 	// namespace. This keeps action visibility aligned with the namespace the
 	// user is viewing rather than only the kubeconfig default namespace.
-	if ns := r.URL.Query().Get("namespace"); ns != "" {
+	if ns := r.URL.Query().Get("namespace"); ns != "" && connected {
 		var nsCaps *k8s.NamespaceCapabilities
 		if user := auth.UserFromContext(r.Context()); user != nil {
 			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, ns)
@@ -1889,6 +1919,7 @@ func mergeNamespaceCapabilities(caps *k8s.Capabilities, nsCaps *k8s.NamespaceCap
 	caps.PortForward = mergeNamespaceCapability(caps.PortForward, nsCaps.PortForward, nsCaps.Errors.PortForward)
 	caps.HelmWrite = mergeNamespaceCapability(caps.HelmWrite, nsCaps.HelmWrite, nsCaps.Errors.HelmWrite)
 	k8s.MergeWorkloadWrites(&caps.WorkloadWrites, nsCaps.WorkloadWrites, nsCaps.Errors.WorkloadWrites, mergeNamespaceCapability)
+	k8s.MergeCapabilityReasons(caps, nsCaps)
 }
 
 func mergeNamespaceCapability(global, namespaced, checkErrored bool) bool {
@@ -1941,7 +1972,7 @@ func (s *Server) parseNamespacesForUserWithStatus(r *http.Request) ([]string, bo
 }
 
 // resolveHelmNamespaces decides which namespaces a Helm list (releases, upgrade
-// checks, dashboard summary) should query for this request. Helm releases are
+// checks, the inventory) should query for this request. Helm releases are
 // always namespaced (stored as Secrets/ConfigMaps in a namespace), so unlike
 // cluster-scoped kinds it is always safe to narrow an "all namespaces" request
 // to the identity's accessible namespaces — which is what lets a
@@ -2151,19 +2182,20 @@ func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
 	if budget := requestAccessBudget(ctx); budget != nil {
 		if allowed, hit := s.accessReviews.Cached(perms, genStr, question); hit {
-			return allowed, true
+			return ceilingGatedDecision(ctx, user, group, resource, "", namespace, verb, allowed, true)
 		}
 		if consumeBudget && (ctx.Err() != nil || !readscope.ConsumeAccessBudget(budget)) {
 			return false, false
 		}
 	}
-	return s.accessReviews.Decide(ctx, user, perms, genStr, question, func(ctx context.Context) (bool, bool) {
+	allowed, authoritative := s.accessReviews.Decide(ctx, user, perms, genStr, question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
 		// leave unbounded.
 		ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
 		defer cancel()
 		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
 	})
+	return ceilingGatedDecision(ctx, user, group, resource, "", namespace, verb, allowed, authoritative)
 }
 
 func (s *Server) sveltosReportAccessCheckerForUser(ctx context.Context, user *auth.User, budget *atomic.Int32) k8s.ReportAccessChecker {
@@ -2765,26 +2797,26 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// namespaces whose own informers have synced; its lister is withheld
 	// until it has loaded everywhere.
 	var partialRows []any
-	count := 0
 	if plan.wholeKindReady {
-		count = typedListCount(cache, key, namespaces)
+		if !s.checkResourceListSize(w, typedListCount(cache, key, namespaces), limit, target, plan.gaps) {
+			return
+		}
 	} else {
 		objs, ok := cache.ReadableObjects(key, namespaces)
 		if !ok {
 			s.writeReadFailure(w, kind, readFailuref(readreason.KindSyncPending, "%s are still loading, please retry shortly", key), &target)
 			return
 		}
+		if !s.checkResourceListSize(w, len(objs), limit, target, plan.gaps) {
+			return
+		}
 		partialRows = make([]any, 0, len(objs))
 		for _, obj := range objs {
 			if secret, ok := obj.(*corev1.Secret); ok {
-				obj = k8score.WithoutHelmReleaseValues(secret)
+				obj = withoutSecretValues(secret)
 			}
 			partialRows = append(partialRows, obj)
 		}
-		count = len(partialRows)
-	}
-	if !s.checkResourceListSize(w, count, limit, target, plan.gaps) {
-		return
 	}
 	var result any
 
@@ -2922,11 +2954,11 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		result, err = listPerNs(
 			func() (any, error) {
 				items, err := lister.List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 			func(ns string) (any, error) {
 				items, err := lister.Secrets(ns).List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretListItems(items), err
 			},
 		)
 	case "events":
@@ -3446,7 +3478,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		resp := newResourceReadResponse(read)
+		resp := s.resourceReadResponseFor(r, read)
 		if reportFacts != nil {
 			if resp.Sveltos == nil {
 				resp.Sveltos = &sveltos.ResourceFacts{}
@@ -3709,13 +3741,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 
 	if secret, ok := resource.(*corev1.Secret); ok {
 		response.CertificateInfo = topology.ParseSecretCertificates(secret)
+		response.Resource = withoutSecretValues(secret)
 	}
 
 	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	resp := newResourceReadResponse(response)
+	resp := s.resourceReadResponseFor(r, response)
 	if reportFacts != nil {
 		if resp.Sveltos == nil {
 			resp.Sveltos = &sveltos.ResourceFacts{}
@@ -3725,10 +3758,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, resp)
 }
 
-// servedSecret returns a cached Secret as it may be served. The cache holds
+// servedSecret returns a cached Secret as it may be served: without values
+// where the ceiling withholds them, otherwise as cached. The cache holds
 // digests in place of Helm release values and large TLS private keys, so those
-// are read live; false means the answer was already written.
+// are read live. False means the answer was already written.
 func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *corev1.Secret) (any, bool) {
+	if s.secretValuesWithheldFor(r, cached.Namespace) != nil {
+		return withoutSecretValues(cached), true
+	}
 	// A HEAD lookup only asks whether the Secret exists, so it never needs
 	// the values the cache replaces with digests.
 	if !k8score.HasDigestedSecretValues(cached) || r.Method == http.MethodHead {
@@ -4934,11 +4971,16 @@ func (s *Server) handleApplyResource(w http.ResponseWriter, r *http.Request) {
 				s.writeApplyResourceError(w, http.StatusNotFound, errMsg, results, i, len(docs))
 				return
 			}
-			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+				s.writeApplyResourceError(w, http.StatusServiceUnavailable, errMsg, results, i, len(docs))
+				return
+			}
+			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
 				s.writeApplyResourceError(w, http.StatusUnprocessableEntity, errMsg, results, i, len(docs))
 				return
 			}
-			if strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
+			if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) ||
+				strings.Contains(err.Error(), "invalid YAML") || strings.Contains(err.Error(), "must include") {
 				s.writeApplyResourceError(w, http.StatusBadRequest, errMsg, results, i, len(docs))
 				return
 			}
@@ -5010,6 +5052,18 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		if errors.Is(err, k8score.ErrDiscoveryIncomplete) {
+			s.writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		if errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if errors.Is(err, resourceid.ErrInvalidAPIVersion) || errors.Is(err, k8score.ErrUnknownResourceKind) {
+			s.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			s.writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -5022,6 +5076,21 @@ func (s *Server) handleUpdateResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A successful YAML update must not send other Secret keys back to the client.
+	if result.GetAPIVersion() == "v1" && result.GetKind() == "Secret" {
+		w.Header().Set("Cache-Control", "no-store")
+		if data, ok := result.Object["data"].(map[string]any); ok {
+			for key := range data {
+				data[key] = nil
+			}
+		} else {
+			delete(result.Object, "data")
+		}
+		delete(result.Object, "stringData")
+		annotations := result.GetAnnotations()
+		delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+		result.SetAnnotations(annotations)
+	}
 	s.writeJSON(w, result)
 }
 
@@ -5320,6 +5389,7 @@ func (s *Server) handleConnectionStatus(w http.ResponseWriter, r *http.Request) 
 		// Lets the browser stand down its auto-retry for the whole auth-loss
 		// episode, even when the live errorType flips to non-auth values.
 		"authRecoveryOwed": k8s.RuntimeAuthRecoveryOwed(),
+		"autoRetryStopped": status.AutoRetryStopped,
 	}
 	connectionIdentityFields(status, response)
 
@@ -5433,6 +5503,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
 			return
 		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
+			return
+		}
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, fmt.Sprintf("insufficient permissions to read kubeconfig secret in namespace %q", ns))
 			return
@@ -5509,6 +5583,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
+			return
+		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
 			return
 		}
 		if apierrors.IsForbidden(err) {
@@ -5671,11 +5749,24 @@ func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 	s.writeErrorFields(w, status, message, map[string]string{})
 }
 
-func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message string, body map[string]string) {
+func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message string, fields map[string]string) {
+	body := map[string]any{}
+	for k, v := range fields {
+		body[k] = v
+	}
 	body["error"] = message
 	if k8s.IsUserTokenRequired(message) {
 		status = http.StatusForbidden
 		body["reason"] = pkgauth.UserTokenRequiredReason
+	}
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+		status = refusal.Status
+		if refusal.Code != "" {
+			body["error_code"] = refusal.Code
+		}
+		if refusal.Need != nil {
+			body["ceiling"] = refusal.Need
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -5685,15 +5776,23 @@ func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message str
 }
 
 func (s *Server) writeApplyResourceError(w http.ResponseWriter, status int, message string, results []k8s.ApplyResourceResult, failedIndex, total int) {
+	refusal, ok := k8s.ImpersonationRefusal(w, message)
+	if ok {
+		status = refusal.Status
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	payload := struct {
 		Error       string                    `json:"error"`
+		ErrorCode   string                    `json:"error_code,omitempty"`
+		Ceiling     *pkgauth.CeilingNeed      `json:"ceiling,omitempty"`
 		Results     []k8s.ApplyResourceResult `json:"results,omitempty"`
 		FailedIndex int                       `json:"failedIndex"`
 		Total       int                       `json:"total"`
 	}{
 		Error:       message,
+		ErrorCode:   refusal.Code,
+		Ceiling:     refusal.Need,
 		Results:     results,
 		FailedIndex: failedIndex,
 		Total:       total,

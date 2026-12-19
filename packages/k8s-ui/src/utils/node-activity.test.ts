@@ -37,6 +37,11 @@ describe('nodeActivity', () => {
     }, now)).toEqual({ kind: 'awaiting', label: 'Waiting for promotion', note: 'Step 2 (Pause: until promoted)' })
   })
 
+  it('keeps the pause a wait is at, for a Promote bound to it', () => {
+    expect(nodeActivity({ awaiting: { label: 'Waiting for promotion', gate: 'uid/abc/1/2026-12-08T10:00:00Z' } }, now))
+      .toMatchObject({ kind: 'awaiting', gate: 'uid/abc/1/2026-12-08T10:00:00Z' })
+  })
+
   it('spins only for a rollout that moves', () => {
     expect(nodeActivity({ rollout: { phase: 'progressing', active: true, label: 'Rolling out', detail: '1/3 updated' } }, now))
       .toEqual({ kind: 'working', label: 'Rolling out', note: '1/3 updated' })

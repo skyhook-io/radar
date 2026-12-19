@@ -3,6 +3,7 @@ package mcp
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Large ConfigMaps (init scripts, bundled JSON configs) can dominate a
@@ -121,6 +122,39 @@ func multiPodLogBundleNarrowHint(namespace string, stats multiPodLogBundleCap, p
 		"log bundle truncated: %s (%d KiB aggregate log-content cap reached) — use `get_pod_logs namespace=%q name=%q container=%q previous=%t` to inspect the omitted stream, or narrow with since= or grep=",
 		scope, maxMultiPodLogBundleBytes/1024, namespace, stats.FirstOmittedPod, stats.FirstOmittedContainer, previous,
 	)
+}
+
+// logStreamTailNarrowHint formats the per-stream tail-cap steering hint for
+// get_pod_logs (multiPod=false) and get_workload_logs (multiPod=true), omitting
+// parameters the caller already provided and reflecting Kubernetes PodLogOptions
+// semantics (tail_lines caps the fetched tail before client-side grep=, and
+// sinceSeconds intersects tail_lines rather than widening past it).
+func logStreamTailNarrowHint(multiPod bool, tailLines int64, hasSince, hasGrep, hasContainer bool) string {
+	if hasGrep {
+		prefix := fmt.Sprintf("grep= only scanned the fetched tail (tail_lines=%d cap reached)", tailLines)
+		if multiPod {
+			prefix = fmt.Sprintf("grep= only scanned each container's fetched tail (at least one reached tail_lines=%d)", tailLines)
+		}
+		if multiPod && !hasContainer {
+			return prefix + " — raise tail_lines, or narrow with container="
+		}
+		return prefix + " — raise tail_lines"
+	}
+
+	var filterOpts []string
+	if !hasSince {
+		filterOpts = append(filterOpts, "since= (e.g. 10m)")
+	}
+	filterOpts = append(filterOpts, "grep= regex")
+	if !hasContainer {
+		filterOpts = append(filterOpts, "container=")
+	}
+
+	prefix := fmt.Sprintf("log stream tailed to %d lines (cap reached)", tailLines)
+	if multiPod {
+		prefix = fmt.Sprintf("at least one pod's log stream tailed to %d lines (cap reached)", tailLines)
+	}
+	return fmt.Sprintf("%s — raise tail_lines for earlier lines, or filter with %s", prefix, strings.Join(filterOpts, ", "))
 }
 
 // truncateLargeConfigMapData truncates oversized values in a minified

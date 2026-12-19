@@ -389,13 +389,18 @@ func TestPrepareCloudUpgradePinsReleaseAndUpgradesToChartAppVersion(t *testing.T
 }
 
 // The chart refuses rbac.selfUpgrade=true on a release that sets
-// disableSelfUpgrade: true or rbac.secretAccess: none. The release values a
-// caller reads first say so, and adopting with selfUpgrade off passes the
-// dry run that selfUpgrade on fails.
+// disableSelfUpgrade: true, rbac.secretAccess: none or constrained
+// impersonation. The release values a caller reads first say so, and adopting
+// with selfUpgrade off passes the dry run that selfUpgrade on fails.
 func TestCloudUpgradeSelfUpgradeAgainstReleaseSettings(t *testing.T) {
+	constrained := map[string]any{
+		"auth": map[string]any{"mode": "proxy", "impersonation": map[string]any{"mode": "constrained"}},
+		"rbac": map[string]any{"podExec": false, "portForward": false, "selfUpgrade": false, "viewNodeRuntime": false},
+	}
 	for name, releaseValues := range map[string]map[string]any{
 		"disableSelfUpgrade": {"disableSelfUpgrade": true},
 		"secretAccess none":  {"rbac": map[string]any{"secretAccess": "none", "traffic": false}},
+		"constrained":        constrained,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := memoryActionConfig(t)
@@ -418,7 +423,7 @@ func TestCloudUpgradeSelfUpgradeAgainstReleaseSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			summary, err := cloudReleaseValuesWith(cfg, "radar")
+			summary, err := cloudReleaseValuesWith(cfg, "default", "radar")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -427,6 +432,9 @@ func TestCloudUpgradeSelfUpgradeAgainstReleaseSettings(t *testing.T) {
 			}
 			if name == "secretAccess none" && (summary.DisableSelfUpgrade || summary.SecretAccess != "none") {
 				t.Fatalf("summary = %+v, want secretAccess none", summary)
+			}
+			if name == "constrained" && summary.ImpersonationMode != "constrained" {
+				t.Fatalf("summary = %+v, want constrained impersonation", summary)
 			}
 
 			targetChart, err := loader.Load("../../deploy/helm/radar")
@@ -450,11 +458,89 @@ func TestCloudUpgradeSelfUpgradeAgainstReleaseSettings(t *testing.T) {
 				}, "1.5.4")
 				return err
 			}
-			if err := prepare(true); err == nil || !strings.Contains(err.Error(), "rbac.selfUpgrade=true conflicts") {
+			conflict := "rbac.selfUpgrade=true conflicts"
+			if name == "constrained" {
+				conflict = "cannot be used with rbac.selfUpgrade=true"
+			}
+			if err := prepare(true); err == nil || !strings.Contains(err.Error(), conflict) {
 				t.Fatalf("selfUpgrade on: err = %v, want the chart's conflict", err)
 			}
 			if err := prepare(false); err != nil {
 				t.Fatalf("selfUpgrade off: %v", err)
+			}
+		})
+	}
+}
+
+// An OSS release with rbac.create=false has no chart RBAC for Radar Cloud's
+// role bindings to join, so the chart refuses the adoption with its own reason
+// until the release also sets cloud.defaultRbac.create=false.
+func TestCloudUpgradeOfAReleaseWithoutChartRBAC(t *testing.T) {
+	for name, tc := range map[string]struct {
+		releaseValues map[string]any
+		refused       bool
+	}{
+		"Radar Cloud bindings asked for": {releaseValues: map[string]any{"rbac": map[string]any{"create": false}}, refused: true},
+		"bindings turned off": {releaseValues: map[string]any{
+			"rbac":  map[string]any{"create": false},
+			"cloud": map[string]any{"defaultRbac": map[string]any{"create": false}},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := memoryActionConfig(t)
+			currentChart, err := loader.Load("../../deploy/helm/radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			currentChart.Metadata.Version = "1.23.0"
+			currentChart.Metadata.AppVersion = "1.23.0"
+			current, err := runServerDryRun(context.Background(), cfg, &InstallRequest{
+				ReleaseName: "radar", Namespace: "default", ChartName: "radar", Version: "1.23.0", Repository: "unused",
+				Values: tc.releaseValues,
+			}, currentChart)
+			if err != nil {
+				t.Fatalf("render current release: %v", err)
+			}
+			current.Info.Status = release.StatusDeployed
+			current.Config = tc.releaseValues
+			if err := cfg.Releases.Create(current); err != nil {
+				t.Fatal(err)
+			}
+			summary, err := cloudReleaseValuesWith(cfg, "default", "radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if create, ok := summary.RBAC["create"]; !ok || create {
+				t.Fatalf("summary.RBAC = %v, want create false", summary.RBAC)
+			}
+
+			targetChart, err := loader.Load("../../deploy/helm/radar")
+			if err != nil {
+				t.Fatal(err)
+			}
+			targetChart.Metadata.Version = "1.24.0"
+			targetChart.Metadata.AppVersion = "1.24.0"
+			server := preparedChartServer(t, targetChart)
+			defer server.Close()
+			_, err = (&Client{}).prepareCloudUpgradeWith(context.Background(), cfg, InstallRequest{
+				ReleaseName: "radar", Namespace: "default", ChartName: "radar", Repository: server.URL,
+				Values: map[string]any{
+					"cloud": map[string]any{
+						"enabled": true, "url": "wss://cloud.invalid/agent",
+						"clusterName": "cluster-id", "existingSecret": "radar-cloud-config",
+					},
+					"rbac": map[string]any{"selfUpgrade": false},
+				},
+			}, "1.5.4")
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("adopt: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "templates/validate.yaml") ||
+				!strings.Contains(err.Error(), "rbac.create=false renders no RBAC, but cloud.defaultRbac.create=true asks for the Radar Cloud role bindings") {
+				t.Fatalf("adopt: err = %v, want the chart's own refusal", err)
 			}
 		})
 	}
@@ -513,4 +599,72 @@ entries:
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+// A caller that reads release values before PrepareCloudUpgrade gets the same
+// refusal it would: a missing or failed release isn't deployed, and a release
+// of another chart isn't Radar's.
+func TestCloudReleaseValuesRefusesLikePrepareCloudUpgrade(t *testing.T) {
+	cfg := memoryActionConfig(t)
+	if _, err := cloudReleaseValuesWith(cfg, "default", "radar"); err == nil {
+		t.Fatal("missing release: want an error")
+	} else if _, ok := err.(*CloudReleaseNotDeployedError); !ok {
+		t.Fatalf("missing release error = %T: %v", err, err)
+	}
+
+	radarChart, err := loader.Load("../../deploy/helm/radar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := &release.Release{Name: "radar", Namespace: "default", Version: 1, Chart: radarChart,
+		Info: &release.Info{Status: release.StatusFailed}, Config: map[string]any{"auth": map[string]any{"mode": "oidc"}}}
+	if err := cfg.Releases.Create(failed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cloudReleaseValuesWith(cfg, "default", "radar"); err == nil {
+		t.Fatal("failed release: want an error")
+	} else if _, ok := err.(*CloudReleaseNotDeployedError); !ok {
+		t.Fatalf("failed release error = %T: %v", err, err)
+	}
+
+	other := *radarChart
+	otherMeta := *radarChart.Metadata
+	otherMeta.Name = "not-radar"
+	other.Metadata = &otherMeta
+	cfg = memoryActionConfig(t)
+	if err := cfg.Releases.Create(&release.Release{Name: "radar", Namespace: "default", Version: 1, Chart: &other,
+		Info: &release.Info{Status: release.StatusDeployed}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cloudReleaseValuesWith(cfg, "default", "radar"); err == nil {
+		t.Fatal("another chart's release: want an error")
+	} else if _, ok := err.(*NotOfficialRadarReleaseError); !ok {
+		t.Fatalf("another chart's release error = %T: %v", err, err)
+	}
+}
+
+func TestExtraArgsTurnOn(t *testing.T) {
+	for _, tc := range []struct {
+		args []any
+		want bool
+	}{
+		{args: []any{"--disable-self-upgrade"}, want: true},
+		{args: []any{"-disable-self-upgrade=true"}, want: true},
+		{args: []any{"--list-page-size=200", "--disable-self-upgrade=1"}, want: true},
+		{args: []any{"--disable-self-upgrade=false"}, want: false},
+		{args: []any{"--disable-self-upgrade-later"}, want: false},
+		{args: []any{"disable-self-upgrade"}, want: false},
+		{args: nil, want: false},
+		{args: []any{"--disable-self-upgrade", "--disable-self-upgrade=false"}, want: false},
+		{args: []any{"--disable-self-upgrade=false", "--disable-self-upgrade"}, want: true},
+		{args: []any{"--", "--disable-self-upgrade"}, want: false},
+		{args: []any{"--disable-self-upgrade={{ true }}"}, want: true},
+		{args: []any{"--disable-self-upgrade=$(OPT_OUT)"}, want: true},
+		{args: []any{`{{ "--disable-self-upgrade" }}`}, want: true},
+	} {
+		got := extraArgsTurnOn(map[string]any{"extraArgs": tc.args}, "disable-self-upgrade")
+		if got != tc.want {
+			t.Errorf("extraArgsTurnOn(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
 }

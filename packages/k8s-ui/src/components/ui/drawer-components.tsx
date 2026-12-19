@@ -3,7 +3,9 @@ import { canonicalReadCode, gapReasonText } from '../../utils/read-actions'
 import { customResourceDefinitionRef, getCRDDefinitionsSnapshot, subscribeCRDDefinitions } from '../../utils/navigation'
 import { Disclosure } from './Disclosure'
 import { createContext, useContext, useState, useSyncExternalStore } from 'react'
-import { Copy, Check, Tag, AlertTriangle, CheckCircle, ExternalLink, Layers, X, Minus, Lock } from 'lucide-react'
+import { Copy, Check, Tag, AlertTriangle, ExternalLink, Layers, X, Minus, Lock } from 'lucide-react'
+import { AlertBanner } from './AlertBanner'
+export { AlertBanner, type AlertBannerProps } from './AlertBanner'
 import { clsx } from 'clsx'
 import { formatDuration, formatResources } from '../resources/resource-utils'
 import { getEffectiveResources } from '../../utils/extended-resources'
@@ -11,6 +13,7 @@ import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
 import { getKindColorClass } from '../ui/Badge'
+import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 
 // ============================================================================
@@ -247,6 +250,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'NamespaceFinalizersRemaining',
   // Core K8s — workloads
   'ReplicaFailure',
+  'SchedulingBlocked',
   // NPD — upstream default configs
   'KernelDeadlock',
   'CperHardwareErrorFatal',
@@ -329,9 +333,32 @@ function isConditionHealthy(cond: { type?: string; status?: string }): boolean {
 
 export type ConditionTone = 'ok' | 'warning' | 'fail' | 'unknown' | 'neutral'
 
-export function defaultConditionTone(cond: { type?: string; status?: string }): Exclude<ConditionTone, 'neutral'> {
+export function defaultConditionTone(cond: { type?: string; status?: string; reason?: string }): Exclude<ConditionTone, 'neutral'> {
   const faultTone = getNodeFaultConditionTone(cond)
   if (faultTone) return faultTone
+  if (cond.type === 'Progressing' && cond.status === 'False' && cond.reason === 'RecreateCompleted') {
+    return 'ok'
+  }
+  if (cond.type === 'PodResizePending') {
+    if (cond.status === 'True') return cond.reason === 'Infeasible' ? 'fail' : 'warning'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'PodResizeInProgress') {
+    if (cond.status === 'True') return cond.reason === 'Error' ? 'fail' : 'unknown'
+    if (cond.status === 'False') return 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'DrainInProgress') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
+    return 'unknown'
+  }
+  if (cond.type === 'Drained') {
+    if (cond.status === 'True') return 'warning'
+    if (cond.status === 'False') return cond.reason === 'KubectlDrainFailed' ? 'warning' : 'ok'
+    return 'unknown'
+  }
   if (cond.status !== 'True' && cond.status !== 'False') return 'unknown'
   return isConditionHealthy(cond) ? 'ok' : 'fail'
 }
@@ -423,88 +450,6 @@ export function ConditionsSection({
         </div>
       </div>
     </Section>
-  )
-}
-
-// ============================================================================
-// ALERT BANNER
-// ============================================================================
-
-// The message line is 12px body text, so it uses the neutral secondary tone:
-// the variants' tinted tones fall below 4.5:1 on their light backgrounds.
-const ALERT_COLORS = {
-  alert:   { bg: 'status-alert', border: '', title: '', message: 'text-theme-text-secondary', list: '', bullet: '' },
-  unknown: { bg: 'status-unknown', border: '', title: '', message: '', list: '', bullet: '' },
-  error:   { bg: 'bg-red-50 dark:bg-red-950/30', border: 'border-red-200 dark:border-red-800/30', title: 'text-red-700 dark:text-red-300', message: 'text-theme-text-secondary', list: 'text-red-600 dark:text-red-400', bullet: 'text-red-400/60 dark:text-red-400/50' },
-  warning: { bg: 'bg-amber-50 dark:bg-amber-950/30', border: 'border-amber-200 dark:border-amber-800/30', title: 'text-amber-700 dark:text-amber-300', message: 'text-theme-text-secondary', list: 'text-amber-600 dark:text-amber-400', bullet: 'text-amber-400/60 dark:text-amber-400/50' },
-  info:    { bg: 'bg-sky-50 dark:bg-sky-950/30', border: 'border-sky-200 dark:border-sky-800/30', title: 'text-sky-700 dark:text-sky-300', message: 'text-theme-text-secondary', list: 'text-sky-600 dark:text-sky-400', bullet: 'text-sky-400/60 dark:text-sky-400/50' },
-  success: { bg: 'bg-emerald-50 dark:bg-emerald-950/30', border: 'border-emerald-200 dark:border-emerald-800/30', title: 'text-emerald-700 dark:text-emerald-300', message: 'text-theme-text-secondary', list: 'text-emerald-600 dark:text-emerald-400', bullet: 'text-emerald-400/60 dark:text-emerald-400/50' },
-} as const
-
-const DEFAULT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  alert: AlertTriangle,
-  unknown: AlertTriangle,
-  error: AlertTriangle,
-  warning: AlertTriangle,
-  info: AlertTriangle,
-  success: CheckCircle,
-}
-
-interface AlertBannerProps {
-  variant: keyof typeof ALERT_COLORS
-  icon?: React.ComponentType<{ className?: string }>
-  title: React.ReactNode
-  message?: React.ReactNode
-  items?: React.ReactNode[]
-  children?: React.ReactNode
-  /** A control at the end of the title line, e.g. a link to where the problem is handled. */
-  action?: React.ReactNode
-  /** Replaces the default bottom margin (`mb-4`). */
-  className?: string
-}
-
-export function AlertBanner({ variant, icon, title, message, items, children, action, className }: AlertBannerProps) {
-  const colors = ALERT_COLORS[variant]
-  const Icon = icon || DEFAULT_ICONS[variant]
-  const hasBody = message || items || children
-
-  return (
-    <div className={clsx('p-3 border rounded-lg', className ?? 'mb-4', colors.bg, colors.border)}>
-      <div className={clsx('flex gap-2', hasBody ? 'items-start' : 'items-center')}>
-        <Icon className={clsx('w-4 h-4 shrink-0', colors.title, hasBody && 'mt-0.5')} />
-        {hasBody ? (
-          <div className="flex-1 min-w-0">
-            {action ? (
-              <div className={clsx('flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1', items && 'mb-1')}>
-                <div className={clsx('min-w-0 text-sm font-medium', colors.title)}>{title}</div>
-                <div className="shrink-0">{action}</div>
-              </div>
-            ) : (
-              <div className={clsx('text-sm font-medium', colors.title, items && 'mb-1')}>{title}</div>
-            )}
-            {message && <div className={clsx('text-xs mt-1 break-words', colors.message)}>{message}</div>}
-            {items && items.length > 0 && (
-              <ul className={clsx('text-xs space-y-1', colors.list)}>
-                {items.map((item, i) => (
-                  <li key={i} className="flex items-start gap-1.5">
-                    <span className={clsx(colors.bullet, 'mt-0.5')}>•</span>
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {children}
-          </div>
-        ) : action ? (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div className={clsx('min-w-0 text-sm font-medium', colors.title)}>{title}</div>
-            <div className="shrink-0">{action}</div>
-          </div>
-        ) : (
-          <div className={clsx('text-sm font-medium', colors.title)}>{title}</div>
-        )}
-      </div>
-    </div>
   )
 }
 
@@ -643,10 +588,21 @@ function ContainerResourcesLine({ resources }: { resources: any }) {
 
 // Pod-level budget (spec.resources) is shared by all containers, so it stays
 // its own row rather than being merged into the container rows.
-export function PodAggregateResources({ resources }: { resources: any }) {
+export function PodAggregateResources({
+  resources,
+  statusResources,
+}: {
+  resources: any
+  statusResources?: any
+}) {
   const hasRequests = Object.keys(resources?.requests ?? {}).length > 0
   const hasLimits = Object.keys(resources?.limits ?? {}).length > 0
   if (!hasRequests && !hasLimits) return null
+
+  const hasStatusRequests = Object.keys(statusResources?.requests ?? {}).length > 0
+  const hasStatusLimits = Object.keys(statusResources?.limits ?? {}).length > 0
+  const statusDiffers = hasResourceRequirementsDiff(resources, statusResources)
+
   return (
     <div className="rounded-[10px] border border-dashed border-theme-border p-3">
       <div className="flex items-baseline justify-between gap-2 mb-2">
@@ -654,8 +610,14 @@ export function PodAggregateResources({ resources }: { resources: any }) {
         <span className="text-xs text-theme-text-tertiary">Shared by all containers</span>
       </div>
       <div className="text-xs text-theme-text-secondary space-y-1">
-        {hasRequests && <div>Requests: {formatResources(resources.requests)}</div>}
-        {hasLimits && <div>Limits: {formatResources(resources.limits)}</div>}
+        {hasRequests && <div>{statusDiffers ? 'Desired requests' : 'Requests'}: {formatResources(resources.requests)}</div>}
+        {hasLimits && <div>{statusDiffers ? 'Desired limits' : 'Limits'}: {formatResources(resources.limits)}</div>}
+        {statusDiffers && hasStatusRequests && (
+          <div className="text-theme-text-tertiary">Applied requests: {formatResources(statusResources.requests)}</div>
+        )}
+        {statusDiffers && hasStatusLimits && (
+          <div className="text-theme-text-tertiary">Applied limits: {formatResources(statusResources.limits)}</div>
+        )}
       </div>
     </div>
   )

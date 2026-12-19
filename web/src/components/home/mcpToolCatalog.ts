@@ -48,6 +48,8 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'kind', required: true, desc: 'resource kind, e.g. pods, deployments, services' },
       { arg: 'group', desc: 'API group when the kind is ambiguous (e.g. serving.knative.dev)' },
       { arg: 'namespace', desc: 'filter to a specific namespace' },
+      { arg: 'label_selector', desc: 'Kubernetes label selector filter (e.g. app=api, tier in (web,api))' },
+      { arg: 'include_labels', desc: 'include metadata.labels on each row (default false)' },
       { arg: 'context', desc: 'per-row context: default (summaryContext) or none' },
     ],
   },

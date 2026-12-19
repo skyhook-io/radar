@@ -12,6 +12,7 @@ let response: Partial<GPUDevicesResponse> | undefined = {}
 let queryState: { isPending?: boolean; isError?: boolean; error?: unknown } = {}
 
 vi.mock('../../api/gpus', () => ({
+  useGPUFleetTelemetry: () => ({ supported: false, data: undefined, isPending: false, error: null }),
   useGPUDevices: (args: { classId?: string; q?: string; offset: number }) => {
     calls.push({ classId: args.classId, q: args.q, offset: args.offset })
     return {
@@ -27,6 +28,12 @@ vi.mock('../../api/gpus', () => ({
       refetch: vi.fn(),
     }
   },
+}))
+
+// Row actions read through React Query; their behaviour is covered in GPUDeviceRowActions.test.tsx.
+vi.mock('./GPUDeviceRowActions', () => ({
+  useGPUDeviceActionDialog: () => ({ start: vi.fn(), dialog: null }),
+  GPUDeviceRowActions: () => null,
 }))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

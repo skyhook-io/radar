@@ -2,7 +2,7 @@ package context
 
 import (
 	"fmt"
-	"github.com/skyhook-io/radar/pkg/sveltos"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -12,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -67,6 +69,11 @@ type ResourceSummary struct {
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
 	Sveltos                      *sveltos.ProfileSummary              `json:"sveltos,omitempty"`
 	SveltosCluster               *sveltos.RegistrationRow             `json:"sveltosCluster,omitempty"`
+	// CustomResourceDefinition carries the declared API identity of an
+	// apiextensions.k8s.io CustomResourceDefinition (group, kind, plural,
+	// scope, served versions, shortNames) so callers listing CRDs get the
+	// exact coordinates for follow-up reads without fetching full specs.
+	CustomResourceDefinition *CustomResourceDefinitionSummary `json:"customResourceDefinition,omitempty"`
 
 	// Type-specific fields (only populated when relevant)
 	Image     string   `json:"image,omitempty"`
@@ -108,6 +115,11 @@ type ResourceSummary struct {
 	Capacity      string   `json:"capacity,omitempty"`
 	AccessModes   []string `json:"accessModes,omitempty"`
 	Owner         string   `json:"owner,omitempty"`
+
+	// Labels is metadata.labels, populated only when the caller explicitly opts
+	// in (e.g. MCP list_resources include_labels=true). Nil/omitted by default
+	// and when the resource has no labels.
+	Labels map[string]string `json:"labels,omitempty"`
 
 	// SummaryContext is the per-row enrichment attached by AI-facing list
 	// surfaces (REST /api/ai/resources/{kind}, MCP list_resources, search
@@ -241,6 +253,43 @@ func applyLifecycleFields(s *ResourceSummary, obj runtime.Object) {
 	}
 }
 
+// AttachLabels populates Labels on a ResourceSummary from obj's metadata.labels.
+// It clones the map so callers cannot mutate shared cache objects, and leaves
+// Labels nil when obj has no labels or is nil.
+func AttachLabels(s *ResourceSummary, obj runtime.Object) {
+	if s == nil {
+		return
+	}
+	if isNilObject(obj) {
+		s.Labels = nil
+		return
+	}
+	m, err := meta.Accessor(obj)
+	if err != nil {
+		s.Labels = nil
+		return
+	}
+	lbls := m.GetLabels()
+	if len(lbls) == 0 {
+		s.Labels = nil
+		return
+	}
+	s.Labels = maps.Clone(lbls)
+}
+
+// AttachLabelsToList populates Labels on each *ResourceSummary in results from
+// the parallel runtime.Object in objs. No-ops on length mismatch.
+func AttachLabelsToList(results []any, objs []runtime.Object) {
+	if len(results) != len(objs) {
+		return
+	}
+	for i, row := range results {
+		if s, ok := row.(*ResourceSummary); ok {
+			AttachLabels(s, objs[i])
+		}
+	}
+}
+
 func summarizePod(pod *corev1.Pod) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "Pod",
@@ -367,7 +416,10 @@ func summarizeDaemonSet(ds *appsv1.DaemonSet) *ResourceSummary {
 		Age:       age(ds.CreationTimestamp.Time),
 	}
 
-	if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled && ds.Status.DesiredNumberScheduled > 0 {
+	// No desired pods means the node selector matches no nodes: nothing to run, not a rollout.
+	if ds.Status.DesiredNumberScheduled == 0 {
+		s.Status = "No matching nodes"
+	} else if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled {
 		s.Status = "Running"
 	} else {
 		s.Status = "Progressing"
@@ -473,6 +525,19 @@ func summarizeJob(job *batchv1.Job) *ResourceSummary {
 		s.Suspended = job.Spec.Suspend
 		if !terminal {
 			s.Status = "Suspended"
+		}
+	}
+	if !terminal && s.Status != "Suspended" && !health.JobHasTerminalState(job) {
+		for _, c := range job.Status.Conditions {
+			if c.Type == health.JobConditionSchedulingBlocked && c.Status == corev1.ConditionTrue {
+				s.Status = "SchedulingBlocked"
+				if c.Reason != "" {
+					s.Issue = c.Reason
+				} else {
+					s.Issue = "SchedulingBlocked"
+				}
+				break
+			}
 		}
 	}
 

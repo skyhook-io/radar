@@ -12,14 +12,16 @@ import {
 } from 'lucide-react'
 import { Download } from 'lucide-react'
 import { stringify as yamlStringify } from 'yaml'
+import { hasMaskedSecretData, secretRevisionKey, useSecretReveal } from './SecretReveal'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { CrossplaneYamlApplyNotice } from '../ui/CrossplaneOperationNotice'
+import { AlertBanner } from '../ui/drawer-components'
 import { CodeViewer } from '../ui/CodeViewer'
 import { YamlEditor } from '../ui/YamlEditor'
 import type { YamlSchemaLoader } from '../ui/YamlEditor'
 import { YamlReview, type YamlPreviewResult } from '../ui/YamlReview'
 import { Tooltip } from '../ui/Tooltip'
-import type { SelectedResource } from '../../types'
+import type { SecretValuesWithheld, SelectedResource } from '../../types'
 import { resourceToYaml } from '../../utils/yaml'
 import { triggerDownload } from '../../utils/download'
 import { isCoreBatchJob } from '../../utils/api-resources'
@@ -144,6 +146,7 @@ export interface EditableYamlViewProps {
   copied: boolean
   /** Hide edit affordances when the host surface is read-only. */
   readOnly?: boolean
+  secretValuesWithheld?: SecretValuesWithheld
   /** Called after a successful save so the parent can refetch */
   onSaved?: () => void
   /** Save handler — injected by the platform wrapper */
@@ -182,7 +185,70 @@ export interface EditableYamlViewProps {
   onDownload?: (content: string, mime: string, filename: string) => void
 }
 
-export function EditableYamlView({
+export function EditableYamlView(props: EditableYamlViewProps) {
+  if (props.secretValuesWithheld || hasMaskedSecretData(props.data)) {
+    return <SecretYaml key={props.secretValuesWithheld ? "withheld" : secretRevisionKey(props.data)} {...props} />
+  }
+  return <YamlView {...props} />
+}
+
+function SecretYaml(props: EditableYamlViewProps) {
+  const { load, busy, error } = useSecretReveal()
+  const [values, setValues] = useState<Record<string, string> | null>(null)
+  const [changed, setChanged] = useState(false)
+  // A review may see a newer object than the one whose keys the editor
+  // loaded. Never let the preview advance our write precondition.
+  const revision = props.data.metadata.resourceVersion
+  const preview = props.onPreview
+  const save = props.onSave
+  const previewSecret: EditableYamlViewProps['onPreview'] = preview && (async request => {
+    const result = await preview(request)
+    const reviewed = result.documents[0]?.reviewedResourceVersion
+    if (reviewed !== undefined && reviewed !== revision) {
+      setChanged(true)
+      throw new Error('Secret changed after reveal')
+    }
+    return result
+  })
+  const saveSecret: EditableYamlViewProps['onSave'] = save && (request =>
+    save({ ...request, reviewedResourceVersion: revision }))
+  const masked = useMemo(() => resourceToYaml({
+    ...props.data,
+    data: Object.fromEntries(Object.keys(props.data.data ?? {}).map(key => [key, '<hidden>'])),
+  }), [props.data])
+  const full = useMemo(() => ({ ...props.data, data: values }), [props.data, values])
+  return (
+    <div className="ph-no-capture flex h-full min-h-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-theme-border px-3 py-2 text-xs">
+        {props.secretValuesWithheld ? (
+          <AlertBanner variant="warning" title="Values not shown" message={props.secretValuesWithheld.error} />
+        ) : values ? (
+          <>
+            <button type="button" className="btn-brand rounded px-2 py-1" onClick={() => { setValues(null); setChanged(false) }}>Hide values</button>
+            <span>Hiding values, reloading or receiving a newer version discards unsaved edits.</span>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn-brand rounded px-2 py-1" disabled={busy} onClick={async () => {
+              const result = await load(props.data.metadata, { all: true })
+              if (result) setValues(result)
+            }}>{busy ? 'Loading…' : 'Reveal full YAML'}</button>
+            <span>Loads all values and records access in the audit log.</span>
+          </>
+        )}
+        {error && <div role="alert"><AlertBanner variant="error" title="Cannot reveal Secret" message={error} /></div>}
+        {changed && <div role="alert"><AlertBanner variant="error" title="Secret changed" message="Refresh before editing. The values you loaded are out of date." /></div>}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {values
+          ? <YamlView {...props} data={full} onPreview={previewSecret} onSave={saveSecret} onSaved={() => { setValues(null); props.onSaved?.() }} />
+          : <pre className="p-3 text-xs text-theme-text-secondary">{masked}</pre>}
+      </div>
+    </div>
+  )
+}
+
+function YamlView({
   resource,
   data,
   onCopy,
@@ -199,6 +265,7 @@ export function EditableYamlView({
   onDuplicate,
   onDownload,
 }: EditableYamlViewProps) {
+  const sensitive = data?.kind === 'Secret' && data?.apiVersion === 'v1'
   const draftKey = `radar_yaml_draft:${resource.kind}/${resource.namespace}/${resource.name}`
   // Phones read YAML but don't start an edit or a duplicate: authoring YAML by
   // touch is error-prone. Not folded into readOnly, which would discard an edit
@@ -208,7 +275,7 @@ export function EditableYamlView({
   // Restore draft from sessionStorage (e.g., after session-expiry redirect).
   // All sessionStorage calls are wrapped in try-catch — storage can throw
   // QuotaExceededError or be blocked by browser security policies.
-  const savedDraft = useRef(readOnly ? null : safeSessionGet(draftKey))
+  const savedDraft = useRef(readOnly || sensitive ? null : safeSessionGet(draftKey))
   // Bumped by every apply and every change of review, so a refresh that lands
   // late never replaces the review that is on screen now.
   const reviewGeneration = useRef(0)
@@ -250,12 +317,12 @@ export function EditableYamlView({
       safeSessionRemove(draftKey)
       return
     }
-    if (isEditing && editedYaml) {
+    if (!sensitive && isEditing && editedYaml) {
       safeSessionSet(draftKey, editedYaml)
     } else {
       safeSessionRemove(draftKey)
     }
-  }, [isEditing, editedYaml, draftKey, readOnly])
+  }, [isEditing, editedYaml, draftKey, readOnly, sensitive])
 
   const handleDownload = useCallback(() => {
     const yaml = resourceToYaml(data)

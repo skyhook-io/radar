@@ -2075,7 +2075,10 @@ func (c *ResourceCache) GetResourceStatus(kind, namespace, name string) *Resourc
 		}
 		ready := fmt.Sprintf("%d/%d", ds.Status.NumberReady, ds.Status.DesiredNumberScheduled)
 		status := "Progressing"
-		if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled && ds.Status.DesiredNumberScheduled > 0 {
+		if ds.Status.DesiredNumberScheduled == 0 {
+			// The node selector matches no nodes: nothing to run, not a rollout.
+			status = "No matching nodes"
+		} else if ds.Status.NumberReady == ds.Status.DesiredNumberScheduled {
 			status = "Running"
 		}
 

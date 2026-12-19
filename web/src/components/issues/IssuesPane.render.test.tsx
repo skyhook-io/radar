@@ -324,3 +324,61 @@ describe('shared scheduling blockers', () => {
     }
   })
 })
+
+describe('active Chaos Mesh queue strip', () => {
+  it('renders the top-of-queue chaos strip only when cluster_context.active_chaos is present', () => {
+    state.fleet.data = { issues: [issue] }
+    expect(render('/issues')).not.toContain('data-active-chaos-notice')
+
+    state.fleet.data = {
+      issues: [issue],
+      cluster_context: {
+        active_chaos: {
+          experiments: [
+            {
+              ref: { group: 'chaos-mesh.org', kind: 'PodChaos', namespace: 'chaos-ops', name: 'kill-db' },
+              state: 'injecting',
+              action: 'pod-kill',
+              mode: 'one',
+              namespaces: ['db'],
+              selector: 'labels=app=pg',
+              injected_pods: 1,
+            },
+          ],
+        },
+      },
+    }
+    const html = render('/issues')
+    expect(html).toContain('data-active-chaos-notice="strip"')
+    expect(html).toContain('Active Chaos Mesh fault injection')
+    expect(html).toContain('chaos-ops/kill-db')
+    expect(html).toContain('pod-kill')
+    // Must not leak fleet chaos into a subject-scoped view, but should render subject-scoped chaos when present.
+    expect(render(subjectUrl)).not.toContain('data-active-chaos-notice="strip"')
+    state.subject.data = {
+      issues: [],
+      coverage: 'ok',
+      active_chaos: {
+        experiments: [
+          {
+            ref: { group: 'chaos-mesh.org', kind: 'NetworkChaos', namespace: 'chaos-ops', name: 'db-delay' },
+            state: 'injecting',
+            action: 'delay (250ms)',
+            mode: 'all',
+            namespaces: ['db'],
+            selector: 'labels=app=pg',
+            injected_pods: 1,
+          },
+        ],
+      },
+    }
+    const subjectHtml = render(subjectUrl)
+    expect(subjectHtml).toContain('data-active-chaos-notice="strip"')
+    expect(subjectHtml).toContain('chaos-ops/db-delay')
+    expect(subjectHtml).not.toContain('chaos-ops/kill-db')
+
+    // An explicit subject refresh error (e.g. 403) must clear cached subject chaos from the strip.
+    state.subject.error = new Error('Forbidden')
+    expect(render(subjectUrl)).not.toContain('chaos-ops/db-delay')
+  })
+})

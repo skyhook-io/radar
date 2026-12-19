@@ -202,6 +202,9 @@ var crdGroupToChart = map[string]string{
 	"extensions.agents.x-k8s.io": "agent-sandbox",
 	"ate.dev":                    "agent-substrate",
 	"api.kagent.dev":             "kagent",
+
+	// Chaos Mesh
+	"chaos-mesh.org": "chaos-mesh",
 }
 
 // chartlessIntegrations name APIs that no Helm chart installs. Usage stats

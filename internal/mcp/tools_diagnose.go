@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,7 @@ import (
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -127,7 +129,13 @@ type diagnoseResponse struct {
 	// symptoms or has non-default DNS settings. It includes cluster DNS facts
 	// without adding one kube-system issue to every namespaced issue list.
 	DNSContext *diagnoseDNSContext `json:"dnsContext,omitempty"`
-	Pods       int                 `json:"pods"`
+	// ActiveChaos is attached when active, caller-readable Chaos Mesh
+	// experiments target this workload or its pods.
+	ActiveChaos *issuesapi.ClusterChaosContext `json:"activeChaos,omitempty"`
+	// Limitations records non-identifying scope limits that apply to this bundle
+	// (e.g., cross-namespace chaos checks skipped for namespace-scoped callers).
+	Limitations []string `json:"limitations,omitempty"`
+	Pods        int      `json:"pods"`
 	// PodNames lists the pods the diagnosed workload controls now, by
 	// ownership, sorted and cut to the first diagnoseMetricsMaxPods with
 	// PodNamesTruncated set when more exist. They are the exact set an agent
@@ -634,6 +642,10 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)
+	resp.ActiveChaos = chaosContextForDiagnose(ctx, conn, obj, input.Namespace, pods)
+	if lim := chaosScopeLimitation(ctx, conn); lim != "" {
+		resp.Limitations = append(resp.Limitations, lim)
+	}
 	resp.Warnings = resourceContextWarnings(obj, resCtx, "")
 	if podsNotListable {
 		// Say it plainly: everything pod-derived is empty because the pods
@@ -810,6 +822,127 @@ func dnsContextForDiagnose(ctx context.Context, cache *k8s.ResourceCache, obj an
 		}
 	}
 	return out
+}
+
+func chaosContextForDiagnose(ctx context.Context, conn *k8s.Connection, obj any, namespace string, pods []*corev1.Pod) *issuesapi.ClusterChaosContext {
+	if conn == nil || !issues.HasChaosMeshCRDs(conn.Discovery()) {
+		return nil
+	}
+	p := issues.NewCacheProviderFor(conn)
+	if p == nil {
+		return nil
+	}
+	tmplLabels, tmplAnnotations, hasTemplate := workloadTemplateMetaForChaos(obj)
+	return p.ActiveChaosForWorkload(namespace, pods, tmplLabels, tmplAnnotations, hasTemplate, func(group, resource, ns string) bool {
+		return checkNamespaceAccess(ctx, ns) && canReadInNamespace(ctx, group, resource, ns, "list")
+	}, issueClusterScopedAccess(ctx))
+}
+
+func chaosContextForNetworkTrace(ctx context.Context, conn *k8s.Connection, tr *trace.Trace) *issuesapi.ClusterChaosContext {
+	if conn == nil || tr == nil || !issues.HasChaosMeshCRDs(conn.Discovery()) {
+		return nil
+	}
+	p := issues.NewCacheProviderFor(conn)
+	if p == nil {
+		return nil
+	}
+	baseRelated := issueRelatedResourceAccess(ctx)
+	canReadRelated := func(ref issues.Ref) bool {
+		if !baseRelated(ref) {
+			return false
+		}
+		if ref.Group == "" && ref.Kind == "Service" && ref.Namespace != "" {
+			return canReadInNamespace(ctx, "", "services", ref.Namespace, "get")
+		}
+		return true
+	}
+	canReadChaos := func(group, resource, ns string) bool {
+		return checkNamespaceAccess(ctx, ns) && canReadInNamespace(ctx, group, resource, ns, "list")
+	}
+	canReadCluster := issueClusterScopedAccess(ctx)
+
+	seenSvc := map[string]bool{}
+	var targets []issues.Ref
+	addService := func(ns, name string) {
+		if ns == "" || name == "" {
+			return
+		}
+		key := ns + "/" + name
+		if seenSvc[key] || !checkNamespaceAccess(ctx, ns) {
+			return
+		}
+		seenSvc[key] = true
+		targets = append(targets, issues.Ref{Kind: "Service", Namespace: ns, Name: name})
+	}
+
+	if strings.EqualFold(tr.Subject.Kind, "Service") {
+		addService(tr.Subject.Namespace, tr.Subject.Name)
+	}
+	for _, hop := range tr.Downstream {
+		if trace.IsDrainedBackendHop(hop) {
+			continue
+		}
+		if strings.EqualFold(hop.Resource.Kind, "Service") {
+			addService(hop.Resource.Namespace, hop.Resource.Name)
+		}
+	}
+	return p.ChaosContextForResources(
+		targets,
+		"Active Chaos Mesh experiments target backing pods behind this network path. Verify whether fault injection explains latency, drops, or HTTP errors before remediating the service or route.",
+		canReadRelated,
+		canReadChaos,
+		canReadCluster,
+	)
+}
+
+// chaosScopeLimitation reports a single non-identifying scope note when Chaos
+// Mesh CRDs are installed and an authenticated caller cannot check chaos
+// experiments across all namespaces (zero existence disclosure).
+func chaosScopeLimitation(ctx context.Context, conn *k8s.Connection) string {
+	if conn == nil || pkgauth.UserFromContext(ctx) == nil {
+		return ""
+	}
+	installed := issues.InstalledChaosMeshResources(conn.Discovery())
+	if len(installed) == 0 {
+		return ""
+	}
+	if filterNamespacesForUser(ctx, nil) != nil {
+		return "Chaos Mesh experiments outside your readable scope could not be checked without cluster-wide chaos-mesh.org read access"
+	}
+	for _, res := range installed {
+		if !canReadInNamespace(ctx, "chaos-mesh.org", res, "", "list") {
+			return "Chaos Mesh experiments outside your readable scope could not be checked without cluster-wide chaos-mesh.org read access"
+		}
+	}
+	return ""
+}
+
+func workloadTemplateMetaForChaos(obj any) (map[string]string, map[string]string, bool) {
+	switch o := obj.(type) {
+	case *corev1.Pod:
+		return o.Labels, o.Annotations, true
+	case *appsv1.Deployment:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.StatefulSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.DaemonSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *appsv1.ReplicaSet:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.Job:
+		return o.Spec.Template.Labels, o.Spec.Template.Annotations, true
+	case *batchv1.CronJob:
+		return o.Spec.JobTemplate.Spec.Template.Labels, o.Spec.JobTemplate.Spec.Template.Annotations, true
+	case *unstructured.Unstructured:
+		if _, found, _ := unstructured.NestedMap(o.Object, "spec", "template"); !found {
+			return nil, nil, false
+		}
+		lbls, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "labels")
+		anns, _, _ := unstructured.NestedStringMap(o.Object, "spec", "template", "metadata", "annotations")
+		return lbls, anns, true
+	default:
+		return nil, nil, false
+	}
 }
 
 // The failure signals say "failures", the word Radar's UI reads as a failed
@@ -1304,6 +1437,8 @@ type networkDiagnoseResponse struct {
 	// the per-probe detail and, when the probe couldn't run, the honest status +
 	// a copyable kubectl command to run by hand.
 	InClusterTests []reachability.InClusterTestResult `json:"inClusterTests,omitempty"`
+	ActiveChaos    *issuesapi.ClusterChaosContext     `json:"activeChaos,omitempty"`
+	Limitations    []string                           `json:"limitations,omitempty"`
 }
 
 type coverageSummary struct {
@@ -1464,6 +1599,10 @@ func handleNetworkTraceDiagnose(ctx context.Context, input diagnoseInput, kind s
 	}
 	resp := buildNetworkDiagnoseResponse(tr)
 	resp.InClusterTests = inClusterTests
+	resp.ActiveChaos = chaosContextForNetworkTrace(ctx, conn, tr)
+	if lim := chaosScopeLimitation(ctx, conn); lim != "" {
+		resp.Limitations = append(resp.Limitations, lim)
+	}
 	if applicationActionsAllowed(ctx) {
 		resp.ApplicationEvidenceActions = applicationActions(ctx, deps, collector.CandidatesFromTrace(deps, tr))
 	}

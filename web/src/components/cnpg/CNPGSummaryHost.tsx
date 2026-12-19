@@ -22,7 +22,6 @@ import {
   FactSource,
   FactValue,
   PaneLoader,
-  isApiGroup,
   refToSelectedResource,
   type NavigateToRef,
   type ResourceRef,
@@ -40,7 +39,7 @@ import { CNPGMaintenanceBanner } from './actions/CNPGMaintenanceBanner'
 import { CNPG_CONNECT_PARAM, cnpgConnectParamValue } from './actions/CNPGConnectButton'
 import { CNPGOperatorBanner } from './CNPGOperatorBanner'
 import { cnpgClusterFullPath, cnpgDimensionPath, cnpgDimensionTabLabel, cnpgWithinDetail } from './paths'
-import { cnpgScreenPath } from './routes'
+import { cnpgScreenPath, cnpgSummaryGroup } from './routes'
 import { currentPageLabel, issuesPathForSubject } from '../../utils/page-links'
 import { useFromDrawerState } from '../workspace/useCollapseToDrawer'
 import { CNPGRestoreProgress } from './recovery/CNPGRestoreProgress'
@@ -242,17 +241,8 @@ function PoolerSummaryHost({ ctx }: { ctx: SummaryContext }) {
   return <CNPGPoolerSummary resource={ctx.resource} workspace={workspace} onNavigate={go} live={live} lead={<RefreshFailedNotice queries={queries} />} />
 }
 
-// The object's own apiVersion decides: Velero also ships a Backup kind.
-function groupOf(ctx: SummaryContext): string | undefined {
-  const apiVersion = ctx.resource?.apiVersion
-  if (typeof apiVersion !== 'string') return ctx.group
-  if (isApiGroup(apiVersion, CNPG_GROUP)) return CNPG_GROUP
-  if (isApiGroup(apiVersion, CNPG_BARMAN_OBJECTSTORE_GROUP)) return CNPG_BARMAN_OBJECTSTORE_GROUP
-  return undefined
-}
-
 function renderSummaryFor(ctx: SummaryContext): ReactNode {
-  const group = groupOf(ctx)
+  const group = cnpgSummaryGroup(ctx.resource?.apiVersion, ctx.group)
   const kind = ctx.resource?.kind
   if (group === CNPG_BARMAN_OBJECTSTORE_GROUP && kind === 'ObjectStore') {
     return <ObjectSummaryHost ctx={ctx} Summary={CNPGObjectStoreSummary} />
@@ -271,6 +261,10 @@ function renderSummaryFor(ctx: SummaryContext): ReactNode {
 export function renderCNPGSummary(ctx: SummaryContext): ReactNode {
   const summary = renderSummaryFor(ctx)
   return summary ? <IssueLinks>{summary}</IssueLinks> : null
+}
+
+export function CNPGSummarySlot(ctx: SummaryContext) {
+  return <>{renderCNPGSummary(ctx)}</>
 }
 
 // "See in Issues →" on every CNPG problem: the Issues page narrowed to the

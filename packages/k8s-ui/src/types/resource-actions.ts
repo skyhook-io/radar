@@ -1,3 +1,4 @@
+import type { AccessReason } from './core'
 // Generic resource-action wire contract types and shared UI adapter types.
 // Matches Radar's /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute}
 // endpoints. Kept pure so both @skyhook-io/k8s-ui and @skyhook-io/radar-app share one vocabulary.
@@ -25,6 +26,9 @@ export type KnownResourceActionID =
   | 'config.projectsveltos.io/Profile/resume'
   | 'kueue.x-k8s.io/Workload/stop'
   | 'kueue.x-k8s.io/Workload/resume'
+  | 'core/Node/cordon'
+  | 'core/Node/uncordon'
+  | 'core/Node/drain'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -37,6 +41,9 @@ export type ResourceActionVerb =
   | 'rollback'
   | 'trigger'
   | 'evict'
+  | 'cordon'
+  | 'uncordon'
+  | 'drain'
 
 export type ResourceActionStage = 'access' | 'preview' | 'execute'
 
@@ -166,6 +173,8 @@ export interface ResourceActionAccessRequest {
 
 export interface ResourceActionAccessResponse {
   access: ResourceActionAccessVerdict
+  /** Why access is denied, when the server says (constrained impersonation). */
+  reasonCode?: AccessReason
 }
 
 export type ResourceActionErrorCode =

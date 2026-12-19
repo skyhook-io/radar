@@ -9,6 +9,8 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -345,6 +347,133 @@ func TestApplyConflictDetailsKeepsGenericConflictsGeneric(t *testing.T) {
 	if strings.Contains(formatApplyResourceError(err).Error(), "field ownership") {
 		t.Fatalf("generic conflict was mislabeled as SSA ownership: %v", formatApplyResourceError(err))
 	}
+}
+
+func TestHandleApplyResourceMultiVersionTargetsSubmittedGVR(t *testing.T) {
+	v1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "referencegrants"}
+	v1beta1GVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}
+	coreSvcGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	knativeSvcGVR := schema.GroupVersionResource{Group: "serving.knative.dev", Version: "v1", Resource: "services"}
+
+	existingBeta := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1beta1",
+		"kind":       "ReferenceGrant",
+		"metadata":   map[string]any{"name": "allow-cert", "namespace": "certs"},
+		"spec":       map[string]any{"from": []any{map[string]any{"kind": "Gateway"}}},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		v1GVR:         "ReferenceGrantList",
+		v1beta1GVR:    "ReferenceGrantList",
+		coreSvcGVR:    "ServiceList",
+		knativeSvcGVR: "ServiceList",
+	}, existingBeta)
+	dyn.PrependReactor("patch", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		patch := action.(clienttesting.PatchAction)
+		obj := &unstructured.Unstructured{}
+		if err := json.Unmarshal(patch.GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
+		}
+		return true, obj, nil
+	})
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: v1GVR.Group, Version: v1GVR.Version, Kind: "ReferenceGrant", Name: v1GVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: v1beta1GVR.Group, Version: v1beta1GVR.Version, Kind: "ReferenceGrant", Name: v1beta1GVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: coreSvcGVR.Group, Version: coreSvcGVR.Version, Kind: "Service", Name: coreSvcGVR.Resource, Namespaced: true, Verbs: []string{"create", "get", "list", "patch"}},
+		{Group: knativeSvcGVR.Group, Version: knativeSvcGVR.Version, Kind: "Service", Name: knativeSvcGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"create", "get", "list", "patch"}},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	t.Run("non-preferred served version uses submitted GVR for both pre-read and apply", func(t *testing.T) {
+		dyn.ClearActions()
+		res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			DryRun: true,
+			YAML: `apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+spec:
+  from:
+  - kind: HTTPRoute
+`,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource(v1beta1): %v", err)
+		}
+		got := decodeToolResult(t, res)
+		if got["status"] != "ok" {
+			t.Fatalf("result = %+v, want ok", got)
+		}
+		if len(dyn.Actions()) == 0 {
+			t.Fatal("expected dynamic client actions")
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != v1beta1GVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), v1beta1GVR)
+			}
+		}
+	})
+
+	t.Run("core v1 targets core group", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: default
+`,
+		})
+		if err != nil {
+			t.Fatalf("handleApplyResource(core v1 Service): %v", err)
+		}
+		for _, act := range dyn.Actions() {
+			if act.GetResource() != coreSvcGVR {
+				t.Errorf("action %s targeted %v, want %v", act.GetVerb(), act.GetResource(), coreSvcGVR)
+			}
+		}
+	})
+
+	t.Run("unserved version returns actionable error without cluster writes", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: gateway.networking.k8s.io/v1alpha2
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, k8score.ErrUnsupportedAPIVersion) {
+			t.Fatalf("err = %v, want ErrUnsupportedAPIVersion", err)
+		}
+		if !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1") || !strings.Contains(err.Error(), "gateway.networking.k8s.io/v1beta1") {
+			t.Fatalf("error %q should name served versions", err.Error())
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("malformed apiVersion returns ErrInvalidAPIVersion without cluster writes", func(t *testing.T) {
+		dyn.ClearActions()
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+			YAML: `apiVersion: "gateway.networking.k8s.io/"
+kind: ReferenceGrant
+metadata:
+  name: allow-cert
+  namespace: certs
+`,
+		})
+		if !errors.Is(err, resourceid.ErrInvalidAPIVersion) {
+			t.Fatalf("err = %v, want resourceid.ErrInvalidAPIVersion", err)
+		}
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("unexpected cluster actions: %v", dyn.Actions())
+		}
+	})
 }
 
 func setupMCPDynamicResource(t *testing.T, gvr schema.GroupVersionResource, listKind string, resource k8s.APIResource, objs ...runtime.Object) dynamic.Interface {

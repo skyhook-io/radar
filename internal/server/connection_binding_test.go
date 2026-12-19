@@ -271,6 +271,7 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 		{http.MethodPost, "/api/cnpg/scheduledbackups/db/nightly/actions/backup-now"},
 		{http.MethodPost, "/api/cnpg/poolers/db/rw/actions/pause"},
 		{http.MethodPost, "/api/pods/default/web-1/files/upload"},
+		{http.MethodPut, "/api/pods/default/web-1/files/content"},
 		{http.MethodPost, "/api/pods/default/web-1/debug"},
 		{http.MethodPost, "/api/nodes/node-1/debug"},
 		{http.MethodDelete, "/api/nodes/node-1/debug"},

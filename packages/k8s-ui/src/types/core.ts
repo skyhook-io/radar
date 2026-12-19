@@ -135,6 +135,8 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
+  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
   localShell?: 'powershell' | 'posix'
@@ -173,13 +175,52 @@ export interface Capabilities {
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
-  /** The operator turned on the GPU efficiency advisory (RADAR_GPU_ADVISORY=on or validation). */
+  /** Always true on current Radar; kept for older Hub clients alongside features.gpuAdvisory. */
   gpuAdvisory?: boolean
-  /** RADAR_GPU_ADVISORY=validation: also show why each GPU did not fire. Older Radars never send it. */
-  gpuAdvisoryValidation?: boolean
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
+  /** How Radar impersonates users. Absent without sign-in, in user-token mode, and from older Radars. */
+  impersonation?: ImpersonationCapability
+  /** Why each false capability is false, keyed by its JSON name ("exec", "workloadWrites.deployments"). Constrained impersonation only. */
+  reasons?: Record<string, AccessReason>
+  /** What the operator would grant to allow each capability the Radar ceiling refused, keyed like reasons. */
+  needs?: Record<string, CeilingNeed>
+}
+
+/** Capabilities Radar's ceiling must grant, in namespace when set ("operate in shop"). */
+export interface CeilingNeed {
+  capabilities: string[]
+  namespace?: string
+}
+
+/** Why an action isn't available through Radar. */
+export type AccessReason =
+  | 'user_denied'
+  | 'radar_ceiling'
+  | 'identity_unsupported'
+  | 'check_failed'
+  | 'impersonation_unavailable'
+  | 'radar_disabled'
+
+export interface ImpersonationCapability {
+  mode: 'legacy' | 'constrained'
+  /** Constrained only; null until Radar's startup check has answered. */
+  available?: boolean | null
+  checkedAt?: string
+  message?: string
+}
+
+/** One permission answer; allowed null means it couldn't be checked. */
+export interface AccessAnswer {
+  allowed: boolean | null
+  reasonCode?: AccessReason
+}
+
+/** GET /api/resources/{kind}/{namespace}/{name}/delete-access */
+export interface DeleteAccess {
+  delete?: AccessAnswer
+  forceDelete?: AccessAnswer
 }
 
 // CloudConnectCapability picks the Cloud funnel's connect lane: 'driver'
@@ -204,6 +245,7 @@ export interface FeatureCapabilities {
   helmInventory?: boolean
   /** With secretCollection 'disabled-by-policy', a signed-in person's Secrets list and Secret page are read live as them. */
   secretLiveRead?: boolean
+  secretReveal?: boolean
   datadogRightsizing?: boolean
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
@@ -224,6 +266,7 @@ export interface FeatureCapabilities {
   kagentWorkspace?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
+  resourceActiveChaos?: boolean
   // GET /api/issues/resource/... with ?correlate=<issueID>
   issueCorrelation?: boolean
   podDebugAccess?: boolean
@@ -254,6 +297,7 @@ export interface FeatureCapabilities {
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
   workloadRestartPreconditions?: boolean
+  rolloutPromoteGate?: boolean
   /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
   resourceActions?: boolean
   gitopsWriteEvidence?: boolean
@@ -274,6 +318,7 @@ export interface FeatureCapabilities {
   kueueQueueWorkloads?: boolean
   capacityKueueAdmission?: boolean
   podFileUpload?: boolean
+  podFileEdit?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
@@ -286,10 +331,14 @@ export interface FeatureCapabilities {
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
   workloadHealthBatch?: boolean // POST /api/workloads/health
+  constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
+  resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
-  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory, while capabilities.gpuAdvisory is on
+  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
+  gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -1094,6 +1143,14 @@ export interface ResourceWithRelationships<T = unknown> {
   certificateSigningRequest?: CertificateSigningRequestDetails
   /** Single-object Sveltos drawer facts computed by the server. */
   sveltos?: SveltosResourceFacts
+  /** Explains why policy blocks an explicit Secret reveal. */
+  secretValuesWithheld?: SecretValuesWithheld
+}
+
+export interface SecretValuesWithheld {
+  error_code: string
+  error: string
+  ceiling?: CeilingNeed
 }
 
 // API Resource (from discovery endpoint)

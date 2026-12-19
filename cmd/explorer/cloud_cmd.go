@@ -105,11 +105,13 @@ Flags (install):
                    Pass both to select an exact target instead of auto-discovery
   --adopt-existing Confirm automation may connect a detected existing installation
   --enable-cloud-features
-                   During adoption, also enable Helm/Secrets/exec/forward/metrics RBAC
+                   During adoption, also enable Helm/forward/metrics RBAC
   --no-self-upgrade
                    Do not install Radar's in-app self-upgrade Role/RoleBinding
                    (the default when adopting a release that sets
-                   disableSelfUpgrade: true or rbac.secretAccess: none)
+                   disableSelfUpgrade: true, rbac.secretAccess: none,
+                   rbac.create: false, auth.impersonation.mode: constrained
+                   or --disable-self-upgrade in extraArgs)
   --hub-url URL    Radar Hub API (default `+defaultHubBase+`; set for Radar Cloud Self-Managed)
   --name NAME      Cluster name shown in Radar (default: selected Kubernetes context)
   --chart-version  Stable chart target (default: latest published, including adoption)

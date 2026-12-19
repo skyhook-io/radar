@@ -1,8 +1,11 @@
 suite: Logging operator collection reads outputs only with the Secrets grant
 templates:
   - clusterrole.yaml
+  - validate.yaml
 tests:
   - it: grants read access to the Logging operator kinds without inline credentials by default
+    templates:
+      - clusterrole.yaml
     asserts:
       - contains:
           path: rules
@@ -17,6 +20,8 @@ tests:
             resources: ["*"]
             verbs: ["get", "list", "watch"]
   - it: withholds outputs without the Secrets grant
+    templates:
+      - clusterrole.yaml
     asserts:
       - notExists:
           path: rules[?(@.apiGroups[0] == "logging.banzaicloud.io")].resources[?(@ == "outputs")]
@@ -27,6 +32,8 @@ tests:
       - notExists:
           path: rules[?(@.apiGroups[0] == "logging.banzaicloud.io")].resources[?(@ == "syslogngclusteroutputs")]
   - it: reads outputs when the chart grants Secrets
+    templates:
+      - clusterrole.yaml
     set:
       rbac.secrets: true
     asserts:
@@ -37,6 +44,8 @@ tests:
             resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
             verbs: ["get", "list", "watch"]
   - it: reads outputs with authentication enabled
+    templates:
+      - clusterrole.yaml
     set:
       auth.mode: proxy
     asserts:
@@ -47,6 +56,8 @@ tests:
             resources: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
             verbs: ["get", "list", "watch"]
   - it: removes every loggingOperator grant when disabled
+    templates:
+      - clusterrole.yaml
     set:
       rbac.crdGroups.loggingOperator: false
       rbac.secrets: true

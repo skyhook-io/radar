@@ -386,11 +386,15 @@ func workloadScopeState(sampleAvailable, incompleteEvidence bool, warnings []pro
 		return prometheuspkg.RightsizingScanUnavailable, reason
 	case incompleteEvidence:
 		return prometheuspkg.RightsizingScanPartial, fallback(reasonRowEvidenceIncomplete)
-	case len(warnings) > 0:
+	case prometheuspkg.HasNonPodResizeWarning(warnings):
 		// The rows are intact, so row_evidence_incomplete would send the reader
 		// hunting for an incomplete row that does not exist. The failure sits
 		// behind them, and the warnings name it.
 		return prometheuspkg.RightsizingScanPartial, fallback(prometheuspkg.ReasonSomeEvidenceUnavailable)
+	case prometheuspkg.PrimaryPodResizeWarningCode(warnings) != "":
+		// Active in-place Pod resize conditions do not mean a Prometheus query failed;
+		// name the resize condition directly instead of some_evidence_unavailable.
+		return prometheuspkg.RightsizingScanPartial, fallback(prometheuspkg.PrimaryPodResizeWarningCode(warnings))
 	}
 	return prometheuspkg.RightsizingScanComplete, reason
 }
@@ -1070,6 +1074,12 @@ func rightsizingRemediation(ctx context.Context, scope, reason string) string {
 		return "The scope holds workloads, but every one is a DaemonSet whose node selector matches no node right now, so none was scanned. A node pool scaled to zero may still have history for them: read one with scope=\"workload\", which reports state=unavailable when it does not."
 	case "no_workloads":
 		return "The scan covered the requested scope and found no Deployment, StatefulSet or DaemonSet in it."
+	case prometheuspkg.ReasonPodResizeInfeasible:
+		return "At least one live Pod has an infeasible in-place resource resize that the node could not satisfy. Resolve the resize or recreate the Pod before changing workload requests; affected proposals are marked for manual review."
+	case prometheuspkg.ReasonPodResizeError:
+		return "At least one live Pod encountered a runtime error while applying an in-place resource resize. Check kubelet logs and Pod events before changing workload requests; affected proposals are marked for manual review."
+	case prometheuspkg.ReasonPodResizePending:
+		return "At least one live Pod has a pending or in-progress in-place resource resize. Wait for the resize to settle before acting on recommendations."
 	case prometheuspkg.ReasonSomeEvidenceUnavailable:
 		// This reason also fires when nothing failed and the scope was merely
 		// narrowed by RBAC or informer coverage, so it must not assert that a
@@ -1196,10 +1206,18 @@ func rightsizingGuidance(in rightsizingGuidanceInput) []string {
 // causes are row-level evidence and a narrowed namespace scope, not kinds.
 func partialGuidance(in rightsizingGuidanceInput) []string {
 	if in.scope == "workload" {
-		if in.reason == prometheuspkg.ReasonSomeEvidenceUnavailable {
+		switch in.reason {
+		case prometheuspkg.ReasonSomeEvidenceUnavailable:
 			return []string{"A supporting query failed. Read warnings to identify the missing signal and reviewReasons on any proposal that needs review."}
+		case prometheuspkg.ReasonPodResizeInfeasible:
+			return []string{"At least one live Pod has an infeasible in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta; resolve the resize or recreate the Pod before changing requests."}
+		case prometheuspkg.ReasonPodResizeError:
+			return []string{"At least one live Pod encountered a runtime error while applying an in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta; inspect kubelet logs and Pod events before changing requests."}
+		case prometheuspkg.ReasonPodResizePending:
+			return []string{"At least one live Pod has a pending or in-progress in-place resource resize (see warnings). Wait for the resize to settle before acting on recommendations."}
+		default:
+			return []string{"Some rows lack usage or supporting evidence. Check recommendationReason and reviewReasons to see which request changes could be evaluated."}
 		}
-		return []string{"Some rows lack usage or supporting evidence. Check recommendationReason and reviewReasons to see which request changes could be evaluated."}
 	}
 
 	var causes []string
@@ -1272,6 +1290,14 @@ func partialGuidance(in rightsizingGuidanceInput) []string {
 		// agent distrust recommendations that are complete for what they cover.
 		if scopeOnlyPartial(in.reason) {
 			return nil
+		}
+		switch in.reason {
+		case prometheuspkg.ReasonPodResizeInfeasible:
+			return []string{"At least one live Pod in the scanned workloads has an infeasible in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta."}
+		case prometheuspkg.ReasonPodResizeError:
+			return []string{"At least one live Pod in the scanned workloads encountered a runtime error while applying an in-place resource resize (see warnings). Affected proposals are marked for manual review and excluded from requestDelta."}
+		case prometheuspkg.ReasonPodResizePending:
+			return []string{"At least one live Pod in the scanned workloads has a pending or in-progress in-place resource resize (see warnings). Wait for the resize to settle before acting on recommendations."}
 		}
 		return []string{fmt.Sprintf("State is partial (reason %q) — some evidence is missing. Do not describe partial rows as cluster-wide.", in.reason)}
 	}
