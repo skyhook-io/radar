@@ -7,7 +7,7 @@ import { objectReferenceToResourceRef, apiVersionToGroup } from '../../../utils/
 import type { ResourceRef } from '../../../types'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { HPADiagnosisSummary } from '../HPADiagnosisSummary'
-import type { HPADiagnosis } from '../../../types'
+import type { HPADiagnosis, HPAMetricSizing } from '../../../types'
 
 interface HPARendererProps {
   data: any
@@ -85,6 +85,7 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
                     </Badge>
                   </div>
                 </div>
+                {metric.sizing && <HPAMetricSizingLine sizing={metric.sizing} />}
                 {spec.metrics?.[index]?.type === 'Object' && (
                   <div className="mt-2">
                     <HPAObjectMetricSource object={spec.metrics[index].object} namespace={namespace} onNavigate={onNavigate} />
@@ -95,6 +96,8 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
           </div>
         </Section>
       )}
+
+      <HPABehaviorSection behavior={spec.behavior} />
 
       {!hpaDiagnosis?.metrics?.length && metrics.length > 0 && (
         <Section title="Metrics" defaultExpanded contentClassName="">
@@ -165,5 +168,71 @@ function HPAObjectMetricSource({ object, namespace, onNavigate, showMetric = fal
       {object.metric.selector && <Property label="Selector" value={<LabelSelectorDisplay selector={object.metric.selector} />} />}
       {namespaceMetric && <Property label="Scope" value="This HPA's namespace" />}
     </PropertyList>
+  )
+}
+
+function HPAMetricSizingLine({ sizing }: { sizing: HPAMetricSizing }) {
+  const limit = sizing.limit || (sizing.limitPartial ? 'not set on every container' : 'none')
+  const parts = [
+    sizing.targetPerPod && `target ${sizing.targetPerPod}`,
+    `request ${sizing.request || 'not set on every container'}`,
+    `limit ${limit}`,
+  ].filter(Boolean)
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-secondary">
+      <span>{sizing.container ? `Per container ${sizing.container}` : 'Per pod'}: {parts.join(' · ')}</span>
+      {sizing.requestMultiple !== undefined && (
+        <span className="text-theme-text-tertiary">target ≈ {sizing.requestMultiple}× the request</span>
+      )}
+      {sizing.aboveLimit && <Badge severity="warning" size="sm">target at or above the limit: never reached</Badge>}
+    </div>
+  )
+}
+
+// Kubernetes' defaults for each field spec.behavior leaves unset.
+const BEHAVIOR_DEFAULTS = {
+  scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }, { type: 'Pods', value: 4, periodSeconds: 15 }] },
+  scaleDown: { stabilizationWindowSeconds: 300, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
+} as const
+
+const seconds = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${s}s`)
+
+function formatPolicy(p: { type: string; value: number; periodSeconds: number }): string {
+  const amount = p.type === 'Percent' ? `${p.value}%` : `${p.value} pod${p.value === 1 ? '' : 's'}`
+  return `${amount} per ${seconds(p.periodSeconds)}`
+}
+
+function Defaulted() {
+  return <span className="text-theme-text-tertiary"> (Kubernetes default)</span>
+}
+
+function HPABehaviorSection({ behavior }: { behavior?: any }) {
+  const row = (direction: 'scaleUp' | 'scaleDown') => {
+    const set = behavior?.[direction] ?? {}
+    const defaults = BEHAVIOR_DEFAULTS[direction]
+    const window = set.stabilizationWindowSeconds ?? defaults.stabilizationWindowSeconds
+    const select = set.selectPolicy ?? defaults.selectPolicy
+    const policies = set.policies?.length ? set.policies : defaults.policies
+    const joiner = select === 'Min' ? ' or (whichever is smaller) ' : ' or (whichever is larger) '
+    const value = select === 'Disabled' ? 'Disabled' : (
+      <span>
+        {policies.map(formatPolicy).join(joiner)}
+        {!set.policies?.length && <Defaulted />}
+        {', '}stabilization {window > 0 ? seconds(window) : 'none'}
+        {set.stabilizationWindowSeconds === undefined && <Defaulted />}
+        {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
+        {set.tolerance !== undefined && <>, tolerance {set.tolerance}</>}
+      </span>
+    )
+    return <Property label={direction === 'scaleUp' ? 'Scale up' : 'Scale down'} value={value} />
+  }
+  return (
+    <Section title="Behavior" defaultExpanded={true}>
+      <PropertyList>
+        {row('scaleUp')}
+        {row('scaleDown')}
+      </PropertyList>
+      <div className="mt-1 text-xs text-theme-text-tertiary">The stabilization window holds a change until the recommendation has stayed there that long.</div>
+    </Section>
   )
 }
