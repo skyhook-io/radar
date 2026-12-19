@@ -340,6 +340,46 @@ func TestEffectiveRules_FlatTruncation(t *testing.T) {
 	}
 }
 
+func TestEffectiveRules_FlatExactCapNotTruncated(t *testing.T) {
+	rules := make([]rbacv1.PolicyRule, 0, MaxFlatRules+5)
+	for i := 0; i < MaxFlatRules; i++ {
+		rules = append(rules, rule([]string{"get"}, []string{""}, []string{"resource" + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26)) + string(rune('a'+(i/676)%26))}))
+	}
+	// Trailing duplicates of already-seen rules do not drop any unique rule.
+	rules = append(rules, rules[:5]...)
+
+	idx := BuildIndex(
+		nil,
+		[]*rbacv1.ClusterRole{clusterRole("exact", rules...)},
+		nil,
+		[]*rbacv1.ClusterRoleBinding{clusterRoleBinding("crb", "exact", saSubject("default", "app"))},
+	)
+	er := idx.EffectiveRules(Subject{Kind: "ServiceAccount", Namespace: "default", Name: "app"})
+	if er.Truncated {
+		t.Error("expected Truncated=false when unique flat rules equal MaxFlatRules")
+	}
+	if len(er.Flat) != MaxFlatRules {
+		t.Errorf("flat rules = %d, want %d", len(er.Flat), MaxFlatRules)
+	}
+}
+
+func TestBuildIndex_RoleBindingDefaultsServiceAccountNamespace(t *testing.T) {
+	r := rule([]string{"get"}, []string{""}, []string{"pods"})
+	idx := BuildIndex(
+		[]*rbacv1.Role{role("prod", "reader", r)},
+		nil,
+		[]*rbacv1.RoleBinding{roleBinding("prod", "rb", "Role", "reader", saSubject("", "app"))},
+		nil,
+	)
+	er := idx.EffectiveRules(Subject{Kind: "ServiceAccount", Namespace: "prod", Name: "app"})
+	if len(er.ViaBindings) != 1 || er.ViaBindings[0].Binding.Name != "rb" {
+		t.Fatalf("expected RoleBinding rb to match prod/app when subject namespace is omitted, got %+v", er.ViaBindings)
+	}
+	if len(er.Flat) != 1 {
+		t.Errorf("expected 1 flat rule, got %d", len(er.Flat))
+	}
+}
+
 func TestEffectiveRules_UserSubject_DirectOnly(t *testing.T) {
 	// Users get direct bindings only (no implicit groups). Confirm we don't
 	// regress and start trying to use namespace="" in implicit lookups.

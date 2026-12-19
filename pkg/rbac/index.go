@@ -155,9 +155,13 @@ func roleRefFromAPI(r rbacv1.RoleRef, bindingNS string) RoleRef {
 func (i *Index) indexBinding(ref BindingRef, subjects []rbacv1.Subject) {
 	i.BindingsByRole[ref.RoleRef.Key()] = append(i.BindingsByRole[ref.RoleRef.Key()], ref)
 	for _, s := range subjects {
-		subj := Subject{Kind: s.Kind, Namespace: s.Namespace, Name: s.Name}
-		// Subjects with Kind=User/Group have empty Namespace from the API
-		// already; ServiceAccount always carries one. Don't normalise here.
+		ns := s.Namespace
+		// In Kubernetes RBAC, a RoleBinding's ServiceAccount subject may omit
+		// Namespace, in which case it defaults to the RoleBinding's namespace.
+		if ref.Kind == "RoleBinding" && s.Kind == "ServiceAccount" && ns == "" {
+			ns = ref.Namespace
+		}
+		subj := Subject{Kind: s.Kind, Namespace: ns, Name: s.Name}
 		i.BindingsBySubject[subj.Key()] = append(i.BindingsBySubject[subj.Key()], ref)
 	}
 }
@@ -278,11 +282,11 @@ func flatten(via []BindingRules, max int) ([]rbacv1.PolicyRule, bool) {
 			if _, dup := seen[sig]; dup {
 				continue
 			}
-			seen[sig] = struct{}{}
-			out = append(out, r)
 			if len(out) >= max {
 				return out, true
 			}
+			seen[sig] = struct{}{}
+			out = append(out, r)
 		}
 	}
 	return out, false
