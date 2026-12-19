@@ -28,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
@@ -37,17 +36,35 @@ jobs:
   build:
     name: Build & Push Image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # goreleaser derives the version from the git tag on HEAD. Create it
       # locally (never pushed) so the binary stamps the requested version and no
       # GitHub Release is cut — the v* tag that would trigger release.yml is not
       # pushed to the remote.
       - name: Create local version tag
-        run: git tag "v${{ github.event.inputs.version }}"
+        id: tag
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+          if [[ "$INPUT_VERSION" == *$'\n'* ]] || [[ ! "$INPUT_VERSION" =~ $semver_re ]]; then
+            echo "::error::Invalid version. Must be strict SemVer 2.0.0 without leading 'v' or '+' build metadata (e.g. 1.9.0 or 1.9.0-rc.1)."
+            exit 1
+          fi
+          if (( ${#INPUT_VERSION} > 128 )) || ! git check-ref-format "refs/tags/v${INPUT_VERSION}"; then
+            echo "::error::Version '${INPUT_VERSION}' exceeds the 128-character Docker tag limit or is not a valid git tag name."
+            exit 1
+          fi
+          git tag -- "v${INPUT_VERSION}"
+          echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -67,8 +84,11 @@ jobs:
       - name: GoReleaser build (no publish)
         uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          # Keep in sync with release.yml
+          version: v2.20.6
           args: build --clean
+        env:
+          GORELEASER_CURRENT_TAG: v${{ steps.tag.outputs.version }}
 
       - name: Prepare binaries
         run: |
@@ -91,10 +111,13 @@ jobs:
 
       - name: Compute Docker tags
         id: tags
+        env:
+          INPUT_VERSION: ${{ steps.tag.outputs.version }}
+          INPUT_PUSH_LATEST: ${{ github.event.inputs.push_latest }}
         run: |
-          TAGS="${{ env.DOCKER_REPO }}:${{ github.event.inputs.version }}"
-          if [[ "${{ github.event.inputs.push_latest }}" == "true" ]]; then
-            TAGS="${TAGS},${{ env.DOCKER_REPO }}:latest"
+          TAGS="${DOCKER_REPO}:${INPUT_VERSION}"
+          if [[ "${INPUT_PUSH_LATEST}" == "true" ]]; then
+            TAGS="${TAGS},${DOCKER_REPO}:latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 

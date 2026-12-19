@@ -8,7 +8,7 @@ on:
       - "!v*.*.*-*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   whats-new:
@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
 
   build-macos:
@@ -24,6 +26,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -161,6 +165,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -387,6 +393,8 @@ jobs:
     name: Publish Desktop Assets
     runs-on: ubuntu-latest
     needs: [build-macos, build-windows, build-linux]
+    permissions:
+      contents: write
     steps:
       - name: Download macOS artifact
         uses: actions/download-artifact@v8

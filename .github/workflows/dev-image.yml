@@ -19,7 +19,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
@@ -40,10 +39,14 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
       - name: Compute sha
         id: sha

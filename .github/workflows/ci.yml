@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 # A new push to a PR cancels its running checks. Other runs get a unique group:
 # a shared one would queue main pushes and drop the pending ones.
 concurrency:
@@ -121,6 +124,8 @@ jobs:
         working-directory: pkg
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -178,6 +183,8 @@ jobs:
           - 5432:5432
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -228,6 +235,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -266,6 +275,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -284,12 +295,12 @@ jobs:
           KUBE_CACHE_MUTATION_DETECTOR: "true"
         run: go test -ldflags=-w ./internal/server
 
-  # TestNoEffortNotesReferencedFromSource scans the whole repo (.ts, .md, .sh,
-  # .yaml, ...), not only Go code. When Backend is skipped, run it alone.
-
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'
         uses: ./.github/actions/go-cache-save
+
+  # Repo-wide hygiene checks (effort-note paths across all file types, plus
+  # .github/workflows/* invariants). When Backend is skipped, run them alone.
   repo-hygiene:
     name: Repo hygiene
     needs: changes
@@ -297,6 +308,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -307,8 +320,8 @@ jobs:
       - name: Restore Go caches
         uses: ./.github/actions/go-cache-restore
 
-      - name: Check for effort-note paths
-        run: go test -ldflags=-w ./internal/server -run '^TestNoEffortNotesReferencedFromSource$'
+      - name: Check repo hygiene
+        run: go test -ldflags=-w ./internal/server -run '^(TestNoEffortNotesReferencedFromSource|TestWorkflowHygiene)$'
 
       - name: Save Go build cache
         if: env.GO_CACHE_SAVE == 'true'
@@ -323,6 +336,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -348,6 +363,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -383,6 +400,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
@@ -421,6 +440,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -448,6 +469,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Helm
         uses: azure/setup-helm@v5
