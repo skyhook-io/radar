@@ -196,6 +196,7 @@ export function isLLMInferenceServiceStopped(resource: any): boolean {
   if (!isLLMInferenceServiceStopRequested(resource)) return false
   const conditions = Array.isArray(resource.status?.conditions) ? resource.status.conditions : []
   const actionable = conditions.filter((c: any) => !isIgnoredLLMCondition(c))
+  if (actionable.some((c: any) => c?.type === 'GroupDegraded' && c?.status === 'True')) return false
   const hasStoppedReason = actionable.some((c: any) => c?.status === 'False' && c?.reason === 'Stopped')
   if (!hasStoppedReason) return false
   return actionable.every((c: any) => c?.status !== 'False' || c?.reason === 'Stopped')
@@ -208,6 +209,11 @@ export function getLLMInferenceServiceStatus(resource: any): StatusBadge {
   const presetsCond = actionable.find((c: any) => c?.type === 'PresetsCombined')
   if (presetsCond?.status === 'False') {
     return { text: presetsCond.reason || 'PresetsNotCombined', color: healthColors.unhealthy, level: 'unhealthy' }
+  }
+
+  const degradedCond = actionable.find((c: any) => c?.type === 'GroupDegraded' && c?.status === 'True')
+  if (degradedCond) {
+    return { text: degradedCond.reason || 'GroupDegraded', color: healthColors.degraded, level: 'degraded' }
   }
 
   if (isLLMInferenceServiceStopped(resource)) {
@@ -224,11 +230,6 @@ export function getLLMInferenceServiceStatus(resource: any): StatusBadge {
   const readyCond = actionable.find((c: any) => c?.type === 'Ready')
   if (readyCond?.status === 'False') {
     return { text: readyCond.reason || 'NotReady', color: healthColors.unhealthy, level: 'unhealthy' }
-  }
-
-  const degradedCond = actionable.find((c: any) => c?.type === 'GroupDegraded' && c?.status === 'True')
-  if (degradedCond) {
-    return { text: degradedCond.reason || 'GroupDegraded', color: healthColors.degraded, level: 'degraded' }
   }
 
   const otherFailing = actionable.find((c: any) => c?.type !== 'Ready' && c?.status === 'False')

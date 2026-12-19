@@ -211,6 +211,19 @@ describe('LLMInferenceServiceRenderer', () => {
     }
     expect(getLLMInferenceServiceStatus(failedDuringStop)).toMatchObject({ text: 'InvalidRoute', level: 'unhealthy' })
 
+    const groupDegradedDuringStop = {
+      apiVersion: 'serving.kserve.io/v1alpha2',
+      kind: 'LLMInferenceService',
+      metadata: { name: 'qwen-72b', namespace: 'ml', annotations: { 'serving.kserve.io/stop': 'true' } },
+      status: {
+        conditions: [
+          { type: 'Ready', status: 'False', reason: 'Stopped' },
+          { type: 'GroupDegraded', status: 'True', reason: 'WorkerPoolDegraded' },
+        ],
+      },
+    }
+    expect(getLLMInferenceServiceStatus(groupDegradedDuringStop)).toMatchObject({ text: 'WorkerPoolDegraded', level: 'degraded' })
+
     const presetFailed = {
       apiVersion: 'serving.kserve.io/v1alpha2',
       kind: 'LLMInferenceService',
