@@ -2922,7 +2922,7 @@ describe('GPUView coverage-aware empty states', () => {
       hasMore: false,
     }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    client.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], workloadsData)
+    client.setQueryData(['gpus', 'workloads', '/api', '', '', '', '', 50, 0], workloadsData)
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/gpus/workloads']}>
