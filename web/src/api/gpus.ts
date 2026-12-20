@@ -285,6 +285,12 @@ export interface GPUWorkloadRef {
   name: string
 }
 
+export interface GPUFractionalRequestEntry {
+  provider: 'kai' | 'hami'
+  label: string
+  pods: number
+}
+
 export interface GPUWorkloadRow {
   id: string
   ref: GPUWorkloadRef
@@ -294,6 +300,7 @@ export interface GPUWorkloadRow {
   unknownPods: number
   status: 'running' | 'pending' | 'degraded'
   requests: GPUWorkloadRequestEntry[]
+  fractionalRequests?: GPUFractionalRequestEntry[]
   nodes: string[]
   nodeCount: number
   issues: GPUAttentionItem[]
@@ -302,6 +309,7 @@ export interface GPUWorkloadRow {
   kueueWorkload?: string
   /** Absent from an older Radar. */
   kueueWorkloadUid?: string
+  kaiQueue?: string
 }
 
 export interface GPUWorkloadsResponse {

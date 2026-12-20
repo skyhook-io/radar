@@ -336,6 +336,9 @@ func HasGPUEvidence(in WorkspaceInput) bool {
 				return true
 			}
 		}
+		if accelerators.HasFractionalGPURequest(pod) {
+			return true
+		}
 	}
 	for _, wl := range in.KueueWorkloads {
 		if KueueWorkloadRequestsGPU(wl) {

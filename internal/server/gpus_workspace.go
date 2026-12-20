@@ -217,28 +217,41 @@ const (
 	GPUWorkloadStatusDegraded GPUWorkloadStatus = "degraded"
 )
 
+// GPUFractionalRequestEntry summarizes one distinct fractional GPU request
+// shape (KAI Scheduler annotations or HAMi memory/core slices) grouped across
+// a workload's Pods. Kept strictly separate from integer whole-GPU Requests.
+type GPUFractionalRequestEntry struct {
+	Provider accelerators.FractionalGPUProvider `json:"provider"`
+	Label    string                             `json:"label"`
+	Pods     int                                `json:"pods"`
+}
+
 // GPUWorkloadRow is one aggregated root workload in /gpus/workloads.
 // Nodes carries a sorted preview of up to 5 bound node names while NodeCount
 // reports all distinct bound nodes (and ?q= searches the full node set).
 type GPUWorkloadRow struct {
-	ID          string                    `json:"id"`
-	Ref         GPUWorkloadRef            `json:"ref"`
-	PodCount    int                       `json:"podCount"`
-	RunningPods int                       `json:"runningPods"`
-	PendingPods int                       `json:"pendingPods"`
-	UnknownPods int                       `json:"unknownPods"`
-	Status      GPUWorkloadStatus         `json:"status"`
-	Requests    []GPUWorkloadRequestEntry `json:"requests"`
-	Nodes       []string                  `json:"nodes"`
-	NodeCount   int                       `json:"nodeCount"`
-	Issues      []gpus.AttentionItem      `json:"issues"`
+	ID                 string                      `json:"id"`
+	Ref                GPUWorkloadRef              `json:"ref"`
+	PodCount           int                         `json:"podCount"`
+	RunningPods        int                         `json:"runningPods"`
+	PendingPods        int                         `json:"pendingPods"`
+	UnknownPods        int                         `json:"unknownPods"`
+	Status             GPUWorkloadStatus           `json:"status"`
+	Requests           []GPUWorkloadRequestEntry   `json:"requests"`
+	FractionalRequests []GPUFractionalRequestEntry `json:"fractionalRequests,omitempty"`
+	Nodes              []string                    `json:"nodes"`
+	NodeCount          int                         `json:"nodeCount"`
+	Issues             []gpus.AttentionItem        `json:"issues"`
 	// UID is the root's, so an action can refuse a same-name replacement.
 	UID types.UID `json:"uid,omitempty"`
 	// KueueWorkload names the one unfinished Kueue Workload the root controls,
 	// in the root's namespace; omitted when there is none or more than one.
 	KueueWorkload    string    `json:"kueueWorkload,omitempty"`
 	KueueWorkloadUID types.UID `json:"kueueWorkloadUid,omitempty"`
-	allNodes         []string
+	// KAIQueue names the single kai.scheduler/queue label shared by the root's
+	// Pods; omitted when none or when Pods disagree on queue.
+	KAIQueue string `json:"kaiQueue,omitempty"`
+	allNodes []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.

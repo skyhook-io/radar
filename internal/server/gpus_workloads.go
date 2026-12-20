@@ -47,7 +47,7 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 {
+		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 && !accelerators.HasFractionalGPURequest(pod) {
 			continue
 		}
 		podRef := resourceid.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
@@ -179,17 +179,23 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		classIDs []string
 		partial  bool
 	}
+	type fracKey struct {
+		provider accelerators.FractionalGPUProvider
+		label    string
+	}
 	type agg struct {
-		ref       GPUWorkloadRef
-		pods      int
-		running   int
-		pending   int
-		unknown   int
-		reqs      map[reqKey]*GPUWorkloadRequestEntry
-		draClaims map[string]draClaimInfo
-		nodes     map[string]struct{}
-		issueSeen map[string]struct{}
-		issues    []gpus.AttentionItem
+		ref         GPUWorkloadRef
+		pods        int
+		running     int
+		pending     int
+		unknown     int
+		reqs        map[reqKey]*GPUWorkloadRequestEntry
+		fracs       map[fracKey]int
+		kaiQueues   map[string]struct{}
+		draClaims   map[string]draClaimInfo
+		nodes       map[string]struct{}
+		issueSeen   map[string]struct{}
+		issues      []gpus.AttentionItem
 	}
 	byRoot := map[string]*agg{}
 
@@ -202,7 +208,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)
-		if len(reqs) == 0 && len(draClaimKeys) == 0 {
+		fracReqs := accelerators.PodFractionalGPURequests(pod)
+		if len(reqs) == 0 && len(draClaimKeys) == 0 && len(fracReqs) == 0 {
 			continue
 		}
 		root, ok := podRoots[pod.Namespace+"/"+pod.Name]
@@ -215,6 +222,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			a = &agg{
 				ref:       root,
 				reqs:      map[reqKey]*GPUWorkloadRequestEntry{},
+				fracs:     map[fracKey]int{},
+				kaiQueues: map[string]struct{}{},
 				draClaims: map[string]draClaimInfo{},
 				nodes:     map[string]struct{}{},
 				issueSeen: map[string]struct{}{},
@@ -274,6 +283,23 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 				entry.pending = true
 			}
 			entry.Quantity += item.Quantity
+		}
+
+		// Record grouped fractional GPU request shapes (one count per distinct
+		// shape per Pod so heterogeneous containers stay visible without double-
+		// counting a Pod for identical entries).
+		if len(fracReqs) > 0 {
+			podFracSeen := map[fracKey]bool{}
+			for _, fr := range fracReqs {
+				fk := fracKey{provider: fr.Provider, label: fr.Label}
+				if !podFracSeen[fk] {
+					podFracSeen[fk] = true
+					a.fracs[fk]++
+				}
+			}
+		}
+		if q := accelerators.PodKAIQueue(pod); q != "" {
+			a.kaiQueues[q] = struct{}{}
 		}
 
 		// Collect distinct DRA GPU ResourceClaims per workload root, resolving
@@ -364,23 +390,48 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		case a.pending > 0 || a.unknown > 0 || len(a.issues) > 0:
 			status = GPUWorkloadStatusDegraded
 		}
+		var fracList []GPUFractionalRequestEntry
+		for fk, podCount := range a.fracs {
+			fracList = append(fracList, GPUFractionalRequestEntry{
+				Provider: fk.provider,
+				Label:    fk.label,
+				Pods:     podCount,
+			})
+		}
+		sort.Slice(fracList, func(i, j int) bool {
+			if fracList[i].Pods != fracList[j].Pods {
+				return fracList[i].Pods > fracList[j].Pods
+			}
+			if fracList[i].Provider != fracList[j].Provider {
+				return fracList[i].Provider < fracList[j].Provider
+			}
+			return fracList[i].Label < fracList[j].Label
+		})
+		kaiQueue := ""
+		if len(a.kaiQueues) == 1 {
+			for q := range a.kaiQueues {
+				kaiQueue = q
+			}
+		}
 		kueueWL := kueueByOwner[kueueOwnerKey(rootKey, a.ref.uid)]
 		rows = append(rows, GPUWorkloadRow{
-			ID:               rootKey,
-			Ref:              a.ref,
-			PodCount:         a.pods,
-			RunningPods:      a.running,
-			PendingPods:      a.pending,
-			UnknownPods:      a.unknown,
-			Status:           status,
-			Requests:         reqList,
-			Nodes:            nodePreview,
-			NodeCount:        nodeCount,
-			Issues:           a.issues,
-			UID:              a.ref.uid,
-			KueueWorkload:    kueueWL.name,
-			KueueWorkloadUID: kueueWL.uid,
-			allNodes:         allNodes,
+			ID:                 rootKey,
+			Ref:                a.ref,
+			PodCount:           a.pods,
+			RunningPods:        a.running,
+			PendingPods:        a.pending,
+			UnknownPods:        a.unknown,
+			Status:             status,
+			Requests:           reqList,
+			FractionalRequests: fracList,
+			Nodes:              nodePreview,
+			NodeCount:          nodeCount,
+			Issues:             a.issues,
+			UID:                a.ref.uid,
+			KueueWorkload:      kueueWL.name,
+			KueueWorkloadUID:   kueueWL.uid,
+			KAIQueue:           kaiQueue,
+			allNodes:           allNodes,
 		})
 	}
 
@@ -511,6 +562,15 @@ func workloadMatchesSearch(row GPUWorkloadRow, q string) bool {
 	for _, req := range row.Requests {
 		if strings.Contains(strings.ToLower(req.Product), q) ||
 			strings.Contains(strings.ToLower(req.ResourceKey), q) {
+			return true
+		}
+	}
+	if row.KAIQueue != "" && strings.Contains(strings.ToLower(row.KAIQueue), q) {
+		return true
+	}
+	for _, frac := range row.FractionalRequests {
+		if strings.Contains(strings.ToLower(frac.Label), q) ||
+			strings.Contains(strings.ToLower(string(frac.Provider)), q) {
 			return true
 		}
 	}

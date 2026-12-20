@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import { renderToString } from 'react-dom/server'
+import { KaiPodGroupRenderer, KaiQueueRenderer } from './KaiRenderers'
+
+describe('KaiQueueRenderer', () => {
+  it('renders queue hierarchy, quota table, allocated usage, and child queues', () => {
+    const data = {
+      apiVersion: 'scheduling.run.ai/v2',
+      kind: 'Queue',
+      metadata: { name: 'team-a' },
+      spec: {
+        parentQueue: 'dept-ml',
+        priority: 100,
+        resources: {
+          gpu: { quota: 4, limit: 8, overQuotaWeight: 2 },
+          cpu: { quota: 16000, limit: -1, overQuotaWeight: 1 },
+        },
+      },
+      status: {
+        allocated: { 'nvidia.com/gpu': '2', cpu: '8' },
+        requested: { 'nvidia.com/gpu': '3' },
+        childQueues: ['team-a-train', 'team-a-infer'],
+      },
+    }
+
+    const html = renderToString(<KaiQueueRenderer data={data} />).replace(/<!-- -->/g, '')
+    expect(html).toContain('Parent Queue')
+    expect(html).toContain('dept-ml')
+    expect(html).toContain('Quota &amp; Limits')
+    expect(html).toContain('Deserved Quota')
+    expect(html).toContain('GPU: 2')
+    expect(html).toContain('team-a-train')
+    expect(html).toContain('team-a-infer')
+  })
+
+  it('handles unlimited (-1) quota cleanly without crashing', () => {
+    const data = {
+      apiVersion: 'scheduling.run.ai/v2',
+      kind: 'Queue',
+      metadata: { name: 'root' },
+      spec: {
+        resources: {
+          gpu: { quota: -1, limit: -1 },
+        },
+      },
+    }
+
+    const html = renderToString(<KaiQueueRenderer data={data} />).replace(/<!-- -->/g, '')
+    expect(html).toContain('Unlimited')
+  })
+})
+
+describe('KaiPodGroupRenderer', () => {
+  it('renders queue link, minMember, phase, pod counts, and scheduling conditions', () => {
+    const data = {
+      apiVersion: 'scheduling.run.ai/v2alpha2',
+      kind: 'PodGroup',
+      metadata: { name: 'pg-train-0', namespace: 'ml-team' },
+      spec: {
+        queue: 'team-a',
+        minMember: 4,
+        priorityClassName: 'train',
+      },
+      status: {
+        phase: 'Inqueue',
+        running: 1,
+        pending: 3,
+        conditions: [
+          {
+            type: 'Scheduled',
+            status: 'False',
+            reason: 'Unschedulable',
+            message: 'insufficient nvidia.com/gpu in queue team-a',
+          },
+        ],
+      },
+    }
+
+    const html = renderToString(<KaiPodGroupRenderer data={data} />).replace(/<!-- -->/g, '')
+    expect(html).toContain('team-a')
+    expect(html).toContain('Min Members')
+    expect(html).toContain('1 running · 3 pending')
+    expect(html).toContain('Unschedulable')
+    expect(html).toContain('insufficient nvidia.com/gpu in queue team-a')
+  })
+})

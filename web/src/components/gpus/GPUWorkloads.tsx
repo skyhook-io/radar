@@ -253,6 +253,9 @@ function GPUWorkloadsList({
             </Badge>
             <TruncatedText text={row.ref.name} className="font-medium text-theme-text-primary" />
           </div>
+          {row.kaiQueue && (
+            <Sub>KAI queue: {row.kaiQueue}</Sub>
+          )}
           {row.issues.length > 0 && (
             <Sub>{row.issues[0].title}</Sub>
           )}
@@ -290,6 +293,18 @@ function GPUWorkloadsList({
               {req.product && (
                 <span className="ml-1.5 font-sans text-theme-text-tertiary">· {req.product}</span>
               )}
+            </div>
+          ))}
+          {row.fractionalRequests?.map((frac) => (
+            <div
+              key={`${frac.provider}:${frac.label}`}
+              className="font-mono text-xs text-theme-text-primary tabular-nums"
+            >
+              <span>{frac.label}</span>
+              <span className="ml-1.5 font-sans text-theme-text-tertiary">
+                · {frac.provider === 'kai' ? 'KAI requested' : 'HAMi'}
+                {frac.pods > 1 ? ` (${frac.pods} pods)` : ''}
+              </span>
             </div>
           ))}
         </div>

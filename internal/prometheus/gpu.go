@@ -2132,6 +2132,9 @@ func detectDeviceSharingMode(
 				if podHasHAMi(p) {
 					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
 				}
+				if accelerators.PodHasKAISharing(p) {
+					return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
+				}
 			}
 		} else if cache != nil && cache.Pods() != nil {
 			for _, ref := range rawObservedPods {
@@ -2147,6 +2150,9 @@ func detectDeviceSharingMode(
 				}
 				if podHasHAMi(p) {
 					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+				}
+				if accelerators.PodHasKAISharing(p) {
+					return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 				}
 			}
 		}
@@ -2196,6 +2202,9 @@ func physicalGPUCountForNode(node *corev1.Node) int {
 func podRequestsAnyGPU(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
+	}
+	if accelerators.HasFractionalGPURequest(pod) {
+		return true
 	}
 	check := func(list corev1.ResourceList) bool {
 		for k, q := range list {

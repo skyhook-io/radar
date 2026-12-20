@@ -128,6 +128,10 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeMetalLBConfigurationState(obj)
 	case group == kagentGroup && kagent.ReportsStatus(kind):
 		return summarizeKagent(obj)
+	case group == kaiSchedulingGroup && kind == "Queue":
+		return summarizeKaiQueue(obj)
+	case group == kaiSchedulingGroup && kind == "PodGroup":
+		return summarizeKaiPodGroup(obj)
 	}
 
 	// Generic fallback

@@ -66,7 +66,7 @@ func (s *Server) loadGPUAttentionIssues(
 		if workloadsOnly && len(issueNamespaces) > 0 && !slices.Contains(issueNamespaces, pod.Namespace) {
 			continue
 		}
-		hasGPU := len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) > 0
+		hasGPU := len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) > 0 || accelerators.HasFractionalGPURequest(pod)
 		if !hasGPU {
 			for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
 				if accelerators.IsGPUCountKey(k) {

@@ -1582,3 +1582,55 @@ describe('kagent collision handling', () => {
     expect(html).not.toContain('literal-t0ken')
   })
 })
+
+describe('KAI Scheduler vs Volcano collision handling', () => {
+  it('renders KAI Queue (scheduling.run.ai/v2) with KaiQueueRenderer and Volcano Queue with GenericRenderer', () => {
+    const kaiQueue = {
+      apiVersion: 'scheduling.run.ai/v2',
+      kind: 'Queue',
+      metadata: { name: 'team-a' },
+      spec: { parentQueue: 'default', priority: 100, resources: { gpu: { quota: 4, limit: 8 } } },
+      status: { allocated: { 'nvidia.com/gpu': '2' } },
+    }
+    const kaiHtml = renderKind('queues', kaiQueue)
+    expect(kaiHtml).toContain('Quota &amp; Limits')
+    expect(kaiHtml).toContain('Deserved Quota')
+
+    const volcanoQueue = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'Queue',
+      metadata: { name: 'volcano-default' },
+      spec: { weight: 1, reclaimable: true },
+      status: { state: 'Open' },
+    }
+    const volHtml = renderKind('queues', volcanoQueue)
+    expect(volHtml).not.toContain('Deserved Quota')
+    expect(volHtml).toContain('Specification')
+    expect(volHtml).toContain('Reclaimable')
+  })
+
+  it('renders KAI PodGroup (scheduling.run.ai/v2alpha2) with KaiPodGroupRenderer and Volcano PodGroup with GenericRenderer', () => {
+    const kaiPG = {
+      apiVersion: 'scheduling.run.ai/v2alpha2',
+      kind: 'PodGroup',
+      metadata: { name: 'pg-train', namespace: 'ml' },
+      spec: { queue: 'team-a', minMember: 2, priorityClassName: 'train' },
+      status: { phase: 'Running' },
+    }
+    const kaiHtml = renderKind('podgroups', kaiPG)
+    expect(kaiHtml).toContain('Min Members')
+    expect(kaiHtml).toContain('Priority Class')
+    expect(kaiHtml).toContain('team-a')
+
+    const volcanoPG = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'PodGroup',
+      metadata: { name: 'volcano-pg', namespace: 'ml' },
+      spec: { minMember: 2, queue: 'default' },
+      status: { phase: 'Running' },
+    }
+    const volHtml = renderKind('podgroups', volcanoPG)
+    expect(volHtml).not.toContain('Priority Class')
+    expect(volHtml).toContain('Specification')
+  })
+})
