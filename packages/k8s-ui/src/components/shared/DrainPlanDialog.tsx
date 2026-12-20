@@ -220,7 +220,12 @@ export function DrainPlanContent({
           )}
 
           <div className="max-h-72 overflow-auto rounded border border-theme-border">
-            <table className="w-full text-xs">
+            <table className="w-full table-fixed text-xs">
+              <colgroup>
+                <col className="w-36" />
+                <col className="w-[44%]" />
+                <col />
+              </colgroup>
               <tbody>
                 {current.pods.map((p) => (
                   <tr key={`${p.namespace}/${p.name}`} className="border-b border-theme-border last:border-b-0 align-top">
@@ -244,10 +249,10 @@ export function DrainPlanContent({
                             : OUTCOME_LABEL[p.outcome]}
                       </Badge>
                     </td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap text-theme-text-primary">
+                    <td className="px-2 py-1.5 font-mono [overflow-wrap:anywhere] text-theme-text-primary">
                       {p.namespace}/{p.name}
                     </td>
-                    <td className="px-2 py-1.5 text-theme-text-secondary">{p.reason}</td>
+                    <td className="px-2 py-1.5 [overflow-wrap:anywhere] text-theme-text-secondary">{p.reason}</td>
                   </tr>
                 ))}
                 {current.pods.length === 0 && (
@@ -316,7 +321,7 @@ export function DrainPlanDialog({
       isLoading={isDraining}
       isClosable
       confirmDisabled={!confirmEnabled}
-      className="max-w-3xl"
+      className="max-w-3xl max-h-[85vh] flex flex-col"
     >
       <DrainPlanContent
         nodeName={nodeName}

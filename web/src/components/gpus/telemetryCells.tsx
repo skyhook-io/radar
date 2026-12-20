@@ -268,9 +268,9 @@ export function MemoryCell({ cell }: { cell: TelemetryCell }) {
   const [used, total] = memoryPair(fbUsedBytes, fbTotalBytes)
   return (
     <div>
-      <span className="whitespace-nowrap font-mono text-xs tabular-nums text-theme-text-primary">
-        {used}
-        <span className="text-theme-text-tertiary"> / {total}</span>
+      <span className="font-mono text-xs leading-5 tabular-nums text-theme-text-primary">
+        <span className="whitespace-nowrap">{used}</span>{' '}
+        <span className="whitespace-nowrap text-theme-text-tertiary">/ {total}</span>
       </span>
       {(memoryDevices < Math.max(devices, cell.expected ?? 0) || cell.nameMatched || cell.sharedPods || cell.silentPods || cell.otherUnitDevices) ? (
         <ReadingNote cell={cell} reporting={memoryDevices} />
