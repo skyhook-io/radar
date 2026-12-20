@@ -12,6 +12,7 @@ import {
   Section,
 } from '../../ui/drawer-components'
 import {
+  formatKaiQuantity,
   getKaiPodGroupMinMember,
   getKaiPodGroupQueue,
   getKaiPodGroupStatus,
@@ -181,7 +182,9 @@ export interface KaiPodGroupRendererProps {
 
 function kaiPodGroupConditionTone(condition: any): ConditionTone {
   if (condition.type === 'Unschedulable' || condition.type === 'UnschedulableOnNodePool') {
-    return condition.status === 'True' ? 'warning' : 'ok'
+    if (condition.status === 'True') return 'warning'
+    if (condition.status === 'False') return 'ok'
+    return 'unknown'
   }
   if (condition.status === 'True') return 'ok'
   if (condition.status === 'False') return 'warning'
@@ -202,8 +205,10 @@ export function KaiPodGroupRenderer({ data, onNavigate }: KaiPodGroupRendererPro
     status.pending !== undefined ||
     status.succeeded !== undefined ||
     status.failed !== undefined
-  const allocatedGPU = status.resourcesStatus?.allocated?.['nvidia.com/gpu']
-  const requestedGPU = status.resourcesStatus?.requested?.['nvidia.com/gpu']
+  const rawAllocGPU = status.resourcesStatus?.allocated?.['nvidia.com/gpu']
+  const rawReqGPU = status.resourcesStatus?.requested?.['nvidia.com/gpu']
+  const allocatedGPU = rawAllocGPU !== undefined ? formatKaiQuantity(rawAllocGPU) : undefined
+  const requestedGPU = rawReqGPU !== undefined ? formatKaiQuantity(rawReqGPU) : undefined
 
   const activeUnschedulable =
     conditions.find((c: any) => c?.type === 'Unschedulable' && c?.status === 'True') ||

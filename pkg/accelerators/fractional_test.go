@@ -92,6 +92,7 @@ func TestPodFractionalGPURequests_KAI(t *testing.T) {
 				Name:   "req-over-limit",
 				Labels: map[string]string{LabelKAIQueue: "team-a"},
 				Annotations: map[string]string{
+					AnnotationKAIGPUMemory:                           "16384",
 					"nvidia.com/container.worker.gpu-memory.request": "16Gi",
 					"nvidia.com/container.worker.gpu-memory.limit":   "8Gi",
 				},
@@ -99,7 +100,7 @@ func TestPodFractionalGPURequests_KAI(t *testing.T) {
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker"}}},
 		}
 		if HasFractionalGPURequest(reqOverLimit) {
-			t.Fatal("NvFractions request > limit must be rejected")
+			t.Fatal("NvFractions request > limit must be rejected without falling back to legacy gpu-memory")
 		}
 	})
 

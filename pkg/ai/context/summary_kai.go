@@ -57,11 +57,13 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 	}
 
 	// KAI Queue conditions: check Orphan first (highest severity), then negative
-	// False conditions, then informational OverQuota (status without Issue).
+	// False conditions, then informational OverQuota (status without Issue),
+	// then Unknown if Orphan/OverQuota status is Unknown.
 	s.Status = "Active"
 	if conds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); found {
 		var negativeStatus, negativeIssue string
 		overQuota := false
+		hasUnknown := false
 		for _, c := range conds {
 			cm, ok := c.(map[string]any)
 			if !ok {
@@ -84,9 +86,14 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 					}
 					return s
 				}
+				if cstatus == "Unknown" {
+					hasUnknown = true
+				}
 			case "OverQuota":
 				if cstatus == "True" {
 					overQuota = true
+				} else if cstatus == "Unknown" {
+					hasUnknown = true
 				}
 			default:
 				if cstatus == "False" && negativeStatus == "" {
@@ -108,6 +115,8 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 			s.Issue = negativeIssue
 		} else if overQuota {
 			s.Status = "OverQuota"
+		} else if hasUnknown {
+			s.Status = "Unknown"
 		}
 	}
 
@@ -219,7 +228,9 @@ func summarizeKaiPodGroup(obj *unstructured.Unstructured) *ResourceSummary {
 	switch {
 	case hasAllocQty && allocQty > 0 && (!hasReqQty || allocQty >= reqQty):
 		s.Status = "Allocated"
-	case hasReqQty && reqQty > 0 && (!hasAllocQty || allocQty < reqQty):
+	case hasAllocQty && allocQty > 0 && hasReqQty && allocQty < reqQty:
+		s.Status = "PartiallyAllocated"
+	case hasReqQty && reqQty > 0 && (!hasAllocQty || allocQty == 0):
 		s.Status = "Pending"
 	default:
 		s.Status = "Unknown"

@@ -88,6 +88,23 @@ func TestSummarizeKAIQueue(t *testing.T) {
 		if so.Status != "OverQuota" || so.Issue != "" {
 			t.Fatalf("OverQuota queue = %+v, want Status=OverQuota with empty Issue", so)
 		}
+
+		unknownQ := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "scheduling.run.ai/v2",
+				"kind":       "Queue",
+				"metadata":   map[string]any{"name": "unknown-q"},
+				"status": map[string]any{
+					"conditions": []any{
+						map[string]any{"type": "Orphan", "status": "Unknown"},
+					},
+				},
+			},
+		}
+		su := summarizeUnstructured(unknownQ)
+		if su.Status != "Unknown" || su.Issue != "" {
+			t.Fatalf("Unknown queue = %+v, want Status=Unknown", su)
+		}
 	})
 }
 
@@ -168,6 +185,25 @@ func TestSummarizeKAIPodGroup(t *testing.T) {
 		se := summarizeUnstructured(empty)
 		if se.Status != "Unknown" || se.Issue != "" {
 			t.Fatalf("unproven PodGroup = %+v, want Unknown", se)
+		}
+
+		partial := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "scheduling.run.ai/v2alpha2",
+				"kind":       "PodGroup",
+				"metadata":   map[string]any{"name": "pg-partial", "namespace": "ml-team"},
+				"spec":       map[string]any{"queue": "team-a", "minMember": int64(2)},
+				"status": map[string]any{
+					"resourcesStatus": map[string]any{
+						"allocated": map[string]any{"nvidia.com/gpu": "2"},
+						"requested": map[string]any{"nvidia.com/gpu": "4"},
+					},
+				},
+			},
+		}
+		sp := summarizeUnstructured(partial)
+		if sp.Status != "PartiallyAllocated" || sp.Ready != "2/4 GPU allocated" {
+			t.Fatalf("partially allocated PodGroup = %+v, want PartiallyAllocated 2/4", sp)
 		}
 	})
 }

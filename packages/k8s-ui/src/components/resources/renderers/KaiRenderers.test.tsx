@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { KaiPodGroupRenderer, KaiQueueRenderer } from './KaiRenderers'
+import { getKaiPodGroupStatus } from '../resource-utils-kai'
 
 describe('KaiQueueRenderer', () => {
   it('renders queue hierarchy, quota table, allocated usage, and child queues', () => {
@@ -84,5 +85,36 @@ describe('KaiPodGroupRenderer', () => {
     expect(html).toContain('NonPreemptibleOverQuota')
     expect(html).toContain('insufficient nvidia.com/gpu in queue team-a')
     expect(html).not.toContain('0 running · 0 pending')
+  })
+
+  it('derives Allocated/Partially allocated/Pending from v2alpha2 resourcesStatus and formats milli GPU quantities', () => {
+    const allocated = {
+      apiVersion: 'scheduling.run.ai/v2alpha2',
+      kind: 'PodGroup',
+      metadata: { name: 'pg-half', namespace: 'ml-team' },
+      spec: { queue: 'team-a', minMember: 1 },
+      status: {
+        resourcesStatus: {
+          allocated: { 'nvidia.com/gpu': '500m' },
+          requested: { 'nvidia.com/gpu': '500m' },
+        },
+      },
+    }
+    expect(getKaiPodGroupStatus(allocated)).toMatchObject({ text: 'Allocated', level: 'healthy' })
+    const html = renderToString(<KaiPodGroupRenderer data={allocated} />).replace(/<!-- -->/g, '')
+    expect(html).toContain('0.5 allocated · 0.5 requested')
+    expect(html).not.toContain('500m')
+
+    const partial = {
+      ...allocated,
+      status: { resourcesStatus: { allocated: { 'nvidia.com/gpu': '2' }, requested: { 'nvidia.com/gpu': '4' } } },
+    }
+    expect(getKaiPodGroupStatus(partial)).toMatchObject({ text: 'Partially allocated', level: 'degraded' })
+
+    const pending = {
+      ...allocated,
+      status: { resourcesStatus: { allocated: { 'nvidia.com/gpu': '0' }, requested: { 'nvidia.com/gpu': '4' } } },
+    }
+    expect(getKaiPodGroupStatus(pending)).toMatchObject({ text: 'Pending', level: 'neutral' })
   })
 })

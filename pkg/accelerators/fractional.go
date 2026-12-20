@@ -263,6 +263,7 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 	}
 
 	hasNvFractions := false
+	hasInvalidNvFractions := false
 	if len(byContainer) > 0 {
 		names := make([]string, 0, len(byContainer))
 		for c := range byContainer {
@@ -274,8 +275,10 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 			if m.reqMiB == nil && m.limMiB == nil {
 				continue
 			}
-			// Reject invalid NvFractions where request exceeds limit.
+			// Reject invalid NvFractions where request exceeds limit, and prevent
+			// falling back to legacy gpu-memory for that invalid Pod.
 			if m.reqMiB != nil && m.limMiB != nil && *m.reqMiB > *m.limMiB {
+				hasInvalidNvFractions = true
 				continue
 			}
 			hasNvFractions = true
@@ -321,7 +324,7 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 						break
 					}
 				}
-				if mergeIdx == -1 && len(out) == 1 {
+				if mergeIdx == -1 && targetContainer == "" && len(out) == 1 {
 					mergeIdx = 0
 				}
 				if mergeIdx >= 0 {
@@ -347,8 +350,8 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 
 	// KAI's NvFractions webhook translates legacy gpu-memory into per-container
 	// annotations while retaining gpu-memory on the Pod; skip legacy gpu-memory
-	// when NvFractions already parsed the request so it is never displayed twice.
-	if !hasNvFractions && rawMemStr != "" {
+	// when NvFractions annotations were present (valid or invalid).
+	if !hasNvFractions && !hasInvalidNvFractions && rawMemStr != "" {
 		if mib, err := strconv.ParseInt(rawMemStr, 10, 64); err == nil && mib > 0 {
 			val := mib
 			req := FractionalGPURequest{
