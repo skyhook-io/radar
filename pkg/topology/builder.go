@@ -7246,6 +7246,7 @@ func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 var exactAccessCRDResources = map[string][]string{
 	"metallb.io":                     {"bgppeers"},
 	"api.kagent.dev":                 {"remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"},
+	"agentgateway.dev":               {"agentgatewaybackends", "agentgatewaypolicies"},
 	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
 	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},
 	"clickhouse.altinity.com":        {"clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"},

@@ -53,10 +53,151 @@ func redactCredentialCRDs(obj map[string]any) {
 			return
 		}
 		redactSecretFieldValues(spec)
+	case "agentgateway.dev":
+		if kind != "AgentgatewayBackend" && kind != "AgentgatewayPolicy" {
+			return
+		}
+		redactAgentgatewaySpec(spec)
+	case "nvidia.com":
+		if kind != "DynamoGraphDeployment" && kind != "DynamoComponentDeployment" {
+			return
+		}
+		redactInlineEnvTrees(spec)
+	case "kubeai.org":
+		if kind != "Model" {
+			return
+		}
+		redactInlineEnvTrees(spec)
 	default:
 		return
 	}
 	dropAppliedCopies(obj)
+}
+
+// redactAgentgatewaySpec structurally redacts inline credentials, auth keys,
+// literal header mutations, and transformation expressions across
+// AgentgatewayBackend and AgentgatewayPolicy while preserving secretRef names,
+// header names, provider types, and target selectors/refs.
+func redactAgentgatewaySpec(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			switch k {
+			case "key", "apiKey", "token", "password", "clientSecret", "inline", "jwks":
+				if s, ok := val.(string); ok && s != "" {
+					v[k] = kagent.Redacted
+					continue
+				}
+			case "auth":
+				redactAgentgatewayAuth(val)
+				continue
+			case "requestHeaderModifier", "responseHeaderModifier":
+				redactHeaderModifier(val)
+				continue
+			case "headers", "defaultHeaders", "add", "set":
+				redactHeaderValues(val)
+				continue
+			case "transformations", "transformation":
+				redactAllStrings(val)
+				continue
+			case "basicAuth", "apiKeyAuth", "jwtAuth", "extAuth", "authorization":
+				redactAgentgatewaySpec(val)
+				continue
+			}
+			redactAgentgatewaySpec(val)
+		}
+	case []any:
+		for _, item := range v {
+			redactAgentgatewaySpec(item)
+		}
+	}
+}
+
+func redactAgentgatewayAuth(node any) {
+	m, ok := node.(map[string]any)
+	if !ok || m == nil {
+		return
+	}
+	for k, val := range m {
+		// Keep secretRef / passthrough / aws / gcp metadata names; redact inline keys/tokens/credentials.
+		switch k {
+		case "secretRef", "passthrough", "backend":
+			continue
+		case "key", "token", "apiKey", "password", "inline", "credentials":
+			if s, ok := val.(string); ok && s != "" {
+				m[k] = kagent.Redacted
+			} else {
+				redactAllStrings(val)
+			}
+		default:
+			redactAgentgatewaySpec(val)
+		}
+	}
+}
+
+func redactHeaderModifier(node any) {
+	m, ok := node.(map[string]any)
+	if !ok || m == nil {
+		return
+	}
+	for _, field := range []string{"add", "set"} {
+		if list, ok := m[field]; ok {
+			redactHeaderValues(list)
+		}
+	}
+}
+
+func redactHeaderValues(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if s, ok := val.(string); ok && s != "" {
+				v[k] = kagent.Redacted
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				if s, ok := m["value"].(string); ok && s != "" {
+					m["value"] = kagent.Redacted
+				}
+			}
+		}
+	}
+}
+
+// redactInlineEnvTrees blanks literal env/envs values anywhere in Dynamo and
+// KubeAI specs while keeping env var names and valueFrom (SecretKeyRef) intact.
+func redactInlineEnvTrees(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if k == "env" || k == "envs" {
+				switch ev := val.(type) {
+				case map[string]any:
+					for ek, eval := range ev {
+						if s, ok := eval.(string); ok && s != "" {
+							ev[ek] = kagent.Redacted
+						}
+					}
+				case []any:
+					for _, item := range ev {
+						if em, ok := item.(map[string]any); ok {
+							if s, ok := em["value"].(string); ok && s != "" {
+								em["value"] = kagent.Redacted
+							}
+						}
+					}
+				}
+				continue
+			}
+			redactInlineEnvTrees(val)
+		}
+	case []any:
+		for _, item := range v {
+			redactInlineEnvTrees(item)
+		}
+	}
 }
 
 func redactFakeSpec(node any) {

@@ -66,7 +66,7 @@ func ExactNamespaceAccessNode(n *topology.Node) (group, resource string, resolve
 	if resource == "" {
 		kind, _ := n.Data["resourceKind"].(string)
 		b, builtin := resourceid.BuiltinForKind(kind)
-		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKueueWorkloadKind(group, kind) || isKagentCredentialKind(group, kind) || isExternalSecretsGeneratorKind(group, kind) || isLoggingOutputKind(group, kind) || isClickHouseCredentialKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
+		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKueueWorkloadKind(group, kind) || isKagentCredentialKind(group, kind) || isAgentgatewayCredentialKind(group, kind) || isExternalSecretsGeneratorKind(group, kind) || isLoggingOutputKind(group, kind) || isClickHouseCredentialKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
 		return "", "", !exact
 	}
 	if RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: group, Resource: resource}) {

@@ -108,6 +108,16 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeNvidiaClusterPolicy(obj)
 	case group == "nvidia.com" && kind == "NVIDIADriver":
 		return summarizeNvidiaDriver(obj)
+	case group == "nvidia.com" && kind == "DynamoGraphDeployment":
+		return summarizeDynamoGraphDeployment(obj)
+	case group == "nvidia.com" && kind == "DynamoComponentDeployment":
+		return summarizeDynamoComponentDeployment(obj)
+	case group == agentgatewayGroup && kind == "AgentgatewayBackend":
+		return summarizeAgentgatewayBackend(obj)
+	case group == agentgatewayGroup && kind == "AgentgatewayPolicy":
+		return summarizeAgentgatewayPolicy(obj)
+	case group == kubeAIGroup && kind == "Model":
+		return summarizeKubeAIModel(obj)
 	case group == csr.Group && kind == csr.Kind:
 		return summarizeCertificateSigningRequest(obj)
 	case group == volumeSnapshotGroup && kind == "VolumeSnapshot":

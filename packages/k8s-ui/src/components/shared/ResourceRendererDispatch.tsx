@@ -103,6 +103,15 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
+import { getAgentgatewayStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
+import {
+  getDynamoComponentDeploymentStatus,
+  getDynamoGraphDeploymentStatus,
+  getKubeAIModelStatus,
+  isDynamoComponentDeployment,
+  isDynamoGraphDeployment,
+  isKubeAIModel,
+} from '../resources/resource-utils-dynamo-kubeai'
 import { getAMDDeviceConfigStatus } from '../resources/resource-utils-amd-gpu'
 import { getPyTorchJobStatus, getTFJobStatus, getMPIJobStatus, getTrainJobStatus } from '../resources/resource-utils-kubeflow-training'
 import { getBackupStatus, getRestoreStatus, getScheduleStatus, getBSLStatus, getBackupRepositoryStatus, isVeleroResource } from '../resources/resource-utils-velero'
@@ -152,6 +161,11 @@ import {
   InferencePoolRenderer,
   InferenceObjectiveRenderer,
   LeaderWorkerSetRenderer,
+  AgentgatewayBackendRenderer,
+  AgentgatewayPolicyRenderer,
+  DynamoGraphDeploymentRenderer,
+  DynamoComponentDeploymentRenderer,
+  KubeAIModelRenderer,
   RayClusterRenderer,
   RayJobRenderer,
   AdmissionCheckRenderer,
@@ -678,6 +692,11 @@ const KNOWN_KINDS = new Set([
   'queues', 'podgroups',
   // Gateway API Inference Extension & LeaderWorkerSet (group-gated)
   'inferencepools', 'inferenceobjectives', 'leaderworkersets',
+  // Agentgateway (agentgateway.dev/v1alpha1), NVIDIA Dynamo (nvidia.com),
+  // and KubeAI Model (kubeai.org/v1) — all strictly group/version-gated.
+  'agentgatewaybackends', 'agentgatewaypolicies',
+  'dynamographdeployments', 'dynamocomponentdeployments',
+  'models',
 ])
 
 // Cluster topology owns resources across the core, bootstrap, control-plane,
@@ -906,6 +925,9 @@ export function ResourceRendererDispatch({
     || kind === 'policies' || kind === 'rollouts' || kind === 'experiments'
     || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'inferenceservices' || kind === 'llminferenceservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
     || kind === 'inferencepools' || kind === 'inferenceobjectives' || kind === 'leaderworkersets'
+    || kind === 'agentgatewaybackends' || kind === 'agentgatewaypolicies'
+    || kind === 'dynamographdeployments' || kind === 'dynamocomponentdeployments'
+    || kind === 'models'
     || kind === 'machines' || kind === 'machinesets' || kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues'
     || kind === 'queues' || kind === 'podgroups'
     || kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
@@ -967,6 +989,10 @@ export function ResourceRendererDispatch({
     || (kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')))
     || (kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')))
     || (kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io'))
+    || ((kind === 'agentgatewaybackends' || kind === 'agentgatewaypolicies') && isAgentgatewayResource(data))
+    || (kind === 'dynamographdeployments' && isDynamoGraphDeployment(data))
+    || (kind === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data))
+    || (kind === 'models' && isKubeAIModel(data))
     || (kind === 'jobsets' && isJobSetV1Alpha2(data))
     || (kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io'))
     || (kind === 'admissionchecks' && isKueueQueueResource(data))
@@ -1166,6 +1192,11 @@ export function ResourceRendererDispatch({
         {kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')) && <InferencePoolRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')) && <InferenceObjectiveRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io') && <LeaderWorkerSetRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'agentgatewaybackends' && isAgentgatewayResource(data) && <AgentgatewayBackendRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'agentgatewaypolicies' && isAgentgatewayResource(data) && <AgentgatewayPolicyRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'dynamographdeployments' && isDynamoGraphDeployment(data) && <DynamoGraphDeploymentRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data) && <DynamoComponentDeploymentRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'models' && isKubeAIModel(data) && <KubeAIModelRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && <KueueWorkloadComp data={data} onNavigate={onNavigate} relationships={relationships} />}
         {kind === 'admissionchecks' && isKueueQueueResource(data) && <AdmissionCheckRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion) && <ProvisioningRequestRenderer data={data} onNavigate={onNavigate} />}
@@ -1562,6 +1593,10 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   if (k === 'jobtemplates' && data?.apiVersion?.startsWith('flow.volcano.sh/')) return getJobTemplateStatus(data)
   if (k === 'ragengines' && data?.apiVersion?.startsWith('kaito.sh/')) return getRAGEngineStatus(data)
   if (k === 'nimservices' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMServiceStatus(data)
+  if ((k === 'agentgatewaybackends' || k === 'agentgatewaypolicies') && isAgentgatewayResource(data)) return getAgentgatewayStatus(data)
+  if (k === 'dynamographdeployments' && isDynamoGraphDeployment(data)) return getDynamoGraphDeploymentStatus(data)
+  if (k === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data)) return getDynamoComponentDeploymentStatus(data)
+  if (k === 'models' && isKubeAIModel(data)) return getKubeAIModelStatus(data)
   if (k === 'nimcaches' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMCacheStatus(data)
   if (k === 'nimpipelines' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMPipelineStatus(data)
   if (k === 'deviceconfigs' && data?.apiVersion?.startsWith('amd.com/')) return getAMDDeviceConfigStatus(data)
