@@ -1670,6 +1670,5 @@ describe('GAIE InferencePool/InferenceObjective and LeaderWorkerSet collision ha
     const foreignLws = { ...lws, apiVersion: 'example.com/v1' }
     expect(renderKind('leaderworkersets', foreignLws)).not.toContain('Ready Groups')
     expect(renderKind('leaderworkersets', foreignLws)).toContain('Specification')
->>>>>>> d0248e2c2 (feat(gpus): add Gateway API Inference Extension and LeaderWorkerSet support)
   })
 })
