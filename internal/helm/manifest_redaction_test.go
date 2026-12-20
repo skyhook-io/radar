@@ -487,11 +487,11 @@ func TestChangedFieldInJSONInAValue(t *testing.T) {
 		{secretsOnly, "hunter2-token", "hunter2-new", "token"},
 		{secretsOnly, "hunter2-a", "hunter2-new", "password"},
 	} {
-		for _, end := range []string{"", "\n"} {
+		for _, end := range []string{"", "\n", "\n\n"} {
 			values := func(config string) *HelmValues {
 				var out bytes.Buffer
 				_ = json.Indent(&out, []byte(config), "", "    ")
-				return &HelmValues{UserSupplied: map[string]any{"config": out.String() + end}}
+				return &HelmValues{UserSupplied: map[string]any{"config": end + out.String() + end}}
 			}
 			diff, err := computeRedactedValuesDiff(values(tc.config), values(strings.Replace(tc.config, tc.old, tc.new, 1)), 1, 2, false)
 			if err != nil {
@@ -499,7 +499,7 @@ func TestChangedFieldInJSONInAValue(t *testing.T) {
 			}
 			changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
 			if tc.line == "" && len(changed) > 0 || tc.line != "" && (len(changed) != 2 || !strings.Contains(changed[0], tc.line)) || strings.Contains(diff, "hunter") || strings.Contains(diff, "~was") {
-				t.Errorf("%q to %q:\n%s", tc.old, tc.new, diff)
+				t.Fatalf("%q to %q:\n%s", tc.old, tc.new, diff)
 			}
 			if tc.old == "hunter2-b" && strings.Index(diff, "replica") > strings.Index(diff, changed[0]) {
 				t.Errorf("the other password is marked:\n%s", diff)

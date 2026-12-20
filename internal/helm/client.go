@@ -1047,7 +1047,8 @@ func markHiddenValues(raw, clean any) any {
 // markHiddenJSON is markHiddenValues for JSON in a string, whose fields are in
 // another order when a secret in it was hidden.
 func markHiddenJSON(raw, clean string) (string, bool) {
-	if raw == clean || !strings.HasPrefix(clean, "{") && !strings.HasPrefix(clean, "[") {
+	body := strings.TrimSpace(clean)
+	if raw == clean || !strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "[") {
 		return "", false
 	}
 	var before, after any
@@ -1061,16 +1062,14 @@ func markHiddenJSON(raw, clean string) (string, bool) {
 	var out strings.Builder
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
-	if strings.Contains(clean, "\n") {
+	if strings.Contains(body, "\n") {
 		enc.SetIndent("", "  ")
 	}
 	if err := enc.Encode(markHiddenValues(before, after)); err != nil {
 		return "", false
 	}
-	marked := out.String() // it ends with a line break
-	if !strings.HasSuffix(clean, "\n") {
-		marked = strings.TrimSuffix(marked, "\n")
-	}
+	start, end, _ := strings.Cut(clean, body)
+	marked := start + strings.TrimSpace(out.String()) + end
 	return marked, hiddenValueMark.ReplaceAllString(marked, "") == clean
 }
 

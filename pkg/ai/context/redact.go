@@ -309,11 +309,12 @@ func redactObjectsIn(node any) {
 		_, hasVersion := node["apiVersion"].(string)
 		_, hasKind := node["kind"].(string)
 		if hasVersion && hasKind {
-			redactCredentialFields(node) // also the items of a List
-			return
+			redactCredentialFields(node)
 		}
-		for _, value := range node {
-			redactObjectsIn(value)
+		for name, value := range node {
+			if name != "items" || !hasKind { // those of a List are done
+				redactObjectsIn(value)
+			}
 		}
 	case []any:
 		for _, value := range node {
