@@ -6,6 +6,7 @@ import {
   RadarUpgradeNote,
   StatusDot,
   SearchBox,
+  Tooltip,
   TruncatedText,
   formatUpdatedAgo,
   pluralNoun,
@@ -570,29 +571,30 @@ function GPUWorkloadsList({
           className="w-full max-w-xs"
         />
         {showVClusterSelect && (
-          <select
-            aria-label="Filter by vCluster"
-            title={
+          <Tooltip
+            content={
               vclusterFilter
-                ? activeVCluster
-                  ? formatVClusterLabel(activeVCluster)
-                  : vclusterFilter
-                : 'All vClusters'
+                ? `vCluster: ${activeVCluster ? formatVClusterLabel(activeVCluster) : vclusterFilter}`
+                : 'Filter by vCluster'
             }
-            value={vclusterFilter}
-            onChange={(e) => setVClusterFilter(e.target.value)}
-            className="h-8 min-w-0 max-w-[220px] truncate rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
           >
-            <option value="">All vClusters</option>
-            {vclusters.map((vc) => (
-              <option key={vc.id} value={vc.id}>
-                {formatVClusterLabel(vc)}
-              </option>
-            ))}
-            {vclusterFilter && !activeVCluster && (
-              <option value={vclusterFilter}>{vclusterFilter}</option>
-            )}
-          </select>
+            <select
+              aria-label="Filter by vCluster"
+              value={vclusterFilter}
+              onChange={(e) => setVClusterFilter(e.target.value)}
+              className="h-8 min-w-0 max-w-[220px] truncate rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
+            >
+              <option value="">All vClusters</option>
+              {vclusters.map((vc) => (
+                <option key={vc.id} value={vc.id}>
+                  {formatVClusterLabel(vc)}
+                </option>
+              ))}
+              {vclusterFilter && !activeVCluster && (
+                <option value={vclusterFilter}>{vclusterFilter}</option>
+              )}
+            </select>
+          </Tooltip>
         )}
         <FilterChips chips={chips} />
         {data && data.total > 0 && data.items.length > 0 && (
