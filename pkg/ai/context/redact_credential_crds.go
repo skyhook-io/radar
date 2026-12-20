@@ -58,7 +58,7 @@ func redactCredentialCRDs(obj map[string]any) {
 		case "AgentgatewayBackend", "AgentgatewayPolicy":
 			redactAgentgatewaySpec(spec)
 		case "AgentgatewayParameters":
-			redactInlineEnvTrees(spec)
+			redactInlineEnvAndArgsTrees(spec)
 			redactAllStringsAt(spec, "rawConfig")
 			redactAgentgatewaySpec(spec)
 		default:
@@ -79,6 +79,15 @@ func redactCredentialCRDs(obj map[string]any) {
 		redactKubeAIFiles(spec)
 		if url, ok := spec["url"].(string); ok && url != "" {
 			spec["url"] = kagent.StripURLCredentials(url)
+		}
+		if adapters, ok := spec["adapters"].([]any); ok {
+			for _, item := range adapters {
+				if am, ok := item.(map[string]any); ok {
+					if u, ok := am["url"].(string); ok && u != "" {
+						am["url"] = kagent.StripURLCredentials(u)
+					}
+				}
+			}
 		}
 	default:
 		return
@@ -351,40 +360,6 @@ func redactInlineEnvAndArgsTrees(node any) {
 	case []any:
 		for _, item := range v {
 			redactInlineEnvAndArgsTrees(item)
-		}
-	}
-}
-
-// redactInlineEnvTrees blanks literal env/envs values anywhere in specs while
-// keeping env var names and valueFrom (SecretKeyRef) intact.
-func redactInlineEnvTrees(node any) {
-	switch v := node.(type) {
-	case map[string]any:
-		for k, val := range v {
-			if k == "env" || k == "envs" {
-				switch ev := val.(type) {
-				case map[string]any:
-					for ek, eval := range ev {
-						if s, ok := eval.(string); ok && s != "" {
-							ev[ek] = kagent.Redacted
-						}
-					}
-				case []any:
-					for _, item := range ev {
-						if em, ok := item.(map[string]any); ok {
-							if s, ok := em["value"].(string); ok && s != "" {
-								em["value"] = kagent.Redacted
-							}
-						}
-					}
-				}
-				continue
-			}
-			redactInlineEnvTrees(val)
-		}
-	case []any:
-		for _, item := range v {
-			redactInlineEnvTrees(item)
 		}
 	}
 }

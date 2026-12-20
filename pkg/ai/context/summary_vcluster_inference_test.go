@@ -129,6 +129,30 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		if !strings.Contains(s.Target, "HTTPRoute.gateway.networking.k8s.io[tier=gpu]:https:443") {
 			t.Fatalf("policy target = %q, want structured targetSelector with port", s.Target)
 		}
+
+		// When the winning condition has an empty message, return verdict alone without borrowing another condition's message.
+		emptyMsgPolicy := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "agentgateway.dev/v1alpha1",
+				"kind":       "AgentgatewayPolicy",
+				"metadata":   map[string]any{"name": "empty-msg-policy", "namespace": "gateway"},
+				"status": map[string]any{
+					"ancestors": []any{
+						map[string]any{
+							"ancestorRef": map[string]any{"kind": "Gateway", "name": "ai-gw"},
+							"conditions": []any{
+								map[string]any{"type": "Accepted", "status": "True", "reason": "PartiallyValid", "message": "unrelated warning"},
+								map[string]any{"type": "Attached", "status": "False", "reason": "NoMatchingTarget", "message": ""},
+							},
+						},
+					},
+				},
+			},
+		}
+		se := summarizeUnstructured(emptyMsgPolicy)
+		if se.Status != "NoMatchingTarget" || se.Issue != "NoMatchingTarget" {
+			t.Fatalf("empty-msg policy = %+v, want bare NoMatchingTarget without borrowed message", se)
+		}
 		detail, err := minifyDetail(obj)
 		if err != nil {
 			t.Fatalf("minifyDetail: %v", err)
@@ -293,6 +317,7 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 				"spec": map[string]any{
 					"engine":          "VLLM",
 					"url":             "https://user:" + canaryKey + "@models.example.com/gemma-2b?token=" + canaryKey,
+					"adapters":        []any{map[string]any{"name": "lora-1", "url": "https://user:" + canaryKey + "@models.example.com/lora?sig=" + canaryKey}},
 					"resourceProfile": "nvidia-gpu-l4:1",
 					"minReplicas":     int64(0),
 					"args":            []any{"--max-model-len=4096", "--api-key", canaryKey},
@@ -334,6 +359,21 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		sd := summarizeUnstructured(scalingDown)
 		if sd.Status != "Scaling down" || sd.Desired != 1 {
 			t.Fatalf("KubeAI scaling down summary = %+v, want Scaling down Desired=1", sd)
+		}
+
+		// Omitted spec.replicas and spec.minReplicas -> never invent Desired from observed all.
+		observedOnly := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kubeai.org/v1",
+				"kind":       "Model",
+				"metadata":   map[string]any{"name": "llama-obs", "namespace": "serving"},
+				"spec":       map[string]any{"engine": "VLLM"},
+				"status":     map[string]any{"replicas": map[string]any{"all": int64(3), "ready": int64(3)}},
+			},
+		}
+		so := summarizeUnstructured(observedOnly)
+		if so.Desired != 0 || so.Ready != "3/3 observed" || so.Status != "Ready" {
+			t.Fatalf("KubeAI observed-only summary = %+v, want Desired=0 Ready='3/3 observed'", so)
 		}
 
 		// Missing capacity with minReplicas=2 -> Awaiting replicas (never Scaled to zero!)

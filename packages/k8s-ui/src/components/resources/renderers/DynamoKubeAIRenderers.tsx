@@ -9,6 +9,7 @@ import {
   getKubeAIDesiredReplicas,
   getKubeAIModelStatus,
   isStaleObservedGeneration,
+  stripUrlCredentials,
 } from '../resource-utils-dynamo-kubeai'
 
 interface RendererProps {
@@ -181,7 +182,24 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
     : []
   const specDesired = getKubeAIDesiredReplicas(data)
   const hasObservedReplicas = replicas && (typeof replicas.all === 'number' || typeof replicas.ready === 'number')
-  const desiredReplicas = specDesired ?? (typeof replicas?.all === 'number' ? replicas.all : undefined)
+  const safeUrl = typeof spec.url === 'string' && spec.url ? stripUrlCredentials(spec.url) : ''
+
+  let replicaDisplay: string | null = null
+  if (hasObservedReplicas) {
+    const ready = replicas.ready ?? 0
+    const all = replicas.all ?? 0
+    if (specDesired === undefined) {
+      replicaDisplay = `${ready}/${all} ready (observed)`
+    } else if (all > specDesired) {
+      replicaDisplay = `${ready} ready, ${specDesired} desired (${all} created)`
+    } else if (all !== specDesired) {
+      replicaDisplay = `${ready}/${specDesired} ready (${all} created)`
+    } else {
+      replicaDisplay = `${ready}/${specDesired} ready`
+    }
+  } else if (specDesired !== undefined) {
+    replicaDisplay = `${specDesired} desired`
+  }
 
   return (
     <Section title="KubeAI Model" icon={Cpu} defaultExpanded>
@@ -191,18 +209,11 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
           value={<span className={clsx('badge-sm', status.color)}>{status.text}</span>}
         />
         {spec.engine && <Property label="Engine" value={spec.engine} />}
-        {spec.url && <Property label="Model URL" value={<span className="font-mono text-xs break-all">{spec.url}</span>} />}
+        {safeUrl && <Property label="Model URL" value={<span className="font-mono text-xs break-all">{safeUrl}</span>} />}
         {features.length > 0 && <Property label="Features" value={features.join(', ')} />}
         {spec.resourceProfile && <Property label="Resource Profile" value={spec.resourceProfile} />}
-        {(hasObservedReplicas || desiredReplicas !== undefined) && (
-          <Property
-            label="Replicas"
-            value={
-              hasObservedReplicas
-                ? `${replicas.ready ?? 0}/${desiredReplicas ?? replicas.all ?? 0} ready${typeof replicas.all === 'number' && desiredReplicas !== undefined && replicas.all !== desiredReplicas ? ` (${replicas.all} created)` : ''}`
-                : `${desiredReplicas} desired`
-            }
-          />
+        {replicaDisplay && (
+          <Property label="Replicas" value={replicaDisplay} />
         )}
         {(spec.minReplicas !== undefined || spec.maxReplicas !== undefined) && (
           <Property

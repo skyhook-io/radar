@@ -4,6 +4,28 @@ import type { StatusBadge } from './resource-utils'
 import { healthColors } from './resource-utils'
 
 const ROLLING_REASONS = new Set(['Progressing', 'Updating', 'Reconciling', 'Scaling', 'Initializing', 'Pending'])
+const ROLLING_STATES = new Set(['pending', 'updating', 'progressing', 'initializing'])
+
+// stripUrlCredentials removes userinfo (user:pass@), query strings (?sig=...),
+// and fragments (#...) from model/adapter URLs so inline credentials or signed
+// query tokens are never rendered in UI drawers.
+export function stripUrlCredentials(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    // Fallback for non-standard scheme syntax: strip userinfo and query/fragment.
+    return trimmed
+      .replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@]*@/, '$1')
+      .replace(/[?#].*$/, '')
+  }
+}
 
 export function isDynamoGraphDeployment(data: any): boolean {
   return data?.apiVersion === 'nvidia.com/v1beta1' || data?.apiVersion === 'nvidia.com/v1alpha1'
@@ -44,17 +66,17 @@ export function getDynamoGraphDeploymentStatus(resource: any): StatusBadge {
     return { text: 'Updating', color: healthColors.degraded, level: 'degraded' }
   }
 
+  const state = String(resource?.status?.state ?? '').trim()
+  const lower = state.toLowerCase()
   const primary = findPrimaryDynamoCondition(resource)
   if (primary?.status === 'False') {
     const reason = typeof primary.reason === 'string' ? primary.reason.trim() : ''
-    if (ROLLING_REASONS.has(reason)) {
-      return { text: reason, color: healthColors.degraded, level: 'degraded' }
+    if (ROLLING_STATES.has(lower) || ROLLING_REASONS.has(reason)) {
+      return { text: reason || state || 'Updating', color: healthColors.degraded, level: 'degraded' }
     }
     return { text: reason || 'NotReady', color: healthColors.unhealthy, level: 'unhealthy' }
   }
 
-  const state = String(resource?.status?.state ?? '').trim()
-  const lower = state.toLowerCase()
   if (lower === 'successful' || lower === 'ready' || lower === 'running') {
     return { text: state, color: healthColors.healthy, level: 'healthy' }
   }
@@ -141,7 +163,18 @@ export function getKubeAIModelStatus(resource: any): StatusBadge {
   const all = hasAll ? replicas.all : 0
   const ready = hasReady ? replicas.ready : 0
   const specDesired = getKubeAIDesiredReplicas(resource)
-  const desired = specDesired ?? all
+
+  if (specDesired === undefined) {
+    if (all === 0 && ready === 0) {
+      return { text: 'Scaled to zero', color: healthColors.neutral, level: 'neutral' }
+    }
+    if (all > 0 && ready >= all) {
+      return { text: `Ready (${ready}/${all} observed)`, color: healthColors.healthy, level: 'healthy' }
+    }
+    return { text: `Scaling (${ready}/${all} observed)`, color: healthColors.degraded, level: 'degraded' }
+  }
+
+  const desired = specDesired
 
   if (desired === 0 && all === 0 && ready === 0) {
     return { text: 'Scaled to zero', color: healthColors.neutral, level: 'neutral' }

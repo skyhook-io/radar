@@ -51,6 +51,16 @@ describe('DynamoKubeAIRenderers', () => {
     expect(html).toContain('Worker')
     expect(html).toContain('Pending (not yet observed)')
     expect(html).not.toContain(CANARY)
+
+    const startingDgd = {
+      ...dgd,
+      status: {
+        observedGeneration: 2,
+        state: 'pending',
+        conditions: [{ type: 'Ready', status: 'False', reason: 'some_resources_are_not_ready' }],
+      },
+    }
+    expect(getDynamoGraphDeploymentStatus(startingDgd)).toMatchObject({ level: 'degraded' })
   })
 
   it('renders DynamoComponentDeployment v1beta1 schema and flags stale observedGeneration as Updating', () => {
@@ -93,7 +103,7 @@ describe('DynamoKubeAIRenderers', () => {
       metadata: { name: 'gemma-2b', namespace: 'serving' },
       spec: {
         engine: 'VLLM',
-        url: 'hf://google/gemma-2b',
+        url: `hf://user:${CANARY}@google/gemma-2b?sig=${CANARY}`,
         features: ['TextGeneration'],
         resourceProfile: 'nvidia-gpu-l4:1',
         minReplicas: 0,
@@ -151,5 +161,16 @@ describe('DynamoKubeAIRenderers', () => {
     const noStatusHtml = renderToString(<KubeAIModelRenderer data={noStatusModel} />).replace(/<!-- -->/g, '')
     expect(noStatusHtml).toContain('2 desired')
     expect(noStatusHtml).not.toContain('0/2 ready')
+
+    const observedOnlyModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'llama-obs', namespace: 'serving' },
+      spec: { engine: 'VLLM' },
+      status: { replicas: { all: 3, ready: 3 } },
+    }
+    expect(getKubeAIModelStatus(observedOnlyModel)).toMatchObject({ text: 'Ready (3/3 observed)', level: 'healthy' })
+    const obsHtml = renderToString(<KubeAIModelRenderer data={observedOnlyModel} />).replace(/<!-- -->/g, '')
+    expect(obsHtml).toContain('3/3 ready (observed)')
   })
 })

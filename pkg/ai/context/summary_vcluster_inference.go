@@ -225,10 +225,10 @@ func nestedPortValue(val any) string {
 	return ""
 }
 
-// matchingAncestorProblemMessage finds the condition message corresponding to
-// the winning verdict returned by gatewayPolicyStatus (failures before
-// warnings, matching the exact reason token when possible) so it never pairs
-// one condition's verdict with another condition's message.
+// matchingAncestorProblemMessage returns verdict + ": " + msg ONLY when a
+// condition whose reason/problem matches the winning verdict carries a
+// non-empty message; otherwise it returns verdict alone (never borrowing an
+// unrelated condition's message).
 func matchingAncestorProblemMessage(obj *unstructured.Unstructured, verdict string) string {
 	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, "status", "ancestors")
 	if !found || err != nil {
@@ -244,7 +244,6 @@ func matchingAncestorProblemMessage(obj *unstructured.Unstructured, verdict stri
 		verdictHead = verdictHead[:idx]
 	}
 
-	var failureMsg, warningMsg string
 	for _, a := range ancestors {
 		am, ok := a.(map[string]any)
 		if !ok {
@@ -260,48 +259,25 @@ func matchingAncestorProblemMessage(obj *unstructured.Unstructured, verdict stri
 			cs, _ := cm["status"].(string)
 			reason, _ := cm["reason"].(string)
 			msg, _ := cm["message"].(string)
-			if msg == "" {
-				continue
-			}
+
+			matched := false
 			switch {
 			case isPolicyEffectCondition(ct) && cs == "False" && !policyTransientReasons[reason]:
-				prob := policyProblem(cm, ct, false)
-				if prob == verdictHead {
-					return verdict + ": " + msg
-				}
-				if failureMsg == "" {
-					failureMsg = msg
-				}
+				matched = policyProblem(cm, ct, false) == verdictHead
 			case (ct == "Degraded" || ct == "Warning") && cs == "True":
-				prob := policyProblem(cm, ct, true)
-				if prob == verdictHead {
-					return verdict + ": " + msg
-				}
-				if warningMsg == "" {
-					warningMsg = msg
-				}
+				matched = policyProblem(cm, ct, true) == verdictHead
 			case isPolicyEffectCondition(ct) && cs == "True" && policyQualifiedReasons[reason]:
-				if reason == verdictHead {
-					return verdict + ": " + msg
-				}
-				if warningMsg == "" {
-					warningMsg = msg
-				}
+				matched = reason == verdictHead
 			case isPolicyEffectCondition(ct) && cs == "False" && policyTransientReasons[reason]:
-				if reason == verdictHead {
+				matched = reason == verdictHead
+			}
+			if matched {
+				if msg != "" {
 					return verdict + ": " + msg
 				}
-				if warningMsg == "" {
-					warningMsg = msg
-				}
+				return verdict
 			}
 		}
-	}
-	if failureMsg != "" {
-		return verdict + ": " + failureMsg
-	}
-	if warningMsg != "" {
-		return verdict + ": " + warningMsg
 	}
 	return verdict
 }
@@ -544,8 +520,20 @@ func summarizeKubeAIModel(obj *unstructured.Unstructured) *ResourceSummary {
 	}
 
 	if !hasSpecDesired {
-		desired = allReplicas
+		// Never substitute observed status.replicas.all into spec Desired.
+		s.Current = int32(readyReplicas)
+		s.Ready = fmt.Sprintf("%d/%d observed", readyReplicas, allReplicas)
+		switch {
+		case allReplicas == 0 && readyReplicas == 0:
+			s.Status = "Scaled to zero"
+		case allReplicas > 0 && readyReplicas >= allReplicas:
+			s.Status = "Ready"
+		default:
+			s.Status = "Scaling"
+		}
+		return s
 	}
+
 	s.Desired = int32(desired)
 	s.Current = int32(readyReplicas)
 	s.Ready = formatInt64Pair(readyReplicas, desired)

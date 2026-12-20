@@ -328,28 +328,7 @@ export function AgentgatewayPolicyRenderer({ data, onNavigate }: RendererProps) 
                     )}
                   </div>
                   {ancConds.length > 0 && (
-                    <div className="space-y-0.5">
-                      {ancConds.map((c: any, cIdx: number) => {
-                        const tone = agwConditionTone(c)
-                        return (
-                          <div key={`${c?.type || 'cond'}-${cIdx}`} className="flex flex-wrap items-baseline gap-1.5 text-[11px]">
-                            <span
-                              className={clsx(
-                                'font-medium',
-                                tone === 'ok' && 'text-emerald-600 dark:text-emerald-400',
-                                tone === 'warning' && 'text-amber-600 dark:text-amber-400',
-                                tone === 'fail' && 'text-red-600 dark:text-red-400',
-                                tone === 'unknown' && 'text-theme-text-secondary',
-                              )}
-                            >
-                              {c?.type}={c?.status}
-                              {c?.reason ? ` (${c.reason})` : ''}
-                            </span>
-                            {c?.message && <span className="text-theme-text-secondary">{c.message}</span>}
-                          </div>
-                        )
-                      })}
-                    </div>
+                    <ConditionsSection conditions={ancConds} getConditionTone={agwConditionTone} />
                   )}
                 </div>
               )
