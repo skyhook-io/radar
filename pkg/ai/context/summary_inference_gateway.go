@@ -294,12 +294,12 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 	case updating:
 		s.Status = "Updating"
 		if stalled {
-			s.Issue = fmt.Sprintf("Rollout stalled for %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
+			s.Issue = fmt.Sprintf("Not fully ready after %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
 		}
 	case progressing:
 		s.Status = "Progressing"
 		if stalled {
-			s.Issue = fmt.Sprintf("Rollout stalled for %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
+			s.Issue = fmt.Sprintf("Not fully ready after %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
 		}
 	case availableStatus == "False":
 		if availableReason != "" {

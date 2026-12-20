@@ -375,10 +375,11 @@ const lwsRolloutGraceWindow = 15 * time.Minute
 
 // detectLeaderWorkerSetStalledRollout surfaces an actionable Issue when a
 // LeaderWorkerSet stays in Progressing=True or UpdateInProgress=True beyond
-// lwsRolloutGraceWindow with readyReplicas < spec.replicas. Upstream LWS may
-// omit Available=False on a first rollout (reporting only Progressing=True) or
-// flip Available=False in place while retaining an older reason/message, so a
-// dedicated detector guarantees stuck rollouts always produce an accurate Issue.
+// lwsRolloutGraceWindow with incomplete groups (readyReplicas < spec.replicas or
+// updatedReplicas < spec.replicas during a surge update). Upstream LWS may omit
+// Available=False on a first rollout or flip Available=False in place while
+// retaining an older AllGroupsReady message, so this detector owns all active
+// Progressing / UpdateInProgress states alongside leaderWorkerSetSuppressesGenericConditions.
 func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
 	desired, hasDesired, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 	if !hasDesired {
@@ -388,9 +389,7 @@ func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind s
 		return nil
 	}
 	ready, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
-	if ready >= desired {
-		return nil
-	}
+	updated, hasUpdated, _ := unstructured.NestedInt64(u.Object, "status", "updatedReplicas")
 	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	if !found {
 		return nil
@@ -413,17 +412,23 @@ func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind s
 		if elapsed < lwsRolloutGraceWindow {
 			continue
 		}
-		msg := fmt.Sprintf("LeaderWorkerSet rollout stalled for %dm: %d/%d groups ready", int(elapsed.Minutes()), ready, desired)
-		return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutStalled", msg, ltt, true, "RolloutStalled", u.GetCreationTimestamp().Time)}
+		if ready < desired {
+			msg := fmt.Sprintf("LeaderWorkerSet not fully ready after %dm: %d/%d groups ready", int(elapsed.Minutes()), ready, desired)
+			return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
+		}
+		if ct == "UpdateInProgress" && hasUpdated && updated < desired {
+			msg := fmt.Sprintf("LeaderWorkerSet update still in progress after %dm: %d/%d groups updated (%d/%d ready)", int(elapsed.Minutes()), updated, desired, ready, desired)
+			return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
+		}
 	}
 	return nil
 }
 
-// leaderWorkerSetSuppressesGenericConditions avoids false-positive Available=False
-// issues during the initial rollout window of a LeaderWorkerSet, while surfacing
-// stuck outages once Progressing / UpdateInProgress exceeds lwsRolloutGraceWindow
-// (or lacks a valid transition timestamp).
-func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured, now time.Time) bool {
+// leaderWorkerSetSuppressesGenericConditions keeps generic Available=False
+// detection from firing while Progressing=True or UpdateInProgress=True (where
+// detectLeaderWorkerSetStalledRollout owns incomplete-rollout reporting and
+// avoids upstream's stale in-place "AllGroupsReady" message).
+func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured, _ time.Time) bool {
 	if group != "leaderworkerset.x-k8s.io" || kind != "LeaderWorkerSet" {
 		return false
 	}
@@ -439,10 +444,7 @@ func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructu
 		ct, _ := cm["type"].(string)
 		cs, _ := cm["status"].(string)
 		if (ct == "Progressing" || ct == "UpdateInProgress") && cs == "True" {
-			ltt, known := conditionTransitionTime(cm)
-			if known && !ltt.IsZero() && now.Sub(ltt) >= -time.Minute && now.Sub(ltt) < lwsRolloutGraceWindow {
-				return true
-			}
+			return true
 		}
 	}
 	return false

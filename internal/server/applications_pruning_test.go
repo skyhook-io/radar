@@ -212,7 +212,7 @@ func appPruningFixture() (typed []runtime.Object, dynamic []*unstructured.Unstru
 		object("inference.networking.k8s.io/v1", "InferencePool", "llama-pool", map[string]any{"endpointPickerRef": map[string]any{"name": "api"}}),
 		object("inference.networking.x-k8s.io/v1alpha2", "InferencePool", "qwen-pool", map[string]any{"extensionRef": map[string]any{"name": "api"}}),
 		object("llm-d.ai/v1alpha2", "InferenceObjective", "chat-obj", map[string]any{"poolRef": map[string]any{"name": "llama-pool"}}),
-		object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "legacy-obj", map[string]any{"poolRef": map[string]any{"name": "qwen-pool"}}),
+		object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "legacy-obj", map[string]any{"poolRef": map[string]any{"group": "inference.networking.x-k8s.io", "name": "qwen-pool"}}),
 	)
 	for _, sources := range []string{"PingSource", "ApiServerSource", "ContainerSource", "SinkBinding"} {
 		dynamic = append(dynamic, object("sources.knative.dev/v1", sources, strings.ToLower(sources), map[string]any{"sink": toService}))

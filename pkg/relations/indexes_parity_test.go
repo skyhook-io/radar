@@ -120,7 +120,7 @@ func referrerIndexSources() []runtime.Object {
 		u("inference.networking.k8s.io/v1", "InferencePool", "shared", "llama", `{"spec":{"endpointPickerRef":{"name":"llama-epp"}}}`),
 		u("inference.networking.x-k8s.io/v1alpha2", "InferencePool", "shared", "qwen", `{"spec":{"extensionRef":{"name":"qwen-epp"}}}`),
 		u("llm-d.ai/v1alpha2", "InferenceObjective", "shared", "chat", `{"spec":{"poolRef":{"name":"llama"}}}`),
-		u("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "shared", "legacy", `{"spec":{"poolRef":{"name":"qwen"}}}`),
+		u("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "shared", "legacy", `{"spec":{"poolRef":{"group":"inference.networking.x-k8s.io","name":"qwen"}}}`),
 		u("gateway.networking.k8s.io/v1alpha2", "TCPRoute", "shop", "tcp", `{"spec":{"parentRefs":[{"name":"gw","namespace":"shared","sectionName":"tcp"}],"rules":[{"backendRefs":[{"name":"db","port":5432}]}]}}`),
 		u("gateway.networking.k8s.io/v1alpha2", "TLSRoute", "team", "tls", `{"spec":{"parentRefs":[{"name":"gw","namespace":"shared"}],"rules":[{"backendRefs":[{"name":"web","namespace":"shop"}]}]}}`),
 		u("gateway.networking.k8s.io/v1alpha2", "UDPRoute", "shared", "dns", `{"spec":{"parentRefs":[{"name":"gw"}],"rules":[{"backendRefs":[{"name":"dns"}]}]}}`),

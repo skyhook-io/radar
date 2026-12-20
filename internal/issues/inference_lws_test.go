@@ -164,14 +164,45 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutageCompose(t *testing.T) {
 		},
 	}
 
+	// 4. Surge rollout (3/3 ready, 2/3 updated, UpdateInProgress=True > 15m,
+	//    Available=False with stale AllGroupsReady message) -> MUST report
+	//    incomplete update rather than falling through to stale AllGroupsReady.
+	surgeRollout := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-surge", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas":   int64(3),
+				"updatedReplicas": int64(2),
+				"conditions": []any{
+					map[string]any{
+						"type":               "Available",
+						"status":             "False",
+						"reason":             "AllGroupsReady",
+						"message":            "All replicas are ready",
+						"lastTransitionTime": now.Add(-2 * time.Hour).Format(time.RFC3339),
+					},
+					map[string]any{
+						"type":               "UpdateInProgress",
+						"status":             "True",
+						"reason":             "GroupsAreUpdating",
+						"lastTransitionTime": now.Add(-25 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+
 	p := &fakeProvider{
-		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{lwsGVR: {freshRollout, stuckInitial, stuckRegressed}},
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{lwsGVR: {freshRollout, stuckInitial, stuckRegressed, surgeRollout}},
 		kinds:      map[schema.GroupVersionResource]string{lwsGVR: "LeaderWorkerSet"},
 		namespaced: map[schema.GroupVersionResource]bool{lwsGVR: true},
 	}
 	got := Compose(p, Filters{Namespaces: []string{"serving"}, Grouped: true, Limit: NoLimit})
-	if len(got) != 2 {
-		t.Fatalf("Compose returned %d LWS issues, want 2 (initial + regressed, excluding fresh): %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("Compose returned %d LWS issues, want 3 (initial + regressed + surge, excluding fresh): %+v", len(got), got)
 	}
 	byName := map[string]Issue{}
 	for _, iss := range got {
@@ -185,5 +216,8 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutageCompose(t *testing.T) {
 	}
 	if iss, ok := byName["vllm-stuck-regressed"]; !ok || !strings.Contains(iss.Message, "1/3 groups ready") || strings.Contains(iss.Message, "All replicas are ready") {
 		t.Fatalf("stuck regressed LWS issue = %+v, want 1/3 groups ready without stale AllGroupsReady message", iss)
+	}
+	if iss, ok := byName["vllm-surge"]; !ok || !strings.Contains(iss.Message, "2/3 groups updated") || strings.Contains(iss.Message, "All replicas are ready") {
+		t.Fatalf("surge LWS issue = %+v, want 2/3 groups updated without stale AllGroupsReady message", iss)
 	}
 }
