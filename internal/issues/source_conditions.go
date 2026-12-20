@@ -211,7 +211,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			// silent ON PURPOSE — because the object is mid-operation and its
 			// False Ready is expected — has to say so explicitly, or the noise
 			// it just suppressed comes straight back through the generic path.
-			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) || leaderWorkerSetSuppressesGenericConditions(gvr.Group, kind, u) {
+			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) || leaderWorkerSetSuppressesGenericConditions(gvr.Group, kind, u, time.Now()) {
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
@@ -362,18 +362,38 @@ func detectGatewayConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	}
 }
 
+// lwsRolloutGraceWindow bounds how long a LeaderWorkerSet may stay
+// Available=False while Progressing=True or UpdateInProgress=True before
+// Radar surfaces an outage Issue. Upstream LeaderWorkerSet has no progress
+// deadline and keeps Progressing=True indefinitely whenever readyReplicas <
+// spec.replicas, so unbounded suppression would hide real stuck outages.
+const lwsRolloutGraceWindow = 15 * time.Minute
+
 // leaderWorkerSetSuppressesGenericConditions avoids false-positive Available=False
-// issues while a LeaderWorkerSet is actively rolling out (Progressing=True or
-// UpdateInProgress=True), matching getLeaderWorkerSetStatus in the UI.
-func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured) bool {
+// issues during the initial rollout window of a LeaderWorkerSet, while surfacing
+// stuck outages once Progressing / UpdateInProgress exceeds lwsRolloutGraceWindow
+// (or lacks a valid transition timestamp).
+func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured, now time.Time) bool {
 	if group != "leaderworkerset.x-k8s.io" || kind != "LeaderWorkerSet" {
 		return false
 	}
-	if prog, ok := conditions.Find(u, "Progressing"); ok && prog.Status == "True" {
-		return true
+	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if !found {
+		return false
 	}
-	if upd, ok := conditions.Find(u, "UpdateInProgress"); ok && upd.Status == "True" {
-		return true
+	for _, raw := range conds {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ct, _ := cm["type"].(string)
+		cs, _ := cm["status"].(string)
+		if (ct == "Progressing" || ct == "UpdateInProgress") && cs == "True" {
+			ltt, known := conditionTransitionTime(cm)
+			if known && !ltt.IsZero() && now.Sub(ltt) >= -time.Minute && now.Sub(ltt) < lwsRolloutGraceWindow {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -402,14 +422,19 @@ func detectInferencePoolParentIssues(gvr schema.GroupVersionResource, kind strin
 		ref, _ := pm["parentRef"].(map[string]any)
 		refName, _ := ref["name"].(string)
 		refKind, _ := ref["kind"].(string)
+		refGroup, _ := ref["group"].(string)
 		if refName == "" || (refKind == "Status" && refName == "default") {
 			continue
 		}
-		refNS, _ := ref["namespace"].(string)
-		gwLabel := refName
-		if refNS != "" && refNS != ns {
-			gwLabel = refNS + "/" + refName
+		if refKind == "" {
+			refKind = "Gateway"
 		}
+		refNS, _ := ref["namespace"].(string)
+		parentName := refName
+		if refNS != "" && refNS != ns {
+			parentName = refNS + "/" + refName
+		}
+		parentKey := refGroup + "/" + refKind + "/" + parentName
 		conds, _ := pm["conditions"].([]any)
 		for _, c := range conds {
 			cm, ok := c.(map[string]any)
@@ -427,21 +452,19 @@ func detectInferencePoolParentIssues(gvr schema.GroupVersionResource, kind strin
 			if conditions.IsInProgressForIssues(reason) {
 				continue
 			}
-			key := condType + "\x00" + reason + "\x00" + gwLabel
+			key := condType + "\x00" + reason + "\x00" + parentKey
 			if _, dup := seen[key]; dup {
 				continue
 			}
 			seen[key] = struct{}{}
 			msg, _ := cm["message"].(string)
-			if gwLabel != "" {
-				if msg != "" {
-					msg = fmt.Sprintf("Gateway %s: %s", gwLabel, msg)
-				} else {
-					msg = fmt.Sprintf("Gateway %s reported %s=False", gwLabel, condType)
-				}
+			if msg != "" {
+				msg = fmt.Sprintf("%s %s: %s", refKind, parentName, msg)
+			} else {
+				msg = fmt.Sprintf("%s %s reported %s=False", refKind, parentName, condType)
 			}
 			transitionAt, transitionKnown := conditionTransitionTime(cm)
-			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, gwLabel, createdAt))
+			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, parentName, createdAt))
 		}
 	}
 	return out

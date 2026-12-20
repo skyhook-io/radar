@@ -143,7 +143,7 @@ func summarizeInferencePool(obj *unstructured.Unstructured) *ResourceSummary {
 		if firstResolvedRefsMsg != "" {
 			s.Issue = firstResolvedRefsReason + ": " + firstResolvedRefsMsg
 		}
-	case acceptedTotal > 0 && acceptedCount == acceptedTotal:
+	case acceptedTotal > 0 && acceptedCount == len(realParents):
 		s.Status = "Accepted"
 	case acceptedCount > 0:
 		s.Status = "Partially accepted"
@@ -180,11 +180,6 @@ func summarizeInferenceObjective(obj *unstructured.Unstructured) *ResourceSummar
 	if poolName, _, _ := unstructured.NestedString(obj.Object, "spec", "poolRef", "name"); poolName != "" {
 		s.Target = poolName
 	}
-	if prioVal, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "priority"); found {
-		if p := nestedPortString(prioVal); p != "" {
-			s.Strategy = "priority " + p
-		}
-	}
 
 	if conds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); found {
 		for _, wantType := range []string{"Accepted", "Ready"} {
@@ -200,23 +195,26 @@ func summarizeInferenceObjective(obj *unstructured.Unstructured) *ResourceSummar
 				reason, _ := cm["reason"].(string)
 				msg, _ := cm["message"].(string)
 				if cstatus == "True" {
-					s.Status = "Accepted"
+					s.Status = wantType
 				} else if cstatus == "False" {
 					if reason != "" {
 						s.Status = reason
 					} else {
-						s.Status = "NotAccepted"
+						s.Status = "Not" + wantType
 					}
 					if msg != "" {
 						s.Issue = s.Status + ": " + msg
 					} else {
 						s.Issue = s.Status
 					}
+				} else {
+					s.Status = "Unknown"
 				}
 				return s
 			}
 		}
 	}
+	s.Status = "Unknown"
 	return s
 }
 
@@ -239,15 +237,11 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 	s.Current = int32(ready)
 	s.Ready = formatInt64Pair(ready, desired)
 
-	var strategyParts []string
+	if rollout, _, _ := unstructured.NestedString(obj.Object, "spec", "rolloutStrategy", "type"); rollout != "" {
+		s.Strategy = rollout
+	}
 	if size, found, _ := unstructured.NestedInt64(obj.Object, "spec", "leaderWorkerTemplate", "size"); found && size > 0 {
-		strategyParts = append(strategyParts, fmt.Sprintf("size=%d", size))
-	}
-	if startup, _, _ := unstructured.NestedString(obj.Object, "spec", "startupPolicy"); startup != "" {
-		strategyParts = append(strategyParts, startup)
-	}
-	if len(strategyParts) > 0 {
-		s.Strategy = strings.Join(strategyParts, ", ")
+		s.Capacity = fmt.Sprintf("size=%d", size)
 	}
 
 	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")

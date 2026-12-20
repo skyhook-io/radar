@@ -1,6 +1,6 @@
 import { Network, Server, SlidersHorizontal } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection, ResourceLink, KeyValueBadgeList, type ConditionTone } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, ResourceLink, LabelSelectorDisplay, AlertBanner, type ConditionTone } from '../../ui/drawer-components'
 import type { ResourceRef } from '../../../types'
 import {
   getInferenceObjectivePoolRef,
@@ -60,9 +60,31 @@ export function InferencePoolRenderer({ data, onNavigate }: RendererProps) {
   const extPort = extRef?.port?.number ?? extRef?.portNumber
   const failureMode = extRef?.failureMode
   const parents = getRealPoolParents(data)
+  const failedParentCond = parents
+    .flatMap((p: any) =>
+      (Array.isArray(p?.conditions) ? p.conditions : []).map((c: any) => ({
+        parentName: p?.parentRef?.name || 'Gateway',
+        cond: c,
+      })),
+    )
+    .find(
+      ({ cond }) =>
+        (cond?.type === 'ResolvedRefs' || cond?.type === 'Accepted') && cond?.status === 'False',
+    )
 
   return (
     <>
+      {failedParentCond && (
+        <AlertBanner
+          variant={failedParentCond.cond.type === 'ResolvedRefs' ? 'error' : 'warning'}
+          title={failedParentCond.cond.reason || `${failedParentCond.cond.type}=False`}
+          message={
+            failedParentCond.cond.message ||
+            `${failedParentCond.parentName} reported ${failedParentCond.cond.type}=False.`
+          }
+        />
+      )}
+
       <Section title="Inference Pool" icon={Network} defaultExpanded>
         <PropertyList>
           <Property
@@ -107,7 +129,7 @@ export function InferencePoolRenderer({ data, onNavigate }: RendererProps) {
 
       {Object.keys(selectorMap).length > 0 && (
         <Section title="Model Server Selector" icon={Server} defaultExpanded>
-          <KeyValueBadgeList items={selectorMap} />
+          <LabelSelectorDisplay selector={{ matchLabels: selectorMap }} />
         </Section>
       )}
 
@@ -117,12 +139,13 @@ export function InferencePoolRenderer({ data, onNavigate }: RendererProps) {
             {parents.map((parent: any, idx: number) => {
               const ref = parent?.parentRef ?? {}
               const parentNS = ref.namespace || namespace
+              const parentGroup = ref.group || ''
               const parentKind = ref.kind || 'Gateway'
               const isGateway = (!ref.group || ref.group === 'gateway.networking.k8s.io') && parentKind === 'Gateway'
               const conds = Array.isArray(parent?.conditions) ? parent.conditions : []
               return (
                 <div
-                  key={`${parentNS}/${ref.name || idx}`}
+                  key={`${parentGroup}/${parentKind}/${parentNS}/${ref.name || idx}`}
                   className="rounded-lg border border-theme-border bg-theme-surface/50 p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -175,6 +198,9 @@ export function InferenceObjectiveRenderer({ data, onNavigate }: RendererProps) 
       ? 'inference.networking.x-k8s.io'
       : 'inference.networking.k8s.io'
   )
+  const poolKindValid = !poolRef?.kind || poolRef.kind === 'InferencePool'
+  const poolGroupValid =
+    poolGroup === 'inference.networking.k8s.io' || poolGroup === 'inference.networking.x-k8s.io'
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
 
   return (
@@ -192,7 +218,7 @@ export function InferenceObjectiveRenderer({ data, onNavigate }: RendererProps) 
           <Property
             label="Inference Pool"
             value={
-              poolName !== '-' && onNavigate ? (
+              poolName !== '-' && poolKindValid && poolGroupValid && onNavigate ? (
                 <ResourceLink
                   name={poolName}
                   kind="inferencepools"

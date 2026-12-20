@@ -15,16 +15,20 @@ interface RendererProps {
   onNavigate?: (ref: ResourceRef) => void
 }
 
-function lwsConditionTone(condition: any): ConditionTone {
-  const type = String(condition?.type ?? '')
-  const status = String(condition?.status ?? '')
-  if (type === 'Available') {
+function makeLwsConditionTone(isRollingOut: boolean) {
+  return (condition: any): ConditionTone => {
+    const type = String(condition?.type ?? '')
+    const status = String(condition?.status ?? '')
+    if (type === 'Available') {
+      if (status === 'True') return 'ok'
+      if (status === 'False') return isRollingOut ? 'warning' : 'fail'
+      return 'unknown'
+    }
+    if (type === 'Progressing' || type === 'UpdateInProgress') {
+      return status === 'True' ? 'warning' : 'neutral'
+    }
     return status === 'True' ? 'ok' : status === 'False' ? 'fail' : 'unknown'
   }
-  if (type === 'Progressing' || type === 'UpdateInProgress') {
-    return status === 'True' ? 'warning' : 'neutral'
-  }
-  return status === 'True' ? 'ok' : status === 'False' ? 'fail' : 'unknown'
 }
 
 function summarizeContainers(template: any): { name: string; image: string; accelerators: string[] }[] {
@@ -37,7 +41,14 @@ function summarizeContainers(template: any): { name: string; image: string; acce
       if (!bag || typeof bag !== 'object') continue
       for (const [k, v] of Object.entries(bag)) {
         if (seen.has(k)) continue
-        if (k.includes('gpu') || k.includes('neuron') || k.includes('tpu') || k.includes('gaudi') || k.includes('amd.com/')) {
+        if (
+          k.includes('gpu') ||
+          k.startsWith('nvidia.com/mig-') ||
+          k.includes('neuron') ||
+          k.includes('tpu') ||
+          k.includes('gaudi') ||
+          k.includes('amd.com/')
+        ) {
           seen.add(k)
           accel.push(`${k}=${String(v)}`)
         }
@@ -65,6 +76,9 @@ export function LeaderWorkerSetRenderer({ data }: RendererProps) {
   const leaderContainers = summarizeContainers(data?.spec?.leaderWorkerTemplate?.leaderTemplate)
   const workerContainers = summarizeContainers(data?.spec?.leaderWorkerTemplate?.workerTemplate)
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
+  const isRollingOut = conditions.some(
+    (c: any) => (c?.type === 'Progressing' || c?.type === 'UpdateInProgress') && c?.status === 'True',
+  )
 
   return (
     <>
@@ -122,7 +136,9 @@ export function LeaderWorkerSetRenderer({ data }: RendererProps) {
             )}
             {workerContainers.length > 0 && (
               <div>
-                <div className="mb-1 font-medium text-theme-text-secondary">Worker Template</div>
+                <div className="mb-1 font-medium text-theme-text-secondary">
+                  {leaderContainers.length > 0 ? 'Worker Template' : 'Leader & Worker Template'}
+                </div>
                 <div className="space-y-1.5">
                   {workerContainers.map((c) => (
                     <div key={`worker-${c.name}`} className="rounded border border-theme-border bg-theme-surface/50 px-2.5 py-1.5">
@@ -143,7 +159,7 @@ export function LeaderWorkerSetRenderer({ data }: RendererProps) {
       )}
 
       {conditions.length > 0 && (
-        <ConditionsSection conditions={conditions} getConditionTone={lwsConditionTone} />
+        <ConditionsSection conditions={conditions} getConditionTone={makeLwsConditionTone(isRollingOut)} />
       )}
     </>
   )

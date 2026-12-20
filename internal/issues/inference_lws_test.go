@@ -3,6 +3,7 @@ package issues
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -68,40 +69,65 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 	})
 }
 
-func TestLeaderWorkerSetRolloutSuppressionAndStuckFailure(t *testing.T) {
+func TestLeaderWorkerSetRolloutGraceAndStuckOutage(t *testing.T) {
+	now := time.Now().UTC()
 	lwsGVR := schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"}
 
-	rolling := &unstructured.Unstructured{
+	// Real upstream LWS keeps Progressing=True whenever readyReplicas < spec.replicas.
+	// Fresh rollout (2m ago) is suppressed; stuck outage (20m ago) MUST fire an Issue!
+	freshRollout := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "leaderworkerset.x-k8s.io/v1",
 			"kind":       "LeaderWorkerSet",
-			"metadata":   map[string]any{"name": "vllm-rolling", "namespace": "serving"},
+			"metadata":   map[string]any{"name": "vllm-fresh", "namespace": "serving"},
 			"status": map[string]any{
 				"conditions": []any{
-					map[string]any{"type": "Available", "status": "False", "reason": "GroupsNotReady", "message": "0/2 groups ready"},
-					map[string]any{"type": "Progressing", "status": "True", "reason": "NewReplicaSetCreated"},
+					map[string]any{
+						"type":               "Available",
+						"status":             "False",
+						"reason":             "GroupsAreProgressing",
+						"message":            "0/2 groups ready",
+						"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
+					},
+					map[string]any{
+						"type":               "Progressing",
+						"status":             "True",
+						"reason":             "GroupsAreProgressing",
+						"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
+					},
 				},
 			},
 		},
 	}
-	stuck := &unstructured.Unstructured{
+	stuckOutage := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "leaderworkerset.x-k8s.io/v1",
 			"kind":       "LeaderWorkerSet",
 			"metadata":   map[string]any{"name": "vllm-stuck", "namespace": "serving"},
 			"status": map[string]any{
 				"conditions": []any{
-					map[string]any{"type": "Available", "status": "False", "reason": "GroupsNotReady", "message": "0/2 groups ready"},
-					map[string]any{"type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded"},
+					map[string]any{
+						"type":               "Available",
+						"status":             "False",
+						"reason":             "GroupsAreProgressing",
+						"message":            "0/2 groups ready",
+						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
+					},
+					map[string]any{
+						"type":               "Progressing",
+						"status":             "True",
+						"reason":             "GroupsAreProgressing",
+						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
+					},
 				},
 			},
 		},
 	}
 
-	if !leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", rolling) {
-		t.Fatal("expected healthy rollout (Progressing=True) to suppress generic Available=False noise")
+	if !leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", freshRollout, now) {
+		t.Fatal("expected fresh rollout (2m) to suppress generic Available=False noise")
 	}
-	if leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", stuck) {
-		t.Fatal("expected stuck LWS (Progressing=False) NOT to suppress Available=False issue")
+	if leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", stuckOutage, now) {
+		t.Fatal("expected stuck LWS (20m > 15m grace) NOT to suppress Available=False issue")
 	}
 }

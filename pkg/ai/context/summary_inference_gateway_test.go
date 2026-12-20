@@ -99,7 +99,7 @@ func TestSummarizeInferenceObjectiveAndLeaderWorkerSet(t *testing.T) {
 		},
 	}
 	os := summarizeUnstructured(obj)
-	if os.Status != "Accepted" || os.Target != "llama-pool" || os.Strategy != "priority 10" {
+	if os.Status != "Accepted" || os.Target != "llama-pool" {
 		t.Fatalf("InferenceObjective summary = %+v", os)
 	}
 
@@ -110,7 +110,7 @@ func TestSummarizeInferenceObjectiveAndLeaderWorkerSet(t *testing.T) {
 			"metadata":   map[string]any{"name": "vllm-dist", "namespace": "serving"},
 			"spec": map[string]any{
 				"replicas":             int64(2),
-				"startupPolicy":        "LeaderCreated",
+				"rolloutStrategy":      map[string]any{"type": "RollingUpdate"},
 				"leaderWorkerTemplate": map[string]any{"size": int64(4)},
 			},
 			"status": map[string]any{
@@ -123,7 +123,7 @@ func TestSummarizeInferenceObjectiveAndLeaderWorkerSet(t *testing.T) {
 		},
 	}
 	ls := summarizeUnstructured(lws)
-	if ls.Status != "Progressing" || ls.Ready != "1/2" || ls.Strategy != "size=4, LeaderCreated" || ls.Issue != "" {
+	if ls.Status != "Progressing" || ls.Ready != "1/2" || ls.Strategy != "RollingUpdate" || ls.Capacity != "size=4" || ls.Issue != "" {
 		t.Fatalf("LWS rolling summary = %+v", ls)
 	}
 }

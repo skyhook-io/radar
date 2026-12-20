@@ -229,7 +229,7 @@ var InferencePoolBackends = &Family{
 var InferencePoolExtensions = &Family{
 	ReferrersIndex: referrersIndex("inferencePoolExtensions"),
 	Name:           "inferencePoolExtensions",
-	Projection:     project("uses", false, "Dependencies,ConfigRefs", "Dependents,Consumers"),
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
 	Sources: []Source{
 		{Kind: kindInferencePoolV1},
 		{Kind: kindInferencePoolAlpha},
@@ -248,7 +248,7 @@ var InferencePoolExtensions = &Family{
 var InferenceObjectivePools = &Family{
 	ReferrersIndex: referrersIndex("inferenceObjectivePools"),
 	Name:           "inferenceObjectivePools",
-	Projection:     project("uses", false, "Dependencies,ConfigRefs", "Dependents,Consumers"),
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
 	Sources: []Source{
 		{Kind: kindInferenceObjAlpha},
 		{Kind: kindInferenceObjLLMD},
