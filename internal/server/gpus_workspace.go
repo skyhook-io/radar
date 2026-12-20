@@ -264,8 +264,8 @@ type GPUWorkloadRow struct {
 	KueueWorkloadUID types.UID `json:"kueueWorkloadUid,omitempty"`
 	// KAIQueue names the single kai.scheduler/queue label shared by the root's
 	// Pods; omitted when none or when Pods disagree on queue.
-	KAIQueue       string                     `json:"kaiQueue,omitempty"`
-	VCluster       *GPUVClusterAttribution    `json:"vcluster,omitempty"`
+	KAIQueue       string                  `json:"kaiQueue,omitempty"`
+	VCluster       *GPUVClusterAttribution `json:"vcluster,omitempty"`
 	allNodes       []string
 	allVClusters   []accelerators.VClusterRef
 	allTenantNS    []string
