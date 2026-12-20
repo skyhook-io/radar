@@ -56,6 +56,7 @@ func MinInterval(schedule string) (time.Duration, bool) {
 			return monthGapDays(months), true
 		}
 	}
+	domCoversAllDays := false
 	if dom != "*" {
 		// Specific day(s)-of-month -> take the real largest gap, not a flat
 		// month. Full-range expressions like "*/1" or "1-31" fire every day and fall through.
@@ -66,10 +67,13 @@ func MinInterval(schedule string) (time.Duration, bool) {
 		if len(days) < 31 {
 			return domGapDays(days), true
 		}
+		domCoversAllDays = true
 	}
 	switch {
-	case dow != "*":
+	case dow != "*" && !domCoversAllDays:
 		// Specific day(s)-of-week -> weekly is the conservative lower bound.
+		// When dom explicitly covers all 31 days (1-31 or */1), standard cron
+		// ORs non-wildcard dom and dow, so the job fires every day.
 		return 7 * day, true
 	case hour != "*" && !strings.HasPrefix(hour, "*/"):
 		// Specific hour(s) each day -> daily.
@@ -179,8 +183,11 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 		if start < lo || end > hi || start > end {
 			return nil, false
 		}
-		for v := start; v <= end; v += step {
+		for v := start; ; v += step {
 			set[v] = true
+			if step > end-v {
+				break
+			}
 		}
 	}
 	out := make([]int, 0, len(set))

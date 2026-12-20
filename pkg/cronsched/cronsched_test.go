@@ -1,6 +1,9 @@
 package cronsched
 
 import (
+	"fmt"
+	"math"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -95,8 +98,13 @@ func TestMinInterval_StartStepAndFullRangeFields(t *testing.T) {
 		{"0 0 * 1-12 *", day},
 		{"0 0 */1 * *", day},
 		{"0 0 1-31 * *", day},
+		{"0 0 */1 * 1", day},
+		{"0 0 1-31 * 1", day},
+		{"0 * 1-31 * 1", time.Hour},
 		{"0 0 1 1-12 *", 31 * day},
 		{"0 0 * 1-12 1", 7 * day},
+		{fmt.Sprintf("0 0 1/%d * *", math.MaxInt), 31 * day},
+		{fmt.Sprintf("0 0 1 1/%d *", math.MaxInt), 365 * day},
 	}
 	for _, c := range cases {
 		got, ok := MinInterval(c.schedule)
@@ -107,6 +115,19 @@ func TestMinInterval_StartStepAndFullRangeFields(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%q: interval=%s, want %s", c.schedule, got, c.want)
 		}
+	}
+
+	if got, ok := cronFieldValues(fmt.Sprintf("1/%d", math.MaxInt), 1, 31); !ok || !reflect.DeepEqual(got, []int{1}) {
+		t.Errorf("cronFieldValues(1/MaxInt) = (%v, %v), want ([1], true)", got, ok)
+	}
+	if got := StaleThreshold("0 0 1-31 * 1"); got != 36*time.Hour {
+		t.Errorf("StaleThreshold(0 0 1-31 * 1) = %s, want 36h", got)
+	}
+	if got := StaleThreshold("0 0 */1 * 1"); got != 36*time.Hour {
+		t.Errorf("StaleThreshold(0 0 */1 * 1) = %s, want 36h", got)
+	}
+	if got := StaleThreshold(fmt.Sprintf("0 0 1/%d * *", math.MaxInt)); got != 31*day+31*12*time.Hour {
+		t.Errorf("StaleThreshold(1/MaxInt dom) = %s, want %s", got, 31*day+31*12*time.Hour)
 	}
 }
 
