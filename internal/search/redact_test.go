@@ -121,3 +121,12 @@ func TestSearchOfCustomResourcesWithCredentials(t *testing.T) {
 		t.Errorf("%s", raw)
 	}
 }
+
+func TestSearchByALabelThatHoldsASecret(t *testing.T) {
+	c := candidate{Kind: "Pod", Name: "a", Labels: map[string]string{"password": "hunter2", "app": "shop"}}
+	for query, want := range map[string]bool{"hunter2": false, "label:password=hunter2": false, "label:password": true, "label:app=shop": true, "shop": true} {
+		if _, _, _, ok := match(Parse(query), c); ok != want {
+			t.Errorf("%s: found %v", query, ok)
+		}
+	}
+}

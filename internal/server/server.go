@@ -5585,6 +5585,9 @@ func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...stri
 		items = []any{normalizeNilSlice(data)}
 	}
 	var out bytes.Buffer
+	if isList {
+		out.WriteByte('[')
+	}
 	for i, item := range items {
 		raw, err := json.Marshal(item)
 		if err != nil {
@@ -5598,8 +5601,7 @@ func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...stri
 		out.Write(aicontext.RedactJSON(raw, keep...))
 	}
 	if isList {
-		s.writeJSON(w, json.RawMessage("["+out.String()+"]"))
-		return
+		out.WriteByte(']')
 	}
 	s.writeJSON(w, json.RawMessage(out.Bytes()))
 }

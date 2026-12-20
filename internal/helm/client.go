@@ -992,12 +992,12 @@ func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revis
 
 // computeRedactedManifestDiff diffs two manifests whose secrets are hidden
 // first: in a diff, the name above a value that changed stands before the old
-// value only. It says so when nothing but hidden values differs.
+// value only. It says so when what differs is not shown.
 func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) string {
 	clean1, clean2 := redactSecretManifests(manifest1), redactSecretManifests(manifest2)
 	diff := computeDiff(clean1, clean2, rev1, rev2)
 	if clean1 == clean2 && manifest1 != manifest2 {
-		diff += "# Only values that Radar hides differ.\n"
+		diff += "# The manifests differ only in values that Radar hides, or in their layout.\n"
 	}
 	return diff
 }
@@ -1027,7 +1027,7 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 // regex can't tell a malformed Secret from anything else.
 func redactSecretDocument(doc string) string {
 	if strings.TrimSpace(stripYAMLComments(doc)) == "" {
-		return doc
+		return aicontext.RedactSecrets(doc)
 	}
 	var obj map[string]any
 	if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
@@ -1037,10 +1037,11 @@ func redactSecretDocument(doc string) string {
 		// Redacted as text, a document keeps its layout. The object tells
 		// whether that found everything.
 		text := aicontext.RedactSecrets(doc)
-		if err := yaml.Unmarshal([]byte(text), &obj); err == nil {
-			before, _ := yaml.Marshal(obj)
-			aicontext.RedactObject(obj)
-			if after, err := yaml.Marshal(obj); err == nil && bytes.Equal(before, after) {
+		var check map[string]any
+		if err := yaml.Unmarshal([]byte(text), &check); err == nil {
+			before, _ := yaml.Marshal(check)
+			aicontext.RedactObject(check)
+			if after, err := yaml.Marshal(check); err == nil && bytes.Equal(before, after) {
 				return text
 			}
 		}
@@ -2295,44 +2296,55 @@ func computeUnifiedDiff(lines1, lines2 []string) string {
 
 // computeLCS computes the Longest Common Subsequence of two string slices
 func computeLCS(a, b []string) []string {
+	// Two revisions are mostly the same, so few lines are left to compare.
+	start := 0
+	for start < min(len(a), len(b)) && a[start] == b[start] {
+		start++
+	}
+	end := 0
+	for end < min(len(a), len(b))-start && a[len(a)-1-end] == b[len(b)-1-end] {
+		end++
+	}
+	same := a[len(a)-end:]
+	lcs := append([]string{}, a[:start]...)
+	a, b = a[start:len(a)-end], b[start:len(b)-end]
 	m, n := len(a), len(b)
-	if m == 0 || n == 0 {
-		return nil
+	if m == 0 || n == 0 || m*n > maxLCSCells {
+		return append(lcs, same...)
 	}
 
-	// Build LCS table
-	dp := make([][]int, m+1)
+	// dp[i][j] is for a[i:] and b[j:].
+	dp := make([][]int32, m+1)
 	for i := range dp {
-		dp[i] = make([]int, n+1)
+		dp[i] = make([]int32, n+1)
 	}
-
-	for i := 1; i <= m; i++ {
-		for j := 1; j <= n; j++ {
-			if a[i-1] == b[j-1] {
-				dp[i][j] = dp[i-1][j-1] + 1
+	for i := m - 1; i >= 0; i-- {
+		for j := n - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
 			} else {
-				dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
 			}
 		}
 	}
-
-	// Backtrack to find LCS
-	lcs := make([]string, 0, dp[m][n])
-	i, j := m, n
-	for i > 0 && j > 0 {
-		if a[i-1] == b[j-1] {
-			lcs = append([]string{a[i-1]}, lcs...)
-			i--
-			j--
-		} else if dp[i-1][j] > dp[i][j-1] {
-			i--
-		} else {
-			j--
+	for i, j := 0, 0; i < m && j < n; {
+		switch {
+		case a[i] == b[j]:
+			lcs = append(lcs, a[i])
+			i++
+			j++
+		case dp[i+1][j] >= dp[i][j+1]:
+			i++
+		default:
+			j++
 		}
 	}
-
-	return lcs
+	return append(lcs, same...)
 }
+
+// maxLCSCells is how large the table of computeLCS gets, at 4 bytes a cell.
+// Beyond it, a diff shows the lines that differ as all removed and all added.
+const maxLCSCells = 16 << 20
 
 // extractHooks extracts hook information from a release
 func extractHooks(conn *k8s.Connection, rel *release.Release) []HelmHook {

@@ -4098,6 +4098,9 @@ func envNameLooksSecret(name string) bool {
 func commandDisplayValues(c corev1.Container) (command, args []string) {
 	line := slices.Concat(c.Command, c.Args)
 	shown := commandArgDisplayValues(line)
+	if clean, err := redact.Object(shown); err == nil {
+		shown = clean.([]string)
+	}
 	n := len(c.Command)
 	return shown[:n:n], shown[n:]
 }

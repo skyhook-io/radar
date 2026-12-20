@@ -302,6 +302,20 @@ func RedactObject(node any) {
 // credentials though nothing in their name or value tells: the spec.data of an
 // External Secrets Fake, the header values of a kagent RemoteMCPServer.
 func redactCredentialFields(obj map[string]any) {
+	if items, ok := obj["items"].([]any); ok { // a List
+		for _, item := range items {
+			if item, ok := item.(map[string]any); ok {
+				redactCredentialFields(item)
+			}
+		}
+	}
+	redactSecretFindings(obj)
+	spec, _ := obj["spec"].(map[string]any)
+	for _, auth := range []string{"basicAuth", "digestAuth"} { // of a Traefik Middleware
+		if auth, ok := spec[auth].(map[string]any); ok {
+			redactAllStringsAt(auth, "users")
+		}
+	}
 	redactUpgradePlanEnvs(obj)
 	redactCredentialCRDs(obj)
 	apiVersion, _ := obj["apiVersion"].(string)

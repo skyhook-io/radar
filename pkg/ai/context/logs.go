@@ -145,20 +145,30 @@ func redactLog(raw string) string {
 	if first, _, _ := strings.Cut(raw, "\n"); !rfc3339LogPrefix.MatchString(first) {
 		return RedactSecrets(raw)
 	}
-	var lines redact.Lines
+	var timestamps, texts []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		timestamp := ""
+		if m := rfc3339LogPrefix.FindStringSubmatchIndex(line); m != nil {
+			timestamp, line = line[:m[4]], line[m[4]:]
+		}
+		timestamps, texts = append(timestamps, timestamp), append(texts, line)
+	}
+	clean := strings.Split(redact.Text(strings.Join(texts, "\n")), "\n")
+	if len(clean) != len(texts) { // a secret with several lines became one
+		var lines redact.Lines
+		clean = texts
+		for i, text := range texts {
+			clean[i] = lines.Next(text)
+		}
+	}
 	var out strings.Builder
 	out.Grow(len(raw))
-	for line := range strings.Lines(raw) {
-		text := strings.TrimSuffix(line, "\n")
-		timestamp := ""
-		if m := rfc3339LogPrefix.FindStringSubmatchIndex(text); m != nil {
-			timestamp, text = text[:m[4]], text[m[4]:]
-		}
-		out.WriteString(timestamp)
-		out.WriteString(redactBase64Secrets(lines.Next(text), nil))
-		if strings.HasSuffix(line, "\n") {
+	for i, text := range clean {
+		if i > 0 {
 			out.WriteByte('\n')
 		}
+		out.WriteString(timestamps[i])
+		out.WriteString(redactBase64Secrets(text, nil))
 	}
 	return out.String()
 }

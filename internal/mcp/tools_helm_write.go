@@ -89,8 +89,8 @@ func (in manageHelmInput) validate() error {
 		if err != nil {
 			return fmt.Errorf("invalid values: %w", err)
 		}
-		if strings.Contains(string(encoded), "[REDACTED]") {
-			return fmt.Errorf("values contain redaction placeholders; do not apply redacted output from get_helm_release. Send only the values you change, with replace_values=false, or ask the user to supply the secret")
+		if mark := hiddenMark(string(encoded)); mark != "" {
+			return fmt.Errorf("values contain redaction placeholders (%s); do not apply redacted output from get_helm_release. Send only the values you change, with replace_values=false, or ask the user to supply the secret", mark)
 		}
 	}
 	return nil

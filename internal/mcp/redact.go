@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/search"
@@ -32,6 +33,10 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 		result, err := next(ctx, method, req)
 		if err != nil {
 			if text := aicontext.RedactKnownSecrets(err.Error()); text != err.Error() {
+				var rpc *jsonrpc.Error
+				if errors.As(err, &rpc) {
+					return result, &jsonrpc.Error{Code: rpc.Code, Message: aicontext.RedactKnownSecrets(rpc.Message)}
+				}
 				err = errors.New(text)
 			}
 			return result, err
@@ -72,15 +77,24 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 // refuseHiddenValues keeps an agent from writing back an object that it read
 // here: the mark of a hidden value would replace the value itself.
 func refuseHiddenValues(param, written string) error {
-	mark := withheldMark.FindString(written)
-	if mark == "" && setMark.MatchString(written) {
-		mark = "(set)"
-	}
+	mark := hiddenMark(written)
 	if mark == "" {
 		return nil
 	}
 	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. "+
 		"Patch only the fields you change, with patch_resource. If the object itself is meant to have this text, ask the user to apply it", param, mark)
+}
+
+// hiddenMark returns the first mark in text that stands for a value Radar hid,
+// or "".
+func hiddenMark(text string) string {
+	if mark := withheldMark.FindString(text); mark != "" {
+		return mark
+	}
+	if setMark.MatchString(text) {
+		return "(set)"
+	}
+	return ""
 }
 
 // withheldMark matches what Radar puts in the place of a value that it does not

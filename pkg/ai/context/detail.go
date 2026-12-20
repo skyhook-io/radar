@@ -63,7 +63,6 @@ func redactUnstructuredSecrets(obj map[string]any) {
 	if template, ok := obj["template"]; ok {
 		RedactInlineSecrets(template)
 	}
-	redactSecretFindings(obj)
 }
 
 // stripK3sHelmValues replaces a k3s HelmChart's or HelmChartConfig's inline

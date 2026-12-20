@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/substrate"
+	model "github.com/skyhook-io/radar/pkg/substrate"
 )
 
 func TestLogRoutesHideSecrets(t *testing.T) {
@@ -97,5 +98,19 @@ func TestRedactedListsKeepTheirItems(t *testing.T) {
 		if got := strings.TrimSpace(rec.Body.String()); got != tc.want {
 			t.Errorf("got %s, want %s", got, tc.want)
 		}
+	}
+}
+
+func TestKeyInTheMixedLogOfSeveralActors(t *testing.T) {
+	line := func(actor, message string) string {
+		return `2026-01-02T03:04:05Z {"message":"` + message + `","labels":{"ate.atespace":"research","ate.actor.name":"` + actor + `","ate.actor.container.name":"agent"}}` + "\n"
+	}
+	log := line("lit", "-----BEGIN RSA PRIVATE "+"KEY-----") + line("other", "GET /health 200") +
+		line("lit", strings.Repeat("MIIEpAIBAAKCAQEA", 4)) + line("other", "GET /health 200") + line("lit", "k3J9x8M2vQ==") +
+		line("lit", "-----END RSA PRIVATE "+"KEY-----") + line("lit", "ready")
+	got, _, _, matched, err := filterSubstrateLog(strings.NewReader(log), model.LogFilter{Target: model.Ref{Atespace: "research", Name: "lit"}}, 100)
+	raw, _ := json.Marshal(got)
+	if err != nil || matched != 5 || len(got) != 5 || strings.Contains(string(raw), "MIIE") || strings.Contains(string(raw), "k3J9") || got[4].Message != "ready" {
+		t.Errorf("%d matched, %v: %s", matched, err, raw)
 	}
 }

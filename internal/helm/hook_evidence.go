@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -423,6 +424,9 @@ func fetchHookLog(ctx context.Context, client kubernetes.Interface, namespace, p
 	if k8score.IsLogsUnavailableNotice(string(data)) {
 		log.Error = k8score.ErrLogsUnavailable.Error()
 		return log, true
+	}
+	if len(data) == hookLogReadLimitBytes { // a cut line may end in half a secret
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
 	}
 	filtered := aicontext.FilterLogs(string(data))
 	if len(filtered.Lines) == 0 {

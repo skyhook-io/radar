@@ -74,9 +74,9 @@ func TestWaitJSONPath(t *testing.T) {
 
 func TestWaitJSONPathDoesNotSeeSecrets(t *testing.T) {
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.com/v1", "kind": "App", "status": map[string]any{
-		"password": "hunter2", "phase": "Ready", "items": []any{map[string]any{"name": "DB_PASSWORD", "value": "hunter2"}},
+		"password": "hunter2", "phase": "Ready", "message": "no db at postgres://app:hunter2@db", "items": []any{map[string]any{"name": "DB_PASSWORD", "value": "hunter2"}},
 	}}}
-	for _, condition := range []string{"{.status.password}=hunter2", "{.status.items[0].value}=hunter2", "{.status.password}=[REDACTED]", "{.status.phase}=Ready"} {
+	for _, condition := range []string{"{.status.password}=hunter2", "{.status.items[0].value}=hunter2", "{.status.password}=[REDACTED]", "{.status.message}=no db at postgres://app:[REDACTED]@db", "{.status.phase}=Ready"} {
 		j, err := parseWaitJSONPath(condition)
 		if err != nil {
 			t.Fatal(err)

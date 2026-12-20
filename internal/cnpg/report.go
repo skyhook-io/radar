@@ -525,13 +525,18 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 	var out bytes.Buffer
 	scanner := bufio.NewScanner(io.LimitReader(stream, limit))
 	scanner.Buffer(make([]byte, 64<<10), int(limit))
-	lines := 0
+	lines, read, last := 0, int64(0), 0
 	redactor := podlogs.Redactor{Always: true}
 	for scanner.Scan() {
-		// The query goes first: it is found by the fields of the record.
-		out.WriteString(redactor.Text(cnpgReportLogLine(scanner.Text(), opts.QueryText)))
+		last = out.Len()
+		read += int64(len(scanner.Bytes())) + 1
+		out.WriteString(cnpgReportLogLine(&redactor, scanner.Text(), opts.QueryText))
 		out.WriteByte('\n')
 		lines++
+	}
+	if read >= limit { // the last line was cut, and may end in half a secret
+		out.Truncate(last)
+		lines--
 	}
 	if err := scanner.Err(); err != nil {
 		item.Note = strings.TrimSpace(item.Note + "; read stopped early: " + err.Error())
@@ -583,15 +588,15 @@ func cnpgRedactSQLText(msg string) (string, bool) {
 // in record.detail; without the query-text opt-in those are
 // replaced, and plain-text lines are cut where SQL starts. Every line also
 // gets the high-confidence secret patterns.
-func cnpgReportLogLine(line string, queryText bool) string {
+func cnpgReportLogLine(redactor *podlogs.Redactor, line string, queryText bool) string {
 	ts, body := "", line
 	if i := strings.IndexByte(line, ' '); i > 0 && i < 40 && strings.HasPrefix(strings.TrimSpace(line[i:]), "{") {
 		ts, body = line[:i+1], line[i+1:]
 	}
-	if !queryText {
+	if !queryText { // before anything else: it is found by the fields of the record
 		body = cnpgRedactQueryText(body)
 	}
-	return ts + aicontext.RedactSecrets(body)
+	return aicontext.RedactSecrets(redactor.Text(ts + body))
 }
 
 func cnpgRedactQueryText(body string) string {

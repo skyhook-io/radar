@@ -86,6 +86,9 @@ func (c candidate) shown(i int) string {
 	if c.clean.values == nil {
 		c.clean.values = map[string]string{}
 		for _, field := range c.clean.read() {
+			if value, ok := c.clean.values[field.Path]; ok { // a name with a dot in it
+				field.Value = value + "\n" + field.Value
+			}
 			c.clean.values[field.Path] = field.Value
 		}
 	}
@@ -158,7 +161,7 @@ func matchesModifiers(q Query, c candidate) bool {
 		if !ok {
 			return false
 		}
-		if lf.Value != "" && v != lf.Value {
+		if lf.Value != "" && (v != lf.Value || aicontext.RedactField(lf.Key, v) != v) {
 			return false
 		}
 	}
@@ -215,9 +218,10 @@ func scoreToken(tok string, c candidate) (int, string, *MatchSnippet, bool) {
 	for k, v := range c.Labels {
 		vLow := strings.ToLower(v)
 		switch {
+		case !strings.Contains(vLow, low) || !showsToken(aicontext.RedactField(k, v), low):
 		case vLow == low:
 			consider(scoreLabelValExact, "label:"+k)
-		case strings.Contains(vLow, low):
+		default:
 			consider(scoreLabelValSubstr, "label:"+k)
 		}
 	}

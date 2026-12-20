@@ -439,7 +439,7 @@ func skipRune(tail string) string {
 // whether a secret starts before them: what they change is left out.
 func redactStart(text string, n int) string {
 	whole := aicontext.RedactKnownSecrets(text)
-	start := aicontext.RedactKnownSecrets(text[:max(0, len(text)-n)])
+	start := aicontext.RedactKnownSecrets(trimRune(text[:max(0, len(text)-n)]))
 	i := 0
 	for i < min(len(whole), len(start)) && whole[i] == start[i] {
 		i++
@@ -450,7 +450,7 @@ func redactStart(text string, n int) string {
 // redactEnd is redactStart for text without its first n bytes.
 func redactEnd(text string, n int) string {
 	whole := aicontext.RedactKnownSecrets(text)
-	end := aicontext.RedactKnownSecrets(text[min(n, len(text)):])
+	end := aicontext.RedactKnownSecrets(skipRune(text[min(n, len(text)):]))
 	i := 0
 	for i < min(len(whole), len(end)) && whole[len(whole)-1-i] == end[len(end)-1-i] {
 		i++
@@ -478,7 +478,7 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = redactStart(head, cutContext)
 		tail = redactEnd(tail, cutContext)
 	} else {
-		head = aicontext.RedactKnownSecrets(head)
+		head = string(aicontext.RedactJSON([]byte(head)))
 		tail = head
 	}
 	if omitted || len(head) > b.limit {

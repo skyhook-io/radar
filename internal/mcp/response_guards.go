@@ -204,7 +204,7 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 			if !ok || len(s) <= valueCap {
 				continue
 			}
-			s = aicontext.RedactKnownSecrets(s) // the cut could leave half a secret
+			s = aicontext.RedactField(k, s) // the cut could leave half a secret, or half a JSON document
 			if len(s) <= valueCap {
 				section[k] = s
 				continue

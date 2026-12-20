@@ -76,6 +76,7 @@ func TestLogsWithTimestampsHaveNoSecrets(t *testing.T) {
 	for _, log := range []string{
 		"env:\n- name: DB_PASSWORD\n  value: hunter2xyz\nready",
 		"password:\n  hunter2xyz\nready",
+		"apiVersion: v1\ndata:\n  foo: aHVudGVyMnh5eg==\nkind: Secret\nready",
 		"kind: Secret\ndata:\n  foo: aHVudGVyMnh5eg==\nready",
 		"\x1b[36mpassword=\x1b[0mhunter2xyz\nready",
 	} {
@@ -107,5 +108,29 @@ func TestNamesOfSecretKeysStay(t *testing.T) {
 	RedactInlineSecrets(inline)
 	if inline["secretKey"] != HiddenValue {
 		t.Error(inline)
+	}
+}
+
+func TestRedactJSONWithAFieldTwice(t *testing.T) {
+	for _, in := range []string{`{"msg":"postgres://app:hunter2@db/shop","msg":"ok"}`, `{"password":"hunter2","password":""}`, `[{"a":{"token":"hunter2","token":"","b":"x:y"}}]`} {
+		if got := string(RedactJSON([]byte(in))); strings.Contains(got, "hunter2") || !json.Valid([]byte(got)) {
+			t.Error(got)
+		}
+	}
+}
+
+func TestRedactObjectInAList(t *testing.T) {
+	list := map[string]any{"kind": "List", "items": []any{
+		map[string]any{"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware", "spec": map[string]any{"basicAuth": map[string]any{"users": []any{"admin:hunter2"}}}},
+		map[string]any{"apiVersion": "generators.external-secrets.io/v1alpha1", "kind": "Fake", "spec": map[string]any{"data": map[string]any{"connection": "hunter2"}}},
+		map[string]any{"kind": "ExposedSecretReport", "report": map[string]any{"secrets": []any{map[string]any{"match": "hunter2", "ruleID": "x"}}}},
+	}}
+	RedactObject(list)
+	if raw, _ := json.Marshal(list); strings.Contains(string(raw), "hunter2") || !strings.Contains(string(raw), "ruleID") {
+		t.Errorf("%s", raw)
+	}
+	args := []byte(`{"kind":"App","patch":"[{\"op\":\"replace\",\"path\":\"/spec/passwords/0\",\"value\":\"hunter2\"}]"}`)
+	if got := string(RedactToolArgs(args)); strings.Contains(got, "hunter2") {
+		t.Error(got)
 	}
 }

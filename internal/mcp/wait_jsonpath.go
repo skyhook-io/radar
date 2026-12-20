@@ -77,7 +77,7 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 		return false, "", false, fmt.Errorf("jsonpath could not be evaluated against .status: expected exactly one scalar result")
 	}
 	value := fmt.Sprint(v.Interface())
-	return j.exists || value == j.value && value != aicontext.HiddenValue, truncateCrashLogLine(j.path+"="+value, 120), false, nil
+	return j.exists || value == j.value && !strings.Contains(value, aicontext.HiddenValue), truncateCrashLogLine(j.path+"="+value, 120), false, nil
 }
 
 // Ported from kubectl v0.37.1 pkg/cmd/wait/wait.go (Apache-2.0).

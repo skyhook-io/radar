@@ -30,6 +30,14 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return []byte(redact.Text(string(raw)))
 	}
+	if fieldsIn(raw) != countFields(doc) {
+		// A field is there twice, and doc has only the last. In a text, the
+		// library reads each.
+		if clean, err := redact.Object(string(raw)); err == nil {
+			return []byte(clean.(string))
+		}
+		return []byte(uncheckedDocument)
+	}
 	clean, err := redact.Object(doc)
 	if err != nil {
 		return []byte(uncheckedDocument)
@@ -51,6 +59,38 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 		return raw
 	}
 	return out.Bytes()
+}
+
+// fieldsIn counts the fields in a JSON document, by their colons.
+func fieldsIn(raw []byte) int {
+	n, quoted := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case c == ':' && !quoted:
+			n++
+		}
+	}
+	return n
+}
+
+func countFields(v any) int {
+	n := 0
+	switch v := v.(type) {
+	case map[string]any:
+		n = len(v)
+		for _, item := range v {
+			n += countFields(item)
+		}
+	case []any:
+		for _, item := range v {
+			n += countFields(item)
+		}
+	}
+	return n
 }
 
 // uncheckedDocument stands for a document that is nested too deeply to tell what
@@ -162,7 +202,11 @@ func RedactToolArgs(raw []byte) []byte {
 				op["value"] = HiddenValue
 				continue
 			}
-			name := path[strings.LastIndexByte(path, '/')+1:]
+			segments := strings.Split(path, "/")
+			for len(segments) > 1 && strings.Trim(segments[len(segments)-1], "-0123456789") == "" {
+				segments = segments[:len(segments)-1] // an index, in the list that has the name
+			}
+			name := segments[len(segments)-1]
 			field := map[string]any{name: value}
 			RedactObject(field)
 			op["value"] = field[name]

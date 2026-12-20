@@ -59,3 +59,10 @@ func TestResourceChangesKeepTheirValues(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestCommandAndArgsAreOneLine(t *testing.T) {
+	command, args := commandDisplayValues(corev1.Container{Command: []string{"redis-cli", "-a"}, Args: []string{"hunter2", "ping"}})
+	if got := strings.Join(append(command, args...), " "); got != "redis-cli -a [REDACTED] ping" {
+		t.Error(got)
+	}
+}

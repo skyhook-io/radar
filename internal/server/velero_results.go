@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"io"
 	"log"
 	"net"
@@ -16,6 +15,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/skyhook-io/radar/internal/podlogs"
+	velerosvc "github.com/skyhook-io/radar/internal/velero"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -505,7 +507,7 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 	out := make([]VeleroMessage, 0, len(r.Velero)+len(r.Cluster))
 	add := func(scope string, msgs []string) {
 		for _, m := range msgs {
-			out = append(out, VeleroMessage{Scope: scope, Message: m})
+			out = append(out, VeleroMessage{Scope: scope, Message: (&podlogs.Redactor{}).Text(m)})
 		}
 	}
 	add("velero", r.Velero)

@@ -2,6 +2,8 @@ package helm
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,7 +239,7 @@ func TestManifestDiffHidesChangedValues(t *testing.T) {
 	if !strings.Contains(diff, "image: app:1") || !strings.Contains(diff, "image: app:2") {
 		t.Errorf("the image change is missing:\n%s", diff)
 	}
-	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "Only values that Radar hides differ") {
+	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "differ only in values that Radar hides") {
 		t.Errorf("a changed password looks like no change:\n%s", diff)
 	}
 	if plain := "kind: ConfigMap\ndata:\n    b: \"1\" # why\n    a: x\n"; redactSecretManifests(plain) != plain {
@@ -250,5 +252,32 @@ func TestManifestDiffKeepsWhatIsNextToASecret(t *testing.T) {
 	diff := computeRedactedManifestDiff(old, "---\n# Source: s.yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app\n  labels:\n    version: \"2\"\ndata:\n  token: aHVudGVyMg==\n", 1, 2)
 	if strings.Contains(diff, "aHVud") || !strings.Contains(diff, "token: '[REDACTED]'") || !strings.Contains(diff, "name: app") || !strings.Contains(diff, "version: \"2\"") {
 		t.Error(diff)
+	}
+}
+
+func TestDiffOfLargeManifests(t *testing.T) {
+	lines := func(changed int, value string) []string {
+		out := make([]string, 60000)
+		for i := range out {
+			out[i] = fmt.Sprintf("line %d", i)
+		}
+		out[changed] = value
+		return out
+	}
+	if diff := computeUnifiedDiff(lines(30000, "old"), lines(30000, "new")); !strings.Contains(diff, "-old\n") || !strings.Contains(diff, "+new\n") || strings.Count(diff, "\n") > 12 {
+		t.Errorf("%.300s", diff)
+	}
+	if got := computeLCS([]string{"a", "b", "c", "d"}, []string{"x", "b", "y", "d"}); !slices.Equal(got, []string{"b", "d"}) {
+		t.Error(got)
+	}
+}
+
+func TestManifestSecretsInCommentsAndSplitCommands(t *testing.T) {
+	if got := redactSecretManifests("---\n# Source: db.yaml\n# postgres://app:hunter2@db:5432/shop\n---\n"); strings.Contains(got, "hunter2") {
+		t.Error(got)
+	}
+	got := redactSecretManifests("kind: Pod\napiVersion: v1\nspec:\n  containers:\n  - command: [redis-cli, -a]\n    args: [hunter2]\n    env:\n    - name: DB_PASSWORD\n      value: hunter3\n")
+	if strings.Contains(got, "hunter") || !strings.Contains(got, "value: '[REDACTED]'") {
+		t.Error(got)
 	}
 }

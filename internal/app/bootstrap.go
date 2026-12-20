@@ -501,6 +501,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeadersFromEnv:  cfg.PrometheusHeadersFromEnv,
 		DebugImage:                cfg.DebugImage,
 		ReachabilityImage:         cfg.ReachabilityImage,
+		ShowSecretsInLogs:         cfg.ShowSecretsInLogs,
 		MCP:                       &cfg.MCPEnabled,
 		MCPReadOnly:               &cfg.MCPReadOnly,
 		MCPExecTools:              &cfg.MCPExecTools,
