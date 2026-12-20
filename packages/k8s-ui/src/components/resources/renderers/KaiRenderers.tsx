@@ -142,22 +142,22 @@ export function KaiQueueRenderer({ data, onNavigate }: KaiQueueRendererProps) {
               <thead>
                 <tr className="border-b border-theme-border text-left text-theme-text-tertiary">
                   <th className="py-1.5 pr-3 font-medium">Resource</th>
-                  <th className="py-1.5 pr-3 font-medium">Deserved Quota</th>
-                  <th className="py-1.5 pr-3 font-medium">Limit</th>
-                  <th className="py-1.5 font-medium">Over-Quota Weight</th>
+                  <th className="py-1.5 pr-3 text-right font-medium">Deserved Quota</th>
+                  <th className="py-1.5 pr-3 text-right font-medium">Limit</th>
+                  <th className="py-1.5 text-right font-medium">Over-Quota Weight</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-theme-border/60">
                 {resourceRows.map((row) => (
                   <tr key={row.key}>
                     <td className="py-1.5 pr-3 font-medium text-theme-text-primary">{row.label}</td>
-                    <td className="py-1.5 pr-3 font-mono text-theme-text-secondary">
+                    <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-theme-text-secondary">
                       {formatQuotaNumber(row.spec.quota, row.unit)}
                     </td>
-                    <td className="py-1.5 pr-3 font-mono text-theme-text-secondary">
+                    <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-theme-text-secondary">
                       {formatQuotaNumber(row.spec.limit, row.unit)}
                     </td>
-                    <td className="py-1.5 font-mono text-theme-text-secondary">
+                    <td className="py-1.5 text-right font-mono tabular-nums text-theme-text-secondary">
                       {typeof row.spec.overQuotaWeight === 'number' ? String(row.spec.overQuotaWeight) : '—'}
                     </td>
                   </tr>

@@ -298,13 +298,13 @@ function GPUWorkloadsList({
           {row.fractionalRequests?.map((frac) => (
             <div
               key={`${frac.provider}:${frac.label}`}
-              className="font-mono text-xs text-theme-text-primary tabular-nums"
+              className="font-mono text-xs text-theme-text-primary tabular-nums [overflow-wrap:anywhere]"
             >
-              <span>{frac.label}</span>
-              <span className="ml-1.5 font-sans text-theme-text-tertiary">
-                · {frac.provider === 'kai' ? 'KAI request' : 'HAMi request'}
+              <div>{frac.label}</div>
+              <div className="font-sans text-[11px] text-theme-text-tertiary">
+                {frac.provider === 'kai' ? 'KAI request' : 'HAMi request'}
                 {frac.pods > 1 ? ` (${frac.pods} pods)` : ''}
-              </span>
+              </div>
             </div>
           ))}
         </div>
