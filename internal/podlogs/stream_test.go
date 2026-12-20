@@ -1,6 +1,7 @@
 package podlogs
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -140,5 +141,28 @@ func TestStreamCursorReplacementPod(t *testing.T) {
 	}
 	if !c.Admit(cursorLine(2, "2026-09-28T14:00:08Z", "new pod line, node clock behind")) {
 		t.Fatal("replacement Pod's line dropped because of the old Pod's timestamps")
+	}
+}
+
+func TestReconnectInsideAPrivateKey(t *testing.T) {
+	cursors := map[string]*StreamCursor{}
+	var got []string
+	read := func(follow int, entries ...Entry) {
+		c := CursorFor(cursors, "web-0/app", "uid-1", follow)
+		for _, e := range entries {
+			if c.Admit(e) {
+				c.Redact(&e)
+				got = append(got, e.Content)
+			}
+		}
+	}
+	body := strings.Repeat("MIIEpAIBAAKCAQEA", 4)
+	begin := cursorLine(1, "2026-09-28T14:00:04.9Z", "-----BEGIN RSA PRIVATE "+"KEY-----")
+	read(1, begin, cursorLine(1, "2026-09-28T14:00:05.1Z", body))
+	read(2, cursorLine(2, "2026-09-28T14:00:05.1Z", body), cursorLine(2, "2026-09-28T14:00:05.2Z", "k3J9x8M2vQ=="),
+		cursorLine(2, "2026-09-28T14:00:05.3Z", "-----END RSA PRIVATE "+"KEY-----"), cursorLine(2, "2026-09-28T14:00:06Z", "ready"))
+	text := strings.Join(got, "\n")
+	if len(got) != 5 || strings.Contains(text, "MIIE") || strings.Contains(text, "k3J9") || got[4] != "ready" {
+		t.Errorf("%d lines:\n%s", len(got), text)
 	}
 }

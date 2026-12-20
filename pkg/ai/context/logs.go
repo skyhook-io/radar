@@ -3,6 +3,7 @@ package context
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -139,6 +140,36 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 	return formatMatchedLogs(totalLines, matched), nil
 }
 
+// RedactLines hides the secrets in the lines of a log, which have no timestamps.
+// There are as many lines after it.
+func RedactLines(lines []string) []string {
+	clean := strings.Split(redact.Text(strings.Join(lines, "\n")), "\n")
+	if len(clean) == len(lines) {
+		return clean
+	}
+	// A secret with several lines became one. Line by line, it keeps them.
+	var byLine redact.Lines
+	each := make([]string, len(lines))
+	for i, line := range lines {
+		each[i] = byLine.Next(line)
+	}
+	clean = strings.Split(redact.Text(strings.Join(each, "\n")), "\n")
+	if len(clean) >= len(lines) {
+		return clean[:len(lines)]
+	}
+	// That misses a Secret whose kind comes after its data. Its place is
+	// between the lines that are the same.
+	same := 0
+	for same < len(clean) && clean[len(clean)-1-same] == each[len(each)-1-same] {
+		same++
+	}
+	out := slices.Clone(clean[:len(clean)-same])
+	for len(out) < len(lines)-same {
+		out = append(out, HiddenValue)
+	}
+	return append(out, clean[len(clean)-same:]...)
+}
+
 // redactLog is RedactSecrets for a log, whose lines may each start with the
 // timestamp that Kubernetes adds. What the lines say belongs together without it.
 func redactLog(raw string) string {
@@ -153,18 +184,7 @@ func redactLog(raw string) string {
 		}
 		timestamps, texts = append(timestamps, timestamp), append(texts, line)
 	}
-	clean := strings.Split(redact.Text(strings.Join(texts, "\n")), "\n")
-	if len(clean) != len(texts) { // a secret with several lines became one
-		var lines redact.Lines
-		for i, text := range texts {
-			texts[i] = lines.Next(text)
-		}
-		// Line by line, a Secret whose kind comes after its data is missed.
-		clean = strings.Split(redact.Text(strings.Join(texts, "\n")), "\n")
-		if len(clean) != len(texts) { // which line had which timestamp is lost
-			timestamps = make([]string, len(clean))
-		}
-	}
+	clean := RedactLines(texts)
 	var out strings.Builder
 	out.Grow(len(raw))
 	for i, text := range clean {

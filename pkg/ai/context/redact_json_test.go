@@ -151,7 +151,7 @@ func TestSecretWithALongValueInATimestampedLog(t *testing.T) {
 			t.Errorf("%s in\n%s", secret, got)
 		}
 	}
-	if !strings.Contains(got, "ERROR apply failed") {
+	if !strings.HasSuffix(got, "kind: Secret\n2026-01-01T00:00:00.123456789Z ERROR apply failed") || strings.Count(got, "\n") != strings.Count(log, "\n") {
 		t.Error(got)
 	}
 }
@@ -160,5 +160,28 @@ func TestPatchOfAnAnnotationWithAPrefix(t *testing.T) {
 	args := []byte(`{"kind":"ConfigMap","patch":"[{\"op\":\"add\",\"path\":\"/metadata/annotations/example.com~1token\",\"value\":\"hunter2\"}]"}`)
 	if got := string(RedactToolArgs(args)); strings.Contains(got, "hunter2") {
 		t.Error(got)
+	}
+}
+
+func TestPatchOfAWholeSecretOrAVariable(t *testing.T) {
+	for _, args := range []string{
+		`{"kind":"secret","patch":"[{\"op\":\"replace\",\"path\":\"\",\"value\":{\"data\":{\"a\":\"aHVudGVy\"}}}]"}`,
+		`{"kind":"Deployment","patch":"[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/env/0/value\",\"value\":\"aHVudGVy\"}]"}`,
+	} {
+		if got := string(RedactToolArgs([]byte(args))); strings.Contains(got, "aHVud") || !strings.Contains(got, "replace") {
+			t.Error(got)
+		}
+	}
+}
+
+func TestPasswordHashesUnderOrdinaryNames(t *testing.T) {
+	hash := "$apr1$" + "3B8oEA5Q" + "$" + "GWHBxkzUcV8mXuR2nq/e.1"
+	values := map[string]any{"ingress": map[string]any{"basicAuth": "admin:" + hash}, "adminHash": hash, "args": []any{"--basic-auth=admin:" + hash}}
+	RedactHelmValues(values)
+	spec := map[string]any{"staticPasswords": []any{map[string]any{"hash": hash}}, "labels": map[string]any{"basicauth.users": "admin:" + hash}}
+	RedactInlineSecrets(spec)
+	raw, _ := json.Marshal([]any{values, spec, RedactSecrets("ERROR auth failed, entry admin:" + hash)})
+	if strings.Contains(string(raw), "GWHB") {
+		t.Errorf("%s", raw)
 	}
 }

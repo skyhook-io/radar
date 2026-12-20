@@ -3,6 +3,7 @@ package podlogs
 import (
 	"strings"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/redact"
 )
 
@@ -46,4 +47,24 @@ func (r *Redactor) Text(log string) string {
 		out.WriteString(line[len(text):])
 	}
 	return out.String()
+}
+
+// RedactLog redacts a whole log whose lines may start with a timestamp. Unlike
+// Redactor, it can tell from a line what the lines before it are.
+func RedactLog(log string) string {
+	if ShowSecrets {
+		return log
+	}
+	var timestamps, texts []string
+	for line := range strings.SplitSeq(log, "\n") {
+		timestamp, content := ParseLine(line)
+		if timestamp != "" {
+			timestamp += " "
+		}
+		timestamps, texts = append(timestamps, timestamp), append(texts, content)
+	}
+	for i, text := range aicontext.RedactLines(texts) {
+		texts[i] = timestamps[i] + text
+	}
+	return strings.Join(texts, "\n")
 }

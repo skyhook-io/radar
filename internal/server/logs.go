@@ -443,7 +443,7 @@ func (s *Server) fetchContainerLogs(ctx context.Context, client kubernetes.Inter
 		return "", k8score.ErrLogsUnavailable
 	}
 
-	return new(podlogs.Redactor).Text(string(content)), nil
+	return podlogs.RedactLog(string(content)), nil
 }
 
 // sendSSEEvent sends an SSE event

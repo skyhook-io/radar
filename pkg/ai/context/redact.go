@@ -316,6 +316,7 @@ func redactCredentialFields(obj map[string]any) {
 	for _, auth := range []string{"basicAuth", "digestAuth"} { // of a Traefik Middleware
 		if auth, ok := spec[auth].(map[string]any); ok {
 			redactAllStringsAt(auth, "users")
+			dropAppliedCopies(obj)
 		}
 	}
 	redactUpgradePlanEnvs(obj)

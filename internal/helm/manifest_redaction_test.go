@@ -243,7 +243,7 @@ func TestManifestDiffHidesChangedValues(t *testing.T) {
 	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "-              value: [REDACTED]\n") || !strings.Contains(diff, "+              value: [REDACTED]\n") || strings.Contains(diff, "hunter2") {
 		t.Errorf("a changed password looks like no change:\n%s", diff)
 	}
-	if diff := computeRedactedManifestDiff("kind: Secret\ndata: {b: YWFh, a: Y2Nj}\n", "kind: Secret\ndata: {b: YmJi, a: Y2Nj}\n", 1, 2); !strings.Contains(diff, "differ only in values that Radar hides") {
+	if diff := computeRedactedManifestDiff("kind: Secret\ndata: {b: YWFh, a: Y2Nj}\n", "kind: Secret\ndata: {b: YmJi, a: Y2Nj}\n", 1, 2); !strings.Contains(diff, "-  b: '[REDACTED]'\n") || !strings.Contains(diff, "+  b: '[REDACTED]'\n") || strings.Contains(diff, "-  a:") {
 		t.Errorf("a changed Secret looks like no change:\n%s", diff)
 	}
 	if plain := "kind: ConfigMap\ndata:\n    b: \"1\" # why\n    a: x\n"; redactSecretManifests(plain) != plain {
@@ -296,7 +296,7 @@ func TestDiffShowsThatAHiddenValueChanged(t *testing.T) {
 			t.Errorf("no %q in\n%q", want, diff)
 		}
 	}
-	if strings.Contains(diff, "\x00") || strings.Contains(diff, "a1a1") {
+	if strings.Contains(diff, "~was-") || strings.Contains(diff, "a1a1") {
 		t.Errorf("%q", diff)
 	}
 	if diff := computeRedactedManifestDiff(manifest("v1", "a1"), manifest("v2", "a1"), 1, 2); strings.Contains(diff, "-    checksum") {
@@ -374,5 +374,57 @@ func TestLCSIsLongest(t *testing.T) {
 		if got = boundedLCS(a, b, 1+rnd.IntN(5)); !inOrder(a) || !inOrder(b) {
 			t.Fatalf("bounded: %v %v: %v", a, b, got)
 		}
+	}
+}
+
+func TestDiffShowsASecretThatChangedNextToAnotherChange(t *testing.T) {
+	manifest := func(password, tag string) string {
+		return "---\nkind: Secret\napiVersion: v1\nstringData: {password: " + password + ", user: admin}\n---\nkind: Deployment\nspec: {tag: " + tag + "}\n"
+	}
+	diff := computeRedactedManifestDiff(manifest("hunter2", "v1"), manifest("hunter3", "v2"), 1, 2)
+	for _, want := range []string{"-  password: '[REDACTED]'\n", "+  password: '[REDACTED]'\n", "tag: v1", "tag: v2"} {
+		if !strings.Contains(diff, want) {
+			t.Errorf("no %q in\n%s", want, diff)
+		}
+	}
+	if strings.Contains(diff, "hunter") || strings.Contains(diff, "~was-") || strings.Contains(diff, "-  user") {
+		t.Error(diff)
+	}
+}
+
+func TestValuesDiffShowsThatAHiddenValueChanged(t *testing.T) {
+	values := func(password, config string) *HelmValues {
+		return &HelmValues{UserSupplied: map[string]any{
+			"extraEnv": []any{map[string]any{"name": "DB_PASSWORD", "value": password}},
+			"config":   "listen: 80\npassword: " + config + "\nmode: a\n",
+			"pin":      map[string]any{"password": 1234},
+		}}
+	}
+	old := values("hunter2", "hunter2")
+	diff, err := computeRedactedValuesDiff(old, values("hunter3", "hunter4"), 1, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-  password: [REDACTED]\n", "+  password: [REDACTED]\n", "value: '[REDACTED]'\n"} {
+		if !strings.Contains(diff, want) {
+			t.Errorf("no %q in\n%s", want, diff)
+		}
+	}
+	if strings.Contains(diff, "hunter") || strings.Contains(diff, "~was-") || strings.Contains(diff, "-  password: '") {
+		t.Error(diff)
+	}
+	if old.UserSupplied["pin"].(map[string]any)["password"] != 1234 {
+		t.Error("the values themselves were changed")
+	}
+	if diff, _ := computeRedactedValuesDiff(old, values("hunter2", "hunter2"), 1, 2, false); strings.Contains(diff, "@@") {
+		t.Errorf("the same values differ:\n%s", diff)
+	}
+}
+
+func TestLongBase64InADocumentThatIsRewritten(t *testing.T) {
+	long := strings.Repeat("MTIzNDU2Nzg5", 6)
+	got := redactSecretManifests("kind: Pod\nmetadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: '{}'\nspec:\n  containers:\n  - env:\n    - name: PAYLOAD\n      value: " + long + "\n")
+	if strings.Contains(got, long) || !strings.Contains(got, "PAYLOAD") {
+		t.Error(got)
 	}
 }

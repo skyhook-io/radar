@@ -94,3 +94,11 @@ func TestKeysInWhatALoggerWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactLogHidesASecretWhoseKindComesLast(t *testing.T) {
+	log := "2026-11-08T03:46:34Z data:\n2026-11-08T03:46:35Z   foo: aHVudGVyMnh5eg==\n2026-11-08T03:46:36Z kind: Secret\n"
+	want := strings.Replace(log, "aHVudGVyMnh5eg==", "[REDACTED]", 1)
+	if got := RedactLog(log); got != want {
+		t.Errorf("%q", got)
+	}
+}

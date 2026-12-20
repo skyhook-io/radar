@@ -83,12 +83,7 @@ func stripK3sHelmValues(obj map[string]any) {
 	}
 	// k3s (wrangler) and kubectl keep a full copy of the applied object in an
 	// annotation, values included.
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if annotations, ok := meta["annotations"].(map[string]any); ok {
-			delete(annotations, "objectset.rio.cattle.io/applied")
-			delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
-		}
-	}
+	dropAppliedCopies(obj)
 	switch values := spec["values"].(type) {
 	case nil:
 	case map[string]any:
@@ -121,6 +116,7 @@ func redactUpgradePlanEnvs(obj map[string]any) {
 		for _, e := range envs {
 			if env, ok := e.(map[string]any); ok {
 				if _, has := env["value"]; has {
+					dropAppliedCopies(obj)
 					env["value"] = "[REDACTED]"
 				}
 			}
@@ -190,4 +186,13 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 	}
 
 	return result
+}
+
+// dropAppliedCopies removes the copies of obj in its annotations, where the
+// fields that only we know as credentials are still readable.
+func dropAppliedCopies(obj map[string]any) {
+	metadata, _ := obj["metadata"].(map[string]any)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	delete(annotations, "objectset.rio.cattle.io/applied")
+	delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
 }

@@ -21,6 +21,7 @@ import (
 var cleanFields = map[string][]string{
 	"search":           search.TermFields,
 	"get_helm_release": {"diff.diff"},
+	"manage_helm":      {"confirm"}, // random, and sent back by the agent
 }
 
 // redactResults hides the secrets in everything a tool or a resource returns,

@@ -262,6 +262,7 @@ type cnpgCompletedLogRun struct {
 
 // followCNPGContainerLogs reports whether it read the stream to its end, and
 // returns a node's read/follow notice as an error rather than log output.
+// What it sends is not redacted yet: see StreamCursor.Redact.
 func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, namespace, podName string, opts corev1.PodLogOptions, follow int, sourceLabel string, logCh chan<- podlogs.Entry, onOpen func()) (bool, error) {
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, &opts).Stream(ctx)
 	if err != nil {
@@ -275,7 +276,6 @@ func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, n
 		onOpen()
 	}
 	reader := bufio.NewReader(stream)
-	var redactor podlogs.Redactor
 	for {
 		line, err := reader.ReadString('\n')
 		if line = strings.TrimSuffix(line, "\n"); line != "" && (err == nil || err == io.EOF) {
@@ -286,7 +286,7 @@ func followCNPGContainerLogs(ctx context.Context, client kubernetes.Interface, n
 			}
 			ts, content := podlogs.ParseLine(line)
 			select {
-			case logCh <- podlogs.Entry{Pod: podName, Container: opts.Container, Timestamp: ts, Content: redactor.Line(content), SourceLabel: sourceLabel, Previous: opts.Previous, Follow: follow}:
+			case logCh <- podlogs.Entry{Pod: podName, Container: opts.Container, Timestamp: ts, Content: content, SourceLabel: sourceLabel, Previous: opts.Previous, Follow: follow}:
 			case <-ctx.Done():
 				return false, nil
 			}
@@ -630,9 +630,10 @@ func (target *LogTarget) Follow(parent context.Context, query LogQuery, send fun
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
 			fromCurrentPod := cursor != nil && cursor.FromCurrentPod(entry)
-			if cursor != nil && !cursor.Admit(entry) {
+			if cursor == nil || !cursor.Admit(entry) {
 				continue
 			}
+			cursor.Redact(&entry)
 			if !query.keep(entry) {
 				continue
 			}

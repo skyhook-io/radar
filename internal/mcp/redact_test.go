@@ -271,6 +271,7 @@ func TestLongOutputWithASecretIsWithheld(t *testing.T) {
 	for _, output := range []string{
 		"apiVersion: v1\ndata:\n" + long + "kind: Secret\n",
 		"apiVersion: v1\nkind: Secret\ndata:\n" + long,
+		"apiVersion: v1\ndata:\n" + long[:45<<10] + "kind: Secret\nmetadata:\n" + long[:45<<10],
 		`{"apiVersion":"v1","kind":"Secret","data":{"a":"` + strings.ReplaceAll(long, "\n", "") + `"}}`,
 	} {
 		if got := run(output); strings.Contains(got, "aHVud") || hiddenMark(got) == "" {
@@ -282,5 +283,18 @@ func TestLongOutputWithASecretIsWithheld(t *testing.T) {
 	}
 	if hiddenMark("a\n[... output omitted ...]\nb") == "" {
 		t.Error("cut output can be written back")
+	}
+}
+
+func TestSecretSeenAcrossWrites(t *testing.T) {
+	const output = "apiVersion: v1\ndata:\n  a: aHVud\nkind: Secret\nmetadata: {}\n"
+	for size := 1; size <= len(output); size++ {
+		var seen secretSeen
+		for rest := []byte(output); len(rest) > 0; rest = rest[min(size, len(rest)):] {
+			seen.look(rest[:min(size, len(rest))])
+		}
+		if !seen.kind || !seen.data {
+			t.Errorf("in pieces of %d: %v", size, seen)
+		}
 	}
 }

@@ -994,12 +994,62 @@ func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revis
 // first: in a diff, the name above a value that changed stands before the old
 // value only. It says so when what differs is not shown.
 func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) string {
-	clean1, clean2 := redactManifestDocuments(manifest1, markHiddenLines), redactManifestDocuments(manifest2, markHiddenLines)
-	diff := hiddenLineMark.ReplaceAllString(computeDiff(clean1, clean2, rev1, rev2), "")
+	clean1, clean2 := markedManifests(manifest1), markedManifests(manifest2)
+	diff := hiddenValueMark.ReplaceAllString(computeDiff(clean1, clean2, rev1, rev2), "")
 	if clean1 == clean2 && manifest1 != manifest2 {
-		diff += "# The manifests differ only in values that Radar hides, or in their layout.\n"
+		diff += "# The manifests differ only in what Radar leaves out, or in their layout.\n"
 	}
 	return diff
+}
+
+// hiddenValueMark follows a hidden value while two texts are compared. It has
+// the hash of what it was, so that a changed value is a change.
+var hiddenValueMark = regexp.MustCompile("~was-[0-9a-f]{64}~")
+
+func markOf(hidden any) string {
+	raw, _ := json.Marshal(hidden)
+	return fmt.Sprintf("~was-%x~", sha256.Sum256(raw))
+}
+
+// markHiddenValues marks the values in clean, the redacted copy of raw.
+func markHiddenValues(raw, clean any) any {
+	switch clean := clean.(type) {
+	case map[string]any:
+		raw, _ := raw.(map[string]any)
+		for name, value := range clean {
+			clean[name] = markHiddenValues(raw[name], value)
+		}
+	case []any:
+		raw, _ := raw.([]any)
+		for i, value := range clean {
+			if i < len(raw) {
+				clean[i] = markHiddenValues(raw[i], value)
+			}
+		}
+	case string:
+		if text, ok := raw.(string); ok {
+			return markHiddenLines(text, clean)
+		}
+		return strings.Replace(clean, aicontext.HiddenValue, aicontext.HiddenValue+markOf(raw), 1)
+	}
+	return clean
+}
+
+// markHiddenLines is markHiddenValues for a text.
+func markHiddenLines(raw, clean string) string {
+	if raw == clean {
+		return clean
+	}
+	lines, shown := strings.Split(raw, "\n"), strings.Split(clean, "\n")
+	if len(lines) != len(shown) {
+		return strings.Replace(clean, aicontext.HiddenValue, aicontext.HiddenValue+markOf(raw), 1)
+	}
+	for i, line := range shown {
+		if line != lines[i] {
+			shown[i] = strings.Replace(line, aicontext.HiddenValue, aicontext.HiddenValue+markOf(lines[i]), 1)
+		}
+	}
+	return strings.Join(shown, "\n")
 }
 
 // manifestSeparator matches the document separators releaseutil.SplitManifests
@@ -1010,37 +1060,38 @@ var manifestSeparator = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 // manifest, and long runs of base64 characters, which can be a bare hash. It
 // leaves every document without any byte-for-byte untouched.
 func redactSecretManifests(manifest string) string {
-	return redactManifestDocuments(manifest, func(_, clean string) string { return clean })
+	return hiddenValueMark.ReplaceAllString(markedManifests(manifest), "")
 }
 
-// hiddenLineMark ends a line with a hidden value while manifests are compared.
-// It has the hash of the line as it was, so that a changed value is a change.
-var hiddenLineMark = regexp.MustCompile("\x00[0-9a-f]{64}")
-
-func markHiddenLines(doc, clean string) string {
-	lines, shown := strings.Split(doc, "\n"), strings.Split(clean, "\n")
-	if len(lines) != len(shown) {
-		return clean
-	}
-	for i, line := range shown {
-		if at := strings.Index(line, aicontext.HiddenValue); at >= 0 && strings.HasPrefix(lines[i], line[:at]) {
-			shown[i] = fmt.Sprintf("%s\x00%x", line, sha256.Sum256([]byte(lines[i])))
-		}
-	}
-	return strings.Join(shown, "\n")
-}
-
-func redactManifestDocuments(manifest string, finish func(doc, clean string) string) string {
+// markedManifests is redactSecretManifests with a hiddenValueMark at each
+// hidden value.
+func markedManifests(manifest string) string {
 	seps := manifestSeparator.FindAllStringIndex(manifest, -1)
 	var out strings.Builder
 	start := 0
 	for _, sep := range append(seps, []int{len(manifest), len(manifest)}) {
-		doc := manifest[start:sep[0]]
-		out.WriteString(finish(doc, redactSecretDocument(doc)))
+		out.WriteString(redactSecretDocument(manifest[start:sep[0]]))
 		out.WriteString(manifest[sep[0]:sep[1]])
 		start = sep[1]
 	}
 	return out.String()
+}
+
+// redactStrings is RedactSecrets for every string in a document.
+func redactStrings(node any) any {
+	switch node := node.(type) {
+	case map[string]any:
+		for name, value := range node {
+			node[name] = redactStrings(value)
+		}
+	case []any:
+		for i, value := range node {
+			node[i] = redactStrings(value)
+		}
+	case string:
+		return aicontext.RedactSecrets(node)
+	}
+	return node
 }
 
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
@@ -1050,9 +1101,9 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 // regex can't tell a malformed Secret from anything else.
 func redactSecretDocument(doc string) string {
 	if strings.TrimSpace(stripYAMLComments(doc)) == "" {
-		return aicontext.RedactSecrets(doc)
+		return markHiddenLines(doc, aicontext.RedactSecrets(doc))
 	}
-	var obj map[string]any
+	var obj, raw map[string]any
 	if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
 		return "# [REDACTED: unparseable manifest document]"
 	}
@@ -1065,12 +1116,15 @@ func redactSecretDocument(doc string) string {
 			before, _ := yaml.Marshal(check)
 			aicontext.RedactObject(check)
 			if after, err := yaml.Marshal(check); err == nil && bytes.Equal(before, after) {
-				return text
+				return markHiddenLines(doc, text)
 			}
 		}
 	}
 	aicontext.RedactObject(obj)
-	b, err := yaml.Marshal(obj)
+	if err := yaml.Unmarshal([]byte(doc), &raw); err != nil {
+		return "# [REDACTED: unparseable manifest document]"
+	}
+	b, err := yaml.Marshal(markHiddenValues(raw, redactStrings(obj)))
 	if err != nil {
 		return "# [REDACTED: unparseable manifest document]"
 	}
@@ -1261,14 +1315,20 @@ func (c *Client) getReleaseRevisionAsUser(ctx context.Context, namespace, name s
 }
 
 func computeRedactedValuesDiff(values1, values2 *HelmValues, rev1, rev2 int, allValues bool) (string, error) {
-	if allValues {
-		aicontext.RedactHelmValues(values1.Computed)
-		aicontext.RedactHelmValues(values2.Computed)
-	} else {
-		aicontext.RedactHelmValues(values1.UserSupplied)
-		aicontext.RedactHelmValues(values2.UserSupplied)
+	marked := func(values map[string]any) map[string]any {
+		clean := cloneInstallValues(values)
+		aicontext.RedactHelmValues(clean)
+		markHiddenValues(values, clean)
+		return clean
 	}
-	return computeValuesDiff(values1, values2, rev1, rev2, allValues)
+	var clean1, clean2 HelmValues
+	if allValues {
+		clean1.Computed, clean2.Computed = marked(values1.Computed), marked(values2.Computed)
+	} else {
+		clean1.UserSupplied, clean2.UserSupplied = marked(values1.UserSupplied), marked(values2.UserSupplied)
+	}
+	diff, err := computeValuesDiff(&clean1, &clean2, rev1, rev2, allValues)
+	return hiddenValueMark.ReplaceAllString(diff, ""), err
 }
 
 func computeValuesDiff(values1, values2 *HelmValues, rev1, rev2 int, allValues bool) (string, error) {

@@ -195,7 +195,12 @@ func RedactToolArgs(raw []byte) []byte {
 				continue
 			}
 			path, _ := op["path"].(string)
-			if secret && (strings.HasPrefix(path, "/data") || strings.HasPrefix(path, "/stringData")) {
+			if object, ok := value.(map[string]any); ok && secret {
+				redactAllStringsAt(object, "data")
+				redactAllStringsAt(object, "stringData")
+			}
+			if secret && (strings.HasPrefix(path, "/data") || strings.HasPrefix(path, "/stringData")) ||
+				strings.Contains(path, "/env/") && strings.HasSuffix(path, "/value") {
 				op["value"] = HiddenValue
 				continue
 			}

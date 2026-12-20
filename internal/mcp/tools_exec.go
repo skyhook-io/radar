@@ -386,6 +386,7 @@ type cappedBuffer struct {
 	buf     []byte
 	total   int
 	tailPos int
+	secret  secretSeen
 }
 
 // half is how much of the start and of the end the buffer keeps.
@@ -396,6 +397,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	n := len(p)
 	b.total += n
+	b.secret.look(p)
 	if room := 2*b.half() - len(b.buf); room > 0 {
 		keep := min(room, len(p))
 		b.buf = append(b.buf, p[:keep]...)
@@ -459,6 +461,27 @@ func redactEnd(text string, n int) string {
 	return end[len(end)-i:]
 }
 
+// secretSeen tells whether an output has what looks like the data of a
+// Kubernetes Secret. It sees all of it, also what the buffer leaves out.
+type secretSeen struct {
+	kind, data bool
+	last       []byte // the end of what was written before
+}
+
+func (s *secretSeen) look(p []byte) {
+	if s.kind && s.data {
+		return
+	}
+	const overlap = 64 // more than what the patterns match
+	start := slices.Concat(s.last, p[:min(overlap, len(p))])
+	s.kind = s.kind || cutSecretKind.Match(start) || cutSecretKind.Match(p)
+	s.data = s.data || cutSecretData.Match(start) || cutSecretData.Match(p)
+	s.last = slices.Clone(p[max(0, len(p)-overlap):])
+	if len(p) < overlap {
+		s.last = start[max(0, len(start)-overlap):]
+	}
+}
+
 var (
 	cutSecretKind = regexp.MustCompile(`\bkind"?\s*:\s*"?Secret(List)?\b`)
 	cutSecretData = regexp.MustCompile(`\b(data|stringData)"?\s*:\s*(\{|\n)`)
@@ -480,9 +503,9 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = strings.ToValidUTF8(head, "�")
 		tail = strings.ToValidUTF8(tail, "�")
 	}
-	if omitted && cutSecretKind.MatchString(head+"\n"+tail) && cutSecretData.MatchString(head+"\n"+tail) {
+	if omitted && b.secret.kind && b.secret.data {
 		// What tells that a value belongs to a Secret may be what was left out.
-		result[stream] = fmt.Sprintf("[output withheld: it has the data of a Kubernetes Secret and is longer than the %d KiB that Radar can check. Ask for fewer objects, or for their metadata only]", 2*b.half()>>10)
+		result[stream] = fmt.Sprintf("[output withheld: it seems to have the data of a Kubernetes Secret and is longer than the %d KiB that Radar can check. Ask for fewer objects, or for their metadata only]", 2*b.half()>>10)
 		result[stream+"Truncated"] = true
 		result[stream+"Bytes"] = b.total
 		return

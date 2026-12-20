@@ -507,7 +507,7 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 	out := make([]VeleroMessage, 0, len(r.Velero)+len(r.Cluster))
 	add := func(scope string, msgs []string) {
 		for _, m := range msgs {
-			out = append(out, VeleroMessage{Scope: scope, Message: (&podlogs.Redactor{}).Text(m)})
+			out = append(out, VeleroMessage{Scope: scope, Message: podlogs.RedactLog(m)})
 		}
 	}
 	add("velero", r.Velero)
