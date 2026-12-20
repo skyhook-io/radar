@@ -73,7 +73,7 @@ import {
   seedsForArchNodes,
   type ArchK8sScope,
 } from './architecture/archK8sScope'
-import { computeCanvasZoomRect } from './architecture/archZoomTransition'
+import { computeCanvasZoomOrigin } from './architecture/archZoomTransition'
 import { MAX_SEMANTIC_MAP_DOMAINS, MAX_SEMANTIC_MAP_NODES } from './architecture/semanticZoom'
 
 interface ArchitectureCanvasProps {
@@ -789,46 +789,49 @@ export function ArchitectureCanvas({
       if (!onInspectK8sScope) return
       const seeds = seedsForArchNode(node)
       if (seeds.length === 0) return
-      const zoomRect = computeCanvasZoomRect(canvasPaneRef.current, node.id)
+      const zoomOrigin = computeCanvasZoomOrigin(canvasPaneRef.current, node.id)
       onInspectK8sScope({
         kind: 'component',
         label: node.name,
         seeds,
         namespaces: distinctNamespacesForSeeds(seeds),
+        clusterKey,
         returnContext: {
           domainId: focusedDomainId,
           archView: displayModeOverride,
           lens: activeLens,
           selectedNodeId: node.id,
-          zoomRect,
+          zoomOrigin,
         },
       })
     },
-    [onInspectK8sScope, focusedDomainId, displayModeOverride, activeLens],
+    [onInspectK8sScope, clusterKey, focusedDomainId, displayModeOverride, activeLens],
   )
 
   const handleInspectToolbarK8s = useCallback(() => {
     if (!onInspectK8sScope || !toolbarK8sTarget) return
-    // When viewing an isolated full-pane domain, use centered 36% portal rect;
-    // otherwise try the domain box element (falling back cleanly to centered rect).
+    // When viewing an isolated full-pane domain, zoom from pane center;
+    // otherwise target the domain box element (falling back to pane center).
     const zoomTargetId = focusedDomain ? null : toolbarK8sTarget.domainId
-    const zoomRect = computeCanvasZoomRect(canvasPaneRef.current, zoomTargetId)
+    const zoomOrigin = computeCanvasZoomOrigin(canvasPaneRef.current, zoomTargetId)
     onInspectK8sScope({
       kind: 'domain',
       label: toolbarK8sTarget.label,
       seeds: toolbarK8sTarget.seeds,
       namespaces: distinctNamespacesForSeeds(toolbarK8sTarget.seeds),
+      clusterKey,
       returnContext: {
         domainId: toolbarK8sTarget.domainId ?? focusedDomainId,
         archView: displayModeOverride,
         lens: activeLens,
         selectedNodeId: selectedNode?.id ?? null,
-        zoomRect,
+        zoomOrigin,
       },
     })
   }, [
     onInspectK8sScope,
     toolbarK8sTarget,
+    clusterKey,
     focusedDomain,
     focusedDomainId,
     displayModeOverride,
@@ -1315,127 +1318,95 @@ export function ArchitectureCanvas({
                   {domainSourceLabel(focusedDomain.source)}
                 </Badge>
               )}
-              {onInspectK8sScope && toolbarK8sTarget && (
-                <Tooltip
-                  content={`Inspect Kubernetes objects for ${toolbarK8sTarget.displayName} (${toolbarK8sTarget.seeds.length} ${toolbarK8sTarget.seeds.length === 1 ? 'workload' : 'workloads'} + Services, Pods, Routes, and Config)`}
-                  position="bottom"
-                >
-                  <button
-                    type="button"
-                    onClick={handleInspectToolbarK8s}
-                    className="ml-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-skyhook-500/40 bg-skyhook-600/8 hover:border-skyhook-500/70 hover:bg-skyhook-600/15 text-xs font-medium text-accent-text transition-colors whitespace-nowrap"
-                  >
-                    <Network className="w-3.5 h-3.5 shrink-0" />
-                    <span>View K8s Objects</span>
-                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                  </button>
-                </Tooltip>
-              )}
             </div>
           ) : derived && derived.domains.length > 1 ? (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div ref={viewMenuRef} className="relative shrink-0">
-                <Tooltip
-                  content="Switch between interactive Diagram and searchable Groups grid"
-                  position="bottom"
-                  disabled={showViewMenu}
-                  preserveWrapperWhenDisabled
+            <div ref={viewMenuRef} className="relative shrink-0">
+              <Tooltip
+                content="Switch between interactive Diagram and searchable Groups grid"
+                position="bottom"
+                disabled={showViewMenu}
+                preserveWrapperWhenDisabled
+              >
+                <button
+                  ref={viewTriggerRef}
+                  type="button"
+                  onClick={() => {
+                    setShowLinesMenu(false)
+                    setShowViewMenu((v) => !v)
+                  }}
+                  aria-expanded={showViewMenu}
+                  aria-haspopup="menu"
+                  className={clsx(
+                    'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap',
+                    showViewMenu
+                      ? 'border-skyhook-500/60 bg-skyhook-600/10 text-accent-text'
+                      : 'border-theme-border bg-theme-surface text-theme-text-primary hover:bg-theme-hover',
+                  )}
+                >
+                  {displayMode === 'groups' ? (
+                    <LayoutGrid className="w-3.5 h-3.5 text-theme-text-secondary" />
+                  ) : (
+                    <Network className="w-3.5 h-3.5 text-theme-text-secondary" />
+                  )}
+                  <span>
+                    {displayMode === 'groups' ? `Groups (${derived.domains.length})` : 'Diagram'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+              </Tooltip>
+              {showViewMenu && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1.5 z-40 min-w-[200px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1 space-y-0.5"
                 >
                   <button
-                    ref={viewTriggerRef}
                     type="button"
+                    role="menuitemradio"
+                    aria-checked={displayMode === 'diagram'}
                     onClick={() => {
-                      setShowLinesMenu(false)
-                      setShowViewMenu((v) => !v)
+                      setDisplayModeOverride('diagram')
+                      setShowViewMenu(false)
                     }}
-                    aria-expanded={showViewMenu}
-                    aria-haspopup="menu"
                     className={clsx(
-                      'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap',
-                      showViewMenu
-                        ? 'border-skyhook-500/60 bg-skyhook-600/10 text-accent-text'
-                        : 'border-theme-border bg-theme-surface text-theme-text-primary hover:bg-theme-hover',
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
+                      displayMode === 'diagram'
+                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                        : 'text-theme-text-primary hover:bg-theme-hover',
                     )}
                   >
-                    {displayMode === 'groups' ? (
-                      <LayoutGrid className="w-3.5 h-3.5 text-theme-text-secondary" />
-                    ) : (
-                      <Network className="w-3.5 h-3.5 text-theme-text-secondary" />
-                    )}
-                    <span>
-                      {displayMode === 'groups' ? `Groups (${derived.domains.length})` : 'Diagram'}
+                    <span className="flex items-center gap-2">
+                      <Network className="w-3.5 h-3.5" />
+                      <span>Diagram</span>
                     </span>
-                    <ChevronDown className="w-3 h-3 opacity-70" />
+                    {displayMode === 'diagram' && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
-                </Tooltip>
-                {showViewMenu && (
-                  <div
-                    role="menu"
-                    className="absolute left-0 top-full mt-1.5 z-40 min-w-[200px] rounded-xl border border-theme-border bg-theme-raised shadow-theme-lg p-1 space-y-0.5"
-                  >
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={displayMode === 'diagram'}
-                      onClick={() => {
-                        setDisplayModeOverride('diagram')
-                        setShowViewMenu(false)
-                      }}
-                      className={clsx(
-                        'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
-                        displayMode === 'diagram'
-                          ? 'bg-skyhook-600/12 text-accent-text font-medium'
-                          : 'text-theme-text-primary hover:bg-theme-hover',
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <Network className="w-3.5 h-3.5" />
-                        <span>Diagram</span>
-                      </span>
-                      {displayMode === 'diagram' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={displayMode === 'groups'}
-                      onClick={() => {
-                        setDisplayModeOverride('groups')
-                        setShowViewMenu(false)
-                      }}
-                      className={clsx(
-                        'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
-                        displayMode === 'groups'
-                          ? 'bg-skyhook-600/12 text-accent-text font-medium'
-                          : 'text-theme-text-primary hover:bg-theme-hover',
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <LayoutGrid className="w-3.5 h-3.5" />
-                        <span>Groups ({derived.domains.length})</span>
-                      </span>
-                      {displayMode === 'groups' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    </button>
-                  </div>
-                )}
-              </div>
-              {onInspectK8sScope && toolbarK8sTarget && (
-                <Tooltip
-                  content={`Inspect Kubernetes objects for ${toolbarK8sTarget.displayName} (${toolbarK8sTarget.seeds.length} ${toolbarK8sTarget.seeds.length === 1 ? 'workload' : 'workloads'} + Services, Pods, Routes, and Config)`}
-                  position="bottom"
-                >
                   <button
                     type="button"
-                    onClick={handleInspectToolbarK8s}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-skyhook-500/40 bg-skyhook-600/8 hover:border-skyhook-500/70 hover:bg-skyhook-600/15 text-xs font-medium text-accent-text transition-colors whitespace-nowrap"
+                    role="menuitemradio"
+                    aria-checked={displayMode === 'groups'}
+                    onClick={() => {
+                      setDisplayModeOverride('groups')
+                      setShowViewMenu(false)
+                    }}
+                    className={clsx(
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left',
+                      displayMode === 'groups'
+                        ? 'bg-skyhook-600/12 text-accent-text font-medium'
+                        : 'text-theme-text-primary hover:bg-theme-hover',
+                    )}
                   >
-                    <Network className="w-3.5 h-3.5 shrink-0" />
-                    <span>View K8s Objects</span>
-                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    <span className="flex items-center gap-2">
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>Groups ({derived.domains.length})</span>
+                    </span>
+                    {displayMode === 'groups' && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
-                </Tooltip>
+                </div>
               )}
             </div>
-          ) : onInspectK8sScope && toolbarK8sTarget ? (
+          ) : null}
+
+          {onInspectK8sScope && toolbarK8sTarget && (
             <Tooltip
               content={`Inspect Kubernetes objects for ${toolbarK8sTarget.displayName} (${toolbarK8sTarget.seeds.length} ${toolbarK8sTarget.seeds.length === 1 ? 'workload' : 'workloads'} + Services, Pods, Routes, and Config)`}
               position="bottom"
@@ -1450,7 +1421,7 @@ export function ArchitectureCanvas({
                 <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             </Tooltip>
-          ) : null}
+          )}
 
           {/* Zone 3: Investigative lens text tabs (understated underline so Architecture|Resources stays the sole blue pill) */}
           {derived && displayMode === 'diagram' && (
@@ -2055,6 +2026,7 @@ export function ArchitectureCanvas({
           /* INTERACTIVE ARCHITECTURE GRAPH */
           <ReactFlowProvider>
             <ArchitectureGraphSurface
+              clusterKey={clusterKey}
               visibleNodes={graphView.nodes}
               visibleEdges={graphView.edges}
               domains={derived.domains}

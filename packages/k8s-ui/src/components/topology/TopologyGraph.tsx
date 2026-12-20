@@ -373,7 +373,7 @@ interface TopologyGraphProps {
   hideGroupHeader?: boolean
   onNodeClick: (node: TopologyNode) => void
   selectedNodeId?: string
-  /** Optional Architecture drill-down seed node IDs to highlight with a calm anchor ring. */
+  /** Non-group node IDs to highlight with a calm anchor ring and lifted z-index when no node is explicitly selected (selectedNodeId takes precedence). */
   anchorNodeIds?: ReadonlySet<string>
   /** Show image export button in controls. Default: true */
   showExportButton?: boolean
@@ -402,7 +402,7 @@ interface TopologyGraphProps {
   onToggleReplicaSets?: (ownerID: string) => void
   /** Padding reserved around fit-to-view operations for overlaid UI. */
   fitViewPadding?: FitViewOptions['padding']
-  /** Fired once laid-out nodes are committed and fitted for the first time (used by View Transitions). */
+  /** Fired once after the initial fitView settles for a newly populated graph (used by View Transitions to capture laid-out frames). */
   onGraphVisualReady?: () => void
   /** Host overlay content (e.g. a search + controls row), stacked above the
    *  topology's own status banners in the overlay bar. */
@@ -1540,6 +1540,7 @@ function ViewportController({
   const prevFitViewCounterRef = useRef(fitViewCounter)
   const prevFocusNonceRef = useRef<number>(0)
   const prevNodesLengthRef = useRef(0)
+  const pendingInitialFitRef = useRef(false)
 
   // Topology keyboard shortcuts
   useRegisterShortcuts([
@@ -1612,8 +1613,18 @@ function ViewportController({
   // Fit view only on intentional changes: initial load, namespace/view switch, explicit retry.
   // Background topology updates (new pods, status changes) must NOT trigger fitView —
   // doing so would cause the viewport to zoom/pan every few seconds in active clusters.
+  // Preserves `pendingInitialFitRef` across cleanup so a nodes.length change before the
+  // scheduled fit executes (or in a background tab) never silently drops the initial fit.
   useEffect(() => {
-    const nodesJustPopulated = prevNodesLengthRef.current === 0 && nodes.length > 0
+    const hasPendingFocus = Boolean(
+      focusNodeId && focusNonce > 0 && focusNonce !== prevFocusNonceRef.current,
+    )
+    if (nodes.length === 0) {
+      pendingInitialFitRef.current = false
+    } else if (prevNodesLengthRef.current === 0 && !hasPendingFocus) {
+      pendingInitialFitRef.current = true
+    }
+
     const viewModeChanged = viewMode !== prevViewModeRef.current
     const retryRequested = layoutRetryCount !== prevRetryCountRef.current
     const fitViewRequested = fitViewCounter !== prevFitViewCounterRef.current
@@ -1623,31 +1634,29 @@ function ViewportController({
     prevRetryCountRef.current = layoutRetryCount
     prevFitViewCounterRef.current = fitViewCounter
 
-    const hasPendingFocus = Boolean(
-      focusNodeId && focusNonce > 0 && focusNonce !== prevFocusNonceRef.current,
-    )
-    if ((nodesJustPopulated && !hasPendingFocus) || viewModeChanged || retryRequested || fitViewRequested) {
+    const needsInitialFit = pendingInitialFitRef.current && nodes.length > 0 && !hasPendingFocus
+    if (needsInitialFit || viewModeChanged || retryRequested || fitViewRequested) {
+      let cancelled = false
       let rafId = 0
       const runFit = () => {
-        fitView({
-          padding: fitViewPadding,
-          duration: nodesJustPopulated ? 0 : VIEWPORT_ANIMATION_DURATION,
-        })
-        if (nodes.length > 0 && onGraphVisualReadyRef.current) {
+        if (cancelled) return
+        const isInitialFit = pendingInitialFitRef.current && nodes.length > 0
+        pendingInitialFitRef.current = false
+        Promise.resolve(
+          fitView({
+            padding: fitViewPadding,
+            duration: isInitialFit ? 0 : VIEWPORT_ANIMATION_DURATION,
+          }),
+        ).then(() => {
+          if (cancelled || !isInitialFit || !onGraphVisualReadyRef.current) return
           rafId = requestAnimationFrame(() => {
-            onGraphVisualReadyRef.current?.()
+            if (!cancelled) onGraphVisualReadyRef.current?.()
           })
-        }
+        })
       }
-      if (nodesJustPopulated) {
-        const fitRafId = requestAnimationFrame(runFit)
-        return () => {
-          cancelAnimationFrame(fitRafId)
-          if (rafId) cancelAnimationFrame(rafId)
-        }
-      }
-      const timeoutId = setTimeout(runFit, 10)
+      const timeoutId = setTimeout(runFit, needsInitialFit ? 0 : 10)
       return () => {
+        cancelled = true
         clearTimeout(timeoutId)
         if (rafId) cancelAnimationFrame(rafId)
       }

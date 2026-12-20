@@ -15,7 +15,7 @@ import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
-import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
+import { seedNodeIds, topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
 import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
@@ -127,6 +127,7 @@ import {
   buildScopedResourcesSearch,
   readArchK8sHistoryState,
   scopeTopologyToArchK8sScope,
+  stripArchK8sHistoryState,
   type ArchK8sScope,
 } from './components/topology/architecture/archK8sScope'
 import { runArchZoomTransition } from './components/topology/architecture/archZoomTransition'
@@ -756,13 +757,22 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [topologyFocus, setTopologyFocus] = useState<{ id: string; nonce: number } | null>(null)
   // Architecture → Resources neighborhood scope lives in React Router `location.state`
   // so Browser Back/Forward navigates seamlessly between Architecture and scoped K8s objects.
+  // Scoped to the active cluster so Browser Back/Forward can never resurrect Cluster A's
+  // neighborhood on Cluster B.
+  const activeClusterKey = clusterContext ? `${getApiBase()}|${clusterContext}` : undefined
   const archK8sHistoryState = useMemo(
     () => readArchK8sHistoryState(location.state),
     [location.state],
   )
-  const archK8sScope: ArchK8sScope | null =
+  const rawArchK8sScope: ArchK8sScope | null =
     mainView === 'topology' && topologyMode === 'resources'
       ? (archK8sHistoryState.archK8sScope ?? null)
+      : null
+  const archK8sScope: ArchK8sScope | null =
+    rawArchK8sScope &&
+    (!rawArchK8sScope.clusterKey ||
+      (activeClusterKey !== undefined && rawArchK8sScope.clusterKey === activeClusterKey))
+      ? rawArchK8sScope
       : null
   const archRestoreNonceRef = useRef(0)
   const archReturnSelectionByKeyRef = useRef<Map<string, string | null>>(new Map())
@@ -1048,6 +1058,19 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     navigateToResourceList(resource, investigationRunID)
   }, [navigate, navigateToHelmRelease, navigateToResourceList, searchParams])
 
+  // Preserve active Architecture → K8s scope state when updating query params
+  // (e.g. expanding/collapsing/closing the resource detail drawer over scoped Resources).
+  const preservedTopologyState = useCallback(
+    (opts?: { clearFromArchitecture?: boolean }) => {
+      if (mainView !== 'topology' || topologyMode !== 'resources') return undefined
+      const cur = locationRef.current.state
+      if (!opts?.clearFromArchitecture || !cur || typeof cur !== 'object') return cur
+      const obj = cur as Record<string, unknown>
+      return obj.fromArchitecture ? { ...obj, fromArchitecture: false } : cur
+    },
+    [mainView, topologyMode],
+  )
+
   // Collapse the over-list fullscreen back to the drawer = drop ?full=1 (and the
   // resource-scoped ?tab) in place. The button means "collapse THIS to a drawer"
   // regardless of how we got here (expand, deep link, or a drill trail), so it
@@ -1058,8 +1081,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     const p = new URLSearchParams(searchParams)
     p.delete('full')
     p.delete('tab')
-    setSearchParams(p, { replace: true })
-  }, [searchParams, setSearchParams])
+    setSearchParams(p, { replace: true, state: preservedTopologyState() })
+  }, [searchParams, setSearchParams, preservedTopologyState])
 
   // Close the peek and drop any expand flags. Outside /resources the drawer isn't
   // URL-backed, so a lingering ?full=1/tab would make the next peek reopen
@@ -1072,9 +1095,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       const p = new URLSearchParams(searchParams)
       p.delete('full')
       p.delete('tab')
-      setSearchParams(p, { replace: true })
+      setSearchParams(p, { replace: true, state: preservedTopologyState() })
     }
-  }, [searchParams, setSearchParams])
+  }, [searchParams, setSearchParams, preservedTopologyState])
 
   // Theme toggle for keyboard shortcut
   const { toggleTheme } = useTheme()
@@ -1535,7 +1558,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             pathname: location.pathname,
             search: investigationWorkspaceSearch(location.search),
           },
-          { replace: true, state: location.state },
+          { replace: true, state: stripArchK8sHistoryState(location.state) },
         )
       } else {
         const nextParams = new URLSearchParams()
@@ -1544,7 +1567,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         for (const [key, value] of workspaceContextSwitchSearch(location.pathname, new URLSearchParams(location.search))) nextParams.set(key, value)
         navigate(
           { pathname: location.pathname, search: nextParams.toString() },
-          { replace: true, state: location.state },
+          { replace: true, state: stripArchK8sHistoryState(location.state) },
         )
       }
 
@@ -1578,12 +1601,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   useEffect(() => {
     const isLarge = forceNamespaceFilter !== undefined || topologyStatus?.requiresNamespaceFilter === true
     if (!isLarge) return
+    const scopedNamespaces =
+      topologyMode === 'resources' && archK8sScope ? archK8sScope.namespaces : []
     const targetNamespaces =
-      namespaces.length > 0
-        ? namespaces
-        : topologyMode === 'resources' && archK8sScope && archK8sScope.namespaces.length > 0
-          ? archK8sScope.namespaces
-          : []
+      scopedNamespaces.length > 0
+        ? Array.from(new Set([...namespaces, ...scopedNamespaces]))
+        : namespaces
     if (targetNamespaces.length === 0) {
       setForceNamespaceFilter(prev => (prev === undefined ? prev : undefined))
       return
@@ -2079,6 +2102,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (lastPoppedArchKeyRef.current === location.key) return
     const savedNodeId = archReturnSelectionByKeyRef.current.get(location.key)
     if (savedNodeId) {
+      archReturnSelectionByKeyRef.current.delete(location.key)
       lastPoppedArchKeyRef.current = location.key
       archRestoreNonceRef.current += 1
       setRestoreArchSelection({ nodeId: savedNodeId, nonce: archRestoreNonceRef.current })
@@ -2128,7 +2152,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   const handleInspectArchK8sScope = useCallback(
     (scope: ArchK8sScope) => {
-      archReturnSelectionByKeyRef.current.set(location.key, scope.returnContext.selectedNodeId)
+      const selMap = archReturnSelectionByKeyRef.current
+      if (!selMap.has(location.key) && selMap.size >= 20) {
+        const oldestKey = selMap.keys().next().value
+        if (oldestKey !== undefined) selMap.delete(oldestKey)
+      }
+      selMap.set(location.key, scope.returnContext.selectedNodeId)
+
+      const scopedWithCluster: ArchK8sScope =
+        scope.clusterKey || !activeClusterKey
+          ? scope
+          : { ...scope, clusterKey: activeClusterKey }
+
       const params = new URLSearchParams(buildScopedResourcesSearch(location.search))
       writeViewParams(params, namespaces, { mode: 'resources', grouping: groupingMode })
       const nextSearch = params.toString()
@@ -2137,26 +2172,27 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         search: nextSearch ? `?${nextSearch}` : '',
         hash: location.hash,
       }
-      runArchZoomTransition('zoom-in', scope.returnContext.zoomRect, async () => {
+      runArchZoomTransition('zoom-in', scopedWithCluster.returnContext.zoomOrigin, async () => {
         const readyPromise = waitForGraphVisualReady('resources', 180)
         flushSync(() => {
+          setSelectedResource(null)
           setTopologyFocus(null)
           setTopologyMode('resources')
           navigate(nextUrl, {
             replace: false,
-            state: { archK8sScope: scope, fromArchitecture: true },
+            state: { archK8sScope: scopedWithCluster, fromArchitecture: true },
           })
         })
         await readyPromise
       })
     },
-    [location.key, location.pathname, location.search, location.hash, namespaces, groupingMode, navigate, waitForGraphVisualReady],
+    [location.key, location.pathname, location.search, location.hash, activeClusterKey, namespaces, groupingMode, navigate, waitForGraphVisualReady],
   )
 
   const handleBackToArchitecture = useCallback(() => {
-    const zoomRect = archK8sScope?.returnContext.zoomRect
+    const zoomOrigin = archK8sScope?.returnContext.zoomOrigin
     if (archK8sHistoryState.fromArchitecture) {
-      runArchZoomTransition('zoom-out', zoomRect, async () => {
+      runArchZoomTransition('zoom-out', zoomOrigin, async () => {
         const readyPromise = waitForGraphVisualReady('architecture', 90)
         navigate(-1)
         await readyPromise
@@ -2165,7 +2201,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
     const rc = archK8sScope?.returnContext
     const nextSearch = buildArchitectureReturnSearch(location.search, rc)
-    runArchZoomTransition('zoom-out', zoomRect, async () => {
+    runArchZoomTransition('zoom-out', zoomOrigin, async () => {
       const readyPromise = waitForGraphVisualReady('architecture', 90)
       flushSync(() => {
         if (rc?.selectedNodeId) {
@@ -2202,19 +2238,28 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   }, [])
 
   // Scope topology to an Architecture component/domain K8s neighborhood when active.
-  // While SSE hands over to `?topology=1` on entry from Architecture, seed instantly
-  // from React Query's cached `/api/topology` (populated by ArchK8sAnatomy) if present
-  // so ELK lays out the scoped K8s objects on frame 1 inside the View Transition.
-  const activeArchK8sScope = archK8sScope
+  // While SSE hands over (or catches up to cross-namespace seeds on large clusters),
+  // prefer React Query's cached `/api/topology` (populated by ArchK8sAnatomy) if the
+  // live stream hasn't delivered any matching seed yet so ELK lays out on frame 1.
   const scopedTopology = useMemo((): Topology | null => {
-    if (!activeArchK8sScope) return displayedTopology
-    const sourceTopology =
-      displayedTopology ??
-      queryClient.getQueryData<Topology>(['topology', activeArchK8sScope.namespaces, 'resources', false]) ??
-      null
+    if (!archK8sScope) return displayedTopology
+    const cachedTopology =
+      queryClient.getQueryData<Topology>([
+        'topology',
+        getApiBase(),
+        archK8sScope.namespaces,
+        'resources',
+        false,
+      ]) ?? null
+    const liveHasSeed =
+      displayedTopology !== null &&
+      seedNodeIds(displayedTopology, archK8sScope.seeds).length > 0
+    const sourceTopology = liveHasSeed
+      ? displayedTopology
+      : (cachedTopology ?? displayedTopology)
     if (!sourceTopology) return null
-    return scopeTopologyToArchK8sScope(sourceTopology, activeArchK8sScope)
-  }, [displayedTopology, activeArchK8sScope, queryClient])
+    return scopeTopologyToArchK8sScope(sourceTopology, archK8sScope)
+  }, [displayedTopology, archK8sScope, queryClient])
 
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
@@ -2225,7 +2270,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // Filter by namespace (client-side, skipped when already tightly scoped by an Architecture
     // K8s neighborhood) and by visible kinds
-    const nsSet = !activeArchK8sScope && namespaces.length > 0 ? new Set(namespaces) : null
+    const nsSet = !archK8sScope && namespaces.length > 0 ? new Set(namespaces) : null
     const filteredNodes = scopedTopology.nodes.filter(node =>
       (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
     )
@@ -2250,7 +2295,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       nodes: filteredNodes,
       edges: filteredEdges,
     }
-  }, [scopedTopology, activeArchK8sScope, visibleKinds, namespaces, topologyMode, replicaSetsChosen])
+  }, [scopedTopology, archK8sScope, visibleKinds, namespaces, topologyMode, replicaSetsChosen])
 
   // Namespace-scoped (or Architecture-neighborhood-scoped) but NOT kind-filtered:
   // the sidebar derives its kind list and visible/hidden footer counts from this prop,
@@ -2259,9 +2304,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // freeze with the graph while paused.
   const filterSidebarNodes = useMemo(() => {
     if (!scopedTopology) return []
-    if (activeArchK8sScope) return scopedTopology.nodes
+    if (archK8sScope) return scopedTopology.nodes
     return scopeNodesToNamespaces(scopedTopology.nodes, namespaces)
-  }, [scopedTopology, activeArchK8sScope, namespaces])
+  }, [scopedTopology, archK8sScope, namespaces])
 
   // ReplicaSets are on screen when the kind is on, or by default when some
   // are standalone. The sidebar's toggle shows that: it reads "on" when every
@@ -2806,7 +2851,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 filteredTopology={filteredTopology}
                 displayedTopology={displayedTopology}
                 scopedTopology={scopedTopology}
-                archK8sScope={activeArchK8sScope}
+                archK8sScope={archK8sScope}
                 onInspectK8sScope={handleInspectArchK8sScope}
                 onBackToArchitecture={handleBackToArchitecture}
                 onClearArchK8sScope={handleClearArchK8sScope}
@@ -2846,7 +2891,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 topologyFocus={topologyFocus}
                 setTopologyFocus={setTopologyFocus}
                 connectionState={connection.state}
-                clusterKey={clusterContext ? `${getApiBase()}|${clusterContext}` : undefined}
+                clusterKey={activeClusterKey}
                 showArchitectureMode={archFeature.support !== 'unsupported'}
               />
             )}
@@ -3062,7 +3107,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             const p = new URLSearchParams(searchParams)
             p.set('full', '1')
             if (opts?.yaml) p.set('tab', 'yaml')
-            setSearchParams(p)
+            setSearchParams(p, { state: preservedTopologyState({ clearFromArchitecture: true }) })
           }}
           // On mobile there's no drawer to collapse back to, so the collapse/back
           // control closes the resource (returns to the list) instead.

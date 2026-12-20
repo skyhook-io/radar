@@ -16,6 +16,7 @@ import {
   buildComponentK8sAnatomy,
   distinctNamespacesForSeeds,
   seedsForArchNode,
+  summarizeAnatomyPods,
   type K8sAnatomyItem,
   type K8sAnatomyPod,
 } from './archK8sScope'
@@ -158,27 +159,16 @@ export function ArchK8sAnatomySection({
   const seedNamespaces = useMemo(() => distinctNamespacesForSeeds(seeds), [seeds])
 
   const { data: topology, isLoading } = useTopology(seedNamespaces, 'resources', {
-    enabled: seeds.length > 0,
+    enabled: seeds.length > 0 && seedNamespaces.length > 0,
     includeReplicaSets: false,
   })
 
   const anatomy = useMemo(() => buildComponentK8sAnatomy(node, topology), [node, topology])
 
-  const podCounts = useMemo(() => {
-    if (anatomy.pods.length > 0) {
-      let healthy = 0
-      let degraded = 0
-      let unhealthy = 0
-      for (const p of anatomy.pods) {
-        if (p.status === 'unhealthy') unhealthy++
-        else if (p.status === 'degraded') degraded++
-        else if (p.status === 'healthy') healthy++
-      }
-      return { total: anatomy.pods.length, healthy, degraded, unhealthy }
-    }
-    if (anatomy.podSummary) return anatomy.podSummary
-    return null
-  }, [anatomy.pods, anatomy.podSummary])
+  const podCounts = useMemo(
+    () => summarizeAnatomyPods(anatomy.pods, anatomy.podSummary),
+    [anatomy.pods, anatomy.podSummary],
+  )
 
   if (seeds.length === 0) return null
 

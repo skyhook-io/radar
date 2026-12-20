@@ -35,6 +35,7 @@ import type {
 import { edgeKindDisplay, roleDisplayName, statusDotClass } from './constants'
 import { NodeIcon } from './ArchNodes'
 import { ArchK8sAnatomySection } from './ArchK8sAnatomy'
+import { isExternalArchNode } from './archK8sScope'
 
 interface ArchConnectionEntry {
   edge: ArchEdge
@@ -150,7 +151,7 @@ export function ArchInspectorPanel({
             </div>
 
             {/* Structured K8s Resources mini-tree + above-the-fold Inspect K8s Graph CTA */}
-            {selectedNode.layer !== 'external' && selectedNode.kind !== 'External' && (
+            {!isExternalArchNode(selectedNode) && (
               <ArchK8sAnatomySection
                 node={selectedNode}
                 onOpenResourceDrawer={onOpenResourceDrawer}

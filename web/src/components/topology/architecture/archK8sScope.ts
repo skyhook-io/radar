@@ -8,15 +8,15 @@ import {
 } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import type { ArchDomain, ArchLens, ArchMemberRef, ArchNode } from '../architectureTypes'
-import type { ArchZoomRect } from './archZoomTransition'
+import type { ArchZoomOrigin } from './archZoomTransition'
 
 export interface ArchReturnContext {
   domainId: string | null
   archView: 'groups' | 'diagram' | null
   lens: ArchLens | null
   selectedNodeId: string | null
-  /** Full clicked-card rect (px relative to `.arch-k8s-transition-pane`) for portal dive / zoom-out. */
-  zoomRect?: ArchZoomRect
+  /** Focal point (px relative to `.arch-k8s-transition-pane`) for zoom-in / zoom-out transitions. */
+  zoomOrigin?: ArchZoomOrigin
 }
 
 export interface ArchK8sScope {
@@ -27,6 +27,8 @@ export interface ArchK8sScope {
   seeds: NeighborhoodSeed[]
   /** Distinct sorted namespaces referenced by seeds. */
   namespaces: string[]
+  /** Cluster identity (`apiBase|context`) so Browser Back/Forward cannot resurrect a scope across cluster switches. */
+  clusterKey?: string
   /** Architecture view state to restore on "← Back to Architecture". */
   returnContext: ArchReturnContext
 }
@@ -56,6 +58,18 @@ export function readArchK8sHistoryState(state: unknown): ArchK8sHistoryState {
     }
   }
   return {}
+}
+
+/**
+ * Removes Architecture → K8s drill-down keys from a history state object while
+ * preserving any unrelated keys (e.g. drawer return links) on cluster switch.
+ */
+export function stripArchK8sHistoryState(state: unknown): Record<string, unknown> | null {
+  if (!state || typeof state !== 'object') return null
+  const rest = { ...(state as Record<string, unknown>) }
+  delete rest.archK8sScope
+  delete rest.fromArchitecture
+  return Object.keys(rest).length > 0 ? rest : null
 }
 
 /**
@@ -123,7 +137,6 @@ export interface ComponentK8sAnatomy {
   podSummary: PodSummary | null
   configAndPolicy: K8sAnatomyItem[]
   totalCount: number
-  fromTopology: boolean
 }
 
 const ROUTING_KIND_ORDER: Record<string, number> = {
@@ -189,7 +202,7 @@ const STATUS_SEVERITY: Record<string, number> = {
   unknown: 0,
 }
 
-function isExternalArchNode(node: Pick<ArchNode, 'layer' | 'kind'>): boolean {
+export function isExternalArchNode(node: Pick<ArchNode, 'layer' | 'kind'>): boolean {
   return node.layer === 'external' || node.kind === 'External'
 }
 
@@ -277,13 +290,209 @@ export function distinctNamespacesForSeeds(seeds: NeighborhoodSeed[]): string[] 
   return Array.from(set).sort()
 }
 
+function normalizeHealthStatus(raw: unknown): HealthStatus {
+  if (raw === 'healthy' || raw === 'degraded' || raw === 'unhealthy' || raw === 'neutral' || raw === 'unknown') {
+    return raw
+  }
+  return 'unknown'
+}
+
+/**
+ * Mirrors backend `pkg/topology/health_adapter.go` (`podSummaryStatus`):
+ * - `neutral` (Completed) pods count as healthy
+ * - `unknown` pods count as unhealthy so unclassifiable pods surface in rollups
+ * - `degraded` pods count as degraded
+ */
+export function summarizeAnatomyPods(
+  pods: ReadonlyArray<Pick<K8sAnatomyPod, 'status'>>,
+  podSummary: PodSummary | null,
+): PodSummary | null {
+  if (pods.length > 0) {
+    let healthy = 0
+    let degraded = 0
+    let unhealthy = 0
+    for (const p of pods) {
+      if (p.status === 'degraded') degraded++
+      else if (p.status === 'unhealthy' || p.status === 'unknown') unhealthy++
+      else healthy++ // healthy + neutral (Completed)
+    }
+    return { total: pods.length, healthy, degraded, unhealthy }
+  }
+  return podSummary
+}
+
+function isVirtualPodGroup(node: TopologyNode): boolean {
+  if (node.kind !== 'PodGroup') return false
+  const group = apiVersionToGroup(node.data?.apiVersion as string | undefined)
+  return !group
+}
+
+/**
+ * Walks downward `manages` edges from `seedIds` (stopping before virtual PodGroups)
+ * so we know the exact set of workload/controller node IDs belonging to these seeds.
+ */
+function collectManagedOwnerIds(
+  topology: Topology,
+  initialSeedIds: ReadonlySet<string>,
+): Set<string> {
+  const nodeById = new Map(topology.nodes.map((n) => [n.id, n]))
+  const childrenBySource = new Map<string, string[]>()
+  for (const e of topology.edges) {
+    if (e.type !== 'manages') continue
+    const list = childrenBySource.get(e.source)
+    if (list) list.push(e.target)
+    else childrenBySource.set(e.source, [e.target])
+  }
+
+  const owners = new Set<string>(initialSeedIds)
+  const queue = Array.from(initialSeedIds)
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    for (const childId of childrenBySource.get(cur) ?? []) {
+      if (owners.has(childId)) continue
+      const child = nodeById.get(childId)
+      if (!child || isVirtualPodGroup(child)) continue
+      owners.add(childId)
+      queue.push(childId)
+    }
+  }
+  return owners
+}
+
+/**
+ * Filters a mixed-owner virtual `PodGroup` down to pods owned by `scopedOwnerIds`
+ * when pod entries carry `ownerIds`. Returns `null` if every pod belonged to other
+ * workloads.
+ */
+function filterPodGroupNodeForOwners(
+  node: TopologyNode,
+  scopedOwnerIds: ReadonlySet<string>,
+): TopologyNode | null {
+  if (!isVirtualPodGroup(node)) return node
+  const rawPods = Array.isArray(node.data?.pods)
+    ? (node.data.pods as Array<Record<string, unknown>>)
+    : null
+  if (!rawPods || rawPods.length === 0) return node
+
+  const anyHasOwnerIds = rawPods.some(
+    (p) => Array.isArray(p.ownerIds) && (p.ownerIds as unknown[]).length > 0,
+  )
+  if (!anyHasOwnerIds) return node
+
+  const matchingPods = rawPods.filter((p) => {
+    if (!Array.isArray(p.ownerIds) || p.ownerIds.length === 0) return false
+    return (p.ownerIds as unknown[]).some(
+      (id) => typeof id === 'string' && scopedOwnerIds.has(id),
+    )
+  })
+
+  if (matchingPods.length === 0) return null
+  if (matchingPods.length === rawPods.length) return node
+
+  let healthy = 0
+  let degraded = 0
+  let unhealthy = 0
+  let totalRestarts = 0
+  let statusIssue = ''
+  for (const p of matchingPods) {
+    const st = normalizeHealthStatus(p.status)
+    if (st === 'degraded') degraded++
+    else if (st === 'unhealthy' || st === 'unknown') unhealthy++
+    else healthy++
+    if (typeof p.restarts === 'number') totalRestarts += p.restarts
+    if (!statusIssue && typeof p.statusIssue === 'string' && p.statusIssue) {
+      statusIssue = p.statusIssue
+    }
+  }
+
+  const nextStatus: HealthStatus =
+    unhealthy > 0 ? 'unhealthy' : degraded > 0 ? 'degraded' : 'healthy'
+
+  return {
+    ...node,
+    status: nextStatus,
+    data: {
+      ...node.data,
+      podCount: matchingPods.length,
+      healthy,
+      degraded,
+      unhealthy,
+      totalRestarts,
+      statusIssue,
+      pods: matchingPods,
+    },
+  }
+}
+
+/**
+ * Runs `neighborhoodFor` while preventing traversal THROUGH a shared virtual
+ * `PodGroup` back up into unrelated sibling workloads, and filters any mixed-owner
+ * `PodGroup` down to the seeds' own pods.
+ */
+function scopedNeighborhood(
+  topology: Topology,
+  seeds: NeighborhoodSeed[],
+  options?: { preserveShortcutEdges?: boolean },
+): { topology: Topology; scopedOwnerIds: Set<string> } {
+  const initialSeedIds = new Set(seedNodeIds(topology, seeds))
+  if (initialSeedIds.size === 0) {
+    return {
+      topology: neighborhoodFor(topology, seeds),
+      scopedOwnerIds: initialSeedIds,
+    }
+  }
+
+  const scopedOwnerIds = collectManagedOwnerIds(topology, initialSeedIds)
+  const virtualPodGroupIds = new Set(
+    topology.nodes.filter(isVirtualPodGroup).map((n) => n.id),
+  )
+
+  // Drop upward manages edges from unrelated owners into shared virtual PodGroups
+  // so `neighborhoodFor` cannot walk Deployment A -> PodGroup <- Deployment B.
+  const prunedEdges =
+    virtualPodGroupIds.size > 0
+      ? topology.edges.filter(
+          (e) =>
+            !(
+              e.type === 'manages' &&
+              virtualPodGroupIds.has(e.target) &&
+              !scopedOwnerIds.has(e.source)
+            ),
+        )
+      : topology.edges
+
+  const sub = neighborhoodFor({ ...topology, edges: prunedEdges }, seeds)
+
+  const filteredNodes: TopologyNode[] = []
+  for (const n of sub.nodes) {
+    const kept = filterPodGroupNodeForOwners(n, scopedOwnerIds)
+    if (kept) filteredNodes.push(kept)
+  }
+
+  const keptIds = new Set(filteredNodes.map((n) => n.id))
+  const edgeSource = options?.preserveShortcutEdges ? prunedEdges : sub.edges
+  const filteredEdges = edgeSource.filter(
+    (e) => keptIds.has(e.source) && keptIds.has(e.target),
+  )
+
+  return {
+    topology: {
+      ...sub,
+      nodes: filteredNodes,
+      edges: filteredEdges,
+    },
+    scopedOwnerIds,
+  }
+}
+
 /**
  * Scopes a cluster Topology to the exact 1-hop K8s neighborhood of an Architecture
  * component or Domain using the shared `neighborhoodFor` primitive.
  *
  * Preserves `skipIfKindVisible` shortcut edges between kept nodes so the
  * Resources canvas's kind filter (where ReplicaSet is hidden by default) keeps
- * Deployment → Pod connected instead of stranding Pods.
+ * Deployment → Pod connected instead of stranding Pods, and filters mixed-owner
+ * virtual `PodGroup`s so unrelated sibling workloads never bleed in.
  */
 export function scopeTopologyToArchK8sScope(
   topology: Topology | null,
@@ -297,22 +506,7 @@ export function scopeTopologyToArchK8sScope(
       edges: [],
     }
   }
-  const sub = neighborhoodFor(topology, scope.seeds)
-  const keptIds = new Set(sub.nodes.map((n) => n.id))
-  const edges = topology.edges.filter(
-    (e) => keptIds.has(e.source) && keptIds.has(e.target),
-  )
-  return {
-    ...sub,
-    edges,
-  }
-}
-
-function normalizeHealthStatus(raw: unknown): HealthStatus {
-  if (raw === 'healthy' || raw === 'degraded' || raw === 'unhealthy' || raw === 'neutral' || raw === 'unknown') {
-    return raw
-  }
-  return 'unknown'
+  return scopedNeighborhood(topology, scope.seeds, { preserveShortcutEdges: true }).topology
 }
 
 function formatAnatomyReplicas(kind: string, data: Record<string, unknown>): string | undefined {
@@ -382,12 +576,6 @@ function formatAnatomySubtitle(kind: string, data: Record<string, unknown>): str
   }
 }
 
-function isVirtualPodGroup(node: TopologyNode): boolean {
-  if (node.kind !== 'PodGroup') return false
-  const group = apiVersionToGroup(node.data?.apiVersion as string | undefined)
-  return !group
-}
-
 function memberVariantMap(members: ArchMemberRef[] | undefined): Map<string, string> {
   const map = new Map<string, string>()
   for (const m of members ?? []) {
@@ -406,7 +594,6 @@ function fallbackAnatomyFromArchNode(node: ArchNode): ComponentK8sAnatomy {
       podSummary: null,
       configAndPolicy: [],
       totalCount: 0,
-      fromTopology: false,
     }
   }
 
@@ -450,7 +637,6 @@ function fallbackAnatomyFromArchNode(node: ArchNode): ComponentK8sAnatomy {
     podSummary: null,
     configAndPolicy: [],
     totalCount: routing.length + workloads.length,
-    fromTopology: false,
   }
 }
 
@@ -472,7 +658,6 @@ export function buildComponentK8sAnatomy(
       podSummary: null,
       configAndPolicy: [],
       totalCount: 0,
-      fromTopology: false,
     }
   }
 
@@ -481,7 +666,7 @@ export function buildComponentK8sAnatomy(
     return fallbackAnatomyFromArchNode(node)
   }
 
-  const sub = neighborhoodFor(topology, seeds)
+  const { topology: sub } = scopedNeighborhood(topology, seeds)
   if (sub.nodes.length === 0) {
     return fallbackAnatomyFromArchNode(node)
   }
@@ -645,6 +830,5 @@ export function buildComponentK8sAnatomy(
     podSummary: effectivePodSummary,
     configAndPolicy,
     totalCount,
-    fromTopology: true,
   }
 }

@@ -62,6 +62,7 @@ function setsEqual(a: Set<string>, b: Set<string>): boolean {
 }
 
 export function ArchitectureGraphSurface({
+  clusterKey,
   visibleNodes,
   visibleEdges,
   domains,
@@ -82,6 +83,7 @@ export function ArchitectureGraphSurface({
   paused,
   onTogglePause,
 }: {
+  clusterKey?: string
   visibleNodes: ArchNode[]
   visibleEdges: ArchEdge[]
   domains: ArchDomain[]
@@ -102,18 +104,24 @@ export function ArchitectureGraphSurface({
   paused: boolean
   onTogglePause: () => void
 }) {
-  // Structural fingerprint: only re-run ELK when nodes/edges/domains or quiet-edge
-  // membership actually change, not on parent re-renders, hover, selection, RPS ticks,
-  // or toggling Show shared lines (which reveals quiet edges in place with zero reflow).
+  // Structural fingerprint: only re-run ELK when cluster, nodes/edges/domains, display
+  // names/subtitles, or quiet-edge membership actually change — never on hover, selection,
+  // RPS ticks, or toggling Show shared lines.
   const layoutKey = useMemo(() => {
-    const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
+    const nKey = visibleNodes
+      .map((n) => `${n.id}:${n.layer}:${n.name}:${n.namespace ?? ''}:${n.tech ?? ''}:${n.kind}`)
+      .sort()
+      .join(',')
     const eKey = visibleEdges
       .map((e) => `${e.id}:${e.kind}${quietEdgeIds?.has(e.id) ? ':q' : ''}`)
       .sort()
       .join(',')
-    const dKey = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
-    return `${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
-  }, [visibleNodes, visibleEdges, domains, focusedDomainId, quietEdgeIds])
+    const dKey = domains
+      .map((d) => `${d.id}:${d.name}:${[...d.nodeIds].sort().join('+')}`)
+      .sort()
+      .join(',')
+    return `${clusterKey ?? ''}|${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
+  }, [clusterKey, visibleNodes, visibleEdges, domains, focusedDomainId, quietEdgeIds])
 
   const initialCachedLayout =
     lastArchLayoutCache && lastArchLayoutCache.layoutKey === layoutKey ? lastArchLayoutCache : null
@@ -554,6 +562,7 @@ export function ArchitectureGraphSurface({
             lensRollup,
             hasInbound,
             hasOutbound,
+            onFocusDomain: stableFocusDomain,
             onZoomToDomain: stableZoomToDomain,
           },
         })
@@ -585,6 +594,7 @@ export function ArchitectureGraphSurface({
     domainLensRollups,
     domainEdgeHandles,
     quietTargetIds,
+    stableFocusDomain,
     stableZoomToDomain,
     hasInspectNodeK8s,
     stableInspectNodeK8s,

@@ -11,6 +11,8 @@ import {
   seedsForArchDomain,
   seedsForArchNode,
   seedsForArchNodes,
+  stripArchK8sHistoryState,
+  summarizeAnatomyPods,
   type ArchK8sScope,
 } from './archK8sScope'
 
@@ -253,7 +255,6 @@ describe('buildComponentK8sAnatomy', () => {
     }
 
     const anatomy = buildComponentK8sAnatomy(node, topology)
-    expect(anatomy.fromTopology).toBe(true)
     expect(anatomy.routing.map((r) => `${r.kind}/${r.name}`)).toEqual([
       'Ingress/shop',
       'Service/checkout',
@@ -324,7 +325,6 @@ describe('buildComponentK8sAnatomy', () => {
       members: [{ kind: 'Cluster', group: 'postgresql.cnpg.io', namespace: 'shop', name: 'pg-primary' }],
     })
     const anatomy = buildComponentK8sAnatomy(node, undefined)
-    expect(anatomy.fromTopology).toBe(false)
     expect(anatomy.workloads).toHaveLength(1)
     expect(anatomy.workloads[0]).toMatchObject({
       kind: 'Cluster',
@@ -333,6 +333,110 @@ describe('buildComponentK8sAnatomy', () => {
       replicas: '3/3',
     })
     expect(anatomy.totalCount).toBe(1)
+  })
+  it('isolates mixed-owner PodGroups so selecting blue never leaks green or green unhealthy pods', () => {
+    const sharedPodGroup = topoNode('podgroup/shop/app', 'PodGroup', 'shop', 'app', {
+      status: 'unhealthy',
+      data: {
+        podCount: 6,
+        healthy: 3,
+        degraded: 0,
+        unhealthy: 3,
+        totalRestarts: 9,
+        statusIssue: 'CrashLoopBackOff',
+        pods: [
+          { name: 'blue-1', namespace: 'shop', status: 'healthy', phase: 'Running', restarts: 0, ownerIds: ['replicaset/shop/blue-rs'] },
+          { name: 'blue-2', namespace: 'shop', status: 'healthy', phase: 'Running', restarts: 0, ownerIds: ['deployment/shop/blue'] },
+          { name: 'blue-3', namespace: 'shop', status: 'healthy', phase: 'Running', restarts: 0, ownerIds: ['replicaset/shop/blue-rs'] },
+          { name: 'green-1', namespace: 'shop', status: 'unhealthy', phase: 'Running', restarts: 3, statusIssue: 'CrashLoopBackOff', ownerIds: ['deployment/shop/green'] },
+          { name: 'green-2', namespace: 'shop', status: 'unhealthy', phase: 'Running', restarts: 3, statusIssue: 'CrashLoopBackOff', ownerIds: ['deployment/shop/green'] },
+          { name: 'green-3', namespace: 'shop', status: 'unhealthy', phase: 'Running', restarts: 3, statusIssue: 'CrashLoopBackOff', ownerIds: ['deployment/shop/green'] },
+        ],
+      },
+    })
+
+    const topology: Topology = {
+      nodes: [
+        topoNode('deployment/shop/blue', 'Deployment', 'shop', 'blue', { data: { readyReplicas: 3, totalReplicas: 3 } }),
+        topoNode('replicaset/shop/blue-rs', 'ReplicaSet', 'shop', 'blue-rs'),
+        topoNode('deployment/shop/green', 'Deployment', 'shop', 'green', { status: 'unhealthy', data: { readyReplicas: 0, totalReplicas: 3 } }),
+        sharedPodGroup,
+      ],
+      edges: [
+        topoEdge('deployment/shop/blue', 'replicaset/shop/blue-rs', 'manages'),
+        topoEdge('replicaset/shop/blue-rs', 'podgroup/shop/app', 'manages'),
+        topoEdge('deployment/shop/blue', 'podgroup/shop/app', 'manages', { skipIfKindVisible: 'ReplicaSet' }),
+        topoEdge('deployment/shop/green', 'podgroup/shop/app', 'manages'),
+      ],
+    }
+
+    const blueArch = archNode({
+      id: 'svc:shop/blue',
+      name: 'blue',
+      namespace: 'shop',
+      kind: 'Deployment',
+      layer: 'service',
+    })
+
+    // 1. Anatomy mini-tree must contain ONLY blue's 3 healthy pods
+    const anatomy = buildComponentK8sAnatomy(blueArch, topology)
+    expect(anatomy.workloads.map((w) => w.name)).toEqual(['blue'])
+    expect(anatomy.pods.map((p) => p.name)).toEqual(['blue-1', 'blue-2', 'blue-3'])
+    expect(anatomy.pods.every((p) => p.status === 'healthy')).toBe(true)
+
+    // 2. Scoped K8s graph must NOT pull in green and must filter the PodGroup to blue's 3 healthy pods
+    const scope: ArchK8sScope = {
+      kind: 'component',
+      label: 'blue',
+      seeds: [{ kind: 'Deployment', namespace: 'shop', name: 'blue' }],
+      namespaces: ['shop'],
+      clusterKey: '/api|prod',
+      returnContext: { domainId: null, archView: null, lens: 'structure', selectedNodeId: 'svc:shop/blue' },
+    }
+    const scoped = scopeTopologyToArchK8sScope(topology, scope)!
+    const scopedIds = new Set(scoped.nodes.map((n) => n.id))
+    expect(scopedIds.has('deployment/shop/blue')).toBe(true)
+    expect(scopedIds.has('deployment/shop/green')).toBe(false)
+
+    const pg = scoped.nodes.find((n) => n.id === 'podgroup/shop/app')!
+    expect(pg.status).toBe('healthy')
+    expect(pg.data.podCount).toBe(3)
+    expect(pg.data.healthy).toBe(3)
+    expect(pg.data.unhealthy).toBe(0)
+    expect((pg.data.pods as Array<{ name: string }>).map((p) => p.name)).toEqual([
+      'blue-1',
+      'blue-2',
+      'blue-3',
+    ])
+  })
+
+  it('buckets Completed (neutral) pods as healthy and unknown pods as unhealthy to match backend PodSummary', () => {
+    const counts = summarizeAnatomyPods(
+      [
+        { status: 'healthy' },
+        { status: 'neutral' }, // Completed job pod
+        { status: 'degraded' },
+        { status: 'unhealthy' },
+        { status: 'unknown' },
+      ],
+      null,
+    )
+    expect(counts).toEqual({
+      total: 5,
+      healthy: 2,
+      degraded: 1,
+      unhealthy: 2,
+    })
+
+    // Completed-only job pods read 2/2 healthy (not 0/2 healthy)
+    expect(
+      summarizeAnatomyPods([{ status: 'neutral' }, { status: 'neutral' }], null),
+    ).toEqual({
+      total: 2,
+      healthy: 2,
+      degraded: 0,
+      unhealthy: 0,
+    })
   })
 })
 
@@ -402,5 +506,21 @@ describe('seedsForArchNodes & browser history helpers', () => {
     expect(structureParams.get('mode')).toBe('architecture')
     expect(structureParams.has('lens')).toBe(false)
     expect(structureParams.has('domain')).toBe(false)
+  })
+
+  it('strips archK8sScope and fromArchitecture on cluster switch while keeping unrelated state keys', () => {
+    const scope: ArchK8sScope = {
+      kind: 'component',
+      label: 'checkout',
+      seeds: [{ kind: 'Deployment', namespace: 'boutique', name: 'checkout' }],
+      namespaces: ['boutique'],
+      clusterKey: '/api|cluster-a',
+      returnContext: { domainId: null, archView: null, lens: 'structure', selectedNodeId: null },
+    }
+    expect(stripArchK8sHistoryState({ archK8sScope: scope, fromArchitecture: true })).toBeNull()
+    expect(
+      stripArchK8sHistoryState({ archK8sScope: scope, fromArchitecture: true, returnLabel: 'Home' }),
+    ).toEqual({ returnLabel: 'Home' })
+    expect(stripArchK8sHistoryState(null)).toBeNull()
   })
 })

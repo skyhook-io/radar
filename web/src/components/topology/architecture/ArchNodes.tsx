@@ -28,6 +28,7 @@ import {
   statusDotClass,
 } from './constants'
 import type { DomainLensRollup } from './semanticZoom'
+import { isExternalArchNode } from './archK8sScope'
 
 export function NodeIcon({ layer, tech }: { layer: ArchLayer; tech?: string }) {
   const cls = 'w-4 h-4 shrink-0 text-theme-text-secondary'
@@ -63,7 +64,7 @@ function CardK8sExpandButton({
   onInspectK8s?: (node: ArchNode) => void
   insetRight?: string
 }) {
-  if (!onInspectK8s || arch.layer === 'external' || arch.kind === 'External') return null
+  if (!onInspectK8s || isExternalArchNode(arch)) return null
   return (
     <div
       className={clsx(

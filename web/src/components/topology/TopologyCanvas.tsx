@@ -283,8 +283,7 @@ export function TopologyCanvas({
               <button
                 type="button"
                 aria-current="page"
-                onClick={() => onClearArchK8sScope?.()}
-                className="px-2.5 py-1 rounded-md font-medium bg-skyhook-600 text-white shadow-sm"
+                className="px-2.5 py-1 rounded-md font-medium bg-skyhook-600 text-white shadow-sm cursor-default"
               >
                 Resources
               </button>
@@ -311,26 +310,76 @@ export function TopologyCanvas({
           )}
 
           <div ref={setTopologyPane} className="flex-1 relative min-w-0 min-h-0">
-            <RolloutPromoteHost>
-              <TopologyGraph
-                topology={topologyWithAudit}
-                viewMode={topologyMode}
-                groupingMode={effectiveGroupingMode}
-                hideGroupHeader={hideGroupHeader}
-                onNodeClick={onNodeClick}
-                selectedNodeId={selectedNodeId}
-                anchorNodeIds={scopedAnchorNodeIds}
-                onDownloadBlob={onDownloadBlob}
-                paused={topologyPaused}
-                onTogglePause={onTogglePause}
-                onMaximizeNamespace={onSelectNamespace}
-                namespacesKey={`${namespaces.join(',')}|arch:${scopeKey}`}
-                focusNodeId={topologyFocus?.id}
-                focusNonce={topologyFocus?.nonce}
-                onFocusConsumed={handleFocusConsumed}
-                onGraphVisualReady={onGraphVisualReady}
-              />
-            </RolloutPromoteHost>
+            {filteredTopology && filteredTopology.nodes.length === 0 ? (
+              <div className="absolute inset-0 flex items-center justify-center p-6">
+                <div className="max-w-md rounded-xl border border-theme-border bg-theme-surface p-6 text-center space-y-2 shadow-theme-sm">
+                  <p className="text-sm font-medium text-theme-text-primary">
+                    {hasHiddenScopedObjects
+                      ? `All ${scopedTopology?.nodes.length ?? 0} objects for "${archK8sScope.label}" are hidden by filters`
+                      : `No Kubernetes objects matched "${archK8sScope.label}"`}
+                  </p>
+                  <p className="text-xs text-theme-text-secondary">
+                    {hasHiddenScopedObjects
+                      ? 'Reset kind filters to display the hidden Kubernetes objects in this neighborhood.'
+                      : 'The underlying resources may have been removed or are outside the current visibility scope.'}
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-2 flex-wrap">
+                    {hasHiddenScopedObjects && (
+                      <button
+                        type="button"
+                        onClick={onShowAllKinds}
+                        className="btn-brand px-3 py-1.5 text-xs"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                    {onClearArchK8sScope && (
+                      <button
+                        type="button"
+                        onClick={onClearArchK8sScope}
+                        className={hasHiddenScopedObjects ? 'btn-brand-muted px-3 py-1.5 text-xs' : 'btn-brand px-3 py-1.5 text-xs'}
+                      >
+                        Show all resources
+                      </button>
+                    )}
+                    {onBackToArchitecture && (
+                      <button
+                        type="button"
+                        onClick={onBackToArchitecture}
+                        className="btn-brand-muted px-3 py-1.5 text-xs"
+                      >
+                        Back to Architecture
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <RolloutPromoteHost>
+                <TopologyGraph
+                  topology={topologyWithAudit}
+                  viewMode={topologyMode}
+                  groupingMode={effectiveGroupingMode}
+                  hideGroupHeader={hideGroupHeader}
+                  onNodeClick={onNodeClick}
+                  selectedNodeId={
+                    selectedNodeId && filteredTopology?.nodes.some((n) => n.id === selectedNodeId)
+                      ? selectedNodeId
+                      : undefined
+                  }
+                  anchorNodeIds={scopedAnchorNodeIds}
+                  onDownloadBlob={onDownloadBlob}
+                  paused={topologyPaused}
+                  onTogglePause={onTogglePause}
+                  onMaximizeNamespace={onSelectNamespace}
+                  namespacesKey={`${namespaces.join(',')}|arch:${scopeKey}`}
+                  focusNodeId={topologyFocus?.id}
+                  focusNonce={topologyFocus?.nonce}
+                  onFocusConsumed={handleFocusConsumed}
+                  onGraphVisualReady={onGraphVisualReady}
+                />
+              </RolloutPromoteHost>
+            )}
           </div>
         </div>
       </div>
