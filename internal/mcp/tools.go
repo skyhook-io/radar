@@ -2212,28 +2212,33 @@ func deniedClusterScopedTopoKinds(ctx context.Context) map[topology.NodeKind]boo
 	return deny
 }
 
+func authorizedNamespacedTopoTuples(ctx context.Context, tuples []topology.SARTuple, group, resource string) map[topology.SARTuple]bool {
+	allowed := map[topology.SARTuple]bool{}
+	if len(tuples) == 0 {
+		return allowed
+	}
+	if canReadInNamespace(ctx, group, resource, "", "list") {
+		for _, tuple := range tuples {
+			allowed[tuple] = true
+		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	for _, ns := range filterNamespacesByCanRead(ctx, group, resource, "list", namespaces) {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
+	}
+	return allowed
+}
+
 func applyClusterScopedTopologyRBAC(ctx context.Context, topo *topology.Topology) {
 	if topo == nil {
 		return
 	}
-	allowedSecrets := map[topology.SARTuple]bool{}
-	tuples := topo.SecretRBACTuples()
-	if len(tuples) > 0 {
-		if canReadInNamespace(ctx, "", "secrets", "", "list") {
-			for _, tuple := range tuples {
-				allowedSecrets[tuple] = true
-			}
-		} else {
-			namespaces := make([]string, 0, len(tuples))
-			for _, tuple := range tuples {
-				namespaces = append(namespaces, tuple.Namespace)
-			}
-			for _, ns := range filterNamespacesByCanRead(ctx, "", "secrets", "list", namespaces) {
-				allowedSecrets[topology.SARTuple{Resource: "secrets", Namespace: ns}] = true
-			}
-		}
-	}
-	topo.StripSecretsExcept(allowedSecrets)
+	topo.StripSecretsExcept(authorizedNamespacedTopoTuples(ctx, topo.SecretRBACTuples(), "", "secrets"))
+	topo.StripKueueWorkloadsExcept(authorizedNamespacedTopoTuples(ctx, topo.KueueWorkloadRBACTuples(), "kueue.x-k8s.io", "workloads"))
 	nodesBefore, edgesBefore := len(topo.Nodes), len(topo.Edges)
 	if deny := deniedClusterScopedTopoKinds(ctx); len(deny) > 0 {
 		topo.StripNodeKinds(deny)

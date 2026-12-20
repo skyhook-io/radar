@@ -401,6 +401,7 @@ func (d *kueueDetector) runIssue(w *unstructured.Unstructured, state resourcecon
 		finding.reason, message, transitionAt, transitionKnown, finding.reason+"\x00"+w.GetName(), created)
 	issue.RawMessage = message
 	issue.Cause, issue.Action = finding.cause, finding.action
+	issue.RequiredReads = append(issue.RequiredReads, EvidenceRead{Group: kueueGroup, Resource: "workloads", Namespace: w.GetNamespace(), Verb: "list"})
 	if chain := d.chain(w); len(chain) > 0 {
 		issue.Owner = chain[len(chain)-1]
 		// A root above the run's own Job (a CronJob) is the row's subject;

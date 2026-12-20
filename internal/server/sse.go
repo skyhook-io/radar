@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/perfstats"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 )
@@ -643,22 +644,26 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 		// APIs. Regroup against the exact tuples present in this build, then
 		// marshal once per effective provider permission set.
 		type nodeClassGroup struct {
-			allowed        map[topology.SARTuple]bool
-			allowedDynamic map[topology.SARTuple]bool
-			allowedCalico  map[topology.SARTuple]bool
-			allowedSecrets map[topology.SARTuple]bool
-			channels       []chan SSEEvent
+			allowed               map[topology.SARTuple]bool
+			allowedDynamic        map[topology.SARTuple]bool
+			allowedCalico         map[topology.SARTuple]bool
+			allowedSecrets        map[topology.SARTuple]bool
+			allowedKueueWorkloads map[topology.SARTuple]bool
+			channels              []chan SSEEvent
 		}
 		nodeClassGroups := make(map[string]*nodeClassGroup)
+		secretTuples := topo.SecretRBACTuples()
+		kueueTuples := topo.KueueWorkloadRBACTuples()
 		for ch, info := range group.clients {
 			authorize := nodeClassAuthorizer(info.Authorize)
 			allowed := authorizedNodeClassTuples(topo, authorize)
 			allowedDynamic := authorizedClusterScopedDynamicTuples(topo, authorize)
 			allowedCalico := authorizedCalicoPolicyTuples(topo, info.Authorize)
-			allowedSecrets := authorizedSecretTuples(topo, info.Authorize)
-			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets)
+			allowedSecrets := authorizedNamespacedSSETuples(secretTuples, "", "secrets", info.Authorize)
+			allowedKueueWorkloads := authorizedNamespacedSSETuples(kueueTuples, kueueGroup, "workloads", info.Authorize)
+			authKey := nodeClassTuplesKey(allowed) + "\x02" + nodeClassTuplesKey(allowedDynamic) + "\x03" + sarTuplesKey(allowedCalico) + "\x04" + sarTuplesKey(allowedSecrets) + "\x05" + sarTuplesKey(allowedKueueWorkloads)
 			if nodeClassGroups[authKey] == nil {
-				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets}
+				nodeClassGroups[authKey] = &nodeClassGroup{allowed: allowed, allowedDynamic: allowedDynamic, allowedCalico: allowedCalico, allowedSecrets: allowedSecrets, allowedKueueWorkloads: allowedKueueWorkloads}
 			}
 			nodeClassGroups[authKey].channels = append(nodeClassGroups[authKey].channels, ch)
 		}
@@ -668,6 +673,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 			filtered.StripClusterScopedDynamicExcept(authGroup.allowedDynamic)
 			filtered.StripCalicoPoliciesExcept(authGroup.allowedCalico)
 			filtered.StripSecretsExcept(authGroup.allowedSecrets)
+			filtered.StripKueueWorkloadsExcept(authGroup.allowedKueueWorkloads)
 			data, marshalErr := json.Marshal(filtered)
 			if marshalErr != nil {
 				log.Printf("Error marshaling topology for broadcast: %v", marshalErr)
@@ -1094,6 +1100,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
 				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
 				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
+				topo.StripKueueWorkloadsExcept(authorizedKueueWorkloadTuples(topo, authorize))
 				data, marshalErr := json.Marshal(topo)
 				if marshalErr != nil {
 					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
@@ -1144,16 +1151,33 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 }
 
 func authorizedSecretTuples(topo *topology.Topology, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
+	return authorizedNamespacedSSETuples(topo.SecretRBACTuples(), "", "secrets", authorize)
+}
+
+func authorizedKueueWorkloadTuples(topo *topology.Topology, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
+	return authorizedNamespacedSSETuples(topo.KueueWorkloadRBACTuples(), kueueGroup, "workloads", authorize)
+}
+
+func authorizedNamespacedSSETuples(tuples []topology.SARTuple, group, resource string, authorize func(group, resource, namespace, verb string) bool) map[topology.SARTuple]bool {
 	allowed := map[topology.SARTuple]bool{}
-	if authorize == nil {
+	if authorize == nil || len(tuples) == 0 {
 		return allowed
 	}
-	tuples := topo.SecretRBACTuples()
-	clusterWide := len(tuples) > 0 && authorize("", "secrets", "", "list")
-	for _, tuple := range tuples {
-		if clusterWide || authorize("", "secrets", tuple.Namespace, "list") {
+	if authorize(group, resource, "", "list") {
+		for _, tuple := range tuples {
 			allowed[tuple] = true
 		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	permitted, _, _ := readscope.PartitionAccess(namespaces, func(ns string) (bool, bool) {
+		return authorize(group, resource, ns, "list"), true
+	})
+	for _, ns := range permitted {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
 	}
 	return allowed
 }
