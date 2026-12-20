@@ -479,7 +479,7 @@ All fields are optional — omitted fields use built-in defaults.
 | `noBrowser` | Don't auto-open browser |
 | `noVersionCheck` | Disable automatic version checks; Desktop's manual Check for Updates remains available |
 | `disableAutoPortForward` | Never open a port-forward on Radar's own initiative (same as `--disable-auto-port-forward`) |
-| `showSecretsInLogs` | Show logs in the log viewers with the passwords, keys and tokens in them (same as `--show-secrets-in-logs`) |
+| `showSecretsInLogs` | Show logs in the log viewers with the passwords, keys and tokens in them (same as `--show-secrets-in-logs`). AI agents and reports still get them hidden |
 | `browser` | Browser for automatic launch (same as `--browser`; on macOS, app names like `Google Chrome` are supported) |
 | `timelineStorage` | `memory`, `sqlite`, or `postgres` |
 | `timelineDbPath` | Path to SQLite database (sqlite only) |

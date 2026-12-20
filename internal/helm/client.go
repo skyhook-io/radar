@@ -994,8 +994,8 @@ func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revis
 // first: in a diff, the name above a value that changed stands before the old
 // value only. It says so when what differs is not shown.
 func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) string {
-	clean1, clean2 := redactSecretManifests(manifest1), redactSecretManifests(manifest2)
-	diff := computeDiff(clean1, clean2, rev1, rev2)
+	clean1, clean2 := redactManifestDocuments(manifest1, markHiddenLines), redactManifestDocuments(manifest2, markHiddenLines)
+	diff := hiddenLineMark.ReplaceAllString(computeDiff(clean1, clean2, rev1, rev2), "")
 	if clean1 == clean2 && manifest1 != manifest2 {
 		diff += "# The manifests differ only in values that Radar hides, or in their layout.\n"
 	}
@@ -1007,13 +1007,36 @@ func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) st
 var manifestSeparator = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 
 // redactSecretManifests hides the secrets in the documents of a rendered
-// manifest and leaves every document without any byte-for-byte untouched.
+// manifest, and long runs of base64 characters, which can be a bare hash. It
+// leaves every document without any byte-for-byte untouched.
 func redactSecretManifests(manifest string) string {
+	return redactManifestDocuments(manifest, func(_, clean string) string { return clean })
+}
+
+// hiddenLineMark ends a line with a hidden value while manifests are compared.
+// It has the hash of the line as it was, so that a changed value is a change.
+var hiddenLineMark = regexp.MustCompile("\x00[0-9a-f]{64}")
+
+func markHiddenLines(doc, clean string) string {
+	lines, shown := strings.Split(doc, "\n"), strings.Split(clean, "\n")
+	if len(lines) != len(shown) {
+		return clean
+	}
+	for i, line := range shown {
+		if at := strings.Index(line, aicontext.HiddenValue); at >= 0 && strings.HasPrefix(lines[i], line[:at]) {
+			shown[i] = fmt.Sprintf("%s\x00%x", line, sha256.Sum256([]byte(lines[i])))
+		}
+	}
+	return strings.Join(shown, "\n")
+}
+
+func redactManifestDocuments(manifest string, finish func(doc, clean string) string) string {
 	seps := manifestSeparator.FindAllStringIndex(manifest, -1)
 	var out strings.Builder
 	start := 0
 	for _, sep := range append(seps, []int{len(manifest), len(manifest)}) {
-		out.WriteString(redactSecretDocument(manifest[start:sep[0]]))
+		doc := manifest[start:sep[0]]
+		out.WriteString(finish(doc, redactSecretDocument(doc)))
 		out.WriteString(manifest[sep[0]:sep[1]])
 		start = sep[1]
 	}
@@ -2294,57 +2317,82 @@ func computeUnifiedDiff(lines1, lines2 []string) string {
 	return result.String()
 }
 
-// computeLCS computes the Longest Common Subsequence of two string slices
-func computeLCS(a, b []string) []string {
-	// Two revisions are mostly the same, so few lines are left to compare.
-	start := 0
-	for start < min(len(a), len(b)) && a[start] == b[start] {
-		start++
-	}
-	end := 0
-	for end < min(len(a), len(b))-start && a[len(a)-1-end] == b[len(b)-1-end] {
-		end++
-	}
-	same := a[len(a)-end:]
-	lcs := append([]string{}, a[:start]...)
-	a, b = a[start:len(a)-end], b[start:len(b)-end]
-	m, n := len(a), len(b)
-	if m == 0 || n == 0 || m*n > maxLCSCells {
-		return append(lcs, same...)
-	}
+// maxDiffEdits is after how many lines that differ myersLCS settles on the
+// best it has so far and goes on from there, which bounds its memory at 16 MiB
+// and its time. A diff with more can be longer than it must be.
+const maxDiffEdits = 2000
 
-	// dp[i][j] is for a[i:] and b[j:].
-	dp := make([][]int32, m+1)
-	for i := range dp {
-		dp[i] = make([]int32, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else {
-				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
-			}
-		}
-	}
-	for i, j := 0, 0; i < m && j < n; {
-		switch {
-		case a[i] == b[j]:
-			lcs = append(lcs, a[i])
-			i++
-			j++
-		case dp[i+1][j] >= dp[i][j+1]:
-			i++
-		default:
-			j++
-		}
-	}
-	return append(lcs, same...)
+// computeLCS computes a common subsequence of two string slices, which is the
+// longest unless they differ in more than maxDiffEdits lines.
+func computeLCS(a, b []string) []string {
+	return boundedLCS(a, b, maxDiffEdits)
 }
 
-// maxLCSCells is how large the table of computeLCS gets, at 4 bytes a cell.
-// Beyond it, a diff shows the lines that differ as all removed and all added.
-const maxLCSCells = 16 << 20
+func boundedLCS(a, b []string, maxEdits int) []string {
+	var lcs []string
+	for len(a) > 0 && len(b) > 0 {
+		lines, x, y := myersLCS(a, b, min(len(a)+len(b), maxEdits))
+		lcs = append(lcs, lines...)
+		a, b = a[x:], b[y:]
+	}
+	return lcs
+}
+
+// myersLCS compares the start of a and b, up to a[x] and b[y], with at most
+// limit edits: Myers, "An O(ND) Difference Algorithm and Its Variations".
+func myersLCS(a, b []string, limit int) (lines []string, x, y int) {
+	// furthest[limit+1+k] is how far into a the paths on diagonal k get, and
+	// trace[d][d+k] is that after d edits.
+	furthest := make([]int32, 2*limit+3)
+	var trace [][]int32
+	edits := 0 // to x and y
+	for d := 0; d <= limit; d++ {
+		for k := -d; k <= d; k += 2 {
+			at := limit + 1 + k
+			i := 0
+			if k == -d || k != d && furthest[at-1] < furthest[at+1] {
+				i = int(furthest[at+1])
+			} else {
+				i = int(furthest[at-1]) + 1
+			}
+			for i < len(a) && i-k < len(b) && a[i] == b[i-k] {
+				i++
+			}
+			furthest[at] = int32(i)
+			if i <= len(a) && i-k <= len(b) && 2*i-k > x+y {
+				x, y, edits = i, i-k, d
+			}
+		}
+		if x == len(a) && y == len(b) {
+			break
+		}
+		trace = append(trace, slices.Clone(furthest[limit+1-d:limit+2+d]))
+	}
+	return commonLines(a, x, y, trace[:edits]), x, y
+}
+
+// commonLines walks the trace of myersLCS back from a[x] and b[y].
+func commonLines(a []string, x, y int, trace [][]int32) []string {
+	var lines []string
+	for d := len(trace); d > 0; d-- {
+		before, k := trace[d-1], x-y
+		from := k - 1
+		if k == -d || k != d && before[d-1+k-1] < before[d-1+k+1] {
+			from = k + 1
+		}
+		fromX := int(before[d-1+from])
+		for x > fromX && y > fromX-from {
+			x, y = x-1, y-1
+			lines = append(lines, a[x])
+		}
+		x, y = fromX, fromX-from
+	}
+	for ; x > 0; x-- {
+		lines = append(lines, a[x-1])
+	}
+	slices.Reverse(lines)
+	return lines
+}
 
 // extractHooks extracts hook information from a release
 func extractHooks(conn *k8s.Connection, rel *release.Release) []HelmHook {

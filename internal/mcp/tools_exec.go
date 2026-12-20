@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -458,6 +459,11 @@ func redactEnd(text string, n int) string {
 	return end[len(end)-i:]
 }
 
+var (
+	cutSecretKind = regexp.MustCompile(`\bkind"?\s*:\s*"?Secret(List)?\b`)
+	cutSecretData = regexp.MustCompile(`\b(data|stringData)"?\s*:\s*(\{|\n)`)
+)
+
 func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -473,6 +479,13 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		result[stream+"EncodingLoss"] = true
 		head = strings.ToValidUTF8(head, "�")
 		tail = strings.ToValidUTF8(tail, "�")
+	}
+	if omitted && cutSecretKind.MatchString(head+"\n"+tail) && cutSecretData.MatchString(head+"\n"+tail) {
+		// What tells that a value belongs to a Secret may be what was left out.
+		result[stream] = fmt.Sprintf("[output withheld: it has the data of a Kubernetes Secret and is longer than the %d KiB that Radar can check. Ask for fewer objects, or for their metadata only]", 2*b.half()>>10)
+		result[stream+"Truncated"] = true
+		result[stream+"Bytes"] = b.total
+		return
 	}
 	if omitted {
 		head = redactStart(head, cutContext)

@@ -316,7 +316,7 @@ func scoreIPToken(tok string, addr netip.Addr, c candidate) (int, string, *Match
 		}
 	}
 	for k, v := range c.Labels {
-		if indexIP(v, tok, v6) >= 0 {
+		if indexIP(v, tok, v6) >= 0 && indexIP(aicontext.RedactField(k, v), tok, v6) >= 0 {
 			consider(scoreLabelValSubstr, "label:"+k, nil)
 		}
 	}

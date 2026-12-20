@@ -112,6 +112,7 @@ func (z *reportZip) add(path string, data []byte) error {
 
 func (b *cnpgReportBuilder) record(item CNPGReportItem) {
 	item.Reason = aicontext.RedactKnownSecrets(item.Reason)
+	item.Note = aicontext.RedactKnownSecrets(item.Note)
 	b.index.Contents = append(b.index.Contents, item)
 }
 
@@ -511,7 +512,7 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 		b.record(item)
 		return
 	}
-	limit := int64(cnpgReportLogCap)
+	limit := int64(cnpgReportLogCap) + 1 // one more byte tells that there is more
 	tail := opts.TailLines
 	stream, err := b.typed.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{
 		Container: container, Previous: previous, Timestamps: true, TailLines: &tail, LimitBytes: &limit,
@@ -523,20 +524,21 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 	}
 	defer stream.Close()
 	var out bytes.Buffer
-	scanner := bufio.NewScanner(io.LimitReader(stream, limit))
+	limited := &io.LimitedReader{R: stream, N: limit}
+	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 64<<10), int(limit))
-	lines, read, last := 0, int64(0), 0
+	lines, last := 0, 0
 	redactor := podlogs.Redactor{Always: true}
 	for scanner.Scan() {
 		last = out.Len()
-		read += int64(len(scanner.Bytes())) + 1
 		out.WriteString(cnpgReportLogLine(&redactor, scanner.Text(), opts.QueryText))
 		out.WriteByte('\n')
 		lines++
 	}
-	if read >= limit { // the last line was cut, and may end in half a secret
+	if limited.N == 0 && lines > 0 { // the last line was cut, and may end in half a secret
 		out.Truncate(last)
 		lines--
+		item.Note = strings.TrimPrefix(item.Note+fmt.Sprintf("; only the first %d MiB", cnpgReportLogCap>>20), "; ")
 	}
 	if err := scanner.Err(); err != nil {
 		item.Note = strings.TrimSpace(item.Note + "; read stopped early: " + err.Error())

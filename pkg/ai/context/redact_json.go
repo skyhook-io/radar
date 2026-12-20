@@ -33,10 +33,7 @@ func RedactJSON(raw []byte, keep ...string) []byte {
 	if fieldsIn(raw) != countFields(doc) {
 		// A field is there twice, and doc has only the last. In a text, the
 		// library reads each.
-		if clean, err := redact.Object(string(raw)); err == nil {
-			return []byte(clean.(string))
-		}
-		return []byte(uncheckedDocument)
+		return []byte(redact.Text(string(raw)))
 	}
 	clean, err := redact.Object(doc)
 	if err != nil {
@@ -206,7 +203,7 @@ func RedactToolArgs(raw []byte) []byte {
 			for len(segments) > 1 && strings.Trim(segments[len(segments)-1], "-0123456789") == "" {
 				segments = segments[:len(segments)-1] // an index, in the list that has the name
 			}
-			name := segments[len(segments)-1]
+			name := strings.NewReplacer("~1", "/", "~0", "~").Replace(segments[len(segments)-1])
 			field := map[string]any{name: value}
 			RedactObject(field)
 			op["value"] = field[name]

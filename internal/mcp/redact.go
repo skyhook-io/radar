@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,11 +33,17 @@ func redactResults(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
 		result, err := next(ctx, method, req)
 		if err != nil {
-			if text := aicontext.RedactKnownSecrets(err.Error()); text != err.Error() {
-				var rpc *jsonrpc.Error
-				if errors.As(err, &rpc) {
-					return result, &jsonrpc.Error{Code: rpc.Code, Message: aicontext.RedactKnownSecrets(rpc.Message)}
+			var rpc *jsonrpc.Error
+			if errors.As(err, &rpc) {
+				clean := jsonrpc.Error{Code: rpc.Code, Message: aicontext.RedactKnownSecrets(rpc.Message), Data: rpc.Data}
+				if len(rpc.Data) > 0 {
+					clean.Data = aicontext.RedactJSON(rpc.Data)
 				}
+				if clean.Message != rpc.Message || !bytes.Equal(clean.Data, rpc.Data) {
+					return result, &clean
+				}
+			}
+			if text := aicontext.RedactKnownSecrets(err.Error()); text != err.Error() {
 				err = errors.New(text)
 			}
 			return result, err
@@ -82,7 +89,7 @@ func refuseHiddenValues(param, written string) error {
 		return nil
 	}
 	return fmt.Errorf("%s contains %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. "+
-		"Patch only the fields you change, with patch_resource. If the object itself is meant to have this text, ask the user to apply it", param, mark)
+		"Patch only the fields you change, with patch_resource; in a list, with patch_type=json. If the object itself is meant to have this text, ask the user to apply it", param, mark)
 }
 
 // hiddenMark returns the first mark in text that stands for a value Radar hid,
@@ -99,7 +106,7 @@ func hiddenMark(text string) string {
 
 // withheldMark matches what Radar puts in the place of a value that it does not
 // show an agent: secrets, the values of a k3s HelmChart and long ConfigMap values.
-var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[truncated by radar|\(value hidden\)`)
+var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[\.\.\. output omitted|\[output withheld|\[truncated by radar|\(value hidden\)`)
 
 // setMark matches (set) as a whole value. It stands for a value in the changes
 // of get_changes, and is too ordinary to refuse inside a text.

@@ -3,6 +3,7 @@ package helm
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -239,8 +240,11 @@ func TestManifestDiffHidesChangedValues(t *testing.T) {
 	if !strings.Contains(diff, "image: app:1") || !strings.Contains(diff, "image: app:2") {
 		t.Errorf("the image change is missing:\n%s", diff)
 	}
-	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "differ only in values that Radar hides") {
+	if diff := computeRedactedManifestDiff(old, manifest("hunter2-new", "an-old-pass", "1"), 1, 2); !strings.Contains(diff, "-              value: [REDACTED]\n") || !strings.Contains(diff, "+              value: [REDACTED]\n") || strings.Contains(diff, "hunter2") {
 		t.Errorf("a changed password looks like no change:\n%s", diff)
+	}
+	if diff := computeRedactedManifestDiff("kind: Secret\ndata: {b: YWFh, a: Y2Nj}\n", "kind: Secret\ndata: {b: YmJi, a: Y2Nj}\n", 1, 2); !strings.Contains(diff, "differ only in values that Radar hides") {
+		t.Errorf("a changed Secret looks like no change:\n%s", diff)
 	}
 	if plain := "kind: ConfigMap\ndata:\n    b: \"1\" # why\n    a: x\n"; redactSecretManifests(plain) != plain {
 		t.Error("a manifest without secrets was changed")
@@ -279,5 +283,96 @@ func TestManifestSecretsInCommentsAndSplitCommands(t *testing.T) {
 	got := redactSecretManifests("kind: Pod\napiVersion: v1\nspec:\n  containers:\n  - command: [redis-cli, -a]\n    args: [hunter2]\n    env:\n    - name: DB_PASSWORD\n      value: hunter3\n")
 	if strings.Contains(got, "hunter") || !strings.Contains(got, "value: '[REDACTED]'") {
 		t.Error(got)
+	}
+}
+
+func TestDiffShowsThatAHiddenValueChanged(t *testing.T) {
+	manifest := func(tag, hash string) string {
+		return "kind: Deployment\nmetadata:\n  annotations:\n    checksum/config: " + strings.Repeat(hash, 32) + "\nspec:\n  tag: " + tag + "\n  a: 1\n"
+	}
+	diff := computeRedactedManifestDiff(manifest("v1", "a1"), manifest("v2", "b2"), 1, 2)
+	for _, want := range []string{"-    checksum/config: [REDACTED]\n", "+    checksum/config: [REDACTED]\n", "-  tag: v1\n", "+  tag: v2\n"} {
+		if !strings.Contains(diff, want) {
+			t.Errorf("no %q in\n%q", want, diff)
+		}
+	}
+	if strings.Contains(diff, "\x00") || strings.Contains(diff, "a1a1") {
+		t.Errorf("%q", diff)
+	}
+	if diff := computeRedactedManifestDiff(manifest("v1", "a1"), manifest("v2", "a1"), 1, 2); strings.Contains(diff, "-    checksum") {
+		t.Errorf("a value that did not change is in the diff: %q", diff)
+	}
+}
+
+func TestDiffOfALongManifestWithDistantChanges(t *testing.T) {
+	lines := func(value string) []string {
+		out := make([]string, 6000)
+		for i := range out {
+			out[i] = fmt.Sprint("line ", i)
+		}
+		out[3], out[5990] = value, value
+		return out
+	}
+	if diff := computeUnifiedDiff(lines("old"), lines("new")); strings.Count(diff, "\n-") != 2 || strings.Count(diff, "\n+") != 2 {
+		t.Errorf("%d lines", strings.Count(diff, "\n"))
+	}
+}
+
+func TestDiffOfLongManifestsWithManyChanges(t *testing.T) {
+	lines := func(value string) []string {
+		out := make([]string, 45000)
+		for i := range out {
+			out[i] = fmt.Sprint("line ", i)
+			if i%5 == 0 {
+				out[i] += value
+			}
+		}
+		return out
+	}
+	if got := len(computeLCS(lines("old"), lines("new"))); got != 36000 {
+		t.Errorf("%d lines in common", got)
+	}
+}
+
+// Every common subsequence has the length that the plain algorithm finds.
+func TestLCSIsLongest(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 3000 {
+		text := func() []string {
+			out := make([]string, rnd.IntN(14))
+			for i := range out {
+				out[i] = string(rune('a' + rnd.IntN(4)))
+			}
+			return out
+		}
+		a, b := text(), text()
+		table := make([][]int, len(a)+1)
+		for i := range table {
+			table[i] = make([]int, len(b)+1)
+		}
+		for i := range a {
+			for j := range b {
+				table[i+1][j+1] = max(table[i][j+1], table[i+1][j])
+				if a[i] == b[j] {
+					table[i+1][j+1] = table[i][j] + 1
+				}
+			}
+		}
+		got := computeLCS(a, b)
+		inOrder := func(text []string) bool {
+			n := 0
+			for _, line := range text {
+				if n < len(got) && got[n] == line {
+					n++
+				}
+			}
+			return n == len(got)
+		}
+		if len(got) != table[len(a)][len(b)] || !inOrder(a) || !inOrder(b) {
+			t.Fatalf("%v %v: %v", a, b, got)
+		}
+		if got = boundedLCS(a, b, 1+rnd.IntN(5)); !inOrder(a) || !inOrder(b) {
+			t.Fatalf("bounded: %v %v: %v", a, b, got)
+		}
 	}
 }

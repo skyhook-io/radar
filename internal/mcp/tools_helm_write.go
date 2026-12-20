@@ -90,7 +90,7 @@ func (in manageHelmInput) validate() error {
 			return fmt.Errorf("invalid values: %w", err)
 		}
 		if mark := hiddenMark(string(encoded)); mark != "" {
-			return fmt.Errorf("values contain redaction placeholders (%s); do not apply redacted output from get_helm_release. Send only the values you change, with replace_values=false, or ask the user to supply the secret", mark)
+			return fmt.Errorf("values contain %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. Send only the values you change (an upgrade with replace_values=false keeps the others), or ask the user to supply the secret", mark)
 		}
 	}
 	return nil

@@ -12,6 +12,8 @@ import (
 const HiddenValue = "[REDACTED]"
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
+var commitHashPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
 var sha256DigestPattern = regexp.MustCompile(`(?i)^sha256:[a-f0-9]{64}$`)
 var sha256DigestPrefixPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])sha256:$`)
 var containerIDSchemePrefixPattern = regexp.MustCompile(`(?i)\b(?:docker|containerd|cri-o):$`)
@@ -140,6 +142,9 @@ func redactBase64Secrets(text string, keep [][]int) string {
 		if strings.Contains(value, "/") && !(strings.ContainsAny(value, "0123456789") && strings.ToLower(value) != value && strings.ToUpper(value) != value) {
 			preserve = true // a path, such as /api/v1/namespaces/production/deployments
 		}
+		if _, commit, ok := strings.Cut(value, "="); ok && commitHashPattern.MatchString(commit) {
+			preserve = true // gitCommit=…
+		}
 		for _, k := range keep {
 			if match[0] >= k[0] && match[1] <= k[1] {
 				preserve = true
@@ -157,11 +162,9 @@ func redactBase64Secrets(text string, keep [][]int) string {
 }
 
 // RedactInlineSecrets walks an unstructured subtree (a CRD's spec/status) in
-// place, redacting inline secret-shaped values. Key-aware: string values under
-// a sensitive key name are fully redacted; every other string value gets only
-// the high-confidence patterns (NOT the broad base64 rule), so legitimate
-// config — hashes, IDs, match expressions — survives. Closes the CRD-spec gap:
-// no value-level redaction reached unstructured specs before.
+// place, redacting inline secrets: every string under one of sensitiveValueKeys,
+// and what RedactObject finds. Not the broad base64 rule, so that hashes, IDs
+// and match expressions survive.
 func RedactInlineSecrets(node any) {
 	redactNode(node, false)
 	RedactObject(node)
@@ -170,8 +173,7 @@ func RedactInlineSecrets(node any) {
 // RedactHelmValues walks Helm values in place, redacting scalars whose own key
 // holds credentials and strings inheriting credential sensitivity. Secret
 // references reset inherited sensitivity; high-confidence patterns still apply.
-// Helm keys are free-form (dbPassword, auth.postgresPassword), while CRD specs
-// need exact-key matching to preserve diagnostic references.
+// Helm keys are free-form (dbPassword, auth.postgresPassword).
 func RedactHelmValues(node any) {
 	redactHelmNode(node, false, false)
 	RedactObject(node)

@@ -988,7 +988,7 @@ no card; Radar never shows zeros for a report it could not read. The status of
 all four kinds reads `Suspended` when the object carries
 `fluxcd.controlplane.io/reconcile: disabled` (they have no `spec.suspend`).
 In a ResourceSetInputProvider URL, user info, every query value and the fragment
-are redacted in its column and drawer; the YAML view and MCP show the object as stored.
+are redacted in its column and drawer; the YAML view shows the object as stored, and MCP hides the secrets it recognizes.
 
 ### ArgoCD
 
@@ -1322,7 +1322,7 @@ The driver never writes a status for a failed or pending mount, so a missing sta
 - Provider and synced Secrets (names, types and keys)
 - Pods in the namespace whose volumes name the class, with each Pod's mount state
 
-Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST/MCP reads return the full object to callers who can read it.
+Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST reads return the full object to callers who can read it. MCP reads hide the secrets they recognize.
 
 ### Supported CRDs
 

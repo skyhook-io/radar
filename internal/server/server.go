@@ -5603,7 +5603,11 @@ func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...stri
 	if isList {
 		out.WriteByte(']')
 	}
-	s.writeJSON(w, json.RawMessage(out.Bytes()))
+	out.WriteByte('\n')
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(out.Bytes()); err != nil {
+		log.Printf("Failed to write JSON response: %v", err)
+	}
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {

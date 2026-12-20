@@ -104,7 +104,9 @@ func hideFromFilter(obj map[string]any) {
 	aicontext.RedactObject(obj)
 	annotations := asMap(asMap(obj["metadata"])["annotations"])
 	for name := range appliedConfig {
-		delete(annotations, name)
+		if _, ok := annotations[name]; ok {
+			annotations[name] = aicontext.HiddenValue
+		}
 	}
 }
 

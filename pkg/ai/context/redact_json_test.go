@@ -134,3 +134,31 @@ func TestRedactObjectInAList(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestCommitHashAfterItsName(t *testing.T) {
+	const line = "synced gitCommit=0123456789abcdef0123456789abcdef01234567 targetRevision=0123456789abcdef0123456789abcdef01234567"
+	if got := RedactSecrets(line); got != line {
+		t.Error(got)
+	}
+}
+
+func TestSecretWithALongValueInATimestampedLog(t *testing.T) {
+	log := "apiVersion: v1\ndata:\n  db-pass: aHVudGVyMnh5eg==\n  config: |\n    line1\n    line2\nkind: Secret\nERROR apply failed"
+	log = "2026-01-01T00:00:00.123456789Z " + strings.ReplaceAll(log, "\n", "\n2026-01-01T00:00:00.123456789Z ")
+	got := redactLog(log)
+	for _, secret := range []string{"aHVud", "line1", "line2"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("%s in\n%s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "ERROR apply failed") {
+		t.Error(got)
+	}
+}
+
+func TestPatchOfAnAnnotationWithAPrefix(t *testing.T) {
+	args := []byte(`{"kind":"ConfigMap","patch":"[{\"op\":\"add\",\"path\":\"/metadata/annotations/example.com~1token\",\"value\":\"hunter2\"}]"}`)
+	if got := string(RedactToolArgs(args)); strings.Contains(got, "hunter2") {
+		t.Error(got)
+	}
+}

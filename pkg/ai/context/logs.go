@@ -156,9 +156,13 @@ func redactLog(raw string) string {
 	clean := strings.Split(redact.Text(strings.Join(texts, "\n")), "\n")
 	if len(clean) != len(texts) { // a secret with several lines became one
 		var lines redact.Lines
-		clean = texts
 		for i, text := range texts {
-			clean[i] = lines.Next(text)
+			texts[i] = lines.Next(text)
+		}
+		// Line by line, a Secret whose kind comes after its data is missed.
+		clean = strings.Split(redact.Text(strings.Join(texts, "\n")), "\n")
+		if len(clean) != len(texts) { // which line had which timestamp is lost
+			timestamps = make([]string, len(clean))
 		}
 	}
 	var out strings.Builder

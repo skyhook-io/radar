@@ -224,7 +224,7 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 		// shrink the payload (many small keys) — leave them intact, but the
 		// size still deserves a warning.
 		return resourceData, fmt.Sprintf(
-			"large ConfigMap (%d bytes total across %d keys): values left intact — none large enough that truncation would reduce the payload",
+			"large ConfigMap (%d bytes total across %d keys): no value truncated — none large enough that truncation would reduce the payload",
 			total, valueCount,
 		)
 	}

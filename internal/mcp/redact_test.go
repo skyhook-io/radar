@@ -257,3 +257,30 @@ func TestOmittedOutputKeepsWhatIsNextToAKey(t *testing.T) {
 		}
 	}
 }
+
+func TestLongOutputWithASecretIsWithheld(t *testing.T) {
+	value := "  k: " + strings.Repeat("aHVudGVyMnh5eg", 3) + "\n"
+	run := func(output string) string {
+		b := &cappedBuffer{limit: execOutputCap}
+		_, _ = b.Write([]byte(output))
+		result := map[string]any{}
+		addTruncation(result, "stdout", b)
+		return result["stdout"].(string)
+	}
+	long := strings.Repeat(value, 4000)
+	for _, output := range []string{
+		"apiVersion: v1\ndata:\n" + long + "kind: Secret\n",
+		"apiVersion: v1\nkind: Secret\ndata:\n" + long,
+		`{"apiVersion":"v1","kind":"Secret","data":{"a":"` + strings.ReplaceAll(long, "\n", "") + `"}}`,
+	} {
+		if got := run(output); strings.Contains(got, "aHVud") || hiddenMark(got) == "" {
+			t.Errorf("%.200q", got)
+		}
+	}
+	if got := run(`{"nodes":[{"kind":"Secret","name":"db"}]}` + strings.Repeat("plain text\n", 10000)); !strings.Contains(got, "plain text") {
+		t.Errorf("%.200q", got)
+	}
+	if hiddenMark("a\n[... output omitted ...]\nb") == "" {
+		t.Error("cut output can be written back")
+	}
+}

@@ -2089,7 +2089,7 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 	ring = make([]model.LogLine, 0, tail)
 	skipping := false
 	next := 0
-	redactors := map[string]*podlogs.Redactor{} // of a container of the actor
+	redactors := map[[2]string]*podlogs.Redactor{} // of a kind of record and container
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -2103,10 +2103,11 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 			// several lines. The filter reads only whose line it is.
 			got, selected, isEvidence := model.FilterLineWithEvidence(line, filter, stamp)
 			if selected || isEvidence {
-				redactor := redactors[got.Container]
+				source := [2]string{got.Kind, got.Container}
+				redactor := redactors[source]
 				if redactor == nil {
 					redactor = &podlogs.Redactor{}
-					redactors[got.Container] = redactor
+					redactors[source] = redactor
 				}
 				if clean := redactor.Line(line); clean != line {
 					shown, stillSelected, stillEvidence := model.FilterLineWithEvidence(clean, filter, stamp)
