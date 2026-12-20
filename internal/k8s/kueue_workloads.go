@@ -17,9 +17,11 @@ func isKueueWorkloadKind(group, kind string) bool {
 
 // KueueWorkloadGVR resolves a read of kind (with an optional API group) the
 // way the dynamic list and get paths do, and reports whether it reads Kueue
-// Workloads (workloads.kueue.x-k8s.io). Generic resource reads authorize
-// Workloads per kind in each namespace so they agree with the Kueue queue and
-// admission views. A Workload CRD in another API group is not matched.
+// Workloads (workloads.kueue.x-k8s.io). Generic reads authorize Workloads
+// through Radar's exact-access policy (per-namespace list/get, or cluster-wide
+// list on unscoped all-namespace generic reads, matching Secrets and Trivy
+// reports) rather than namespace visibility alone. A Workload CRD in another
+// API group is not matched.
 func KueueWorkloadGVR(disc *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, bool) {
 	kueue := strings.EqualFold(group, kueueGroup)
 	if group != "" && !kueue {
@@ -27,7 +29,7 @@ func KueueWorkloadGVR(disc *ResourceDiscovery, kind, group string) (schema.Group
 	}
 	gvr, err := resolveDynamicGVR(disc, kind, group)
 	if err != nil {
-		if kueue && (strings.EqualFold(kind, "Workload") || strings.EqualFold(kind, "workloads")) {
+		if isKueueWorkloadKind(group, kind) {
 			// Not discovered yet: authorize the read rather than skip the check.
 			return schema.GroupVersionResource{Group: kueueGroup, Resource: "workloads"}, true
 		}

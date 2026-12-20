@@ -2243,46 +2243,33 @@ func (s *Server) deniedClusterScopedTopoKinds(r *http.Request) map[topology.Node
 	return deny
 }
 
+func (s *Server) authorizedNamespacedTopoTuples(r *http.Request, tuples []topology.SARTuple, group, resource string) map[topology.SARTuple]bool {
+	allowed := map[topology.SARTuple]bool{}
+	if len(tuples) == 0 {
+		return allowed
+	}
+	if s.canRead(r, group, resource, "", "list") {
+		for _, tuple := range tuples {
+			allowed[tuple] = true
+		}
+		return allowed
+	}
+	namespaces := make([]string, 0, len(tuples))
+	for _, tuple := range tuples {
+		namespaces = append(namespaces, tuple.Namespace)
+	}
+	for _, ns := range s.filterNamespacesByCanRead(r, group, resource, "list", namespaces) {
+		allowed[topology.SARTuple{Group: group, Resource: resource, Namespace: ns}] = true
+	}
+	return allowed
+}
+
 func (s *Server) applyClusterScopedTopologyRBAC(r *http.Request, topo *topology.Topology) {
 	if topo == nil {
 		return
 	}
-	allowedSecrets := map[topology.SARTuple]bool{}
-	tuples := topo.SecretRBACTuples()
-	if len(tuples) > 0 {
-		if s.canRead(r, "", "secrets", "", "list") {
-			for _, tuple := range tuples {
-				allowedSecrets[tuple] = true
-			}
-		} else {
-			namespaces := make([]string, 0, len(tuples))
-			for _, tuple := range tuples {
-				namespaces = append(namespaces, tuple.Namespace)
-			}
-			for _, ns := range s.filterNamespacesByCanRead(r, "", "secrets", "list", namespaces) {
-				allowedSecrets[topology.SARTuple{Resource: "secrets", Namespace: ns}] = true
-			}
-		}
-	}
-	topo.StripSecretsExcept(allowedSecrets)
-	allowedKueueWorkloads := map[topology.SARTuple]bool{}
-	kueueTuples := topo.KueueWorkloadRBACTuples()
-	if len(kueueTuples) > 0 {
-		if s.canRead(r, kueueGroup, "workloads", "", "list") {
-			for _, tuple := range kueueTuples {
-				allowedKueueWorkloads[tuple] = true
-			}
-		} else {
-			namespaces := make([]string, 0, len(kueueTuples))
-			for _, tuple := range kueueTuples {
-				namespaces = append(namespaces, tuple.Namespace)
-			}
-			for _, ns := range s.filterNamespacesByCanRead(r, kueueGroup, "workloads", "list", namespaces) {
-				allowedKueueWorkloads[topology.SARTuple{Group: kueueGroup, Resource: "workloads", Namespace: ns}] = true
-			}
-		}
-	}
-	topo.StripKueueWorkloadsExcept(allowedKueueWorkloads)
+	topo.StripSecretsExcept(s.authorizedNamespacedTopoTuples(r, topo.SecretRBACTuples(), "", "secrets"))
+	topo.StripKueueWorkloadsExcept(s.authorizedNamespacedTopoTuples(r, topo.KueueWorkloadRBACTuples(), kueueGroup, "workloads"))
 	if deny := s.deniedClusterScopedTopoKinds(r); len(deny) > 0 {
 		topo.StripNodeKinds(deny)
 	}

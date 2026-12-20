@@ -49,8 +49,9 @@ func ViewEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool
 
 // ExactEvidenceRead reports a namespaced read that namespace access does not
 // authorize, so the evidence gates check the caller's own permission for it,
-// as the views read those kinds: Secrets, and Velero storage locations, whose
-// name and access mode a schedule's finding would otherwise reveal.
+// as the views read those kinds: Secrets, Velero storage locations (whose name
+// and access mode a schedule's finding would otherwise reveal), and Kueue
+// Workloads (which require exact per-namespace RBAC across all generic reads).
 // A read marked Exact asks for the same check whatever its kind.
 func ExactEvidenceRead(read EvidenceRead) bool {
 	switch {

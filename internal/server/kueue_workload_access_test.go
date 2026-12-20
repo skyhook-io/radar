@@ -104,15 +104,36 @@ func TestProxyAuth_KueueWorkloadsFollowExactRBAC(t *testing.T) {
 				t.Errorf("example.com/workloads: status %d body=%s, want 200 with foreign-wl", foreignResp.StatusCode, foreignBody)
 			}
 
-			if !tt.granted {
-				resp := env.authGet(t, "/api/search?q=train-denied&include=raw", "viewer", "")
-				if body := readBody(t, resp); strings.Contains(body, "train-denied") {
-					t.Errorf("search returned denied Kueue Workload: %s", body)
-				}
-				resp = env.authGet(t, "/api/dashboard/crds", "viewer", "")
-				if body := readBody(t, resp); strings.Contains(body, `"group":"kueue.x-k8s.io"`) {
-					t.Errorf("dashboard CRD counts included denied Kueue Workload: %s", body)
-				}
+			searchResp := env.authGet(t, "/api/search?q=train-denied&include=raw", "viewer", "")
+			searchBody := readBody(t, searchResp)
+			if searchResp.StatusCode != http.StatusOK {
+				t.Errorf("search status %d body=%s, want 200", searchResp.StatusCode, searchBody)
+			}
+			var searchJSON map[string]any
+			if err := json.Unmarshal([]byte(searchBody), &searchJSON); err != nil {
+				t.Errorf("search invalid JSON: %v (%s)", err, searchBody)
+			}
+			if tt.granted && !strings.Contains(searchBody, "train-denied") {
+				t.Errorf("search with workloads RBAC missed train-denied: %s", searchBody)
+			}
+			if !tt.granted && strings.Contains(searchBody, "train-denied") {
+				t.Errorf("search returned denied Kueue Workload: %s", searchBody)
+			}
+
+			crdsResp := env.authGet(t, "/api/dashboard/crds", "viewer", "")
+			crdsBody := readBody(t, crdsResp)
+			if crdsResp.StatusCode != http.StatusOK {
+				t.Errorf("dashboard crds status %d body=%s, want 200", crdsResp.StatusCode, crdsBody)
+			}
+			var crdsJSON map[string]any
+			if err := json.Unmarshal([]byte(crdsBody), &crdsJSON); err != nil {
+				t.Errorf("dashboard crds invalid JSON: %v (%s)", err, crdsBody)
+			}
+			if tt.granted && !strings.Contains(crdsBody, `"group":"kueue.x-k8s.io"`) {
+				t.Errorf("dashboard CRD counts with workloads RBAC missed kueue.x-k8s.io: %s", crdsBody)
+			}
+			if !tt.granted && strings.Contains(crdsBody, `"group":"kueue.x-k8s.io"`) {
+				t.Errorf("dashboard CRD counts included denied Kueue Workload: %s", crdsBody)
 			}
 
 			resp := env.authGet(t, "/api/resource-counts", "viewer", "")
@@ -152,6 +173,26 @@ func TestProxyAuth_KueueWorkloadsFollowExactRBAC(t *testing.T) {
 		}
 		if counts.Counts[key] != 1 {
 			t.Fatalf("partial count = %d, want 1 (ml-allowed only)", counts.Counts[key])
+		}
+	})
+
+	t.Run("cluster-wide namespace visibility requires cluster-wide workloads list when unscoped", func(t *testing.T) {
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: nil}
+		perms.SetCanI("list", kueueGroup, "workloads", "", false)
+		perms.SetCanI("list", kueueGroup, "workloads", "ml-allowed", true)
+		env.srv.seedUserPerms("cluster-pods-viewer", nil, perms)
+
+		unscoped := env.authGet(t, "/api/resources/workloads?group=kueue.x-k8s.io", "cluster-pods-viewer", "")
+		unscopedBody := readBody(t, unscoped)
+		if unscoped.StatusCode != http.StatusForbidden || strings.Contains(unscopedBody, "train-allowed") {
+			t.Fatalf("unscoped list without cluster-wide workloads RBAC: status %d body=%s, want 403", unscoped.StatusCode, unscopedBody)
+		}
+
+		scoped := env.authGet(t, "/api/resources/workloads?group=kueue.x-k8s.io&namespaces=ml-allowed", "cluster-pods-viewer", "")
+		scopedBody := readBody(t, scoped)
+		if scoped.StatusCode != http.StatusOK || !strings.Contains(scopedBody, "train-allowed") || strings.Contains(scopedBody, "train-denied") {
+			t.Fatalf("scoped list with per-namespace workloads RBAC: status %d body=%s, want 200 with train-allowed only", scoped.StatusCode, scopedBody)
 		}
 	})
 }

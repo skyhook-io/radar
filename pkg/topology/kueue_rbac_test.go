@@ -1,6 +1,11 @@
 package topology
 
-import "testing"
+import (
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
 
 func TestKueueWorkloadRBACTuplesAndStrip(t *testing.T) {
 	topo := &Topology{
@@ -47,5 +52,45 @@ func TestKueueWorkloadRBACTuplesAndStrip(t *testing.T) {
 	}
 	if len(topo.Edges) != 2 {
 		t.Fatalf("edges = %+v, want 2 remaining edges", topo.Edges)
+	}
+}
+
+// Prove that real Builder-enrolled Kueue Workload nodes (via generic owner
+// pass) match KueueWorkloadRBACTuples and StripKueueWorkloadsExcept end-to-end.
+func TestKueueWorkloadRBACMatchesRealBuilderNodes(t *testing.T) {
+	workloadGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: "v1beta2", Resource: "workloads"}
+	root := testJobSetRoot("ml", "train", "jobset-uid", nil, nil)
+	workload := genericIdentityObject(workloadGVR, "Workload", "ml", "jobset-train-abc12", jobSetOwnerRef("train", "jobset-uid"))
+	dynamic := &genericIdentityDynamic{
+		watched:   []schema.GroupVersionResource{jobSetTestGVR, workloadGVR},
+		kinds:     map[schema.GroupVersionResource]string{jobSetTestGVR: "JobSet", workloadGVR: "Workload"},
+		resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{jobSetTestGVR: {root}, workloadGVR: {workload}},
+		listCalls: map[schema.GroupVersionResource]int{},
+	}
+
+	topo := buildJobSetTopology(t, &mockProvider{}, dynamic, DefaultBuildOptions())
+	tuples := topo.KueueWorkloadRBACTuples()
+	want := SARTuple{Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "ml"}
+	if len(tuples) != 1 || tuples[0] != want {
+		t.Fatalf("KueueWorkloadRBACTuples() on real builder output = %+v, want [%+v]", tuples, want)
+	}
+
+	// Authorized caller keeps the JobSet -> Workload edge.
+	authorized := buildJobSetTopology(t, &mockProvider{}, dynamic, DefaultBuildOptions())
+	authorized.StripKueueWorkloadsExcept(map[SARTuple]bool{want: true})
+	if nodeByID(authorized.Nodes, "workload/ml/jobset-train-abc12/kueue.x-k8s.io") == nil {
+		t.Fatal("authorized real-builder Kueue Workload was stripped")
+	}
+
+	// Unauthorized caller loses the Workload node and its manages edge while keeping the JobSet.
+	topo.StripKueueWorkloadsExcept(map[SARTuple]bool{})
+	if nodeByID(topo.Nodes, "workload/ml/jobset-train-abc12/kueue.x-k8s.io") != nil {
+		t.Fatal("unauthorized real-builder Kueue Workload survived strip")
+	}
+	if nodeByID(topo.Nodes, "jobset/ml/train/jobset.x-k8s.io") == nil {
+		t.Fatal("parent JobSet was stripped when stripping its Workload")
+	}
+	if got := managesTargets(topo, "jobset/ml/train/jobset.x-k8s.io"); len(got) != 0 {
+		t.Fatalf("manages edges to stripped Workload remained: %v", got)
 	}
 }
