@@ -7,24 +7,27 @@ const ROLLING_REASONS = new Set(['Progressing', 'Updating', 'Reconciling', 'Scal
 const ROLLING_STATES = new Set(['pending', 'updating', 'progressing', 'initializing'])
 
 // stripUrlCredentials removes userinfo (user:pass@), query strings (?sig=...),
-// and fragments (#...) from model/adapter URLs so inline credentials or signed
-// query tokens are never rendered in UI drawers.
+// and fragments (#...) from model/adapter URLs using linear-time string slicing
+// (no regexes) so inline credentials or signed query tokens never render in UI drawers.
 export function stripUrlCredentials(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  try {
-    const parsed = new URL(trimmed)
-    parsed.username = ''
-    parsed.password = ''
-    parsed.search = ''
-    parsed.hash = ''
-    return parsed.toString()
-  } catch {
-    // Fallback for non-standard scheme syntax: strip userinfo and query/fragment.
-    return trimmed
-      .replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@]*@/, '$1')
-      .replace(/[?#].*$/, '')
+  let s = raw.trim()
+  if (!s) return ''
+  const qIdx = s.indexOf('?')
+  if (qIdx !== -1) s = s.slice(0, qIdx)
+  const hIdx = s.indexOf('#')
+  if (hIdx !== -1) s = s.slice(0, hIdx)
+  const schemeEnd = s.indexOf('://')
+  if (schemeEnd !== -1) {
+    const authStart = schemeEnd + 3
+    const pathStart = s.indexOf('/', authStart)
+    const authority = pathStart === -1 ? s.slice(authStart) : s.slice(authStart, pathStart)
+    const atIdx = authority.lastIndexOf('@')
+    if (atIdx !== -1) {
+      const rest = pathStart === -1 ? '' : s.slice(pathStart)
+      s = s.slice(0, authStart) + authority.slice(atIdx + 1) + rest
+    }
   }
+  return s
 }
 
 export function isDynamoGraphDeployment(data: any): boolean {
