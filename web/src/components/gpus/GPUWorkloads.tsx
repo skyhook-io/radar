@@ -320,7 +320,7 @@ function GPUWorkloadsList({
             <Badge kind={row.ref.kind} size="sm" className="shrink-0">
               {row.ref.kind}
             </Badge>
-            <TruncatedText text={row.ref.name} className="font-medium text-theme-text-primary" />
+            <TruncatedText text={row.ref.name} className="min-w-0 font-medium text-theme-text-primary" />
             {row.vcluster?.mixed ? (
               <span className="shrink-0 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
                 {row.vcluster.includesNonVCluster ? 'Mixed (vCluster + host)' : 'Mixed vClusters'}
