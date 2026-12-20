@@ -302,7 +302,7 @@ function GPUWorkloadsList({
             >
               <span>{frac.label}</span>
               <span className="ml-1.5 font-sans text-theme-text-tertiary">
-                · {frac.provider === 'kai' ? 'KAI requested' : 'HAMi'}
+                · {frac.provider === 'kai' ? 'KAI request' : 'HAMi request'}
                 {frac.pods > 1 ? ` (${frac.pods} pods)` : ''}
               </span>
             </div>

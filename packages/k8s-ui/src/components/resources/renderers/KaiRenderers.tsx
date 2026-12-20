@@ -194,14 +194,18 @@ export function KaiPodGroupRenderer({ data, onNavigate }: KaiPodGroupRendererPro
   const queueName = getKaiPodGroupQueue(data)
   const minMember = getKaiPodGroupMinMember(data)
   const phase = status.phase
-  const running = status.running ?? 0
-  const pending = status.pending ?? 0
-  const succeeded = status.succeeded ?? 0
-  const failed = status.failed ?? 0
+  const hasPodCounts =
+    status.running !== undefined ||
+    status.pending !== undefined ||
+    status.succeeded !== undefined ||
+    status.failed !== undefined
+  const allocatedGPU = status.resourcesStatus?.allocated?.['nvidia.com/gpu']
+  const requestedGPU = status.resourcesStatus?.requested?.['nvidia.com/gpu']
 
   const activeUnschedulable =
     conditions.find((c: any) => c?.type === 'Unschedulable' && c?.status === 'True') ||
-    schedulingConditions.find((c: any) => c?.type === 'UnschedulableOnNodePool' && c?.status === 'True')
+    conditions.find((c: any) => c?.type === 'Scheduled' && c?.status === 'False') ||
+    schedulingConditions.find((c: any) => (c?.type === 'UnschedulableOnNodePool' || c?.type === 'Unschedulable') && c?.status === 'True')
 
   return (
     <>
@@ -246,10 +250,23 @@ export function KaiPodGroupRenderer({ data, onNavigate }: KaiPodGroupRendererPro
             <Property label="Priority Class" value={spec.priorityClassName} />
           )}
           {phase && <Property label="Phase" value={phase} />}
-          <Property
-            label="Pods"
-            value={`${running} running · ${pending} pending${succeeded > 0 ? ` · ${succeeded} succeeded` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`}
-          />
+          {(allocatedGPU !== undefined || requestedGPU !== undefined) && (
+            <Property
+              label="GPU Resources"
+              value={[
+                allocatedGPU !== undefined ? `${allocatedGPU} allocated` : null,
+                requestedGPU !== undefined ? `${requestedGPU} requested` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          )}
+          {hasPodCounts && (
+            <Property
+              label="Pods"
+              value={`${status.running ?? 0} running · ${status.pending ?? 0} pending${(status.succeeded ?? 0) > 0 ? ` · ${status.succeeded} succeeded` : ''}${(status.failed ?? 0) > 0 ? ` · ${status.failed} failed` : ''}`}
+            />
+          )}
         </PropertyList>
       </Section>
 

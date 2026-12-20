@@ -47,6 +47,9 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if accelerators.IsKAIReservationPod(pod) {
+			continue
+		}
 		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 && !accelerators.HasFractionalGPURequest(pod) {
 			continue
 		}
@@ -184,23 +187,26 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		label    string
 	}
 	type agg struct {
-		ref         GPUWorkloadRef
-		pods        int
-		running     int
-		pending     int
-		unknown     int
-		reqs        map[reqKey]*GPUWorkloadRequestEntry
-		fracs       map[fracKey]int
-		kaiQueues   map[string]struct{}
-		draClaims   map[string]draClaimInfo
-		nodes       map[string]struct{}
-		issueSeen   map[string]struct{}
-		issues      []gpus.AttentionItem
+		ref       GPUWorkloadRef
+		pods      int
+		running   int
+		pending   int
+		unknown   int
+		reqs      map[reqKey]*GPUWorkloadRequestEntry
+		fracs     map[fracKey]int
+		kaiQueues map[string]struct{}
+		draClaims map[string]draClaimInfo
+		nodes     map[string]struct{}
+		issueSeen map[string]struct{}
+		issues    []gpus.AttentionItem
 	}
 	byRoot := map[string]*agg{}
 
 	for _, pod := range snap.pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if accelerators.IsKAIReservationPod(pod) {
 			continue
 		}
 		if len(selectedNamespaces) > 0 && !slices.Contains(selectedNamespaces, pod.Namespace) {
@@ -291,7 +297,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		if len(fracReqs) > 0 {
 			podFracSeen := map[fracKey]bool{}
 			for _, fr := range fracReqs {
-				fk := fracKey{provider: fr.Provider, label: fr.Label}
+				label := fr.Label
+				if fr.Container != "" && len(fracReqs) > 1 {
+					label = fr.Container + ": " + label
+				}
+				fk := fracKey{provider: fr.Provider, label: label}
 				if !podFracSeen[fk] {
 					podFracSeen[fk] = true
 					a.fracs[fk]++

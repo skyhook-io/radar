@@ -51,7 +51,7 @@ describe('KaiQueueRenderer', () => {
 })
 
 describe('KaiPodGroupRenderer', () => {
-  it('renders queue link, minMember, phase, pod counts, and scheduling conditions', () => {
+  it('renders v2alpha2 queue link, resourcesStatus, and schedulingConditions alert without fabricating pod counts', () => {
     const data = {
       apiVersion: 'scheduling.run.ai/v2alpha2',
       kind: 'PodGroup',
@@ -62,14 +62,15 @@ describe('KaiPodGroupRenderer', () => {
         priorityClassName: 'train',
       },
       status: {
-        phase: 'Inqueue',
-        running: 1,
-        pending: 3,
-        conditions: [
+        resourcesStatus: {
+          allocated: { 'nvidia.com/gpu': '0' },
+          requested: { 'nvidia.com/gpu': '4' },
+        },
+        schedulingConditions: [
           {
-            type: 'Scheduled',
-            status: 'False',
-            reason: 'Unschedulable',
+            type: 'UnschedulableOnNodePool',
+            status: 'True',
+            reason: 'NonPreemptibleOverQuota',
             message: 'insufficient nvidia.com/gpu in queue team-a',
           },
         ],
@@ -79,8 +80,9 @@ describe('KaiPodGroupRenderer', () => {
     const html = renderToString(<KaiPodGroupRenderer data={data} />).replace(/<!-- -->/g, '')
     expect(html).toContain('team-a')
     expect(html).toContain('Min Members')
-    expect(html).toContain('1 running · 3 pending')
-    expect(html).toContain('Unschedulable')
+    expect(html).toContain('0 allocated · 4 requested')
+    expect(html).toContain('NonPreemptibleOverQuota')
     expect(html).toContain('insufficient nvidia.com/gpu in queue team-a')
+    expect(html).not.toContain('0 running · 0 pending')
   })
 })

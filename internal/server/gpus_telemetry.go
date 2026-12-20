@@ -194,6 +194,9 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if accelerators.IsKAIReservationPod(pod) {
+			continue
+		}
 		if len(selected) > 0 && !slices.Contains(selected, pod.Namespace) {
 			continue
 		}

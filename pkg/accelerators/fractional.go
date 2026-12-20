@@ -24,6 +24,7 @@ const (
 const (
 	// KAI Scheduler pod metadata keys (KAI-Scheduler v0.17.0 / docs/gpu-sharing).
 	LabelKAIQueue              = "kai.scheduler/queue"
+	LabelRunAIGPUGroup         = "runai-gpu-group"
 	AnnotationKAIGPUFraction   = "gpu-fraction"
 	AnnotationKAIGPUMemory     = "gpu-memory"
 	AnnotationKAIGPUNumDevices = "gpu-fraction-num-devices"
@@ -50,6 +51,7 @@ type FractionalGPURequest struct {
 	Devices        int                   `json:"devices,omitempty"`
 	MemoryMiB      *int64                `json:"memoryMiB,omitempty"`
 	MemoryLimitMiB *int64                `json:"memoryLimitMiB,omitempty"`
+	MemoryRaw      *int64                `json:"memoryRaw,omitempty"`
 	MemoryPercent  *int64                `json:"memoryPercent,omitempty"`
 	CoresPercent   *int64                `json:"coresPercent,omitempty"`
 	Container      string                `json:"container,omitempty"`
@@ -66,39 +68,49 @@ func PodKAIQueue(pod *corev1.Pod) string {
 
 // IsKAIReservationPod reports whether pod is a KAI Scheduler GPU-sharing
 // reservation placeholder Pod holding a physical GPU for fractional workloads.
+// Matches upstream KAI-Scheduler v0.17.0 binder markers:
+// app=kai-resource-reservation, gpu-reservation-<node>-<rand> name prefix, and
+// the runai-gpu-group label (plus legacy kai-reservation/runai-reservation markers).
 func IsKAIReservationPod(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
 	}
 	if pod.Labels != nil {
-		switch strings.ToLower(strings.TrimSpace(pod.Labels["app"])) {
-		case "kai-reservation", "runai-reservation":
-			return true
-		}
-		switch strings.ToLower(strings.TrimSpace(pod.Labels["app.kubernetes.io/name"])) {
-		case "kai-reservation", "runai-reservation":
-			return true
+		for _, k := range []string{"app", "app.kubernetes.io/name"} {
+			switch strings.ToLower(strings.TrimSpace(pod.Labels[k])) {
+			case "kai-resource-reservation", "kai-reservation", "runai-reservation":
+				return true
+			}
 		}
 	}
-	if pod.Annotations != nil && (strings.TrimSpace(pod.Annotations[AnnotationKAIGPUGroup]) != "" || strings.TrimSpace(pod.Annotations[AnnotationRunAIGPUGroup]) != "") {
-		lower := strings.ToLower(pod.Name)
-		if strings.HasPrefix(lower, "kai-reservation-") || strings.HasPrefix(lower, "runai-reservation-") {
-			return true
-		}
+	hasGroup := (pod.Labels != nil && (strings.TrimSpace(pod.Labels[LabelRunAIGPUGroup]) != "" || strings.TrimSpace(pod.Labels[AnnotationKAIGPUGroup]) != "")) ||
+		(pod.Annotations != nil && (strings.TrimSpace(pod.Annotations[AnnotationKAIGPUGroup]) != "" || strings.TrimSpace(pod.Annotations[AnnotationRunAIGPUGroup]) != ""))
+	lower := strings.ToLower(pod.Name)
+	if hasGroup && (strings.HasPrefix(lower, "gpu-reservation-") || strings.HasPrefix(lower, "kai-reservation-") || strings.HasPrefix(lower, "runai-reservation-")) {
+		return true
+	}
+	if strings.EqualFold(pod.Namespace, "kai-resource-reservation") && strings.HasPrefix(lower, "gpu-reservation-") {
+		return true
 	}
 	return false
 }
 
 // PodHasKAISharing reports whether pod carries affirmative KAI GPU-sharing
 // signals (fractional annotations, NvFractions container memory annotations,
-// GPU-group assignment, or reservation markers). Used by DCGM telemetry to
-// prevent classifying a KAI-shared physical card as SharingExclusive.
+// GPU-group label/annotation, or reservation markers). Used by DCGM telemetry
+// to prevent classifying a KAI-shared physical card as SharingExclusive.
 func PodHasKAISharing(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
 	}
 	if IsKAIReservationPod(pod) {
 		return true
+	}
+	if pod.Labels != nil {
+		if strings.TrimSpace(pod.Labels[LabelRunAIGPUGroup]) != "" ||
+			strings.TrimSpace(pod.Labels[AnnotationKAIGPUGroup]) != "" {
+			return true
+		}
 	}
 	if pod.Annotations != nil {
 		if strings.TrimSpace(pod.Annotations[AnnotationKAIGPUGroup]) != "" ||
@@ -132,19 +144,63 @@ func PodFractionalGPURequests(pod *corev1.Pod) []FractionalGPURequest {
 	return out
 }
 
+func podHasKAIMarker(pod *corev1.Pod) bool {
+	if pod == nil {
+		return false
+	}
+	if PodKAIQueue(pod) != "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(pod.Spec.SchedulerName), "kai") {
+		return true
+	}
+	if pod.Labels != nil && (strings.TrimSpace(pod.Labels[LabelRunAIGPUGroup]) != "" || strings.TrimSpace(pod.Labels[AnnotationKAIGPUGroup]) != "") {
+		return true
+	}
+	if pod.Annotations != nil && (strings.TrimSpace(pod.Annotations[AnnotationKAIGPUGroup]) != "" || strings.TrimSpace(pod.Annotations[AnnotationRunAIGPUGroup]) != "") {
+		return true
+	}
+	return false
+}
+
+func podHasContainer(pod *corev1.Pod, name string) bool {
+	if name == "" {
+		return true
+	}
+	for _, c := range pod.Spec.Containers {
+		if c.Name == name {
+			return true
+		}
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
-	if pod == nil || len(pod.Annotations) == 0 {
+	if pod == nil || len(pod.Annotations) == 0 || IsKAIReservationPod(pod) {
 		return nil
 	}
+	// KAI admission forbids requesting both a whole nvidia.com/gpu and a
+	// fractional annotation on the same Pod.
+	if EffectivePodAcceleratorRequests(pod)["nvidia.com/gpu"] > 0 {
+		return nil
+	}
+
 	ann := pod.Annotations
 	numDevices := 1
 	if raw := strings.TrimSpace(ann[AnnotationKAIGPUNumDevices]); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			numDevices = n
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return nil
 		}
+		numDevices = n
 	}
 
-	// 1. NvFractions per-container memory annotations:
+	// 1. NvFractions per-container memory annotations (namespaced under nvidia.com/):
 	//    nvidia.com/container.<name>.gpu-memory.request / .limit
 	type nvMem struct {
 		reqMiB *int64
@@ -166,7 +222,7 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 		} else {
 			continue
 		}
-		if cname == "" {
+		if cname == "" || !podHasContainer(pod, cname) {
 			continue
 		}
 		mib, ok := parseQuantityToMiB(v)
@@ -186,6 +242,7 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 	}
 
 	var out []FractionalGPURequest
+	hasNvFractions := false
 	if len(byContainer) > 0 {
 		names := make([]string, 0, len(byContainer))
 		for c := range byContainer {
@@ -197,6 +254,7 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 			if m.reqMiB == nil && m.limMiB == nil {
 				continue
 			}
+			hasNvFractions = true
 			req := FractionalGPURequest{
 				Provider:       FractionalProviderKAI,
 				MemoryMiB:      m.reqMiB,
@@ -211,11 +269,21 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 		}
 	}
 
-	// 2. Legacy / NonMemoryEnforced / HamiCore pod-level annotations:
-	//    gpu-fraction (0 < f <= 1) and gpu-memory (positive integer MiB).
+	// 2. Unprefixed KAI pod-level annotations (gpu-fraction, gpu-memory):
+	//    require a KAI scheduler/queue/group marker so unrelated annotations on
+	//    non-KAI clusters cannot trigger false GPU discovery.
+	if !podHasKAIMarker(pod) {
+		return out
+	}
+
 	targetContainer := strings.TrimSpace(ann[AnnotationKAIGPUContainer])
+	if targetContainer != "" && !podHasContainer(pod, targetContainer) {
+		return out
+	}
+
+	// KAI admission enforces 0 < gpu-fraction < 1.
 	if rawFrac := strings.TrimSpace(ann[AnnotationKAIGPUFraction]); rawFrac != "" {
-		if f, err := strconv.ParseFloat(rawFrac, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= 1 {
+		if f, err := strconv.ParseFloat(rawFrac, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 1 {
 			val := f
 			req := FractionalGPURequest{
 				Provider:  FractionalProviderKAI,
@@ -230,20 +298,24 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 		}
 	}
 
-	if rawMem := strings.TrimSpace(ann[AnnotationKAIGPUMemory]); rawMem != "" {
-		// Upstream KAI docs: gpu-memory is a positive integer in MiB.
-		if mib, err := strconv.ParseInt(rawMem, 10, 64); err == nil && mib > 0 {
-			val := mib
-			req := FractionalGPURequest{
-				Provider:  FractionalProviderKAI,
-				MemoryMiB: &val,
-				Container: targetContainer,
+	// KAI's NvFractions webhook translates legacy gpu-memory into per-container
+	// annotations while retaining gpu-memory on the Pod; skip legacy gpu-memory
+	// when NvFractions already parsed the request so it is never displayed twice.
+	if !hasNvFractions {
+		if rawMem := strings.TrimSpace(ann[AnnotationKAIGPUMemory]); rawMem != "" {
+			if mib, err := strconv.ParseInt(rawMem, 10, 64); err == nil && mib > 0 {
+				val := mib
+				req := FractionalGPURequest{
+					Provider:  FractionalProviderKAI,
+					MemoryMiB: &val,
+					Container: targetContainer,
+				}
+				if numDevices > 1 {
+					req.Devices = numDevices
+				}
+				req.Label = formatKAIMemoryLabel(&val, nil, numDevices)
+				out = append(out, req)
 			}
-			if numDevices > 1 {
-				req.Devices = numDevices
-			}
-			req.Label = formatKAIMemoryLabel(&val, nil, numDevices)
-			out = append(out, req)
 		}
 	}
 
@@ -254,26 +326,43 @@ func parseHAMiFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 	if pod == nil {
 		return nil
 	}
+	containers := make([]corev1.Container, 0, len(pod.Spec.Containers)+len(pod.Spec.InitContainers))
+	containers = append(containers, pod.Spec.Containers...)
+	for _, ic := range pod.Spec.InitContainers {
+		if ic.RestartPolicy != nil && *ic.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			containers = append(containers, ic)
+		}
+	}
 	var out []FractionalGPURequest
-	multiContainer := len(pod.Spec.Containers) > 1
-	for _, c := range pod.Spec.Containers {
-		memMiB := effectiveContainerResourceInt64(c, ResourceHAMiGPUMem)
+	multiContainer := len(containers) > 1
+	for _, c := range containers {
+		memRaw := effectiveContainerResourceInt64(c, ResourceHAMiGPUMem)
 		memPct := effectiveContainerResourceInt64(c, ResourceHAMiGPUMemPercent)
 		coresPct := effectiveContainerResourceInt64(c, ResourceHAMiGPUCores)
-		if memMiB <= 0 && memPct <= 0 && coresPct <= 0 {
+		if memRaw <= 0 && memPct <= 0 && coresPct <= 0 {
 			continue
+		}
+		devCount := int(effectiveContainerResourceInt64(c, "nvidia.com/vgpu"))
+		if devCount <= 0 {
+			devCount = int(effectiveContainerResourceInt64(c, "nvidia.com/gpu"))
 		}
 		var parts []string
 		req := FractionalGPURequest{
 			Provider: FractionalProviderHAMi,
 		}
+		if devCount > 1 {
+			req.Devices = devCount
+		}
 		if multiContainer {
 			req.Container = c.Name
 		}
-		if memMiB > 0 {
-			v := memMiB
-			req.MemoryMiB = &v
-			parts = append(parts, formatMiBShort(memMiB))
+		// HAMi's nvidia.com/gpumem unit depends on cluster memoryFactor (default
+		// 1 MiB, or 1024 for GiB). Preserve the native value without guessing MiB
+		// vs GiB so Radar is never wrong by 1,024×.
+		if memRaw > 0 {
+			v := memRaw
+			req.MemoryRaw = &v
+			parts = append(parts, fmt.Sprintf("gpumem=%d", memRaw))
 		}
 		if memPct > 0 {
 			v := memPct
@@ -285,7 +374,11 @@ func parseHAMiFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 			req.CoresPercent = &v
 			parts = append(parts, fmt.Sprintf("%d%% core", coresPct))
 		}
-		req.Label = strings.Join(parts, " · ")
+		label := strings.Join(parts, " · ")
+		if devCount > 1 {
+			label = fmt.Sprintf("%d×(%s)", devCount, label)
+		}
+		req.Label = label
 		out = append(out, req)
 	}
 	return out
@@ -311,14 +404,10 @@ func parseQuantityToMiB(raw string) (int64, bool) {
 		return 0, false
 	}
 	bytes := q.Value()
-	if bytes <= 0 {
+	if bytes < 1024*1024 {
 		return 0, false
 	}
-	mib := bytes / (1024 * 1024)
-	if mib <= 0 {
-		mib = 1
-	}
-	return mib, true
+	return bytes / (1024 * 1024), true
 }
 
 func formatKAIFractionLabel(f float64, devices int) string {

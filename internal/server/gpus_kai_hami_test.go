@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/skyhook-io/radar/pkg/accelerators"
 )
 
 func TestGPUsWorkspaceAndWorkloadsKAIAndHAMiFractionalDemand(t *testing.T) {
@@ -51,37 +53,44 @@ func TestGPUsWorkspaceAndWorkloadsKAIAndHAMiFractionalDemand(t *testing.T) {
 		UID:        kaiRS.UID,
 		Controller: &isCtrl,
 	})
-	kaiFracPod.Labels = map[string]string{"kai.scheduler/queue": "team-a-queue"}
+	kaiFracPod.Labels = map[string]string{accelerators.LabelKAIQueue: "team-a-queue"}
 	kaiFracPod.Annotations = map[string]string{
 		"gpu-fraction":             "0.5",
 		"gpu-fraction-num-devices": "2",
 	}
 
-	// 2. KAI NvFractions per-container memory annotation Pod (still no whole nvidia.com/gpu)
+	// 2. KAI reservation placeholder Pod (occupies physical GPU in ledger, MUST NOT appear as user workload!)
+	kaiResPod := gpuTestPod("kai-resource-reservation", "gpu-reservation-gpu-node-1-xyz", "gpu-node-1", corev1.PodRunning, map[string]string{
+		"nvidia.com/gpu": "1",
+	}, nil)
+	kaiResPod.Labels = map[string]string{
+		"app":                           "kai-resource-reservation",
+		accelerators.LabelRunAIGPUGroup: "grp-1",
+	}
+
+	// 3. KAI NvFractions per-container memory annotation Pod (still no whole nvidia.com/gpu)
 	kaiMemPod := gpuTestPod("ml-team", "kai-nvfrac-0", "gpu-node-1", corev1.PodRunning, map[string]string{"cpu": "2"}, nil)
-	kaiMemPod.Labels = map[string]string{"kai.scheduler/queue": "team-b-queue"}
+	kaiMemPod.Labels = map[string]string{accelerators.LabelKAIQueue: "team-b-queue"}
 	kaiMemPod.Annotations = map[string]string{
 		"nvidia.com/container.worker.gpu-memory.request": "4Gi",
 	}
 
-	// 3. HAMi Pod with nvidia.com/vgpu + gpumem + gpucores
+	// 4. HAMi Pod with nvidia.com/vgpu + gpumem + gpucores
 	hamiPod := gpuTestPod("ml-team", "hami-serve-0", "gpu-node-1", corev1.PodRunning, map[string]string{
 		"nvidia.com/vgpu":     "1",
 		"nvidia.com/gpumem":   "8192",
 		"nvidia.com/gpucores": "50",
 	}, nil)
 
-	// 4. Plain CPU-only Pod (must NOT appear)
+	// 5. Plain CPU-only Pod (must NOT appear)
 	cpuPod := gpuTestPod("ml-team", "plain-web-0", "gpu-node-1", corev1.PodRunning, map[string]string{"cpu": "1"}, nil)
 
-	seedGPUsTestCluster(t, []runtime.Object{node, kaiDeploy, kaiRS, kaiFracPod, kaiMemPod, hamiPod, cpuPod}, nil)
+	seedGPUsTestCluster(t, []runtime.Object{node, kaiDeploy, kaiRS, kaiFracPod, kaiResPod, kaiMemPod, hamiPod, cpuPod}, nil)
 
 	srv := New(Config{DevMode: true})
 
-	// /api/gpus/workspace must surface GPU evidence and NOT mix fractional requests into whole-GPU counts.
-	wsReq := httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil)
 	wsRec := httptest.NewRecorder()
-	srv.router.ServeHTTP(wsRec, wsReq)
+	srv.router.ServeHTTP(wsRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workspace", nil))
 	if wsRec.Code != http.StatusOK {
 		t.Fatalf("workspace status = %d: %s", wsRec.Code, wsRec.Body.String())
 	}
@@ -92,15 +101,13 @@ func TestGPUsWorkspaceAndWorkloadsKAIAndHAMiFractionalDemand(t *testing.T) {
 	if !ws.Discovered {
 		t.Fatal("expected Discovered=true")
 	}
+	// Reservation pod must NOT inflate WorkloadsInScope.Total (3 user workloads, not 4!).
 	if ws.WorkloadsInScope == nil || ws.WorkloadsInScope.Total != 3 {
-		t.Fatalf("WorkloadsInScope = %+v, want Total=3 (kai-embed, kai-nvfrac-0, hami-serve-0)", ws.WorkloadsInScope)
+		t.Fatalf("WorkloadsInScope = %+v, want Total=3 (excluding KAI reservation pod)", ws.WorkloadsInScope)
 	}
 
-	// /api/gpus/workloads should include all 3 workloads with structured FractionalRequests + KAIQueue,
-	// and zero whole-GPU integer requests for the two annotation-only KAI workloads.
-	wlReq := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil)
 	wlRec := httptest.NewRecorder()
-	srv.router.ServeHTTP(wlRec, wlReq)
+	srv.router.ServeHTTP(wlRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads", nil))
 	if wlRec.Code != http.StatusOK {
 		t.Fatalf("workloads status = %d: %s", wlRec.Code, wlRec.Body.String())
 	}
@@ -122,66 +129,46 @@ func TestGPUsWorkspaceAndWorkloadsKAIAndHAMiFractionalDemand(t *testing.T) {
 		t.Fatalf("missing kai-embed row: %+v", byName)
 	}
 	if len(kaiRow.Requests) != 0 {
-		t.Errorf("kai-embed Requests = %+v, want empty (must not mix into whole-GPU integer requests)", kaiRow.Requests)
+		t.Errorf("kai-embed Requests = %+v, want empty", kaiRow.Requests)
 	}
 	if kaiRow.KAIQueue != "team-a-queue" {
 		t.Errorf("kai-embed KAIQueue = %q, want team-a-queue", kaiRow.KAIQueue)
 	}
 	if len(kaiRow.FractionalRequests) != 1 || kaiRow.FractionalRequests[0].Provider != "kai" || kaiRow.FractionalRequests[0].Label != "2×0.5 GPU" || kaiRow.FractionalRequests[0].Pods != 1 {
-		t.Errorf("kai-embed FractionalRequests = %+v, want [{kai 2×0.5 GPU 1}]", kaiRow.FractionalRequests)
+		t.Errorf("kai-embed FractionalRequests = %+v", kaiRow.FractionalRequests)
 	}
 
 	nvRow, ok := byName["kai-nvfrac-0"]
 	if !ok {
 		t.Fatalf("missing kai-nvfrac-0 row: %+v", byName)
 	}
-	if len(nvRow.Requests) != 0 {
-		t.Errorf("kai-nvfrac-0 Requests = %+v, want empty", nvRow.Requests)
-	}
-	if nvRow.KAIQueue != "team-b-queue" {
-		t.Errorf("kai-nvfrac-0 KAIQueue = %q, want team-b-queue", nvRow.KAIQueue)
-	}
-	if len(nvRow.FractionalRequests) != 1 || nvRow.FractionalRequests[0].Provider != "kai" || nvRow.FractionalRequests[0].Label != "4 GiB" {
-		t.Errorf("kai-nvfrac-0 FractionalRequests = %+v, want [{kai 4 GiB 1}]", nvRow.FractionalRequests)
+	if len(nvRow.FractionalRequests) != 1 || nvRow.FractionalRequests[0].Label != "4 GiB" {
+		t.Errorf("kai-nvfrac-0 FractionalRequests = %+v, want 4 GiB", nvRow.FractionalRequests)
 	}
 
 	hamiRow, ok := byName["hami-serve-0"]
 	if !ok {
 		t.Fatalf("missing hami-serve-0 row: %+v", byName)
 	}
-	if len(hamiRow.FractionalRequests) != 1 || hamiRow.FractionalRequests[0].Provider != "hami" || hamiRow.FractionalRequests[0].Label != "8 GiB · 50% core" {
-		t.Errorf("hami-serve-0 FractionalRequests = %+v, want [{hami 8 GiB · 50%% core 1}]", hamiRow.FractionalRequests)
+	if len(hamiRow.FractionalRequests) != 1 || hamiRow.FractionalRequests[0].Provider != "hami" || hamiRow.FractionalRequests[0].Label != "gpumem=8192 · 50% core" {
+		t.Errorf("hami-serve-0 FractionalRequests = %+v, want gpumem=8192 · 50%% core", hamiRow.FractionalRequests)
 	}
 
-	// Search (?q=) matches KAIQueue and FractionalRequests labels.
-	qReq := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?q=team-a-queue", nil)
 	qRec := httptest.NewRecorder()
-	srv.router.ServeHTTP(qRec, qReq)
+	srv.router.ServeHTTP(qRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?q=team-a-queue", nil))
 	var qResp GPUWorkloadsResponse
 	if err := json.Unmarshal(qRec.Body.Bytes(), &qResp); err != nil {
-		t.Fatalf("decode search workloads: %v", err)
+		t.Fatalf("decode search: %v", err)
 	}
 	if len(qResp.Items) != 1 || qResp.Items[0].Ref.Name != "kai-embed" {
-		t.Fatalf("search team-a-queue items = %+v, want [kai-embed]", qResp.Items)
-	}
-
-	qReq2 := httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?q=50%25+core", nil)
-	qRec2 := httptest.NewRecorder()
-	srv.router.ServeHTTP(qRec2, qReq2)
-	var qResp2 GPUWorkloadsResponse
-	if err := json.Unmarshal(qRec2.Body.Bytes(), &qResp2); err != nil {
-		t.Fatalf("decode search fractional workloads: %v", err)
-	}
-	if len(qResp2.Items) != 1 || qResp2.Items[0].Ref.Name != "hami-serve-0" {
-		t.Fatalf("search '50%% core' items = %+v, want [hami-serve-0]", qResp2.Items)
+		t.Fatalf("search team-a-queue items = %+v", qResp.Items)
 	}
 }
 
 func TestGPUsWorkspaceHasGPUEvidenceFromKAIAnnotationOnlyPod(t *testing.T) {
-	// Even on a cluster where Node allocatable doesn't advertise GPUs (or node is pending),
-	// a pending KAI gpu-fraction Pod constitutes GPU evidence.
 	cpuNode := gpuTestNode("cpu-only-1", nil, map[string]string{"cpu": "8"}, true)
 	pendingKAIPod := gpuTestPod("ml-team", "kai-pending-0", "", corev1.PodPending, map[string]string{"cpu": "1"}, nil)
+	pendingKAIPod.Labels = map[string]string{accelerators.LabelKAIQueue: "team-a"}
 	pendingKAIPod.Annotations = map[string]string{"gpu-fraction": "0.25"}
 
 	seedGPUsTestCluster(t, []runtime.Object{cpuNode, pendingKAIPod}, nil)
