@@ -181,4 +181,10 @@ describe('DrainPlanContent', () => {
     const html = render({ plan: plan([pod('web', 'evict')], { deleteEmptyDirData: true }), options: emptyDirOn })
     expect(html).toContain('No pod that would be evicted uses emptyDir right now')
   })
+
+  it('uses a fixed-layout table and safe wrapping for long pod and reason identifiers', () => {
+    const html = render({ plan: plan([pod('very-long-pod-name-without-spaces-0', 'may-block', { reason: 'PDB very-long-pdb-name allows 0 disruptions' })]) })
+    expect(html).toContain('table-fixed')
+    expect(html).toContain('[overflow-wrap:anywhere]')
+  })
 })

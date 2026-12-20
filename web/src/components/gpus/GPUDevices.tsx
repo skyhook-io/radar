@@ -181,12 +181,12 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
               className="font-medium text-theme-text-primary"
             />
             <Sub>
-              <span className="font-mono text-[11px]">{row.resourceKey}</span>
+              <span className="font-mono text-[11px] [overflow-wrap:anywhere]">{row.resourceKey}</span>
               {row.sliceName && (
                 <>
                   <span className="mx-1 text-theme-text-tertiary">·</span>
                   {canInspectNode && canInspectSlice ? (
-                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`}>
+                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`} wrapperClassName="max-w-full">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -198,13 +198,13 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
                             name: row.sliceName!,
                           })
                         }}
-                        className="font-mono text-[11px] text-accent hover:underline"
+                        className="min-w-0 max-w-full text-left font-mono text-[11px] text-accent hover:underline [overflow-wrap:anywhere]"
                       >
                         {row.sliceName}
                       </button>
                     </Tooltip>
                   ) : (
-                    <span className="font-mono text-[11px]">{row.sliceName}</span>
+                    <span className="font-mono text-[11px] [overflow-wrap:anywhere]">{row.sliceName}</span>
                   )}
                 </>
               )}
@@ -273,7 +273,7 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
         const isPoolRow = !row.nodeName && Boolean(row.poolName)
         const dotShowsPoolState = isPoolRow && !(row.issues.length > 0 || draTainted)
         return (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 leading-5">
             <DeviceHealthDot
               ready={row.nodeReady}
               unschedulable={row.unschedulable}
@@ -328,8 +328,8 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
     },
     {
       header: <span className="sr-only">Actions</span>,
-      width: '44px',
-      className: 'text-right',
+      width: '48px',
+      className: 'px-2 text-right',
       cell: (row) => <GPUDeviceRowActions row={row} nodeReadOnly={Boolean(data?.nodeReadOnly)} onStart={onStartAction} />,
     },
   ]
@@ -466,7 +466,7 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."
-              minWidth={showTelemetry ? 1000 : 780}
+              minWidth={showTelemetry ? 1000 : 720}
             />
           ))}
         </div>
@@ -489,20 +489,20 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
 
 function formatDeviceGroupCount(rows: GPUDeviceRow[]): string {
   const realNodes = new Set<string>()
-  let pools = 0
+  const pools = new Set<string>()
   for (const row of rows) {
     if (row.nodeName) {
       realNodes.add(row.nodeName)
     } else if (row.poolName) {
-      pools++
+      pools.add(row.poolName)
     }
   }
   const parts: string[] = []
   if (realNodes.size > 0) {
     parts.push(`${realNodes.size} ${realNodes.size === 1 ? 'node' : 'nodes'}`)
   }
-  if (pools > 0) {
-    parts.push(`${pools} ${pools === 1 ? 'pool' : 'pools'}`)
+  if (pools.size > 0) {
+    parts.push(`${pools.size} ${pools.size === 1 ? 'pool' : 'pools'}`)
   }
   if (parts.length === 0) {
     return `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`

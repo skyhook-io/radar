@@ -17,7 +17,7 @@ import type {
 } from "@skyhook-io/k8s-ui/types";
 import type { SelectedResource } from "../../types";
 import { Notice } from "../workspace/layout";
-import { TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH } from "../workspace/table";
+import { TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH_BASE } from "../workspace/table";
 import {
   InlineEmpty,
   SectionCard,
@@ -58,7 +58,7 @@ function ResourceLinkBtn({
   const target = identityToSelectedResource(identity);
   if (!onOpenResource || !target) {
     return (
-      <span className="font-mono text-xs text-theme-text-primary">
+      <span className="min-w-0 max-w-full font-mono text-xs text-theme-text-primary [overflow-wrap:anywhere]">
         {identity.ref.name}
       </span>
     );
@@ -67,7 +67,7 @@ function ResourceLinkBtn({
     <button
       type="button"
       onClick={() => onOpenResource(target)}
-      className="font-mono text-xs text-accent-text hover:underline text-left"
+      className="min-w-0 max-w-full font-mono text-xs text-accent-text hover:underline text-left [overflow-wrap:anywhere]"
     >
       {identity.ref.name}
     </button>
@@ -101,7 +101,7 @@ function FlavorComparisonBlock({
             {flavor.flavor ? (
               <ResourceLinkBtn identity={flavor.flavor} onOpenResource={onOpenResource} />
             ) : (
-              <span className="font-mono text-xs font-medium text-theme-text-primary">
+              <span className="min-w-0 max-w-full font-mono text-xs font-medium text-theme-text-primary [overflow-wrap:anywhere]">
                 {flavor.name}
               </span>
             )}
@@ -121,7 +121,7 @@ function FlavorComparisonBlock({
               </Badge>
             )}
             {flavor.topologyName && (
-              <Badge tone="note" size="sm">
+              <Badge tone="note" size="sm" className="max-w-full [overflow-wrap:anywhere]">
                 Topology: {flavor.topologyName}
               </Badge>
             )}
@@ -129,7 +129,7 @@ function FlavorComparisonBlock({
               <WithTooltip
                 tip={`Shares at least one label-matched node with: ${flavor.overlapsWith.join(", ")}. Never add allocatable capacities across overlapping flavors.`}
               >
-                <Badge tone="note" size="sm">
+                <Badge tone="note" size="sm" className="max-w-full [overflow-wrap:anywhere]">
                   {flavor.overlapsWith.length <= 2
                     ? `Overlaps ${flavor.overlapsWith.join(", ")}`
                     : `Overlaps ${flavor.overlapsWith.length} flavors`}
@@ -151,7 +151,7 @@ function FlavorComparisonBlock({
               {labelEntries.map(([k, v]) => (
                 <code
                   key={k}
-                  className="rounded border border-theme-border-subtle bg-theme-base px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary"
+                  className="max-w-full rounded border border-theme-border-subtle bg-theme-base px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary [overflow-wrap:anywhere]"
                 >
                   {v === "" ? k : `${k}=${v}`}
                 </code>
@@ -197,7 +197,7 @@ function FlavorComparisonBlock({
             <>
               {" "}
               (
-              <code className="font-mono">
+              <code className="font-mono [overflow-wrap:anywhere]">
                 {flavor.nodes.undeclaredTaintKeys.join(", ")}
                 {flavor.nodes.undeclaredTaintKeysTruncated ? ", …" : ""}
               </code>
@@ -213,10 +213,10 @@ function FlavorComparisonBlock({
           <table className="w-full text-left text-xs">
             <thead className={TABLE_HEAD}>
               <tr>
-                <th className={TH}>Resource</th>
-                <th className={`${TH} text-right`}>Configured nominal quota</th>
-                <th className={`${TH} text-right`}>Ready &amp; schedulable allocatable</th>
-                <th className={`${TH} text-right`}>All matched allocatable</th>
+                <th className={`${TH_BASE} whitespace-normal`}>Resource</th>
+                <th className={`${TH_BASE} whitespace-normal text-right`}>Configured nominal quota</th>
+                <th className={`${TH_BASE} whitespace-normal text-right`}>Ready &amp; schedulable allocatable</th>
+                <th className={`${TH_BASE} whitespace-normal text-right`}>All matched allocatable</th>
               </tr>
             </thead>
             <tbody className={TBODY}>
@@ -314,21 +314,21 @@ function FlavorComparisonBlock({
                 <table className="w-full text-left text-xs">
                   <thead className={TABLE_HEAD}>
                     <tr>
-                      <th className={TH}>ClusterQueue</th>
-                      <th className={TH}>Cohort</th>
-                      <th className={TH}>Resource</th>
-                      <th className={`${TH} text-right`}>Nominal</th>
-                      <th className={`${TH} text-right`}>Borrowing limit</th>
-                      <th className={`${TH} text-right`}>Lending limit</th>
+                      <th className={`${TH_BASE} whitespace-normal`}>ClusterQueue</th>
+                      <th className={`${TH_BASE} whitespace-normal`}>Cohort</th>
+                      <th className={`${TH_BASE} whitespace-normal`}>Resource</th>
+                      <th className={`${TH_BASE} whitespace-normal text-right`}>Nominal</th>
+                      <th className={`${TH_BASE} whitespace-normal text-right`}>Borrowing limit</th>
+                      <th className={`${TH_BASE} whitespace-normal text-right`}>Lending limit</th>
                     </tr>
                   </thead>
                   <tbody className={TBODY}>
                     {queues.flatMap((q) =>
                       q.resources.map((r, idx) => (
                         <tr key={`${q.clusterQueue.ref.name}:${r.resource}`}>
-                          <td className={TD}>
+                          <td className={`${TD} [overflow-wrap:anywhere]`}>
                             {idx === 0 ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                 <ResourceLinkBtn
                                   identity={q.clusterQueue}
                                   onOpenResource={onOpenResource}
@@ -341,7 +341,7 @@ function FlavorComparisonBlock({
                               </div>
                             ) : null}
                           </td>
-                          <td className={`${TD} font-mono text-theme-text-secondary`}>
+                          <td className={`${TD} font-mono text-theme-text-secondary [overflow-wrap:anywhere]`}>
                             {idx === 0 ? q.cohort || "—" : null}
                           </td>
                           <td className={`${TD} text-theme-text-secondary`}>
