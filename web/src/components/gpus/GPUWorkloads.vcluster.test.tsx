@@ -151,9 +151,10 @@ describe('GPUWorkloads vCluster attribution and filtering', () => {
     expect(select).not.toBeNull()
     const optionTexts = [...select!.options].map((o) => o.textContent)
     expect(optionTexts).toEqual(['All vClusters', 'dev (team-a)', 'dev (team-b)'])
-    expect(container.textContent).toContain('tenant pod default/trainer-0')
+    expect(container.textContent).toContain('default/trainer-0')
 
-    // Click the vCluster chip for team-a/dev and confirm useGPUWorkloads gets composite vcluster ID
+    // Click the vCluster badge on the secondary line and confirm useGPUWorkloads gets composite vcluster ID
+    // without rendering a redundant vCluster filter chip beside the dropdown.
     const vcBtn = [...container.querySelectorAll('button')].find((b) => b.textContent === 'vCluster: dev (team-a)')
     expect(vcBtn).toBeDefined()
     await act(async () => {
@@ -161,5 +162,6 @@ describe('GPUWorkloads vCluster attribution and filtering', () => {
     })
     await flush()
     expect(calls.some((c) => c.vcluster === 'team-a/dev')).toBe(true)
+    expect(container.querySelector('[aria-label^="Remove vCluster:"]')).toBeNull()
   })
 })

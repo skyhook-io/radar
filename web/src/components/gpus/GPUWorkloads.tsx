@@ -211,6 +211,8 @@ function GPUWorkloadsList({
   }
   const singleNamespacePicked = effectiveNamespaces.length === 1
 
+  const showVClusterSelect = vclusterFilterSupported && (vclusters.length > 0 || Boolean(vclusterFilter))
+
   const chips = [
     ...(localNamespace
       ? [{ label: `Namespace: ${localNamespace}`, onClear: clearLocalScope }]
@@ -220,7 +222,7 @@ function GPUWorkloadsList({
     ...(classFilter
       ? [{ label: `Class: ${activeClass?.product ?? classFilter}`, onClear: clearClassFilter }]
       : []),
-    ...(vclusterFilter && vclusterFilterSupported
+    ...(vclusterFilter && vclusterFilterSupported && !showVClusterSelect
       ? [
           {
             label: `vCluster: ${activeVCluster ? formatVClusterLabel(activeVCluster) : vclusterFilter}`,
@@ -314,50 +316,60 @@ function GPUWorkloadsList({
     {
       header: 'Workload',
       width: showTelemetry ? (singleNamespacePicked ? '36%' : '25%') : singleNamespacePicked ? '40%' : '26%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Badge kind={row.ref.kind} size="sm" className="shrink-0">
-              {row.ref.kind}
-            </Badge>
-            <TruncatedText text={row.ref.name} className="min-w-0 font-medium text-theme-text-primary" />
-            {row.vcluster?.mixed ? (
-              <span className="shrink-0 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
-                {row.vcluster.includesNonVCluster ? 'Mixed (vCluster + host)' : 'Mixed vClusters'}
-              </span>
-            ) : row.vcluster?.name ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (row.vcluster?.id) {
-                    setVClusterFilter(row.vcluster.id)
-                  }
-                }}
-                aria-label={`Filter by vCluster ${row.vcluster.hostNamespace ? `${row.vcluster.hostNamespace}/` : ''}${row.vcluster.name}`}
-                className="shrink-0 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-primary hover:bg-theme-hover"
-              >
-                vCluster: {formatVClusterLabel(row.vcluster)}
-              </button>
-            ) : null}
+      cell: (row) => {
+        const tenantTarget =
+          row.vcluster && !row.vcluster.mixed
+            ? row.vcluster.tenantNamespace && row.vcluster.tenantName
+              ? `${row.vcluster.tenantNamespace}/${row.vcluster.tenantName}`
+              : row.vcluster.tenantNamespace
+                ? `namespace ${row.vcluster.tenantNamespace}`
+                : row.vcluster.tenantName ?? ''
+            : ''
+        return (
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Badge kind={row.ref.kind} size="sm" className="shrink-0">
+                {row.ref.kind}
+              </Badge>
+              <TruncatedText text={row.ref.name} className="min-w-0 font-medium text-theme-text-primary" />
+            </div>
+            {(row.vcluster?.mixed || row.vcluster?.name || tenantTarget) && (
+              <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary">
+                {row.vcluster?.mixed ? (
+                  <span className="max-w-full rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary [overflow-wrap:anywhere]">
+                    {row.vcluster.includesNonVCluster ? 'Mixed (vCluster + host)' : 'Mixed vClusters'}
+                  </span>
+                ) : row.vcluster?.name ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (row.vcluster?.id) {
+                        setVClusterFilter(row.vcluster.id)
+                      }
+                    }}
+                    aria-label={`Filter by vCluster ${row.vcluster.hostNamespace ? `${row.vcluster.hostNamespace}/` : ''}${row.vcluster.name}`}
+                    className="max-w-full rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-left text-[11px] font-medium text-theme-text-primary hover:bg-theme-hover [overflow-wrap:anywhere]"
+                  >
+                    vCluster: {formatVClusterLabel(row.vcluster)}
+                  </button>
+                ) : null}
+                {tenantTarget && (
+                  <span className="min-w-0 max-w-full font-mono text-[11px] text-theme-text-tertiary [overflow-wrap:anywhere]">
+                    {tenantTarget}
+                  </span>
+                )}
+              </div>
+            )}
+            {row.kaiQueue && (
+              <Sub>KAI queue: {row.kaiQueue}</Sub>
+            )}
+            {row.issues.length > 0 && (
+              <Sub>{row.issues[0].title}</Sub>
+            )}
           </div>
-          {row.kaiQueue && (
-            <Sub>KAI queue: {row.kaiQueue}</Sub>
-          )}
-          {row.vcluster && !row.vcluster.mixed && (row.vcluster.tenantNamespace || row.vcluster.tenantName) && (
-            <Sub>
-              {row.vcluster.tenantNamespace && row.vcluster.tenantName
-                ? `tenant pod ${row.vcluster.tenantNamespace}/${row.vcluster.tenantName}`
-                : row.vcluster.tenantNamespace
-                  ? `tenant namespace ${row.vcluster.tenantNamespace}`
-                  : `tenant pod ${row.vcluster.tenantName}`}
-            </Sub>
-          )}
-          {row.issues.length > 0 && (
-            <Sub>{row.issues[0].title}</Sub>
-          )}
-        </div>
-      ),
+        )
+      },
     },
     ...(!singleNamespacePicked
       ? [
@@ -557,12 +569,19 @@ function GPUWorkloadsList({
           ariaLabel="Filter GPU workloads"
           className="w-full max-w-xs"
         />
-        {vclusterFilterSupported && (vclusters.length > 0 || vclusterFilter) && (
+        {showVClusterSelect && (
           <select
             aria-label="Filter by vCluster"
+            title={
+              vclusterFilter
+                ? activeVCluster
+                  ? formatVClusterLabel(activeVCluster)
+                  : vclusterFilter
+                : 'All vClusters'
+            }
             value={vclusterFilter}
             onChange={(e) => setVClusterFilter(e.target.value)}
-            className="h-8 rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
+            className="h-8 min-w-0 max-w-[220px] truncate rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
           >
             <option value="">All vClusters</option>
             {vclusters.map((vc) => (
