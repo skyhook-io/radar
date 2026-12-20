@@ -449,8 +449,8 @@ github.com/shopspring/decimal v1.4.0/go.mod h1:gawqmDU56v4yIKSwfBSFip1HdCCXN8/+D
 github.com/shurcooL/sanitized_anchor_name v1.0.0/go.mod h1:1NzhyTcUVG4SuEtjjoZeVRXNmyL/1OwPU0+IJeTBvfc=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
 github.com/sirupsen/logrus v1.10.2/go.mod h1:SLEg8TqYulVKKfIGHldVp2K2aYz2DKSVBq4g/H5bR7Q=
-github.com/skyhook-io/redact v0.1.1-0.20261220011033-74ed78b37c53 h1:FrYWrK6oqqLoUUzZMs1l4qq4BvlJyK9MawQAIgmNGpU=
-github.com/skyhook-io/redact v0.1.1-0.20261220011033-74ed78b37c53/go.mod h1:uWwM2ZyhNjC1bSO/+zZiBfJsEoiFsp4y95j9ASSFyHQ=
+github.com/skyhook-io/redact v0.1.1-0.20261220020916-1e77aac2f754 h1:o3VXppLNNbP3YNLlnn8lVlsKR+NAEoYd/oMtuNJ0YuY=
+github.com/skyhook-io/redact v0.1.1-0.20261220020916-1e77aac2f754/go.mod h1:uWwM2ZyhNjC1bSO/+zZiBfJsEoiFsp4y95j9ASSFyHQ=
 github.com/spf13/cast v1.10.0 h1:h2x0u2shc1QuLHfxi+cTJvs30+ZAHOGRic8uyGTDWxY=
 github.com/spf13/cast v1.10.0/go.mod h1:jNfB8QC9IA6ZuY2ZjDp0KtFO2LZZlg4S/7bzP6qqeHo=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=

@@ -24,7 +24,7 @@ func TestEveryResultIsRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := map[string]any{
-		"confirm": confirm, "continue": "eyJ2IjoibWV0YS5rOHMuaW8vdjEiLCJydiI6MTIzNDU2fQ",
+		"confirm": confirm, "overlay": map[string]any{"key": "argocd/Application/checkout-v2-pr-123"}, "continue": "eyJ2IjoibWV0YS5rOHMuaW8vdjEiLCJydiI6MTIzNDU2fQ",
 		"uid": "0e8f5a52-1c8b-4f0c-9a0e-0f6c4f6f5f11", "image": "nginx@sha256:" + strings.Repeat("0123456789abcdef", 4),
 		"hits":       []any{map[string]any{"matched": []any{map[string]any{"token": "payments", "site": "name"}}}},
 		"secretRefs": []any{map[string]any{"kind": "Secret", "name": "db-credentials"}},

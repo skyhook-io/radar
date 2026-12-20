@@ -108,7 +108,7 @@ func hiddenMark(text string) string {
 
 // withheldMark matches what Radar puts in the place of a value that it does not
 // show an agent: secrets, the values of a k3s HelmChart and long ConfigMap values.
-var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[\.\.\. output omitted|\[output withheld|\[truncated by radar|\(value hidden\)`)
+var withheldMark = regexp.MustCompile(`\[REDACTED[^\]\n]{0,40}\]|\[redacted: [^\]\n]{1,60}\]|\[([a-z0-9-]+ ){0,4}omitted\]|\[\.\.\. output omitted|\[output withheld|\[truncated by radar|\(value hidden\)|\bREDACTED-changed\b`)
 
 // setMark matches (set) as a whole value. It stands for a value in the changes
 // of get_changes, and is too ordinary to refuse inside a text.

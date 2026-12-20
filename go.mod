@@ -39,7 +39,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
 	github.com/skyhook-io/radar/pkg v0.0.0
-	github.com/skyhook-io/redact v0.1.1-0.20261220011033-74ed78b37c53
+	github.com/skyhook-io/redact v0.1.1-0.20261220020916-1e77aac2f754
 	github.com/wailsapp/wails/v2 v2.17.1
 	go.ate.dev/substrate v1.0.1
 	golang.org/x/net v0.63.0

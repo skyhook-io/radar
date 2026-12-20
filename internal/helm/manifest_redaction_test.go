@@ -473,3 +473,19 @@ func TestChangedKeyIsMarkedAtItsOwnLine(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedPasswordInJSONInAValue(t *testing.T) {
+	values := func(region, password string) *HelmValues {
+		return &HelmValues{UserSupplied: map[string]any{"config": "{\n  \"region\": \"" + region + "\",\n  \"password\": \"" + password + "\"\n}"}}
+	}
+	for name, next := range map[string]*HelmValues{"password": values("us-east-1", "hunter2-new"), "nothing": values("us-east-1", "hunter2-old")} {
+		diff, err := computeRedactedValuesDiff(values("us-east-1", "hunter2-old"), next, 1, 2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
+		if name == "nothing" && len(changed) > 0 || name == "password" && (len(changed) != 2 || !strings.Contains(changed[0], "password")) {
+			t.Errorf("%s:\n%s", name, diff)
+		}
+	}
+}

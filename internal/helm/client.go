@@ -1042,7 +1042,8 @@ func markHiddenValues(raw, clean any) any {
 }
 
 // markHiddenLines is markHiddenValues for a text. A hidden value with several
-// lines can be one line in clean.
+// lines can be one line in clean. If the lines can't be matched, the first hidden
+// value gets a mark for the whole text.
 func markHiddenLines(raw, clean string) string {
 	if raw == clean {
 		return clean
@@ -1064,6 +1065,11 @@ func markHiddenLines(raw, clean string) string {
 		}
 		start, next = min(start, len(lines)), min(next, len(lines))
 		if was := strings.Join(lines[start:next], "\n"); line != was {
+			if len(shown) > 1 && !strings.Contains(line, aicontext.HiddenValue) {
+				// Not the same lines: JSON in a value has other ones when a
+				// secret in it was hidden.
+				return addMark(clean, raw)
+			}
 			shown[i] = addMark(line, was)
 		}
 	}

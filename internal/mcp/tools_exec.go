@@ -485,8 +485,8 @@ func (s *secretSeen) look(p []byte) {
 }
 
 var (
-	cutSecretKind = regexp.MustCompile(`\bkind"?\s*:\s*"?Secret(List)?\b`)
-	cutSecretData = regexp.MustCompile(`\b(data|stringData)"?\s*:\s*(\{|\n)`)
+	cutSecretKind = regexp.MustCompile(`\bkind["']?\s*:\s*["']?Secret(List)?\b`)
+	cutSecretData = regexp.MustCompile(`\b(data|stringData)["']?\s*:\s*(\{|\n|#)`)
 )
 
 func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
