@@ -2,16 +2,25 @@ import { KeyRound, Network, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, ResourceLink, type ConditionTone } from '../../ui/drawer-components'
 import type { ResourceRef } from '../../../types'
-import { getAgentgatewayBackendType, getAgentgatewayStatus } from '../resource-utils-agentgateway'
+import {
+  getAgentgatewayBackendStatus,
+  getAgentgatewayBackendType,
+  getAgentgatewayPolicyStatus,
+} from '../resource-utils-agentgateway'
 
 interface RendererProps {
   data: any
   onNavigate?: (ref: ResourceRef) => void
 }
 
+const QUALIFIED_SUCCESS_REASONS = new Set(['PartiallyValid', 'PartiallyProgrammed'])
+
 function agwConditionTone(condition: any): ConditionTone {
   const status = String(condition?.status ?? '')
-  if (status === 'True') return 'ok'
+  const reason = String(condition?.reason ?? '').trim()
+  if (status === 'True') {
+    return QUALIFIED_SUCCESS_REASONS.has(reason) ? 'warning' : 'ok'
+  }
   if (status === 'False') return 'fail'
   return 'unknown'
 }
@@ -40,53 +49,152 @@ function extractAIProviders(ai: any): { provider: string; model?: string }[] {
   return out
 }
 
+interface AuthLocation {
+  scope: string
+  auth: any
+}
+
+function collectBackendAuthLocations(spec: any): AuthLocation[] {
+  if (!spec || typeof spec !== 'object') return []
+  const found: AuthLocation[] = []
+  if (spec.policies?.auth) {
+    found.push({ scope: 'Backend', auth: spec.policies.auth })
+  }
+  if (spec.ai?.provider?.policies?.auth) {
+    found.push({ scope: 'AI provider', auth: spec.ai.provider.policies.auth })
+  }
+  if (Array.isArray(spec.ai?.groups)) {
+    for (const g of spec.ai.groups) {
+      if (!Array.isArray(g?.providers)) continue
+      for (const p of g.providers) {
+        if (p?.policies?.auth) {
+          const provName = ['openai', 'anthropic', 'vertexai', 'gemini', 'bedrock', 'azureopenai']
+            .find((k) => Boolean(p[k])) || 'provider'
+          found.push({ scope: `AI (${provName})`, auth: p.policies.auth })
+        }
+      }
+    }
+  }
+  if (Array.isArray(spec.mcp?.targets)) {
+    for (const t of spec.mcp.targets) {
+      if (t?.policies?.auth) {
+        found.push({ scope: `MCP (${t?.name || 'target'})`, auth: t.policies.auth })
+      }
+    }
+  }
+  return found
+}
+
+function hasAnyHeaderMutations(spec: any): boolean {
+  const check = (policies: any) =>
+    Boolean(policies?.requestHeaderModifier || policies?.responseHeaderModifier)
+  if (check(spec?.policies) || check(spec?.ai?.provider?.policies)) return true
+  if (Array.isArray(spec?.ai?.groups)) {
+    for (const g of spec.ai.groups) {
+      if (Array.isArray(g?.providers) && g.providers.some((p: any) => check(p?.policies))) {
+        return true
+      }
+    }
+  }
+  if (Array.isArray(spec?.mcp?.targets) && spec.mcp.targets.some((t: any) => check(t?.policies))) {
+    return true
+  }
+  return false
+}
+
 // Safely summarizes auth configuration — NEVER displays inline keys or tokens.
+// Shows BOTH Secret reference and inline redacted indicator if both are set.
 function renderAuthSummary(auth: any, namespace: string, onNavigate?: (ref: ResourceRef) => void) {
   if (!auth || typeof auth !== 'object') return null
+  const parts: React.ReactNode[] = []
+
   if (auth.secretRef?.name) {
-    return onNavigate ? (
-      <ResourceLink
-        name={auth.secretRef.name}
-        kind="secrets"
-        namespace={namespace}
-        onNavigate={() =>
-          onNavigate({
-            kind: 'Secret',
-            group: '',
-            namespace,
-            name: auth.secretRef.name,
-          })
-        }
-      />
-    ) : (
-      `Secret: ${auth.secretRef.name}`
+    parts.push(
+      onNavigate ? (
+        <ResourceLink
+          key="secretRef"
+          name={auth.secretRef.name}
+          kind="secrets"
+          namespace={namespace}
+          onNavigate={() =>
+            onNavigate({
+              kind: 'Secret',
+              group: '',
+              namespace,
+              name: auth.secretRef.name,
+            })
+          }
+        />
+      ) : (
+        <span key="secretRef">{`Secret: ${auth.secretRef.name}`}</span>
+      ),
     )
   }
-  if (auth.key || auth.token || auth.apiKey || auth.password || auth.inline) {
-    return <span className="text-theme-text-secondary">Inline credential configured (redacted)</span>
+
+  const hasInline = Boolean(
+    auth.key || auth.token || auth.apiKey || auth.password || auth.clientSecret || auth.inline || auth.jwks,
+  )
+  if (hasInline) {
+    parts.push(
+      <span key="inline" className="text-theme-text-secondary">
+        Inline credential configured (redacted)
+      </span>,
+    )
   }
-  if (auth.passthrough) {
-    return 'Passthrough'
-  }
-  if (auth.aws) {
-    return 'AWS IAM'
-  }
-  if (auth.gcp) {
-    return 'GCP IAM'
-  }
-  return 'Configured'
+
+  if (auth.passthrough) parts.push(<span key="passthrough">Passthrough</span>)
+  if (auth.aws) parts.push(<span key="aws">AWS IAM</span>)
+  if (auth.gcp) parts.push(<span key="gcp">GCP IAM</span>)
+
+  if (parts.length === 0) return 'Configured'
+  if (parts.length === 1) return parts[0]
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {parts.map((part, idx) => (
+        <span key={idx} className="inline-flex items-center gap-1.5">
+          {idx > 0 && <span className="text-theme-text-tertiary">+</span>}
+          {part}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+function formatTargetSelector(selector: any): string {
+  if (!selector || typeof selector !== 'object') return 'selector'
+  const group = typeof selector.group === 'string' ? selector.group : ''
+  const kind = typeof selector.kind === 'string' ? selector.kind : ''
+  const section = typeof selector.sectionName === 'string' ? selector.sectionName : ''
+  const head = kind && group ? `${kind}.${group}` : kind || group || 'Resource'
+  const labels = selector.matchLabels && typeof selector.matchLabels === 'object'
+    ? Object.entries(selector.matchLabels)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${String(v)}`)
+    : []
+  const labelPart = labels.length > 0 ? `[${labels.join(', ')}]` : ''
+  const sectionPart = section ? ` (${section})` : ''
+  return `${head}${labelPart}${sectionPart}`
+}
+
+function formatAncestorName(ancestor: any): string {
+  const ref = ancestor?.ancestorRef
+  if (!ref || typeof ref !== 'object') return 'Ancestor'
+  const kind = ref.kind || 'Gateway'
+  const ns = ref.namespace ? `${ref.namespace}/` : ''
+  const name = ref.name || '—'
+  const section = ref.sectionName ? `:${ref.sectionName}` : ''
+  return `${kind}/${ns}${name}${section}`
 }
 
 export function AgentgatewayBackendRenderer({ data, onNavigate }: RendererProps) {
-  const status = getAgentgatewayStatus(data)
+  const status = getAgentgatewayBackendStatus(data)
   const backendType = getAgentgatewayBackendType(data)
   const namespace = data?.metadata?.namespace || ''
   const spec = data?.spec ?? {}
   const providers = extractAIProviders(spec.ai)
   const mcpTargets = Array.isArray(spec.mcp?.targets) ? spec.mcp.targets : []
-  const authNode = spec.policies?.auth
-  const authSummary = renderAuthSummary(authNode, namespace, onNavigate)
-  const hasHeaderMutations = Boolean(spec.policies?.requestHeaderModifier || spec.policies?.responseHeaderModifier)
+  const authLocations = collectBackendAuthLocations(spec)
+  const hasHeaderMutations = hasAnyHeaderMutations(spec)
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
 
   return (
@@ -119,10 +227,16 @@ export function AgentgatewayBackendRenderer({ data, onNavigate }: RendererProps)
         </PropertyList>
       </Section>
 
-      {(authSummary || hasHeaderMutations) && (
+      {(authLocations.length > 0 || hasHeaderMutations) && (
         <Section title="Credentials & Policies" icon={KeyRound} defaultExpanded>
           <PropertyList>
-            {authSummary && <Property label="Authentication" value={authSummary} />}
+            {authLocations.map((loc, idx) => (
+              <Property
+                key={`${loc.scope}-${idx}`}
+                label={authLocations.length === 1 && loc.scope === 'Backend' ? 'Authentication' : `${loc.scope} Auth`}
+                value={renderAuthSummary(loc.auth, namespace, onNavigate)}
+              />
+            ))}
             {hasHeaderMutations && (
               <Property label="Header Modifiers" value="Configured (values omitted)" />
             )}
@@ -138,7 +252,7 @@ export function AgentgatewayBackendRenderer({ data, onNavigate }: RendererProps)
 }
 
 export function AgentgatewayPolicyRenderer({ data, onNavigate }: RendererProps) {
-  const status = getAgentgatewayStatus(data)
+  const status = getAgentgatewayPolicyStatus(data)
   const namespace = data?.metadata?.namespace || ''
   const spec = data?.spec ?? {}
   const targetRefs = Array.isArray(spec.targetRefs) ? spec.targetRefs : []
@@ -148,6 +262,7 @@ export function AgentgatewayPolicyRenderer({ data, onNavigate }: RendererProps) 
   const trafficFeatures = spec.traffic && typeof spec.traffic === 'object'
     ? Object.keys(spec.traffic)
     : []
+  const ancestors = Array.isArray(data?.status?.ancestors) ? data.status.ancestors : []
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
 
   return (
@@ -182,10 +297,57 @@ export function AgentgatewayPolicyRenderer({ data, onNavigate }: RendererProps) 
             {targetSelectors.length > 0 && (
               <Property
                 label="Target Selectors"
-                value={`${targetSelectors.length} label selector${targetSelectors.length === 1 ? '' : 's'} configured`}
+                value={targetSelectors.map((s: any) => formatTargetSelector(s)).join('; ')}
               />
             )}
           </PropertyList>
+        </Section>
+      )}
+
+      {ancestors.length > 0 && (
+        <Section title="Ancestor Attachment" icon={Network} defaultExpanded>
+          <div className="space-y-2 text-xs">
+            {ancestors.map((ancestor: any, idx: number) => {
+              const ancConds = Array.isArray(ancestor?.conditions) ? ancestor.conditions : []
+              return (
+                <div
+                  key={`${formatAncestorName(ancestor)}-${ancestor?.controllerName || idx}`}
+                  className="rounded border border-theme-border bg-theme-surface/50 px-2.5 py-2 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-theme-text-primary">{formatAncestorName(ancestor)}</span>
+                    {ancestor?.controllerName && (
+                      <span className="font-mono text-[11px] text-theme-text-tertiary">{ancestor.controllerName}</span>
+                    )}
+                  </div>
+                  {ancConds.length > 0 && (
+                    <div className="space-y-0.5">
+                      {ancConds.map((c: any, cIdx: number) => {
+                        const tone = agwConditionTone(c)
+                        return (
+                          <div key={`${c?.type || 'cond'}-${cIdx}`} className="flex flex-wrap items-baseline gap-1.5 text-[11px]">
+                            <span
+                              className={clsx(
+                                'font-medium',
+                                tone === 'ok' && 'text-emerald-600 dark:text-emerald-400',
+                                tone === 'warning' && 'text-amber-600 dark:text-amber-400',
+                                tone === 'fail' && 'text-red-600 dark:text-red-400',
+                                tone === 'unknown' && 'text-theme-text-secondary',
+                              )}
+                            >
+                              {c?.type}={c?.status}
+                              {c?.reason ? ` (${c.reason})` : ''}
+                            </span>
+                            {c?.message && <span className="text-theme-text-secondary">{c.message}</span>}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </Section>
       )}
 

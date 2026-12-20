@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/kagent"
 )
 
 const (
@@ -44,7 +46,7 @@ func summarizeAgentgatewayBackend(obj *unstructured.Unstructured) *ResourceSumma
 		s.Type = "DynamicForwardProxy"
 	}
 
-	s.Status, s.Issue = extractConditionStatusAndIssue(obj, "Accepted", "Ready")
+	s.Status, s.Issue = extractAgentgatewayConditionStatusAndIssue(obj, "Accepted", "Ready")
 	return s
 }
 
@@ -84,7 +86,8 @@ func extractAgentgatewayAIProviders(raw any) []string {
 }
 
 // summarizeAgentgatewayPolicy summarizes an agentgateway.dev/v1alpha1
-// AgentgatewayPolicy, disclosing both targetRefs and targetSelectors cleanly.
+// AgentgatewayPolicy, reusing Gateway API PolicyStatus (status.ancestors) and
+// disclosing both targetRefs and structured targetSelectors cleanly.
 func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "AgentgatewayPolicy",
@@ -99,18 +102,26 @@ func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummar
 			if rm, ok := r.(map[string]any); ok {
 				kind, _ := rm["kind"].(string)
 				name, _ := rm["name"].(string)
+				section, _ := rm["sectionName"].(string)
 				if name != "" {
+					label := name
 					if kind != "" {
-						targets = append(targets, kind+"/"+name)
-					} else {
-						targets = append(targets, name)
+						label = kind + "/" + name
 					}
+					if section != "" {
+						label += " (" + section + ")"
+					}
+					targets = append(targets, label)
 				}
 			}
 		}
 	}
-	if sels, found, _ := unstructured.NestedSlice(obj.Object, "spec", "targetSelectors"); found && len(sels) > 0 {
-		targets = append(targets, fmt.Sprintf("%d targetSelector(s)", len(sels)))
+	if sels, found, _ := unstructured.NestedSlice(obj.Object, "spec", "targetSelectors"); found {
+		for _, raw := range sels {
+			if formatted := formatAgentgatewayTargetSelector(raw); formatted != "" {
+				targets = append(targets, formatted)
+			}
+		}
 	}
 	if len(targets) > 0 {
 		s.Target = strings.Join(targets, ", ")
@@ -133,12 +144,100 @@ func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummar
 		s.Strategy = strings.Join(features, ", ")
 	}
 
-	s.Status, s.Issue = extractConditionStatusAndIssue(obj, "Accepted", "Ready")
+	if st, ok := gatewayPolicyStatus(obj); ok {
+		s.Status = st
+		if st != "Accepted" && st != "Attached" && st != "Programmed" {
+			s.Issue = firstAncestorProblemMessage(obj, st)
+		}
+	} else {
+		s.Status, s.Issue = extractAgentgatewayConditionStatusAndIssue(obj, "Accepted", "Ready")
+	}
 	return s
 }
 
+func formatAgentgatewayTargetSelector(raw any) string {
+	sm, ok := raw.(map[string]any)
+	if !ok || sm == nil {
+		return ""
+	}
+	group, _ := sm["group"].(string)
+	kind, _ := sm["kind"].(string)
+	section, _ := sm["sectionName"].(string)
+
+	var head string
+	switch {
+	case kind != "" && group != "":
+		head = kind + "." + group
+	case kind != "":
+		head = kind
+	case group != "":
+		head = group
+	default:
+		head = "selector"
+	}
+
+	var pairs []string
+	if labels, ok := sm["matchLabels"].(map[string]any); ok && len(labels) > 0 {
+		keys := make([]string, 0, len(labels))
+		for k := range labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if val, ok := labels[k].(string); ok {
+				pairs = append(pairs, k+"="+val)
+			}
+		}
+	}
+	label := head
+	if len(pairs) > 0 {
+		label += "[" + strings.Join(pairs, ",") + "]"
+	}
+	if section != "" {
+		label += ":" + section
+	}
+	return label
+}
+
+func firstAncestorProblemMessage(obj *unstructured.Unstructured, fallback string) string {
+	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, "status", "ancestors")
+	if !found || err != nil {
+		return fallback
+	}
+	ancestors, ok := raw.([]any)
+	if !ok {
+		return fallback
+	}
+	for _, a := range ancestors {
+		am, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		conds, _ := am["conditions"].([]any)
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			ct, _ := cm["type"].(string)
+			cs, _ := cm["status"].(string)
+			reason, _ := cm["reason"].(string)
+			msg, _ := cm["message"].(string)
+			if (isPolicyEffectCondition(ct) && cs == "False") ||
+				((ct == "Degraded" || ct == "Warning") && cs == "True") ||
+				(isPolicyEffectCondition(ct) && cs == "True" && (policyQualifiedReasons[reason] || reason == "PartiallyValid")) {
+				if msg != "" {
+					return fallback + ": " + msg
+				}
+			}
+		}
+	}
+	return fallback
+}
+
 // summarizeDynamoGraphDeployment summarizes an nvidia.com DynamoGraphDeployment
-// across both v1beta1 (status.components) and v1alpha1 (status.services).
+// across both v1beta1 (spec.components[], status.components) and v1alpha1
+// (spec.services, status.services).
 func summarizeDynamoGraphDeployment(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "DynamoGraphDeployment",
@@ -151,29 +250,104 @@ func summarizeDynamoGraphDeployment(obj *unstructured.Unstructured) *ResourceSum
 		s.Type = backend
 	}
 
-	// Count components (v1beta1 status.components or v1alpha1 status.services / spec.services)
-	if comps, found, _ := unstructured.NestedMap(obj.Object, "status", "components"); found && len(comps) > 0 {
-		s.Ready = fmt.Sprintf("%d component(s)", len(comps))
-	} else if svcs, found, _ := unstructured.NestedMap(obj.Object, "status", "services"); found && len(svcs) > 0 {
-		s.Ready = fmt.Sprintf("%d service(s)", len(svcs))
-	} else if svcs, found, _ := unstructured.NestedMap(obj.Object, "spec", "services"); found && len(svcs) > 0 {
-		s.Ready = fmt.Sprintf("%d service(s) declared", len(svcs))
+	declared := dynamoGraphDeclaredComponents(obj)
+	observed, observedReady := dynamoGraphObservedReadiness(obj)
+	switch {
+	case len(observed) > 0:
+		total := len(observed)
+		for name := range declared {
+			if _, ok := observed[name]; !ok {
+				total++
+			}
+		}
+		s.Ready = fmt.Sprintf("%d/%d ready", observedReady, total)
+	case len(declared) > 0:
+		s.Ready = fmt.Sprintf("%d declared", len(declared))
 	}
 
-	if state, _, _ := unstructured.NestedString(obj.Object, "status", "state"); state != "" {
-		s.Status = state
-	}
+	stale := isStaleGeneration(obj)
 	condStatus, condIssue := extractConditionStatusAndIssue(obj, "Ready", "Available")
-	if s.Status == "" {
+	state, _, _ := unstructured.NestedString(obj.Object, "status", "state")
+
+	switch {
+	case stale:
+		s.Status = "Updating"
+		if condIssue != "" {
+			s.Issue = condIssue
+		}
+	case condIssue != "":
+		// Ready=False / Available=False takes precedence over status.state="successful".
 		s.Status = condStatus
-	}
-	if condIssue != "" {
 		s.Issue = condIssue
+	case state != "":
+		s.Status = state
+	case condStatus != "":
+		s.Status = condStatus
 	}
 	return s
 }
 
-// summarizeDynamoComponentDeployment summarizes an nvidia.com DynamoComponentDeployment.
+func dynamoGraphDeclaredComponents(obj *unstructured.Unstructured) map[string]struct{} {
+	out := map[string]struct{}{}
+	// v1beta1: spec.components is a list of component objects.
+	if comps, found, _ := unstructured.NestedSlice(obj.Object, "spec", "components"); found {
+		for i, c := range comps {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := cm["name"].(string)
+			if name == "" {
+				name, _ = cm["type"].(string)
+			}
+			if name == "" {
+				name = fmt.Sprintf("component-%d", i)
+			}
+			out[name] = struct{}{}
+		}
+	}
+	// v1alpha1: spec.services is a map keyed by service name.
+	if svcs, found, _ := unstructured.NestedMap(obj.Object, "spec", "services"); found {
+		for name := range svcs {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+func dynamoGraphObservedReadiness(obj *unstructured.Unstructured) (map[string]bool, int) {
+	raw, found, _ := unstructured.NestedMap(obj.Object, "status", "components")
+	if !found || len(raw) == 0 {
+		raw, found, _ = unstructured.NestedMap(obj.Object, "status", "services")
+	}
+	if !found || len(raw) == 0 {
+		return nil, 0
+	}
+	out := make(map[string]bool, len(raw))
+	readyCount := 0
+	for name, val := range raw {
+		isReady := false
+		if m, ok := val.(map[string]any); ok {
+			if r, ok := m["ready"].(bool); ok {
+				isReady = r
+			} else if rr, hasRR, _ := unstructured.NestedInt64(m, "readyReplicas"); hasRR {
+				rep, hasRep, _ := unstructured.NestedInt64(m, "replicas")
+				isReady = (!hasRep && rr > 0) || (hasRep && rep > 0 && rr >= rep)
+			} else if st, _ := m["state"].(string); strings.EqualFold(st, "ready") || strings.EqualFold(st, "successful") || strings.EqualFold(st, "running") {
+				isReady = true
+			}
+		}
+		out[name] = isReady
+		if isReady {
+			readyCount++
+		}
+	}
+	return out, readyCount
+}
+
+// summarizeDynamoComponentDeployment summarizes an nvidia.com DynamoComponentDeployment
+// across both v1beta1 (spec.type, status.component.readyReplicas, status.observedGeneration)
+// and v1alpha1 (spec.componentType, status.readyReplicas).
 func summarizeDynamoComponentDeployment(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "DynamoComponentDeployment",
@@ -182,22 +356,66 @@ func summarizeDynamoComponentDeployment(obj *unstructured.Unstructured) *Resourc
 		Age:       age(obj.GetCreationTimestamp().Time),
 	}
 
-	if compType, _, _ := unstructured.NestedString(obj.Object, "spec", "componentType"); compType != "" {
+	if compType, _, _ := unstructured.NestedString(obj.Object, "spec", "type"); compType != "" {
+		s.Type = compType
+	} else if compType, _, _ := unstructured.NestedString(obj.Object, "spec", "componentType"); compType != "" {
 		s.Type = compType
 	}
-	if desired, found, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas"); found {
-		ready, _, _ := unstructured.NestedInt64(obj.Object, "status", "readyReplicas")
-		s.Desired = int32(desired)
-		s.Current = int32(ready)
-		s.Ready = formatInt64Pair(ready, desired)
+
+	desired, hasDesired, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+	ready, hasReady, _ := unstructured.NestedInt64(obj.Object, "status", "component", "readyReplicas")
+	if !hasReady {
+		ready, hasReady, _ = unstructured.NestedInt64(obj.Object, "status", "readyReplicas")
 	}
-	s.Status, s.Issue = extractConditionStatusAndIssue(obj, "Ready", "Available")
+	if hasDesired {
+		s.Desired = int32(desired)
+	}
+	if hasReady {
+		s.Current = int32(ready)
+		if hasDesired {
+			s.Ready = formatInt64Pair(ready, desired)
+		}
+	}
+
+	stale := isStaleGeneration(obj)
+	condStatus, condIssue := extractConditionStatusAndIssue(obj, "Ready", "Available")
+
+	switch {
+	case stale:
+		s.Status = "Updating"
+		if condIssue != "" {
+			s.Issue = condIssue
+		}
+	case condStatus != "":
+		s.Status = condStatus
+		s.Issue = condIssue
+	case hasDesired && hasReady:
+		switch {
+		case desired == 0 && ready == 0:
+			s.Status = "Scaled to zero"
+		case ready >= desired:
+			s.Status = "Ready"
+		default:
+			s.Status = "Scaling"
+		}
+	}
 	return s
+}
+
+func isStaleGeneration(obj *unstructured.Unstructured) bool {
+	gen := obj.GetGeneration()
+	if gen <= 0 {
+		return false
+	}
+	obs, found, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
+	return found && obs > 0 && obs < gen
 }
 
 // summarizeKubeAIModel summarizes a kubeai.org/v1 Model.
 // Upstream KubeAI Model carries status.replicas.{all, ready} and status.cache.loaded
-// (no status.conditions). Scale-to-zero (all==0 && ready==0) is healthy/idle.
+// (no status.conditions). Desired replicas come from spec.replicas / spec.minReplicas
+// so missing capacity reads as Awaiting replicas or Scaling, while intended zero
+// reads as Scaled to zero.
 func summarizeKubeAIModel(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "Model",
@@ -210,30 +428,89 @@ func summarizeKubeAIModel(obj *unstructured.Unstructured) *ResourceSummary {
 		s.Type = engine
 	}
 	if url, _, _ := unstructured.NestedString(obj.Object, "spec", "url"); url != "" {
-		s.Target = url
+		s.Target = kagent.StripURLCredentials(url)
 	}
 	if profile, _, _ := unstructured.NestedString(obj.Object, "spec", "resourceProfile"); profile != "" {
 		s.Strategy = profile
 	}
 
+	desiredFloor := int64(0)
+	if specRep, hasSpecRep, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas"); hasSpecRep && specRep > desiredFloor {
+		desiredFloor = specRep
+	}
+	if minRep, hasMinRep, _ := unstructured.NestedInt64(obj.Object, "spec", "minReplicas"); hasMinRep && minRep > desiredFloor {
+		desiredFloor = minRep
+	}
+
 	allReplicas, hasAll, _ := unstructured.NestedInt64(obj.Object, "status", "replicas", "all")
-	readyReplicas, _, _ := unstructured.NestedInt64(obj.Object, "status", "replicas", "ready")
-	if hasAll {
-		s.Desired = int32(allReplicas)
+	readyReplicas, hasReady, _ := unstructured.NestedInt64(obj.Object, "status", "replicas", "ready")
+	if hasAll || hasReady {
+		target := desiredFloor
+		if allReplicas > target {
+			target = allReplicas
+		}
+		s.Desired = int32(target)
 		s.Current = int32(readyReplicas)
-		s.Ready = formatInt64Pair(readyReplicas, allReplicas)
+		s.Ready = formatInt64Pair(readyReplicas, target)
 		switch {
-		case allReplicas == 0 && readyReplicas == 0:
+		case target == 0 && allReplicas == 0 && readyReplicas == 0:
 			s.Status = "Scaled to zero"
-		case readyReplicas >= allReplicas && allReplicas > 0:
+		case allReplicas == 0 && target > 0:
+			s.Status = "Awaiting replicas"
+			s.Issue = fmt.Sprintf("0/%d replicas ready", target)
+		case readyReplicas >= target && target > 0:
 			s.Status = "Ready"
 		default:
 			s.Status = "Scaling"
 		}
 	} else {
+		if desiredFloor > 0 {
+			s.Desired = int32(desiredFloor)
+		}
 		s.Status = "Unknown"
 	}
 	return s
+}
+
+func extractAgentgatewayConditionStatusAndIssue(obj *unstructured.Unstructured, types ...string) (string, string) {
+	conds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	if !found || len(conds) == 0 {
+		return "", ""
+	}
+	for _, want := range types {
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			if ct, _ := cm["type"].(string); ct != want {
+				continue
+			}
+			cs, _ := cm["status"].(string)
+			reason, _ := cm["reason"].(string)
+			msg, _ := cm["message"].(string)
+			if cs == "True" {
+				if reason == "PartiallyValid" || reason == "PartiallyProgrammed" {
+					if msg != "" {
+						return reason, reason + ": " + msg
+					}
+					return reason, reason
+				}
+				return want, ""
+			}
+			if cs == "False" {
+				st := reason
+				if st == "" {
+					st = "Not" + want
+				}
+				if msg != "" {
+					return st, st + ": " + msg
+				}
+				return st, st
+			}
+		}
+	}
+	return "", ""
 }
 
 func extractConditionStatusAndIssue(obj *unstructured.Unstructured, types ...string) (string, string) {

@@ -113,7 +113,9 @@ capability, and the bindings the grants ask for.
 {{- $helm := include "radar.ceilingRules" (dict "root" . "rules" $caps.helm "write" true) | fromJsonArray -}}
 {{- range $group := $credentialGroups | uniq | sortAlpha -}}
 {{- $kinds := index $data.credentialKinds $group -}}
+{{- if $kinds.other -}}
 {{- $edit = append $edit (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.other "verbs" $editVerbs) | fromJson) -}}
+{{- end -}}
 {{- $secrets = append $secrets (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "get" "list")) | fromJson) -}}
 {{- $helm = append $helm (include "radar.ceilingRule" (dict "groups" (list $group) "resources" $kinds.credential "verbs" (list "create" "update" "patch" "delete") "write" true) | fromJson) -}}
 {{- end -}}

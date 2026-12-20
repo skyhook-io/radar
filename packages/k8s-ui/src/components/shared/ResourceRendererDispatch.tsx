@@ -103,7 +103,7 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
-import { getAgentgatewayStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
+import { getAgentgatewayBackendStatus, getAgentgatewayPolicyStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
 import {
   getDynamoComponentDeploymentStatus,
   getDynamoGraphDeploymentStatus,
@@ -1593,7 +1593,8 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   if (k === 'jobtemplates' && data?.apiVersion?.startsWith('flow.volcano.sh/')) return getJobTemplateStatus(data)
   if (k === 'ragengines' && data?.apiVersion?.startsWith('kaito.sh/')) return getRAGEngineStatus(data)
   if (k === 'nimservices' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMServiceStatus(data)
-  if ((k === 'agentgatewaybackends' || k === 'agentgatewaypolicies') && isAgentgatewayResource(data)) return getAgentgatewayStatus(data)
+  if (k === 'agentgatewaybackends' && isAgentgatewayResource(data)) return getAgentgatewayBackendStatus(data)
+  if (k === 'agentgatewaypolicies' && isAgentgatewayResource(data)) return getAgentgatewayPolicyStatus(data)
   if (k === 'dynamographdeployments' && isDynamoGraphDeployment(data)) return getDynamoGraphDeploymentStatus(data)
   if (k === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data)) return getDynamoComponentDeploymentStatus(data)
   if (k === 'models' && isKubeAIModel(data)) return getKubeAIModelStatus(data)

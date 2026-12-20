@@ -29,7 +29,8 @@ func TestAgentgatewayCredentialGVRAndReadPolicy(t *testing.T) {
 		{"AgentgatewayBackend", "agentgateway.dev", "agentgatewaybackends", true},
 		{"agentgatewaypolicies", "agentgateway.dev", "agentgatewaypolicies", true},
 		{"AgentgatewayPolicy", "agentgateway.dev", "agentgatewaypolicies", true},
-		{"agentgatewayparameters", "agentgateway.dev", "", false},
+		{"agentgatewayparameters", "agentgateway.dev", "agentgatewayparameters", true},
+		{"AgentgatewayParameters", "agentgateway.dev", "agentgatewayparameters", true},
 		{"agentgatewaybackends", "example.com", "", false},
 	} {
 		gvr, ok := AgentgatewayCredentialGVR(disc, tt.kind, tt.group)
@@ -47,13 +48,13 @@ func TestAgentgatewayCredentialGVRAndReadPolicy(t *testing.T) {
 	if g, r, ok := ExactNamespaceAccessNode(resolved); !ok || g != "agentgateway.dev" || r != "agentgatewaypolicies" {
 		t.Fatalf("ExactNamespaceAccessNode(resolved) = (%q, %q, %v)", g, r, ok)
 	}
-	nonCred := &topology.Node{Data: map[string]any{"apiVersion": "agentgateway.dev/v1alpha1", "resource": "agentgatewayparameters"}}
-	if g, r, ok := ExactNamespaceAccessNode(nonCred); !ok || g != "" || r != "" {
-		t.Fatalf("ExactNamespaceAccessNode(parameters) = (%q, %q, %v), want empty/true", g, r, ok)
+	paramsNode := &topology.Node{Data: map[string]any{"apiVersion": "agentgateway.dev/v1alpha1", "resource": "agentgatewayparameters"}}
+	if g, r, ok := ExactNamespaceAccessNode(paramsNode); !ok || g != "agentgateway.dev" || r != "agentgatewayparameters" {
+		t.Fatalf("ExactNamespaceAccessNode(parameters) = (%q, %q, %v), want agentgateway.dev/agentgatewayparameters", g, r, ok)
 	}
 
-	// Credential-bearing dynamic GVR skips string interning and excludes topology.
-	for _, res := range []string{"agentgatewaybackends", "agentgatewaypolicies"} {
+	// All three credential-bearing dynamic GVRs skip string interning and exclude topology.
+	for _, res := range []string{"agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"} {
 		gvr := schema.GroupVersionResource{Group: "agentgateway.dev", Version: "v1alpha1", Resource: res}
 		if !IsCredentialBearingDynamicGVR(gvr) || !RequiresExactNamespaceAccess(gvr) {
 			t.Errorf("%v must be credential-bearing and require exact namespace access", gvr)

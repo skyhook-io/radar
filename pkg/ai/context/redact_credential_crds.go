@@ -54,57 +54,141 @@ func redactCredentialCRDs(obj map[string]any) {
 		}
 		redactSecretFieldValues(spec)
 	case "agentgateway.dev":
-		if kind != "AgentgatewayBackend" && kind != "AgentgatewayPolicy" {
+		switch kind {
+		case "AgentgatewayBackend", "AgentgatewayPolicy":
+			redactAgentgatewaySpec(spec)
+		case "AgentgatewayParameters":
+			redactInlineEnvTrees(spec)
+			redactAllStringsAt(spec, "rawConfig")
+			redactAgentgatewaySpec(spec)
+		default:
 			return
 		}
-		redactAgentgatewaySpec(spec)
 	case "nvidia.com":
-		if kind != "DynamoGraphDeployment" && kind != "DynamoComponentDeployment" {
+		switch kind {
+		case "DynamoGraphDeployment", "DynamoComponentDeployment", "DynamoGraphDeploymentRequest":
+			redactInlineEnvTrees(spec)
+		default:
 			return
 		}
-		redactInlineEnvTrees(spec)
 	case "kubeai.org":
 		if kind != "Model" {
 			return
 		}
 		redactInlineEnvTrees(spec)
+		redactKubeAIFiles(spec)
 	default:
 		return
 	}
 	dropAppliedCopies(obj)
 }
 
+var agentgatewaySensitiveContainers = map[string]bool{
+	"auth":                   true,
+	"basicAuth":              true,
+	"basicAuthentication":    true,
+	"apiKeyAuth":             true,
+	"apiKey":                 true,
+	"jwtAuth":                true,
+	"jwtAuthentication":      true,
+	"extAuth":                true,
+	"authorization":          true,
+	"requestHeaderModifier":  true,
+	"responseHeaderModifier": true,
+	"transformations":        true,
+	"transformation":         true,
+	"directResponse":         true,
+	"csrf":                   true,
+}
+
+var agentgatewayHeaderContainers = map[string]bool{
+	"headers":            true,
+	"defaultHeaders":     true,
+	"addRequestHeaders":  true,
+	"addResponseHeaders": true,
+	"add":                true,
+	"set":                true,
+}
+
+var agentgatewaySensitiveLeafKeys = map[string]bool{
+	"key":          true,
+	"apiKey":       true,
+	"token":        true,
+	"password":     true,
+	"clientSecret": true,
+	"inline":       true,
+	"jwks":         true,
+	"secret":       true,
+	"credentials":  true,
+	"rawConfig":    true,
+}
+
+// agentgatewaySafeMetadataKeys are structural non-secret fields preserved when
+// redacting sensitive auth/header/transformation subtrees fail-closed.
+var agentgatewaySafeMetadataKeys = map[string]bool{
+	"name":        true,
+	"headerName":  true,
+	"mode":        true,
+	"type":        true,
+	"kind":        true,
+	"group":       true,
+	"namespace":   true,
+	"port":        true,
+	"host":        true,
+	"region":      true,
+	"service":     true,
+	"provider":    true,
+	"match":       true,
+	"prefix":      true,
+	"exact":       true,
+	"method":      true,
+	"path":        true,
+	"issuer":      true,
+	"audience":    true,
+	"jwksPath":    true,
+	"scheme":      true,
+	"realm":       true,
+	"failureMode": true,
+	"statPrefix":  true,
+	"projectId":   true,
+	"location":    true,
+}
+
+var agentgatewayRefKeys = map[string]bool{
+	"secretRef":        true,
+	"secretKeyRef":     true,
+	"backendRef":       true,
+	"backendObjectRef": true,
+}
+
+var agentgatewayRefSafeFields = map[string]bool{
+	"name":        true,
+	"namespace":   true,
+	"kind":        true,
+	"group":       true,
+	"key":         true,
+	"port":        true,
+	"sectionName": true,
+}
+
 // redactAgentgatewaySpec structurally redacts inline credentials, auth keys,
 // literal header mutations, and transformation expressions across
-// AgentgatewayBackend and AgentgatewayPolicy while preserving secretRef names,
-// header names, provider types, and target selectors/refs.
+// AgentgatewayBackend, AgentgatewayPolicy, and AgentgatewayParameters while
+// preserving secretRef names, header names, provider types, and target refs.
 func redactAgentgatewaySpec(node any) {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
-			switch k {
-			case "key", "apiKey", "token", "password", "clientSecret", "inline", "jwks":
-				if s, ok := val.(string); ok && s != "" {
-					v[k] = kagent.Redacted
-					continue
-				}
-			case "auth":
-				redactAgentgatewayAuth(val)
-				continue
-			case "requestHeaderModifier", "responseHeaderModifier":
-				redactHeaderModifier(val)
-				continue
-			case "headers", "defaultHeaders", "add", "set":
-				redactHeaderValues(val)
-				continue
-			case "transformations", "transformation":
-				redactAllStrings(val)
-				continue
-			case "basicAuth", "apiKeyAuth", "jwtAuth", "extAuth", "authorization":
+			switch {
+			case agentgatewayHeaderContainers[k]:
+				v[k] = redactHeaderValues(val)
+			case agentgatewaySensitiveContainers[k]:
+				v[k] = redactAgentgatewaySensitiveSubtree(val)
+			case agentgatewaySensitiveLeafKeys[k]:
+				v[k] = redactAllStrings(val)
+			default:
 				redactAgentgatewaySpec(val)
-				continue
 			}
-			redactAgentgatewaySpec(val)
 		}
 	case []any:
 		for _, item := range v {
@@ -113,55 +197,115 @@ func redactAgentgatewaySpec(node any) {
 	}
 }
 
-func redactAgentgatewayAuth(node any) {
-	m, ok := node.(map[string]any)
-	if !ok || m == nil {
-		return
-	}
-	for k, val := range m {
-		// Keep secretRef / passthrough / aws / gcp metadata names; redact inline keys/tokens/credentials.
-		switch k {
-		case "secretRef", "passthrough", "backend":
-			continue
-		case "key", "token", "apiKey", "password", "inline", "credentials":
-			if s, ok := val.(string); ok && s != "" {
-				m[k] = kagent.Redacted
-			} else {
-				redactAllStrings(val)
-			}
-		default:
-			redactAgentgatewaySpec(val)
-		}
-	}
-}
-
-func redactHeaderModifier(node any) {
-	m, ok := node.(map[string]any)
-	if !ok || m == nil {
-		return
-	}
-	for _, field := range []string{"add", "set"} {
-		if list, ok := m[field]; ok {
-			redactHeaderValues(list)
-		}
-	}
-}
-
-func redactHeaderValues(node any) {
+// redactAgentgatewaySensitiveSubtree fails closed: inside auth, header, and
+// transformation subtrees every non-empty string (including []string entries
+// such as basicAuthentication.users and unknown keys like clientSecret or jwks)
+// is replaced with kagent.Redacted unless it sits under an allowlisted
+// structural metadata or reference key.
+func redactAgentgatewaySensitiveSubtree(node any) any {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
-			if s, ok := val.(string); ok && s != "" {
-				v[k] = kagent.Redacted
+			switch {
+			case agentgatewayRefKeys[k]:
+				v[k] = redactRefPreservingIdentity(val)
+			case agentgatewayHeaderContainers[k]:
+				v[k] = redactHeaderValues(val)
+			case agentgatewaySafeMetadataKeys[k]:
+				if _, isStr := val.(string); !isStr {
+					v[k] = redactAgentgatewaySensitiveSubtree(val)
+				}
+			default:
+				v[k] = redactAgentgatewaySensitiveSubtree(val)
 			}
 		}
+		return v
 	case []any:
-		for _, item := range v {
-			if m, ok := item.(map[string]any); ok {
-				if s, ok := m["value"].(string); ok && s != "" {
-					m["value"] = kagent.Redacted
-				}
+		for i, item := range v {
+			v[i] = redactAgentgatewaySensitiveSubtree(item)
+		}
+		return v
+	case string:
+		if v != "" {
+			return kagent.Redacted
+		}
+		return v
+	default:
+		return node
+	}
+}
+
+func redactRefPreservingIdentity(node any) any {
+	m, ok := node.(map[string]any)
+	if !ok || m == nil {
+		return redactAllStrings(node)
+	}
+	for k, val := range m {
+		if agentgatewayRefSafeFields[k] {
+			if _, isStr := val.(string); isStr {
+				continue
 			}
+		}
+		m[k] = redactAllStrings(val)
+	}
+	return m
+}
+
+func redactHeaderValues(node any) any {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			v[k] = redactAllStrings(val)
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			switch it := item.(type) {
+			case map[string]any:
+				for k, val := range it {
+					if k == "name" {
+						if _, isStr := val.(string); isStr {
+							continue
+						}
+					}
+					it[k] = redactAllStrings(val)
+				}
+			case string:
+				if it != "" {
+					v[i] = kagent.Redacted
+				}
+			default:
+				v[i] = redactAllStrings(item)
+			}
+		}
+		return v
+	case string:
+		if v != "" {
+			return kagent.Redacted
+		}
+		return v
+	default:
+		return node
+	}
+}
+
+// redactKubeAIFiles blanks spec.files[].content on KubeAI Models while
+// preserving each entry's file path.
+func redactKubeAIFiles(spec map[string]any) {
+	if spec == nil {
+		return
+	}
+	files, ok := spec["files"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range files {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, ok := fm["content"].(string); ok && s != "" {
+			fm["content"] = kagent.Redacted
 		}
 	}
 }

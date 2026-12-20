@@ -4,8 +4,10 @@ import { Section, PropertyList, Property, ConditionsSection, type ConditionTone 
 import type { ResourceRef } from '../../../types'
 import {
   getDynamoComponentDeploymentStatus,
+  getDynamoComponentReadyReplicas,
   getDynamoGraphDeploymentStatus,
   getKubeAIModelStatus,
+  isStaleObservedGeneration,
 } from '../resource-utils-dynamo-kubeai'
 
 interface RendererProps {
@@ -20,16 +22,45 @@ function standardConditionTone(condition: any): ConditionTone {
   return 'unknown'
 }
 
+function getDeclaredGraphComponents(spec: any): string[] {
+  const names: string[] = []
+  const seen = new Set<string>()
+  // v1beta1: spec.components[]
+  if (Array.isArray(spec?.components)) {
+    spec.components.forEach((c: any, idx: number) => {
+      const name = (typeof c?.name === 'string' && c.name)
+        || (typeof c?.type === 'string' && c.type)
+        || `component-${idx}`
+      if (!seen.has(name)) {
+        seen.add(name)
+        names.push(name)
+      }
+    })
+  }
+  // v1alpha1: spec.services map
+  if (spec?.services && typeof spec.services === 'object' && !Array.isArray(spec.services)) {
+    for (const name of Object.keys(spec.services)) {
+      if (!seen.has(name)) {
+        seen.add(name)
+        names.push(name)
+      }
+    }
+  }
+  return names
+}
+
 export function DynamoGraphDeploymentRenderer({ data }: RendererProps) {
   const status = getDynamoGraphDeploymentStatus(data)
+  const stale = isStaleObservedGeneration(data)
   const spec = data?.spec ?? {}
   const statusComponents = data?.status?.components && typeof data.status.components === 'object'
     ? data.status.components
     : data?.status?.services && typeof data.status.services === 'object'
       ? data.status.services
       : null
-  const specServices = spec.services && typeof spec.services === 'object' ? Object.keys(spec.services) : []
-  const componentNames = statusComponents ? Object.keys(statusComponents) : specServices
+  const declaredNames = getDeclaredGraphComponents(spec)
+  const observedNames = statusComponents ? Object.keys(statusComponents) : []
+  const allNames = Array.from(new Set([...declaredNames, ...observedNames]))
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
 
   return (
@@ -40,25 +71,37 @@ export function DynamoGraphDeploymentRenderer({ data }: RendererProps) {
             label="Status"
             value={<span className={clsx('badge-sm', status.color)}>{status.text}</span>}
           />
+          {stale && (
+            <Property
+              label="Rollout"
+              value={`Observed generation ${data.status.observedGeneration} / ${data.metadata.generation}`}
+            />
+          )}
           {spec.backendFramework && (
             <Property label="Backend Framework" value={spec.backendFramework} />
           )}
           {spec.pvcs && Array.isArray(spec.pvcs) && spec.pvcs.length > 0 && (
             <Property label="PVCs" value={spec.pvcs.map((p: any) => p?.name || 'pvc').join(', ')} />
           )}
-          {componentNames.length > 0 && (
-            <Property label="Components" value={`${componentNames.length} (${componentNames.join(', ')})`} />
+          {declaredNames.length > 0 && (
+            <Property label="Declared Components" value={`${declaredNames.length} (${declaredNames.join(', ')})`} />
+          )}
+          {observedNames.length > 0 && (
+            <Property label="Observed Components" value={`${observedNames.length} / ${allNames.length}`} />
           )}
         </PropertyList>
       </Section>
 
-      {statusComponents && Object.keys(statusComponents).length > 0 && (
+      {allNames.length > 0 && (
         <Section title="Component Status" icon={Boxes} defaultExpanded>
           <div className="space-y-2 text-xs">
-            {Object.entries(statusComponents).map(([name, info]: [string, any]) => {
-              const readyText = typeof info?.readyReplicas === 'number' && typeof info?.replicas === 'number'
-                ? `${info.readyReplicas}/${info.replicas} ready`
-                : info?.state || (info?.ready === true ? 'Ready' : info?.ready === false ? 'Not ready' : 'Observed')
+            {allNames.map((name) => {
+              const info = statusComponents?.[name]
+              const readyText = !info
+                ? 'Pending (not yet observed)'
+                : typeof info?.readyReplicas === 'number' && typeof info?.replicas === 'number'
+                  ? `${info.readyReplicas}/${info.replicas} ready`
+                  : info?.state || (info?.ready === true ? 'Ready' : info?.ready === false ? 'Not ready' : 'Observed')
               return (
                 <div
                   key={name}
@@ -82,9 +125,11 @@ export function DynamoGraphDeploymentRenderer({ data }: RendererProps) {
 
 export function DynamoComponentDeploymentRenderer({ data }: RendererProps) {
   const status = getDynamoComponentDeploymentStatus(data)
+  const stale = isStaleObservedGeneration(data)
   const spec = data?.spec ?? {}
+  const componentType = spec.type || spec.componentType
   const replicas = spec.replicas
-  const readyReplicas = data?.status?.readyReplicas
+  const readyReplicas = getDynamoComponentReadyReplicas(data)
   const conditions = Array.isArray(data?.status?.conditions) ? data.status.conditions : []
 
   return (
@@ -95,12 +140,18 @@ export function DynamoComponentDeploymentRenderer({ data }: RendererProps) {
             label="Status"
             value={<span className={clsx('badge-sm', status.color)}>{status.text}</span>}
           />
-          {spec.componentType && <Property label="Component Type" value={spec.componentType} />}
+          {stale && (
+            <Property
+              label="Rollout"
+              value={`Observed generation ${data.status.observedGeneration} / ${data.metadata.generation}`}
+            />
+          )}
+          {componentType && <Property label="Component Type" value={componentType} />}
           {spec.dynamoNamespace && <Property label="Dynamo Namespace" value={spec.dynamoNamespace} />}
           {typeof replicas === 'number' && (
             <Property
               label="Replicas"
-              value={typeof readyReplicas === 'number' ? `${readyReplicas}/${replicas} ready` : String(replicas)}
+              value={typeof readyReplicas === 'number' ? `${readyReplicas}/${replicas} ready` : `${replicas} desired`}
             />
           )}
         </PropertyList>
@@ -120,6 +171,14 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
   const cacheLoaded = data?.status?.cache?.loaded
   const features = Array.isArray(spec.features) ? spec.features : []
   const envNames = spec.env && typeof spec.env === 'object' ? Object.keys(spec.env) : []
+  const filePaths = Array.isArray(spec.files)
+    ? spec.files.map((f: any) => f?.path).filter((p: any): p is string => typeof p === 'string' && p.length > 0)
+    : []
+  const targetReplicas = Math.max(
+    typeof spec.replicas === 'number' ? Math.max(0, spec.replicas) : 0,
+    typeof spec.minReplicas === 'number' ? Math.max(0, spec.minReplicas) : 0,
+    typeof replicas?.all === 'number' ? replicas.all : 0,
+  )
 
   return (
     <Section title="KubeAI Model" icon={Cpu} defaultExpanded>
@@ -132,8 +191,11 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
         {spec.url && <Property label="Model URL" value={<span className="font-mono text-xs break-all">{spec.url}</span>} />}
         {features.length > 0 && <Property label="Features" value={features.join(', ')} />}
         {spec.resourceProfile && <Property label="Resource Profile" value={spec.resourceProfile} />}
-        {replicas && (
-          <Property label="Replicas" value={`${replicas.ready ?? 0}/${replicas.all ?? 0} ready`} />
+        {(replicas || targetReplicas > 0) && (
+          <Property
+            label="Replicas"
+            value={`${replicas?.ready ?? 0}/${targetReplicas} ready${typeof replicas?.all === 'number' && replicas.all !== targetReplicas ? ` (${replicas.all} created)` : ''}`}
+          />
         )}
         {(spec.minReplicas !== undefined || spec.maxReplicas !== undefined) && (
           <Property
@@ -146,6 +208,9 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
         )}
         {envNames.length > 0 && (
           <Property label="Environment Keys" value={`${envNames.join(', ')} (values omitted)`} />
+        )}
+        {filePaths.length > 0 && (
+          <Property label="Mounted Files" value={`${filePaths.join(', ')} (content omitted)`} />
         )}
       </PropertyList>
     </Section>

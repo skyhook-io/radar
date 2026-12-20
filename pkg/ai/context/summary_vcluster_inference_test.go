@@ -11,7 +11,7 @@ import (
 func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 	const canaryKey = "sk-canary-super-secret-99999"
 
-	t.Run("AgentgatewayBackend summary and inline key redaction", func(t *testing.T) {
+	t.Run("AgentgatewayBackend summary, PartiallyValid degradation, and fail-closed redaction", func(t *testing.T) {
 		obj := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "agentgateway.dev/v1alpha1",
@@ -29,8 +29,11 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 					},
 					"policies": map[string]any{
 						"auth": map[string]any{
-							"key":       canaryKey,
-							"secretRef": map[string]any{"name": "openai-secret"},
+							"key":          canaryKey,
+							"clientSecret": canaryKey + "-client",
+							"jwks":         canaryKey + "-jwks",
+							"unknownToken": canaryKey + "-unknown",
+							"secretRef":    map[string]any{"name": "openai-secret"},
 						},
 						"requestHeaderModifier": map[string]any{
 							"set": []any{map[string]any{"name": "X-Custom-Auth", "value": canaryKey}},
@@ -38,14 +41,19 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 					},
 				},
 				"status": map[string]any{
-					"conditions": []any{map[string]any{"type": "Accepted", "status": "True"}},
+					"conditions": []any{map[string]any{
+						"type":    "Accepted",
+						"status":  "True",
+						"reason":  "PartiallyValid",
+						"message": "one fallback target failed validation",
+					}},
 				},
 			},
 		}
 
 		s := summarizeUnstructured(obj)
-		if s.Type != "AI" || s.Target != "openai" || s.Status != "Accepted" {
-			t.Fatalf("summary = %+v", s)
+		if s.Type != "AI" || s.Target != "openai" || s.Status != "PartiallyValid" || !strings.Contains(s.Issue, "PartiallyValid") {
+			t.Fatalf("PartiallyValid summary = %+v", s)
 		}
 		detail, err := minifyDetail(obj)
 		if err != nil {
@@ -60,28 +68,59 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		}
 	})
 
-	t.Run("AgentgatewayPolicy discloses targetSelectors and redacts backend auth", func(t *testing.T) {
+	t.Run("AgentgatewayPolicy uses status.ancestors, structured targetSelectors, and redacts basicAuthentication.users and extAuth", func(t *testing.T) {
 		obj := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "agentgateway.dev/v1alpha1",
 				"kind":       "AgentgatewayPolicy",
 				"metadata":   map[string]any{"name": "metered-policy", "namespace": "gateway"},
 				"spec": map[string]any{
-					"targetRefs":      []any{map[string]any{"kind": "HTTPRoute", "name": "llm-route"}},
-					"targetSelectors": []any{map[string]any{"matchLabels": map[string]any{"tier": "gpu"}}},
-					"traffic":         map[string]any{"rateLimit": map[string]any{"local": []any{}}},
+					"targetSelectors": []any{map[string]any{
+						"group":       "gateway.networking.k8s.io",
+						"kind":        "HTTPRoute",
+						"matchLabels": map[string]any{"tier": "gpu"},
+						"sectionName": "https",
+					}},
+					"traffic": map[string]any{
+						"basicAuthentication": map[string]any{
+							"users": []any{"alice:$apr1$" + canaryKey},
+						},
+						"extAuth": map[string]any{
+							"http": map[string]any{
+								"addRequestHeaders": map[string]any{
+									"X-Ext-Secret": "Bearer " + canaryKey,
+								},
+							},
+						},
+					},
 					"backend": map[string]any{
 						"auth": map[string]any{"key": canaryKey},
 					},
 				},
 				"status": map[string]any{
-					"conditions": []any{map[string]any{"type": "Accepted", "status": "True"}},
+					"ancestors": []any{
+						map[string]any{
+							"ancestorRef":    map[string]any{"kind": "Gateway", "name": "ai-gw"},
+							"controllerName": "agentgateway.dev/controller",
+							"conditions": []any{
+								map[string]any{
+									"type":    "Attached",
+									"status":  "False",
+									"reason":  "NoMatchingTarget",
+									"message": "no HTTPRoute matched tier=gpu",
+								},
+							},
+						},
+					},
 				},
 			},
 		}
 		s := summarizeUnstructured(obj)
-		if !strings.Contains(s.Target, "HTTPRoute/llm-route") || !strings.Contains(s.Target, "1 targetSelector(s)") {
-			t.Fatalf("policy target = %q", s.Target)
+		if s.Status != "NoMatchingTarget" || !strings.Contains(s.Issue, "no HTTPRoute matched") {
+			t.Fatalf("policy ancestor rejection summary = %+v", s)
+		}
+		if !strings.Contains(s.Target, "HTTPRoute.gateway.networking.k8s.io[tier=gpu]:https") {
+			t.Fatalf("policy target = %q, want structured targetSelector", s.Target)
 		}
 		detail, err := minifyDetail(obj)
 		if err != nil {
@@ -93,16 +132,39 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		}
 	})
 
-	t.Run("DynamoGraphDeployment v1beta1 and v1alpha1 summaries plus inline env redaction", func(t *testing.T) {
+	t.Run("AgentgatewayParameters redacts env and rawConfig", func(t *testing.T) {
+		params := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "agentgateway.dev/v1alpha1",
+				"kind":       "AgentgatewayParameters",
+				"metadata":   map[string]any{"name": "proxy-params", "namespace": "gateway"},
+				"spec": map[string]any{
+					"env":       []any{map[string]any{"name": "PROXY_TOKEN", "value": canaryKey}},
+					"rawConfig": "apiKey: " + canaryKey,
+				},
+			},
+		}
+		detail, err := minifyDetail(params)
+		if err != nil {
+			t.Fatalf("minifyDetail: %v", err)
+		}
+		raw, _ := json.Marshal(detail)
+		if strings.Contains(string(raw), canaryKey) {
+			t.Fatalf("AgentgatewayParameters detail leaked canary key: %s", raw)
+		}
+	})
+
+	t.Run("DynamoGraphDeployment v1beta1 spec.components[], readiness ratio, Ready=False precedence, and env redaction", func(t *testing.T) {
 		dgd := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "nvidia.com/v1beta1",
 				"kind":       "DynamoGraphDeployment",
-				"metadata":   map[string]any{"name": "llama3-dynamo", "namespace": "serving"},
+				"metadata":   map[string]any{"name": "llama3-dynamo", "namespace": "serving", "generation": int64(2)},
 				"spec": map[string]any{
 					"backendFramework": "vllm",
-					"services": map[string]any{
-						"Frontend": map[string]any{
+					"components": []any{
+						map[string]any{
+							"name": "Frontend",
 							"extraPodSpec": map[string]any{
 								"mainContainer": map[string]any{
 									"env": []any{
@@ -112,17 +174,25 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 								},
 							},
 						},
+						map[string]any{"name": "Worker"},
 					},
 				},
 				"status": map[string]any{
-					"state":      "successful",
-					"components": map[string]any{"Frontend": map[string]any{"ready": true}, "Worker": map[string]any{"ready": true}},
+					"observedGeneration": int64(2),
+					"state":              "successful",
+					"components":         map[string]any{"Frontend": map[string]any{"ready": true}},
+					"conditions": []any{map[string]any{
+						"type":    "Ready",
+						"status":  "False",
+						"reason":  "WorkerPending",
+						"message": "Worker component not scheduled",
+					}},
 				},
 			},
 		}
 		s := summarizeUnstructured(dgd)
-		if s.Type != "vllm" || s.Status != "successful" || s.Ready != "2 component(s)" {
-			t.Fatalf("Dynamo summary = %+v", s)
+		if s.Type != "vllm" || s.Ready != "1/2 ready" || s.Status != "WorkerPending" || !strings.Contains(s.Issue, "Worker component not scheduled") {
+			t.Fatalf("Dynamo v1beta1 summary = %+v", s)
 		}
 		detail, err := minifyDetail(dgd)
 		if err != nil {
@@ -137,8 +207,44 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		}
 	})
 
-	t.Run("KubeAI Model scale-to-zero is healthy idle and inline env redacted", func(t *testing.T) {
-		model := &unstructured.Unstructured{
+	t.Run("DynamoComponentDeployment v1beta1 schema and stale observedGeneration", func(t *testing.T) {
+		dcd := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "nvidia.com/v1beta1",
+				"kind":       "DynamoComponentDeployment",
+				"metadata":   map[string]any{"name": "llama-worker", "namespace": "serving", "generation": int64(2)},
+				"spec":       map[string]any{"type": "worker", "replicas": int64(2)},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"component":          map[string]any{"readyReplicas": int64(2)},
+					"conditions":         []any{map[string]any{"type": "Ready", "status": "True"}},
+				},
+			},
+		}
+		s := summarizeUnstructured(dcd)
+		if s.Type != "worker" || s.Ready != "2/2" || s.Status != "Updating" {
+			t.Fatalf("stale DCD summary = %+v, want Type=worker Ready=2/2 Status=Updating", s)
+		}
+
+		// When readyReplicas is absent, do not manufacture 0/2.
+		noObserved := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "nvidia.com/v1beta1",
+				"kind":       "DynamoComponentDeployment",
+				"metadata":   map[string]any{"name": "llama-worker-new", "namespace": "serving"},
+				"spec":       map[string]any{"type": "worker", "replicas": int64(2)},
+				"status":     map[string]any{},
+			},
+		}
+		s2 := summarizeUnstructured(noObserved)
+		if s2.Ready != "" || s2.Desired != 2 {
+			t.Fatalf("unobserved DCD summary = %+v, want Ready='' Desired=2", s2)
+		}
+	})
+
+	t.Run("KubeAI Model distinguishes scale-to-zero from awaiting/scaling replicas and redacts env+files", func(t *testing.T) {
+		// Intentional scale-to-zero
+		idle := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "kubeai.org/v1",
 				"kind":       "Model",
@@ -147,7 +253,9 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 					"engine":          "VLLM",
 					"url":             "hf://google/gemma-2b",
 					"resourceProfile": "nvidia-gpu-l4:1",
+					"minReplicas":     int64(0),
 					"env":             map[string]any{"HUGGING_FACE_HUB_TOKEN": canaryKey},
+					"files":           []any{map[string]any{"path": "/etc/secret.conf", "content": "token=" + canaryKey}},
 				},
 				"status": map[string]any{
 					"replicas": map[string]any{"all": int64(0), "ready": int64(0)},
@@ -155,17 +263,74 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 				},
 			},
 		}
-		s := summarizeUnstructured(model)
+		s := summarizeUnstructured(idle)
 		if s.Status != "Scaled to zero" || s.Issue != "" || s.Type != "VLLM" || s.Ready != "0/0" {
-			t.Fatalf("KubeAI scale-to-zero summary = %+v, want Scaled to zero with no Issue", s)
+			t.Fatalf("KubeAI scale-to-zero summary = %+v", s)
 		}
-		detail, err := minifyDetail(model)
+		detail, err := minifyDetail(idle)
 		if err != nil {
 			t.Fatalf("minifyDetail: %v", err)
 		}
 		raw, _ := json.Marshal(detail)
 		if strings.Contains(string(raw), canaryKey) {
 			t.Fatalf("KubeAI Model detail leaked canary key: %s", raw)
+		}
+		if !strings.Contains(string(raw), "/etc/secret.conf") {
+			t.Fatalf("KubeAI Model detail dropped spec.files[].path: %s", raw)
+		}
+
+		// Missing capacity with minReplicas=2 -> Awaiting replicas (never Scaled to zero!)
+		awaiting := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kubeai.org/v1",
+				"kind":       "Model",
+				"metadata":   map[string]any{"name": "llama-70b", "namespace": "serving"},
+				"spec":       map[string]any{"engine": "VLLM", "replicas": int64(2), "minReplicas": int64(2)},
+				"status":     map[string]any{"replicas": map[string]any{"all": int64(0), "ready": int64(0)}},
+			},
+		}
+		sa := summarizeUnstructured(awaiting)
+		if sa.Status != "Awaiting replicas" || sa.Desired != 2 || sa.Ready != "0/2" || sa.Issue == "" {
+			t.Fatalf("KubeAI awaiting summary = %+v, want Awaiting replicas 0/2", sa)
+		}
+
+		// Partial replicas (1/2) -> Scaling with Desired=2 (never Ready 1/1!)
+		scaling := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kubeai.org/v1",
+				"kind":       "Model",
+				"metadata":   map[string]any{"name": "llama-70b", "namespace": "serving"},
+				"spec":       map[string]any{"engine": "VLLM", "replicas": int64(2), "minReplicas": int64(2)},
+				"status":     map[string]any{"replicas": map[string]any{"all": int64(1), "ready": int64(1)}},
+			},
+		}
+		ss := summarizeUnstructured(scaling)
+		if ss.Status != "Scaling" || ss.Desired != 2 || ss.Ready != "1/2" {
+			t.Fatalf("KubeAI scaling summary = %+v, want Scaling 1/2 Desired=2", ss)
+		}
+	})
+
+	t.Run("Unsupported API versions fall back to generic summary while preserving redaction", func(t *testing.T) {
+		futureModel := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kubeai.org/v2",
+				"kind":       "Model",
+				"metadata":   map[string]any{"name": "future-model", "namespace": "serving"},
+				"spec":       map[string]any{"engine": "VLLM", "env": map[string]any{"TOKEN": canaryKey}},
+				"status":     map[string]any{"replicas": map[string]any{"all": int64(0), "ready": int64(0)}},
+			},
+		}
+		sf := summarizeUnstructured(futureModel)
+		if sf.Status == "Scaled to zero" || sf.Type == "VLLM" {
+			t.Fatalf("unsupported kubeai.org/v2 should not run v1 summary extractor: %+v", sf)
+		}
+		detail, err := minifyDetail(futureModel)
+		if err != nil {
+			t.Fatalf("minifyDetail: %v", err)
+		}
+		raw, _ := json.Marshal(detail)
+		if strings.Contains(string(raw), canaryKey) {
+			t.Fatalf("unsupported kubeai.org/v2 must still redact inline env secrets: %s", raw)
 		}
 	})
 }

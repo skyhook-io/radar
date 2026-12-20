@@ -101,10 +101,10 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.inferenceGateway }}
-  # Agentgateway backends and policies can hold inline API keys, auth headers,
-  # or credential-bearing request transformations.
+  # Agentgateway backends, policies, and parameters can hold inline API keys,
+  # auth headers, env vars, or opaque rawConfig credentials.
   - apiGroups: ["agentgateway.dev"]
-    resources: ["agentgatewaybackends", "agentgatewaypolicies"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.externalSecrets }}
@@ -659,13 +659,10 @@ rules:
   {{- if .Values.rbac.crdGroups.inferenceGateway }}
   # InferencePool graduated to inference.networking.k8s.io; llm-d now owns
   # InferenceObjective while deployed alpha versions retain the old group.
-  # KubeAI Model and non-credential agentgateway parameters are granted here;
-  # credential-bearing AgentgatewayBackend/AgentgatewayPolicy require Secrets above.
+  # KubeAI Model is granted here; credential-bearing agentgateway.dev kinds
+  # require Secrets above.
   - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "kubeai.org"]
     resources: ["*"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["agentgateway.dev"]
-    resources: ["agentgatewayparameters"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.volcano }}

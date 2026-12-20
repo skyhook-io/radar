@@ -534,8 +534,8 @@ collections:
 # group renders when its collection (collections, above) is on.
 credentialKinds:
   agentgateway.dev:
-    credential: ["agentgatewaybackends", "agentgatewaypolicies"]
-    other: ["agentgatewayparameters"]
+    credential: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    other: []
   api.kagent.dev:
     credential: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
     other: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]

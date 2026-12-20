@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -36,6 +38,10 @@ var agentgatewayCredKinds = []struct {
 			"auth": map[string]any{"key": agentgatewayCanarySecret},
 		},
 	}},
+	{"agentgatewayparameters", "AgentgatewayParameters", "proxy-params", map[string]any{
+		"env":       []any{map[string]any{"name": "OPENAI_API_KEY", "value": agentgatewayCanarySecret}},
+		"rawConfig": "auth: " + agentgatewayCanarySecret,
+	}},
 }
 
 func TestProxyAuth_AgentgatewayCredentialKindsFollowKindRBAC(t *testing.T) {
@@ -43,8 +49,16 @@ func TestProxyAuth_AgentgatewayCredentialKindsFollowKindRBAC(t *testing.T) {
 	listKinds := map[schema.GroupVersionResource]string{
 		{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}: "EndpointSliceList",
 	}
-	var objects []runtime.Object
 	var resources []k8s.APIResource
+	for _, kind := range agentgatewayCredKinds {
+		gvr := schema.GroupVersionResource{Group: "agentgateway.dev", Version: "v1alpha1", Resource: kind.resource}
+		listKinds[gvr] = kind.kind + "List"
+		resources = append(resources, k8s.APIResource{
+			Group: gvr.Group, Version: gvr.Version, Kind: kind.kind, Name: kind.resource,
+			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
+		})
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
 	for _, kind := range agentgatewayCredKinds {
 		gvr := schema.GroupVersionResource{Group: "agentgateway.dev", Version: "v1alpha1", Resource: kind.resource}
 		obj := &unstructured.Unstructured{Object: map[string]any{"spec": kind.spec}}
@@ -52,14 +66,12 @@ func TestProxyAuth_AgentgatewayCredentialKindsFollowKindRBAC(t *testing.T) {
 		obj.SetKind(kind.kind)
 		obj.SetNamespace("gateway")
 		obj.SetName(kind.name)
-		objects = append(objects, obj)
-		listKinds[gvr] = kind.kind + "List"
-		resources = append(resources, k8s.APIResource{
-			Group: gvr.Group, Version: gvr.Version, Kind: kind.kind, Name: kind.resource,
-			Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"},
-		})
+		// Create via exact GVR so plural-kind CRDs (AgentgatewayParameters) don't
+		// get mis-registered as "agentgatewayparameterses" by UnsafeGuessKindToResource.
+		if _, err := dyn.Resource(gvr).Namespace("gateway").Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
 	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatal(err)
 	}

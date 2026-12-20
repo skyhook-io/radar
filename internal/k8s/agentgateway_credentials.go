@@ -11,10 +11,14 @@ import (
 const agentgatewayGroup = "agentgateway.dev"
 
 // agentgatewayCredentialResources are the agentgateway.dev kinds whose spec can
-// hold inline API keys, auth headers, or credential-bearing request transforms.
+// hold inline API keys, auth headers, proxy env vars, or rawConfig credentials.
 var agentgatewayCredentialResources = map[string]string{
-	"agentgatewaybackends": "agentgatewaybackends", "agentgatewaybackend": "agentgatewaybackends",
-	"agentgatewaypolicies": "agentgatewaypolicies", "agentgatewaypolicy": "agentgatewaypolicies",
+	"agentgatewaybackends":   "agentgatewaybackends",
+	"agentgatewaybackend":    "agentgatewaybackends",
+	"agentgatewaypolicies":   "agentgatewaypolicies",
+	"agentgatewaypolicy":     "agentgatewaypolicies",
+	"agentgatewayparameters": "agentgatewayparameters",
+	"agentgatewayparameter":  "agentgatewayparameters",
 }
 
 func isAgentgatewayCredentialKind(group, kind string) bool {

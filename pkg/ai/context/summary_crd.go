@@ -29,8 +29,10 @@ func summarizeUnstructured(obj *unstructured.Unstructured) *ResourceSummary {
 }
 
 func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState) *ResourceSummary {
-	kind := obj.GetKind()
-	group := obj.GroupVersionKind().Group
+	gvk := obj.GroupVersionKind()
+	kind := gvk.Kind
+	group := gvk.Group
+	version := gvk.Version
 
 	// Known CRD extractors
 	switch {
@@ -108,15 +110,15 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeNvidiaClusterPolicy(obj)
 	case group == "nvidia.com" && kind == "NVIDIADriver":
 		return summarizeNvidiaDriver(obj)
-	case group == "nvidia.com" && kind == "DynamoGraphDeployment":
+	case group == "nvidia.com" && (version == "v1beta1" || version == "v1alpha1") && kind == "DynamoGraphDeployment":
 		return summarizeDynamoGraphDeployment(obj)
-	case group == "nvidia.com" && kind == "DynamoComponentDeployment":
+	case group == "nvidia.com" && (version == "v1beta1" || version == "v1alpha1") && kind == "DynamoComponentDeployment":
 		return summarizeDynamoComponentDeployment(obj)
-	case group == agentgatewayGroup && kind == "AgentgatewayBackend":
+	case group == agentgatewayGroup && version == "v1alpha1" && kind == "AgentgatewayBackend":
 		return summarizeAgentgatewayBackend(obj)
-	case group == agentgatewayGroup && kind == "AgentgatewayPolicy":
+	case group == agentgatewayGroup && version == "v1alpha1" && kind == "AgentgatewayPolicy":
 		return summarizeAgentgatewayPolicy(obj)
-	case group == kubeAIGroup && kind == "Model":
+	case group == kubeAIGroup && version == "v1" && kind == "Model":
 		return summarizeKubeAIModel(obj)
 	case group == csr.Group && kind == csr.Kind:
 		return summarizeCertificateSigningRequest(obj)
@@ -948,6 +950,7 @@ var policyTransientReasons = map[string]bool{
 // A True condition can still be qualified: partial application is not success.
 var policyQualifiedReasons = map[string]bool{
 	"PartiallyProgrammed": true,
+	"PartiallyValid":      true,
 }
 
 // policyProblem prefers the controller's reason, which names the actual
