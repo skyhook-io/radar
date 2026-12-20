@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -71,6 +72,7 @@ func detectCertificateRenewalFailure(gvr schema.GroupVersionResource, u *unstruc
 	if issuing == "True" {
 		message += " A retry is in progress; renewal has not yet succeeded."
 	} else if detail := strings.TrimSpace(issuingMessage); detail != "" {
+		detail = aicontext.BeforeCut(detail, 500)
 		runes := []rune(detail)
 		if len(runes) > 500 {
 			detail = string(runes[:500]) + "…"

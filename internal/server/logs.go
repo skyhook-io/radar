@@ -85,7 +85,7 @@ func stopPodLogStreams(active *sync.Map, cursors map[string]*podlogs.StreamCurso
 	})
 	for key := range cursors {
 		if strings.HasPrefix(key, podName+"/") {
-			delete(cursors, key)
+			podlogs.RetireCursor(cursors, key)
 		}
 	}
 }
@@ -358,6 +358,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 	// Stream logs line by line
 	reader := bufio.NewReader(stream)
+	var redactor podlogs.Redactor
 	for {
 		select {
 		case <-ctx.Done():
@@ -387,7 +388,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 				sendSSEEvent(w, flusher, "log", map[string]string{
 					"timestamp": timestamp,
-					"content":   content,
+					"content":   redactor.Line(content),
 					"container": container,
 				})
 			}
@@ -474,7 +475,7 @@ func (s *Server) fetchContainerLogs(ctx context.Context, client kubernetes.Inter
 		return "", k8score.ErrLogsUnavailable
 	}
 
-	return string(content), nil
+	return podlogs.RedactLog(string(content)), nil
 }
 
 // sendSSEEvent sends an SSE event

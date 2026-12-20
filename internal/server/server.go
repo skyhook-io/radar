@@ -69,6 +69,7 @@ import (
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
@@ -5574,6 +5575,40 @@ func normalizeNilSlice(data any) any {
 const jsonResponseRetainedCap = 16 << 20
 
 var jsonResponseBuffers = make(chan *bytes.Buffer, 4)
+
+// writeRedactedJSON hides the secrets in data, as MCP does in every result.
+// keep is that of aicontext.RedactJSON.
+func (s *Server) writeRedactedJSON(w http.ResponseWriter, data any, keep ...string) {
+	// One item of a list at a time, as a copy of a whole list can be large.
+	items, isList := data.([]any)
+	if !isList {
+		items = []any{normalizeNilSlice(data)}
+	}
+	var out bytes.Buffer
+	if isList {
+		out.WriteByte('[')
+	}
+	for i, item := range items {
+		raw, err := json.Marshal(item)
+		if err != nil {
+			log.Printf("Failed to encode JSON response: %v", err)
+			s.writeError(w, http.StatusInternalServerError, "failed to encode the response")
+			return
+		}
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(aicontext.RedactJSON(raw, keep...))
+	}
+	if isList {
+		out.WriteByte(']')
+	}
+	out.WriteByte('\n')
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(out.Bytes()); err != nil {
+		log.Printf("Failed to write JSON response: %v", err)
+	}
+}
 
 func (s *Server) writeJSON(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")

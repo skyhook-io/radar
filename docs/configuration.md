@@ -27,6 +27,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--timeline-db` | `~/.radar/timeline.db` | Path to SQLite database (when using sqlite storage) |
 | `--timeline-max-size` | `1Gi` | Maximum SQLite DB + WAL size before pruning oldest events (e.g. `800Mi`, `8Gi`; `0` disables) |
 | `--history-limit` | `10000` | Maximum events to retain in timeline (memory only) |
+| `--show-secrets-in-logs` | `false` | Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read, Helm hook evidence and reports made for sharing are redacted either way. Lines of a private key whose first line is not among the lines read are shown. So is a Kubernetes Secret printed as YAML where Radar reads a log line by line (streams, Velero and Substrate logs, and the logs in CloudNativePG reports), as only its last lines tell what it is |
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-self-upgrade` | `false` | Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Radar Cloud offers no one-click upgrade; upgrade with Helm. Set by the chart's `disableSelfUpgrade` |
@@ -446,6 +447,7 @@ below describe that installation-scoped behavior.
   "noBrowser": false,
   "noVersionCheck": false,
   "disableAutoPortForward": false,
+  "showSecretsInLogs": false,
   "browser": "",
   "timelineStorage": "memory",
   "timelineDbPath": "~/.radar/timeline.db",
@@ -477,6 +479,7 @@ All fields are optional — omitted fields use built-in defaults.
 | `noBrowser` | Don't auto-open browser |
 | `noVersionCheck` | Disable automatic version checks; Desktop's manual Check for Updates remains available |
 | `disableAutoPortForward` | Never open a port-forward on Radar's own initiative (same as `--disable-auto-port-forward`) |
+| `showSecretsInLogs` | Show logs in the log viewers with the passwords, keys and tokens in them (same as `--show-secrets-in-logs`). AI agents and reports still get them hidden |
 | `browser` | Browser for automatic launch (same as `--browser`; on macOS, app names like `Google Chrome` are supported) |
 | `timelineStorage` | `memory`, `sqlite`, or `postgres` |
 | `timelineDbPath` | Path to SQLite database (sqlite only) |

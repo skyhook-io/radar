@@ -521,3 +521,52 @@ func TestCNPGLogsFollowQueuedOldLinesDoNotClearReplacementNotice(t *testing.T) {
 	}
 	cancel()
 }
+
+func TestCNPGLogsFollowShowsTheQueuedLinesOfARemovedPod(t *testing.T) {
+	t.Parallel()
+	produce, queued := make(chan struct{}), make(chan struct{})
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://logs.test", Transport: cnpgLogTransport(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &cnpgQueuedLogBody{ctx: request.Context(), produce: produce, queued: queued}}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := cnpgFollowPod("old")
+	target, inventory := cnpgFollowTarget(t, client, pod)
+	var discovering atomic.Bool
+	target.reader.Observations.DynamicList = func(ctx context.Context, _ *k8s.ResourceCache, _, _, _ string) ([]*unstructured.Unstructured, error) {
+		if discovering.CompareAndSwap(false, true) {
+			close(produce)
+			select {
+			case <-queued:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			if err := inventory.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
+				return nil, err
+			}
+			for ctx.Err() == nil {
+				if _, err := target.cache.Pods().Pods(pod.Namespace).Get(pod.Name); err != nil {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		return []*unstructured.Unstructured{target.cluster}, nil
+	}
+	events, _ := cnpgFollowEvents(t, target, LogQuery{Container: "postgres", TailLines: 17}, nil)
+	removed, lines := false, 0
+	waitCNPGLogEvent(t, events, func(event cnpgLogEvent) bool {
+		removed = removed || event.kind == "pod_removed"
+		if event.kind != "log" || !strings.HasPrefix(event.data.(podlogs.Entry).Content, "queued ") {
+			return false
+		}
+		if lines++; event.data.(podlogs.Entry).SourceLabel != "primary 1" {
+			t.Fatalf("queued line lost its role: %+v", event.data)
+		}
+		return lines == 512
+	})
+	if !removed {
+		t.Error("the Pod was not removed before its last line")
+	}
+}

@@ -114,6 +114,7 @@ func main() {
 	debugEvents := flag.Bool("debug-events", false, "Enable verbose event debugging (logs all event drops)")
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing (shows kubectl copy buttons instead of port-forward)")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
+	showSecretsInLogs := flag.Bool("show-secrets-in-logs", fileCfg.ShowSecretsInLogs, "Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read and reports made for sharing are redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
@@ -480,6 +481,7 @@ func main() {
 		FakeInCluster:               *fakeInCluster,
 		RemoteCluster:               *remoteCluster,
 		DisableHelmWrite:            *disableHelmWrite,
+		ShowSecretsInLogs:           *showSecretsInLogs,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
 		SecretAccess:                parsedSecretAccess,

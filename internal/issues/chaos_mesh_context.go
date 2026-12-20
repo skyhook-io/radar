@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	corev1 "k8s.io/api/core/v1"
@@ -682,6 +683,7 @@ func truncateChaosField(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return s
 	}
+	s = aicontext.BeforeCut(s, maxLen)
 	runes := []rune(s)
 	if len(runes) <= maxLen {
 		return s

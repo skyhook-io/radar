@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -415,7 +416,7 @@ func fetchHookLog(ctx context.Context, client kubernetes.Interface, namespace, p
 	}
 	defer stream.Close()
 
-	data, err := io.ReadAll(io.LimitReader(stream, hookLogReadLimitBytes))
+	data, err := io.ReadAll(io.LimitReader(stream, hookLogReadLimitBytes+1))
 	if err != nil {
 		log.Error = compactHookEvidenceError(err)
 		return log, true
@@ -423,6 +424,13 @@ func fetchHookLog(ctx context.Context, client kubernetes.Interface, namespace, p
 	if k8score.IsLogsUnavailableNotice(string(data)) {
 		log.Error = k8score.ErrLogsUnavailable.Error()
 		return log, true
+	}
+	if len(data) > hookLogReadLimitBytes { // a cut line may end in half a secret
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+		if len(data) == 0 {
+			log.Error = fmt.Sprintf("not shown: the first line is longer than %d KiB", hookLogReadLimitBytes>>10)
+			return log, true
+		}
 	}
 	filtered := aicontext.FilterLogs(string(data))
 	if len(filtered.Lines) == 0 {
@@ -531,7 +539,11 @@ func compactHookEvidenceErrors(errors []string) []string {
 
 func truncateHookText(value string, maxLen int) string {
 	value = strings.TrimSpace(value)
-	if maxLen <= 0 || len(value) <= maxLen {
+	if maxLen <= 0 {
+		return value
+	}
+	value = aicontext.BeforeCut(value, maxLen)
+	if len(value) <= maxLen {
 		return value
 	}
 	if maxLen <= 3 {

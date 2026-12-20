@@ -22,6 +22,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
@@ -1955,6 +1956,7 @@ func changeKey(c issuesapi.RecentChange) string {
 }
 
 func truncate(s string, max int) string {
+	s = aicontext.BeforeCut(s, max)
 	if len(s) <= max {
 		return s
 	}

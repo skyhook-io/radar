@@ -56,11 +56,7 @@ func redactCredentialCRDs(obj map[string]any) {
 	default:
 		return
 	}
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if annotations, ok := meta["annotations"].(map[string]any); ok {
-			delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
-		}
-	}
+	dropAppliedCopies(obj)
 }
 
 func redactFakeSpec(node any) {

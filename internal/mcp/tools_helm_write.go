@@ -89,8 +89,8 @@ func (in manageHelmInput) validate() error {
 		if err != nil {
 			return fmt.Errorf("invalid values: %w", err)
 		}
-		if strings.Contains(string(encoded), "[REDACTED]") {
-			return fmt.Errorf("values contain redaction placeholders; do not apply redacted output from get_helm_release")
+		if mark := hiddenMark(string(encoded)); mark != "" {
+			return fmt.Errorf("values contain %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. An upgrade with replace_values=false keeps what you leave out of a map, but replaces a list as a whole, so send every entry of a list that you change. An install, or an upgrade with replace_values=true, would go without what you leave out. If the value has to be sent, the user has to make the change", mark)
 		}
 	}
 	return nil

@@ -33,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/rolloutdiag"
 	"github.com/skyhook-io/radar/pkg/topology"
+	"github.com/skyhook-io/redact"
 )
 
 // Options carries everything Build needs to compute a ResourceContext.
@@ -1404,6 +1405,9 @@ func stringField(m map[string]interface{}, key string) string {
 func truncateRunes(s string, limit int) string {
 	if limit <= 0 || len(s) == 0 {
 		return ""
+	}
+	if len(s) > limit {
+		s = redact.Text(s) // half a secret is not known for one
 	}
 	runes := []rune(s)
 	if len(runes) <= limit {
