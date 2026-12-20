@@ -1560,22 +1560,36 @@ func (c *gpuNormalizeCtx) buildDevice(
 				Name:      latestAttr.pod,
 				UID:       latestAttr.podUID,
 			}
-			// Only attach vCluster tenant metadata after strict UID verification,
-			// positive live-node placement agreement, and a known non-shared mode
-			// (never when node hostname is unrecognized or sharing is unknown,
-			// which could mask a time-sliced or HAMi card). Unauthorized callers
-			// still have dev.Pod cleared below by redactUnauthorizedPodAttribution.
-			if prov == GPUProvenanceUIDVerified &&
-				obs.node != "" &&
-				c.liveNodes[obs.node] &&
-				dev.Sharing != accelerators.SharingUnknown &&
-				c.cache != nil && c.cache.Pods() != nil {
-				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && string(pod.UID) == latestAttr.podUID && pod.Spec.NodeName == obs.node {
-					podRef.VCluster = accelerators.PodVClusterTenant(pod)
+			// For vCluster-synced Pods, require strict UID verification, positive
+			// live-node placement agreement, and a known non-shared mode before
+			// attributing pod-scoped telemetry or vCluster metadata. If a vCluster
+			// Pod is observed on an unrecognized node or with unknown sharing
+			// (which could mask a time-sliced or HAMi card), fail closed to
+			// device_only so fleet projection never renders shared-device
+			// utilization as tenant-specific.
+			var vclusterPod *corev1.Pod
+			if c.cache != nil && c.cache.Pods() != nil {
+				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && (latestAttr.podUID == "" || string(pod.UID) == latestAttr.podUID) {
+					if accelerators.PodVClusterTenant(pod) != nil {
+						vclusterPod = pod
+					}
 				}
 			}
-			dev.Pod = podRef
-			dev.ReadingScope = GPUReadingScopePod
+			if vclusterPod != nil {
+				if obs.node == "" || !c.liveNodes[obs.node] || dev.Sharing == accelerators.SharingUnknown || vclusterPod.Spec.NodeName != obs.node {
+					dev.Provenance = GPUProvenanceDeviceOnly
+					dev.ReadingScope = GPUReadingScopeDevice
+				} else {
+					if prov == GPUProvenanceUIDVerified {
+						podRef.VCluster = accelerators.PodVClusterTenant(vclusterPod)
+					}
+					dev.Pod = podRef
+					dev.ReadingScope = GPUReadingScopePod
+				}
+			} else {
+				dev.Pod = podRef
+				dev.ReadingScope = GPUReadingScopePod
+			}
 		}
 	}
 

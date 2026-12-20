@@ -95,12 +95,12 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 			t.Fatalf("decode: %v", err)
 		}
 		// Two synced pods in host-alpha (despite both having Service/vc-alpha ownerRef),
-		// plus podBeta, podDevA, podDevB, plus mixedVCPod (own root) and mixedPlainPod (Deployment).
-		if len(resp.Items) != 7 {
-			t.Fatalf("len(Items) = %d, want 7: %+v", len(resp.Items), resp.Items)
+		// plus podBeta, podDevA, podDevB, plus mixedDeploy (aggregating mixedVCPod + mixedPlainPod).
+		if len(resp.Items) != 6 {
+			t.Fatalf("len(Items) = %d, want 6: %+v", len(resp.Items), resp.Items)
 		}
-		if len(resp.VClusters) != 5 {
-			t.Fatalf("len(VClusters) = %d, want 5: %+v", len(resp.VClusters), resp.VClusters)
+		if len(resp.VClusters) != 4 {
+			t.Fatalf("len(VClusters) = %d, want 4: %+v", len(resp.VClusters), resp.VClusters)
 		}
 
 		byID := map[string]GPUWorkloadRow{}
@@ -110,6 +110,20 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 		// Synced pods in host-alpha keep distinct Pod IDs and never collapse into Service/vc-alpha.
 		if _, collapsed := byID["/Service/host-alpha/vc-alpha"]; collapsed {
 			t.Fatal("synced vCluster pods must NOT collapse into host Service/vc-alpha")
+		}
+		mixedRow, ok := byID["apps/Deployment/shared-host/mixed-ctrl"]
+		if !ok || mixedRow.VCluster == nil || !mixedRow.VCluster.Mixed || !mixedRow.VCluster.IncludesNonVCluster {
+			t.Fatalf("mixedRow = %+v, want Mixed=true IncludesNonVCluster=true", mixedRow)
+		}
+		// Filtering by ?vcluster=shared-host/vc-mixed must exclude the mixed root row.
+		mRec := httptest.NewRecorder()
+		srv.router.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?vcluster=shared-host/vc-mixed", nil))
+		var mResp GPUWorkloadsResponse
+		if err := json.Unmarshal(mRec.Body.Bytes(), &mResp); err != nil {
+			t.Fatalf("decode mixed filter: %v", err)
+		}
+		if len(mResp.Items) != 0 {
+			t.Fatalf("?vcluster=shared-host/vc-mixed must exclude mixed Deployment, got %+v", mResp.Items)
 		}
 		alphaRow, ok := byID["/Pod/host-alpha/trainer-0-x-default-x-vc-alpha"]
 		if !ok || alphaRow.VCluster == nil || alphaRow.VCluster.ID != "host-alpha/vc-alpha" || alphaRow.VCluster.TenantNamespace != "default" || alphaRow.VCluster.TenantName != "trainer-0" {
@@ -135,8 +149,8 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 			t.Fatalf("?vcluster=team-a/dev items = %+v, want only team-a", fResp.Items)
 		}
 		// Filter catalog stays computed before ?vcluster= filtering so the dropdown retains all options.
-		if len(fResp.VClusters) != 5 {
-			t.Fatalf("filtered VClusters catalog = %d, want 5", len(fResp.VClusters))
+		if len(fResp.VClusters) != 4 {
+			t.Fatalf("filtered VClusters catalog = %d, want 4", len(fResp.VClusters))
 		}
 
 		// Search (?q=) matches tenant name/namespace and vCluster name.

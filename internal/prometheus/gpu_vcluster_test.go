@@ -270,8 +270,13 @@ func TestGPUTelemetryVClusterTwoTenantIsolationGate(t *testing.T) {
 		if err != nil || len(resp.Devices) != 1 {
 			t.Fatalf("err=%v devices=%d", err, len(resp.Devices))
 		}
-		if resp.Devices[0].Pod != nil && resp.Devices[0].Pod.VCluster != nil {
-			t.Fatalf("unrecognized hostname with unknown sharing must NEVER attach VCluster metadata: %+v", resp.Devices[0])
+		if resp.Devices[0].Pod != nil || resp.Devices[0].ReadingScope != GPUReadingScopeDevice || resp.Devices[0].Provenance != GPUProvenanceDeviceOnly {
+			t.Fatalf("unrecognized hostname with unknown sharing must fail closed to device_only with nil Pod: %+v", resp.Devices[0])
+		}
+		view := NewGPUFleetPodView(resp)
+		attributed, _ := view.For("host-alpha", "shared-0-x-default-x-vc-alpha", types.UID("uid-shared-a"), now.Add(-time.Minute))
+		if len(attributed) != 0 {
+			t.Fatalf("fleet projection must not attribute unrecognized-hostname reading to vCluster pod: %+v", attributed)
 		}
 	})
 

@@ -533,7 +533,14 @@ function GPUWorkloadsList({
 
       {vclusterFilter && !vclusterFilterSupported && (
         <Notice>
-          This Radar backend does not support vCluster filtering yet; showing all visible workloads.
+          <span>This Radar backend does not support vCluster filtering yet; showing all visible workloads. </span>
+          <button
+            type="button"
+            onClick={() => setVClusterFilter('')}
+            className="underline font-medium hover:text-theme-text-primary"
+          >
+            Clear filter
+          </button>
         </Notice>
       )}
 
@@ -555,7 +562,7 @@ function GPUWorkloadsList({
             aria-label="Filter by vCluster"
             value={vclusterFilter}
             onChange={(e) => setVClusterFilter(e.target.value)}
-            className="h-8 rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-theme-accent focus:outline-none"
+            className="h-8 rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
           >
             <option value="">All vClusters</option>
             {vclusters.map((vc) => (

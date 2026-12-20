@@ -57,11 +57,20 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 		rootRef := podRef
 		rootUID := pod.UID
 		// loft-sh/vcluster attaches host ownerReferences pointing to the vCluster's
-		// own host Service (preserving controller=true). Walking ControllerChain on
-		// synced Pods would collapse every workload inside a vCluster into one
-		// Service row; keep each synced host Pod as its own root so workload and
-		// telemetry identities remain distinct per tenant Pod.
-		if accelerators.PodVClusterTenant(pod) == nil {
+		// own host Service (preserving controller=true). Only bypass ControllerChain
+		// when the Pod's direct controller is a core Service so synced workloads do
+		// not collapse into one Service row, while preserving ordinary controller
+		// aggregation (e.g. mixed Deployments).
+		hasVClusterServiceController := false
+		if accelerators.PodVClusterTenant(pod) != nil {
+			for _, or := range pod.OwnerReferences {
+				if or.Controller != nil && *or.Controller && or.Kind == "Service" && (or.APIVersion == "v1" || or.APIVersion == "") {
+					hasVClusterServiceController = true
+					break
+				}
+			}
+		}
+		if !hasVClusterServiceController {
 			ownerView.Seed(ownership.Observe(podRef, pod))
 			chain := ownerView.ControllerChain(podRef)
 			if len(chain.Chain) > 1 {
