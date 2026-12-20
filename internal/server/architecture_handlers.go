@@ -89,6 +89,84 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 	s.writeArchitectureJSON(w, r, graph, etag, jsonBytes)
 }
 
+// handleArchitectureEndpoints returns a compact, structured inventory of declared
+// inbound entry hosts, exact outbound (host, port) dependencies (including tagged
+// private DNS), non-secret cloud identities (ExternalSecret remoteRef keys, IRSA /
+// GKE Workload Identity annotations, Cloud SQL Auth Proxy instances, non-secret
+// literal cloud resource env vars), domain summaries, and coverage metadata.
+//
+// GET /api/architecture/endpoints
+// Query params:
+//   - namespaces / namespace: comma-separated authorized namespace scope
+//   - includeTraffic: "true" or "1" opts into passive traffic enrichment (default false)
+//   - since: Go duration for traffic lookback, quantized to {5m, 15m, 1h, 6h, 24h} (default 15m)
+func (s *Server) handleArchitectureEndpoints(w http.ResponseWriter, r *http.Request) {
+	if !s.requireConnected(w) {
+		return
+	}
+	namespaces := s.parseNamespacesForUser(r)
+	if readscope.NoNamespaceAccess(namespaces) {
+		resp := architecture.BuildEndpoints(architecture.Snapshot{
+			ServicesUnavailable:        true,
+			WorkloadsUnavailable:       true,
+			ServiceAccountsUnavailable: true,
+			TrafficStatus:              "not_requested",
+			PartialReasons:             []string{"No accessible namespaces for your current account"},
+		})
+		s.writeArchitectureEndpointsJSON(w, r, resp, "", nil)
+		return
+	}
+
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
+	if cache == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not ready")
+		return
+	}
+
+	// Default includeTraffic=false on /endpoints so fleet fan-out stays fast & safe unless caller opts in.
+	rawIncludeTraffic := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("includeTraffic")))
+	includeTraffic := rawIncludeTraffic == "true" || rawIncludeTraffic == "1"
+	since := quantizeArchSince(r.URL.Query().Get("since"))
+
+	canReadRBAC := s.canRead(r, "rbac.authorization.k8s.io", "clusterrolebindings", "", "list") &&
+		s.canRead(r, "rbac.authorization.k8s.io", "clusterroles", "", "list")
+
+	effectiveNS, blockedReason := archsvc.ResolveNamespaces(conn, namespaces)
+	var saScope archsvc.ServiceAccountReadScope
+	if blockedReason == "" {
+		saScope.ClusterWide, saScope.Namespaces = s.dashboardPolicyReadScope(r, effectiveNS, "", "serviceaccounts")
+	}
+
+	resp, etag, jsonBytes, err := archsvc.BuildEndpointsEncoded(r.Context(), conn, namespaces, includeTraffic, since, nil, canReadRBAC, saScope)
+	if err != nil {
+		s.writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	s.writeArchitectureEndpointsJSON(w, r, resp, etag, jsonBytes)
+}
+
+func (s *Server) writeArchitectureEndpointsJSON(w http.ResponseWriter, r *http.Request, resp *architecture.EndpointsResponse, etag string, cachedJSON []byte) {
+	if etag == "" {
+		etag = archsvc.ComputeEndpointsETag(resp)
+	}
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "X-Radar-Connection, Authorization, Cookie")
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	if len(cachedJSON) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(cachedJSON)
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
 // archPodReadScope mirrors dashboardPolicyReadScope for Pods while requiring both
 // list and get on core/v1 pods so Architecture never reveals pod-derived policy or
 // privileged posture under a weaker gate than Radar's dedicated policy evaluator.

@@ -625,3 +625,278 @@ func TestArchCollector_NoExactNamespaceAccessGVRs(t *testing.T) {
 		t.Fatalf("expected refusal error for Secret, got %v", err)
 	}
 }
+
+func TestBuildEndpoints_CollectorIntegrationAndServiceAccountRBAC(t *testing.T) {
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "payments-api", Namespace: "shop"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(1),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "payments-api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "payments-api"}},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: "payments-sa",
+					Containers: []corev1.Container{{
+						Name:  "api",
+						Image: "acme/payments-api:v1",
+						Env: []corev1.EnvVar{
+							{Name: "S3_BUCKET", Value: "shop-receipts-prod"},
+							{
+								Name: "DATABASE_URL",
+								ValueFrom: &corev1.EnvVarSource{
+									SecretKeyRef: &corev1.SecretKeySelector{
+										LocalObjectReference: corev1.LocalObjectReference{Name: "db-creds"},
+										Key:                  "url",
+									},
+								},
+							},
+						},
+					}},
+				},
+			},
+		},
+		Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+	sa := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "payments-sa",
+			Namespace: "shop",
+			Annotations: map[string]string{
+				"eks.amazonaws.com/role-arn":     "arn:aws:iam::111122223333:role/payments-api",
+				"iam.gke.io/gcp-service-account": "payments@shop-prod.iam.gserviceaccount.com",
+			},
+		},
+	}
+	lbSvc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "payments-lb", Namespace: "shop"},
+		Spec: corev1.ServiceSpec{
+			Type:     corev1.ServiceTypeLoadBalancer,
+			Selector: map[string]string{"app": "payments-api"},
+			Ports:    []corev1.ServicePort{{Port: 443}},
+		},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{
+				Ingress: []corev1.LoadBalancerIngress{
+					{Hostname: "k8s-shop-payments.elb.us-east-1.amazonaws.com"},
+					{IP: "35.190.10.20"},
+				},
+			},
+		},
+	}
+	pathType := networkingv1.PathTypePrefix
+	ing := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-ing", Namespace: "shop"},
+		Spec: networkingv1.IngressSpec{
+			TLS: []networkingv1.IngressTLS{{Hosts: []string{"pay.acme.io"}}},
+			Rules: []networkingv1.IngressRule{
+				{
+					Host: "pay.acme.io",
+					IngressRuleValue: networkingv1.IngressRuleValue{
+						HTTP: &networkingv1.HTTPIngressRuleValue{
+							Paths: []networkingv1.HTTPIngressPath{{
+								Path:     "/",
+								PathType: &pathType,
+								Backend: networkingv1.IngressBackend{
+									Service: &networkingv1.IngressServiceBackend{
+										Name: "payments-lb",
+										Port: networkingv1.ServiceBackendPort{Number: 443},
+									},
+								},
+							}},
+						},
+					},
+				},
+				{
+					Host: "checkout.acme.io",
+					IngressRuleValue: networkingv1.IngressRuleValue{
+						HTTP: &networkingv1.HTTPIngressRuleValue{
+							Paths: []networkingv1.HTTPIngressPath{{
+								Path:     "/v1",
+								PathType: &pathType,
+								Backend: networkingv1.IngressBackend{
+									Service: &networkingv1.IngressServiceBackend{
+										Name: "payments-lb",
+										Port: networkingv1.ServiceBackendPort{Number: 443},
+									},
+								},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	useTestResourceCache(t, fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		dep, sa, lbSvc, ing,
+	))
+	conn := k8s.Current()
+
+	// 1. Authorized SA caller receives IRSA + GKE Workload Identity, distinct Ingress + LB hosts, and not_requested traffic.
+	authResp, err := BuildEndpoints(context.Background(), conn, []string{"shop"}, false, 0, nil, false, ServiceAccountReadScope{Namespaces: []string{"shop"}})
+	if err != nil {
+		t.Fatalf("BuildEndpoints authorized failed: %v", err)
+	}
+	if !authResp.Coverage.ServiceAccountsComplete {
+		t.Fatalf("expected ServiceAccountsComplete=true, got %+v", authResp.Coverage)
+	}
+	if authResp.Coverage.TrafficStatus != "not_requested" {
+		t.Fatalf("expected trafficStatus=not_requested, got %q", authResp.Coverage.TrafficStatus)
+	}
+	if authResp.Coverage.UninspectedSecretWorkloads != 1 {
+		t.Fatalf("expected uninspectedSecretWorkloads=1, got %d", authResp.Coverage.UninspectedSecretWorkloads)
+	}
+
+	hosts := map[string]bool{}
+	for _, e := range authResp.Entries {
+		hosts[e.Kind+":"+e.Host] = true
+	}
+	for _, want := range []string{
+		"Ingress:pay.acme.io",
+		"Ingress:checkout.acme.io",
+		"Service:k8s-shop-payments.elb.us-east-1.amazonaws.com",
+		"Service:35.190.10.20",
+	} {
+		if !hosts[want] {
+			t.Errorf("missing expected entry %q in %+v", want, authResp.Entries)
+		}
+	}
+
+	cids := map[string]bool{}
+	for _, c := range authResp.CloudIdentities {
+		cids[c.Kind+":"+c.Identifier] = true
+	}
+	for _, want := range []string{
+		"aws_iam_role:arn:aws:iam::111122223333:role/payments-api",
+		"gcp_service_account:payments@shop-prod.iam.gserviceaccount.com",
+		"aws_s3_bucket:shop-receipts-prod",
+	} {
+		if !cids[want] {
+			t.Errorf("missing expected cloud identity %q in %+v", want, authResp.CloudIdentities)
+		}
+	}
+
+	// 2. Denied SA caller MUST NOT receive SA annotations (even after memo warm-up!) and MUST get ServiceAccountsComplete=false + partial reason.
+	deniedResp, err := BuildEndpoints(context.Background(), conn, []string{"shop"}, false, 0, nil, false, ServiceAccountReadScope{})
+	if err != nil {
+		t.Fatalf("BuildEndpoints denied SA failed: %v", err)
+	}
+	if deniedResp.Coverage.ServiceAccountsComplete {
+		t.Fatalf("expected ServiceAccountsComplete=false when SA access denied")
+	}
+	for _, c := range deniedResp.CloudIdentities {
+		if c.Kind == "aws_iam_role" || c.Kind == "gcp_service_account" {
+			t.Fatalf("denied SA caller leaked ServiceAccount cloud identity: %+v", c)
+		}
+	}
+	foundSAReason := false
+	for _, r := range deniedResp.Coverage.PartialReasons {
+		if strings.Contains(r, "ServiceAccounts") {
+			foundSAReason = true
+			break
+		}
+	}
+	if !foundSAReason {
+		t.Fatalf("expected ServiceAccounts partial reason when denied, got %+v", deniedResp.Coverage.PartialReasons)
+	}
+}
+
+func TestExtractExternalSecretRemoteRef(t *testing.T) {
+	es := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "external-secrets.io/v1beta1",
+			"kind":       "ExternalSecret",
+			"metadata":   map[string]any{"name": "payments-secrets", "namespace": "shop"},
+			"spec": map[string]any{
+				"secretStoreRef": map[string]any{"name": "aws-sm", "kind": "ClusterSecretStore"},
+				"target":         map[string]any{"name": "payments-synced"},
+				"data": []any{
+					map[string]any{"secretKey": "STRIPE_API_KEY", "remoteRef": map[string]any{"key": "prod/payments/stripe"}},
+					map[string]any{"secretKey": "DB_URL", "remoteRef": map[string]any{"key": "prod/payments/db"}},
+				},
+			},
+		},
+	}
+	ref, ok := extractExternalSecretRemoteRef(es)
+	if !ok {
+		t.Fatalf("expected extractExternalSecretRemoteRef ok=true")
+	}
+	if ref.TargetSecretName != "payments-synced" || ref.SecretStoreName != "aws-sm" || len(ref.RemoteKeys) != 2 {
+		t.Fatalf("unexpected ExternalSecretRefInput: %+v", ref)
+	}
+
+	// creationPolicy: None must be skipped.
+	esNone := &unstructured.Unstructured{
+		Object: map[string]any{
+			"metadata": map[string]any{"name": "noop", "namespace": "shop"},
+			"spec": map[string]any{
+				"target": map[string]any{"creationPolicy": "None"},
+				"data":   []any{map[string]any{"secretKey": "K", "remoteRef": map[string]any{"key": "prod/ignored"}}},
+			},
+		},
+	}
+	if _, ok := extractExternalSecretRemoteRef(esNone); ok {
+		t.Fatalf("expected creationPolicy=None ExternalSecret to be skipped")
+	}
+}
+
+func TestBuildWorkloadInput_MountedConfigMapItems(t *testing.T) {
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop"},
+	}
+	podSpec := corev1.PodSpec{
+		Volumes: []corev1.Volume{
+			{
+				Name: "direct-items",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "shared-cm"},
+						Items:                []corev1.KeyToPath{{Key: "app.yaml", Path: "app.yaml"}},
+					},
+				},
+			},
+			{
+				Name: "projected-items",
+				VolumeSource: corev1.VolumeSource{
+					Projected: &corev1.ProjectedVolumeSource{
+						Sources: []corev1.VolumeProjection{{
+							ConfigMap: &corev1.ConfigMapProjection{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "proj-cm"},
+								Items:                []corev1.KeyToPath{{Key: "only.properties", Path: "only.properties"}},
+							},
+						}},
+					},
+				},
+			},
+			{
+				Name: "mixed-items-first",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "all-cm"},
+						Items:                []corev1.KeyToPath{{Key: "one.yaml", Path: "one.yaml"}},
+					},
+				},
+			},
+			{
+				Name: "mixed-all-second",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "all-cm"},
+					},
+				},
+			},
+		},
+	}
+
+	wl := buildWorkloadInput("Deployment", dep, podSpec, nil, 1, 1, "healthy", false, nil)
+	if got := wl.MountedConfigMapKeys["shared-cm"]; len(got) != 1 || got[0] != "app.yaml" {
+		t.Fatalf("expected shared-cm MountedConfigMapKeys=[app.yaml], got %v", got)
+	}
+	if got := wl.MountedConfigMapKeys["proj-cm"]; len(got) != 1 || got[0] != "only.properties" {
+		t.Fatalf("expected proj-cm MountedConfigMapKeys=[only.properties], got %v", got)
+	}
+	if _, restricted := wl.MountedConfigMapKeys["all-cm"]; restricted {
+		t.Fatalf("expected all-cm mounted without items in second volume to remain unrestricted, got %v", wl.MountedConfigMapKeys["all-cm"])
+	}
+}

@@ -255,6 +255,32 @@ func buildBaseArchitectureGraph(
 		close(call.done)
 	}()
 
+	snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, false, ServiceAccountReadScope{})
+
+	builtGraph = archmodel.Build(snap)
+	if builtGraph != nil {
+		restGraph := *builtGraph
+		restGraph.DomainEdges = nil
+		builtETag = ComputeETag(&restGraph)
+		if raw, merr := jsonv2.Marshal(&restGraph, json.DefaultOptionsV1()); merr == nil {
+			builtJSON = raw
+		}
+	}
+	return builtGraph, builtETag, builtJSON, nil
+}
+
+func collectArchitectureSnapshot(
+	buildCtx context.Context,
+	conn *k8s.Connection,
+	cache *k8s.ResourceCache,
+	namespaces []string,
+	includeTraffic bool,
+	since time.Duration,
+	rbacIdx *rbac.Index,
+	canReadRBAC bool,
+	includeServiceAccounts bool,
+	saScope ServiceAccountReadScope,
+) archmodel.Snapshot {
 	if canReadRBAC && rbacIdx == nil {
 		// saOperatorChecker inspects only cluster-scoped bindings (ClusterRoles +
 		// ClusterRoleBindings), so namespaced Roles/RoleBindings are not needed.
@@ -349,13 +375,14 @@ func buildBaseArchitectureGraph(
 					readyEndpoints = &cnt
 				}
 				snap.Services = append(snap.Services, archmodel.ServiceInput{
-					Namespace:      svc.Namespace,
-					Name:           svc.Name,
-					Type:           string(svc.Spec.Type),
-					ExternalName:   svc.Spec.ExternalName,
-					Ports:          ports,
-					Selector:       svc.Spec.Selector,
-					ReadyEndpoints: readyEndpoints,
+					Namespace:           svc.Namespace,
+					Name:                svc.Name,
+					Type:                string(svc.Spec.Type),
+					ExternalName:        svc.Spec.ExternalName,
+					LoadBalancerIngress: extractLoadBalancerIngress(svc),
+					Ports:               ports,
+					Selector:            svc.Spec.Selector,
+					ReadyEndpoints:      readyEndpoints,
 				})
 			}
 		}
@@ -368,6 +395,13 @@ func buildBaseArchitectureGraph(
 				if !nsAllowed(allowedNS, ing.Namespace) {
 					continue
 				}
+				hasTLS := len(ing.Spec.TLS) > 0
+				tlsHosts := make(map[string]bool)
+				for _, t := range ing.Spec.TLS {
+					for _, th := range t.Hosts {
+						tlsHosts[strings.ToLower(strings.TrimSpace(th))] = true
+					}
+				}
 				var hosts []string
 				hostSeen := map[string]bool{}
 				var targets []archmodel.EntryTarget
@@ -379,23 +413,34 @@ func buildBaseArchitectureGraph(
 					if rule.HTTP == nil {
 						continue
 					}
+					proto := "HTTP"
+					if hasTLS && (len(tlsHosts) == 0 || tlsHosts[strings.ToLower(strings.TrimSpace(rule.Host))]) {
+						proto = "HTTPS"
+					}
 					for _, p := range rule.HTTP.Paths {
 						if p.Backend.Service == nil {
 							continue
 						}
 						targets = append(targets, archmodel.EntryTarget{
+							Host:             rule.Host,
 							ServiceNamespace: ing.Namespace,
 							ServiceName:      p.Backend.Service.Name,
 							Port:             int(p.Backend.Service.Port.Number),
+							Protocol:         proto,
 							Path:             p.Path,
 						})
 					}
 				}
 				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
+					proto := "HTTP"
+					if hasTLS {
+						proto = "HTTPS"
+					}
 					targets = append(targets, archmodel.EntryTarget{
 						ServiceNamespace: ing.Namespace,
 						ServiceName:      ing.Spec.DefaultBackend.Service.Name,
 						Port:             int(ing.Spec.DefaultBackend.Service.Port.Number),
+						Protocol:         proto,
 					})
 				}
 				if len(targets) > 0 {
@@ -406,13 +451,14 @@ func buildBaseArchitectureGraph(
 						Name:      ing.Name,
 						Hosts:     hosts,
 						Targets:   targets,
+						HasTLS:    hasTLS,
 					})
 				}
 			}
 		}
 	}
 
-	// Collect Gateway API routes, Istio VirtualServices, Traefik IngressRoutes, Contour HTTPProxies & Knative Services.
+	// Collect Gateway API routes, Istio VirtualServices, Traefik IngressRoutes, Contour HTTPProxies, Knative Services & OpenShift Routes.
 	collectDynamicEntries(buildCtx, cache, allowedNS, &snap)
 
 	// Collect Operator Data CRs (CloudNativePG Cluster, Strimzi Kafka, Altinity ClickHouse).
@@ -566,6 +612,12 @@ func buildBaseArchitectureGraph(
 		}
 	}
 
+	// Collect ServiceAccount IRSA / GCP Workload Identity annotations when requested (endpoints view),
+	// strictly gated on the caller's authorized ServiceAccount read scope.
+	if includeServiceAccounts {
+		collectServiceAccountAnnotations(cache, allowedNS, namespaces, saScope, &snap)
+	}
+
 	// Opportunistically enrich with observed live traffic if a source is already
 	// connected on the cluster (strict short timeout so clusters without traffic stay fast).
 	if includeTraffic {
@@ -574,16 +626,7 @@ func buildBaseArchitectureGraph(
 		snap.TrafficStatus = "not_requested"
 	}
 
-	builtGraph = archmodel.Build(snap)
-	if builtGraph != nil {
-		restGraph := *builtGraph
-		restGraph.DomainEdges = nil
-		builtETag = ComputeETag(&restGraph)
-		if raw, merr := jsonv2.Marshal(&restGraph, json.DefaultOptionsV1()); merr == nil {
-			builtJSON = raw
-		}
-	}
-	return builtGraph, builtETag, builtJSON, nil
+	return snap
 }
 
 func buildWorkloadInput(
@@ -616,11 +659,33 @@ func buildWorkloadInput(
 	}
 	hasPVC := false
 	var mountedCMs []string
+	var mountedSecrets []string
 	seenCM := map[string]bool{}
-	addMountedCM := func(name string) {
-		if name != "" && !seenCM[name] {
+	seenSec := map[string]bool{}
+	cmAllKeys := map[string]bool{}
+	cmSelectedKeys := map[string][]string{}
+	addMountedCM := func(name string, items []corev1.KeyToPath) {
+		if name == "" {
+			return
+		}
+		if !seenCM[name] {
 			seenCM[name] = true
 			mountedCMs = append(mountedCMs, name)
+		}
+		if len(items) == 0 {
+			cmAllKeys[name] = true
+			return
+		}
+		for _, item := range items {
+			if item.Key != "" && !slices.Contains(cmSelectedKeys[name], item.Key) {
+				cmSelectedKeys[name] = append(cmSelectedKeys[name], item.Key)
+			}
+		}
+	}
+	addMountedSec := func(name string) {
+		if name != "" && !seenSec[name] {
+			seenSec[name] = true
+			mountedSecrets = append(mountedSecrets, name)
 		}
 	}
 	for _, v := range podSpec.Volumes {
@@ -628,14 +693,31 @@ func buildWorkloadInput(
 			hasPVC = true
 		}
 		if v.ConfigMap != nil {
-			addMountedCM(v.ConfigMap.Name)
+			addMountedCM(v.ConfigMap.Name, v.ConfigMap.Items)
+		}
+		if v.Secret != nil {
+			addMountedSec(v.Secret.SecretName)
 		}
 		if v.Projected != nil {
 			for _, src := range v.Projected.Sources {
 				if src.ConfigMap != nil {
-					addMountedCM(src.ConfigMap.Name)
+					addMountedCM(src.ConfigMap.Name, src.ConfigMap.Items)
+				}
+				if src.Secret != nil {
+					addMountedSec(src.Secret.Name)
 				}
 			}
+		}
+	}
+	var mountedCMKeys map[string][]string
+	for _, cmName := range mountedCMs {
+		if !cmAllKeys[cmName] && len(cmSelectedKeys[cmName]) > 0 {
+			if mountedCMKeys == nil {
+				mountedCMKeys = make(map[string][]string)
+			}
+			keys := cmSelectedKeys[cmName]
+			sort.Strings(keys)
+			mountedCMKeys[cmName] = keys
 		}
 	}
 
@@ -674,6 +756,9 @@ func buildWorkloadInput(
 		ManagedBy:              managedBy,
 		HelmChart:              lbls["helm.sh/chart"],
 		MountedConfigMaps:      mountedCMs,
+		MountedConfigMapKeys:   mountedCMKeys,
+		MountedSecrets:         mountedSecrets,
+		ServiceAccountName:     podSpec.ServiceAccountName,
 		HasClusterOperatorRBAC: hasOpRBAC,
 		ClusterOperatorRole:    opRole,
 	}

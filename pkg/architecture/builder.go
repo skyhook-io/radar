@@ -975,10 +975,14 @@ func Build(snap Snapshot) *Graph {
 					}
 				}
 				if !entry.Rejected {
-					for _, h := range entry.Hosts {
-						hl := strings.ToLower(strings.TrimSpace(h))
-						if hl != "" {
-							selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+					if th := strings.ToLower(strings.TrimSpace(t.Host)); th != "" {
+						selfHostTargets[th] = appendUnique(selfHostTargets[th], targetID)
+					} else {
+						for _, h := range entry.Hosts {
+							hl := strings.ToLower(strings.TrimSpace(h))
+							if hl != "" {
+								selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+							}
 						}
 					}
 				}
@@ -1250,12 +1254,17 @@ func Build(snap Snapshot) *Graph {
 				}
 				// If the URL points to an in-cluster Ingress/HTTPRoute hostname of another service,
 				// wire directly to that in-cluster target (instead of dropping or creating a fake External).
-				if targets := selfHostTargets[strings.ToLower(cand.host)]; len(targets) > 0 && len(targets) <= 3 && envNameSignalsDependency(cand.envName) {
+				candSignalsDep := envNameSignalsDependency(cand.envName) ||
+					(cand.configKey != "" && envNameSignalsDependency(normalizeConfigKeyToEnvName(cand.configKey)))
+				if targets := selfHostTargets[strings.ToLower(cand.host)]; len(targets) > 0 && len(targets) <= 3 && candSignalsDep {
 					proto := protocolForPort(cand.port, cand.scheme)
 					if proto == "" {
 						proto = "HTTPS"
 					}
 					ev := fmt.Sprintf("Env %s -> Ingress %s", cand.envName, cand.host)
+					if strings.HasPrefix(cand.envName, "ConfigMap ") {
+						ev = fmt.Sprintf("Mounted %s -> Ingress %s", cand.envName, cand.host)
+					}
 					for _, dstID := range targets {
 						if dstID != srcID {
 							addEdge(srcID, dstID, EdgeInferred, proto, cand.port, ev, nil)
@@ -1264,16 +1273,21 @@ func Build(snap Snapshot) *Graph {
 					continue
 				}
 				// External URL dependency:
-				// - From env vars: dependency-named env vars with any valid external host
+				// - From env vars: dependency-named env vars with any valid non-schema external host
 				// - From known URI annotations (e.g. KServe model storage URI): any valid external host
-				// - From mounted ConfigMap files or container command/args: only recognized external
-				//   cloud/SaaS hosts (avoids license/comment/download URLs like github.com)
+				// - From mounted ConfigMap structured key-value entries: custom domains when the config
+				//   key itself passes envNameSignalsDependency (excluding schema/docs hosts)
+				// - From unstructured mounted ConfigMaps or container command/args: only recognized
+				//   external cloud/SaaS hosts (avoids license/comment/download URLs like github.com)
 				isMountedCM := strings.HasPrefix(cand.envName, "ConfigMap ")
 				isAnnotation := strings.HasPrefix(cand.envName, "Annotation ")
 				isCmdOrArg := cand.envName == "arg" || cand.envName == "command"
-				allowExternal := (!isMountedCM && !isAnnotation && !isCmdOrArg && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
-					(isAnnotation && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
-					((isMountedCM || isCmdOrArg) && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
+				mountedKeyAllowsExternal := isMountedCM && cand.configKey != "" && envNameSignalsDependency(normalizeConfigKeyToEnvName(cand.configKey))
+				allowExternal := !isSchemaOrDocsHost(cand.host) && isValidExternalHost(cand.host, selfHosts, clusterNS) &&
+					((!isMountedCM && !isAnnotation && !isCmdOrArg && envNameSignalsDependency(cand.envName)) ||
+						isAnnotation ||
+						mountedKeyAllowsExternal ||
+						((isMountedCM || isCmdOrArg) && isKnownExternalServiceHost(cand.host)))
 				if srcNode.Layer != LayerPlatform && allowExternal {
 					extID := ensureExternalNode(cand.host, cand.port, fmt.Sprintf("Referenced by %s (%s)", srcNode.Name, cand.envName))
 					proto := protocolForPort(cand.port, cand.scheme)
@@ -1282,7 +1296,11 @@ func Build(snap Snapshot) *Graph {
 					}
 					ev := fmt.Sprintf("Env %s -> %s", cand.envName, cand.host)
 					if isMountedCM {
-						ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
+						if cand.configKey != "" {
+							ev = fmt.Sprintf("Mounted %s (%s) -> %s", cand.envName, cand.configKey, cand.host)
+						} else {
+							ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
+						}
 					} else if isAnnotation {
 						ev = fmt.Sprintf("%s -> %s", cand.envName, cand.host)
 					} else if cand.envName == "arg" {

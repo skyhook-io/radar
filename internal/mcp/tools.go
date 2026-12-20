@@ -783,9 +783,10 @@ type getResourceInput struct {
 }
 
 type topologyInput struct {
-	Namespace string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace (recommended unless you need cross-namespace topology)"`
-	View      string `json:"view,omitempty" jsonschema:"resources (default), architecture (grouped services + routes/inferred/15m traffic), or traffic (legacy spec routing)"`
-	Format    string `json:"format,omitempty" jsonschema:"graph (default) or summary (text chains, or domain/connection JSON for architecture)"`
+	Namespace      string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace (recommended unless you need cross-namespace topology)"`
+	View           string `json:"view,omitempty" jsonschema:"resources (default), architecture (grouped services + routes/inferred/15m traffic), or traffic (legacy spec routing)"`
+	Format         string `json:"format,omitempty" jsonschema:"graph (default) or summary (text chains, or domain/connection JSON for architecture)"`
+	IncludeTraffic *bool  `json:"include_traffic,omitempty" jsonschema:"for view=architecture, include passive live traffic enrichment (default true)"`
 }
 
 type eventsInput struct {
@@ -1928,9 +1929,13 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		return nil, nil, fmt.Errorf("unknown view %q: expected resources, architecture, or traffic", input.View)
 	}
 	if viewMode == "architecture" {
+		includeTraffic := true
+		if input.IncludeTraffic != nil {
+			includeTraffic = *input.IncludeTraffic
+		}
 		canReadRBAC := canReadClusterScopedKind(ctx, "clusterrolebindings", "rbac.authorization.k8s.io", "list") &&
 			canReadClusterScopedKind(ctx, "clusterroles", "rbac.authorization.k8s.io", "list")
-		arch, err := archsvc.Build(ctx, conn, opts.Namespaces, true, 15*time.Minute, nil, canReadRBAC)
+		arch, err := archsvc.Build(ctx, conn, opts.Namespaces, includeTraffic, 15*time.Minute, nil, canReadRBAC)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to build architecture: %w", err)
 		}

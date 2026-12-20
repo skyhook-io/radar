@@ -681,6 +681,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cloud/connect/self", s.handleCloudConnectSelf)
 			r.Get("/topology", s.handleTopology)
 			r.Get("/architecture", s.handleArchitecture)
+			r.Get("/architecture/endpoints", s.handleArchitectureEndpoints)
 			r.Get("/gitops/capabilities/{kind}/{namespace}/{name}", s.handleGitOpsCapabilities)
 			r.Get("/gitops/tree/{kind}/{namespace}/{name}", s.handleGitOpsTree)
 			r.Get("/gitops/destination/{kind}/{namespace}/{name}", s.handleGitOpsDestination)
@@ -1664,6 +1665,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 	return k8s.FeatureCapabilities{
 		Architecture:                 true,
 		ArchitectureSignals:          true,
+		ArchitectureEndpoints:        true,
 		ApplicationEvidence:          true,
 		DatadogAgentPresence:         true,
 		DatadogRightsizing:           true,

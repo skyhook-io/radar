@@ -224,6 +224,8 @@ type FeatureCapabilities struct {
 	Architecture bool `json:"architecture"`
 	// GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals.
 	ArchitectureSignals bool `json:"architectureSignals"`
+	// GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory.
+	ArchitectureEndpoints bool `json:"architectureEndpoints"`
 	HelmSourceIdentity  bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.

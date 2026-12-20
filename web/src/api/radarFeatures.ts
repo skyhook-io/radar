@@ -32,6 +32,7 @@ export interface RadarFeatureSpec {
 export const RADAR_FEATURES = {
   architecture: { label: 'Architecture views', flag: 'architecture', flagShippedWithEndpoint: true },
   architectureSignals: { label: 'Architecture lens signals', flag: 'architectureSignals', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  architectureEndpoints: { label: 'Architecture endpoints inventory', flag: 'architectureEndpoints', flagShippedWithEndpoint: true },
   datadogRightsizing: { label: 'Datadog-backed rightsizing', flag: 'datadogRightsizing', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   datadogAgentPresence: { label: 'Datadog Agent setup hints', flag: 'datadogAgentPresence', flagShippedWithEndpoint: true },
   cloudClusterAccess: { label: 'Cloud cluster access settings', flag: 'cloudClusterAccess', flagShippedWithEndpoint: true },
