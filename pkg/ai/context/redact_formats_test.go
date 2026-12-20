@@ -50,6 +50,7 @@ func TestRedactSecretsFormats(t *testing.T) {
 		{"aws secret longer than 40", "aws_secret_access_key=" + strings.Repeat("Ab1/", 14), "Ab1/Ab1/", "aws_secret_access_key="},
 		{"short password after a colon", "password: abc123", "abc123", "password: "},
 		{"password in braces", "password={supersecret123}", "supersecret123", "password="},
+		{"password after a backslash escape", `password=\reallysecret123`, "reallysecret123", "password="},
 		{"password after a backslash", `password=\hunter2secret`, "hunter2secret", "password="},
 		{"password holding an api key", "password=sk-" + "AAAAAAAAAAAAAAAAAAAAAAAAA,hunter2pass", "hunter2pass", "password="},
 		{"pem body with token-like line", "-----BEGIN PRIVATE KEY-----\nAKIAIOSFODNN7EXAMPLEABCDEFGHIJKL\nshortTailLine==\n-----END PRIVATE KEY-----\nnext", "shortTailLine", "next"},

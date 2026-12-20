@@ -26,7 +26,7 @@ func (r *Redactor) Line(content string) string {
 	if ShowSecrets && !r.Always {
 		return content
 	}
-	return r.lines.Next(content)
+	return aicontext.RedactJSONLine(r.lines.Next(content))
 }
 
 // Text redacts a whole log whose lines start with a timestamp.

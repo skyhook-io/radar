@@ -145,7 +145,7 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 func RedactLines(lines []string) []string {
 	clean := strings.Split(redact.Text(strings.Join(lines, "\n")), "\n")
 	if len(clean) == len(lines) {
-		return clean
+		return redactJSONLines(clean)
 	}
 	// A secret with several lines became one. Line by line, it keeps them.
 	var byLine redact.Lines
@@ -155,7 +155,7 @@ func RedactLines(lines []string) []string {
 	}
 	clean = strings.Split(redact.Text(strings.Join(each, "\n")), "\n")
 	if len(clean) >= len(lines) {
-		return clean[:len(lines)]
+		return redactJSONLines(clean[:len(lines)])
 	}
 	// That misses a Secret whose kind comes after its data. What is the same in
 	// both tells which lines became one.
@@ -174,7 +174,24 @@ func RedactLines(lines []string) []string {
 	for len(out) < len(lines) {
 		out = append(out, HiddenValue)
 	}
-	return out
+	return redactJSONLines(out)
+}
+
+// RedactJSONLine hides what else is a secret in a redacted line of a log that is
+// a JSON object. As an object, it tells that the "-a" in a list of arguments
+// belongs to redis-cli, or that a value is that of the name after it.
+func RedactJSONLine(line string) string {
+	if text := strings.TrimSpace(line); len(text) < 2 || text[0] != '{' || text[len(text)-1] != '}' {
+		return line
+	}
+	return string(RedactJSON([]byte(line)))
+}
+
+func redactJSONLines(lines []string) []string {
+	for i, line := range lines {
+		lines[i] = RedactJSONLine(line)
+	}
+	return lines
 }
 
 // nextSame returns the index of the first line of clean that is also in lines, and
@@ -193,7 +210,7 @@ func nextSame(lines, clean []string) (inClean, inLines int) {
 // timestamp that Kubernetes adds. What the lines say belongs together without it.
 func redactLog(raw string) string {
 	if first, _, _ := strings.Cut(raw, "\n"); !rfc3339LogPrefix.MatchString(first) {
-		return RedactSecrets(raw)
+		return strings.Join(redactJSONLines(strings.Split(RedactSecrets(raw), "\n")), "\n")
 	}
 	var timestamps, texts []string
 	for line := range strings.SplitSeq(raw, "\n") {

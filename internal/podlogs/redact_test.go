@@ -18,7 +18,7 @@ func TestRedactor(t *testing.T) {
 		{"a logger before each line", []string{"INFO " + begin, "INFO " + body, "INFO " + end, "INFO started"}, []string{"INFO [REDACTED]", "INFO [REDACTED]", "INFO [REDACTED]", "INFO started"}},
 		{"two keys", []string{begin, body, end + begin, body, end, "started"}, []string{"[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "started"}},
 		{"a message about a header", []string{"expected -----BEGIN PRIVATE KEY", "", "OK"}, []string{"expected -----BEGIN PRIVATE KEY", "", "OK"}},
-		{"a record for each line", []string{`{"msg":"` + begin + `"}`, `{"msg":"` + body + `"}`, `{"msg":"` + end + `"}`, `{"msg":"started"}`}, []string{`{"msg":"` + begin + `"}`, `{"msg":"[REDACTED]"}`, `{"msg":"[REDACTED]"}`, `{"msg":"started"}`}},
+		{"a record for each line", []string{`{"msg":"` + begin + `"}`, `{"msg":"` + body + `"}`, `{"msg":"` + end + `"}`, `{"msg":"started"}`}, []string{`{"msg":"[REDACTED]"}`, `{"msg":"[REDACTED]"}`, `{"msg":"[REDACTED]"}`, `{"msg":"started"}`}},
 		{"a hash after a key that was cut", []string{begin, "failed commit=0123456789abcdef0123456789abcdef01234567"}, []string{"[REDACTED]", "failed commit=0123456789abcdef0123456789abcdef01234567"}},
 		{"a key that was cut", []string{begin, body, "GET /health 200", "started"}, []string{"[REDACTED]", "[REDACTED]", "GET /health 200", "started"}},
 	} {

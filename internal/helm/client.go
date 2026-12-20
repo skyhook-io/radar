@@ -1042,8 +1042,7 @@ func markHiddenValues(raw, clean any) any {
 }
 
 // markHiddenLines is markHiddenValues for a text. A hidden value with several
-// lines can be one line in clean. If the lines can't be matched, the first hidden
-// value gets a mark for the whole text.
+// lines can be one line in clean.
 func markHiddenLines(raw, clean string) string {
 	if raw == clean {
 		return clean
@@ -1068,9 +1067,48 @@ func markHiddenLines(raw, clean string) string {
 			if len(shown) > 1 && !strings.Contains(line, aicontext.HiddenValue) {
 				// Not the same lines: JSON in a value has other ones when a
 				// secret in it was hidden.
-				return addMark(clean, raw)
+				return markByName(lines, strings.Split(clean, "\n"))
 			}
 			shown[i] = addMark(line, was)
+		}
+	}
+	return strings.Join(shown, "\n")
+}
+
+// markByName marks the hidden values in shown by what stands before them, such
+// as "password": in JSON. Those with nothing before them get a mark for all the
+// other lines that are not shown.
+func markByName(lines, shown []string) string {
+	bare := func(line string) string { return strings.TrimRight(strings.TrimSpace(line), ",") }
+	visible := map[string]bool{}
+	for _, line := range shown {
+		visible[bare(line)] = true
+	}
+	var hidden []string
+	for _, line := range lines {
+		if !visible[bare(line)] {
+			hidden = append(hidden, bare(line))
+		}
+	}
+	slices.Sort(hidden)
+	marks := make([][]string, len(shown))
+	for i, line := range shown {
+		if name, _, ok := strings.Cut(bare(line), aicontext.HiddenValue); ok && name != "" {
+			hidden = slices.DeleteFunc(hidden, func(was string) bool {
+				if !strings.HasPrefix(was, name) {
+					return false
+				}
+				marks[i] = append(marks[i], was)
+				return true
+			})
+		}
+	}
+	for i, line := range shown {
+		if marks[i] == nil {
+			marks[i] = hidden
+		}
+		if strings.Contains(line, aicontext.HiddenValue) {
+			shown[i] = addMark(line, marks[i])
 		}
 	}
 	return strings.Join(shown, "\n")

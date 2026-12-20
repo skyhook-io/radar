@@ -175,6 +175,7 @@ func RedactInlineSecrets(node any) {
 // references reset inherited sensitivity; high-confidence patterns still apply.
 // Helm keys are free-form (dbPassword, auth.postgresPassword).
 func RedactHelmValues(node any) {
+	redactObjectsIn(node)
 	redactHelmNode(node, false, false)
 	RedactObject(node)
 }
@@ -296,6 +297,26 @@ func RedactObject(node any) {
 			} else {
 				v[i] = clean[i]
 			}
+		}
+	}
+}
+
+// redactObjectsIn is redactCredentialFields for the Kubernetes objects in Helm
+// values, such as those under extraObjects.
+func redactObjectsIn(node any) {
+	switch node := node.(type) {
+	case map[string]any:
+		_, hasVersion := node["apiVersion"].(string)
+		_, hasKind := node["kind"].(string)
+		if hasVersion && hasKind {
+			redactCredentialFields(node)
+		}
+		for _, value := range node {
+			redactObjectsIn(value)
+		}
+	case []any:
+		for _, value := range node {
+			redactObjectsIn(value)
 		}
 	}
 }

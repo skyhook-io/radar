@@ -474,18 +474,24 @@ func TestChangedKeyIsMarkedAtItsOwnLine(t *testing.T) {
 	}
 }
 
-func TestChangedPasswordInJSONInAValue(t *testing.T) {
-	values := func(region, password string) *HelmValues {
-		return &HelmValues{UserSupplied: map[string]any{"config": "{\n  \"region\": \"" + region + "\",\n  \"password\": \"" + password + "\"\n}"}}
+func TestChangedFieldInJSONInAValue(t *testing.T) {
+	values := func(region, password, token string) *HelmValues {
+		return &HelmValues{UserSupplied: map[string]any{"config": "{\n  \"region\": \"" + region + "\",\n  \"token\": \"" + token + "\",\n  \"password\": \"" + password + "\"\n}"}}
 	}
-	for name, next := range map[string]*HelmValues{"password": values("us-east-1", "hunter2-new"), "nothing": values("us-east-1", "hunter2-old")} {
-		diff, err := computeRedactedValuesDiff(values("us-east-1", "hunter2-old"), next, 1, 2, false)
+	old := values("us-east-1", "hunter2-old", "hunter2-token")
+	for name, next := range map[string]*HelmValues{
+		"password": values("us-east-1", "hunter2-new", "hunter2-token"),
+		"token":    values("us-east-1", "hunter2-old", "hunter2-other"),
+		"region":   values("us-west-2", "hunter2-old", "hunter2-token"),
+		"":         old,
+	} {
+		diff, err := computeRedactedValuesDiff(old, next, 1, 2, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
-		if name == "nothing" && len(changed) > 0 || name == "password" && (len(changed) != 2 || !strings.Contains(changed[0], "password")) {
-			t.Errorf("%s:\n%s", name, diff)
+		if name == "" && len(changed) > 0 || name != "" && (len(changed) != 2 || !strings.Contains(changed[0], name)) || strings.Contains(diff, "hunter") || strings.Contains(diff, "~was") {
+			t.Errorf("%q changed:\n%s", name, diff)
 		}
 	}
 }

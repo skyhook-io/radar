@@ -201,3 +201,35 @@ func TestRedactLinesKeepsEachLineInItsPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONLogLines(t *testing.T) {
+	for _, line := range []string{
+		`{"level":"error","args":["redis-cli","-a","hunter2","PING"]}`,
+		`{"level":"error","value":"hunter2","name":"DB_PASSWORD"}`,
+	} {
+		log := "2026-11-08T03:46:34Z ready\n2026-11-08T03:46:35Z " + line + "\n"
+		got, err := FilterLogsByPattern(log, "level")
+		if err != nil || len(got.Lines) != 1 || strings.Contains(got.Lines[0], "hunter2") || !strings.Contains(got.Lines[0], `{"level":"error",`) {
+			t.Errorf("%v %v", got.Lines, err)
+		}
+		if got := RedactLines([]string{"ready", line}); strings.Contains(got[1], "hunter2") {
+			t.Error(got)
+		}
+	}
+	const harmless = `{ "level":"info", "msg":"GET /healthz", "args":["serve","-a","0.0.0.0"], "n": 1.50 }`
+	if got := RedactJSONLine(harmless); got != harmless {
+		t.Error(got)
+	}
+}
+
+func TestObjectsInHelmValues(t *testing.T) {
+	values := map[string]any{"extraObjects": []any{map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "RemoteMCPServer", "metadata": map[string]any{"name": "tools"},
+		"spec": map[string]any{"url": "https://tools.example.com", "headersFrom": []any{map[string]any{"name": "X-Custom", "value": "opensesame-1"}}},
+	}}}
+	RedactHelmValues(values)
+	got, _ := json.Marshal(values)
+	if strings.Contains(string(got), "opensesame") || !strings.Contains(string(got), "X-Custom") || !strings.Contains(string(got), "tools.example.com") {
+		t.Errorf("%s", got)
+	}
+}
