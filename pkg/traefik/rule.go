@@ -3,6 +3,7 @@ package traefik
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -149,7 +150,17 @@ func readArgs(s string, j int) ([]string, int, bool) {
 		if !closed {
 			return nil, len(s), false
 		}
-		args = append(args, s[j+1:end])
+		var arg string
+		if s[j] == '"' {
+			unquoted, err := strconv.Unquote(s[j : end+1])
+			if err != nil {
+				return nil, j, false
+			}
+			arg = unquoted
+		} else {
+			arg = s[j+1 : end]
+		}
+		args = append(args, arg)
 		j = end + 1
 		for j < len(s) && unicode.IsSpace(rune(s[j])) {
 			j++
@@ -224,7 +235,7 @@ func sortHostArgs(term string) string {
 	}
 	quoted := make([]string, len(args))
 	for i, a := range args {
-		quoted[i] = "`" + a + "`"
+		quoted[i] = strconv.Quote(a)
 	}
 	sort.Strings(quoted)
 	return name + "(" + strings.Join(quoted, ",") + ")"

@@ -96,3 +96,35 @@ func TestRuleHostsAndExactHosts_EscapedQuotesAndIdentBoundary(t *testing.T) {
 		t.Errorf("splitTopLevel after unmatched ')': got %#v, want %#v", got, want)
 	}
 }
+
+func TestDoubleQuotedAndBacktickEquivalence(t *testing.T) {
+	// Escaped double-quoted HostRegexp literals must decode to the same value
+	// and normalize to the same key as equivalent raw backtick literals.
+	dqRegex := `HostRegexp("^.+\\.example\\.com$")`
+	btRegex := "HostRegexp(`^.+\\.example\\.com$`)"
+	if got, want := RuleHosts(dqRegex), RuleHosts(btRegex); !reflect.DeepEqual(got, want) {
+		t.Errorf("RuleHosts mismatch: double-quoted=%#v backtick=%#v", got, want)
+	}
+	if a, b := NormalizeMatch(dqRegex), NormalizeMatch(btRegex); a != b {
+		t.Errorf("NormalizeMatch mismatch for escaped regex: %q vs %q", a, b)
+	}
+
+	dqQuote := `HostRegexp("foo\"bar")`
+	btQuote := "HostRegexp(`foo\"bar`)"
+	if got, want := RuleHosts(dqQuote), RuleHosts(btQuote); !reflect.DeepEqual(got, want) {
+		t.Errorf("RuleHosts mismatch for embedded quote: double-quoted=%#v backtick=%#v", got, want)
+	}
+	if a, b := NormalizeMatch(dqQuote), NormalizeMatch(btQuote); a != b {
+		t.Errorf("NormalizeMatch mismatch for embedded quote: %q vs %q", a, b)
+	}
+
+	// Malformed escape sequences in double-quoted Host/HostRegexp calls must be rejected.
+	if got := RuleHosts(`HostRegexp("foo\z")`); got != nil {
+		t.Errorf("RuleHosts with invalid escape = %#v, want nil", got)
+	}
+
+	// Arguments containing backticks must not collide with multi-argument calls.
+	if a, b := NormalizeMatch(`HostRegexp("a`+"`,`"+`b")`), NormalizeMatch("HostRegexp(`a`,`b`)"); a == b {
+		t.Errorf("NormalizeMatch collided for backtick-containing arg: %q", a)
+	}
+}
