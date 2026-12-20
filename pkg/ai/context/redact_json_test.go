@@ -230,16 +230,31 @@ func TestObjectsInHelmValues(t *testing.T) {
 			"spec": map[string]any{"url": "https://tools.example.com", "headersFrom": []any{map[string]any{"name": "X-Custom", "value": "opensesame-1"}}},
 		}
 	}
+	release := func() any {
+		return map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+			"spec": map[string]any{"values": map[string]any{"extraObjects": []any{server()}}}}
+	}
 	for name, values := range map[string]map[string]any{
-		"in a list": {"extraObjects": []any{server()}},
-		"in a List": {"extra": map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{server()}}},
-		"in a HelmRelease": {"extra": map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
-			"spec": map[string]any{"values": map[string]any{"extraObjects": []any{server()}}}}},
+		"in a list":                  {"extraObjects": []any{server()}},
+		"in a List":                  {"extra": map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{server()}}},
+		"in items without a version": {"extra": map[string]any{"kind": "List", "items": []any{server()}}},
+		"in a HelmRelease":           {"extra": release()},
+		"in a HelmRelease in a List": {"extra": map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{release()}}},
 	} {
 		RedactHelmValues(values)
 		got, _ := json.Marshal(values)
 		if strings.Contains(string(got), "opensesame") || !strings.Contains(string(got), "X-Custom") || !strings.Contains(string(got), "tools.example.com") {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+func TestChartInAListInHelmValuesIsCountedOnce(t *testing.T) {
+	values := map[string]any{"extra": map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{map[string]any{
+		"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart", "spec": map[string]any{"valuesContent": "a: 1\nb: 2\nc: hunter2\n"},
+	}}}}
+	RedactHelmValues(values)
+	if got, _ := json.Marshal(values); !strings.Contains(string(got), "[3 lines omitted]") {
+		t.Errorf("%s", got)
 	}
 }

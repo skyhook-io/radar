@@ -301,20 +301,18 @@ func RedactObject(node any) {
 	}
 }
 
-// redactObjectsIn is redactCredentialFields for the Kubernetes objects in Helm
-// values, such as those under extraObjects.
+// redactObjectsIn is redactCredentialFields for the Kubernetes objects anywhere
+// in Helm values, such as those under extraObjects.
 func redactObjectsIn(node any) {
 	switch node := node.(type) {
 	case map[string]any:
 		_, hasVersion := node["apiVersion"].(string)
 		_, hasKind := node["kind"].(string)
 		if hasVersion && hasKind {
-			redactCredentialFields(node)
+			redactOwnCredentialFields(node)
 		}
-		for name, value := range node {
-			if name != "items" || !hasKind { // those of a List are done
-				redactObjectsIn(value)
-			}
+		for _, value := range node {
+			redactObjectsIn(value)
 		}
 	case []any:
 		for _, value := range node {
@@ -334,6 +332,11 @@ func redactCredentialFields(obj map[string]any) {
 			}
 		}
 	}
+	redactOwnCredentialFields(obj)
+}
+
+// redactOwnCredentialFields is redactCredentialFields without the items of a List.
+func redactOwnCredentialFields(obj map[string]any) {
 	redactSecretFindings(obj)
 	spec, _ := obj["spec"].(map[string]any)
 	for _, auth := range []string{"basicAuth", "digestAuth"} { // of a Traefik Middleware
