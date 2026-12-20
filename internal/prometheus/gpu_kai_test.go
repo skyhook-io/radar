@@ -80,13 +80,85 @@ func TestGPUTelemetryKAISharingMarksDeviceSharedPhysical(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 
-	t.Run("2-GPU node where DCGM names upstream KAI reservation Pod stays device_only", func(t *testing.T) {
-		cache := initGPUCache(t, node, resPod, kaiPod)
-		dcgmLabels := map[string]string{
+	t.Run("2-GPU node keeps KAI GPU 0 device_only without tainting exclusive GPU 1", func(t *testing.T) {
+		exclPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "ml-team",
+				Name:      "exclusive-train-0",
+				UID:       types.UID("uid-excl-1"),
+			},
+			Spec: corev1.PodSpec{
+				NodeName: "kai-gpu-2",
+				Containers: []corev1.Container{{
+					Name: "train",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+					},
+				}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+		cache := initGPUCache(t, node, resPod, kaiPod, exclPod)
+		gpu0Labels := map[string]string{
 			"Hostname":           "kai-gpu-2",
 			"gpu":                "0",
 			"UUID":               "GPU-KAI-0001",
 			"modelName":          "NVIDIA H100 80GB HBM3",
+			"exported_namespace": "kai-resource-reservation",
+			"exported_pod":       "gpu-reservation-kai-gpu-2-abc12",
+			"pod_uid":            "uid-kai-res-0",
+		}
+		gpu1Labels := map[string]string{
+			"Hostname":           "kai-gpu-2",
+			"gpu":                "1",
+			"UUID":               "GPU-EXCL-0002",
+			"modelName":          "NVIDIA H100 80GB HBM3",
+			"exported_namespace": "ml-team",
+			"exported_pod":       "exclusive-train-0",
+			"pod_uid":            "uid-excl-1",
+		}
+		fq := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult("DCGM_FI_DEV_GPU_UTIL"), nil
+				}
+				v0, v1 := 64.0, 91.0
+				if strings.Contains(query, "timestamp(") {
+					v0, v1 = float64(now.Unix()), float64(now.Unix())
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{
+					{Labels: gpu0Labels, DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: v0}}},
+					{Labels: gpu1Labels, DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: v1}}},
+				}}, nil
+			},
+		}
+		deps := gpuDeps{q: fq, resolve: singleClusterScopeResolver(), cache: cache}
+		opts := gpuTelemetryOptions{now: now, canReadNode: true, canReadPod: podReadableInCache(cache, nil)}
+		resp, err := collectGPUTelemetry(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeCluster}, opts)
+		if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 2 {
+			t.Fatalf("collectGPUTelemetry: err=%v status=%s devices=%d", err, resp.Status, len(resp.Devices))
+		}
+		byUUID := map[string]GPUDeviceTelemetry{}
+		for _, d := range resp.Devices {
+			byUUID[d.UUID] = d
+		}
+		dev0 := byUUID["GPU-KAI-0001"]
+		if dev0.Sharing == accelerators.SharingExclusive || dev0.ReadingScope != GPUReadingScopeDevice || dev0.Provenance != GPUProvenanceDeviceOnly {
+			t.Fatalf("KAI reservation-backed GPU 0 must stay device/device_only, got %+v", dev0)
+		}
+		dev1 := byUUID["GPU-EXCL-0002"]
+		if dev1.Sharing != accelerators.SharingExclusive || dev1.ReadingScope != GPUReadingScopePod || dev1.Pod == nil || dev1.Pod.Name != "exclusive-train-0" {
+			t.Fatalf("exclusive GPU 1 must stay pod-scoped exclusive, got %+v", dev1)
+		}
+	})
+
+	t.Run("uncached kai-resource-reservation Pod on multi-GPU node still flags KAI sharing", func(t *testing.T) {
+		// Node is cached, but namespace-scoped cache lacks the reservation Pod.
+		cache := initGPUCache(t, node, kaiPod)
+		dcgmLabels := map[string]string{
+			"Hostname":           "kai-gpu-2",
+			"gpu":                "0",
+			"UUID":               "GPU-KAI-UNCACHED-RES",
 			"exported_namespace": "kai-resource-reservation",
 			"exported_pod":       "gpu-reservation-kai-gpu-2-abc12",
 			"pod_uid":            "uid-kai-res-0",
@@ -96,7 +168,7 @@ func TestGPUTelemetryKAISharingMarksDeviceSharedPhysical(t *testing.T) {
 				if strings.Contains(query, dcgmPresenceTagLabel) {
 					return gpuPresenceResult("DCGM_FI_DEV_GPU_UTIL"), nil
 				}
-				val := 64.0
+				val := 50.0
 				if strings.Contains(query, "timestamp(") {
 					val = float64(now.Unix())
 				}
@@ -114,7 +186,57 @@ func TestGPUTelemetryKAISharingMarksDeviceSharedPhysical(t *testing.T) {
 		}
 		dev := resp.Devices[0]
 		if dev.Sharing == accelerators.SharingExclusive || dev.ReadingScope != GPUReadingScopeDevice || dev.Provenance != GPUProvenanceDeviceOnly {
-			t.Fatalf("KAI reservation-backed GPU must stay device/device_only, got %+v", dev)
+			t.Fatalf("uncached KAI reservation pod must still stay device/device_only, got %+v", dev)
+		}
+	})
+
+	t.Run("namespace-scoped single-GPU node preserves authorized observed CoResidentPods", func(t *testing.T) {
+		singleNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "kai-gpu-1",
+				Labels: map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.replicas": "1"},
+			},
+			Status: corev1.NodeStatus{
+				Capacity:    corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+				Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+			},
+		}
+		singleKAIPod := kaiPod.DeepCopy()
+		singleKAIPod.Spec.NodeName = "kai-gpu-1"
+		// Only ml-team pod is in cache; force namespace-scoped single-GPU fallback by omitting global node pod list via workload/scoped check.
+		cache := initGPUCache(t, singleNode, singleKAIPod)
+		dcgmLabels := map[string]string{
+			"Hostname":           "kai-gpu-1",
+			"gpu":                "0",
+			"UUID":               "GPU-KAI-SINGLE",
+			"exported_namespace": "ml-team",
+			"exported_pod":       "kai-frac-0",
+			"pod_uid":            "uid-kai-frac-0",
+		}
+		fq := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult("DCGM_FI_DEV_GPU_UTIL"), nil
+				}
+				val := 33.0
+				if strings.Contains(query, "timestamp(") {
+					val = float64(now.Unix())
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels:     dcgmLabels,
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: val}},
+				}}}, nil
+			},
+		}
+		deps := gpuDeps{q: fq, resolve: singleClusterScopeResolver(), cache: cache}
+		opts := gpuTelemetryOptions{now: now, canReadNode: true, canReadPod: podReadableInCache(cache, nil)}
+		resp, err := collectGPUTelemetry(context.Background(), deps, GPUTarget{Scope: GPUTargetScopeCluster}, opts)
+		if err != nil || resp.Status != GPUTelemetryAvailable || len(resp.Devices) != 1 {
+			t.Fatalf("collectGPUTelemetry: err=%v status=%s devices=%d", err, resp.Status, len(resp.Devices))
+		}
+		dev := resp.Devices[0]
+		if dev.ReadingScope != GPUReadingScopeDevice || len(dev.CoResidentPods) != 1 || dev.CoResidentPods[0].Name != "kai-frac-0" {
+			t.Fatalf("single-GPU KAI device must preserve observed CoResidentPods, got %+v", dev)
 		}
 	})
 

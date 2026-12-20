@@ -693,6 +693,9 @@ func computeGPUOverviewHolders(
 		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if accelerators.IsKAIReservationPod(pod) {
+			continue
+		}
 		if len(selectedNamespaces) > 0 && !slices.Contains(selectedNamespaces, pod.Namespace) {
 			continue
 		}

@@ -76,7 +76,7 @@ func (s *Server) loadGPUAttentionIssues(
 			}
 		}
 		if hasGPU {
-			if !nodesOnly {
+			if !nodesOnly && !accelerators.IsKAIReservationPod(pod) {
 				relevantSubjects[gpus.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
 			}
 			// Include the bound Node even when its device plugin stopped advertising

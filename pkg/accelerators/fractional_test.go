@@ -73,6 +73,55 @@ func TestPodFractionalGPURequests_KAI(t *testing.T) {
 		if HasFractionalGPURequest(conflict) {
 			t.Fatal("whole nvidia.com/gpu + gpu-fraction conflict must not emit fractional request")
 		}
+		bothFracAndMem := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "both-frac-mem",
+				Labels: map[string]string{LabelKAIQueue: "team-a"},
+				Annotations: map[string]string{
+					AnnotationKAIGPUFraction: "0.5",
+					AnnotationKAIGPUMemory:   "4096",
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker"}}},
+		}
+		if HasFractionalGPURequest(bothFracAndMem) {
+			t.Fatal("mutually exclusive gpu-fraction + gpu-memory must be rejected per KAI v0.17.0")
+		}
+		reqOverLimit := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "req-over-limit",
+				Labels: map[string]string{LabelKAIQueue: "team-a"},
+				Annotations: map[string]string{
+					"nvidia.com/container.worker.gpu-memory.request": "16Gi",
+					"nvidia.com/container.worker.gpu-memory.limit":   "8Gi",
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker"}}},
+		}
+		if HasFractionalGPURequest(reqOverLimit) {
+			t.Fatal("NvFractions request > limit must be rejected")
+		}
+	})
+
+	t.Run("bound KAI pod merges gpu-fraction with NvFractions derived memory into one request", func(t *testing.T) {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "bound-frac",
+				Labels: map[string]string{LabelKAIQueue: "team-a"},
+				Annotations: map[string]string{
+					AnnotationKAIGPUFraction:                         "0.5",
+					"nvidia.com/container.worker.gpu-memory.request": "40Gi",
+				},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker"}}},
+		}
+		reqs := PodFractionalGPURequests(pod)
+		if len(reqs) != 1 {
+			t.Fatalf("len(reqs) = %d, want 1 combined request: %+v", len(reqs), reqs)
+		}
+		if reqs[0].Label != "0.5 GPU (40 GiB)" || reqs[0].Fraction == nil || *reqs[0].Fraction != 0.5 || reqs[0].MemoryMiB == nil || *reqs[0].MemoryMiB != 40*1024 {
+			t.Fatalf("combined req = %+v, want 0.5 GPU (40 GiB)", reqs[0])
+		}
 	})
 
 	t.Run("NvFractions per-container memory deduplicates legacy gpu-memory and rejects tiny quantities", func(t *testing.T) {

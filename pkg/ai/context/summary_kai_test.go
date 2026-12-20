@@ -52,22 +52,41 @@ func TestSummarizeKAIQueue(t *testing.T) {
 		}
 	})
 
-	t.Run("Orphan=True queue surfaces status and issue", func(t *testing.T) {
-		obj := &unstructured.Unstructured{
+	t.Run("Orphan takes precedence over OverQuota, and OverQuota alone is informational without Issue", func(t *testing.T) {
+		both := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "scheduling.run.ai/v2",
 				"kind":       "Queue",
-				"metadata":   map[string]any{"name": "orphan-q"},
+				"metadata":   map[string]any{"name": "orphan-and-over"},
 				"status": map[string]any{
 					"conditions": []any{
+						map[string]any{"type": "OverQuota", "status": "True", "message": "borrowing idle GPUs"},
 						map[string]any{"type": "Orphan", "status": "True", "message": "parentQueue missing-dept not found"},
 					},
 				},
 			},
 		}
-		s := summarizeUnstructured(obj)
-		if s.Status != "Orphan" || s.Issue != "Orphan: parentQueue missing-dept not found" {
-			t.Fatalf("Orphan queue = %+v", s)
+		sb := summarizeUnstructured(both)
+		if sb.Status != "Orphan" || sb.Issue != "Orphan: parentQueue missing-dept not found" {
+			t.Fatalf("Orphan+OverQuota queue = %+v, want Orphan precedence", sb)
+		}
+
+		borrowing := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "scheduling.run.ai/v2",
+				"kind":       "Queue",
+				"metadata":   map[string]any{"name": "borrowing-q"},
+				"status": map[string]any{
+					"conditions": []any{
+						map[string]any{"type": "Orphan", "status": "False"},
+						map[string]any{"type": "OverQuota", "status": "True", "message": "borrowing idle GPUs"},
+					},
+				},
+			},
+		}
+		so := summarizeUnstructured(borrowing)
+		if so.Status != "OverQuota" || so.Issue != "" {
+			t.Fatalf("OverQuota queue = %+v, want Status=OverQuota with empty Issue", so)
 		}
 	})
 }
@@ -115,6 +134,40 @@ func TestSummarizeKAIPodGroup(t *testing.T) {
 		}
 		if s.Issue != "NonPreemptibleOverQuota: insufficient nvidia.com/gpu in queue team-a" {
 			t.Errorf("Issue = %q", s.Issue)
+		}
+	})
+
+	t.Run("v2alpha2 allocated PodGroup with cleared conditions reports Allocated and formats milli quantities", func(t *testing.T) {
+		obj := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "scheduling.run.ai/v2alpha2",
+				"kind":       "PodGroup",
+				"metadata":   map[string]any{"name": "pg-bound", "namespace": "ml-team"},
+				"spec":       map[string]any{"queue": "team-a", "minMember": int64(1)},
+				"status": map[string]any{
+					"resourcesStatus": map[string]any{
+						"allocated": map[string]any{"nvidia.com/gpu": "500m"},
+						"requested": map[string]any{"nvidia.com/gpu": "500m"},
+					},
+				},
+			},
+		}
+		s := summarizeUnstructured(obj)
+		if s.Status != "Allocated" || s.Issue != "" || s.Ready != "0.5/0.5 GPU allocated" {
+			t.Fatalf("allocated PodGroup = %+v, want Allocated and 0.5/0.5 GPU allocated", s)
+		}
+
+		empty := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "scheduling.run.ai/v2alpha2",
+				"kind":       "PodGroup",
+				"metadata":   map[string]any{"name": "pg-empty", "namespace": "ml-team"},
+				"spec":       map[string]any{"queue": "team-a"},
+			},
+		}
+		se := summarizeUnstructured(empty)
+		if se.Status != "Unknown" || se.Issue != "" {
+			t.Fatalf("unproven PodGroup = %+v, want Unknown", se)
 		}
 	})
 }

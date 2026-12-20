@@ -2,8 +2,10 @@ package context
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -12,7 +14,8 @@ const kaiSchedulingGroup = "scheduling.run.ai"
 // summarizeKaiQueue summarizes an NVIDIA KAI Scheduler Queue
 // (scheduling.run.ai/v2) for AI/MCP list views.
 // Condition polarity matches upstream scheduling/v2/status.go and KaiRenderers:
-// Orphan=True and OverQuota=True are attention states; False is healthy.
+// Orphan=True is a blocking issue; OverQuota=True is informational borrowing
+// (status only, no Issue); False is healthy.
 func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "Queue",
@@ -28,8 +31,8 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 	// GPU quota / limit / allocated / requested
 	gpuQuota := nestedNumberString(obj.Object, "spec", "resources", "gpu", "quota")
 	gpuLimit := nestedNumberString(obj.Object, "spec", "resources", "gpu", "limit")
-	gpuAlloc := nestedResourceValue(obj.Object, "status", "allocated", "nvidia.com/gpu")
-	gpuReq := nestedResourceValue(obj.Object, "status", "requested", "nvidia.com/gpu")
+	gpuAlloc := formatKAIQuantity(nestedResourceValue(obj.Object, "status", "allocated", "nvidia.com/gpu"))
+	gpuReq := formatKAIQuantity(nestedResourceValue(obj.Object, "status", "requested", "nvidia.com/gpu"))
 
 	var capParts []string
 	if gpuQuota != "" && gpuQuota != "-1" {
@@ -53,9 +56,12 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 		}
 	}
 
-	// KAI Queue conditions: Orphan=True and OverQuota=True are negative signals.
+	// KAI Queue conditions: check Orphan first (highest severity), then negative
+	// False conditions, then informational OverQuota (status without Issue).
 	s.Status = "Active"
 	if conds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); found {
+		var negativeStatus, negativeIssue string
+		overQuota := false
 		for _, c := range conds {
 			cm, ok := c.(map[string]any)
 			if !ok {
@@ -66,33 +72,42 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 			reason, _ := cm["reason"].(string)
 			msg, _ := cm["message"].(string)
 			switch ctype {
-			case "Orphan", "OverQuota":
+			case "Orphan":
 				if cstatus == "True" {
-					s.Status = ctype
+					s.Status = "Orphan"
 					if msg != "" {
-						s.Issue = ctype + ": " + msg
+						s.Issue = "Orphan: " + msg
 					} else if reason != "" {
-						s.Issue = ctype + ": " + reason
+						s.Issue = "Orphan: " + reason
 					} else {
-						s.Issue = ctype
+						s.Issue = "Orphan"
 					}
 					return s
+				}
+			case "OverQuota":
+				if cstatus == "True" {
+					overQuota = true
 				}
 			default:
-				if cstatus == "False" {
+				if cstatus == "False" && negativeStatus == "" {
 					if reason != "" {
-						s.Status = reason
+						negativeStatus = reason
 					} else if ctype != "" {
-						s.Status = "Not" + ctype
+						negativeStatus = "Not" + ctype
 					}
 					if msg != "" {
-						s.Issue = msg
+						negativeIssue = msg
 					} else if reason != "" {
-						s.Issue = reason
+						negativeIssue = reason
 					}
-					return s
 				}
 			}
+		}
+		if negativeStatus != "" {
+			s.Status = negativeStatus
+			s.Issue = negativeIssue
+		} else if overQuota {
+			s.Status = "OverQuota"
 		}
 	}
 
@@ -101,8 +116,9 @@ func summarizeKaiQueue(obj *unstructured.Unstructured) *ResourceSummary {
 
 // summarizeKaiPodGroup summarizes an NVIDIA KAI Scheduler PodGroup
 // (scheduling.run.ai/v2alpha2) for AI/MCP list views.
-// Upstream v2alpha2 PodGroup reports status.schedulingConditions, status.conditions,
-// and status.resourcesStatus (never fabricating Pod counts when absent).
+// Upstream KAI v0.17.0 clears schedulingConditions after successful binding and
+// v2alpha2 has no status.phase field, so never fall back to Pending when
+// resourcesStatus shows allocation or when scheduling state is unproven.
 func summarizeKaiPodGroup(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "PodGroup",
@@ -121,8 +137,10 @@ func summarizeKaiPodGroup(obj *unstructured.Unstructured) *ResourceSummary {
 	}
 
 	// Upstream resourcesStatus (allocated / requested nvidia.com/gpu)
-	allocGPU := nestedResourceValue(obj.Object, "status", "resourcesStatus", "allocated", "nvidia.com/gpu")
-	reqGPU := nestedResourceValue(obj.Object, "status", "resourcesStatus", "requested", "nvidia.com/gpu")
+	rawAllocGPU := nestedResourceValue(obj.Object, "status", "resourcesStatus", "allocated", "nvidia.com/gpu")
+	rawReqGPU := nestedResourceValue(obj.Object, "status", "resourcesStatus", "requested", "nvidia.com/gpu")
+	allocGPU := formatKAIQuantity(rawAllocGPU)
+	reqGPU := formatKAIQuantity(rawReqGPU)
 	if allocGPU != "" || reqGPU != "" {
 		if allocGPU == "" {
 			allocGPU = "0"
@@ -187,13 +205,53 @@ func summarizeKaiPodGroup(obj *unstructured.Unstructured) *ResourceSummary {
 
 	if scheduledTrue {
 		s.Status = "Scheduled"
-	} else if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase != "" {
+		return s
+	}
+	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase != "" {
 		s.Status = phase
-	} else {
+		return s
+	}
+
+	// KAI v0.17.0 clears schedulingConditions after binding; derive allocation
+	// status from resourcesStatus when present, otherwise report Unknown.
+	allocQty, hasAllocQty := parseKAIQuantityMilli(rawAllocGPU)
+	reqQty, hasReqQty := parseKAIQuantityMilli(rawReqGPU)
+	switch {
+	case hasAllocQty && allocQty > 0 && (!hasReqQty || allocQty >= reqQty):
+		s.Status = "Allocated"
+	case hasReqQty && reqQty > 0 && (!hasAllocQty || allocQty < reqQty):
 		s.Status = "Pending"
+	default:
+		s.Status = "Unknown"
 	}
 
 	return s
+}
+
+func parseKAIQuantityMilli(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return 0, false
+	}
+	return q.MilliValue(), true
+}
+
+func formatKAIQuantity(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil {
+		return raw
+	}
+	milli := q.MilliValue()
+	if milli%1000 == 0 {
+		return strconv.FormatInt(milli/1000, 10)
+	}
+	return strconv.FormatFloat(float64(milli)/1000.0, 'f', -1, 64)
 }
 
 func nestedNumberString(obj map[string]any, fields ...string) string {

@@ -101,9 +101,22 @@ func TestGPUsWorkspaceAndWorkloadsKAIAndHAMiFractionalDemand(t *testing.T) {
 	if !ws.Discovered {
 		t.Fatal("expected Discovered=true")
 	}
-	// Reservation pod must NOT inflate WorkloadsInScope.Total (3 user workloads, not 4!).
+	// Reservation pod must NOT inflate WorkloadsInScope.Total (3 user workloads, not 4!),
+	// and must NOT appear in Overview holders while still counted in physical ledger.
 	if ws.WorkloadsInScope == nil || ws.WorkloadsInScope.Total != 3 {
 		t.Fatalf("WorkloadsInScope = %+v, want Total=3 (excluding KAI reservation pod)", ws.WorkloadsInScope)
+	}
+	if ws.Holders != nil {
+		for _, h := range ws.Holders.ByWorkload {
+			if h.Ref.Namespace == accelerators.KAIReservationNamespace || h.Ref.Name == kaiResPod.Name {
+				t.Fatalf("KAI reservation pod leaked into Overview Holders.ByWorkload: %+v", h)
+			}
+		}
+		for _, h := range ws.Holders.ByNamespace {
+			if h.Namespace == accelerators.KAIReservationNamespace {
+				t.Fatalf("KAI reservation namespace leaked into Overview Holders.ByNamespace: %+v", h)
+			}
+		}
 	}
 
 	wlRec := httptest.NewRecorder()

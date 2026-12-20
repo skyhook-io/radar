@@ -22,6 +22,10 @@ const (
 )
 
 const (
+	// KAI Scheduler reservation pod identity markers (KAI-Scheduler v0.17.0).
+	KAIReservationNamespace = "kai-resource-reservation"
+	KAIReservationPodPrefix = "gpu-reservation-"
+
 	// KAI Scheduler pod metadata keys (KAI-Scheduler v0.17.0 / docs/gpu-sharing).
 	LabelKAIQueue              = "kai.scheduler/queue"
 	LabelRunAIGPUGroup         = "runai-gpu-group"
@@ -64,6 +68,14 @@ func PodKAIQueue(pod *corev1.Pod) string {
 		return ""
 	}
 	return strings.TrimSpace(pod.Labels[LabelKAIQueue])
+}
+
+// IsKAIReservationPodRef reports whether a Pod identity (namespace, name)
+// matches KAI Scheduler's synthetic GPU reservation Pod convention, allowing
+// namespace-scoped telemetry callers that cannot read the reservation namespace
+// to still recognize KAI sharing from DCGM labels.
+func IsKAIReservationPodRef(namespace, name string) bool {
+	return namespace == KAIReservationNamespace && strings.HasPrefix(name, KAIReservationPodPrefix)
 }
 
 // IsKAIReservationPod reports whether pod is a KAI Scheduler GPU-sharing
@@ -242,6 +254,14 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 	}
 
 	var out []FractionalGPURequest
+	// KAI admission (KAI-Scheduler v0.17.0 gpu_request_validator.go) explicitly
+	// rejects setting both gpu-fraction and gpu-memory on the same Pod.
+	rawFracStr := strings.TrimSpace(ann[AnnotationKAIGPUFraction])
+	rawMemStr := strings.TrimSpace(ann[AnnotationKAIGPUMemory])
+	if rawFracStr != "" && rawMemStr != "" {
+		return nil
+	}
+
 	hasNvFractions := false
 	if len(byContainer) > 0 {
 		names := make([]string, 0, len(byContainer))
@@ -252,6 +272,10 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 		for _, cname := range names {
 			m := byContainer[cname]
 			if m.reqMiB == nil && m.limMiB == nil {
+				continue
+			}
+			// Reject invalid NvFractions where request exceeds limit.
+			if m.reqMiB != nil && m.limMiB != nil && *m.reqMiB > *m.limMiB {
 				continue
 			}
 			hasNvFractions = true
@@ -282,40 +306,61 @@ func parseKAIFractionalRequests(pod *corev1.Pod) []FractionalGPURequest {
 	}
 
 	// KAI admission enforces 0 < gpu-fraction < 1.
-	if rawFrac := strings.TrimSpace(ann[AnnotationKAIGPUFraction]); rawFrac != "" {
-		if f, err := strconv.ParseFloat(rawFrac, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 1 {
+	// On bound Pods, KAI's NvFractions binder derives a per-container memory
+	// annotation from gpu-fraction; merge the fraction into that single request
+	// instead of displaying two separate requests for one GPU allocation.
+	if rawFracStr != "" {
+		if f, err := strconv.ParseFloat(rawFracStr, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 1 {
 			val := f
-			req := FractionalGPURequest{
-				Provider:  FractionalProviderKAI,
-				Fraction:  &val,
-				Container: targetContainer,
+			merged := false
+			if hasNvFractions {
+				mergeIdx := -1
+				for i := range out {
+					if targetContainer != "" && out[i].Container == targetContainer {
+						mergeIdx = i
+						break
+					}
+				}
+				if mergeIdx == -1 && len(out) == 1 {
+					mergeIdx = 0
+				}
+				if mergeIdx >= 0 {
+					out[mergeIdx].Fraction = &val
+					out[mergeIdx].Label = fmt.Sprintf("%s (%s)", formatKAIFractionLabel(f, numDevices), formatKAIMemoryLabel(out[mergeIdx].MemoryMiB, out[mergeIdx].MemoryLimitMiB, 1))
+					merged = true
+				}
 			}
-			if numDevices > 1 {
-				req.Devices = numDevices
+			if !merged {
+				req := FractionalGPURequest{
+					Provider:  FractionalProviderKAI,
+					Fraction:  &val,
+					Container: targetContainer,
+				}
+				if numDevices > 1 {
+					req.Devices = numDevices
+				}
+				req.Label = formatKAIFractionLabel(f, numDevices)
+				out = append(out, req)
 			}
-			req.Label = formatKAIFractionLabel(f, numDevices)
-			out = append(out, req)
 		}
 	}
 
 	// KAI's NvFractions webhook translates legacy gpu-memory into per-container
 	// annotations while retaining gpu-memory on the Pod; skip legacy gpu-memory
 	// when NvFractions already parsed the request so it is never displayed twice.
-	if !hasNvFractions {
-		if rawMem := strings.TrimSpace(ann[AnnotationKAIGPUMemory]); rawMem != "" {
-			if mib, err := strconv.ParseInt(rawMem, 10, 64); err == nil && mib > 0 {
-				val := mib
-				req := FractionalGPURequest{
-					Provider:  FractionalProviderKAI,
-					MemoryMiB: &val,
-					Container: targetContainer,
-				}
-				if numDevices > 1 {
-					req.Devices = numDevices
-				}
-				req.Label = formatKAIMemoryLabel(&val, nil, numDevices)
-				out = append(out, req)
+	if !hasNvFractions && rawMemStr != "" {
+		if mib, err := strconv.ParseInt(rawMemStr, 10, 64); err == nil && mib > 0 {
+			val := mib
+			req := FractionalGPURequest{
+				Provider:  FractionalProviderKAI,
+				MemoryMiB: &val,
+				Container: targetContainer,
 			}
+			if numDevices > 1 {
+				req.Devices = numDevices
+			}
+			req.Label = formatKAIMemoryLabel(&val, nil, numDevices)
+			out = append(out, req)
 		}
 	}
 

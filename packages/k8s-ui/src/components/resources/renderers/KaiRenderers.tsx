@@ -34,10 +34,13 @@ function formatQuotaNumber(value: any, unit: string): string {
 
 function kaiQueueConditionTone(condition: any): ConditionTone {
   if (condition.type === 'Orphan') {
-    return condition.status === 'True' ? 'fail' : 'ok'
+    if (condition.status === 'True') return 'fail'
+    if (condition.status === 'False') return 'ok'
+    return 'unknown'
   }
   if (condition.type === 'OverQuota') {
-    return condition.status === 'True' ? 'unknown' : 'ok'
+    if (condition.status === 'False') return 'ok'
+    return 'unknown'
   }
   if (condition.status === 'True') return 'ok'
   if (condition.status === 'False') return 'warning'

@@ -1537,7 +1537,7 @@ func (c *gpuNormalizeCtx) buildDevice(
 			// other-tenant Pod counts from node-wide inventory on shared GPUs.
 			dev.CoResidentPods, _ = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
 			dev.CoResidentWithheld = 0
-		} else if physicalCount == 1 && !isMIGSlice {
+		} else if physicalCount == 1 && !isMIGSlice && len(c.gpuPodsByNode[obs.node]) > 0 {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectCoResidentPodsFromList(c.gpuPodsByNode[obs.node], c.opts.canReadPod)
 		} else {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
@@ -2165,11 +2165,17 @@ func detectDeviceSharingMode(
 }
 
 func observedPodsSharingSignals(cache *k8s.ResourceCache, nodeName string, rawObservedPods []GPUPodRef) (hasHAMi, hasKAI bool) {
-	if cache == nil || cache.Pods() == nil {
-		return false, false
-	}
 	for _, ref := range rawObservedPods {
 		if ref.Namespace == "" || ref.Name == "" {
+			continue
+		}
+		// Recognize KAI reservation pods directly from DCGM pod/namespace labels
+		// even when a namespace-scoped cache cannot read kai-resource-reservation.
+		if accelerators.IsKAIReservationPodRef(ref.Namespace, ref.Name) {
+			hasKAI = true
+			continue
+		}
+		if cache == nil || cache.Pods() == nil {
 			continue
 		}
 		p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
