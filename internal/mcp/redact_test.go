@@ -293,23 +293,46 @@ func TestSecretSeenAcrossWrites(t *testing.T) {
 		for rest := []byte(output); len(rest) > 0; rest = rest[min(size, len(rest)):] {
 			seen.look(rest[:min(size, len(rest))])
 		}
-		if !seen.found {
+		if !seen.kind || !seen.data {
 			t.Errorf("in pieces of %d: %v", size, seen)
 		}
 	}
 }
 
-func TestSecretSeenOnlyInOneObject(t *testing.T) {
-	for output, want := range map[string]bool{
-		"items:\n- apiVersion: v1\n  data:\n    a: b\n  kind: ConfigMap\n- involvedObject:\n    kind: Secret\n  kind: Event\n": false,
-		"items:\n- apiVersion: v1\n  data:\n    a: b\n  kind: Secret\n":                                                        true,
-		"items:\n- kind: Secret\n  data:\n    a: b\n":                                                                          true,
-		"{\n    \"data\": {\n        \"a\": \"b\"\n    },\n    \"kind\": \"Secret\"\n}":                                        true,
-		`{"apiVersion":"v1","data":{"a":"b"},"kind":"Secret"}`:                                                                 true,
-	} {
-		var seen secretSeen
-		if seen.look([]byte(output)); seen.found != want {
-			t.Errorf("%v for %s", seen.found, output)
+func TestLongListOfSecretsIsWithheld(t *testing.T) {
+	item := `        {
+            "metadata": {"name": "app"},
+            "data": {
+                "app.properties": "aHVudGVyMnh5eg=="
+            }
+        },
+`
+	b := &cappedBuffer{limit: execOutputCap}
+	_, _ = b.Write([]byte("{\n    \"kind\": \"SecretList\",\n    \"items\": [\n" + strings.Repeat(item, 1000)))
+	result := map[string]any{}
+	addTruncation(result, "stdout", b)
+	if got := result["stdout"].(string); strings.Contains(got, "aHVu") || !strings.Contains(got, "withheld") {
+		t.Errorf("%.200s", got)
+	}
+}
+
+func TestSecretsAtTheEdgesOfWhatIsKept(t *testing.T) {
+	const limit = 4096
+	key := "-----BEGIN PRIVATE " + "KEY-----\n" + strings.Repeat("hunter2hunter2hunter2\n", 60) + "-----END PRIVATE " + "KEY-----\n"
+	kept := (&cappedBuffer{limit: limit}).half()
+	for _, secret := range []string{"postgres://app:hunter2hunter2@db/shop", key} {
+		for _, edge := range []int{limit / 2, kept} {
+			for before := -20; before < len(secret)+20; before += max(1, len(secret)/60) {
+				start := strings.Repeat("a line\n", (edge-before)/7) + secret
+				end := secret + strings.Repeat("a line\n", (edge-before)/7)
+				b := &cappedBuffer{limit: limit}
+				_, _ = b.Write([]byte(start + strings.Repeat("a line\n", 10000) + end))
+				result := map[string]any{}
+				addTruncation(result, "stdout", b)
+				if got := result["stdout"].(string); strings.Contains(got, "hunter") || len(got) > limit || !strings.HasSuffix(got, "a line\n") {
+					t.Fatalf("%.20s, %d before the edge at %d: %d bytes", secret, before, edge, len(got))
+				}
+			}
 		}
 	}
 }

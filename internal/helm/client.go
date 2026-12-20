@@ -1053,10 +1053,10 @@ func markHiddenLines(raw, clean string) string {
 		start := next
 		next = len(lines)
 		if i+1 < len(shown) {
-			prefix, _, _ := strings.Cut(shown[i+1], aicontext.HiddenValue)
+			prefix, _, hidden := strings.Cut(shown[i+1], aicontext.HiddenValue)
 			next = start + 1
 			for k := next; len(lines)-k >= len(shown)-i-1; k++ {
-				if strings.HasPrefix(lines[k], prefix) {
+				if lines[k] == shown[i+1] || hidden && strings.TrimSpace(prefix) != "" && strings.HasPrefix(lines[k], prefix) {
 					next = k
 					break
 				}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 const redactionManifestRev1 = `---
@@ -456,6 +457,19 @@ func TestOnlyTheHiddenValueThatChangedIsInTheDiff(t *testing.T) {
 		changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
 		if len(changed) != 2 || name != "key" && !strings.Contains(changed[0], name) || name == "key" && strings.Contains(changed[0], "password") || strings.Contains(diff, "~was") {
 			t.Errorf("%s changed:\n%s", name, diff)
+		}
+	}
+}
+
+func TestChangedKeyIsMarkedAtItsOwnLine(t *testing.T) {
+	key := func(body string) string {
+		return "-----BEGIN RSA PRIVATE " + "KEY-----\n" + body + "\nb3JjaGFyZDQyNDI=\n-----END RSA PRIVATE " + "KEY-----\n"
+	}
+	for _, rest := range []string{"", "\nmode: a\n"} {
+		lines := strings.Split(markHiddenLines(key("aHVudGVyMnh5eg==")+rest, aicontext.HiddenValue+"\n"+rest), "\n")
+		other := strings.Split(markHiddenLines(key("cm9zZTQyNDJyb3Nl")+rest, aicontext.HiddenValue+"\n"+rest), "\n")
+		if lines[0] == other[0] || !slices.Equal(lines[1:], other[1:]) || lines[1] != "" {
+			t.Errorf("%q and %q", lines, other)
 		}
 	}
 }

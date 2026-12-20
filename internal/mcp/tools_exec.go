@@ -463,44 +463,30 @@ func redactEnd(text string, n int) string {
 
 // secretSeen tells whether an output has what looks like the data of a
 // Kubernetes Secret. It sees all of it, also what the buffer leaves out.
+// The two can be in different objects: which object a line belongs to is not
+// known for sure, and an agent can ask again for less.
 type secretSeen struct {
-	// kinds and datas have the indentation of the fields seen, as a Secret has
-	// both at the same one. It is -1 for a field that doesn't start its line.
-	kinds, datas map[int]bool
-	found        bool
-	last         []byte // the end of what was written before
+	kind, data bool
+	last       []byte // the end of what was written before
 }
 
 func (s *secretSeen) look(p []byte) {
-	if s.found {
+	if s.kind && s.data {
 		return
 	}
-	if s.kinds == nil {
-		s.kinds, s.datas = map[int]bool{}, map[int]bool{}
+	const overlap = 64 // more than what the patterns match
+	start := slices.Concat(s.last, p[:min(overlap, len(p))])
+	s.kind = s.kind || cutSecretKind.Match(start) || cutSecretKind.Match(p)
+	s.data = s.data || cutSecretData.Match(start) || cutSecretData.Match(p)
+	s.last = slices.Clone(p[max(0, len(p)-overlap):])
+	if len(p) < overlap {
+		s.last = start[max(0, len(start)-overlap):]
 	}
-	text := slices.Concat(s.last, p)
-	for _, field := range []struct {
-		pattern     *regexp.Regexp
-		seen, other map[int]bool
-	}{{cutSecretKind, s.kinds, s.datas}, {cutSecretData, s.datas, s.kinds}} {
-		for _, at := range field.pattern.FindAllSubmatchIndex(text, -1) {
-			if at[1] <= len(s.last) {
-				continue // seen before, when all of its line was there
-			}
-			indent := -1
-			if at[2] >= 0 {
-				indent = at[3] - at[2]
-			}
-			field.seen[indent] = true
-			s.found = s.found || field.other[indent]
-		}
-	}
-	s.last = slices.Clone(text[max(0, len(text)-128):]) // more than what the patterns match
 }
 
 var (
-	cutSecretKind = regexp.MustCompile(`(?m)(^[ \t]*(?:- +)?)?"?\bkind"?\s*:\s*"?Secret(?:List)?\b`)
-	cutSecretData = regexp.MustCompile(`(?m)(^[ \t]*(?:- +)?)?"?\b(?:data|stringData)"?\s*:\s*(?:\{|\n)`)
+	cutSecretKind = regexp.MustCompile(`\bkind"?\s*:\s*"?Secret(List)?\b`)
+	cutSecretData = regexp.MustCompile(`\b(data|stringData)"?\s*:\s*(\{|\n)`)
 )
 
 func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
@@ -519,9 +505,9 @@ func addTruncation(result map[string]any, stream string, b *cappedBuffer) {
 		head = strings.ToValidUTF8(head, "�")
 		tail = strings.ToValidUTF8(tail, "�")
 	}
-	if omitted && b.secret.found {
+	if omitted && b.secret.kind && b.secret.data {
 		// What tells that a value belongs to a Secret may be what was left out.
-		result[stream] = fmt.Sprintf("[output withheld: it seems to have the data of a Kubernetes Secret and is longer than the %d KiB that Radar can check. Ask for fewer objects, or for their metadata only]", 2*b.half()>>10)
+		result[stream] = fmt.Sprintf("[output withheld: it may have the data of a Kubernetes Secret and is longer than the %d KiB that Radar can check. Ask for fewer objects, without Secrets, or for their metadata only]", 2*b.half()>>10)
 		result[stream+"Truncated"] = true
 		result[stream+"Bytes"] = b.total
 		return

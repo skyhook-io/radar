@@ -507,7 +507,7 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 	out := make([]VeleroMessage, 0, len(r.Velero)+len(r.Cluster))
 	add := func(scope string, msgs []string) {
 		for _, m := range msgs {
-			out = append(out, VeleroMessage{Scope: scope, Message: podlogs.RedactLog(m)})
+			out = append(out, VeleroMessage{Scope: scope, Message: m})
 		}
 	}
 	add("velero", r.Velero)
@@ -524,10 +524,12 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 		add(ns, r.Namespaces[ns])
 	}
 
-	if len(out) > maxMessages {
-		return out[:maxMessages], true
+	truncated := len(out) > maxMessages
+	out = out[:min(len(out), maxMessages)]
+	for i := range out {
+		out[i].Message = podlogs.RedactLog(out[i].Message)
 	}
-	return out, false
+	return out, truncated
 }
 
 // veleroDownloadPolicy is the destination check every Velero download dials

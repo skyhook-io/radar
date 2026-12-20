@@ -90,7 +90,7 @@ func (in manageHelmInput) validate() error {
 			return fmt.Errorf("invalid values: %w", err)
 		}
 		if mark := hiddenMark(string(encoded)); mark != "" {
-			return fmt.Errorf("values contain %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. Send only the values you change (an upgrade with replace_values=false keeps the others), or ask the user to supply the secret", mark)
+			return fmt.Errorf("values contain %s, which stands for a value that Radar hid from you or shortened; writing it would destroy that value. Leave it out: an upgrade with replace_values=false keeps what you omit from a map, but replaces a list as a whole, so send every entry of a list that you change. If that list has a hidden value, the user has to make the change", mark)
 		}
 	}
 	return nil
